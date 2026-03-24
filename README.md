@@ -647,7 +647,7 @@ The current [ui/operator/index.html](/mnt/d/example/Repos/comet-node/ui/operator
 Primary user flow:
 
 ```bash
-sudo ./scripts/install-single-node.sh
+./scripts/install-single-node.sh
 ./scripts/run-plane.sh qwen35-9b-min
 ```
 
