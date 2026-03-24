@@ -3,6 +3,7 @@
   "plane_shared_disk_name": "plane-qwen35-9b-min-shared",
   "control_root": "/comet/shared/control/qwen35-9b-min",
   "plane_mode": "llm",
+  "placement_target": "local",
   "bootstrap_model": {
     "model_id": "qwen3.5-9b-q4-k-m",
     "served_model_name": "qwen3.5-9b",
@@ -18,10 +19,25 @@
       "uk",
       "ru"
     ],
-    "follow_user_language": true
+    "follow_user_language": true,
+    "completion_policy": {
+      "response_mode": "normal",
+      "max_tokens": 512,
+      "max_continuations": 0,
+      "max_total_completion_tokens": 512,
+      "max_elapsed_time_ms": 30000
+    },
+    "long_completion_policy": {
+      "response_mode": "very_long",
+      "max_tokens": 1024,
+      "max_continuations": 6,
+      "max_total_completion_tokens": 6144,
+      "max_elapsed_time_ms": 120000,
+      "semantic_goal": "complete the requested artifact fully before emitting [[TASK_COMPLETE]]"
+    }
   },
   "inference": {
-    "primary_infer_node": "node-a",
+    "primary_infer_node": "local-hostd",
     "net_if": "eth0",
     "models_root": "/comet/shared/models",
     "gguf_cache_dir": "/comet/shared/models/gguf",
@@ -41,7 +57,7 @@
   "runtime_gpu_nodes": [
     {
       "name": "worker-qwen35-9b-min",
-      "node_name": "node-a",
+      "node_name": "local-hostd",
       "gpu_device": "0",
       "placement_mode": "manual",
       "share_mode": "exclusive",
@@ -54,7 +70,7 @@
   ],
   "nodes": [
     {
-      "name": "node-a",
+      "name": "local-hostd",
       "platform": "linux",
       "gpu_devices": [
         "0"
@@ -70,7 +86,7 @@
       "kind": "plane-shared",
       "plane_name": "qwen35-9b-min",
       "owner_name": "qwen35-9b-min",
-      "node_name": "node-a",
+      "node_name": "local-hostd",
       "host_path": "/var/lib/comet/disks/planes/qwen35-9b-min/shared",
       "container_path": "/comet/shared",
       "size_gb": 20
@@ -80,7 +96,7 @@
       "kind": "infer-private",
       "plane_name": "qwen35-9b-min",
       "owner_name": "infer-qwen35-9b-min",
-      "node_name": "node-a",
+      "node_name": "local-hostd",
       "host_path": "/var/lib/comet/disks/instances/infer-qwen35-9b-min/private",
       "container_path": "/comet/private",
       "size_gb": 8
@@ -90,7 +106,7 @@
       "kind": "worker-private",
       "plane_name": "qwen35-9b-min",
       "owner_name": "worker-qwen35-9b-min",
-      "node_name": "node-a",
+      "node_name": "local-hostd",
       "host_path": "/var/lib/comet/disks/instances/worker-qwen35-9b-min/private",
       "container_path": "/comet/private",
       "size_gb": 8
@@ -101,7 +117,7 @@
       "name": "infer-qwen35-9b-min",
       "role": "infer",
       "plane_name": "qwen35-9b-min",
-      "node_name": "node-a",
+      "node_name": "local-hostd",
       "image": "comet/infer-runtime:dev",
       "command": "/runtime/infer/entrypoint.sh",
       "private_disk_name": "infer-qwen35-9b-min-private",
@@ -111,7 +127,7 @@
         "COMET_PLANE_NAME": "qwen35-9b-min",
         "COMET_INSTANCE_NAME": "infer-qwen35-9b-min",
         "COMET_INSTANCE_ROLE": "infer",
-        "COMET_NODE_NAME": "node-a",
+        "COMET_NODE_NAME": "local-hostd",
         "COMET_INFER_BOOT_MODE": "launch-runtime",
         "COMET_INFER_RUNTIME_BACKEND": "auto",
         "COMET_CONTROLLER_URL": "http://controller.internal:8080",
@@ -125,7 +141,7 @@
       "labels": {
         "comet.plane": "qwen35-9b-min",
         "comet.role": "infer",
-        "comet.node": "node-a"
+        "comet.node": "local-hostd"
       },
       "placement_mode": "manual",
       "share_mode": "exclusive",
@@ -138,7 +154,7 @@
       "name": "worker-qwen35-9b-min",
       "role": "worker",
       "plane_name": "qwen35-9b-min",
-      "node_name": "node-a",
+      "node_name": "local-hostd",
       "image": "comet/worker-runtime:dev",
       "command": "/runtime/worker/entrypoint.sh",
       "private_disk_name": "worker-qwen35-9b-min-private",
@@ -150,7 +166,7 @@
         "COMET_PLANE_NAME": "qwen35-9b-min",
         "COMET_INSTANCE_NAME": "worker-qwen35-9b-min",
         "COMET_INSTANCE_ROLE": "worker",
-        "COMET_NODE_NAME": "node-a",
+        "COMET_NODE_NAME": "local-hostd",
         "COMET_GPU_DEVICE": "0",
         "COMET_WORKER_BOOT_MODE": "llama-load",
         "COMET_CONTROL_ROOT": "/comet/shared/control/qwen35-9b-min",
@@ -161,11 +177,11 @@
       "labels": {
         "comet.plane": "qwen35-9b-min",
         "comet.role": "worker",
-        "comet.node": "node-a",
+        "comet.node": "local-hostd",
         "comet.placement": "manual",
         "comet.placement.mode": "manual",
         "comet.placement.action": "manual",
-        "comet.requested.node": "node-a",
+        "comet.requested.node": "local-hostd",
         "comet.requested.gpu": "0"
       },
       "gpu_device": "0",
