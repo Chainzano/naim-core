@@ -649,6 +649,89 @@ int main() {
     }
 
     {
+      SkillRuntimeTestServer runtime(json::array(
+          {json{{"id", "lt-cypher-demoexchange-copy-trading-discovery"},
+                {"name", "demoexchange-copy-trading-discovery"},
+                {"description",
+                 "Use to discover, compare, and filter DemoExchange copy-trading traders by ROI, drawdown, sharpe ratio, subscribers, and PnL."},
+                {"content",
+                 "Discovery is read-only and should not be confused with follow or subscribe actions."},
+                {"enabled", true}},
+           json{{"id", "lt-cypher-demoexchange-copy-trading-actions"},
+                {"name", "demoexchange-copy-trading-actions"},
+                {"description",
+                 "Use to follow, unfollow, or subscribe to a DemoExchange trader and require confirmation before any write action."},
+                {"content",
+                 "These are write actions and need explicit confirmation."},
+                {"enabled", true}}}));
+      auto desired_state = BuildDesiredState("catalog-plane", {});
+      desired_state.instances =
+          BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
+
+      comet::controller::PlaneInteractionResolution resolution;
+      resolution.desired_state = desired_state;
+
+      const auto selection =
+          comet::controller::PlaneSkillContextualResolverService().Resolve(
+              "",
+              resolution,
+              json{{"prompt",
+                    "Найди и сравни сильных трейдеров для копитрейдинга по ROI и drawdown."}});
+      Expect(
+          selection.mode == "contextual" &&
+              !selection.selected_skill_ids.empty() &&
+              selection.selected_skill_ids.front() ==
+                  "lt-cypher-demoexchange-copy-trading-discovery",
+          "resolver should prefer DemoExchange copy-trading discovery over write actions for comparison prompts");
+      std::cout << "ok: contextual-resolver-prefers-demoexchange-copy-discovery" << '\n';
+    }
+
+    {
+      SkillRuntimeTestServer runtime(json::array(
+          {json{{"id", "lt-cypher-demoexchange-user-streams"},
+                {"name", "demoexchange-user-streams"},
+                {"description",
+                 "Use for protected DemoExchange Socket.IO user rooms such as balances, user_orders, user_trades, and authenticated private channels."},
+                {"content",
+                 "Explain protected user rooms and the Access cookie requirement."},
+                {"enabled", true}},
+           json{{"id", "lt-cypher-demoexchange-account-balances"},
+                {"name", "demoexchange-account-balances"},
+                {"description",
+                 "Use for DemoExchange balances, available balances, and totals."},
+                {"content",
+                 "Explain balances endpoints and whether login is required."},
+                {"enabled", true}},
+           json{{"id", "lt-cypher-demoexchange-market-data"},
+                {"name", "demoexchange-market-data"},
+                {"description",
+                 "Use for public DemoExchange pairs, charts, trades, order book, and pairs state without account data."},
+                {"content",
+                 "Prefer this skill for public market feeds."},
+                {"enabled", true}}}));
+      auto desired_state = BuildDesiredState("catalog-plane", {});
+      desired_state.instances =
+          BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
+
+      comet::controller::PlaneInteractionResolution resolution;
+      resolution.desired_state = desired_state;
+
+      const auto selection =
+          comet::controller::PlaneSkillContextualResolverService().Resolve(
+              "",
+              resolution,
+              json{{"prompt",
+                    "Какие пользовательские websocket-каналы нужны для приватных обновлений балансов и ордеров?"}});
+      Expect(
+          selection.mode == "contextual" &&
+              !selection.selected_skill_ids.empty() &&
+              selection.selected_skill_ids.front() ==
+                  "lt-cypher-demoexchange-user-streams",
+          "resolver should prefer DemoExchange user-streams over balances and public market data for private channel prompts");
+      std::cout << "ok: contextual-resolver-prefers-demoexchange-user-streams" << '\n';
+    }
+
+    {
       const std::string db_path = MakeTempDbPath();
       fs::remove(db_path);
       comet::ControllerStore store(db_path);
