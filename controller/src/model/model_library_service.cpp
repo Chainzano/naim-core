@@ -789,7 +789,6 @@ std::vector<std::string> ModelLibraryService::DiscoverRoots(
     for (const std::string& candidate : {
              std::string("/mnt/demo-volume/models"),
              std::string("/mnt/demo-volume/models/gguf"),
-             std::string("/mnt/demo-volume/models/vllm"),
          }) {
       if (IsUsableAbsoluteHostPath(candidate)) {
         roots.insert(NormalizePathString(candidate));
