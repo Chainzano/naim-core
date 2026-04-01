@@ -688,6 +688,82 @@ int main() {
 
     {
       SkillRuntimeTestServer runtime(json::array(
+          {json{{"id", "lt-cypher-demoexchange-copy-trading-actions"},
+                {"name", "demoexchange-copy-trading-actions"},
+                {"description",
+                 "Use to follow, unfollow, or subscribe to a DemoExchange trader and require confirmation before any write action."},
+                {"content",
+                 "These are write actions and need explicit confirmation."},
+                {"enabled", true}},
+           json{{"id", "lt-cypher-demoexchange-copy-trading-discovery"},
+                {"name", "demoexchange-copy-trading-discovery"},
+                {"description",
+                 "Use to discover, compare, and filter DemoExchange copy-trading traders by ROI, drawdown, sharpe ratio, subscribers, and PnL."},
+                {"content",
+                 "Discovery is read-only and should not be confused with follow or subscribe actions."},
+                {"enabled", true}}}));
+      auto desired_state = BuildDesiredState("catalog-plane", {});
+      desired_state.instances =
+          BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
+
+      comet::controller::PlaneInteractionResolution resolution;
+      resolution.desired_state = desired_state;
+
+      const auto selection =
+          comet::controller::PlaneSkillContextualResolverService().Resolve(
+              "",
+              resolution,
+              json{{"prompt",
+                    "Подпиши меня на этого трейдера и сначала запроси подтверждение."}});
+      Expect(
+          selection.mode == "contextual" &&
+              !selection.selected_skill_ids.empty() &&
+              selection.selected_skill_ids.front() ==
+                  "lt-cypher-demoexchange-copy-trading-actions",
+          "resolver should prefer DemoExchange copy-trading actions for subscribe prompts");
+      std::cout << "ok: contextual-resolver-prefers-demoexchange-copy-actions" << '\n';
+    }
+
+    {
+      SkillRuntimeTestServer runtime(json::array(
+          {json{{"id", "lt-cypher-demoexchange-auth-session"},
+                {"name", "demoexchange-auth-session"},
+                {"description",
+                 "Use for DemoExchange sign-in state, Access cookie reuse, GET /auth/me, and logout confirmation."},
+                {"content",
+                 "Check the current session, explain logout, and require confirmation before state-changing session actions."},
+                {"enabled", true}},
+           json{{"id", "lt-cypher-demoexchange-copy-trading-actions"},
+                {"name", "demoexchange-copy-trading-actions"},
+                {"description",
+                 "Use to follow, unfollow, or subscribe to a DemoExchange trader and require confirmation before any write action."},
+                {"content",
+                 "These are write actions and need explicit confirmation."},
+                {"enabled", true}}}));
+      auto desired_state = BuildDesiredState("catalog-plane", {});
+      desired_state.instances =
+          BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
+
+      comet::controller::PlaneInteractionResolution resolution;
+      resolution.desired_state = desired_state;
+
+      const auto selection =
+          comet::controller::PlaneSkillContextualResolverService().Resolve(
+              "",
+              resolution,
+              json{{"prompt",
+                    "Выйди из моей сессии DemoExchange и сначала запроси подтверждение."}});
+      Expect(
+          selection.mode == "contextual" &&
+              !selection.selected_skill_ids.empty() &&
+              selection.selected_skill_ids.front() ==
+                  "lt-cypher-demoexchange-auth-session",
+          "resolver should prefer DemoExchange auth-session for logout prompts");
+      std::cout << "ok: contextual-resolver-prefers-demoexchange-logout" << '\n';
+    }
+
+    {
+      SkillRuntimeTestServer runtime(json::array(
           {json{{"id", "lt-cypher-demoexchange-user-streams"},
                 {"name", "demoexchange-user-streams"},
                 {"description",
