@@ -483,6 +483,89 @@ int main() {
     }
 
     {
+      SkillRuntimeTestServer runtime(json::array(
+          {json{{"id", "lt-cypher-demoexchange-auth-session"},
+                {"name", "demoexchange-auth-session"},
+                {"description",
+                 "Use for DemoExchange sign-in state, Access cookie reuse, GET /auth/me, and session validation."},
+                {"content",
+                 "Check whether the active DemoExchange session is valid and whether the Access cookie is required."},
+                {"enabled", true}},
+           json{{"id", "lt-cypher-demoexchange-user-streams"},
+                {"name", "demoexchange-user-streams"},
+                {"description",
+                 "Use for DemoExchange Socket.IO rooms such as balances and user_orders."},
+                {"content",
+                 "Explain protected rooms, public rooms, and Socket.IO room names."},
+                {"enabled", true}},
+           json{{"id", "lt-cypher-demoexchange-account-balances"},
+                {"name", "demoexchange-account-balances"},
+                {"description",
+                 "Use for DemoExchange balances, available balances, and totals."},
+                {"content",
+                 "Explain balance endpoints and when login is required."},
+                {"enabled", true}}}));
+      auto desired_state = BuildDesiredState("catalog-plane", {});
+      desired_state.instances =
+          BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
+
+      comet::controller::PlaneInteractionResolution resolution;
+      resolution.desired_state = desired_state;
+
+      const auto selection =
+          comet::controller::PlaneSkillContextualResolverService().Resolve(
+              "",
+              resolution,
+              json{{"prompt",
+                    "Проверь авторизацию DemoExchange, активную сессию и Access cookie."}});
+      Expect(
+          selection.mode == "contextual" &&
+              selection.selected_skill_ids.size() == 1 &&
+              selection.selected_skill_ids.front() ==
+                  "lt-cypher-demoexchange-auth-session",
+          "resolver should prefer auth-session over other DemoExchange skills for session prompts");
+      std::cout << "ok: contextual-resolver-selects-demoexchange-auth-session" << '\n';
+    }
+
+    {
+      SkillRuntimeTestServer runtime(json::array(
+          {json{{"id", "lt-cypher-demoexchange-spot-order-clarification"},
+                {"name", "demoexchange-spot-order-clarification"},
+                {"description",
+                 "Use when the user wants to place, inspect, or cancel a DemoExchange spot order."},
+                {"content",
+                 "Clarify limit order parameters, pairId, side, amount, rate, and require confirmation."},
+                {"enabled", true}},
+           json{{"id", "lt-cypher-demoexchange-market-data"},
+                {"name", "demoexchange-market-data"},
+                {"description",
+                 "Use for public pairs, charts, trades, and order book."},
+                {"content",
+                 "Explain pairs, chart endpoints, and public market-data rooms."},
+                {"enabled", true}}}));
+      auto desired_state = BuildDesiredState("catalog-plane", {});
+      desired_state.instances =
+          BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
+
+      comet::controller::PlaneInteractionResolution resolution;
+      resolution.desired_state = desired_state;
+
+      const auto selection =
+          comet::controller::PlaneSkillContextualResolverService().Resolve(
+              "",
+              resolution,
+              json{{"prompt",
+                    "Хочу поставить лимитный ордер на покупку BTC и собрать параметры перед подтверждением."}});
+      Expect(
+          selection.mode == "contextual" &&
+              selection.selected_skill_ids.size() == 1 &&
+              selection.selected_skill_ids.front() ==
+                  "lt-cypher-demoexchange-spot-order-clarification",
+          "resolver should select the DemoExchange spot-order clarification skill for Russian order prompts");
+      std::cout << "ok: contextual-resolver-selects-demoexchange-spot-order" << '\n';
+    }
+
+    {
       const std::string db_path = MakeTempDbPath();
       fs::remove(db_path);
       comet::ControllerStore store(db_path);
