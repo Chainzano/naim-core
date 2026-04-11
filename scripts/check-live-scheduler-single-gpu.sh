@@ -243,14 +243,14 @@ runtime_model_path="/comet/shared/models/live-single-gpu/${model_filename}"
 local_model_id="local/live-single-gpu"
 
 echo "[live-single-gpu] activating shared model"
-"/mnt/d/example/Repos/comet-node/runtime/infer/inferctl.sh" preload-model \
+"/mnt/d/example/Repos/naim-node/runtime/infer/inferctl.sh" preload-model \
   --config "${runtime_infer_config}" \
   --alias live-single-gpu \
   --source-model-id "${local_model_id}" \
   --local-model-path "${shared_model_path}" \
   --runtime-model-path "${runtime_model_path}" \
   --apply >/dev/null
-"/mnt/d/example/Repos/comet-node/runtime/infer/inferctl.sh" switch-model \
+"/mnt/d/example/Repos/naim-node/runtime/infer/inferctl.sh" switch-model \
   --config "${runtime_infer_config}" \
   --model-id "${local_model_id}" \
   --served-model-name live-single-gpu \
