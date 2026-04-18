@@ -45,6 +45,18 @@ const hostdHosts = [
 const skillsFactoryPayload = {
   groups: [],
   skills: [
+    { id: "lt-demoapp-demoexchange-auth-session", name: "DemoExchange auth session", group_path: "lt-demoapp/demoexchange/auth", enabled: true },
+    { id: "lt-demoapp-demoexchange-account-balances", name: "DemoExchange account balances", group_path: "lt-demoapp/demoexchange/account", enabled: true },
+    { id: "lt-demoapp-demoexchange-market-data", name: "DemoExchange market data", group_path: "lt-demoapp/demoexchange/market-data", enabled: true },
+    { id: "lt-demoapp-demoexchange-market-exchange", name: "DemoExchange market exchange", group_path: "lt-demoapp/demoexchange/spot", enabled: true },
+    { id: "lt-demoapp-demoexchange-copy-trading-discovery", name: "DemoExchange copy trading discovery", group_path: "lt-demoapp/demoexchange/copy-trading", enabled: true },
+    { id: "lt-demoapp-demoexchange-copy-trading-actions", name: "DemoExchange copy trading actions", group_path: "lt-demoapp/demoexchange/copy-trading", enabled: true },
+    { id: "lt-demoapp-demoexchange-spot-order-clarification", name: "DemoExchange spot order clarification", group_path: "lt-demoapp/demoexchange/spot", enabled: true },
+    { id: "lt-demoapp-demoexchange-user-streams", name: "DemoExchange user streams", group_path: "lt-demoapp/demoexchange/streams", enabled: true },
+    { id: "lt-demoapp-market-overview-report", name: "Market overview report", group_path: "lt-demoapp/market", enabled: true },
+    { id: "lt-demoapp-market-asset-report", name: "Asset market report", group_path: "lt-demoapp/market", enabled: true },
+    { id: "lt-demoapp-market-forecast", name: "Asset market forecast", group_path: "lt-demoapp/market", enabled: true },
+    { id: "lt-demoapp-market-source-mix", name: "Asset source mix", group_path: "lt-demoapp/market", enabled: true },
     {
       id: "lt-demoapp-demoexchange-account-balances-with-extra-long-regression-suffix",
       name: "DemoExchange account balances",
@@ -225,6 +237,23 @@ for (const viewport of viewports) {
       '"ref": "Qwen/Qwen3.6-35B-A3B"',
     );
     await expect(page.locator("#plane-editor-json")).toContainText(LONG_SOURCE_PATH);
+    await expect(page.locator("#plane-editor-json")).toContainText('"CYPHER_PUBLIC_BASE_PATH": "/"');
+    for (const skillId of [
+      "lt-demoapp-demoexchange-auth-session",
+      "lt-demoapp-demoexchange-account-balances",
+      "lt-demoapp-demoexchange-market-data",
+      "lt-demoapp-demoexchange-market-exchange",
+      "lt-demoapp-demoexchange-copy-trading-discovery",
+      "lt-demoapp-demoexchange-copy-trading-actions",
+      "lt-demoapp-demoexchange-spot-order-clarification",
+      "lt-demoapp-demoexchange-user-streams",
+      "lt-demoapp-market-overview-report",
+      "lt-demoapp-market-asset-report",
+      "lt-demoapp-market-forecast",
+      "lt-demoapp-market-source-mix",
+    ]) {
+      await expect(page.locator("#plane-editor-json")).toContainText(skillId);
+    }
     await expect(page.getByRole("button", { name: "Create plane" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
   });
