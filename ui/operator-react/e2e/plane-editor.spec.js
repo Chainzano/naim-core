@@ -1,0 +1,231 @@
+import { expect, test } from "@playwright/test";
+
+const LONG_SOURCE_PATH =
+  "/mnt/sample-pool/naim/storage/gguf/Qwen/Qwen3.6-35B-A3B/Qwen3.6-35B-A3B-Q8_0.gguf";
+
+const modelLibraryItem = {
+  name: "Qwen3.6-35B-A3B Q8_0",
+  model_id: "Qwen/Qwen3.6-35B-A3B",
+  node_name: "store01",
+  path: LONG_SOURCE_PATH,
+  paths: [LONG_SOURCE_PATH],
+  format: "gguf",
+  quantization: "Q8_0",
+  size_bytes: 36_903_140_320,
+  status: "completed",
+};
+
+const hostdHosts = [
+  {
+    node_name: "buildhost",
+    session_state: "connected",
+    derived_role: "worker",
+    role_eligible: true,
+    capacity_summary: {
+      gpu_count: 4,
+      storage_free_bytes: 250_000_000_000,
+      storage_total_bytes: 1_388_000_000_000,
+      total_memory_bytes: 269_960_683_520,
+    },
+  },
+  {
+    node_name: "store01",
+    session_state: "connected",
+    derived_role: "storage",
+    role_eligible: true,
+    capacity_summary: {
+      gpu_count: 0,
+      storage_free_bytes: 17_000_000_000_000,
+      storage_total_bytes: 18_927_043_346_432,
+      total_memory_bytes: 64_891_473_920,
+    },
+  },
+];
+
+const skillsFactoryPayload = {
+  groups: [],
+  skills: [
+    {
+      id: "lt-demoapp-demoexchange-account-balances-with-extra-long-regression-suffix",
+      name: "DemoExchange account balances",
+      group_path: "demoexchange/account",
+      enabled: true,
+      match_terms: ["balance", "portfolio"],
+    },
+    {
+      id: "lt-demoapp-market-overview-report-with-extra-long-regression-suffix",
+      name: "Market overview report",
+      group_path: "demoexchange/market",
+      enabled: true,
+      match_terms: ["market", "overview"],
+    },
+  ],
+};
+
+async function mockApi(page) {
+  await page.route("**/api/v1/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname;
+    const json = (payload) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(payload),
+      });
+
+    if (path === "/api/v1/events/stream") {
+      return route.fulfill({
+        status: 200,
+        contentType: "text/event-stream",
+        body: "",
+      });
+    }
+    if (path === "/api/v1/auth/state") {
+      return json({
+        authenticated: true,
+        setup_required: false,
+        user: { username: "operator", role: "admin" },
+      });
+    }
+    if (path === "/api/v1/auth/ssh-keys" || path === "/api/v1/auth/invites") {
+      return json({ items: [] });
+    }
+    if (path === "/api/v1/planes") {
+      return json({ items: [] });
+    }
+    if (path === "/api/v1/dashboard") {
+      return json({
+        plane: { total: 0 },
+        runtime: { ready_nodes: 0 },
+        rollout: { total_actions: 0 },
+        alerts: { total: 0 },
+        peer_links: { total: 2, direct: 2, partial: 0, stale: 0 },
+      });
+    }
+    if (path === "/api/v1/host-observations") {
+      return json({ items: [] });
+    }
+    if (path === "/api/v1/hostd/hosts") {
+      return json({ items: hostdHosts });
+    }
+    if (path === "/api/v1/hostd/peer-links") {
+      return json({
+        items: [
+          {
+            observer_node_name: "buildhost",
+            peer_node_name: "store01",
+            state: "direct",
+            same_lan: true,
+            peer_endpoint: "http://10.101.21.252:29999",
+          },
+          {
+            observer_node_name: "store01",
+            peer_node_name: "buildhost",
+            state: "direct",
+            same_lan: true,
+            peer_endpoint: "http://10.101.21.13:29999",
+          },
+        ],
+      });
+    }
+    if (path === "/api/v1/model-library" || path === "/api/v1/model-library/jobs") {
+      return json({
+        items: [modelLibraryItem],
+        roots: [],
+        nodes: ["store01"],
+        jobs: [],
+      });
+    }
+    if (path === "/api/v1/skills-factory") {
+      return json(skillsFactoryPayload);
+    }
+    return json({});
+  });
+}
+
+async function openNewPlaneDialog(page, viewport) {
+  await page.setViewportSize(viewport);
+  await mockApi(page);
+  await page.goto("/?page=dashboard");
+  const newPlaneButton = page.getByRole("button", { name: "New plane" }).first();
+  await expect(newPlaneButton).toBeVisible();
+  await newPlaneButton.click();
+  await expect(page.getByRole("dialog", { name: "New plane" })).toBeVisible();
+}
+
+async function expectNoHorizontalOverflow(page) {
+  const overflow = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const modal = document.querySelector(".plane-editor-modal");
+    return {
+      documentOverflow: doc.scrollWidth - window.innerWidth,
+      modalOverflow: modal ? modal.scrollWidth - modal.clientWidth : 0,
+    };
+  });
+  expect(overflow.documentOverflow).toBeLessThanOrEqual(1);
+  expect(overflow.modalOverflow).toBeLessThanOrEqual(1);
+}
+
+async function expectNoCollapsedPlaneFields(page) {
+  const collapsed = await page.evaluate(() => {
+    const selectors = [
+      ".plane-form-grid > .field-label",
+      ".plane-features-grid > .plane-feature-toggle",
+      ".model-library-picker-row > strong",
+      ".model-library-picker-row > span:not(.tag)",
+    ];
+    return selectors.flatMap((selector) =>
+      [...document.querySelectorAll(selector)]
+        .filter((element) => {
+          const rect = element.getBoundingClientRect();
+          return rect.width > 0 && rect.width < 96;
+        })
+        .map((element) => ({
+          selector,
+          text: element.textContent.trim().slice(0, 80),
+          width: element.getBoundingClientRect().width,
+        })),
+    );
+  });
+  expect(collapsed).toEqual([]);
+}
+
+const viewports = [
+  { width: 1440, height: 900 },
+  { width: 1280, height: 800 },
+  { width: 1024, height: 768 },
+  { width: 768, height: 900 },
+  { width: 390, height: 844 },
+];
+
+for (const viewport of viewports) {
+  test(`new plane editor remains readable at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await openNewPlaneDialog(page, viewport);
+    await expectNoHorizontalOverflow(page);
+    await expectNoCollapsedPlaneFields(page);
+
+    await page.getByRole("button", { name: "Apply lt-cypher-ai preset" }).click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => [...document.querySelectorAll("input")].map((input) => input.value)),
+      )
+      .toContain("qwen3.6-35b-a3b-demoapp");
+
+    await page.getByRole("button", { name: "Run preset preflight" }).click();
+    await expect(page.getByText("Qwen3.6-35B-A3B Q8_0 / gguf / Q8_0")).toBeVisible();
+    await expectNoHorizontalOverflow(page);
+    await expectNoCollapsedPlaneFields(page);
+
+    await page.getByText("Generated JSON", { exact: true }).click();
+    await expect(page.locator("#plane-editor-json")).toBeVisible();
+    await expect(page.locator("#plane-editor-json")).toContainText(
+      '"ref": "Qwen/Qwen3.6-35B-A3B"',
+    );
+    await expect(page.locator("#plane-editor-json")).toContainText(LONG_SOURCE_PATH);
+    await expect(page.getByRole("button", { name: "Create plane" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+  });
+}
