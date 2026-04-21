@@ -1,6 +1,0 @@
-{
-  "paths": {
-    "storage_root": "/mnt/demo-volume/comet",
-    "model_cache_root": "/mnt/demo-volume/models"
-  }
-}

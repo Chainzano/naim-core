@@ -203,6 +203,142 @@ describe("planeV2Form SkillsFactory mapping", () => {
     expect(desiredState.features).toBeUndefined();
   });
 
+  it("round-trips placement execution node and external app host through desired state v2", () => {
+    const form = buildNewPlaneFormState();
+    form.planeName = "placement-ui-plane";
+    form.modelPath = "/models/qwen";
+    form.executionNode = "worker-node-a";
+    form.appEnabled = true;
+    form.appImage = "example/app:dev";
+    form.appHostEnabled = true;
+    form.appHostAddress = "10.0.0.15";
+    form.appHostAuthMode = "ssh-key";
+    form.appHostSshKeyPath = "/home/test/.ssh/id_ed25519";
+
+    const desiredState = buildDesiredStateV2FromForm(form);
+    expect(desiredState.placement).toEqual({
+      execution_node: "worker-node-a",
+      app_host: {
+        address: "10.0.0.15",
+        ssh_key_path: "/home/test/.ssh/id_ed25519",
+      },
+    });
+
+    const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
+    expect(reparsed.executionNode).toBe("worker-node-a");
+    expect(reparsed.appHostEnabled).toBe(true);
+    expect(reparsed.appHostAddress).toBe("10.0.0.15");
+    expect(reparsed.appHostAuthMode).toBe("ssh-key");
+    expect(reparsed.appHostSshKeyPath).toBe("/home/test/.ssh/id_ed25519");
+  });
+
+  it("loads legacy placement primary_node as execution node", () => {
+    const form = buildPlaneFormStateFromDesiredStateV2({
+      version: 2,
+      plane_name: "legacy-placement-plane",
+      plane_mode: "compute",
+      placement: {
+        primary_node: "worker-node-a",
+      },
+      runtime: {
+        engine: "custom",
+        workers: 1,
+      },
+    });
+
+    expect(form.executionNode).toBe("worker-node-a");
+  });
+
+  it("does not emit legacy node-placement fields when topology is disabled", () => {
+    const form = buildNewPlaneFormState();
+    form.planeName = "placement-clean-plane";
+    form.modelPath = "/models/qwen";
+    form.executionNode = "worker-node-a";
+    form.inferOverridesEnabled = true;
+    form.inferNode = "legacy-infer-node";
+    form.workerNode = "legacy-worker-node";
+    form.workerAssignmentsEnabled = true;
+    form.workerAssignments = [{ node: "legacy-worker-node", gpuDevice: "0" }];
+    form.appEnabled = true;
+    form.appImage = "example/app:dev";
+    form.appNode = "legacy-app-node";
+    form.topologyEnabled = false;
+
+    const desiredState = buildDesiredStateV2FromForm(form);
+    expect(desiredState.placement).toEqual({
+      execution_node: "worker-node-a",
+    });
+    expect(desiredState.infer.node).toBeUndefined();
+    expect(desiredState.worker.node).toBeUndefined();
+    expect(desiredState.worker.assignments).toBeUndefined();
+    expect(desiredState.app.node).toBeUndefined();
+  });
+
+  it("serializes and reparses worker-prepared library model selection", () => {
+    const form = buildNewPlaneFormState();
+    form.planeName = "ux-plane-smoke";
+    form.modelRef = "Qwen/Qwen3.5-9B-Q8_0";
+    form.materializationMode = "prepare_on_worker";
+    form.materializationLocalPath =
+      "/mnt/sample-pool/naim/storage/gguf/Qwen/Qwen3.5-9B-Q8_0/Qwen3.5-9B-Q8_0.gguf";
+    form.materializationSourceNodeName = "store01";
+    form.materializationSourcePaths = [
+      "/mnt/sample-pool/naim/storage/gguf/Qwen/Qwen3.5-9B-Q8_0/Qwen3.5-9B-Q8_0.gguf",
+    ];
+    form.materializationSourceFormat = "gguf";
+    form.materializationSourceQuantization = "Q8_0";
+    form.modelQuantization = "Q8_0";
+    form.modelTargetFilename = "Qwen3.5-9B-Q8_0.gguf";
+    form.servedModelName = "ux-plane-smoke-qwen";
+    form.servedModelNameManual = true;
+    form.executionNode = "buildhost";
+    form.workerGpuDevice = "1";
+    form.gatewayPort = 18284;
+    form.inferencePort = 18294;
+
+    const validation = validatePlaneV2Form(form);
+    expect(validation.errors).toEqual([]);
+
+    const desiredState = buildDesiredStateV2FromForm(form);
+    expect(desiredState.model).toMatchObject({
+      source: {
+        type: "library",
+        ref: "Qwen/Qwen3.5-9B-Q8_0",
+      },
+      served_model_name: "ux-plane-smoke-qwen",
+      materialization: {
+        mode: "prepare_on_worker",
+        source_node_name: "store01",
+        source_format: "gguf",
+        source_quantization: "Q8_0",
+        quantization: "Q8_0",
+      },
+      target_filename: "Qwen3.5-9B-Q8_0.gguf",
+    });
+    expect(desiredState.network.gateway_port).toBe(18284);
+    expect(desiredState.network.inference_port).toBe(18294);
+
+    const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
+    expect(reparsed.modelRef).toBe("Qwen/Qwen3.5-9B-Q8_0");
+    expect(reparsed.materializationSourceNodeName).toBe("store01");
+    expect(reparsed.materializationSourcePaths).toEqual(form.materializationSourcePaths);
+    expect(reparsed.modelQuantization).toBe("Q8_0");
+    expect(reparsed.workerGpuDevice).toBe("1");
+  });
+
+  it("validates required execution-node fields for external app host", () => {
+    const form = buildNewPlaneFormState();
+    form.modelPath = "/models/qwen";
+    form.executionNode = "";
+    form.appHostEnabled = true;
+
+    const validation = validatePlaneV2Form(form);
+    expect(validation.errors).toContain("Execution node is required.");
+    expect(validation.errors).toContain("External app host requires the app container to be enabled.");
+    expect(validation.errors).toContain("External app host address is required.");
+    expect(validation.errors).toContain("External app host SSH key path is required.");
+  });
+
   it("warns when browser sessions are enabled without browsing", () => {
     const form = buildNewPlaneFormState();
     form.modelPath = "/models/qwen";
