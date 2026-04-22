@@ -11,6 +11,9 @@ if [[ -n "${VCPKG_ROOT:-}" ]]; then
 fi
 candidates+=(
   "${repo_dir}/.tools/vcpkg"
+  "/mnt/demo-volume/naim/vcpkg"
+  "/opt/vcpkg"
+  "/usr/local/vcpkg"
   "/mnt/d/example/tools/vcpkg"
   "${HOME}/vcpkg"
 )
