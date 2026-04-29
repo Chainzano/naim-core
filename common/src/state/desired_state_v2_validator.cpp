@@ -67,6 +67,48 @@ bool IsValidEnvName(const std::string& value) {
   return true;
 }
 
+void ValidateVoiceListenerModel(const nlohmann::json& model) {
+  if (!model.is_object()) {
+    throw std::runtime_error("desired-state v2 features.voice_listener.model must be an object");
+  }
+  if (!model.contains("source") || !model.at("source").is_object()) {
+    throw std::runtime_error("desired-state v2 features.voice_listener.model.source must be an object");
+  }
+  const auto& source = model.at("source");
+  if (source.value("type", std::string{}) != "library") {
+    throw std::runtime_error("desired-state v2 features.voice_listener.model.source.type must be library");
+  }
+  if (!IsAbsolutePath(source.value("path", std::string{}))) {
+    throw std::runtime_error("desired-state v2 features.voice_listener.model.source.path must be an absolute path");
+  }
+  if (source.contains("paths")) {
+    if (!source.at("paths").is_array()) {
+      throw std::runtime_error("desired-state v2 features.voice_listener.model.source.paths must be an array");
+    }
+    for (const auto& path : source.at("paths")) {
+      if (!path.is_string() || !IsAbsolutePath(path.get<std::string>())) {
+        throw std::runtime_error("desired-state v2 features.voice_listener.model.source.paths items must be absolute paths");
+      }
+    }
+  }
+  if (source.contains("node") && !source.at("node").is_string()) {
+    throw std::runtime_error("desired-state v2 features.voice_listener.model.source.node must be a string");
+  }
+  if (!IsAbsolutePath(model.value("mount_path", std::string{}))) {
+    throw std::runtime_error("desired-state v2 features.voice_listener.model.mount_path must be an absolute path");
+  }
+  if (model.contains("env") && !model.at("env").is_string()) {
+    throw std::runtime_error("desired-state v2 features.voice_listener.model.env must be a string");
+  }
+  const std::string env_name = model.value("env", std::string("WHISPER_MODEL_PATH"));
+  if (!env_name.empty() && !IsValidEnvName(env_name)) {
+    throw std::runtime_error("desired-state v2 features.voice_listener.model.env must be a valid environment variable name");
+  }
+  if (model.contains("required") && !model.at("required").is_boolean()) {
+    throw std::runtime_error("desired-state v2 features.voice_listener.model.required must be a boolean");
+  }
+}
+
 }  // namespace
 
 void DesiredStateV2Validator::ValidateOrThrow(const nlohmann::json& value) {
@@ -247,6 +289,39 @@ void DesiredStateV2Validator::ValidateFeatures() const {
   RequireObject("features");
   const auto& features = value_.at("features");
   const std::string plane_mode = value_.value("plane_mode", std::string("llm"));
+  if (features.contains("voice_listener")) {
+    if (!features.at("voice_listener").is_object()) {
+      throw std::runtime_error("desired-state v2 features.voice_listener must be an object");
+    }
+    const auto& voice_listener = features.at("voice_listener");
+    if (voice_listener.contains("enabled") && !voice_listener.at("enabled").is_boolean()) {
+      throw std::runtime_error("desired-state v2 features.voice_listener.enabled must be a boolean");
+    }
+    const bool enabled = voice_listener.value("enabled", false);
+    if (voice_listener.contains("wake_phrase") && !voice_listener.at("wake_phrase").is_string()) {
+      throw std::runtime_error("desired-state v2 features.voice_listener.wake_phrase must be a string");
+    }
+    if (voice_listener.contains("language") && !voice_listener.at("language").is_string()) {
+      throw std::runtime_error("desired-state v2 features.voice_listener.language must be a string");
+    }
+    if (voice_listener.contains("image") && !voice_listener.at("image").is_string()) {
+      throw std::runtime_error("desired-state v2 features.voice_listener.image must be a string");
+    }
+    if (enabled) {
+      if (plane_mode != "llm") {
+        throw std::runtime_error("desired-state v2 features.voice_listener requires plane_mode=llm");
+      }
+      if (voice_listener.value("wake_phrase", std::string("Hey Naim")).empty()) {
+        throw std::runtime_error("desired-state v2 features.voice_listener.wake_phrase must be non-empty");
+      }
+      if (!voice_listener.contains("model")) {
+        throw std::runtime_error("desired-state v2 features.voice_listener requires model when enabled");
+      }
+      ValidateVoiceListenerModel(voice_listener.at("model"));
+    } else if (voice_listener.contains("model")) {
+      ValidateVoiceListenerModel(voice_listener.at("model"));
+    }
+  }
   if (features.contains("turboquant")) {
     if (!features.at("turboquant").is_object()) {
       throw std::runtime_error("desired-state v2 features.turboquant must be an object");

@@ -15,6 +15,7 @@ enum class InstanceRole {
   Skills,
   Browsing,
   Interaction,
+  VoiceModule,
 };
 
 enum class DiskKind {
@@ -25,6 +26,7 @@ enum class DiskKind {
   SkillsPrivate,
   BrowsingPrivate,
   InteractionPrivate,
+  VoiceModulePrivate,
 };
 
 inline bool IsPrivateDiskKind(DiskKind kind) {
@@ -33,7 +35,8 @@ inline bool IsPrivateDiskKind(DiskKind kind) {
          kind == DiskKind::AppPrivate ||
          kind == DiskKind::SkillsPrivate ||
          kind == DiskKind::BrowsingPrivate ||
-         kind == DiskKind::InteractionPrivate;
+         kind == DiskKind::InteractionPrivate ||
+         kind == DiskKind::VoiceModulePrivate;
 }
 
 inline bool IsNodeLocalDiskKind(DiskKind kind) {
@@ -52,7 +55,8 @@ inline bool InstanceNeedsPrivateDisk(InstanceRole role) {
          role == InstanceRole::App ||
          role == InstanceRole::Skills ||
          role == InstanceRole::Browsing ||
-         role == InstanceRole::Interaction;
+         role == InstanceRole::Interaction ||
+         role == InstanceRole::VoiceModule;
 }
 
 struct PublishedPort {
@@ -345,6 +349,14 @@ struct ContextCompressionFeatureSpec {
   std::string memory_priority = "balanced";
 };
 
+struct VoiceListenerFeatureSpec {
+  bool enabled = false;
+  std::string wake_phrase = "Hey Naim";
+  std::string language = "auto";
+  AppModelMountSpec model;
+  std::optional<std::string> image;
+};
+
 using WebGatewayPolicySettings = BrowsingPolicySettings;
 using WebGatewaySettings = BrowsingSettings;
 
@@ -370,6 +382,7 @@ struct DesiredState {
   std::optional<KnowledgeSettings> knowledge;
   std::optional<TurboQuantFeatureSpec> turboquant;
   std::optional<ContextCompressionFeatureSpec> context_compression;
+  std::optional<VoiceListenerFeatureSpec> voice_listener;
   std::optional<ExternalAppHostConfig> app_host;
   InferenceRuntimeSettings inference;
   WorkerGroupSpec worker_group;
