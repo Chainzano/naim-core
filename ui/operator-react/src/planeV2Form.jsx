@@ -19,6 +19,9 @@ const TURBOQUANT_CACHE_TYPES = ["f16", "turbo3", "turbo4"];
 const CONTEXT_COMPRESSION_DEFAULT_MODE = "auto";
 const CONTEXT_COMPRESSION_DEFAULT_TARGET = "dialog_and_knowledge";
 const CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY = "balanced";
+const VOICE_LISTENER_DEFAULT_WAKE_PHRASE = "Hey Naim";
+const VOICE_LISTENER_DEFAULT_LANGUAGE = "auto";
+const VOICE_LISTENER_DEFAULT_MOUNT_PATH = "/models/whisper/model.bin";
 const LT_CYPHER_PLANE_NAME = "lt-cypher-ai";
 const LT_CYPHER_HARBOR_IMAGE_PREFIX = "registry.example.org/demoexchange/lt-cypher-ai:";
 const LT_CYPHER_DEFAULT_IMAGE = `${LT_CYPHER_HARBOR_IMAGE_PREFIX}<git-sha>`;
@@ -83,6 +86,10 @@ const FIELD_INFO = {
   contextCompressionMode: "Context Compression mode. V1 supports auto only.",
   contextCompressionTarget: "Prompt segments compressed by Context Compression. V1 supports dialog and knowledge together only.",
   contextCompressionMemoryPriority: "Budget policy used by Context Compression. V1 supports balanced only.",
+  voiceListenerEnabled: "Enable a plane-owned Voice Listener service backed by whisper.cpp ASR.",
+  voiceListenerModel: "Whisper model artifact used by the Voice Listener. Only whisper.cpp models are selectable here.",
+  voiceListenerWakePhrase: "Phrase that activates the listener before a transcript is submitted to chat.",
+  voiceListenerLanguage: "Language hint for whisper.cpp. Use auto unless a plane must listen in one fixed language.",
   browserSessionEnabled: "Allow approval-gated browser session APIs for this plane. Search and sanitized fetch stay enabled when Isolated Browsing is on.",
   turboquantEnabled: "Enable KV-cache quantization for llama.cpp + llama_rpc planes. This requires a compatible turboquant-capable llama.cpp build.",
   turboquantCacheTypeK: "KV cache type used for K cache pages. Defaults to turbo4 when TurboQuant is enabled.",
@@ -325,6 +332,20 @@ function inferModelQuantization(item) {
   return explicit;
 }
 
+function isWhisperModelLibraryItem(item) {
+  const format = inferModelFormat(item);
+  if (format === "whisper.cpp" || format === "whisper") {
+    return true;
+  }
+  const text = normalizeSearchText([item?.name, item?.model_id, item?.path, ...modelLibraryPaths(item)].join(" "));
+  return text.includes("whisper") || /(^|\/)ggml-[^/]+\.bin$/.test(text);
+}
+
+function whisperModelMountPath(item) {
+  const name = String(item?.name || item?.path?.split("/").pop() || "model.bin").trim() || "model.bin";
+  return `/models/whisper/${name}`;
+}
+
 function findLtCypherModelItem(items) {
   const rows = Array.isArray(items) ? items : [];
   return rows.find((item) => {
@@ -338,13 +359,148 @@ function findLtCypherModelItem(items) {
   }) || null;
 }
 
-function applyLtCypherPresetToForm(form, modelLibraryItems) {
+function normalizeNodeName(value) {
+  return String(value || "").trim();
+}
+
+function isLocalNodeName(value) {
+  const name = normalizeNodeName(value).toLowerCase();
+  return name === "local-hostd" || name === "hostd-node" || name === "localhost";
+}
+
+export function buildHostNodeOptions(hostdHosts) {
+  const byName = new Map();
+  for (const host of Array.isArray(hostdHosts) ? hostdHosts : []) {
+    const name = hostName(host);
+    if (!name || byName.has(name)) {
+      continue;
+    }
+    byName.set(name, host);
+  }
+  return [...byName.values()].sort((left, right) => {
+    const leftConnected = hostConnected(left) ? 0 : 1;
+    const rightConnected = hostConnected(right) ? 0 : 1;
+    if (leftConnected !== rightConnected) {
+      return leftConnected - rightConnected;
+    }
+    const leftLocal = isLocalNodeName(hostName(left)) ? 0 : 1;
+    const rightLocal = isLocalNodeName(hostName(right)) ? 0 : 1;
+    if (leftLocal !== rightLocal) {
+      return leftLocal - rightLocal;
+    }
+    return hostName(left).localeCompare(hostName(right));
+  });
+}
+
+function hostHasStorageCapability(host) {
+  const roles = hostRoles(host);
+  return (
+    roles.includes("storage") ||
+    host?.role_eligible === true ||
+    Boolean(host?.storage_root || host?.capabilities?.storage_root || host?.capacity_summary?.storage_root)
+  );
+}
+
+function hostHasExecutionCapability(host) {
+  const roles = hostRoles(host);
+  return (
+    roles.includes("worker") ||
+    roles.includes("infer") ||
+    roles.includes("compute") ||
+    hostGpuCount(host) > 0 ||
+    hostConnected(host)
+  );
+}
+
+function hostPurposeRank(host, purpose) {
+  const roles = hostRoles(host);
+  if (purpose === "storage") {
+    if (roles.includes("storage") || host?.storage_role_enabled === true) {
+      return 0;
+    }
+    if (Boolean(host?.storage_root || host?.capabilities?.storage_root || host?.capacity_summary?.storage_root)) {
+      return 1;
+    }
+    return 2;
+  }
+  if (
+    roles.includes("worker") ||
+    roles.includes("infer") ||
+    roles.includes("compute") ||
+    hostGpuCount(host) > 0
+  ) {
+    return 0;
+  }
+  return 1;
+}
+
+export function chooseDefaultPlaneNode(hostdHosts, purpose = "execution") {
+  const hosts = buildHostNodeOptions(hostdHosts);
+  const connectedLocal = hosts.find((host) => hostConnected(host) && isLocalNodeName(hostName(host)));
+  if (connectedLocal) {
+    return hostName(connectedLocal);
+  }
+  const matchesPurpose = (host) =>
+    purpose === "storage" ? hostHasStorageCapability(host) : hostHasExecutionCapability(host);
+  const candidates = hosts.filter(matchesPurpose);
+  const connectedCandidates = candidates
+    .filter(hostConnected)
+    .sort((left, right) => {
+      const leftRank = hostPurposeRank(left, purpose);
+      const rightRank = hostPurposeRank(right, purpose);
+      if (leftRank !== rightRank) {
+        return leftRank - rightRank;
+      }
+      return hostName(left).localeCompare(hostName(right));
+    });
+  if (connectedCandidates.length > 0) {
+    return hostName(connectedCandidates[0]);
+  }
+  const localCandidate = candidates.find((host) => isLocalNodeName(hostName(host)));
+  if (localCandidate) {
+    return hostName(localCandidate);
+  }
+  if (candidates.length > 0) {
+    return hostName(candidates[0]);
+  }
+  const anyLocal = hosts.find((host) => isLocalNodeName(hostName(host)));
+  if (anyLocal) {
+    return hostName(anyLocal);
+  }
+  return hosts[0] ? hostName(hosts[0]) : "local-hostd";
+}
+
+function buildNodeInputListId(fieldName) {
+  return `plane-node-options-${fieldName}`;
+}
+
+function NodeNameDatalist({ id, hostdHosts }) {
+  const options = buildHostNodeOptions(hostdHosts);
+  if (options.length === 0) {
+    return null;
+  }
+  return (
+    <datalist id={id}>
+      {options.map((host) => (
+        <option key={hostName(host)} value={hostName(host)}>
+          {hostConnected(host) ? "connected" : "seen"} / {hostRoles(host).join(",") || "no roles"}
+        </option>
+      ))}
+    </datalist>
+  );
+}
+
+function applyLtCypherPresetToForm(form, modelLibraryItems, hostdHosts = []) {
   const modelItem = findLtCypherModelItem(modelLibraryItems);
   const sourcePaths = modelLibraryPaths(modelItem);
-  const fallbackSourcePath = "/mnt/sample-pool/naim/storage/gguf/Qwen/Qwen3.6-35B-A3B/Qwen3.6-35B-A3B-Q8_0.gguf";
-  const sourcePath = String(modelItem?.path || sourcePaths[0] || fallbackSourcePath).trim();
+  const sourcePath = String(modelItem?.path || sourcePaths[0] || form.modelPath || "").trim();
   const sourceFormat = inferModelFormat(modelItem) || "gguf";
   const sourceQuantization = inferModelQuantization(modelItem) || "Q8_0";
+  const executionNode = normalizeNodeName(form.executionNode) || chooseDefaultPlaneNode(hostdHosts, "execution");
+  const storageNode =
+    normalizeNodeName(form.materializationSourceNodeName) ||
+    chooseDefaultPlaneNode(hostdHosts, "storage") ||
+    normalizeNodeName(modelItem?.node_name);
   const appEnv = {
     CYPHER_ACTION_AUDIT_LOG_FILE: "/naim/private/action-audit.log",
     CYPHER_API_BASE: "http://interaction-lt-cypher-ai:18110/v1",
@@ -376,7 +532,7 @@ function applyLtCypherPresetToForm(form, modelLibraryItems) {
     modelPath: sourcePath,
     materializationMode: "prepare_on_worker",
     materializationLocalPath: sourcePath,
-    materializationSourceNodeName: modelItem?.node_name || "store01",
+    materializationSourceNodeName: storageNode,
     materializationSourcePaths: sourcePaths.length > 0 ? sourcePaths : sourcePath ? [sourcePath] : [],
     materializationSourceFormat: sourceFormat,
     materializationSourceQuantization: sourceQuantization,
@@ -385,7 +541,7 @@ function applyLtCypherPresetToForm(form, modelLibraryItems) {
     modelKeepSource: false,
     modelWritebackEnabled: false,
     modelWritebackIfMissing: true,
-    modelWritebackTargetNodeName: modelItem?.node_name || "store01",
+    modelWritebackTargetNodeName: storageNode,
     servedModelName: "qwen3.6-35b-a3b-demoapp",
     servedModelNameManual: true,
     modelTargetFilename: "Qwen3.6-35B-A3B-Q8_0.gguf",
@@ -400,15 +556,15 @@ function applyLtCypherPresetToForm(form, modelLibraryItems) {
     maxModelLen: 8192,
     maxNumSeqs: 4,
     gpuMemoryUtilization: 0.85,
-    executionNode: "buildhost",
-    topologyEnabled: true,
-    topologyNodes: [{ name: "buildhost", executionMode: "mixed", gpuMemoryText: "0=24576,1=24576,2=24576,3=24576" }],
-    inferNode: "buildhost",
-    workerNode: "buildhost",
-    appNode: "buildhost",
-    workerGpuDevice: "0",
-    workerAssignmentsEnabled: true,
-    workerAssignments: [{ node: "buildhost", gpuDevice: "0" }],
+    executionNode,
+    topologyEnabled: false,
+    topologyNodes: [],
+    inferNode: "",
+    workerNode: "",
+    appNode: "",
+    workerGpuDevice: form.workerGpuDevice || "0",
+    workerAssignmentsEnabled: false,
+    workerAssignments: [],
     placementMode: "manual",
     shareMode: "exclusive",
     gpuFraction: 1,
@@ -439,7 +595,7 @@ function applyLtCypherPresetToForm(form, modelLibraryItems) {
         startType: "command",
         startValue: "node market-collector.js",
         envText: renderEnvText(collectorEnv),
-        node: "buildhost",
+        node: "",
         volumeEnabled: true,
       }),
     ],
@@ -591,6 +747,14 @@ export function buildNewPlaneFormState() {
     contextCompressionMode: CONTEXT_COMPRESSION_DEFAULT_MODE,
     contextCompressionTarget: CONTEXT_COMPRESSION_DEFAULT_TARGET,
     contextCompressionMemoryPriority: CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY,
+    voiceListenerEnabled: false,
+    voiceListenerWakePhrase: VOICE_LISTENER_DEFAULT_WAKE_PHRASE,
+    voiceListenerLanguage: VOICE_LISTENER_DEFAULT_LANGUAGE,
+    voiceListenerModelPath: "",
+    voiceListenerModelRef: "",
+    voiceListenerModelNodeName: "",
+    voiceListenerModelPaths: [],
+    voiceListenerModelMountPath: VOICE_LISTENER_DEFAULT_MOUNT_PATH,
     planeMode: "llm",
     protectedPlane: false,
     factorySkillIds: [],
@@ -684,6 +848,18 @@ export function buildNewPlaneFormState() {
   });
 }
 
+export function buildNewPlaneFormStateWithNodes(hostdHosts = []) {
+  const form = buildNewPlaneFormState();
+  const executionNode = chooseDefaultPlaneNode(hostdHosts, "execution");
+  const storageNode = chooseDefaultPlaneNode(hostdHosts, "storage");
+  return {
+    ...form,
+    executionNode,
+    materializationSourceNodeName: storageNode,
+    modelWritebackTargetNodeName: storageNode,
+  };
+}
+
 export function buildPlaneFormStateFromDesiredStateV2(value) {
   const defaults = buildNewPlaneFormState();
   const source = value?.model?.source || {};
@@ -715,6 +891,9 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
   const appHost = value?.placement?.app_host || {};
   const turboquant = value?.features?.turboquant || {};
   const contextCompression = value?.features?.context_compression || {};
+  const voiceListener = value?.features?.voice_listener || {};
+  const voiceListenerModel = voiceListener?.model || {};
+  const voiceListenerModelSource = voiceListenerModel?.source || {};
   const planeName = value?.plane_name || defaults.planeName;
   const servedModelName = value?.model?.served_model_name || deriveServedModelName(planeName);
   const serverName = network.server_name || deriveServerName(planeName);
@@ -749,6 +928,19 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     contextCompressionMemoryPriority:
       contextCompression?.memory_priority ||
       CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY,
+    voiceListenerEnabled: Boolean(voiceListener?.enabled),
+    voiceListenerWakePhrase:
+      voiceListener?.wake_phrase || VOICE_LISTENER_DEFAULT_WAKE_PHRASE,
+    voiceListenerLanguage:
+      voiceListener?.language || VOICE_LISTENER_DEFAULT_LANGUAGE,
+    voiceListenerModelPath: voiceListenerModelSource?.path || "",
+    voiceListenerModelRef: voiceListenerModelSource?.ref || voiceListenerModel?.name || "",
+    voiceListenerModelNodeName: voiceListenerModelSource?.node || "",
+    voiceListenerModelPaths: Array.isArray(voiceListenerModelSource?.paths)
+      ? voiceListenerModelSource.paths
+      : [],
+    voiceListenerModelMountPath:
+      voiceListenerModel?.mount_path || VOICE_LISTENER_DEFAULT_MOUNT_PATH,
     planeMode: value?.plane_mode || defaults.planeMode,
     protectedPlane: Boolean(value?.protected),
     factorySkillIds: Array.isArray(value?.skills?.factory_skill_ids)
@@ -1098,6 +1290,41 @@ export function buildDesiredStateV2FromForm(form) {
         memory_priority: CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY,
       };
     }
+    if (form.voiceListenerEnabled) {
+      const source = {
+        type: "library",
+        path: String(form.voiceListenerModelPath || "").trim(),
+      };
+      if (String(form.voiceListenerModelNodeName || "").trim()) {
+        source.node = String(form.voiceListenerModelNodeName || "").trim();
+      }
+      const sourcePaths = (Array.isArray(form.voiceListenerModelPaths)
+        ? form.voiceListenerModelPaths
+        : [])
+        .map((path) => String(path || "").trim())
+        .filter(Boolean);
+      if (sourcePaths.length > 0) {
+        source.paths = sourcePaths;
+      }
+      features.voice_listener = {
+        enabled: true,
+        wake_phrase:
+          String(form.voiceListenerWakePhrase || "").trim() ||
+          VOICE_LISTENER_DEFAULT_WAKE_PHRASE,
+        language:
+          String(form.voiceListenerLanguage || "").trim() ||
+          VOICE_LISTENER_DEFAULT_LANGUAGE,
+        model: {
+          name: String(form.voiceListenerModelRef || "").trim() || "whisper",
+          source,
+          mount_path:
+            String(form.voiceListenerModelMountPath || "").trim() ||
+            VOICE_LISTENER_DEFAULT_MOUNT_PATH,
+          env: "WHISPER_MODEL_PATH",
+          required: true,
+        },
+      };
+    }
     if (Object.keys(features).length > 0) {
       desiredState.features = features;
     }
@@ -1313,6 +1540,14 @@ export function validatePlaneV2Form(form) {
     }
   }
   if (form?.planeMode === "llm") {
+    if (form?.voiceListenerEnabled) {
+      if (!String(form?.voiceListenerWakePhrase || "").trim()) {
+        errors.push("Voice Listener Wake Phrase is required.");
+      }
+      if (!String(form?.voiceListenerModelPath || "").trim()) {
+        errors.push("Voice Listener requires a Whisper model.");
+      }
+    }
     if (Number(form?.inferReplicas || 0) <= 0) {
       errors.push("Infer replicas must be a positive integer for llm planes.");
     }
@@ -1451,6 +1686,7 @@ export function updatePlaneDialogForm(setDialog, update) {
       ...current,
       form: nextForm,
       text: JSON.stringify(buildDesiredStateV2FromForm(nextForm), null, 2),
+      error: "",
     };
   });
 }
@@ -1590,6 +1826,12 @@ function hostRoles(host) {
   if (host?.role) {
     roles.push(host.role);
   }
+  if (host?.derived_role) {
+    roles.push(host.derived_role);
+  }
+  if (host?.storage_role_enabled) {
+    roles.push("storage");
+  }
   if (host?.is_worker || host?.worker) {
     roles.push("Worker");
   }
@@ -1627,10 +1869,22 @@ function hostConnected(host) {
     return false;
   }
   const state = String(host.state || host.status || host.health || "").toLowerCase();
-  if (["offline", "missing", "stale", "critical", "error"].includes(state)) {
+  const sessionState = String(host.session_state || "").toLowerCase();
+  if (
+    ["offline", "missing", "stale", "critical", "error"].includes(state) ||
+    ["offline", "missing", "stale", "disconnected", "expired"].includes(sessionState)
+  ) {
     return false;
   }
-  return host.connected === true || host.ready === true || state === "connected" || state === "ready" || Boolean(host.last_seen_at || host.updated_at);
+  return (
+    host.connected === true ||
+    host.ready === true ||
+    state === "connected" ||
+    state === "ready" ||
+    state === "online" ||
+    sessionState === "connected" ||
+    Boolean(host.last_seen_at || host.updated_at || host.last_heartbeat_at || host.last_session_at)
+  );
 }
 
 function peerLinkIsDirect(peerLinks, leftNode, rightNode) {
@@ -1653,11 +1907,16 @@ function buildLtCypherPreflight({ form, modelLibraryItems, hostdHosts, peerLinks
   const push = (key, label, passed, detail) => {
     results.push({ key, label, passed, detail });
   };
-  const buildhost = findHost(hostdHosts, "buildhost");
-  const store01 = findHost(hostdHosts, "store01");
+  const executionNode = normalizeNodeName(form.executionNode) || chooseDefaultPlaneNode(hostdHosts, "execution");
   const selectedModel =
     (Array.isArray(modelLibraryItems) ? modelLibraryItems : []).find((item) => item.path === form.modelPath) ||
     findLtCypherModelItem(modelLibraryItems);
+  const sourceNode =
+    normalizeNodeName(selectedModel?.node_name) ||
+    normalizeNodeName(form.materializationSourceNodeName) ||
+    chooseDefaultPlaneNode(hostdHosts, "storage");
+  const executionHost = findHost(hostdHosts, executionNode);
+  const storageHost = findHost(hostdHosts, sourceNode);
   const selectedFormat = inferModelFormat(selectedModel);
   const selectedQuantization = inferModelQuantization(selectedModel);
   const image = String(form.appImage || "").trim();
@@ -1666,34 +1925,36 @@ function buildLtCypherPreflight({ form, modelLibraryItems, hostdHosts, peerLinks
     : "";
   push("controller", "Controller reachable", true, "The operator UI has an active API session.");
   push(
-    "buildhost",
-    "buildhost worker online with 4 GPUs",
-    hostConnected(buildhost) && hostRoles(buildhost).includes("worker") && hostGpuCount(buildhost) >= 4,
-    buildhost
-      ? `state=${buildhost.state || buildhost.status || "seen"}, roles=${hostRoles(buildhost).join(",") || "n/a"}, gpus=${hostGpuCount(buildhost)}`
-      : "buildhost is not present in /api/v1/hostd/hosts",
+    "execution-node",
+    `Execution node ${executionNode} online`,
+    hostConnected(executionHost),
+    executionHost
+      ? `state=${executionHost.state || executionHost.status || "seen"}, roles=${hostRoles(executionHost).join(",") || "n/a"}, gpus=${hostGpuCount(executionHost)}`
+      : `${executionNode} is not present in /api/v1/hostd/hosts`,
   );
   push(
-    "store01",
-    "store01 storage online",
-    hostConnected(store01) && hostRoles(store01).includes("storage"),
-    store01
-      ? `state=${store01.state || store01.status || "seen"}, roles=${hostRoles(store01).join(",") || "n/a"}`
-      : "store01 is not present in /api/v1/hostd/hosts",
+    "storage-node",
+    `Storage node ${sourceNode} online`,
+    hostConnected(storageHost) && hostHasStorageCapability(storageHost),
+    storageHost
+      ? `state=${storageHost.state || storageHost.status || "seen"}, roles=${hostRoles(storageHost).join(",") || "n/a"}`
+      : `${sourceNode} is not present in /api/v1/hostd/hosts`,
   );
   push(
-    "lan",
-    "buildhost <-> store01 LAN direct",
-    peerLinkIsDirect(peerLinks, "buildhost", "store01"),
-    peerLinkIsDirect(peerLinks, "buildhost", "store01")
-      ? "Fresh bidirectional LAN peer link is available."
-      : "No fresh direct peer link in dashboard peer_links.",
+    "placement-link",
+    executionNode === sourceNode ? "Single-node placement" : `${executionNode} <-> ${sourceNode} direct link`,
+    executionNode === sourceNode || peerLinkIsDirect(peerLinks, executionNode, sourceNode),
+    executionNode === sourceNode
+      ? "Model storage and plane runtime are colocated on the same node."
+      : peerLinkIsDirect(peerLinks, executionNode, sourceNode)
+        ? "Fresh bidirectional LAN peer link is available."
+        : "No fresh direct peer link in dashboard peer_links.",
   );
   push(
     "model",
-    "Qwen3.6-35B-A3B Q8 model readable on store01",
+    `Qwen3.6-35B-A3B Q8 model readable on ${sourceNode}`,
     Boolean(selectedModel) &&
-      String(selectedModel?.node_name || form.materializationSourceNodeName || "") === "store01" &&
+      String(selectedModel?.node_name || form.materializationSourceNodeName || "") === sourceNode &&
       selectedFormat === "gguf" &&
       selectedQuantization === "Q8_0" &&
       modelLibraryPaths(selectedModel).length > 0,
@@ -1842,10 +2103,12 @@ export function PlaneV2FormBuilder({
   skillsFactoryGroups = [],
   hostdHosts = [],
   peerLinks = null,
+  showValidation = false,
   onResetLtCypherDeployment,
 }) {
   const form = dialog.form || buildNewPlaneFormState();
-  const validation = validatePlaneV2Form(form);
+  const rawValidation = validatePlaneV2Form(form);
+  const validation = showValidation ? rawValidation : { errors: [], warnings: [] };
   const [ltCypherPreflight, setLtCypherPreflight] = useState(null);
   const [factorySkillFilter, setFactorySkillFilter] = useState("");
   const [knowledgeSelectorOpen, setKnowledgeSelectorOpen] = useState(false);
@@ -1857,6 +2120,9 @@ export function PlaneV2FormBuilder({
   const activeAssignments = workerAssignments.filter(
     (assignment) => String(assignment?.node || "").trim() || String(assignment?.gpuDevice || "").trim(),
   );
+  const nodeOptionsListId = buildNodeInputListId("hostd");
+  const defaultExecutionNode = chooseDefaultPlaneNode(hostdHosts, "execution");
+  const defaultStorageNode = chooseDefaultPlaneNode(hostdHosts, "storage");
   const topologySummary =
     activeTopologyNodes.length > 0
       ? `${activeTopologyNodes.length} node(s), ${activeTopologyNodes.filter((node) => node.executionMode === "worker-only").length} worker-only, ${activeTopologyNodes.filter((node) => node.executionMode === "infer-only").length} infer-only`
@@ -1987,6 +2253,7 @@ export function PlaneV2FormBuilder({
           skillsEnabled: nextPlaneMode === "llm" ? current.skillsEnabled : false,
           browsingEnabled: nextPlaneMode === "llm" ? current.browsingEnabled : false,
           knowledgeEnabled: nextPlaneMode === "llm" ? current.knowledgeEnabled : false,
+          voiceListenerEnabled: nextPlaneMode === "llm" ? current.voiceListenerEnabled : false,
           browserSessionEnabled:
             nextPlaneMode === "llm" ? current.browserSessionEnabled : false,
         });
@@ -2111,6 +2378,17 @@ export function PlaneV2FormBuilder({
     });
   }
 
+  function selectVoiceListenerModel(item) {
+    updatePlaneDialogForm(setDialog, (current) => ({
+      ...current,
+      voiceListenerModelPath: item?.path || "",
+      voiceListenerModelRef: item?.model_id || item?.name || item?.path || "whisper",
+      voiceListenerModelNodeName: item?.node_name || "",
+      voiceListenerModelPaths: Array.isArray(item?.paths) ? item.paths : [],
+      voiceListenerModelMountPath: whisperModelMountPath(item),
+    }));
+  }
+
   function updateTopologyNodes(update) {
     updatePlaneDialogForm(setDialog, (current) => ({
       ...current,
@@ -2130,7 +2408,7 @@ export function PlaneV2FormBuilder({
   function enableSingleHostLayout() {
     updatePlaneDialogForm(setDialog, (current) => ({
       ...current,
-      executionNode: "local-hostd",
+      executionNode: chooseDefaultPlaneNode(hostdHosts, "execution"),
       topologyEnabled: false,
       topologyNodes: [],
       inferNode: "",
@@ -2206,7 +2484,7 @@ export function PlaneV2FormBuilder({
 
   function applyLtCypherPreset() {
     updatePlaneDialogForm(setDialog, (current) =>
-      applyLtCypherPresetToForm(current, modelLibraryItems),
+      applyLtCypherPresetToForm(current, modelLibraryItems, hostdHosts),
     );
     setLtCypherPreflight(null);
   }
@@ -2246,6 +2524,8 @@ export function PlaneV2FormBuilder({
   );
   const factoryGroupTree = buildSkillsFactoryGroupTree(skillsFactoryItems, skillsFactoryGroups);
   const factoryTreePaths = collectSkillsFactoryTreePaths(factoryGroupTree);
+  const whisperModelLibraryItems = (Array.isArray(modelLibraryItems) ? modelLibraryItems : [])
+    .filter(isWhisperModelLibraryItem);
   const expandedFactoryGroupPathSet = new Set(expandedFactoryGroupPaths);
 
   function renderFactoryGroupNode(node) {
@@ -2316,14 +2596,39 @@ export function PlaneV2FormBuilder({
 
   return (
     <div className="plane-form-builder">
+      <NodeNameDatalist id={nodeOptionsListId} hostdHosts={hostdHosts} />
       <div className="plane-form-toggle">
         <div className="plane-form-section-header">
-          <InfoLabel info="Fill the form for the UI-only DemoExchange DemoApp deployment flow. The preset uses store01 as model source, buildhost as worker, Harbor image contract, and root ingress mode.">
-            Deploy preset
+          <InfoLabel info="Fill the form for the UI-only DemoExchange DemoApp deployment flow. The preset uses the selected Model Library artifact node and the connected local node by default. Network layouts remain editable in the placement section.">
+            DemoExchange preset
           </InfoLabel>
           <p className="plane-form-section-copy">
-            Use this for a clean lt-cypher-ai run: Qwen3.6-35B-A3B Q8 from store01, buildhost GPU 0, app on 127.0.0.1:18110, public base path /.
+            Uses Model Library Qwen3.6-35B-A3B Q8 when present, storage node {defaultStorageNode}, execution node {defaultExecutionNode}, app on 127.0.0.1:18110, public base path /.
           </p>
+        </div>
+        <div className="plane-form-grid">
+          <label className="field-label">
+            <InfoLabel info={FIELD_INFO.sourceStorageNode}>Storage node</InfoLabel>
+            <input
+              className={inputClassName(
+                Boolean(fieldError("Source storage node is required for worker model preparation")),
+              )}
+              list={nodeOptionsListId}
+              value={form.materializationSourceNodeName}
+              onChange={bindText("materializationSourceNodeName")}
+              placeholder={defaultStorageNode}
+            />
+          </label>
+          <label className="field-label">
+            <InfoLabel info={FIELD_INFO.executionNode}>Execution node</InfoLabel>
+            <input
+              className={inputClassName(Boolean(fieldError("Execution node is required.")))}
+              list={nodeOptionsListId}
+              value={form.executionNode}
+              onChange={bindText("executionNode")}
+              placeholder={defaultExecutionNode}
+            />
+          </label>
         </div>
         <SectionActions>
           <button className="ghost-button" type="button" onClick={applyLtCypherPreset}>
@@ -2343,8 +2648,8 @@ export function PlaneV2FormBuilder({
           ) : null}
         </SectionActions>
         {ltCypherPreflight ? (
-          <div className="model-library-picker">
-            <div className="model-library-picker-head">
+          <div className="model-library-picker preset-preflight">
+            <div className="model-library-picker-head preset-preflight-head">
               <div>Check</div>
               <div>Status</div>
               <div>Detail</div>
@@ -2352,7 +2657,7 @@ export function PlaneV2FormBuilder({
             <div className="model-library-picker-body">
               {ltCypherPreflight.map((item) => (
                 <div
-                  className={`model-library-picker-row${item.passed ? " is-selected" : ""}`}
+                  className={`model-library-picker-row preset-preflight-row${item.passed ? " is-selected" : ""}`}
                   key={item.key}
                 >
                   <strong>{item.label}</strong>
@@ -2434,6 +2739,14 @@ export function PlaneV2FormBuilder({
           disabled={form.planeMode !== "llm"}
           disabledLabel="LLM only"
           onToggle={toggleFeature("turboquantEnabled")}
+        />
+        <FeatureToggle
+          title="Voice Listener"
+          info={FIELD_INFO.voiceListenerEnabled}
+          active={form.planeMode === "llm" && form.voiceListenerEnabled}
+          disabled={form.planeMode !== "llm"}
+          disabledLabel="LLM only"
+          onToggle={toggleFeature("voiceListenerEnabled")}
         />
         <FeatureToggle
           title="App"
@@ -3009,6 +3322,7 @@ export function PlaneV2FormBuilder({
                           className={inputClassName(
                             Boolean(fieldError("Source storage node is required for worker model preparation")),
                           )}
+                          list={nodeOptionsListId}
                           value={form.materializationSourceNodeName}
                           onChange={bindText("materializationSourceNodeName")}
                         />
@@ -3096,6 +3410,7 @@ export function PlaneV2FormBuilder({
                       <span className="field-label-title">Writeback target node</span>
                       <input
                         className="text-input"
+                        list={nodeOptionsListId}
                         value={form.modelWritebackTargetNodeName}
                         onChange={bindText("modelWritebackTargetNodeName")}
                         placeholder="Defaults to source storage node"
@@ -3195,6 +3510,7 @@ export function PlaneV2FormBuilder({
             <InfoLabel info={FIELD_INFO.executionNode}>Execution node</InfoLabel>
             <input
               className={inputClassName(Boolean(fieldError("Execution node is required.")))}
+              list={nodeOptionsListId}
               value={form.executionNode}
               onChange={bindText("executionNode")}
             />
