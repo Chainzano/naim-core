@@ -5,12 +5,12 @@
   "model": {
     "source": {
       "type": "local",
-      "path": "/mnt/demo-volume/models/gguf/Qwen/Qwen3.5-9B-Q4_K_M.gguf",
+      "path": "/models/gguf/Qwen/Qwen3.5-9B-Q4_K_M.gguf",
       "ref": "Qwen/Qwen3.5-9B"
     },
     "materialization": {
       "mode": "reference",
-      "local_path": "/mnt/demo-volume/models/gguf/Qwen/Qwen3.5-9B-Q4_K_M.gguf"
+      "local_path": "/models/gguf/Qwen/Qwen3.5-9B-Q4_K_M.gguf"
     },
     "served_model_name": "qwen3.5-9b-app"
   },

@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT_DIR/build/local-debug}"
-MODEL_PATH="${MODEL_PATH:-/mnt/demo-volume/models/gguf/Qwen/Qwen3.5-9B/Qwen3.5-9B-Q4_K_M.gguf}"
+MODEL_PATH="${MODEL_PATH:-}"
 SERVED_MODEL="${SERVED_MODEL:-qwen3.5-9b-q4km-rpc}"
 THREADS="${THREADS:-8}"
 CTX_SIZE="${CTX_SIZE:-8192}"
@@ -39,6 +39,11 @@ WORKER_BIN="$BUILD_DIR/naim-workerd"
 INFER_BIN="$BUILD_DIR/naim-inferctl"
 BENCH_BIN="$ROOT_DIR/scripts/benchmark-openai-multi-base.sh"
 DEVTOOL_BIN="$ROOT_DIR/scripts/naim-devtool.sh"
+
+if [[ -z "$MODEL_PATH" ]]; then
+  echo "MODEL_PATH must point to a GGUF model artifact" >&2
+  exit 2
+fi
 
 cleanup() {
   set +e
