@@ -4,10 +4,14 @@ set -euo pipefail
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "${script_dir}/.." && pwd)"
 
+default_remote_base() {
+  printf '%s\n' "/tmp/naim-dev-sandboxes/${USER:-operator}"
+}
+
 remote_host="${NAIM_BUILDHOST_HOST:-operator@192.0.2.81}"
 remote_port="${NAIM_BUILDHOST_PORT:-2222}"
 sandbox_name="${NAIM_BUILDHOST_SANDBOX_NAME:-naim-node-dev}"
-remote_base="${NAIM_BUILDHOST_SANDBOX_BASE:-/tmp/naim-dev-sandboxes/${USER:-operator}}"
+remote_base="${NAIM_BUILDHOST_SANDBOX_BASE:-$(default_remote_base)}"
 remote_root="${NAIM_BUILDHOST_SANDBOX_ROOT:-${remote_base}/${sandbox_name}}"
 remote_repo="${remote_root}/repo"
 remote_build_root="${remote_root}/build-root"
