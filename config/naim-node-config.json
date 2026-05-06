@@ -1,6 +1,6 @@
 {
   "paths": {
-    "storage_root": "/mnt/demo-volume/naim",
+    "storage_root": "/var/lib/naim/storage",
     "model_cache_root": "/var/lib/naim/models"
   }
 }

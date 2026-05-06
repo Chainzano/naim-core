@@ -89,9 +89,9 @@ echo "[live-storage] hostd apply on node-a and node-b as root"
 run_hostd_apply_as_root "'${build_dir}/naim-hostd' apply-next-assignment --db '${db_path}' --node node-a --runtime-root '${runtime_root}' --state-root '${state_root}' --compose-mode skip >/dev/null"
 run_hostd_apply_as_root "'${build_dir}/naim-hostd' apply-next-assignment --db '${db_path}' --node node-b --runtime-root '${runtime_root}' --state-root '${state_root}' --compose-mode skip >/dev/null"
 
-shared_a="${runtime_root}/mnt/demo-volume/naim/disks/planes/storage-v2/shared"
-private_worker_a="${runtime_root}/nodes/node-a/mnt/demo-volume/naim/disks/instances/worker-storage-v2-a/private"
-private_worker_b="${runtime_root}/nodes/node-b/mnt/demo-volume/naim/disks/instances/worker-storage-v2-b/private"
+shared_a="${runtime_root}/tmp/naim/disks/planes/storage-v2/shared"
+private_worker_a="${runtime_root}/nodes/node-a/tmp/naim/disks/instances/worker-storage-v2-a/private"
+private_worker_b="${runtime_root}/nodes/node-b/tmp/naim/disks/instances/worker-storage-v2-b/private"
 
 echo "[live-storage] verify mounted runtime state"
 "${build_dir}/naim-controller" show-disk-state --db "${db_path}" | grep -F "disk=plane-storage-v2-shared kind=plane-shared node=node-a" | grep -F "realized_state=mounted" >/dev/null
@@ -134,7 +134,7 @@ naim_live_write_compute_state "${renamed_state_path}" storage-v2-renamed 1
 naim_live_apply_v2_state "${build_dir}" "${db_path}" "${artifacts_root}" "${renamed_state_path}"
 run_hostd_apply_as_root "'${build_dir}/naim-hostd' apply-next-assignment --db '${db_path}' --node node-a --runtime-root '${runtime_root}' --state-root '${state_root}' --compose-mode skip >/dev/null"
 "${build_dir}/naim-controller" show-disk-state --db "${db_path}" | grep -F "disk=plane-storage-v2-renamed-shared" | grep -F "realized_state=mounted" >/dev/null
-shared_renamed="${runtime_root}/mnt/demo-volume/naim/disks/planes/storage-v2-renamed/shared"
+shared_renamed="${runtime_root}/tmp/naim/disks/planes/storage-v2-renamed/shared"
 if run_as_root "mountpoint -q '${shared_a}'"; then
   echo "live-storage: expected old shared mount to be removed" >&2
   exit 1
