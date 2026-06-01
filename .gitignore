@@ -80,3 +80,8 @@ vcpkg_installed/
 Testing/
 .cache/
 .qtcreator/
+
+# configured files
+runtime/base/Dockerfile
+runtime/infer/Dockerfile
+runtime/worker/Dockerfile

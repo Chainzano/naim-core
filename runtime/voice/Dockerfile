@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=nvidia/cuda:13.0.1-runtime-ubuntu24.04
+ARG BASE_IMAGE=naim/base-runtime:dev
 FROM ${BASE_IMAGE}
 
 ENV HOST=0.0.0.0 \

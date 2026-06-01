@@ -25,7 +25,7 @@ node_name="local-hostd"
 with_web_ui="no"
 skip_prereqs="no"
 skip_image_build="no"
-enable_cuda="${NAIM_ENABLE_CUDA:-ON}"
+enable_cuda="${NAIM_ENABLE_CUDA:-OFF}"
 
 normalize_on_off() {
   case "${1:-}" in
