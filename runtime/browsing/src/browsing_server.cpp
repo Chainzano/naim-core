@@ -262,6 +262,104 @@ std::string NormalizeWhitespace(std::string text) {
   return TrimCopy(text);
 }
 
+bool StartsWithTagNameAt(const std::string& html, std::size_t pos, const std::string& tag) {
+  if (pos + tag.size() > html.size()) {
+    return false;
+  }
+  for (std::size_t index = 0; index < tag.size(); ++index) {
+    const unsigned char left = static_cast<unsigned char>(html[pos + index]);
+    const unsigned char right = static_cast<unsigned char>(tag[index]);
+    if (std::tolower(left) != std::tolower(right)) {
+      return false;
+    }
+  }
+  const std::size_t after = pos + tag.size();
+  if (after >= html.size()) {
+    return true;
+  }
+  const unsigned char next = static_cast<unsigned char>(html[after]);
+  return std::isspace(next) || next == '>' || next == '/';
+}
+
+std::optional<std::string> OpeningTagNameAt(const std::string& html, std::size_t pos) {
+  if (pos >= html.size() || html[pos] != '<') {
+    return std::nullopt;
+  }
+  std::size_t cursor = pos + 1;
+  if (cursor < html.size() && (html[cursor] == '/' || html[cursor] == '!' || html[cursor] == '?')) {
+    return std::nullopt;
+  }
+  while (cursor < html.size() && std::isspace(static_cast<unsigned char>(html[cursor]))) {
+    ++cursor;
+  }
+  const std::size_t name_start = cursor;
+  while (cursor < html.size()) {
+    const unsigned char ch = static_cast<unsigned char>(html[cursor]);
+    if (!std::isalnum(ch) && ch != '-' && ch != ':') {
+      break;
+    }
+    ++cursor;
+  }
+  if (cursor == name_start) {
+    return std::nullopt;
+  }
+  std::string tag = html.substr(name_start, cursor - name_start);
+  std::transform(
+      tag.begin(),
+      tag.end(),
+      tag.begin(),
+      [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  return tag;
+}
+
+bool IsBlockedHtmlTag(const std::string& tag) {
+  static const std::unordered_set<std::string> kBlockedTags = {
+      "script", "style", "iframe", "noscript", "svg", "form", "head"};
+  return kBlockedTags.count(tag) > 0;
+}
+
+std::string RemoveActiveHtmlBlocks(const std::string& html) {
+  std::string output;
+  output.reserve(html.size());
+  std::size_t pos = 0;
+  while (pos < html.size()) {
+    if (html.compare(pos, 4, "<!--") == 0) {
+      const std::size_t end = html.find("-->", pos + 4);
+      output.push_back(' ');
+      pos = end == std::string::npos ? html.size() : end + 3;
+      continue;
+    }
+    if (html[pos] != '<') {
+      output.push_back(html[pos]);
+      ++pos;
+      continue;
+    }
+    const auto tag = OpeningTagNameAt(html, pos);
+    if (!tag.has_value() || !IsBlockedHtmlTag(*tag)) {
+      output.push_back(html[pos]);
+      ++pos;
+      continue;
+    }
+    std::size_t search_from = pos + 1;
+    std::size_t end = std::string::npos;
+    while (search_from < html.size()) {
+      const std::size_t close = html.find("</", search_from);
+      if (close == std::string::npos) {
+        break;
+      }
+      if (StartsWithTagNameAt(html, close + 2, *tag)) {
+        const std::size_t close_end = html.find('>', close + 2 + tag->size());
+        end = close_end == std::string::npos ? html.size() : close_end + 1;
+        break;
+      }
+      search_from = close + 2;
+    }
+    output.push_back(' ');
+    pos = end == std::string::npos ? html.size() : end;
+  }
+  return output;
+}
+
 std::string TruncateText(const std::string& value, std::size_t limit);
 bool ContainsAnySubstring(
     const std::string& haystack,
@@ -441,23 +539,10 @@ std::string ExtractTitle(const std::string& html) {
 }
 
 std::string StripActiveHtml(const std::string& html) {
-  std::string sanitized = html;
-  const std::vector<std::regex> block_patterns = {
-      std::regex(R"(<!--.*?-->)", std::regex::icase | std::regex::extended),
-      std::regex(R"(<script[\s\S]*?</script>)", std::regex::icase),
-      std::regex(R"(<style[\s\S]*?</style>)", std::regex::icase),
-      std::regex(R"(<iframe[\s\S]*?</iframe>)", std::regex::icase),
-      std::regex(R"(<noscript[\s\S]*?</noscript>)", std::regex::icase),
-      std::regex(R"(<svg[\s\S]*?</svg>)", std::regex::icase),
-      std::regex(R"(<form[\s\S]*?</form>)", std::regex::icase),
-      std::regex(R"(<head[\s\S]*?</head>)", std::regex::icase),
-  };
-  for (const auto& pattern : block_patterns) {
-    sanitized = std::regex_replace(sanitized, pattern, " ");
-  }
+  std::string sanitized = RemoveActiveHtmlBlocks(html);
   sanitized = std::regex_replace(
       sanitized,
-      std::regex(R"(<[^>]*(display\s*:\s*none|visibility\s*:\s*hidden|hidden)[^>]*>[\s\S]*?</[^>]+>)",
+      std::regex(R"(<[^>]*(display\s*:\s*none|visibility\s*:\s*hidden|hidden)[^>]*>)",
                  std::regex::icase),
       " ");
   sanitized = std::regex_replace(

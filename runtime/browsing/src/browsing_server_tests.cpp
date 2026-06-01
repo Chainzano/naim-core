@@ -311,6 +311,30 @@ void TestFetchSanitization() {
       "fetch sanitizer should flag prompt injection heuristics");
 }
 
+void TestFetchSanitizationHandlesLargeActiveBlocks() {
+  naim::browsing::BrowsingPolicy policy;
+  std::string large_html =
+      R"(<html><head><title>Large Page</title><style>)" +
+      std::string(70000, 'a') +
+      R"(</style></head><body><script>)" +
+      std::string(70000, 'b') +
+      R"(</script><main><h1>Visible Chainzano Content</h1><p>Decentralized AI infrastructure.</p></main></body></html>)";
+  const auto fetched = naim::browsing::BrowsingServer::SanitizeFetchedDocument(
+      "https://registry.example.org",
+      "https://registry.example.org",
+      "text/html; charset=utf-8",
+      large_html,
+      policy);
+  Expect(fetched.title.has_value() && *fetched.title == "Large Page", "large fetch title mismatch");
+  Expect(
+      fetched.visible_text.find("Visible Chainzano Content") != std::string::npos,
+      "large fetch should retain visible content");
+  Expect(
+      fetched.visible_text.find(std::string(16, 'a')) == std::string::npos &&
+          fetched.visible_text.find(std::string(16, 'b')) == std::string::npos,
+      "large fetch should remove active style and script blocks");
+}
+
 void TestSessionCleanupAndAuditLog() {
   TempDir temp_dir;
 
@@ -464,6 +488,7 @@ int browsing_server_tests() {
   TestCanonicalFearGreedDiscoveryResult();
   TestTickerNormalizationAvoidsAmbiguousResults();
   TestFetchSanitization();
+  TestFetchSanitizationHandlesLargeActiveBlocks();
   TestSessionCleanupAndAuditLog();
   TestUnsupportedBrowserActionFailsSafely();
   TestWebGatewayDisabledContextDefaults();
