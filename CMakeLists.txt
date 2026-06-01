@@ -913,7 +913,7 @@ endif()
   target_link_libraries(naim-node PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
   target_link_libraries(naim-hostd PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
 
-  if(NAIM_ENABLE_VOICE_MODULE)
+  if(NAIM_ENABLE_VOICE_MODULE AND NOT NAIM_ENABLE_VULKAN AND NOT NAIM_ENABLE_ROCM)
     set(NAIM_WHISPER_CPP_GIT_TAG "v1.8.1" CACHE STRING
         "Pinned whisper.cpp release used for the NAIM voice-module runtime")
     set(NAIM_CPP_HTTPLIB_GIT_TAG "v0.26.0" CACHE STRING
