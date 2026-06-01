@@ -126,6 +126,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   set(LLAMA_BUILD_TOOLS ON CACHE BOOL "" FORCE)
   set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(LLAMA_BUILD_SERVER ON CACHE BOOL "" FORCE)
+  set(LLAMA_BUILD_UI OFF CACHE BOOL "" FORCE)
   set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
   set(LLAMA_USE_SYSTEM_GGML OFF CACHE BOOL "" FORCE)
   set(GGML_RPC ON CACHE BOOL "" FORCE)
@@ -886,20 +887,11 @@ if(NOT WIN32)
       nlohmann_json::nlohmann_json
   )
 
-# tm swith bettwin turboquant and general llama
-if(NAIM_LLAMA_CPP_SOURCE_DIR AND EXISTS "${NAIM_LLAMA_CPP_SOURCE_DIR}/CMakeLists.txt")
-  target_link_libraries(
-    naim-workerd
-    PRIVATE
-      common # llama common library
-  )
-else()
   target_link_libraries(
     naim-workerd
     PRIVATE
       llama-common # llama common library
   )
-endif()
 
   naim_enable_strict_warnings(naim-workerd)
 
@@ -936,6 +928,14 @@ endif()
     endif()
     if(CMAKE_CXX_COMPILER)
       list(APPEND _naim_voice_module_cmake_args "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}")
+    endif()
+    if(CMAKE_C_COMPILER_LAUNCHER)
+      list(APPEND _naim_voice_module_cmake_args
+           "-DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}")
+    endif()
+    if(CMAKE_CXX_COMPILER_LAUNCHER)
+      list(APPEND _naim_voice_module_cmake_args
+           "-DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}")
     endif()
     if(CUDAToolkit_ROOT)
       list(APPEND _naim_voice_module_cmake_args "-DCUDAToolkit_ROOT=${CUDAToolkit_ROOT}")

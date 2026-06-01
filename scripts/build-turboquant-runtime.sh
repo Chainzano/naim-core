@@ -12,16 +12,33 @@ thetom_ref="${NAIM_TURBOQUANT_LLAMA_REF:-9e3fb40e8bc0f873ad4d3d8329b17dacff28e4c
 source_dir="${NAIM_TURBOQUANT_LLAMA_SOURCE_DIR:-${repo_root}/var/turboquant/llama-cpp-turboquant}"
 build_root="${NAIM_TURBOQUANT_BUILD_ROOT:-${repo_root}/build-turboquant}"
 jobs="${NAIM_TURBOQUANT_BUILD_JOBS:-6}"
+source_prepared="${NAIM_TURBOQUANT_LLAMA_SOURCE_DIR_PREPARED:-0}"
 
-if [[ ! -d "${source_dir}/.git" ]]; then
-  mkdir -p "$(dirname -- "${source_dir}")"
-  git clone "${thetom_repo}" "${source_dir}"
+if [[ -z "${NAIM_TURBOQUANT_LLAMA_SOURCE_DIR:-}" ]]; then
+  default_mirror="/mnt/demo-volume/naim/deps/src/llama-cpp-turboquant/${thetom_ref}"
+  if [[ -d "${default_mirror}/.git" && -f "${default_mirror}/CMakeLists.txt" ]]; then
+    source_dir="${default_mirror}"
+    source_prepared="1"
+  fi
 fi
 
-git -C "${source_dir}" fetch --tags origin
-git -C "${source_dir}" checkout --detach "${thetom_ref}"
+if [[ "${source_prepared}" == "1" ]]; then
+  if [[ ! -d "${source_dir}/.git" || ! -f "${source_dir}/CMakeLists.txt" ]]; then
+    echo "error: prepared TurboQuant source is invalid: ${source_dir}" >&2
+    exit 1
+  fi
+else
+  if [[ ! -d "${source_dir}/.git" ]]; then
+    mkdir -p "$(dirname -- "${source_dir}")"
+    git clone "${thetom_repo}" "${source_dir}"
+  fi
+
+  git -C "${source_dir}" fetch --tags origin
+  git -C "${source_dir}" checkout --detach "${thetom_ref}"
+fi
 
 export NAIM_BUILD_ROOT="${build_root}"
+export NAIM_LLAMA_CPP_SOURCE_DIR="${source_dir}"
 export NAIM_CMAKE_ARGS="${NAIM_CMAKE_ARGS:-} -DNAIM_LLAMA_CPP_SOURCE_DIR=${source_dir}"
 turboquant_build_dir="${build_root}/${TARGET_OS}/${TARGET_ARCH}"
 

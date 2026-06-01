@@ -319,7 +319,11 @@ if [[ -n "${NAIM_LLAMA_CPP_SOURCE_DIR}" ]]; then
   cmake_args+=("-DNAIM_LLAMA_CPP_SOURCE_DIR=${NAIM_LLAMA_CPP_SOURCE_DIR}")
 fi
 
+cmake_args+=("-DCMAKE_C_COMPILER_LAUNCHER=${compiler_cache_launcher}")
 cmake_args+=("-DCMAKE_CXX_COMPILER_LAUNCHER=${compiler_cache_launcher}")
+if [[ -n "${compiler_cache_launcher}" ]]; then
+  cmake_args+=("-DCCACHE_ENABLED=OFF")
+fi
 if [[ "${NAIM_ENABLE_CUDA}" == "ON" ]]; then
   cmake_args+=("-DCUDAToolkit_ROOT=${cuda_root}")
   cmake_args+=("-DCMAKE_CUDA_COMPILER=${cuda_nvcc}")
@@ -348,5 +352,26 @@ fi
   cd "${REPO_DIR}"
   "${cmake_exe}" "${cmake_args[@]}"
 )
+
+expect_cache_value() {
+  local key="$1"
+  local expected="$2"
+  local actual=""
+
+  actual="$(grep -E "^${key}:[^=]+=" "${cache_path}" | tail -n 1 | sed 's/^[^=]*=//' || true)"
+  if [[ "${actual}" != "${expected}" ]]; then
+    echo "[cmake] ${key} cache mismatch: expected '${expected}', got '${actual}'" >&2
+    return 1
+  fi
+}
+
+expect_cache_value "NAIM_ENABLE_CUDA" "${NAIM_ENABLE_CUDA}"
+if [[ "${NAIM_ENABLE_CUDA}" == "ON" ]]; then
+  expect_cache_value "NAIM_CUDA_ARCHITECTURES" "${NAIM_CUDA_ARCHITECTURES}"
+  expect_cache_value "NAIM_CUDA_NVCC_JOBS" "${NAIM_CUDA_NVCC_JOBS}"
+fi
+if [[ -n "${NAIM_LLAMA_CPP_SOURCE_DIR}" ]]; then
+  expect_cache_value "NAIM_LLAMA_CPP_SOURCE_DIR" "${NAIM_LLAMA_CPP_SOURCE_DIR}"
+fi
 
 echo "${BUILD_DIR}"
