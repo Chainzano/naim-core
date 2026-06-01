@@ -267,6 +267,7 @@ target_link_libraries(
   Threads::Threads
   nlohmann_json::nlohmann_json
   OpenSSL::Crypto
+  ${NAIM_EXTRA_DEPENDS_LIB}
 )
 
 # Conditional ZSTD linking

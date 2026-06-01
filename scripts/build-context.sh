@@ -192,7 +192,7 @@ naim_resolve_build_context() {
   local -a target_args=()
   local -a positional_args=()
 
-  enable_cuda="$(naim_normalize_on_off "${NAIM_ENABLE_CUDA:-ON}")"
+  enable_cuda="$(naim_normalize_on_off "${NAIM_ENABLE_CUDA:-OFF}")"
 
   while [[ $# -gt 0 ]]; do
     case "${1}" in

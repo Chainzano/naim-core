@@ -1,10 +1,14 @@
 #include "worker_config_loader.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string>
 
+#include <cstdio>
 
 namespace naim::worker {
 
