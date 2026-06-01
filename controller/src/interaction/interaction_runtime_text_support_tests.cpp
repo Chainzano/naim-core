@@ -43,15 +43,9 @@ void TestIsTimeoutLikeErrorMatchesCaseInsensitiveTimeouts() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestTrimCopyRemovesOuterWhitespace();
-    TestIsBlankUsesTrimmedView();
-    TestIsTimeoutLikeErrorMatchesCaseInsensitiveTimeouts();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_runtime_text_support_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_runtime_text_support_tests() {
+  TestTrimCopyRemovesOuterWhitespace();
+  TestIsBlankUsesTrimmedView();
+  TestIsTimeoutLikeErrorMatchesCaseInsensitiveTimeouts();
+  return 0;
 }

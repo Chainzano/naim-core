@@ -59,14 +59,8 @@ void TestBuildDisablesThinkingForContinuationTurn() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestBuildAddsAssistantContextAndContinuationPrompt();
-    TestBuildDisablesThinkingForContinuationTurn();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_continuation_payload_builder_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_continuation_payload_builder_tests() {
+  TestBuildAddsAssistantContextAndContinuationPrompt();
+  TestBuildDisablesThinkingForContinuationTurn();
+  return 0;
 }

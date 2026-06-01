@@ -29,8 +29,7 @@ void ExpectInvalid(const json& body, const std::string& name) {
 
 }  // namespace
 
-int main() {
-  try {
+int plane_desired_state_request_parser_tests() {
     PlaneDesiredStateRequestParser parser;
 
     {
@@ -89,8 +88,5 @@ int main() {
         "non-object-v2-payload");
 
     return 0;
-  } catch (const std::exception& ex) {
-    std::cerr << "plane_desired_state_request_parser_tests failed: " << ex.what() << '\n';
-    return 1;
-  }
+
 }

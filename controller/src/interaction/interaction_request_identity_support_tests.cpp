@@ -34,14 +34,8 @@ void TestSessionIdsUseSessPrefixAndStayUnique() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestRequestIdsUseReqPrefixAndStayUnique();
-    TestSessionIdsUseSessPrefixAndStayUnique();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_request_identity_support_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_request_identity_support_tests() {
+  TestRequestIdsUseReqPrefixAndStayUnique();
+  TestSessionIdsUseSessPrefixAndStayUnique();
+  return 0;
 }

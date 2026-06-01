@@ -326,7 +326,7 @@ void TestPlaneScopedClientSyncRequestAddsPlane() {
 
 }  // namespace
 
-int main() {
+int knowledge_vault_service_tests() {
   TestStatusUsesApplyStateWhileApplyIsPending();
   TestStatusReportsApplyFailureWithoutExtraRequests();
   TestReadyStatusUsesCacheWithoutExtraRequests();

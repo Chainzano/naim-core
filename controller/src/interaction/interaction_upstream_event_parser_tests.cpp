@@ -55,15 +55,9 @@ void TestConsumesSseFrame() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestDecodesChunkedBody();
-    TestExtractsUsageAndFinishReasonDefaults();
-    TestConsumesSseFrame();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_upstream_event_parser_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_upstream_event_parser_tests() {
+  TestDecodesChunkedBody();
+  TestExtractsUsageAndFinishReasonDefaults();
+  TestConsumesSseFrame();
+  return 0;
 }

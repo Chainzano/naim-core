@@ -14,7 +14,7 @@ void Expect(bool condition, const std::string& message) {
 
 }  // namespace
 
-int main() {
+int knowledge_contract_tests() {
   naim::knowledge::KnowledgeBlock block;
   block.block_id = "blk_test";
   block.knowledge_id = "knowledge.test";

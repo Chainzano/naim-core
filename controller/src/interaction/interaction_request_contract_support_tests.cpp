@@ -133,18 +133,12 @@ void TestBuildsHostdProxyTransportMetadata() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestParsesTrimmedPublicSessionId();
-    TestDetectsUnsupportedField();
-    TestBuildsDefaultBrowsingSummary();
-    TestParsesStreamPlaneNameAndHeaders();
-    TestBuildsContractMetadataPreferringRuntimeIdentity();
-    TestBuildsHostdProxyTransportMetadata();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_request_contract_support_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_request_contract_support_tests() {
+  TestParsesTrimmedPublicSessionId();
+  TestDetectsUnsupportedField();
+  TestBuildsDefaultBrowsingSummary();
+  TestParsesStreamPlaneNameAndHeaders();
+  TestBuildsContractMetadataPreferringRuntimeIdentity();
+  TestBuildsHostdProxyTransportMetadata();
+  return 0;
 }

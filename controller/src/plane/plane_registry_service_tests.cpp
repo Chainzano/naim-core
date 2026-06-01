@@ -39,52 +39,52 @@ json FindPlaneItem(const json& payload, const std::string& plane_name) {
 }
 
 class TestPlaneLifecycleSupport final : public naim::controller::PlaneLifecycleSupport {
- public:
+public:
   void PrepareDesiredState(
-      naim::ControllerStore&,
-      naim::DesiredState*) const override {}
+    naim::ControllerStore&,
+    naim::DesiredState*) const override {}
 
   void AppendPlaneEvent(
-      naim::ControllerStore&,
-      const std::string&,
-      const std::string&,
-      const nlohmann::json&,
-      const std::string&) const override {}
+    naim::ControllerStore&,
+    const std::string&,
+    const std::string&,
+    const nlohmann::json&,
+    const std::string&) const override {}
 
   bool CanFinalizeDeletedPlane(
-      naim::ControllerStore&,
-      const std::string&) const override {
+    naim::ControllerStore&,
+    const std::string&) const override {
     return false;
   }
 
   std::optional<naim::HostAssignment> FindLatestHostAssignmentForPlane(
-      const std::vector<naim::HostAssignment>&,
-      const std::string&) const override {
+    const std::vector<naim::HostAssignment>&,
+    const std::string&) const override {
     return std::nullopt;
   }
 
   std::vector<naim::HostAssignment> BuildStartAssignments(
-      const naim::DesiredState&,
-      const std::string&,
-      int,
-      const std::vector<naim::NodeAvailabilityOverride>&,
-      const std::vector<naim::HostObservation>&,
-      const naim::SchedulingPolicyReport&) const override {
+    const naim::DesiredState&,
+    const std::string&,
+    int,
+    const std::vector<naim::NodeAvailabilityOverride>&,
+    const std::vector<naim::HostObservation>&,
+    const naim::SchedulingPolicyReport&) const override {
     return {};
   }
 
   std::vector<naim::HostAssignment> BuildStopAssignments(
-      const naim::DesiredState&,
-      int,
-      const std::string&,
-      const std::vector<naim::NodeAvailabilityOverride>&) const override {
+    const naim::DesiredState&,
+    int,
+    const std::string&,
+    const std::vector<naim::NodeAvailabilityOverride>&) const override {
     return {};
   }
 
   std::vector<naim::HostAssignment> BuildDeleteAssignments(
-      const naim::DesiredState&,
-      int,
-      const std::string&) const override {
+    const naim::DesiredState&,
+    int,
+    const std::string&) const override {
     return {};
   }
 
@@ -92,24 +92,24 @@ class TestPlaneLifecycleSupport final : public naim::controller::PlaneLifecycleS
 };
 
 class TestPlaneRegistryQuerySupport final
-    : public naim::controller::PlaneRegistryQuerySupport {
- public:
+  : public naim::controller::PlaneRegistryQuerySupport {
+public:
   std::vector<naim::HostObservation> FilterHostObservationsForPlane(
-      const std::vector<naim::HostObservation>& observations,
-      const std::string&) const override {
+    const std::vector<naim::HostObservation>& observations,
+    const std::string&) const override {
     return observations;
   }
 
   int ComputeEffectiveAppliedGeneration(
-      const naim::PlaneRecord& plane,
-      const std::optional<naim::DesiredState>&,
-      const std::optional<int>&,
-      const std::vector<naim::HostObservation>&) const override {
+    const naim::PlaneRecord& plane,
+    const std::optional<naim::DesiredState>&,
+    const std::optional<int>&,
+    const std::vector<naim::HostObservation>&) const override {
     return plane.applied_generation;
   }
 
   std::map<std::string, naim::HostAssignment> BuildLatestAssignmentsByNode(
-      const std::vector<naim::HostAssignment>& assignments) const override {
+    const std::vector<naim::HostAssignment>& assignments) const override {
     std::map<std::string, naim::HostAssignment> result;
     for (const auto& assignment : assignments) {
       auto it = result.find(assignment.node_name);
@@ -131,10 +131,10 @@ void TestExecutionNodeRegistryPayload() {
   state.plane_mode = naim::PlaneMode::Llm;
   state.placement_target = std::string("node:worker-a");
   state.app_host = naim::ExternalAppHostConfig{
-      "10.0.0.15",
-      std::optional<std::string>("/tmp/id_ed25519"),
-      std::nullopt,
-      std::nullopt,
+    "10.0.0.15",
+    std::optional<std::string>("/tmp/id_ed25519"),
+    std::nullopt,
+    std::nullopt,
   };
   state.skills = naim::SkillsSettings{true, {"skill-a"}};
   naim::BootstrapModelSpec model;
@@ -184,28 +184,28 @@ void TestExecutionNodeRegistryPayload() {
   store.ReplaceDesiredState(state);
 
   const auto lifecycle_support =
-      std::make_shared<TestPlaneLifecycleSupport>();
+    std::make_shared<TestPlaneLifecycleSupport>();
   const auto query_support =
-      std::make_shared<TestPlaneRegistryQuerySupport>();
+    std::make_shared<TestPlaneRegistryQuerySupport>();
   const naim::controller::PlaneRegistryService service(
-      lifecycle_support,
-      query_support);
+    lifecycle_support,
+    query_support);
 
   const auto payload = service.BuildPlanesPayload(db_path);
   const auto item = FindPlaneItem(payload, "placement-plane");
   const auto& placement = item.at("placement");
   Expect(
-      placement.at("mode").get<std::string>() == "execution-node",
-      "registry payload should expose execution-node mode");
+    placement.at("mode").get<std::string>() == "execution-node",
+    "registry payload should expose execution-node mode");
   Expect(
-      placement.at("execution_node").get<std::string>() == "worker-a",
-      "registry payload should expose selected execution node");
+    placement.at("execution_node").get<std::string>() == "worker-a",
+    "registry payload should expose selected execution node");
   Expect(
-      placement.at("app_host").at("auth_mode").get<std::string>() == "ssh-key",
-      "registry payload should expose app host auth mode");
+    placement.at("app_host").at("auth_mode").get<std::string>() == "ssh-key",
+    "registry payload should expose app host auth mode");
   Expect(
-      placement.at("service_targets").size() >= 4,
-      "registry payload should expose service targets");
+    placement.at("service_targets").size() >= 4,
+    "registry payload should expose service targets");
   std::cout << "ok: execution-node-registry-payload" << '\n';
 }
 
@@ -243,34 +243,30 @@ void TestLegacyCompatibilityRegistryPayload() {
   store.ReplaceDesiredState(state);
 
   const auto lifecycle_support =
-      std::make_shared<TestPlaneLifecycleSupport>();
+    std::make_shared<TestPlaneLifecycleSupport>();
   const auto query_support =
-      std::make_shared<TestPlaneRegistryQuerySupport>();
+    std::make_shared<TestPlaneRegistryQuerySupport>();
   const naim::controller::PlaneRegistryService service(
-      lifecycle_support,
-      query_support);
+    lifecycle_support,
+    query_support);
 
   const auto payload = service.BuildPlanesPayload(db_path);
   const auto item = FindPlaneItem(payload, "legacy-plane");
   const auto& placement = item.at("placement");
   Expect(
-      placement.at("mode").get<std::string>() == "legacy-topology-compatibility",
-      "registry payload should expose legacy compatibility mode");
+    placement.at("mode").get<std::string>() == "legacy-topology-compatibility",
+    "registry payload should expose legacy compatibility mode");
   Expect(
-      placement.at("execution_node").is_null(),
-      "registry payload should not invent an execution node for legacy state");
+    placement.at("execution_node").is_null(),
+    "registry payload should not invent an execution node for legacy state");
   std::cout << "ok: legacy-compatibility-registry-payload" << '\n';
 }
 
 }  // namespace
 
-int main() {
-  try {
-    TestExecutionNodeRegistryPayload();
-    TestLegacyCompatibilityRegistryPayload();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "plane_registry_service_tests failed: " << error.what() << '\n';
-    return 1;
-  }
+int plane_registry_service_tests() {
+  TestExecutionNodeRegistryPayload();
+  TestLegacyCompatibilityRegistryPayload();
+  return 0;
+
 }

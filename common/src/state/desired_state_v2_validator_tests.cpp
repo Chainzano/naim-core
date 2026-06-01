@@ -101,8 +101,7 @@ const naim::DiskSpec& FindDiskOnNode(
 
 }  // namespace
 
-int main() {
-  try {
+int desired_state_v2_validator_tests() {
     {
       const json knowledge_enabled{
           {"version", 2},
@@ -2308,8 +2307,5 @@ int main() {
         "bad-app-model-source");
 
     return 0;
-  } catch (const std::exception& ex) {
-    std::cerr << "desired_state_v2_validator_tests failed: " << ex.what() << '\n';
-    return 1;
-  }
+
 }

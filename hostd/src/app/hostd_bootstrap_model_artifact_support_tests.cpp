@@ -37,60 +37,56 @@ naim::DesiredState BuildState(const std::string& shared_root) {
 
 }  // namespace
 
-int main() {
-  try {
-    namespace fs = std::filesystem;
+int hostd_bootstrap_model_artifact_support_tests() {
+  namespace fs = std::filesystem;
 
-    const naim::hostd::HostdDesiredStatePathSupport path_support;
-    const naim::hostd::HostdBootstrapModelArtifactSupport support(path_support);
+  const naim::hostd::HostdDesiredStatePathSupport path_support;
+  const naim::hostd::HostdBootstrapModelArtifactSupport support(path_support);
 
-    {
-      auto state = BuildState("/var/lib/naim/disks/plane-a/shared");
-      naim::BootstrapModelSpec bootstrap_model;
-      bootstrap_model.model_id = "model-a";
-      bootstrap_model.source_url = "https://example.com/models/model-a.gguf?download=1";
-      state.bootstrap_model = bootstrap_model;
-      const auto artifacts = support.BuildArtifacts(state, "node-a");
-      Expect(artifacts.size() == 1, "BuildArtifacts should create one artifact");
-      Expect(
-          artifacts.front().target_host_path ==
-              "/var/lib/naim/disks/plane-a/shared/models/gguf/model-a.gguf",
-          "BuildArtifacts should resolve target file from URL");
-      Expect(
-          support.TargetPath(state, "node-a") == artifacts.front().target_host_path,
-          "TargetPath should return first artifact target");
-    }
-
-    {
-      const fs::path temp_root =
-          fs::temp_directory_path() / "naim-hostd-bootstrap-model-artifact-support-tests";
-      std::error_code cleanup_error;
-      fs::remove_all(temp_root, cleanup_error);
-      fs::create_directories(temp_root / "hf-model");
-      {
-        std::ofstream output(temp_root / "hf-model" / "config.json");
-        output << "{}";
-      }
-      Expect(
-          naim::hostd::HostdBootstrapModelArtifactSupport::LooksLikeRecognizedModelDirectory(
-              (temp_root / "hf-model").string()),
-          "LooksLikeRecognizedModelDirectory should detect config.json");
-      fs::remove_all(temp_root, cleanup_error);
-    }
-
-    {
-      auto state = BuildState("/var/lib/naim/disks/plane-a/shared");
-      Expect(
-          support.SharedModelBootstrapOwnerNode(state) == "node-primary",
-          "SharedModelBootstrapOwnerNode should prefer primary infer node");
-    }
-
-    std::cout << "ok: hostd-bootstrap-model-artifact-support-build-artifacts\n";
-    std::cout << "ok: hostd-bootstrap-model-artifact-support-recognized-directory\n";
-    std::cout << "ok: hostd-bootstrap-model-artifact-support-owner-node\n";
-    return 0;
-  } catch (const std::exception& ex) {
-    std::cerr << ex.what() << '\n';
-    return 1;
+  {
+    auto state = BuildState("/var/lib/naim/disks/plane-a/shared");
+    naim::BootstrapModelSpec bootstrap_model;
+    bootstrap_model.model_id = "model-a";
+    bootstrap_model.source_url = "https://example.com/models/model-a.gguf?download=1";
+    state.bootstrap_model = bootstrap_model;
+    const auto artifacts = support.BuildArtifacts(state, "node-a");
+    Expect(artifacts.size() == 1, "BuildArtifacts should create one artifact");
+    Expect(
+      artifacts.front().target_host_path ==
+        "/var/lib/naim/disks/plane-a/shared/models/gguf/model-a.gguf",
+      "BuildArtifacts should resolve target file from URL");
+    Expect(
+      support.TargetPath(state, "node-a") == artifacts.front().target_host_path,
+      "TargetPath should return first artifact target");
   }
+
+  {
+    const fs::path temp_root =
+      fs::temp_directory_path() / "naim-hostd-bootstrap-model-artifact-support-tests";
+    std::error_code cleanup_error;
+    fs::remove_all(temp_root, cleanup_error);
+    fs::create_directories(temp_root / "hf-model");
+    {
+      std::ofstream output(temp_root / "hf-model" / "config.json");
+      output << "{}";
+    }
+    Expect(
+      naim::hostd::HostdBootstrapModelArtifactSupport::LooksLikeRecognizedModelDirectory(
+        (temp_root / "hf-model").string()),
+      "LooksLikeRecognizedModelDirectory should detect config.json");
+    fs::remove_all(temp_root, cleanup_error);
+  }
+
+  {
+    auto state = BuildState("/var/lib/naim/disks/plane-a/shared");
+    Expect(
+      support.SharedModelBootstrapOwnerNode(state) == "node-primary",
+      "SharedModelBootstrapOwnerNode should prefer primary infer node");
+  }
+
+  std::cout << "ok: hostd-bootstrap-model-artifact-support-build-artifacts\n";
+  std::cout << "ok: hostd-bootstrap-model-artifact-support-recognized-directory\n";
+  std::cout << "ok: hostd-bootstrap-model-artifact-support-owner-node\n";
+  return 0;
+
 }

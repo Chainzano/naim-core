@@ -83,17 +83,11 @@ void TestCanonicalizesResponseMode() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestExtractsLastUserMessage();
-    TestPrefersRawPolicyUserMessage();
-    TestDetectsLongFormRequest();
-    TestDetectsRepositoryAnalysisRequest();
-    TestCanonicalizesResponseMode();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_request_heuristics_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_request_heuristics_tests() {
+  TestExtractsLastUserMessage();
+  TestPrefersRawPolicyUserMessage();
+  TestDetectsLongFormRequest();
+  TestDetectsRepositoryAnalysisRequest();
+  TestCanonicalizesResponseMode();
+  return 0;
 }

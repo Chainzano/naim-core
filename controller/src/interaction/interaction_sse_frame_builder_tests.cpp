@@ -37,14 +37,8 @@ void TestBuildDoneFrameMatchesSseDoneSentinel() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestBuildEventFrameFormatsEventAndDataLines();
-    TestBuildDoneFrameMatchesSseDoneSentinel();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_sse_frame_builder_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_sse_frame_builder_tests() {
+  TestBuildEventFrameFormatsEventAndDataLines();
+  TestBuildDoneFrameMatchesSseDoneSentinel();
+  return 0;
 }

@@ -101,8 +101,7 @@ void UpsertHost(
 
 }  // namespace
 
-int main() {
-  try {
+int model_library_service_tests() {
     const fs::path temp_root = fs::temp_directory_path() / "naim-model-library-tests";
     const fs::path db_path = temp_root / "controller.sqlite";
     const fs::path src_root = temp_root / "src";
@@ -1150,8 +1149,5 @@ int main() {
     fs::remove_all(temp_root, error);
     std::cout << "model library service tests passed\n";
     return 0;
-  } catch (const std::exception& ex) {
-    std::cerr << ex.what() << "\n";
-    return 1;
-  }
+
 }

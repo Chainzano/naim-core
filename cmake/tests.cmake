@@ -1,0 +1,294 @@
+
+if(DEFINED TESTS_SUPPORT)
+  return()
+else()
+  set(TESTS_SUPPORT 1)
+endif()
+
+if (NAIM_ENABLE_TESTS)
+  # Add a single executable for all tests
+  add_executable(
+    naim-tests
+    tests/main.cpp
+    # common
+    common/src/knowledge/knowledge_contract_tests.cpp
+    common/src/runtime/model_adapter_tests.cpp
+    common/src/runtime/runtime_status_tests.cpp
+    common/src/state/desired_state_v2_validator_tests.cpp
+    common/src/state/desired_state_v2_projector_tests.cpp
+    common/src/state/assignment_repository_tests.cpp
+    common/src/planning/compose_renderer_tests.cpp
+    common/src/state/worker_group_topology_tests.cpp
+
+    # runtime/knowledge
+    runtime/knowledge/src/knowledge_store_keys.cpp
+    runtime/knowledge/src/knowledge_text_processor.cpp
+    runtime/knowledge/src/rocksdb_json_repository.cpp
+    runtime/knowledge/src/knowledge_store.cpp
+    runtime/knowledge/src/knowledge_store_tests.cpp
+
+    # controller
+    controller/src/plane/plane_mutation_service.cpp
+    controller/src/plane/plane_desired_state_request_parser.cpp
+    controller/src/plane/plane_desired_state_request_parser_tests.cpp
+    controller/src/app/controller_composition_support.cpp
+    controller/src/app/controller_request_context.cpp
+    controller/src/app/controller_time_support.cpp
+    controller/src/infra/controller_request_support.cpp
+    controller/src/infra/controller_network_manager.cpp
+    controller/src/model/model_conversion_service.cpp
+    controller/src/model/model_library_node_placement.cpp
+    controller/src/model/model_library_service.cpp
+    controller/src/model/model_library_service_tests.cpp
+    controller/src/model/model_library_support.cpp
+    controller/src/observation/plane_observation_matcher.cpp
+    controller/src/bundle/bundle_cli_service.cpp
+    controller/src/skills/maglev_workflow_skill_catalog.cpp
+    controller/src/bundle/bundle_cli_service_tests.cpp
+    controller/src/infra/controller_action.cpp
+    controller/src/http/controller_http_transport.cpp
+    controller/src/infra/controller_print_service.cpp
+    controller/src/infra/controller_runtime_support_service.cpp
+    controller/src/plane/desired_state_policy_service.cpp
+    controller/src/plane/plane_realization_service.cpp
+    controller/src/skills/plane_skills_target_resolver.cpp
+    controller/src/host/host_assignment_reconciliation_service.cpp
+    controller/src/plane/controller_state_service.cpp
+    controller/src/plane/plane_deletion_support.cpp
+    controller/src/plane/plane_service.cpp
+    controller/src/plane/plane_deletion_support_tests.cpp
+    controller/src/app/controller_language_support.cpp
+    controller/src/browsing/interaction_browsing_service.cpp
+    controller/src/browsing/plane_browsing_service.cpp
+    controller/src/interaction/interaction_completion_policy_support.cpp
+    controller/src/interaction/interaction_contract_responder.cpp
+    controller/src/interaction/interaction_model_identity_builder.cpp
+    controller/src/interaction/interaction_payload_builder.cpp
+    controller/src/interaction/interaction_request_contract_support.cpp
+    controller/src/interaction/interaction_request_identity_support.cpp
+    controller/src/interaction/interaction_request_heuristics.cpp
+    controller/src/interaction/interaction_replica_group_summary_builder.cpp
+    controller/src/interaction/interaction_runtime_text_support.cpp
+    controller/src/interaction/interaction_text_post_processor.cpp
+    controller/src/interaction/interaction_upstream_event_parser.cpp
+    controller/src/interaction/interaction_utf8_payload_sanitizer.cpp
+    controller/src/interaction/interaction_service.cpp
+    controller/src/plane/plane_dashboard_skills_summary_service.cpp
+    controller/src/skills/plane_skill_contextual_resolver_service.cpp
+    controller/src/skills/plane_skills_service.cpp
+    controller/src/skills/plane_skills_service_tests.cpp
+    controller/src/skills/plane_skill_catalog_service.cpp
+    controller/src/skills/skills_factory_service.cpp
+    controller/src/skills/skills_factory_service_tests.cpp
+    controller/src/plane/dashboard_service.cpp
+    controller/src/plane/plane_placement_payload_builder.cpp
+    controller/src/plane/dashboard_service_tests.cpp
+    controller/src/read_model/state_aggregate_loader.cpp
+    controller/src/scheduler/scheduler_domain_service.cpp
+    controller/src/scheduler/scheduler_view_service.cpp
+    controller/src/web/web_ui_service.cpp
+    controller/src/plane/plane_registry_query_support.cpp
+    controller/src/plane/plane_registry_service.cpp
+    controller/src/plane/plane_registry_service_tests.cpp
+    controller/src/auth/webauthn_service.cpp
+    controller/src/auth/webauthn_service_tests.cpp
+    controller/src/observation/plane_observation_matcher_tests.cpp
+    controller/src/telemetry/telemetry_live_store_tests.cpp
+    controller/src/read_model/read_model_service.cpp
+    controller/src/read_model/read_model_service_tests.cpp
+    controller/src/auth/auth_http_service.cpp
+    controller/src/auth/auth_http_service_tests.cpp
+    controller/src/auth/auth_http_support.cpp
+    controller/src/auth/auth_payload_service.cpp
+    controller/src/auth/auth_support_service.cpp
+    controller/src/host/host_registry_service.cpp
+    controller/src/knowledge/knowledge_vault_service_repository.cpp
+    controller/src/host/host_registry_service_tests.cpp
+    controller/src/host/hostd_http_service.cpp
+    controller/src/host/hostd_http_service_tests.cpp
+    controller/src/host/hostd_http_support.cpp
+    controller/src/browsing/interaction_browsing_service_tests.cpp
+    controller/src/interaction/interaction_request_heuristics_tests.cpp
+    controller/src/interaction/interaction_completion_policy_support_tests.cpp
+    controller/src/interaction/interaction_request_contract_support_tests.cpp
+    controller/src/interaction/interaction_request_identity_support_tests.cpp
+    controller/src/interaction/interaction_model_identity_builder_tests.cpp
+    controller/src/interaction/interaction_runtime_text_support_tests.cpp
+    controller/src/interaction/interaction_text_post_processor_tests.cpp
+    controller/src/interaction/interaction_upstream_event_parser_tests.cpp
+    controller/src/interaction/interaction_conversation_payload_builder.cpp
+    controller/src/interaction/interaction_conversation_payload_builder_tests.cpp
+    ${NAIM_CONTROLLER_TELEMETRY_SOURCES}
+
+    controller/src/interaction/interaction_context_compression_service.cpp
+    controller/src/interaction/interaction_conversation_payload_builder.cpp
+    controller/src/interaction/interaction_context_compression_service_tests.cpp
+    controller/src/interaction/interaction_conversation_record_builder.cpp
+    controller/src/interaction/interaction_conversation_record_builder_tests.cpp
+    controller/src/app/controller_time_support.cpp
+    controller/src/interaction/interaction_conversation_archive_service.cpp
+    controller/src/interaction/interaction_conversation_archive_service_tests.cpp
+    controller/src/app/controller_composition_support.cpp
+    controller/src/app/controller_request_context.cpp
+    controller/src/infra/controller_network_manager.cpp
+    controller/src/interaction/interaction_completion_policy_support.cpp
+    controller/src/interaction/interaction_contract_responder.cpp
+    controller/src/interaction/interaction_request_identity_support.cpp
+    controller/src/interaction/interaction_request_heuristics.cpp
+    controller/src/interaction/interaction_stream_http_error_response_builder.cpp
+    controller/src/interaction/interaction_stream_http_error_response_builder_tests.cpp
+    controller/src/interaction/interaction_request_contract_support.cpp
+    controller/src/interaction/interaction_text_post_processor.cpp
+    controller/src/interaction/interaction_upstream_event_parser.cpp
+    controller/src/observation/plane_observation_matcher.cpp
+    controller/src/interaction/interaction_sse_frame_builder.cpp
+    controller/src/interaction/interaction_sse_frame_builder_tests.cpp
+    controller/src/auth/auth_support_service.cpp
+    controller/src/auth/webauthn_service.cpp
+    controller/src/browsing/plane_browsing_service.cpp
+    controller/src/http/controller_http_transport.cpp
+    controller/src/interaction/interaction_conversation_service.cpp
+    controller/src/interaction/interaction_model_identity_builder.cpp
+    controller/src/interaction/interaction_replica_group_summary_builder.cpp
+    controller/src/interaction/interaction_runtime_text_support.cpp
+    controller/src/interaction/interaction_service.cpp
+    controller/src/interaction/interaction_stream_http_request_preparation_service.cpp
+    controller/src/interaction/interaction_stream_http_request_preparation_service_tests.cpp
+    controller/src/skills/plane_skill_contextual_resolver_service.cpp
+    controller/src/skills/plane_skills_target_resolver.cpp
+    controller/src/skills/plane_skills_service.cpp
+    controller/src/interaction/interaction_continuation_payload_builder.cpp
+    controller/src/interaction/interaction_continuation_payload_builder_tests.cpp
+    controller/src/app/controller_language_support.cpp
+    controller/src/interaction/interaction_http_support.cpp
+    controller/src/interaction/interaction_payload_builder.cpp
+    controller/src/interaction/interaction_runtime_request_codec.cpp
+    controller/src/interaction/interaction_utf8_payload_sanitizer.cpp
+    controller/src/interaction/interaction_http_support_tests.cpp
+    controller/src/interaction/interaction_runtime_support_service.cpp
+    controller/src/plane/desired_state_policy_service.cpp
+    controller/src/interaction/interaction_replica_group_summary_builder_tests.cpp
+    controller/src/interaction/interaction_utf8_payload_sanitizer_tests.cpp
+    controller/src/http/controller_http_server_support.cpp
+    controller/src/knowledge/knowledge_vault_http_service.cpp
+    controller/src/knowledge/knowledge_vault_service.cpp
+    controller/src/knowledge/knowledge_vault_service_repository.cpp
+    controller/src/model/model_library_node_placement.cpp
+    controller/src/knowledge/knowledge_vault_service_tests.cpp
+
+    # runtime
+    runtime/browsing/src/browsing_server_tests.cpp
+    runtime/interaction/src/interaction_runtime_server.cpp
+    runtime/interaction/src/interaction_runtime_server_tests.cpp
+
+    # launcher
+    launcher/src/config/generated_config_loader.cpp
+    launcher/src/config/install_layout.cpp
+    launcher/src/config/generated_config_loader_tests.cpp
+
+    # hostd
+    hostd/src/app/hostd_command_support.cpp
+    hostd/src/app/hostd_desired_state_path_support.cpp
+    hostd/src/app/hostd_local_runtime_state_support.cpp
+    hostd/src/app/hostd_local_state_path_support.cpp
+    hostd/src/app/hostd_local_state_repository.cpp
+    hostd/src/app/hostd_runtime_telemetry_support.cpp
+    hostd/src/app/hostd_system_telemetry_collector.cpp
+    hostd/src/app/hostd_local_state_support_tests.cpp
+    hostd/src/app/hostd_command_support_tests.cpp
+    hostd/src/app/hostd_self_update_support.cpp
+    hostd/src/app/hostd_self_update_support_tests.cpp
+    hostd/src/app/hostd_install_layout_support.cpp
+    hostd/src/app/hostd_install_layout_support_tests.cpp
+    hostd/src/app/hostd_runtime_http_proxy.cpp
+    hostd/src/app/hostd_runtime_http_proxy_tests.cpp
+    hostd/src/app/hostd_post_deploy_support.cpp
+    hostd/src/app/hostd_repo_root_support.cpp
+    hostd/src/app/hostd_post_deploy_support_tests.cpp
+    hostd/src/app/hostd_disk_runtime_support.cpp
+    hostd/src/app/hostd_file_support.cpp
+    hostd/src/app/hostd_disk_runtime_support_tests.cpp
+    hostd/src/app/hostd_file_support_tests.cpp
+    hostd/src/app/hostd_desired_state_path_support_tests.cpp
+    hostd/src/app/hostd_desired_state_display_support.cpp
+    hostd/src/app/hostd_desired_state_display_support_tests.cpp
+    hostd/src/app/hostd_compose_runtime_support.cpp
+    hostd/src/app/hostd_desired_state_apply_plan_support.cpp
+    hostd/src/app/hostd_desired_state_apply_plan_support_tests.cpp
+    hostd/src/app/hostd_bootstrap_model_artifact_support.cpp
+    hostd/src/app/hostd_bootstrap_model_artifact_support_tests.cpp
+    hostd/src/app/hostd_bootstrap_active_model_support.cpp
+    hostd/src/app/hostd_bootstrap_active_model_support_tests.cpp
+    hostd/src/app/hostd_bootstrap_transfer_support.cpp
+    hostd/src/app/hostd_observed_state_snapshot_builder.cpp
+    hostd/src/app/hostd_reporting_support.cpp
+    hostd/src/app/hostd_controller_transport_support.cpp
+    hostd/src/app/hostd_bootstrap_transfer_support_tests.cpp
+    hostd/src/app/hostd_bootstrap_model_support.cpp
+    hostd/src/app/hostd_bootstrap_model_support_factory.cpp
+    hostd/src/app/hostd_bootstrap_model_support_factory_tests.cpp
+    hostd/src/app/hostd_container_name_support.cpp
+    hostd/src/app/hostd_desired_state_apply_support.cpp
+    hostd/src/app/hostd_model_artifact_request_support.cpp
+    hostd/src/app/hostd_desired_state_apply_support_tests.cpp
+    hostd/src/app/hostd_reporting_support_tests.cpp
+    hostd/src/backend/http_hostd_backend.cpp
+    hostd/src/backend/http_hostd_backend_tests.cpp
+    hostd/src/app/hostd_repo_root_support_tests.cpp
+    hostd/src/state_apply/hostd_assignment_lock.cpp
+    hostd/src/state_apply/hostd_assignment_lock_tests.cpp
+    hostd/src/cli/hostd_command_line.cpp
+    hostd/src/cli/hostd_cli_request_resolution_support.cpp
+    hostd/src/cli/hostd_cli_request_resolution_support_tests.cpp
+  )
+
+# Combined unique include directories
+target_include_directories(
+  naim-tests
+  PRIVATE
+  common/include
+  controller/include
+  runtime/knowledge/include
+  common/include
+  controller/include
+  runtime/interaction/include
+  runtime/browsing/include
+  hostd/include
+  launcher/include
+)
+
+# Combined unique library dependencies
+target_link_libraries(
+  naim-tests
+  PRIVATE
+  naim-common
+  naim-webgateway-runtime
+  RocksDB::rocksdb
+  Threads::Threads
+  nlohmann_json::nlohmann_json
+  OpenSSL::Crypto
+)
+
+# Conditional ZSTD linking
+if(TARGET zstd::libzstd_shared)
+  target_link_libraries(naim-tests PRIVATE zstd::libzstd_shared)
+elseif(TARGET zstd::libzstd_static)
+  target_link_libraries(naim-tests PRIVATE zstd::libzstd_static)
+endif()
+
+# Windows specific library dependency
+if(WIN32)
+  target_link_libraries(naim-tests PRIVATE ws2_32)
+endif()
+
+
+# Target-specific compile definitions
+target_compile_definitions(
+  naim-tests
+  PRIVATE
+  NAIM_LLAMA_CPP_SOURCE_TREE="${llama_cpp_SOURCE_DIR}"
+  NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR="${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+  NAIM_HOSTD_RUNTIME_HTTP_PROXY_TESTING
+)
+
+endif()

@@ -1,0 +1,147 @@
+#include <bits/exception.h>
+#include <iostream>
+
+
+int interaction_completion_policy_support_tests();
+int auth_http_service_tests();
+int webauthn_service_tests();
+int interaction_browsing_service_tests();
+int bundle_cli_service_tests();
+int host_registry_service_tests();
+int hostd_http_service_tests();
+int interaction_completion_policy_support_tests();
+int interaction_context_compression_service_tests();
+int interaction_continuation_payload_builder_tests();
+int interaction_conversation_archive_service_tests();
+int interaction_conversation_payload_builder_tests();
+int interaction_conversation_record_builder_tests() ;
+int interaction_http_support_tests();
+int interaction_model_identity_builder_tests();
+int interaction_replica_group_summary_builder_tests();
+int interaction_request_contract_support_tests();
+int interaction_request_heuristics_tests();
+int interaction_request_identity_support_tests();
+int interaction_runtime_text_support_tests();
+
+int interaction_sse_frame_builder_tests();
+int interaction_stream_http_error_response_builder_tests();
+
+int interaction_stream_http_request_preparation_service_tests();
+int interaction_text_post_processor_tests();
+int interaction_upstream_event_parser_tests();
+int interaction_utf8_payload_sanitizer_tests();
+int knowledge_vault_service_tests();
+int model_library_service_tests() ;
+int plane_observation_matcher_tests();
+int dashboard_service_tests();
+int plane_deletion_support_tests();
+int plane_desired_state_request_parser_tests();
+int plane_registry_service_tests();
+int read_model_service_tests();
+int plane_skills_service_tests();
+int skills_factory_service_tests();
+int telemetry_live_store_tests();
+int hostd_bootstrap_active_model_support_tests();
+int hostd_bootstrap_model_artifact_support_tests();
+int hostd_bootstrap_model_support_factory_tests();
+int hostd_bootstrap_transfer_support_tests();
+int hostd_command_support_tests();
+int hostd_desired_state_apply_plan_support_tests();
+int hostd_desired_state_apply_support_tests();
+int hostd_desired_state_display_support_tests();
+int hostd_desired_state_path_support_tests();
+int hostd_file_support_tests();
+int hostd_install_layout_support_tests();
+int hostd_local_state_support_tests();
+int hostd_post_deploy_support_tests();
+int hostd_reporting_support_tests();
+int hostd_runtime_http_proxy_tests();
+int hostd_self_update_support_tests();
+int http_hostd_backend_tests();
+int hostd_cli_request_resolution_support_tests();
+int hostd_assignment_lock_tests();
+int generated_config_loader_tests();
+int browsing_server_tests();
+int interaction_runtime_server_tests();
+int hostd_disk_runtime_support_tests();
+int worker_group_topology_tests();
+
+int main(int argc, char** argv) {
+
+
+  try {
+    interaction_completion_policy_support_tests();
+    auth_http_service_tests();
+    webauthn_service_tests();
+    interaction_browsing_service_tests();
+    bundle_cli_service_tests();
+    host_registry_service_tests();
+    hostd_http_service_tests();
+    interaction_completion_policy_support_tests();
+    interaction_context_compression_service_tests();
+    interaction_continuation_payload_builder_tests();
+    interaction_conversation_archive_service_tests();
+    interaction_conversation_payload_builder_tests();
+    interaction_conversation_record_builder_tests() ;
+    interaction_http_support_tests();
+    interaction_model_identity_builder_tests();
+    interaction_replica_group_summary_builder_tests();
+    interaction_request_contract_support_tests();
+    interaction_request_heuristics_tests();
+    interaction_request_identity_support_tests();
+    interaction_runtime_text_support_tests();
+
+    interaction_sse_frame_builder_tests();
+    interaction_stream_http_error_response_builder_tests();
+
+    interaction_stream_http_request_preparation_service_tests();
+    interaction_text_post_processor_tests();
+    interaction_upstream_event_parser_tests();
+    interaction_utf8_payload_sanitizer_tests();
+    knowledge_vault_service_tests();
+    model_library_service_tests() ;
+    plane_observation_matcher_tests();
+    dashboard_service_tests();
+    plane_deletion_support_tests();
+    plane_desired_state_request_parser_tests();
+    plane_registry_service_tests();
+    read_model_service_tests();
+    plane_skills_service_tests();
+    skills_factory_service_tests();
+    telemetry_live_store_tests();
+    hostd_bootstrap_active_model_support_tests();
+    hostd_bootstrap_model_artifact_support_tests();
+    hostd_bootstrap_model_support_factory_tests();
+    hostd_bootstrap_transfer_support_tests();
+    hostd_command_support_tests();
+    hostd_desired_state_apply_plan_support_tests();
+    hostd_desired_state_apply_support_tests();
+    hostd_desired_state_display_support_tests();
+    hostd_desired_state_path_support_tests();
+    hostd_file_support_tests();
+    hostd_install_layout_support_tests();
+    hostd_local_state_support_tests();
+    hostd_post_deploy_support_tests();
+    hostd_reporting_support_tests();
+    hostd_runtime_http_proxy_tests();
+    hostd_self_update_support_tests();
+    http_hostd_backend_tests();
+    hostd_cli_request_resolution_support_tests();
+    hostd_assignment_lock_tests();
+    generated_config_loader_tests();
+    browsing_server_tests();
+    interaction_runtime_server_tests();
+    hostd_disk_runtime_support_tests();
+    worker_group_topology_tests();
+
+  } catch (std::exception e) {
+    std::cerr << "THE TESTs IS FAILED" << std::endl;
+    std::cerr << "REASON: " << e.what() << std::endl;
+
+    return 1;
+  }
+
+  std::cout << "ALL TESTS IS PASSED" << std::endl ;
+
+  return 0;
+}

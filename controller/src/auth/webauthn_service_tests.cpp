@@ -28,7 +28,7 @@ void Expect(bool condition, const std::string& message) {
 
 std::string EncodeBase64Url(const ByteVector& bytes) {
   static constexpr char kAlphabet[] =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
   std::string out;
   int value = 0;
   int bits = -6;
@@ -133,11 +133,11 @@ ByteVector BuildAttestationObject(const ByteVector& authenticator_data) {
 }
 
 ByteVector BuildAuthenticatorData(
-    const std::string& rp_id,
-    unsigned char flags,
-    std::uint32_t counter,
-    const ByteVector& credential_id,
-    const ByteVector& cose_public_key) {
+  const std::string& rp_id,
+  unsigned char flags,
+  std::uint32_t counter,
+  const ByteVector& credential_id,
+  const ByteVector& cose_public_key) {
   ByteVector out = Sha256(rp_id);
   out.push_back(flags);
   out.push_back(static_cast<unsigned char>((counter >> 24U) & 0xffU));
@@ -162,11 +162,11 @@ EVP_PKEY* GenerateP256Key() {
   }
   char group_name[] = "prime256v1";
   OSSL_PARAM params[] = {
-      OSSL_PARAM_construct_utf8_string(
-          OSSL_PKEY_PARAM_GROUP_NAME,
-          group_name,
-          0),
-      OSSL_PARAM_construct_end(),
+    OSSL_PARAM_construct_utf8_string(
+      OSSL_PKEY_PARAM_GROUP_NAME,
+      group_name,
+      0),
+    OSSL_PARAM_construct_end(),
   };
   if (EVP_PKEY_CTX_set_params(context, params) != 1) {
     EVP_PKEY_CTX_free(context);
@@ -232,56 +232,56 @@ void TestNativeRegistrationAndAuthentication() {
 
   EVP_PKEY* key = GenerateP256Key();
   const ByteVector cose_public_key =
-      BuildCoseP256PublicKey(
-          GetEcCoordinate(key, OSSL_PKEY_PARAM_EC_PUB_X),
-          GetEcCoordinate(key, OSSL_PKEY_PARAM_EC_PUB_Y));
+    BuildCoseP256PublicKey(
+      GetEcCoordinate(key, OSSL_PKEY_PARAM_EC_PUB_X),
+      GetEcCoordinate(key, OSSL_PKEY_PARAM_EC_PUB_Y));
 
   const ByteVector registration_auth_data =
-      BuildAuthenticatorData(
-          rp_id,
-          0x01 | 0x04 | 0x40,
-          0,
-          credential_id,
-          cose_public_key);
+    BuildAuthenticatorData(
+      rp_id,
+      0x01 | 0x04 | 0x40,
+      0,
+      credential_id,
+      cose_public_key);
   const json registration_client_data = {
-      {"type", "webauthn.create"},
-      {"challenge", EncodeBase64Url(challenge)},
-      {"origin", origin},
-  };
+                                         {"type", "webauthn.create"},
+                                         {"challenge", EncodeBase64Url(challenge)},
+                                         {"origin", origin},
+                                         };
 
   naim::controller::auth::WebAuthnService service;
   const json registration = service.Run(
-      "verify-registration",
-      json{
-          {"expectedChallenge", challenge},
-          {"expectedOrigin", origin},
-          {"expectedRPID", rp_id},
-          {"response",
-           {
-               {"id", EncodeBase64Url(credential_id)},
-               {"response",
-                {
-                    {"clientDataJSON", EncodeBase64Url(JsonBytes(registration_client_data))},
-                    {"attestationObject",
-                     EncodeBase64Url(BuildAttestationObject(registration_auth_data))},
-                    {"transports", json::array({"internal"})},
-                }},
-           }},
-      });
+    "verify-registration",
+    json{
+         {"expectedChallenge", challenge},
+         {"expectedOrigin", origin},
+         {"expectedRPID", rp_id},
+         {"response",
+          {
+            {"id", EncodeBase64Url(credential_id)},
+            {"response",
+             {
+              {"clientDataJSON", EncodeBase64Url(JsonBytes(registration_client_data))},
+              {"attestationObject",
+               EncodeBase64Url(BuildAttestationObject(registration_auth_data))},
+              {"transports", json::array({"internal"})},
+              }},
+            }},
+         });
   Expect(registration.value("verified", false), "registration should verify");
   const json registration_info = registration.at("registrationInfo");
   Expect(
-      registration_info.value("credentialID", std::string{}) ==
-          EncodeBase64Url(credential_id),
-      "credential id should round-trip");
+    registration_info.value("credentialID", std::string{}) ==
+      EncodeBase64Url(credential_id),
+    "credential id should round-trip");
 
   const ByteVector authentication_auth_data =
-      BuildAuthenticatorData(rp_id, 0x01 | 0x04, 1, {}, {});
+    BuildAuthenticatorData(rp_id, 0x01 | 0x04, 1, {}, {});
   const json authentication_client_data = {
-      {"type", "webauthn.get"},
-      {"challenge", EncodeBase64Url(challenge)},
-      {"origin", origin},
-  };
+                                           {"type", "webauthn.get"},
+                                           {"challenge", EncodeBase64Url(challenge)},
+                                           {"origin", origin},
+                                           };
   ByteVector signed_data = authentication_auth_data;
   const ByteVector client_hash = Sha256(JsonBytes(authentication_client_data));
   signed_data.insert(signed_data.end(), client_hash.begin(), client_hash.end());
@@ -289,34 +289,34 @@ void TestNativeRegistrationAndAuthentication() {
   EVP_PKEY_free(key);
 
   const json authentication = service.Run(
-      "verify-authentication",
-      json{
-          {"expectedChallenge", challenge},
-          {"expectedOrigin", origin},
-          {"expectedRPID", rp_id},
-          {"credential",
-           {
-               {"id", EncodeBase64Url(credential_id)},
-               {"publicKey", registration_info.at("credentialPublicKey")},
-               {"counter", 0},
-               {"transports", json::array({"internal"})},
+    "verify-authentication",
+    json{
+         {"expectedChallenge", challenge},
+         {"expectedOrigin", origin},
+         {"expectedRPID", rp_id},
+         {"credential",
+          {
+           {"id", EncodeBase64Url(credential_id)},
+           {"publicKey", registration_info.at("credentialPublicKey")},
+           {"counter", 0},
+           {"transports", json::array({"internal"})},
            }},
-          {"response",
-           {
-               {"id", EncodeBase64Url(credential_id)},
-               {"response",
-                {
-                    {"authenticatorData", EncodeBase64Url(authentication_auth_data)},
-                    {"clientDataJSON",
-                     EncodeBase64Url(JsonBytes(authentication_client_data))},
-                    {"signature", EncodeBase64Url(signature)},
-                }},
-           }},
-      });
+         {"response",
+          {
+            {"id", EncodeBase64Url(credential_id)},
+            {"response",
+             {
+              {"authenticatorData", EncodeBase64Url(authentication_auth_data)},
+              {"clientDataJSON",
+               EncodeBase64Url(JsonBytes(authentication_client_data))},
+              {"signature", EncodeBase64Url(signature)},
+              }},
+            }},
+         });
   Expect(authentication.value("verified", false), "authentication should verify");
   Expect(
-      authentication.at("authenticationInfo").value("newCounter", 0) == 1,
-      "authentication counter should be returned");
+    authentication.at("authenticationInfo").value("newCounter", 0) == 1,
+    "authentication counter should be returned");
 
   std::cout << "ok: native-webauthn-registration-authentication" << '\n';
 }
@@ -324,46 +324,42 @@ void TestNativeRegistrationAndAuthentication() {
 void TestOptionsAreBrowserJsonCompatible() {
   naim::controller::auth::WebAuthnService service;
   const json registration_options = service.Run(
-      "generate-registration-options",
-      json{
-          {"rpName", "naim-node"},
-          {"rpID", "localhost"},
-          {"userName", "admin"},
-          {"challenge", "abc"},
-      });
+    "generate-registration-options",
+    json{
+         {"rpName", "naim-node"},
+         {"rpID", "localhost"},
+         {"userName", "admin"},
+         {"challenge", "abc"},
+         });
   Expect(registration_options.contains("rp"), "registration options need rp");
   Expect(registration_options.contains("user"), "registration options need user");
   Expect(
-      registration_options.value("challenge", std::string{}) == EncodeBase64Url("abc"),
-      "registration challenge should be base64url JSON");
+    registration_options.value("challenge", std::string{}) == EncodeBase64Url("abc"),
+    "registration challenge should be base64url JSON");
 
   const json authentication_options = service.Run(
-      "generate-authentication-options",
-      json{
-          {"rpID", "localhost"},
-          {"challenge", "abc"},
-          {"allowCredentials", json::array()},
-      });
+    "generate-authentication-options",
+    json{
+         {"rpID", "localhost"},
+         {"challenge", "abc"},
+         {"allowCredentials", json::array()},
+         });
   Expect(
-      authentication_options.value("rpId", std::string{}) == "localhost",
-      "authentication options need rpId");
+    authentication_options.value("rpId", std::string{}) == "localhost",
+    "authentication options need rpId");
   Expect(
-      authentication_options.value("challenge", std::string{}) == EncodeBase64Url("abc"),
-      "authentication challenge should be base64url JSON");
+    authentication_options.value("challenge", std::string{}) == EncodeBase64Url("abc"),
+    "authentication challenge should be base64url JSON");
 
   std::cout << "ok: native-webauthn-options-json" << '\n';
 }
 
 }  // namespace
 
-int main() {
-  try {
-    TestOptionsAreBrowserJsonCompatible();
-    TestNativeRegistrationAndAuthentication();
-    std::cout << "webauthn_service_tests passed" << '\n';
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "webauthn_service_tests failed: " << error.what() << '\n';
-    return 1;
-  }
+int webauthn_service_tests() {
+  TestOptionsAreBrowserJsonCompatible();
+  TestNativeRegistrationAndAuthentication();
+  std::cout << "webauthn_service_tests passed" << '\n';
+  return 0;
+
 }

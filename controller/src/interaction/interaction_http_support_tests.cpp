@@ -48,12 +48,7 @@ void TestInteractionSupportMatchesRuntimeOnlyPlaneObservation() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestInteractionSupportMatchesRuntimeOnlyPlaneObservation();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_http_support_tests failed: " << error.what() << '\n';
-    return 1;
-  }
+int interaction_http_support_tests() {
+  TestInteractionSupportMatchesRuntimeOnlyPlaneObservation();
+  return 0;
 }

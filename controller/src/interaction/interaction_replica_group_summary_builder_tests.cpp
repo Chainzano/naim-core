@@ -86,14 +86,8 @@ void TestBuildsHybridReplicaSummary() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestCountsExpectedHybridApiEndpoints();
-    TestBuildsHybridReplicaSummary();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_replica_group_summary_builder_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_replica_group_summary_builder_tests() {
+  TestCountsExpectedHybridApiEndpoints();
+  TestBuildsHybridReplicaSummary();
+  return 0;
 }

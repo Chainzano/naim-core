@@ -190,15 +190,9 @@ void TestPrepareUsesExternalOwnerForSecuredConnectionSession() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestPrepareBuildsSetupForReadyUnprotectedPlane();
-    TestPrepareRejectsUnauthorizedProtectedPlane();
-    TestPrepareUsesExternalOwnerForSecuredConnectionSession();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_stream_http_request_preparation_service_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_stream_http_request_preparation_service_tests() {
+  TestPrepareBuildsSetupForReadyUnprotectedPlane();
+  TestPrepareRejectsUnauthorizedProtectedPlane();
+  TestPrepareUsesExternalOwnerForSecuredConnectionSession();
+  return 0;
 }

@@ -18,9 +18,9 @@ void Expect(bool condition, const std::string& message) {
 }
 
 naim::HostAssignment MakeAssignment(
-    const std::string& node_name,
-    const std::string& plane_name,
-    const std::string& assignment_type = "runtime-http-proxy") {
+  const std::string& node_name,
+  const std::string& plane_name,
+  const std::string& assignment_type = "runtime-http-proxy") {
   naim::HostAssignment assignment;
   assignment.node_name = node_name;
   assignment.plane_name = plane_name;
@@ -35,7 +35,7 @@ naim::HostAssignment MakeAssignment(
 
 std::filesystem::path TempDbPath(const std::string& name) {
   const auto suffix =
-      std::chrono::steady_clock::now().time_since_epoch().count();
+    std::chrono::steady_clock::now().time_since_epoch().count();
   return std::filesystem::temp_directory_path() /
          (name + "-" + std::to_string(suffix) + ".sqlite");
 }
@@ -53,7 +53,7 @@ void ExecSql(const std::filesystem::path& db_path, const std::string& sql) {
   const int rc = sqlite3_exec(db, sql.c_str(), nullptr, nullptr, &error_message);
   if (rc != SQLITE_OK) {
     const std::string message =
-        error_message == nullptr ? "unknown" : error_message;
+      error_message == nullptr ? "unknown" : error_message;
     sqlite3_free(error_message);
     sqlite3_close(db);
     throw std::runtime_error("test sqlite exec failed: " + message);
@@ -66,17 +66,17 @@ void RuntimeProxyInteractionClaimsAheadOfWebGatewayStatus() {
   naim::ControllerStore store(db_path.string());
   store.Initialize();
   store.EnqueueHostAssignments(
-      {MakeAssignment(
-           "buildhost",
-           "runtime-http-proxy:webgateway:maglev-service:webgateway-old"),
-       MakeAssignment("buildhost", "runtime-http-proxy:maglev-service:chat-new")},
-      "test supersede");
+    {MakeAssignment(
+       "buildhost",
+       "runtime-http-proxy:webgateway:maglev-service:webgateway-old"),
+     MakeAssignment("buildhost", "runtime-http-proxy:maglev-service:chat-new")},
+    "test supersede");
 
   const auto claimed = store.ClaimNextHostAssignment("buildhost");
   Expect(claimed.has_value(), "expected a claimed assignment");
   Expect(
-      claimed->plane_name == "runtime-http-proxy:maglev-service:chat-new",
-      "interaction proxy should claim before webgateway status proxy");
+    claimed->plane_name == "runtime-http-proxy:maglev-service:chat-new",
+    "interaction proxy should claim before webgateway status proxy");
   std::filesystem::remove(db_path);
   std::cout << "ok: runtime-proxy-interaction-priority\n";
 }
@@ -86,27 +86,27 @@ void ExpiredRuntimeProxyPendingAssignmentsAreFailedBeforeClaim() {
   naim::ControllerStore store(db_path.string());
   store.Initialize();
   store.EnqueueHostAssignments(
-      {MakeAssignment("buildhost", "runtime-http-proxy:webgateway:plane:old"),
-       MakeAssignment("buildhost", "regular-plane", "desired-state-apply")},
-      "test supersede");
+    {MakeAssignment("buildhost", "runtime-http-proxy:webgateway:plane:old"),
+     MakeAssignment("buildhost", "regular-plane", "desired-state-apply")},
+    "test supersede");
   ExecSql(
-      db_path,
-      "UPDATE host_assignments "
-      "SET updated_at = datetime('now', '-120 seconds') "
-      "WHERE assignment_type = 'runtime-http-proxy';");
+    db_path,
+    "UPDATE host_assignments "
+    "SET updated_at = datetime('now', '-120 seconds') "
+    "WHERE assignment_type = 'runtime-http-proxy';");
 
   const auto claimed = store.ClaimNextHostAssignment("buildhost");
   Expect(claimed.has_value(), "expected a non-expired assignment");
   Expect(
-      claimed->assignment_type == "desired-state-apply",
-      "expired runtime proxy should not be claimed ahead of regular work");
+    claimed->assignment_type == "desired-state-apply",
+    "expired runtime proxy should not be claimed ahead of regular work");
   const auto proxy_assignments = store.LoadHostAssignments(
-      std::optional<std::string>("buildhost"),
-      std::optional<naim::HostAssignmentStatus>(naim::HostAssignmentStatus::Failed),
-      std::optional<std::string>("runtime-http-proxy:webgateway:plane:old"));
+    std::optional<std::string>("buildhost"),
+    std::optional<naim::HostAssignmentStatus>(naim::HostAssignmentStatus::Failed),
+    std::optional<std::string>("runtime-http-proxy:webgateway:plane:old"));
   Expect(
-      proxy_assignments.size() == 1,
-      "expired runtime proxy should be marked failed");
+    proxy_assignments.size() == 1,
+    "expired runtime proxy should be marked failed");
   std::filesystem::remove(db_path);
   std::cout << "ok: runtime-proxy-expiry-before-claim\n";
 }
@@ -116,23 +116,23 @@ void ExpiredClaimedAssignmentsAreRequeuedBeforeClaim() {
   naim::ControllerStore store(db_path.string());
   store.Initialize();
   store.EnqueueHostAssignments(
-      {MakeAssignment("buildhost", "plane-a", "apply-node-state")},
-      "test supersede");
+    {MakeAssignment("buildhost", "plane-a", "apply-node-state")},
+    "test supersede");
 
   const auto first_claim = store.ClaimNextHostAssignment("buildhost");
   Expect(first_claim.has_value(), "expected first claim");
   Expect(first_claim->attempt_count == 1, "first claim should increment attempt count");
   ExecSql(
-      db_path,
-      "UPDATE host_assignments "
-      "SET updated_at = datetime('now', '-120 seconds') "
-      "WHERE id = " + std::to_string(first_claim->id) + ";");
+    db_path,
+    "UPDATE host_assignments "
+    "SET updated_at = datetime('now', '-120 seconds') "
+    "WHERE id = " + std::to_string(first_claim->id) + ";");
 
   const auto retry_claim = store.ClaimNextHostAssignment("buildhost");
   Expect(retry_claim.has_value(), "expired claimed assignment should be requeued");
   Expect(
-      retry_claim->id == first_claim->id,
-      "retry should claim the same expired assignment");
+    retry_claim->id == first_claim->id,
+    "retry should claim the same expired assignment");
   Expect(retry_claim->attempt_count == 2, "retry claim should increment attempt count");
   std::filesystem::remove(db_path);
   std::cout << "ok: claimed-assignment-lease-requeue\n";
@@ -149,17 +149,17 @@ void ExpiredClaimedAssignmentsFailAfterExhaustedAttempts() {
   const auto first_claim = store.ClaimNextHostAssignment("buildhost");
   Expect(first_claim.has_value(), "expected first claim");
   ExecSql(
-      db_path,
-      "UPDATE host_assignments "
-      "SET updated_at = datetime('now', '-120 seconds') "
-      "WHERE id = " + std::to_string(first_claim->id) + ";");
+    db_path,
+    "UPDATE host_assignments "
+    "SET updated_at = datetime('now', '-120 seconds') "
+    "WHERE id = " + std::to_string(first_claim->id) + ";");
 
   const auto retry_claim = store.ClaimNextHostAssignment("buildhost");
   Expect(!retry_claim.has_value(), "exhausted expired claim should not be requeued");
   const auto failed = store.LoadHostAssignments(
-      std::optional<std::string>("buildhost"),
-      std::optional<naim::HostAssignmentStatus>(naim::HostAssignmentStatus::Failed),
-      std::optional<std::string>("plane-a"));
+    std::optional<std::string>("buildhost"),
+    std::optional<naim::HostAssignmentStatus>(naim::HostAssignmentStatus::Failed),
+    std::optional<std::string>("plane-a"));
   Expect(failed.size() == 1, "exhausted expired claim should be marked failed");
   std::filesystem::remove(db_path);
   std::cout << "ok: claimed-assignment-lease-exhaustion\n";
@@ -167,15 +167,10 @@ void ExpiredClaimedAssignmentsFailAfterExhaustedAttempts() {
 
 }  // namespace
 
-int main() {
-  try {
-    RuntimeProxyInteractionClaimsAheadOfWebGatewayStatus();
-    ExpiredRuntimeProxyPendingAssignmentsAreFailedBeforeClaim();
-    ExpiredClaimedAssignmentsAreRequeuedBeforeClaim();
-    ExpiredClaimedAssignmentsFailAfterExhaustedAttempts();
-    return 0;
-  } catch (const std::exception& ex) {
-    std::cerr << "assignment_repository_tests failed: " << ex.what() << '\n';
-    return 1;
-  }
+int assignment_repository_tests() {
+  RuntimeProxyInteractionClaimsAheadOfWebGatewayStatus();
+  ExpiredRuntimeProxyPendingAssignmentsAreFailedBeforeClaim();
+  ExpiredClaimedAssignmentsAreRequeuedBeforeClaim();
+  ExpiredClaimedAssignmentsFailAfterExhaustedAttempts();
+  return 0;
 }

@@ -243,14 +243,8 @@ void TestRestoresArchivedSession() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestArchivesInactiveSessions();
-    TestRestoresArchivedSession();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_conversation_archive_service_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_conversation_archive_service_tests() {
+  TestArchivesInactiveSessions();
+  TestRestoresArchivedSession();
+  return 0;
 }

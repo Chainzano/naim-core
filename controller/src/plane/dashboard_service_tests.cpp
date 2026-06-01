@@ -49,9 +49,9 @@ bool UnsetEnvVar(const std::string& key) {
 }
 
 class ScopedEnvVar {
- public:
+public:
   ScopedEnvVar(std::string key, std::optional<std::string> value)
-      : key_(std::move(key)) {
+    : key_(std::move(key)) {
     const char* existing = std::getenv(key_.c_str());
     if (existing != nullptr) {
       previous_value_ = std::string(existing);
@@ -71,15 +71,15 @@ class ScopedEnvVar {
     }
   }
 
- private:
+private:
   std::string key_;
   std::optional<std::string> previous_value_;
 };
 
 class HealthProbeTestServer {
- public:
+public:
   explicit HealthProbeTestServer(json payload)
-      : payload_(std::move(payload)) {
+    : payload_(std::move(payload)) {
     naim::platform::EnsureSocketsInitialized();
     listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
     if (!naim::platform::IsSocketValid(listen_fd_)) {
@@ -89,11 +89,11 @@ class HealthProbeTestServer {
     int yes = 1;
 #if defined(_WIN32)
     setsockopt(
-        listen_fd_,
-        SOL_SOCKET,
-        SO_REUSEADDR,
-        reinterpret_cast<const char*>(&yes),
-        sizeof(yes));
+      listen_fd_,
+      SOL_SOCKET,
+      SO_REUSEADDR,
+      reinterpret_cast<const char*>(&yes),
+      sizeof(yes));
 #else
     setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
 #endif
@@ -149,13 +149,13 @@ class HealthProbeTestServer {
     return "http://127.0.0.1:" + std::to_string(port_);
   }
 
- private:
+private:
   void Serve() {
     while (true) {
       sockaddr_in client_addr{};
       socklen_t client_size = sizeof(client_addr);
       const auto client_fd =
-          accept(listen_fd_, reinterpret_cast<sockaddr*>(&client_addr), &client_size);
+        accept(listen_fd_, reinterpret_cast<sockaddr*>(&client_addr), &client_size);
       if (!naim::platform::IsSocketValid(client_fd)) {
         return;
       }
@@ -197,36 +197,36 @@ class HealthProbeTestServer {
 };
 
 class TestSchedulerDomainSupport final : public naim::controller::SchedulerDomainSupport {
- public:
+public:
   std::optional<long long> HeartbeatAgeSeconds(
-      const std::string& heartbeat_at) const override {
+    const std::string& heartbeat_at) const override {
     return runtime_support_service_.HeartbeatAgeSeconds(heartbeat_at);
   }
 
   std::string HealthFromAge(
-      const std::optional<long long>& age_seconds,
-      int stale_after_seconds) const override {
+    const std::optional<long long>& age_seconds,
+    int stale_after_seconds) const override {
     return runtime_support_service_.HealthFromAge(age_seconds, stale_after_seconds);
   }
 
   std::optional<naim::RuntimeStatus> ParseRuntimeStatus(
-      const naim::HostObservation& observation) const override {
+    const naim::HostObservation& observation) const override {
     return runtime_support_service_.ParseRuntimeStatus(observation);
   }
 
   std::optional<naim::GpuTelemetrySnapshot> ParseGpuTelemetry(
-      const naim::HostObservation& observation) const override {
+    const naim::HostObservation& observation) const override {
     return runtime_support_service_.ParseGpuTelemetry(observation);
   }
 
   std::map<std::string, naim::NodeAvailabilityOverride> BuildAvailabilityOverrideMap(
-      const std::vector<naim::NodeAvailabilityOverride>& availability_overrides) const override {
+    const std::vector<naim::NodeAvailabilityOverride>& availability_overrides) const override {
     return runtime_support_service_.BuildAvailabilityOverrideMap(availability_overrides);
   }
 
   naim::NodeAvailability ResolveNodeAvailability(
-      const std::map<std::string, naim::NodeAvailabilityOverride>& overrides,
-      const std::string& node_name) const override {
+    const std::map<std::string, naim::NodeAvailabilityOverride>& overrides,
+    const std::string& node_name) const override {
     return runtime_support_service_.ResolveNodeAvailability(overrides, node_name);
   }
 
@@ -235,72 +235,72 @@ class TestSchedulerDomainSupport final : public naim::controller::SchedulerDomai
   }
 
   std::optional<long long> TimestampAgeSeconds(
-      const std::string& timestamp_text) const override {
+    const std::string& timestamp_text) const override {
     return runtime_support_service_.TimestampAgeSeconds(timestamp_text);
   }
 
   std::optional<std::string> ObservedSchedulingGateReason(
-      const std::vector<naim::HostObservation>&,
-      const std::string&,
-      int) const override {
+    const std::vector<naim::HostObservation>&,
+    const std::string&,
+    int) const override {
     return std::nullopt;
   }
 
- private:
+private:
   naim::controller::ControllerRuntimeSupportService runtime_support_service_;
 };
 
 naim::controller::SchedulerDomainService MakeSchedulerDomainService() {
   return naim::controller::SchedulerDomainService(
-      std::make_shared<TestSchedulerDomainSupport>(),
-      naim::controller::SchedulerDomainPolicyConfig{
-          300,
-          100,
-          300,
-          60,
-          85,
-          1024,
-      });
+    std::make_shared<TestSchedulerDomainSupport>(),
+    naim::controller::SchedulerDomainPolicyConfig{
+      300,
+      100,
+      300,
+      60,
+      85,
+      1024,
+    });
 }
 
 naim::controller::DashboardService MakeDashboardService() {
   static const naim::controller::ControllerRuntimeSupportService runtime_support_service;
   static const SchedulerViewService scheduler_view_service;
   static const naim::controller::SchedulerDomainService scheduler_domain_service =
-      MakeSchedulerDomainService();
+    MakeSchedulerDomainService();
   static const naim::controller::StateAggregateLoader state_aggregate_loader(
-      scheduler_domain_service,
-      scheduler_view_service,
-      1);
+    scheduler_domain_service,
+    scheduler_view_service,
+    1);
   static const naim::controller::DashboardService dashboard_service(
-      naim::controller::DashboardService::Deps{
-          &state_aggregate_loader,
-          [](const naim::EventRecord& event) {
-            return json{
-                {"id", event.id},
-                {"message", event.message},
-            };
-          },
-          [&](const std::vector<naim::NodeAvailabilityOverride>& overrides) {
-            return runtime_support_service.BuildAvailabilityOverrideMap(overrides);
-          },
-          [&](const std::map<std::string, naim::NodeAvailabilityOverride>& overrides,
-              const std::string& node_name) {
-            return runtime_support_service.ResolveNodeAvailability(overrides, node_name);
-          },
-          [&](const std::string& heartbeat_at) {
-            return runtime_support_service.HeartbeatAgeSeconds(heartbeat_at);
-          },
-          [&](const std::optional<long long>& age_seconds, int stale_after_seconds) {
-            return runtime_support_service.HealthFromAge(age_seconds, stale_after_seconds);
-          },
-          [&](const naim::HostObservation& observation) {
-            return runtime_support_service.ParseRuntimeStatus(observation);
-          },
-          [&](const naim::HostObservation& observation) {
-            return runtime_support_service.ParseGpuTelemetry(observation);
-          },
-      });
+    naim::controller::DashboardService::Deps{
+      &state_aggregate_loader,
+      [](const naim::EventRecord& event) {
+        return json{
+                    {"id", event.id},
+                    {"message", event.message},
+                    };
+      },
+      [&](const std::vector<naim::NodeAvailabilityOverride>& overrides) {
+        return runtime_support_service.BuildAvailabilityOverrideMap(overrides);
+      },
+      [&](const std::map<std::string, naim::NodeAvailabilityOverride>& overrides,
+          const std::string& node_name) {
+        return runtime_support_service.ResolveNodeAvailability(overrides, node_name);
+      },
+      [&](const std::string& heartbeat_at) {
+        return runtime_support_service.HeartbeatAgeSeconds(heartbeat_at);
+      },
+      [&](const std::optional<long long>& age_seconds, int stale_after_seconds) {
+        return runtime_support_service.HealthFromAge(age_seconds, stale_after_seconds);
+      },
+      [&](const naim::HostObservation& observation) {
+        return runtime_support_service.ParseRuntimeStatus(observation);
+      },
+      [&](const naim::HostObservation& observation) {
+        return runtime_support_service.ParseGpuTelemetry(observation);
+      },
+    });
   return dashboard_service;
 }
 
@@ -313,12 +313,12 @@ std::string MakeTempDbPath(const std::string& test_name) {
 }
 
 void SeedHostRecord(
-    naim::ControllerStore& store,
-    const std::string& node_name,
-    const std::string& registration_state,
-    const std::string& session_state,
-    const std::string& last_heartbeat_at,
-    const std::string& updated_at) {
+  naim::ControllerStore& store,
+  const std::string& node_name,
+  const std::string& registration_state,
+  const std::string& session_state,
+  const std::string& last_heartbeat_at,
+  const std::string& updated_at) {
   naim::RegisteredHostRecord host;
   host.node_name = node_name;
   host.registration_state = registration_state;
@@ -329,8 +329,8 @@ void SeedHostRecord(
 }
 
 naim::DesiredState BuildDashboardDesiredState(
-    const std::string& plane_name,
-    const std::string& node_name) {
+  const std::string& plane_name,
+  const std::string& node_name) {
   naim::DesiredState state;
   state.plane_name = plane_name;
   state.plane_mode = naim::PlaneMode::Compute;
@@ -342,9 +342,9 @@ naim::DesiredState BuildDashboardDesiredState(
 }
 
 naim::HostObservation BuildDashboardHostObservation(
-    const std::string& plane_name,
-    const std::string& node_name,
-    int applied_generation) {
+  const std::string& plane_name,
+  const std::string& node_name,
+  int applied_generation) {
   naim::HostObservation observation;
   observation.node_name = node_name;
   observation.plane_name = plane_name;
@@ -354,23 +354,23 @@ naim::HostObservation BuildDashboardHostObservation(
 }
 
 void WriteWebUiState(
-    const fs::path& web_ui_root,
-    int listen_port,
-    bool materialized,
-    bool running,
-    const std::string& status) {
+  const fs::path& web_ui_root,
+  int listen_port,
+  bool materialized,
+  bool running,
+  const std::string& status) {
   fs::create_directories(web_ui_root);
   const json state{
-      {"compose_path", (web_ui_root / "docker-compose.yml").string()},
-      {"controller_upstream", "http://127.0.0.1:18080"},
-      {"image", "naim/web-ui:dev"},
-      {"listen_port", listen_port},
-      {"materialized", materialized},
-      {"requested_controller_upstream", "http://127.0.0.1:18080"},
-      {"running", running},
-      {"status", status},
-      {"web_ui_root", web_ui_root.string()},
-  };
+                   {"compose_path", (web_ui_root / "docker-compose.yml").string()},
+                   {"controller_upstream", "http://127.0.0.1:18080"},
+                   {"image", "naim/web-ui:dev"},
+                   {"listen_port", listen_port},
+                   {"materialized", materialized},
+                   {"requested_controller_upstream", "http://127.0.0.1:18080"},
+                   {"running", running},
+                   {"status", status},
+                   {"web_ui_root", web_ui_root.string()},
+                   };
   std::ofstream out(web_ui_root / "web-ui-state.json");
   out << state.dump(2) << "\n";
 }
@@ -402,18 +402,18 @@ void TestHealthySelfServicesPayload() {
   SeedHostRecord(store, "local-hostd", "registered", "connected", now, now);
 
   HealthProbeTestServer skills_factory_server(
-      json{{"service", "naim-skills-factory"}, {"status", "ok"}});
+    json{{"service", "naim-skills-factory"}, {"status", "ok"}});
   HealthProbeTestServer web_ui_server(
-      json{{"service", "naim-controller"}, {"status", "ok"}});
+    json{{"service", "naim-controller"}, {"status", "ok"}});
   const fs::path web_ui_root =
-      fs::temp_directory_path() / "naim-dashboard-service-tests" / "healthy-web-ui";
+    fs::temp_directory_path() / "naim-dashboard-service-tests" / "healthy-web-ui";
   WriteWebUiState(web_ui_root, ParseControllerEndpointTarget(web_ui_server.url()).port, true, true, "running");
 
   ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
   ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
   ScopedEnvVar skills_factory_upstream(
-      "NAIM_SKILLS_FACTORY_UPSTREAM",
-      skills_factory_server.url());
+    "NAIM_SKILLS_FACTORY_UPSTREAM",
+    skills_factory_server.url());
   ScopedEnvVar web_ui_root_env("NAIM_WEB_UI_ROOT", web_ui_root.string());
   ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
 
@@ -422,22 +422,22 @@ void TestHealthySelfServicesPayload() {
   Expect(items.size() == 4, "self-services payload should contain four items");
   Expect(items.at(0).at("id").get<std::string>() == "controller", "controller item order mismatch");
   Expect(
-      items.at(1).at("id").get<std::string>() == "skills-factory",
-      "skills-factory item order mismatch");
+    items.at(1).at("id").get<std::string>() == "skills-factory",
+    "skills-factory item order mismatch");
   Expect(items.at(2).at("id").get<std::string>() == "hostd", "hostd item order mismatch");
   Expect(items.at(3).at("id").get<std::string>() == "web-ui", "web-ui item order mismatch");
   Expect(
-      FindServiceItem(payload, "controller").at("health").get<std::string>() == "healthy",
-      "controller should be healthy");
+    FindServiceItem(payload, "controller").at("health").get<std::string>() == "healthy",
+    "controller should be healthy");
   Expect(
-      FindServiceItem(payload, "skills-factory").at("health").get<std::string>() == "healthy",
-      "skills factory should be healthy");
+    FindServiceItem(payload, "skills-factory").at("health").get<std::string>() == "healthy",
+    "skills factory should be healthy");
   Expect(
-      FindServiceItem(payload, "hostd").at("health").get<std::string>() == "healthy",
-      "hostd should be healthy with a fresh heartbeat");
+    FindServiceItem(payload, "hostd").at("health").get<std::string>() == "healthy",
+    "hostd should be healthy with a fresh heartbeat");
   Expect(
-      FindServiceItem(payload, "web-ui").at("health").get<std::string>() == "healthy",
-      "web-ui should be healthy with a responding health endpoint");
+    FindServiceItem(payload, "web-ui").at("health").get<std::string>() == "healthy",
+    "web-ui should be healthy with a responding health endpoint");
   std::cout << "ok: healthy-self-services-payload" << '\n';
 }
 
@@ -446,12 +446,12 @@ void TestHostdStaleHeartbeatWarning() {
   naim::ControllerStore store(db_path);
   store.Initialize();
   SeedHostRecord(
-      store,
-      "local-hostd",
-      "registered",
-      "connected",
-      "2000-01-01 00:00:00",
-      "2000-01-01 00:00:00");
+    store,
+    "local-hostd",
+    "registered",
+    "connected",
+    "2000-01-01 00:00:00",
+    "2000-01-01 00:00:00");
 
   ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
   ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
@@ -461,8 +461,8 @@ void TestHostdStaleHeartbeatWarning() {
 
   const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
   Expect(
-      FindServiceItem(payload, "hostd").at("health").get<std::string>() == "warning",
-      "hostd should be warning when the heartbeat is stale");
+    FindServiceItem(payload, "hostd").at("health").get<std::string>() == "warning",
+    "hostd should be warning when the heartbeat is stale");
   std::cout << "ok: hostd-stale-heartbeat-warning" << '\n';
 }
 
@@ -475,7 +475,7 @@ void TestWebUiMissingStateCritical() {
   SeedHostRecord(store, "local-hostd", "registered", "connected", now, now);
 
   const fs::path missing_root =
-      fs::temp_directory_path() / "naim-dashboard-service-tests" / "missing-web-ui";
+    fs::temp_directory_path() / "naim-dashboard-service-tests" / "missing-web-ui";
   std::error_code error;
   fs::remove_all(missing_root, error);
 
@@ -488,9 +488,9 @@ void TestWebUiMissingStateCritical() {
   const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
   const auto web_ui = FindServiceItem(payload, "web-ui");
   Expect(
-      web_ui.at("health").get<std::string>() == "critical" &&
-          web_ui.at("state").get<std::string>() == "missing",
-      "web-ui should be critical when the state file is missing");
+    web_ui.at("health").get<std::string>() == "critical" &&
+      web_ui.at("state").get<std::string>() == "missing",
+    "web-ui should be critical when the state file is missing");
   std::cout << "ok: web-ui-missing-state-critical" << '\n';
 }
 
@@ -505,18 +505,18 @@ void TestSkillsFactoryProbeFailureDoesNotBreakPayload() {
   ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
   ScopedEnvVar internal_upstream("NAIM_CONTROLLER_INTERNAL_UPSTREAM", std::nullopt);
   ScopedEnvVar skills_factory_upstream(
-      "NAIM_SKILLS_FACTORY_UPSTREAM",
-      std::string("http://127.0.0.1:9"));
+    "NAIM_SKILLS_FACTORY_UPSTREAM",
+    std::string("http://127.0.0.1:9"));
   ScopedEnvVar web_ui_root_env("NAIM_WEB_UI_ROOT", std::nullopt);
   ScopedEnvVar hostd_node("NAIM_HOSTD_NODE_NAME", std::string("local-hostd"));
 
   const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
   Expect(
-      payload.at("service").get<std::string>() == "naim-controller",
-      "dashboard payload should still be produced when the skills factory probe fails");
+    payload.at("service").get<std::string>() == "naim-controller",
+    "dashboard payload should still be produced when the skills factory probe fails");
   Expect(
-      FindServiceItem(payload, "skills-factory").at("health").get<std::string>() == "critical",
-      "skills factory should be critical when the probe fails");
+    FindServiceItem(payload, "skills-factory").at("health").get<std::string>() == "critical",
+    "skills factory should be critical when the probe fails");
   std::cout << "ok: skills-factory-probe-failure-does-not-break-payload" << '\n';
 }
 
@@ -610,15 +610,15 @@ void TestDashboardMovesUnregisteredPeerLinksToDiagnostics() {
   const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
   const auto peer_links = payload.at("peer_links");
   Expect(
-      peer_links.at("summary").at("total").get<int>() == 2,
-      "registered peer graph should include only registered hosts");
+    peer_links.at("summary").at("total").get<int>() == 2,
+    "registered peer graph should include only registered hosts");
   Expect(
-      peer_links.at("summary").at("unregistered").get<int>() == 1,
-      "unregistered peer link should be counted as diagnostics");
+    peer_links.at("summary").at("unregistered").get<int>() == 1,
+    "unregistered peer link should be counted as diagnostics");
   Expect(
-      peer_links.at("unregistered_items").at(0).at("peer_node_name").get<std::string>() ==
-          "local-hostd",
-      "local-hostd should be moved to diagnostics when it is not registered");
+    peer_links.at("unregistered_items").at(0).at("peer_node_name").get<std::string>() ==
+      "local-hostd",
+    "local-hostd should be moved to diagnostics when it is not registered");
   std::cout << "ok: peer-links-unregistered-diagnostics" << '\n';
 }
 
@@ -659,14 +659,14 @@ void TestDashboardPrunesExpiredPeerLinks() {
   const auto items = payload.at("peer_links").at("items");
   Expect(items.size() == 1, "dashboard should remove expired peer links");
   Expect(
-      items.at(0).at("observer_node_name").get<std::string>() == "buildhost",
-      "dashboard should keep the fresh peer link");
+    items.at(0).at("observer_node_name").get<std::string>() == "buildhost",
+    "dashboard should keep the fresh peer link");
   Expect(
-      store.LoadHostPeerLinks(
-               std::optional<std::string>("sandbox-old"),
-               std::nullopt)
-          .empty(),
-      "expired peer link should be pruned from the store");
+    store.LoadHostPeerLinks(
+           std::optional<std::string>("sandbox-old"),
+           std::nullopt)
+      .empty(),
+    "expired peer link should be pruned from the store");
   std::cout << "ok: dashboard-prunes-expired-peer-links" << '\n';
 }
 
@@ -706,54 +706,54 @@ void TestRuntimePayloadIncludesKvCacheBytes() {
   const std::map<std::string, naim::NodeAvailabilityOverride> availability_override_map;
 
   const auto nodes_payload = naim::controller::DashboardService::BuildNodesPayload(
-      dashboard_nodes,
-      observation_by_node,
-      availability_override_map,
-      desired_state,
-      {},
-      desired_state.plane_name,
-      std::string("running"),
-      1,
-      300,
-      [&](const std::string& heartbeat_at) {
-        return runtime_support_service.HeartbeatAgeSeconds(heartbeat_at);
-      },
-      [&](const std::optional<long long>& age_seconds, int stale_after_seconds) {
-        return runtime_support_service.HealthFromAge(age_seconds, stale_after_seconds);
-      },
-      [&](const std::map<std::string, naim::NodeAvailabilityOverride>& overrides,
-          const std::string& node_name) {
-        return runtime_support_service.ResolveNodeAvailability(overrides, node_name);
-      },
-      [&](const naim::HostObservation& value) {
-        return runtime_support_service.ParseRuntimeStatus(value);
-      },
-      [](const naim::HostObservation&) -> std::optional<naim::GpuTelemetrySnapshot> {
-        return std::nullopt;
-      });
+    dashboard_nodes,
+    observation_by_node,
+    availability_override_map,
+    desired_state,
+    {},
+    desired_state.plane_name,
+    std::string("running"),
+    1,
+    300,
+    [&](const std::string& heartbeat_at) {
+      return runtime_support_service.HeartbeatAgeSeconds(heartbeat_at);
+    },
+    [&](const std::optional<long long>& age_seconds, int stale_after_seconds) {
+      return runtime_support_service.HealthFromAge(age_seconds, stale_after_seconds);
+    },
+    [&](const std::map<std::string, naim::NodeAvailabilityOverride>& overrides,
+        const std::string& node_name) {
+      return runtime_support_service.ResolveNodeAvailability(overrides, node_name);
+    },
+    [&](const naim::HostObservation& value) {
+      return runtime_support_service.ParseRuntimeStatus(value);
+    },
+    [](const naim::HostObservation&) -> std::optional<naim::GpuTelemetrySnapshot> {
+      return std::nullopt;
+    });
 
   Expect(nodes_payload.items.size() == 1, "expected a single node payload item");
   Expect(
-      nodes_payload.items.at(0).at("kv_cache_bytes").get<std::uint64_t>() ==
-          *runtime_status.kv_cache_bytes,
-      "node payload should expose kv_cache_bytes");
+    nodes_payload.items.at(0).at("kv_cache_bytes").get<std::uint64_t>() ==
+      *runtime_status.kv_cache_bytes,
+    "node payload should expose kv_cache_bytes");
   Expect(
-      nodes_payload.kv_cache_bytes.has_value() &&
-          *nodes_payload.kv_cache_bytes == *runtime_status.kv_cache_bytes,
-      "nodes payload should aggregate kv_cache_bytes");
+    nodes_payload.kv_cache_bytes.has_value() &&
+      *nodes_payload.kv_cache_bytes == *runtime_status.kv_cache_bytes,
+    "nodes payload should aggregate kv_cache_bytes");
 
   const auto runtime_payload = naim::controller::DashboardService::BuildRuntimePayload(
-      nodes_payload.observed_nodes,
-      nodes_payload.ready_nodes,
-      nodes_payload.not_ready_nodes,
-      nodes_payload.degraded_gpu_nodes,
-      nodes_payload.kv_cache_bytes,
-      nodes_payload.turboquant_enabled,
-      nodes_payload.active_cache_type_k,
-      nodes_payload.active_cache_type_v);
+    nodes_payload.observed_nodes,
+    nodes_payload.ready_nodes,
+    nodes_payload.not_ready_nodes,
+    nodes_payload.degraded_gpu_nodes,
+    nodes_payload.kv_cache_bytes,
+    nodes_payload.turboquant_enabled,
+    nodes_payload.active_cache_type_k,
+    nodes_payload.active_cache_type_v);
   Expect(
-      runtime_payload.at("kv_cache_bytes").get<std::uint64_t>() == *runtime_status.kv_cache_bytes,
-      "runtime payload should expose aggregated kv_cache_bytes");
+    runtime_payload.at("kv_cache_bytes").get<std::uint64_t>() == *runtime_status.kv_cache_bytes,
+    "runtime payload should expose aggregated kv_cache_bytes");
   Expect(runtime_payload.at("turboquant_enabled").get<bool>(),
          "runtime payload should expose turboquant_enabled");
   Expect(runtime_payload.at("active_cache_type_k").get<std::string>() == "turbo4",
@@ -788,7 +788,7 @@ void TestPlaneScopedNodesIgnoreForeignRuntimeStatus() {
   foreign_runtime_status.runtime_phase = "running";
   foreign_runtime_status.launch_ready = true;
   observation.runtime_status_json =
-      naim::SerializeRuntimeStatusJson(foreign_runtime_status);
+    naim::SerializeRuntimeStatusJson(foreign_runtime_status);
 
   std::map<std::string, naim::NodeInventory> dashboard_nodes;
   dashboard_nodes.emplace(node.name, node);
@@ -797,39 +797,39 @@ void TestPlaneScopedNodesIgnoreForeignRuntimeStatus() {
   const std::map<std::string, naim::NodeAvailabilityOverride> availability_override_map;
 
   const auto nodes_payload = naim::controller::DashboardService::BuildNodesPayload(
-      dashboard_nodes,
-      observation_by_node,
-      availability_override_map,
-      desired_state,
-      {},
-      desired_state.plane_name,
-      std::string("running"),
-      1,
-      300,
-      [&](const std::string& heartbeat_at) {
-        return runtime_support_service.HeartbeatAgeSeconds(heartbeat_at);
-      },
-      [&](const std::optional<long long>& age_seconds, int stale_after_seconds) {
-        return runtime_support_service.HealthFromAge(age_seconds, stale_after_seconds);
-      },
-      [&](const std::map<std::string, naim::NodeAvailabilityOverride>& overrides,
-          const std::string& node_name) {
-        return runtime_support_service.ResolveNodeAvailability(overrides, node_name);
-      },
-      [&](const naim::HostObservation& value) {
-        return runtime_support_service.ParseRuntimeStatus(value);
-      },
-      [](const naim::HostObservation&) -> std::optional<naim::GpuTelemetrySnapshot> {
-        return std::nullopt;
-      });
+    dashboard_nodes,
+    observation_by_node,
+    availability_override_map,
+    desired_state,
+    {},
+    desired_state.plane_name,
+    std::string("running"),
+    1,
+    300,
+    [&](const std::string& heartbeat_at) {
+      return runtime_support_service.HeartbeatAgeSeconds(heartbeat_at);
+    },
+    [&](const std::optional<long long>& age_seconds, int stale_after_seconds) {
+      return runtime_support_service.HealthFromAge(age_seconds, stale_after_seconds);
+    },
+    [&](const std::map<std::string, naim::NodeAvailabilityOverride>& overrides,
+        const std::string& node_name) {
+      return runtime_support_service.ResolveNodeAvailability(overrides, node_name);
+    },
+    [&](const naim::HostObservation& value) {
+      return runtime_support_service.ParseRuntimeStatus(value);
+    },
+    [](const naim::HostObservation&) -> std::optional<naim::GpuTelemetrySnapshot> {
+      return std::nullopt;
+    });
 
   Expect(nodes_payload.items.size() == 1, "expected a single node payload item");
   Expect(
-      nodes_payload.ready_nodes == 0,
-      "foreign runtime status must not mark the selected plane as ready");
+    nodes_payload.ready_nodes == 0,
+    "foreign runtime status must not mark the selected plane as ready");
   Expect(
-      nodes_payload.items.at(0).at("runtime_launch_ready").is_null(),
-      "foreign runtime status must not be exposed in plane-scoped node payload");
+    nodes_payload.items.at(0).at("runtime_launch_ready").is_null(),
+    "foreign runtime status must not be exposed in plane-scoped node payload");
 
   std::cout << "ok: plane-scoped-nodes-ignore-foreign-runtime-status" << '\n';
 }
@@ -840,10 +840,10 @@ void TestPlanePayloadExposesExecutionNodeTargets() {
   desired_state.plane_mode = naim::PlaneMode::Llm;
   desired_state.placement_target = std::string("node:worker-a");
   desired_state.app_host = naim::ExternalAppHostConfig{
-      "10.0.0.15",
-      std::optional<std::string>("/tmp/id_ed25519"),
-      std::nullopt,
-      std::nullopt,
+    "10.0.0.15",
+    std::optional<std::string>("/tmp/id_ed25519"),
+    std::nullopt,
+    std::nullopt,
   };
   desired_state.skills = naim::SkillsSettings{true, {"skill-a"}};
 
@@ -883,38 +883,38 @@ void TestPlanePayloadExposesExecutionNodeTargets() {
   plane_record.state = "running";
 
   const auto payload = naim::controller::DashboardService::BuildPlanePayload(
-      desired_state,
-      3,
-      plane_record,
-      2);
+    desired_state,
+    3,
+    plane_record,
+    2);
   const auto& placement = payload.at("placement");
   Expect(
-      placement.at("mode").get<std::string>() == "execution-node",
-      "plane payload should expose execution-node mode");
+    placement.at("mode").get<std::string>() == "execution-node",
+    "plane payload should expose execution-node mode");
   Expect(
-      placement.at("execution_node").get<std::string>() == "worker-a",
-      "plane payload should expose selected execution node");
+    placement.at("execution_node").get<std::string>() == "worker-a",
+    "plane payload should expose selected execution node");
   Expect(
-      placement.at("app_host").at("enabled").get<bool>(),
-      "plane payload should expose enabled external app host");
+    placement.at("app_host").at("enabled").get<bool>(),
+    "plane payload should expose enabled external app host");
   Expect(
-      placement.at("app_host").at("address").get<std::string>() == "10.0.0.15",
-      "plane payload should expose external app host address");
+    placement.at("app_host").at("address").get<std::string>() == "10.0.0.15",
+    "plane payload should expose external app host address");
   Expect(
-      placement.at("app_host").at("auth_mode").get<std::string>() == "ssh-key",
-      "plane payload should expose external app host auth mode");
+    placement.at("app_host").at("auth_mode").get<std::string>() == "ssh-key",
+    "plane payload should expose external app host auth mode");
   Expect(
-      FindPlaneServiceTarget(placement, "app").at("target_type").get<std::string>() ==
-          "external-app-host",
-      "app target should resolve to external app host");
+    FindPlaneServiceTarget(placement, "app").at("target_type").get<std::string>() ==
+      "external-app-host",
+    "app target should resolve to external app host");
   Expect(
-      FindPlaneServiceTarget(placement, "skills-runtime").at("binding").get<std::string>() ==
-          "skills-follow-app",
-      "skills runtime should follow the app host");
+    FindPlaneServiceTarget(placement, "skills-runtime").at("binding").get<std::string>() ==
+      "skills-follow-app",
+    "skills runtime should follow the app host");
   Expect(
-      FindPlaneServiceTarget(placement, "skills-factory").at("target").get<std::string>() ==
-          "naim-controller",
-      "skills factory should stay on naim");
+    FindPlaneServiceTarget(placement, "skills-factory").at("target").get<std::string>() ==
+      "naim-controller",
+    "skills factory should stay on naim");
   std::cout << "ok: plane-payload-exposes-execution-node-targets" << '\n';
 }
 
@@ -943,25 +943,25 @@ void TestPlanePayloadExposesLegacyCompatibilityMode() {
   desired_state.instances.push_back(worker);
 
   const auto payload = naim::controller::DashboardService::BuildPlanePayload(
-      desired_state,
-      1,
-      std::nullopt,
-      0);
+    desired_state,
+    1,
+    std::nullopt,
+    0);
   const auto& placement = payload.at("placement");
   Expect(
-      placement.at("mode").get<std::string>() == "legacy-topology-compatibility",
-      "plane payload should expose legacy compatibility mode when placement_target is absent");
+    placement.at("mode").get<std::string>() == "legacy-topology-compatibility",
+    "plane payload should expose legacy compatibility mode when placement_target is absent");
   Expect(
-      placement.at("execution_node").is_null(),
-      "legacy compatibility payload should not invent an execution node");
+    placement.at("execution_node").is_null(),
+    "legacy compatibility payload should not invent an execution node");
   Expect(
-      FindPlaneServiceTarget(placement, "infer").at("target").get<std::string>() ==
-          "controller-node",
-      "infer target should reflect legacy node placement");
+    FindPlaneServiceTarget(placement, "infer").at("target").get<std::string>() ==
+      "controller-node",
+    "infer target should reflect legacy node placement");
   Expect(
-      FindPlaneServiceTarget(placement, "worker").at("target_type").get<std::string>() ==
-          "node-group",
-      "worker target should expose grouped node placement");
+    FindPlaneServiceTarget(placement, "worker").at("target_type").get<std::string>() ==
+      "node-group",
+    "worker target should expose grouped node placement");
   std::cout << "ok: plane-payload-exposes-legacy-compatibility-mode" << '\n';
 }
 
@@ -971,39 +971,35 @@ void TestDashboardDoesNotApplyGenerationFromForeignObservation() {
   store.Initialize();
   store.ReplaceDesiredState(BuildDashboardDesiredState("dashboard-plane", "shared-node"), 2);
   store.UpsertHostObservation(
-      BuildDashboardHostObservation("other-plane", "shared-node", 99));
+    BuildDashboardHostObservation("other-plane", "shared-node", 99));
 
   const auto payload = MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
   const auto plane = store.LoadPlane("dashboard-plane");
   Expect(plane.has_value(), "dashboard-plane should exist");
   Expect(
-      plane->applied_generation == 0,
-      "dashboard should not persist applied_generation from another plane observation");
+    plane->applied_generation == 0,
+    "dashboard should not persist applied_generation from another plane observation");
   Expect(
-      payload.at("plane").at("applied_generation").get<int>() == 0,
-      "dashboard payload should keep applied_generation staged for foreign observations");
+    payload.at("plane").at("applied_generation").get<int>() == 0,
+    "dashboard payload should keep applied_generation staged for foreign observations");
   std::cout << "ok: dashboard-ignores-foreign-observation-applied-generation" << '\n';
 }
 
 }  // namespace
 
-int main() {
-  try {
-    TestHealthySelfServicesPayload();
-    TestHostdStaleHeartbeatWarning();
-    TestWebUiMissingStateCritical();
-    TestSkillsFactoryProbeFailureDoesNotBreakPayload();
-    TestPeerLinksIncludedWithoutDesiredPlane();
-    TestDashboardMovesUnregisteredPeerLinksToDiagnostics();
-    TestDashboardPrunesExpiredPeerLinks();
-    TestRuntimePayloadIncludesKvCacheBytes();
-    TestPlaneScopedNodesIgnoreForeignRuntimeStatus();
-    TestPlanePayloadExposesExecutionNodeTargets();
-    TestPlanePayloadExposesLegacyCompatibilityMode();
-    TestDashboardDoesNotApplyGenerationFromForeignObservation();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "dashboard service tests failed: " << error.what() << '\n';
-    return 1;
-  }
+int dashboard_service_tests() {
+  TestHealthySelfServicesPayload();
+  TestHostdStaleHeartbeatWarning();
+  TestWebUiMissingStateCritical();
+  TestSkillsFactoryProbeFailureDoesNotBreakPayload();
+  TestPeerLinksIncludedWithoutDesiredPlane();
+  TestDashboardMovesUnregisteredPeerLinksToDiagnostics();
+  TestDashboardPrunesExpiredPeerLinks();
+  TestRuntimePayloadIncludesKvCacheBytes();
+  TestPlaneScopedNodesIgnoreForeignRuntimeStatus();
+  TestPlanePayloadExposesExecutionNodeTargets();
+  TestPlanePayloadExposesLegacyCompatibilityMode();
+  TestDashboardDoesNotApplyGenerationFromForeignObservation();
+  return 0;
+
 }

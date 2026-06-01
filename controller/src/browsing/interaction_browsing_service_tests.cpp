@@ -274,14 +274,8 @@ void TestResolvePayloadPersistsBrowsingModeFromUpstreamContext() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestPersistedEnabledModeBuildsIdleFallbackWithoutUpstream();
-    TestResolvePayloadPersistsBrowsingModeFromUpstreamContext();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_browsing_service_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_browsing_service_tests() {
+  TestPersistedEnabledModeBuildsIdleFallbackWithoutUpstream();
+  TestResolvePayloadPersistsBrowsingModeFromUpstreamContext();
+  return 0;
 }

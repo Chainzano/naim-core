@@ -452,28 +452,23 @@ void TestWebGatewayReviewBlocksLocalAccessSuggestions() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestPolicyParsing();
-    TestSafeUrlValidation();
-    TestSearchParsing();
-    TestRenderedSearchParsing();
-    TestSearchRelevanceFiltering();
-    TestRenderedSearchRelevanceFiltering();
-    TestCanonicalCryptoMarketDiscoveryResults();
-    TestCanonicalCryptoComparisonQueryPrefersLeadAsset();
-    TestCanonicalFearGreedDiscoveryResult();
-    TestTickerNormalizationAvoidsAmbiguousResults();
-    TestFetchSanitization();
-    TestSessionCleanupAndAuditLog();
-    TestUnsupportedBrowserActionFailsSafely();
-    TestWebGatewayDisabledContextDefaults();
-    TestWebGatewayResolveBlocksRestrictedTargets();
-    TestWebGatewayReviewBlocksLocalAccessSuggestions();
-    std::cout << "browsing server tests passed\n";
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "browsing server tests failed: " << error.what() << "\n";
-    return 1;
-  }
+int browsing_server_tests() {
+  TestPolicyParsing();
+  TestSafeUrlValidation();
+  TestSearchParsing();
+  TestRenderedSearchParsing();
+  TestSearchRelevanceFiltering();
+  TestRenderedSearchRelevanceFiltering();
+  TestCanonicalCryptoMarketDiscoveryResults();
+  TestCanonicalCryptoComparisonQueryPrefersLeadAsset();
+  TestCanonicalFearGreedDiscoveryResult();
+  TestTickerNormalizationAvoidsAmbiguousResults();
+  TestFetchSanitization();
+  TestSessionCleanupAndAuditLog();
+  TestUnsupportedBrowserActionFailsSafely();
+  TestWebGatewayDisabledContextDefaults();
+  TestWebGatewayResolveBlocksRestrictedTargets();
+  TestWebGatewayReviewBlocksLocalAccessSuggestions();
+  std::cout << "browsing server tests passed\n";
+  return 0;
 }

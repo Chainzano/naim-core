@@ -63,14 +63,8 @@ void TestBuildPlaneErrorResponse() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestBuildStandaloneErrorResponse();
-    TestBuildPlaneErrorResponse();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_stream_http_error_response_builder_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_stream_http_error_response_builder_tests() {
+  TestBuildStandaloneErrorResponse();
+  TestBuildPlaneErrorResponse();
+  return 0;
 }

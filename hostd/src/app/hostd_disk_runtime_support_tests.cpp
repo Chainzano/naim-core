@@ -17,10 +17,10 @@ void Expect(bool condition, const std::string& message) {
 }
 
 naim::DiskSpec BuildDisk(
-    const std::string& plane_name,
-    const std::string& node_name,
-    const std::string& disk_name,
-    const std::string& host_path) {
+  const std::string& plane_name,
+  const std::string& node_name,
+  const std::string& disk_name,
+  const std::string& host_path) {
   naim::DiskSpec disk;
   disk.name = disk_name;
   disk.plane_name = plane_name;
@@ -33,83 +33,79 @@ naim::DiskSpec BuildDisk(
 
 }  // namespace
 
-int main() {
-  try {
-    const naim::hostd::HostdCommandSupport command_support;
-    const naim::hostd::HostdDesiredStatePathSupport path_support;
-    const naim::hostd::HostdFileSupport file_support;
-    const naim::hostd::HostdDiskRuntimeSupport support(
-        command_support,
-        path_support,
-        file_support);
+int hostd_disk_runtime_support_tests() {
+  const naim::hostd::HostdCommandSupport command_support;
+  const naim::hostd::HostdDesiredStatePathSupport path_support;
+  const naim::hostd::HostdFileSupport file_support;
+  const naim::hostd::HostdDiskRuntimeSupport support(
+    command_support,
+    path_support,
+    file_support);
 
-    {
-      const auto [disk_name, node_name] = support.SplitDiskKey("shared@node-a");
-      Expect(disk_name == "shared", "SplitDiskKey should return disk name");
-      Expect(node_name == "node-a", "SplitDiskKey should return node name");
-    }
-
-    {
-      const auto loop0 = naim::hostd::HostdDiskRuntimeSupport::ParseLoopDeviceMinor(
-          "/dev/loop0");
-      const auto loop128 = naim::hostd::HostdDiskRuntimeSupport::ParseLoopDeviceMinor(
-          "/dev/loop128");
-      Expect(loop0.has_value() && *loop0 == 0, "ParseLoopDeviceMinor should parse loop0");
-      Expect(
-          loop128.has_value() && *loop128 == 128,
-          "ParseLoopDeviceMinor should parse multi-digit loop devices");
-      Expect(
-          !naim::hostd::HostdDiskRuntimeSupport::ParseLoopDeviceMinor("/dev/loop").has_value(),
-          "ParseLoopDeviceMinor should reject missing minor");
-      Expect(
-          !naim::hostd::HostdDiskRuntimeSupport::ParseLoopDeviceMinor("/dev/loop-control").has_value(),
-          "ParseLoopDeviceMinor should reject loop-control");
-      Expect(
-          !naim::hostd::HostdDiskRuntimeSupport::ParseLoopDeviceMinor("/tmp/loop8").has_value(),
-          "ParseLoopDeviceMinor should reject non-/dev loop paths");
-    }
-
-    {
-      naim::DesiredState state;
-      state.plane_name = "plane-a";
-      state.disks.push_back(BuildDisk("plane-a", "node-a", "shared", "/tmp/shared"));
-      const auto disk = support.FindDiskInStateByKey(state, "shared@node-a");
-      Expect(disk.has_value(), "FindDiskInStateByKey should find disk");
-      Expect(disk->name == "shared", "FindDiskInStateByKey should preserve name");
-    }
-
-    {
-      namespace fs = std::filesystem;
-      const fs::path temp_root =
-          fs::temp_directory_path() / "naim-hostd-disk-runtime-support-tests";
-      std::error_code cleanup_error;
-      fs::remove_all(temp_root, cleanup_error);
-      fs::create_directories(temp_root);
-      const auto disk = BuildDisk(
-          "plane-b",
-          "node-b",
-          "shared",
-          (temp_root / "runtime-disk").string());
-      const auto state = support.EnsureDesiredDiskRuntimeState(
-          disk,
-          "shared@node-b",
-          "/storage",
-          temp_root.string());
-      Expect(
-          state.runtime_state == "directory-backed-fallback" ||
-              state.runtime_state == "mounted",
-          "EnsureDesiredDiskRuntimeState should realize disk runtime");
-      Expect(fs::exists(temp_root / "runtime-disk"), "realized disk path should exist");
-      fs::remove_all(temp_root, cleanup_error);
-    }
-
-    std::cout << "ok: hostd-disk-runtime-support-split-key\n";
-    std::cout << "ok: hostd-disk-runtime-support-loop-minor-parse\n";
-    std::cout << "ok: hostd-disk-runtime-support-find-disk\n";
-    std::cout << "ok: hostd-disk-runtime-support-realize-disk\n";
-    return 0;
-  } catch (const std::exception& ex) {
-    std::cerr << ex.what() << '\n';
-    return 1;
+  {
+    const auto [disk_name, node_name] = support.SplitDiskKey("shared@node-a");
+    Expect(disk_name == "shared", "SplitDiskKey should return disk name");
+    Expect(node_name == "node-a", "SplitDiskKey should return node name");
   }
+
+  {
+    const auto loop0 = naim::hostd::HostdDiskRuntimeSupport::ParseLoopDeviceMinor(
+      "/dev/loop0");
+    const auto loop128 = naim::hostd::HostdDiskRuntimeSupport::ParseLoopDeviceMinor(
+      "/dev/loop128");
+    Expect(loop0.has_value() && *loop0 == 0, "ParseLoopDeviceMinor should parse loop0");
+    Expect(
+      loop128.has_value() && *loop128 == 128,
+      "ParseLoopDeviceMinor should parse multi-digit loop devices");
+    Expect(
+      !naim::hostd::HostdDiskRuntimeSupport::ParseLoopDeviceMinor("/dev/loop").has_value(),
+      "ParseLoopDeviceMinor should reject missing minor");
+    Expect(
+      !naim::hostd::HostdDiskRuntimeSupport::ParseLoopDeviceMinor("/dev/loop-control").has_value(),
+      "ParseLoopDeviceMinor should reject loop-control");
+    Expect(
+      !naim::hostd::HostdDiskRuntimeSupport::ParseLoopDeviceMinor("/tmp/loop8").has_value(),
+      "ParseLoopDeviceMinor should reject non-/dev loop paths");
+  }
+
+  {
+    naim::DesiredState state;
+    state.plane_name = "plane-a";
+    state.disks.push_back(BuildDisk("plane-a", "node-a", "shared", "/tmp/shared"));
+    const auto disk = support.FindDiskInStateByKey(state, "shared@node-a");
+    Expect(disk.has_value(), "FindDiskInStateByKey should find disk");
+    Expect(disk->name == "shared", "FindDiskInStateByKey should preserve name");
+  }
+
+  {
+    namespace fs = std::filesystem;
+    const fs::path temp_root =
+      fs::temp_directory_path() / "naim-hostd-disk-runtime-support-tests";
+    std::error_code cleanup_error;
+    fs::remove_all(temp_root, cleanup_error);
+    fs::create_directories(temp_root);
+    const auto disk = BuildDisk(
+      "plane-b",
+      "node-b",
+      "shared",
+      (temp_root / "runtime-disk").string());
+    const auto state = support.EnsureDesiredDiskRuntimeState(
+      disk,
+      "shared@node-b",
+      "/storage",
+      temp_root.string());
+    Expect(
+      state.runtime_state == "directory-backed-fallback" ||
+        state.runtime_state == "mounted",
+      "EnsureDesiredDiskRuntimeState should realize disk runtime");
+    Expect(fs::exists(temp_root / "runtime-disk"), "realized disk path should exist");
+    fs::remove_all(temp_root, cleanup_error);
+  }
+
+  std::cout << "ok: hostd-disk-runtime-support-split-key\n";
+  std::cout << "ok: hostd-disk-runtime-support-loop-minor-parse\n";
+  std::cout << "ok: hostd-disk-runtime-support-find-disk\n";
+  std::cout << "ok: hostd-disk-runtime-support-realize-disk\n";
+  return 0;
+
 }

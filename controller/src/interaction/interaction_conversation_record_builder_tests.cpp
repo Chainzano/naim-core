@@ -93,15 +93,9 @@ void TestBuildsRestoredSummaryRecords() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestAppendsDeltaAndAssistantRecords();
-    TestBuildsArchiveMessagesAndRestoresRecords();
-    TestBuildsRestoredSummaryRecords();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_conversation_record_builder_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_conversation_record_builder_tests() {
+  TestAppendsDeltaAndAssistantRecords();
+  TestBuildsArchiveMessagesAndRestoresRecords();
+  TestBuildsRestoredSummaryRecords();
+  return 0;
 }

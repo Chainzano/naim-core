@@ -41,14 +41,8 @@ void TestSanitizesNestedJsonKeysAndValues() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestSanitizesInvalidUtf8Sequences();
-    TestSanitizesNestedJsonKeysAndValues();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_utf8_payload_sanitizer_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_utf8_payload_sanitizer_tests() {
+  TestSanitizesInvalidUtf8Sequences();
+  TestSanitizesNestedJsonKeysAndValues();
+  return 0;
 }

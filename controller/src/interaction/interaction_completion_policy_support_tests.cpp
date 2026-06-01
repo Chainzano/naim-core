@@ -130,16 +130,10 @@ void TestNaturalStopRules() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestNormalizesConfiguredPolicy();
-    TestResolvesAnalysisLongPolicy();
-    TestBuildsSemanticAndContinuationPrompts();
-    TestNaturalStopRules();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_completion_policy_support_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_completion_policy_support_tests() {
+  TestNormalizesConfiguredPolicy();
+  TestResolvesAnalysisLongPolicy();
+  TestBuildsSemanticAndContinuationPrompts();
+  TestNaturalStopRules();
+  return 0;
 }

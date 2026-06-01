@@ -76,15 +76,9 @@ void TestBuildStatusPreferredFallsBackToRuntimeWhenMissing() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestBuildRuntimePreferredUsesRuntimeIdentity();
-    TestBuildStatusPreferredPreservesStatusIdentity();
-    TestBuildStatusPreferredFallsBackToRuntimeWhenMissing();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_model_identity_builder_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_model_identity_builder_tests() {
+  TestBuildRuntimePreferredUsesRuntimeIdentity();
+  TestBuildStatusPreferredPreservesStatusIdentity();
+  TestBuildStatusPreferredFallsBackToRuntimeWhenMissing();
+  return 0;
 }

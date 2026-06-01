@@ -155,15 +155,9 @@ void TestCompressesFewButVeryLongTurns() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestDisabledFeatureNoops();
-    TestCompressesDialogAndKnowledge();
-    TestCompressesFewButVeryLongTurns();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_context_compression_service_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_context_compression_service_tests() {
+  TestDisabledFeatureNoops();
+  TestCompressesDialogAndKnowledge();
+  TestCompressesFewButVeryLongTurns();
+  return 0;
 }

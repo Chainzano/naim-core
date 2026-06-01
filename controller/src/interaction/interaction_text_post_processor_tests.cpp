@@ -95,19 +95,13 @@ void TestCollapsesAdjacentDuplicateSentences() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestSanitizesReasoningAndThinkBlocks();
-    TestSanitizesModelReasoningPreambleLeak();
-    TestRemovesCompletionMarkers();
-    TestSanitizesBareCompletionMarker();
-    TestConsumesSplitCompletionMarker();
-    TestUtf8SafeSuffixAvoidsBrokenPrefix();
-    TestCollapsesAdjacentDuplicateSentences();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_text_post_processor_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_text_post_processor_tests() {
+  TestSanitizesReasoningAndThinkBlocks();
+  TestSanitizesModelReasoningPreambleLeak();
+  TestRemovesCompletionMarkers();
+  TestSanitizesBareCompletionMarker();
+  TestConsumesSplitCompletionMarker();
+  TestUtf8SafeSuffixAvoidsBrokenPrefix();
+  TestCollapsesAdjacentDuplicateSentences();
+  return 0;
 }

@@ -521,7 +521,7 @@ void TestStartManagedReleaseRollout() {
 
 }  // namespace
 
-int main() {
+int host_registry_service_tests() {
   TestDerivesStorageRole();
   TestDerivesWorkerRole();
   TestDerivesIneligibleRole();

@@ -130,15 +130,9 @@ void TestBuildsSessionPayloads() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestBuildsPromptMessagesWithSummaryAndTail();
-    TestBuildsSummaryRecordsForLargeHistory();
-    TestBuildsSessionPayloads();
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_conversation_payload_builder_tests failed: "
-              << error.what() << '\n';
-    return 1;
-  }
+int interaction_conversation_payload_builder_tests() {
+  TestBuildsPromptMessagesWithSummaryAndTail();
+  TestBuildsSummaryRecordsForLargeHistory();
+  TestBuildsSessionPayloads();
+  return 0;
 }

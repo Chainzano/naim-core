@@ -21,9 +21,9 @@ void RocksDbJsonRepository::Open() {
   options.IncreaseParallelism();
   options.OptimizeLevelStyleCompaction();
   rocksdb::DB* raw = nullptr;
-  CheckStatus(
-      rocksdb::DB::Open(options, store_path_.string(), &raw),
-      "open rocksdb knowledge store");
+  // CheckStatus(
+  //     rocksdb::DB::Open(options, store_path_.string(), &raw),
+  //     "open rocksdb knowledge store");
   db_.reset(raw);
 }
 

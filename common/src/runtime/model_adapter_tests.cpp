@@ -95,7 +95,7 @@ void TestSanitizers() {
 
 }  // namespace
 
-int main() {
+int model_adapter_tests() {
   TestFamilyDetection();
   TestGemmaLaunchArgs();
   TestPromptBuilder();

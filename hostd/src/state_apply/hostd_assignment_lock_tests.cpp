@@ -36,7 +36,7 @@ bool ChildCanAcquire(const std::string& root, const std::string& node) {
 
 }  // namespace
 
-int main() {
+int hostd_assignment_lock_tests() {
   const fs::path root = fs::temp_directory_path() / "naim-hostd-assignment-lock-tests";
   std::error_code error;
   fs::remove_all(root, error);

@@ -29,7 +29,7 @@ naim::DesiredState BuildState(
 
 }  // namespace
 
-int main() {
+int hostd_post_deploy_support_tests() {
   try {
     const naim::hostd::HostdCommandSupport command_support;
     const naim::hostd::HostdLocalStatePathSupport local_state_path_support;

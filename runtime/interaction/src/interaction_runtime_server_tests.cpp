@@ -355,19 +355,14 @@ void TestStreamRequestRespectsTargetBasePath() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestRawRequestUsesLocalSnapshot();
-    TestRawRequestFallsBackWithoutSnapshot();
-    TestWrappedRequestNeverUsesRawProxy();
-    TestPlaneNetworkSkillsTargetUsesContainerPort();
-    TestPlaneNetworkWebGatewayTargetUsesPlaneDns();
-    TestPlaneOwnedBrowsingDisabledDoesNotUseController();
-    TestStreamRequestRespectsTargetBasePath();
-    std::cout << "ok: interaction-runtime-server-fast-path-tests\n";
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "interaction_runtime_server_tests failed: " << error.what() << '\n';
-    return 1;
-  }
+int interaction_runtime_server_tests() {
+  TestRawRequestUsesLocalSnapshot();
+  TestRawRequestFallsBackWithoutSnapshot();
+  TestWrappedRequestNeverUsesRawProxy();
+  TestPlaneNetworkSkillsTargetUsesContainerPort();
+  TestPlaneNetworkWebGatewayTargetUsesPlaneDns();
+  TestPlaneOwnedBrowsingDisabledDoesNotUseController();
+  TestStreamRequestRespectsTargetBasePath();
+  std::cout << "ok: interaction-runtime-server-fast-path-tests\n";
+  return 0;
 }

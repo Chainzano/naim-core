@@ -101,7 +101,7 @@ void TestVoicePolicyAllowsTranscriptionRoutes() {
 
 }  // namespace
 
-int main() {
+int hostd_runtime_http_proxy_tests() {
   TestChunkedRuntimeResponseIsDecoded();
   TestKnowledgeVaultPolicyAllowsDeleteRoutes();
   TestSkillsPolicyAllowsSyncRoute();

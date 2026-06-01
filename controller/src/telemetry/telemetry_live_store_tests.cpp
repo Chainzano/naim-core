@@ -657,8 +657,7 @@ void TestStreamMetricsAndOpenMetrics() {
 
 }  // namespace
 
-int main() {
-  try {
+int telemetry_live_store_tests() {
     TestUpsertAndSnapshot();
     TestPlaneFilter();
     TestCoherenceFieldsAndStaleProjection();
@@ -673,8 +672,5 @@ int main() {
     TestGpuUnavailableStorageNodeDoesNotDegradeHealth();
     TestStreamMetricsAndOpenMetrics();
     return 0;
-  } catch (const std::exception& error) {
-    std::cerr << "telemetry_live_store_tests failed: " << error.what() << "\n";
-    return 1;
-  }
+
 }

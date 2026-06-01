@@ -106,13 +106,8 @@ void TestTransitionOpensSessionWhenNeeded() {
 
 }  // namespace
 
-int main() {
-  try {
-    TestTransitionOpensSessionWhenNeeded();
-    std::cout << "ok: http-hostd-backend-transition-opens-session\n";
-    return 0;
-  } catch (const std::exception& error) {
-    std::cerr << error.what() << '\n';
-    return 1;
-  }
+int http_hostd_backend_tests() {
+  TestTransitionOpensSessionWhenNeeded();
+  std::cout << "ok: http-hostd-backend-transition-opens-session\n";
+  return 0;
 }

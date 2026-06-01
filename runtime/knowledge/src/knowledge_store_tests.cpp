@@ -23,7 +23,7 @@ std::filesystem::path TempStorePath() {
 
 }  // namespace
 
-int main() {
+int knowledge_store_tests() {
   const auto store_path = TempStorePath();
   naim::knowledge_runtime::KnowledgeStore store(store_path);
   store.Open();

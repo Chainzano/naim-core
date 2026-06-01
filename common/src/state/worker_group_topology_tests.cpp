@@ -35,12 +35,7 @@ void ExpectThrowsDuplicateHybridGpu() {
 
 }  // namespace
 
-int main() {
-  try {
-    ExpectThrowsDuplicateHybridGpu();
-    return 0;
-  } catch (const std::exception& ex) {
-    std::cerr << "worker_group_topology_tests failed: " << ex.what() << '\n';
-    return 1;
-  }
+int worker_group_topology_tests() {
+  ExpectThrowsDuplicateHybridGpu();
+  return 0;
 }

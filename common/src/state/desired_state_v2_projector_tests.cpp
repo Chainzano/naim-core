@@ -308,8 +308,7 @@ void ExpectExecutionNodeProjection(const json& source, const std::string& name) 
 
 }  // namespace
 
-int main() {
-  try {
+int desired_state_v2_projector_tests() {
     ExpectRoundTrip(
         json{
             {"version", 2},
@@ -796,8 +795,5 @@ int main() {
     }
 
     return 0;
-  } catch (const std::exception& ex) {
-    std::cerr << "desired_state_v2_projector_tests failed: " << ex.what() << '\n';
-    return 1;
-  }
+
 }

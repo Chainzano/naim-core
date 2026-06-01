@@ -66,7 +66,7 @@ void ValidRuntimeStatusFilesStillLoad() {
 
 }  // namespace
 
-int main() {
+int runtime_status_tests() {
   try {
     EmptyRuntimeStatusFilesAreTreatedAsMissing();
     PartialRuntimeStatusFilesAreTreatedAsMissing();
