@@ -236,7 +236,7 @@ HttpResponse KnowledgeVaultService::ApplyService(
   record.image = body.value("image", DefaultKnowledgeImage());
   record.endpoint_host = body.value(
       "endpoint_host",
-      LoadNodeEndpointHost(db_path, record.node_name));
+      std::string("127.0.0.1"));
   record.endpoint_host = NormalizeEndpointHost(record.endpoint_host);
   record.endpoint_port = body.value("port", 18200);
   record.status = "starting";
@@ -429,22 +429,6 @@ std::string KnowledgeVaultService::LoadStorageRoot(
     }
   }
   return {};
-}
-
-std::string KnowledgeVaultService::LoadNodeEndpointHost(
-    const std::string& db_path,
-    const std::string& node_name) const {
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  for (const auto& host : store.LoadRegisteredHosts()) {
-    if (host.node_name == node_name) {
-      if (!host.advertised_address.empty()) {
-        return NormalizeEndpointHost(host.advertised_address);
-      }
-      return NormalizeEndpointHost(host.node_name);
-    }
-  }
-  throw std::runtime_error("knowledge vault node endpoint host is not available");
 }
 
 HttpResponse KnowledgeVaultService::SendDirectRuntime(
