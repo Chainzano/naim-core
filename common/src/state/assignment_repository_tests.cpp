@@ -92,7 +92,7 @@ void ExpiredRuntimeProxyPendingAssignmentsAreFailedBeforeClaim() {
   ExecSql(
     db_path,
     "UPDATE host_assignments "
-    "SET updated_at = datetime('now', '-120 seconds') "
+    "SET updated_at = datetime('now', '-240 seconds') "
     "WHERE assignment_type = 'runtime-http-proxy';");
 
   const auto claimed = store.ClaimNextHostAssignment("buildhost");

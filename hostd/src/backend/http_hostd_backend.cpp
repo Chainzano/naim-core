@@ -417,59 +417,73 @@ void HttpHostdBackend::EnsureSession(const std::string& node_name, const std::st
       ResetSessionState();
     }
   }
-  const std::string nonce = naim::RandomTokenBase64(24);
-  const std::string timestamp = std::to_string(std::time(nullptr));
-  const std::string message = "hostd-session-open\n" + node_name + "\n" + timestamp + "\n" + nonce;
-  const std::string signature = naim::SignDetachedBase64(message, private_key_base64_);
-  nlohmann::json response;
-  try {
-    response = support_.SendControllerJsonRequest(
-        controller_url_,
-        "POST",
-        "/api/v1/hostd/session/open",
-        nlohmann::json{
-            {"node_name", node_name},
-            {"timestamp", timestamp},
-            {"nonce", nonce},
-            {"signature", signature},
-            {"status_message", status_message},
-        });
-  } catch (const std::exception& error) {
-    if (onboarding_key_.empty() ||
-        !IsOnboardingRegistrationNeededMessage(error.what())) {
-      throw;
+  constexpr int kSessionOpenAttempts = 3;
+  for (int attempt = 0; attempt < kSessionOpenAttempts; ++attempt) {
+    const std::string nonce = naim::RandomTokenBase64(24);
+    const std::string timestamp = std::to_string(std::time(nullptr));
+    const std::string message =
+        "hostd-session-open\n" + node_name + "\n" + timestamp + "\n" + nonce;
+    const std::string signature = naim::SignDetachedBase64(message, private_key_base64_);
+    nlohmann::json response;
+    try {
+      response = support_.SendControllerJsonRequest(
+          controller_url_,
+          "POST",
+          "/api/v1/hostd/session/open",
+          nlohmann::json{
+              {"node_name", node_name},
+              {"timestamp", timestamp},
+              {"nonce", nonce},
+              {"signature", signature},
+              {"status_message", status_message},
+          });
+    } catch (const std::exception& error) {
+      if (onboarding_key_.empty() ||
+          !IsOnboardingRegistrationNeededMessage(error.what())) {
+        throw;
+      }
+      EnsureRegistered(node_name);
+      response = support_.SendControllerJsonRequest(
+          controller_url_,
+          "POST",
+          "/api/v1/hostd/session/open",
+          nlohmann::json{
+              {"node_name", node_name},
+              {"timestamp", timestamp},
+              {"nonce", nonce},
+              {"signature", signature},
+              {"status_message", status_message},
+          });
     }
-    EnsureRegistered(node_name);
-    response = support_.SendControllerJsonRequest(
-        controller_url_,
-        "POST",
-        "/api/v1/hostd/session/open",
-        nlohmann::json{
-            {"node_name", node_name},
-            {"timestamp", timestamp},
-            {"nonce", nonce},
-            {"signature", signature},
-            {"status_message", status_message},
-        });
+    const std::string controller_fingerprint =
+        JsonNullableStringOrEmpty(response, "controller_public_key_fingerprint");
+    if (!trusted_controller_fingerprint_.empty() &&
+        controller_fingerprint != trusted_controller_fingerprint_) {
+      throw std::runtime_error("controller fingerprint mismatch during host session open");
+    }
+    session_token_ = response.value("session_token", std::string{});
+    session_node_name_ = node_name;
+    host_sequence_ = 0;
+    controller_sequence_ =
+        response.value("controller_sequence", static_cast<std::uint64_t>(0));
+    try {
+      SendEncryptedControllerJsonRequest(
+          "/api/v1/hostd/session/heartbeat",
+          nlohmann::json{
+              {"node_name", node_name},
+              {"session_state", "connected"},
+              {"status_message", status_message}},
+          "session/heartbeat");
+      return;
+    } catch (const std::exception& error) {
+      const bool recoverable = IsRecoverableSessionErrorMessage(error.what());
+      ResetSessionState();
+      if (!recoverable || attempt + 1 >= kSessionOpenAttempts) {
+        throw;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(25 * (attempt + 1)));
+    }
   }
-  const std::string controller_fingerprint =
-      JsonNullableStringOrEmpty(response, "controller_public_key_fingerprint");
-  if (!trusted_controller_fingerprint_.empty() &&
-      controller_fingerprint != trusted_controller_fingerprint_) {
-    throw std::runtime_error("controller fingerprint mismatch during host session open");
-  }
-  session_token_ = response.value("session_token", std::string{});
-  session_node_name_ = node_name;
-  host_sequence_ = 0;
-  controller_sequence_ =
-      response.value("controller_sequence", static_cast<std::uint64_t>(0));
-  SendEncryptedControllerJsonRequest(
-      "/api/v1/hostd/session/heartbeat",
-      nlohmann::json{
-          {"node_name", node_name},
-          {"session_state", "connected"},
-          {"status_message", status_message}},
-      "session/heartbeat");
 }
 
 std::map<std::string, std::string> HttpHostdBackend::SessionHeaders() const {
