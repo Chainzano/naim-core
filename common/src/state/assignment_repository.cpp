@@ -221,7 +221,7 @@ std::optional<HostAssignment> AssignmentRepository::ClaimNextHostAssignment(
           "WHERE node_name = ?1 "
           "  AND assignment_type = 'runtime-http-proxy' "
           "  AND status = 'pending' "
-          "  AND updated_at <= datetime('now', '-45 seconds');");
+          "  AND updated_at <= datetime('now', '-120 seconds');");
       statement.BindText(1, node_name);
       statement.StepDone();
     }
