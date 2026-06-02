@@ -678,6 +678,7 @@ int LauncherRunService::RunHostdLoop(
   };
 
   std::atomic_bool apply_session_owner_active{false};
+  std::atomic_bool telemetry_request_active{false};
 
 #if defined(_WIN32)
   const auto build_telemetry_args = [&](const bool watch) {
@@ -725,7 +726,20 @@ int LauncherRunService::RunHostdLoop(
       next_inventory_report_at = now + kInventoryRetryWhenApplyActive;
       return;
     }
+    if (!options.controller_url.empty()) {
+      apply_session_owner_active.store(true);
+      const auto wait_until =
+          std::chrono::steady_clock::now() + kApplySessionHandoffGap;
+      while (telemetry_request_active.load() &&
+             std::chrono::steady_clock::now() < wait_until &&
+             !signal_manager.stop_requested()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(25));
+      }
+    }
     const int report_code = process_runner_.RunCommand(build_report_args());
+    if (!options.controller_url.empty()) {
+      apply_session_owner_active.store(false);
+    }
     if (report_code != 0) {
       std::cerr << "naim-node: hostd report-observed-state exit=" << report_code << "\n";
       next_inventory_report_at = now + kInventoryRetryAfterFailure;
@@ -749,7 +763,6 @@ int LauncherRunService::RunHostdLoop(
   };
 #else
   std::atomic_bool telemetry_runtime_stop{false};
-  std::atomic_bool telemetry_request_active{false};
   LauncherTelemetryBus telemetry_bus;
   LauncherTelemetryRuntimeMetrics telemetry_metrics;
   std::thread telemetry_collector_thread;
