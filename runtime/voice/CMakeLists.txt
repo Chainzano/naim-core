@@ -12,18 +12,27 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Threads REQUIRED)
 include(FetchContent)
 
-set(NAIM_WHISPER_CPP_GIT_TAG "v1.8.1" CACHE STRING
+set(NAIM_WHISPER_CPP_GIT_TAG "v1.8.6" CACHE STRING
     "Pinned whisper.cpp release used for the NAIM voice-module runtime")
 set(NAIM_CPP_HTTPLIB_GIT_TAG "v0.26.0" CACHE STRING
     "Pinned cpp-httplib release used for the NAIM voice-module runtime")
+
 option(NAIM_ENABLE_CUDA "Build whisper.cpp with CUDA backend for the NAIM voice-module runtime" OFF)
-option(NAIM_CUDA_NATIVE "Prefer native CUDA architectures for ggml-cuda builds" OFF)
+option(NAIM_ENABLE_VULKAN "Build llama.cpp runtime with Vulkan backend" OFF)
+option(NAIM_ENABLE_ROCM "Build llama.cpp runtime with ROCm backend" OFF)
+
 set(NAIM_CUDA_ARCHITECTURES "" CACHE STRING
     "Explicit CUDA architectures for ggml-cuda builds; empty lets whisper.cpp choose defaults")
 set(NAIM_CUDA_NVCC_JOBS "1" CACHE STRING
     "Maximum number of concurrent nvcc compile jobs for ggml-cuda when using Ninja")
 
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "Build static whisper.cpp for the NAIM voice-module runtime" FORCE)
+
+set(GGML_CUDA OFF CACHE BOOL "" FORCE)
+set(GGML_HIP OFF CACHE BOOL "" FORCE)
+set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
+set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
+
 if(NAIM_ENABLE_CUDA)
   if(NAIM_CUDA_ARCHITECTURES)
     set(NAIM_CUDA_NATIVE OFF CACHE BOOL "" FORCE)
@@ -36,11 +45,32 @@ if(NAIM_ENABLE_CUDA)
   message(STATUS "Naim voice-module CUDA runtime: enabled")
   message(STATUS "Naim voice-module CUDA native architectures: ${NAIM_CUDA_NATIVE}")
   message(STATUS "Naim voice-module CUDA explicit architectures: ${NAIM_CUDA_ARCHITECTURES}")
+elseif(NAIM_ENABLE_VULKAN)
+  find_package(Vulkan REQUIRED)
+
+  set(GGML_VULKAN ON CACHE BOOL "" FORCE)
+  message(STATUS "Voice runtime: VULKAN")
+  add_definitions(-DNAIM_RUNTIME_VULKAN)
+
+  set(BACK_END_DEPENDS_LIST libvulkan1)
+
+elseif(NAIM_ENABLE_ROCM)
+
+  find_package(rocm_smi REQUIRED)
+
+  set(GGML_HIP ON CACHE BOOL "" FORCE)
+  set(AMDGPU_TARGETS="gfx1030;gfx1100;gfx1101;gfx1102;gfx1200;gfx1201" CACHE STRING "" FORCE)
+
+  add_definitions(-DNAIM_RUNTIME_ROCM)
+
+  set(BACK_END_DEPENDS_LIST rocm-dev)
+
 else()
-  set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
-  set(GGML_CUDA OFF CACHE BOOL "Build whisper.cpp without CUDA for the NAIM voice-module runtime" FORCE)
-  message(STATUS "Naim voice-module CUDA runtime: disabled")
+
+  message(STATUS "Voice runtime: NONE")
 endif()
+
+
 set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)

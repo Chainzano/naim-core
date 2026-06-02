@@ -91,8 +91,18 @@ def _load_model():
         import torch
         from omnivoice import OmniVoice
 
-        device = "cuda:0" if torch.cuda.is_available() else "cpu"
-        dtype = torch.float16 if device.startswith("cuda") else torch.float32
+        dtype = torch.float32
+
+        # rocm and cuda
+        if torch.cuda.is_available():
+            device = "cuda:0"
+            dtype = torch.float16
+
+        elif hasattr(torch, 'backends') and hasattr(torch.backends, 'vulkan') and torch.backends.vulkan.is_available():
+            device = "vulkan"
+        else:
+            device = "cpu"
+
         _model = OmniVoice.from_pretrained(MODEL_PATH, device_map=device, dtype=dtype)
         _model_error = None
         return _model

@@ -905,7 +905,12 @@ if(NOT WIN32)
   target_link_libraries(naim-node PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
   target_link_libraries(naim-hostd PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
 
-  if(NAIM_ENABLE_VOICE_MODULE AND NOT NAIM_ENABLE_VULKAN AND NOT NAIM_ENABLE_ROCM)
+  if(NAIM_ENABLE_VOICE_MODULE)
+
+    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice/Dockerfile")
+    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice-maker/Dockerfile")
+
+
     set(NAIM_WHISPER_CPP_GIT_TAG "v1.8.1" CACHE STRING
         "Pinned whisper.cpp release used for the NAIM voice-module runtime")
     set(NAIM_CPP_HTTPLIB_GIT_TAG "v0.26.0" CACHE STRING
@@ -919,6 +924,9 @@ if(NOT WIN32)
         "-DNAIM_WHISPER_CPP_GIT_TAG=${NAIM_WHISPER_CPP_GIT_TAG}"
         "-DNAIM_CPP_HTTPLIB_GIT_TAG=${NAIM_CPP_HTTPLIB_GIT_TAG}"
         "-DNAIM_ENABLE_CUDA=${NAIM_ENABLE_CUDA}"
+        "-DNAIM_ENABLE_VULKAN=${NAIM_ENABLE_VULKAN}"
+        "-DNAIM_ENABLE_ROCM=${NAIM_ENABLE_ROCM}"
+
         "-DNAIM_CUDA_NATIVE=${NAIM_CUDA_NATIVE}"
         "-DNAIM_CUDA_ARCHITECTURES=${NAIM_CUDA_ARCHITECTURES}"
         "-DNAIM_CUDA_NVCC_JOBS=${NAIM_CUDA_NVCC_JOBS}"

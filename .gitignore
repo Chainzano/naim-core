@@ -85,3 +85,5 @@ Testing/
 runtime/base/Dockerfile
 runtime/infer/Dockerfile
 runtime/worker/Dockerfile
+runtime/voice/Dockerfile
+runtime/voice-maker/Dockerfile

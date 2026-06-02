@@ -255,17 +255,25 @@ echo "building ${interaction_tag}"
   -t "${interaction_tag}" \
   "${image_context}"
 
-echo "building ${voice_module_tag}"
-"${docker_cmd[@]}" build \
-  -f "${image_context}/runtime/voice/Dockerfile" \
-  -t "${voice_module_tag}" \
-  "${image_context}"
+if [ -f "${image_context}/runtime/voice/Dockerfile" ]; then
+    echo "building ${voice_module_tag}"
+    "${docker_cmd[@]}" build \
+      -f "${image_context}/runtime/voice/Dockerfile" \
+      -t "${voice_module_tag}" \
+      "${image_context}"
+else
+    echo "Skipping ${voice_module_tag}: Dockerfile not found"
+fi
 
-echo "building ${voice_maker_tag}"
-"${docker_cmd[@]}" build \
-  -f "${image_context}/runtime/voice-maker/Dockerfile" \
-  -t "${voice_maker_tag}" \
-  "${image_context}"
+if [ -f "${image_context}/runtime/voice-maker/Dockerfile" ]; then
+    echo "building ${voice_maker_tag}"
+    "${docker_cmd[@]}" build \
+      -f "${image_context}/runtime/voice-maker/Dockerfile" \
+      -t "${voice_maker_tag}" \
+      "${image_context}"
+else
+    echo "Skipping ${voice_maker_tag}: Dockerfile not found"
+fi
 
 if [[ "${skip_web_ui}" != "yes" ]]; then
   echo "building ${web_ui_tag}"
