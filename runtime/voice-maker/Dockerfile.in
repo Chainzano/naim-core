@@ -1,4 +1,22 @@
 # syntax=docker/dockerfile:1.7
+ARG VOICE_MAKER_DEPS_BASE_IMAGE=nvidia/cuda:13.0.1-runtime-ubuntu24.04
+FROM ${VOICE_MAKER_DEPS_BASE_IMAGE} AS voice_maker_deps
+
+ENV PIP_DEFAULT_TIMEOUT=120 \
+    PIP_RETRIES=3
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates git libsndfile1 python3 python3-pip @BACK_END_DEPENDS_LIST@ \
+  && rm -rf /var/lib/apt/lists/*
+
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python3 -m pip install --break-system-packages --prefer-binary \
+    torch==2.9.0+cu128 \
+    torchaudio==2.9.0+cu128 \
+    --extra-index-url https://download.pytorch.org/whl/cu128 \
+  && python3 -m pip install --break-system-packages --prefer-binary \
+    numpy soundfile git+https://github.com/k2-fsa/OmniVoice.git
+
 ARG BASE_IMAGE=naim/base-runtime:dev
 FROM ${BASE_IMAGE}
 
@@ -10,22 +28,14 @@ ENV HOST=0.0.0.0 \
     OMNIVOICE_LANGUAGE=auto \
     OMNIVOICE_VOICE_MODE=design \
     OMNIVOICE_INSTRUCT="neutral, clear voice, medium pitch, calm style" \
-    OMNIVOICE_OUTPUT_FORMAT=wav \
-    PIP_DEFAULT_TIMEOUT=120 \
-    PIP_RETRIES=3
+    OMNIVOICE_OUTPUT_FORMAT=wav
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates curl ffmpeg git libsndfile1 python3 python3-pip @BACK_END_DEPENDS_LIST@ \
+  && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates curl ffmpeg git libsndfile1 python3 @BACK_END_DEPENDS_LIST@ \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /models /tmp/naim-voice-maker /runtime/voice-maker
 
-RUN --mount=type=cache,target=/root/.cache/pip \
-    python3 -m pip install --break-system-packages --prefer-binary \
-    torch==2.9.0+cu128 \
-    torchaudio==2.9.0+cu128 \
-    --extra-index-url https://download.pytorch.org/whl/cu128 \
-  && python3 -m pip install --break-system-packages --prefer-binary \
-    numpy soundfile git+https://github.com/k2-fsa/OmniVoice.git
+COPY --from=voice_maker_deps /usr/local /usr/local
 
 COPY runtime/voice-maker/server.py /runtime/voice-maker/server.py
 
