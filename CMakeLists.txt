@@ -23,6 +23,24 @@ option(NAIM_ENABLE_VOICE_MODULE
        ON)
 set(NAIM_CEF_ROOT "" CACHE PATH "Path to an unpacked CEF binary distribution")
 set(NAIM_CEF_DOWNLOAD_URL "" CACHE STRING "Optional URL to a CEF binary distribution archive")
+set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
+    "torch==2.9.0+cu128 torchaudio==2.9.0+cu128"
+    CACHE STRING "PyTorch packages used by the CUDA Voice Maker image")
+set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
+    "--extra-index-url https://download.pytorch.org/whl/cu128"
+    CACHE STRING "PyTorch package index arguments used by the CUDA Voice Maker image")
+set(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES
+    "torch==2.10.0 torchaudio==2.10.0"
+    CACHE STRING "PyTorch packages used by the ROCm Voice Maker image")
+set(NAIM_VOICE_MAKER_ROCM_TORCH_INDEX_ARGS
+    "--index-url https://download.pytorch.org/whl/rocm7.1"
+    CACHE STRING "PyTorch package index arguments used by the ROCm Voice Maker image")
+set(NAIM_VOICE_MAKER_VULKAN_TORCH_PACKAGES
+    ""
+    CACHE STRING "Explicit Vulkan-capable PyTorch or engine packages for Voice Maker")
+set(NAIM_VOICE_MAKER_VULKAN_TORCH_INDEX_ARGS
+    ""
+    CACHE STRING "Package index arguments for the explicit Vulkan Voice Maker packages")
 
 
 if (CCACHE_ENABLED)
@@ -104,6 +122,13 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 
 set(DOCKER_BASE_IMAGE "ubuntu:26.04")
+set(BACK_END_DEPENDS_LIST "")
+set(NAIM_EXTRA_DEPENDS_LIB "")
+set(NAIM_RUNTIME_BACKEND "cpu")
+set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
+set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "gpu")
+set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
+    "python3 -c \"print('NAIM Voice Maker GPU dependencies are not installed for this backend; real synthesis requires CUDA, ROCm, or explicit Vulkan packages.')\"")
 
 if(NAIM_ENABLE_LLAMA_RUNTIME)
   include(FetchContent)
@@ -270,6 +295,11 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     message(STATUS "Naim CUDA explicit architectures: ${NAIM_CUDA_ARCHITECTURES}")
     add_definitions(-DNAIM_RUNTIME_CUDA)
     set(DOCKER_BASE_IMAGE "nvidia/cuda:13.0.1-runtime-ubuntu24.04")
+    set(NAIM_RUNTIME_BACKEND "cuda")
+    set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
+    set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "rocm")
+    set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
+        "python3 -m pip install --break-system-packages --prefer-binary ${NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS}")
 
   elseif(NAIM_ENABLE_VULKAN)
     find_package(Vulkan REQUIRED)
@@ -282,6 +312,17 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     add_definitions(-DNAIM_RUNTIME_VULKAN)
 
     set(BACK_END_DEPENDS_LIST libvulkan1)
+    set(NAIM_EXTRA_DEPENDS_LIB Vulkan::Vulkan)
+    set(NAIM_RUNTIME_BACKEND "vulkan")
+    set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "vulkan")
+    if(NAIM_VOICE_MAKER_VULKAN_TORCH_PACKAGES)
+      set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
+          "python3 -m pip install --break-system-packages --prefer-binary ${NAIM_VOICE_MAKER_VULKAN_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_VULKAN_TORCH_INDEX_ARGS}")
+    elseif(NAIM_ENABLE_VOICE_MODULE)
+      message(FATAL_ERROR
+        "Voice Maker Vulkan backend requires NAIM_VOICE_MAKER_VULKAN_TORCH_PACKAGES. "
+        "CPU fallback is disabled for real Voice Maker synthesis.")
+    endif()
 
   elseif(NAIM_ENABLE_ROCM)
 
@@ -297,6 +338,11 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     add_definitions(-DNAIM_RUNTIME_ROCM)
 
     set(BACK_END_DEPENDS_LIST rocm-dev)
+    set(NAIM_EXTRA_DEPENDS_LIB amd_smi)
+    set(NAIM_RUNTIME_BACKEND "rocm")
+    set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "cuda")
+    set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
+        "python3 -m pip install --break-system-packages --prefer-binary ${NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_ROCM_TORCH_INDEX_ARGS}")
 
   else()
     # choose backed depends of the envirement
@@ -304,6 +350,10 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     message(STATUS "Naim runtime: NONE")
     add_definitions(-DNAIM_RUNTIME_NONE)
   endif()
+
+  message(STATUS "Voice Maker runtime backend: ${NAIM_RUNTIME_BACKEND}")
+  message(STATUS "Voice Maker required device: ${NAIM_VOICE_MAKER_REQUIRED_DEVICE}")
+  message(STATUS "Voice Maker dependency base image: ${NAIM_VOICE_MAKER_DEPS_BASE_IMAGE}")
 
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/base/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/infer/Dockerfile")
@@ -894,13 +944,6 @@ if(NOT WIN32)
   )
 
   naim_enable_strict_warnings(naim-workerd)
-
-  if(NAIM_ENABLE_VULKAN)
-    set(NAIM_EXTRA_DEPENDS_LIB Vulkan::Vulkan)
-  endif()
-  if(NAIM_ENABLE_ROCM)
-    set(NAIM_EXTRA_DEPENDS_LIB amd_smi)
-  endif()
 
   target_link_libraries(naim-node PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})
   target_link_libraries(naim-hostd PRIVATE ${NAIM_EXTRA_DEPENDS_LIB})

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 ARG BASE_IMAGE=naim/base-runtime:dev
-ARG VOICE_MAKER_DEPS_BASE_IMAGE=nvidia/cuda:13.0.1-runtime-ubuntu24.04
+ARG VOICE_MAKER_DEPS_BASE_IMAGE=@NAIM_VOICE_MAKER_DEPS_BASE_IMAGE@
 FROM ${VOICE_MAKER_DEPS_BASE_IMAGE} AS voice_maker_deps
 
 ENV PIP_DEFAULT_TIMEOUT=120 \
@@ -11,10 +11,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 RUN --mount=type=cache,target=/root/.cache/pip \
-    python3 -m pip install --break-system-packages --prefer-binary \
-    torch==2.9.0+cu128 \
-    torchaudio==2.9.0+cu128 \
-    --extra-index-url https://download.pytorch.org/whl/cu128 \
+    @NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND@ \
   && python3 -m pip install --break-system-packages --prefer-binary \
     numpy soundfile git+https://github.com/k2-fsa/OmniVoice.git
 
@@ -29,7 +26,8 @@ ENV HOST=0.0.0.0 \
     OMNIVOICE_LANGUAGE=auto \
     OMNIVOICE_VOICE_MODE=design \
     OMNIVOICE_INSTRUCT="neutral, clear voice, medium pitch, calm style" \
-    OMNIVOICE_OUTPUT_FORMAT=wav
+    OMNIVOICE_OUTPUT_FORMAT=wav \
+    NAIM_VOICE_MAKER_REQUIRED_DEVICE=@NAIM_VOICE_MAKER_REQUIRED_DEVICE@
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates curl ffmpeg git libsndfile1 python3 @BACK_END_DEPENDS_LIST@ \
