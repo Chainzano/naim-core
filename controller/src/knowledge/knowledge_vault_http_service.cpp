@@ -20,8 +20,11 @@ bool IsPlaneScopedKnowledgeRoute(const std::string& path) {
          suffix == "graph-neighborhood" ||
          suffix == "overlays" ||
          suffix == "markdown-import" ||
+         suffix == "blocks" ||
          suffix.rfind("blocks/", 0) == 0 ||
+         suffix == "relations" ||
          suffix.rfind("relations/", 0) == 0 ||
+         suffix == "sources" ||
          suffix.rfind("sources/", 0) == 0 ||
          suffix.rfind("replica-merges", 0) == 0 ||
          suffix.rfind("client-sync/", 0) == 0;

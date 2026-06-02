@@ -44,9 +44,6 @@ class KnowledgeVaultService final {
   std::string LoadStorageRoot(
       const std::string& db_path,
       const std::string& node_name) const;
-  std::string LoadNodeEndpointHost(
-      const std::string& db_path,
-      const std::string& node_name) const;
   HttpResponse SendDirectRuntime(
       const KnowledgeVaultServiceRecord& record,
       const std::string& method,

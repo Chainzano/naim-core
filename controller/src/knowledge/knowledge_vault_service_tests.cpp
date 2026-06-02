@@ -84,6 +84,66 @@ std::size_t CountAssignments(const std::string& db_path) {
   return store.LoadHostAssignments(std::nullopt, std::nullopt, std::nullopt).size();
 }
 
+void SeedStorageHost(
+    const std::string& db_path,
+    const std::string& node_name,
+    const std::string& advertised_address,
+    const std::string& storage_root) {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+
+  naim::RegisteredHostRecord host;
+  host.node_name = node_name;
+  host.advertised_address = advertised_address;
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.session_state = "connected";
+  host.transport_mode = "out";
+  host.execution_mode = "mixed";
+  host.derived_role = "storage";
+  host.storage_role_enabled = true;
+  host.capabilities_json = nlohmann::json{{"storage_root", storage_root}}.dump();
+  store.UpsertRegisteredHost(host);
+}
+
+void TestApplyUsesLoopbackEndpointByDefault() {
+  const std::string db_path = MakeTempDbPath("apply-loopback");
+  SeedStorageHost(
+      db_path,
+      "store01",
+      "192.0.2.81",
+      "/srv/naim-storage");
+
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/apply";
+  request.headers["Content-Type"] = "application/json";
+  request.body = R"({"service_id":"kv_default","node_name":"store01"})";
+
+  const auto response =
+      naim::controller::KnowledgeVaultService{}.ApplyService(db_path, request);
+  Expect(response.status_code == 202, "knowledge vault apply should be queued");
+
+  const auto record =
+      naim::controller::KnowledgeVaultServiceRepository{}.LoadService(db_path, "kv_default");
+  Expect(record.has_value(), "knowledge vault service should be recorded");
+  Expect(
+      record->endpoint_host == "127.0.0.1",
+      "knowledge vault apply should default to node-local loopback endpoint");
+
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const auto assignments = store.LoadHostAssignments(
+      std::optional<std::string>("store01"),
+      std::nullopt,
+      std::optional<std::string>("knowledge-vault:kv_default"));
+  Expect(assignments.size() == 1, "knowledge vault apply should enqueue one assignment");
+  const auto desired_state = nlohmann::json::parse(assignments.at(0).desired_state_json);
+  Expect(
+      desired_state.value("endpoint_host", std::string{}) == "127.0.0.1",
+      "knowledge vault assignment should carry loopback endpoint");
+}
+
 void TestStatusUsesApplyStateWhileApplyIsPending() {
   const std::string db_path = MakeTempDbPath("pending");
   naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
@@ -225,6 +285,55 @@ void TestPlaneScopedSearchRequestKeepsExplicitBody() {
 }
 
 void TestPlaneScopedMutationRequestsCarryProtectedPlane() {
+  HttpRequest block_request;
+  block_request.method = "POST";
+  block_request.path = "/api/v1/planes/knowledge-plane/knowledge-vault/blocks";
+  block_request.headers["Content-Type"] = "application/json";
+  block_request.body = R"({"block_id":"blk-test","title":"test"})";
+
+  const auto rewritten_block =
+      naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
+          block_request,
+          BuildProtectedKnowledgePlaneState(),
+          "knowledge-plane");
+  const auto block_body = nlohmann::json::parse(rewritten_block.body);
+
+  Expect(
+      rewritten_block.path == "/api/v1/knowledge-vault/blocks",
+      "plane block mutation path should rewrite to canonical knowledge route");
+  Expect(
+      block_body.value("plane_id", std::string{}) == "knowledge-plane",
+      "plane block mutation should include plane id");
+  Expect(
+      block_body.value("protected_plane", false),
+      "protected plane block mutation should carry protected_plane flag");
+  Expect(
+      block_body.value("block_id", std::string{}) == "blk-test",
+      "block mutation body should be preserved");
+
+  HttpRequest relation_request;
+  relation_request.method = "POST";
+  relation_request.path = "/api/v1/planes/knowledge-plane/knowledge-vault/relations";
+  relation_request.headers["Content-Type"] = "application/json";
+  relation_request.body = R"({"relation_id":"rel-test","from_block_id":"blk-a"})";
+
+  const auto rewritten_relation =
+      naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
+          relation_request,
+          BuildProtectedKnowledgePlaneState(),
+          "knowledge-plane");
+  const auto relation_body = nlohmann::json::parse(rewritten_relation.body);
+
+  Expect(
+      rewritten_relation.path == "/api/v1/knowledge-vault/relations",
+      "plane relation mutation path should rewrite to canonical knowledge route");
+  Expect(
+      relation_body.value("plane_id", std::string{}) == "knowledge-plane",
+      "plane relation mutation should include plane id");
+  Expect(
+      relation_body.value("protected_plane", false),
+      "protected plane relation mutation should carry protected_plane flag");
+
   HttpRequest overlay_request;
   overlay_request.method = "POST";
   overlay_request.path = "/api/v1/planes/knowledge-plane/knowledge-vault/overlays";
@@ -327,6 +436,7 @@ void TestPlaneScopedClientSyncRequestAddsPlane() {
 }  // namespace
 
 int knowledge_vault_service_tests() {
+  TestApplyUsesLoopbackEndpointByDefault();
   TestStatusUsesApplyStateWhileApplyIsPending();
   TestStatusReportsApplyFailureWithoutExtraRequests();
   TestReadyStatusUsesCacheWithoutExtraRequests();
