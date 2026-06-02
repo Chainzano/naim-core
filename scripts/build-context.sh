@@ -253,6 +253,10 @@ naim_resolve_build_context() {
   esac
 
   naim_validate_build_type "${build_type}"
-  naim_resolve_target_context "${script_dir}" "${target_args[@]}"
+  if [[ "${#target_args[@]}" -eq 0 ]]; then
+    naim_resolve_target_context "${script_dir}"
+  else
+    naim_resolve_target_context "${script_dir}" "${target_args[@]}"
+  fi
   BUILD_TYPE="${build_type}"
 }
