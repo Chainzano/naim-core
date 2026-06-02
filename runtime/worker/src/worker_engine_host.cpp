@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -139,7 +140,8 @@ int WorkerEngineHost::RunIdleWorker() {
 int WorkerEngineHost::RunRpcWorker() {
   status_service_.MarkStarting(config_, started_at_, std::nullopt);
 
-  fs::create_directories(fs::path(config_.private_disk_path) / "rpc-cache");
+  const fs::path rpc_cache_path = fs::path(config_.private_disk_path) / "rpc-cache";
+  fs::create_directories(rpc_cache_path);
   const std::string rpc_device = ResolveRpcDevice(config_);
 
   pid_t child = fork();
@@ -148,6 +150,10 @@ int WorkerEngineHost::RunRpcWorker() {
   }
 
   if (child == 0) {
+    const std::string cache_home = rpc_cache_path.string();
+    setenv("XDG_CACHE_HOME", cache_home.c_str(), 1);
+    setenv("HOME", config_.private_disk_path.c_str(), 1);
+
     std::vector<std::string> args = {
         ResolveRpcServerPath(config_),
         "--host",
@@ -178,6 +184,7 @@ int WorkerEngineHost::RunRpcWorker() {
             << " port=" << config_.rpc_port
             << " threads=" << std::max(1, config_.llama_threads)
             << " device=" << (rpc_device.empty() ? "(default)" : rpc_device)
+            << " cache_home=" << rpc_cache_path.string()
             << "\n";
   if (!EnsureTcpEndpointReady("127.0.0.1", config_.rpc_port, 60)) {
     StopChildProcess();
