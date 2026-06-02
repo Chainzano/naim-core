@@ -49,6 +49,11 @@ struct PeerEndpoint {
   int port = 29999;
 };
 
+struct PreparedModelArtifactMetadata {
+  std::string sha256;
+  std::uintmax_t size_bytes = 0;
+};
+
 PeerEndpoint ParsePeerEndpoint(std::string endpoint) {
   PeerEndpoint parsed;
   parsed.raw = endpoint;
@@ -610,6 +615,56 @@ bool EndsWithIgnoreCase(const std::string& value, const std::string& suffix) {
   }
   return NormalizeLowercase(value.substr(value.size() - suffix.size())) ==
          NormalizeLowercase(suffix);
+}
+
+bool PreparedModelRequestMatches(
+    const nlohmann::json& cached_signature,
+    const nlohmann::json& expected_request) {
+  if (cached_signature == expected_request) {
+    return true;
+  }
+  if (!cached_signature.is_object() ||
+      !cached_signature.contains("request") ||
+      !cached_signature.at("request").is_object()) {
+    return false;
+  }
+  return cached_signature.at("request") == expected_request;
+}
+
+std::optional<PreparedModelArtifactMetadata> PreparedModelArtifactMetadataFromSignature(
+    const nlohmann::json& cached_signature,
+    const fs::path& prepared_path) {
+  if (!cached_signature.is_object() ||
+      !cached_signature.contains("artifact") ||
+      !cached_signature.at("artifact").is_object()) {
+    return std::nullopt;
+  }
+  const auto& artifact = cached_signature.at("artifact");
+  const std::string sha256 = artifact.value("sha256", std::string{});
+  const auto size_bytes = JsonUintmax(artifact, "size_bytes");
+  if (sha256.empty() || !size_bytes.has_value() || *size_bytes == 0) {
+    return std::nullopt;
+  }
+  std::error_code error;
+  const auto current_size = fs::file_size(prepared_path, error);
+  if (error || current_size != *size_bytes) {
+    return std::nullopt;
+  }
+  return PreparedModelArtifactMetadata{sha256, *size_bytes};
+}
+
+nlohmann::json BuildPreparedModelSignature(
+    const nlohmann::json& request,
+    const PreparedModelArtifactMetadata& metadata) {
+  return nlohmann::json{
+      {"version", 2},
+      {"request", request},
+      {"artifact",
+       nlohmann::json{
+           {"sha256", metadata.sha256},
+           {"size_bytes", metadata.size_bytes},
+       }},
+  };
 }
 
 }  // namespace
@@ -1196,7 +1251,7 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
       (quantization == "base" ? base_stem + ".gguf"
                               : base_stem + "-" + SanitizePathPart(quantization) + ".gguf");
   const fs::path signature_path = prepared_path.string() + ".naim-prep.json";
-  const nlohmann::json signature = {
+  const nlohmann::json signature_request = {
       {"version", 1},
       {"model_id", bootstrap_model.model_id},
       {"source_node_name", *bootstrap_model.source_node_name},
@@ -1211,7 +1266,21 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
   if (fs::exists(prepared_path, error) && fs::exists(signature_path, error)) {
     std::ifstream input(signature_path);
     const auto cached_signature = nlohmann::json::parse(input, nullptr, false);
-    if (!cached_signature.is_discarded() && cached_signature == signature) {
+    if (!cached_signature.is_discarded() &&
+        PreparedModelRequestMatches(cached_signature, signature_request)) {
+      std::optional<PreparedModelArtifactMetadata> metadata =
+          PreparedModelArtifactMetadataFromSignature(cached_signature, prepared_path);
+      if (!metadata.has_value() && bootstrap_model.writeback_enabled) {
+        const auto size = transfer_support_.FileSizeIfExists(prepared_path.string());
+        if (size.has_value() && *size > 0) {
+          metadata = PreparedModelArtifactMetadata{
+              naim::ComputeFileSha256Hex(prepared_path.string()),
+              *size,
+          };
+          std::ofstream output(signature_path, std::ios::trunc);
+          output << BuildPreparedModelSignature(signature_request, *metadata).dump(2) << "\n";
+        }
+      }
       PublishAssignmentProgress(
           backend,
           assignment_id,
@@ -1227,6 +1296,8 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
           node_name,
           bootstrap_model,
           prepared_path.string(),
+          metadata.has_value() ? std::optional<std::string>(metadata->sha256) : std::nullopt,
+          metadata.has_value() ? std::optional<std::uintmax_t>(metadata->size_bytes) : std::nullopt,
           backend,
           assignment_id);
       return true;
@@ -1378,9 +1449,14 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
         node_name);
     fs::remove_all(staging_root, error);
   }
+  const auto prepared_size = transfer_support_.FileSizeIfExists(prepared_path.string());
+  const PreparedModelArtifactMetadata prepared_metadata{
+      naim::ComputeFileSha256Hex(prepared_path.string()),
+      prepared_size.value_or(0),
+  };
   {
     std::ofstream output(signature_path, std::ios::trunc);
-    output << signature.dump(2) << "\n";
+    output << BuildPreparedModelSignature(signature_request, prepared_metadata).dump(2) << "\n";
   }
   PublishAssignmentProgress(
       backend,
@@ -1391,14 +1467,19 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
       86,
       state.plane_name,
       node_name,
-      transfer_support_.FileSizeIfExists(prepared_path.string()),
-      transfer_support_.FileSizeIfExists(prepared_path.string()));
+      prepared_size,
+      prepared_size);
   active_model_support_.WriteBootstrapActiveModel(state, node_name, prepared_path.string());
   TryWriteBackPreparedModel(
       state,
       node_name,
       bootstrap_model,
       prepared_path.string(),
+      prepared_metadata.sha256.empty() ? std::nullopt
+                                       : std::optional<std::string>(prepared_metadata.sha256),
+      prepared_metadata.size_bytes == 0
+          ? std::nullopt
+          : std::optional<std::uintmax_t>(prepared_metadata.size_bytes),
       backend,
       assignment_id);
   return true;
@@ -1409,6 +1490,8 @@ bool HostdBootstrapModelSupport::TryWriteBackPreparedModel(
     const std::string& node_name,
     const naim::BootstrapModelSpec& bootstrap_model,
     const std::string& prepared_path,
+    const std::optional<std::string>& prepared_sha256,
+    const std::optional<std::uintmax_t>& prepared_size,
     HostdBackend* backend,
     const std::optional<int>& assignment_id) const {
   if (!bootstrap_model.writeback_enabled || backend == nullptr) {
@@ -1421,9 +1504,20 @@ bool HostdBootstrapModelSupport::TryWriteBackPreparedModel(
     return false;
   }
   try {
-    const std::string sha256 = naim::ComputeFileSha256Hex(prepared_path);
-    const auto size = transfer_support_.FileSizeIfExists(prepared_path);
-    if (!size.has_value() || *size == 0) {
+    const std::string sha256 = prepared_sha256.value_or(std::string{});
+    const auto size = prepared_size.has_value()
+                          ? prepared_size
+                          : transfer_support_.FileSizeIfExists(prepared_path);
+    if (sha256.empty() || !size.has_value() || *size == 0) {
+      PublishAssignmentProgress(
+          backend,
+          assignment_id,
+          "writeback-pending",
+          "Storage writeback pending",
+          "Prepared model is running locally; storage writeback is waiting for artifact metadata.",
+          92,
+          state.plane_name,
+          node_name);
       return false;
     }
     const std::string quantization = bootstrap_model.quantization.value_or("base");

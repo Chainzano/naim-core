@@ -69,6 +69,8 @@ class HostdBootstrapModelSupport final {
       const std::string& node_name,
       const naim::BootstrapModelSpec& bootstrap_model,
       const std::string& prepared_path,
+      const std::optional<std::string>& prepared_sha256,
+      const std::optional<std::uintmax_t>& prepared_size,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const;
   bool TryUseSharedBootstrapFromOtherNode(
