@@ -722,6 +722,7 @@ class ControllerStore {
       int assignment_id,
       HostAssignmentStatus status,
       const std::string& status_message = "");
+  bool CompactCompletedProxyAssignmentPayload(int assignment_id);
   bool RetryFailedHostAssignment(
       int assignment_id,
       const std::string& status_message = "");

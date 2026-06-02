@@ -395,9 +395,12 @@ HttpResponse InteractionHttpSupport::SendHostdRuntimeProxyRequest(
     }
     if (current->status == naim::HostAssignmentStatus::Applied) {
       const auto progress = json::parse(current->progress_json, nullptr, false);
-      return ParseProxyResponsePayload(progress);
+      const auto response = ParseProxyResponsePayload(progress);
+      store.CompactCompletedProxyAssignmentPayload(assignment_id);
+      return response;
     }
     if (current->status == naim::HostAssignmentStatus::Failed) {
+      store.CompactCompletedProxyAssignmentPayload(assignment_id);
       return BuildProxyErrorResponse(
           502,
           "runtime_proxy_failed",
