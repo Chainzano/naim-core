@@ -259,6 +259,7 @@ if [ -f "${image_context}/runtime/voice/Dockerfile" ]; then
     echo "building ${voice_module_tag}"
     "${docker_cmd[@]}" build \
       -f "${image_context}/runtime/voice/Dockerfile" \
+      --build-arg "BASE_IMAGE=${base_tag}" \
       -t "${voice_module_tag}" \
       "${image_context}"
 else
@@ -269,6 +270,7 @@ if [ -f "${image_context}/runtime/voice-maker/Dockerfile" ]; then
     echo "building ${voice_maker_tag}"
     "${docker_cmd[@]}" build \
       -f "${image_context}/runtime/voice-maker/Dockerfile" \
+      --build-arg "BASE_IMAGE=${base_tag}" \
       -t "${voice_maker_tag}" \
       "${image_context}"
 else
