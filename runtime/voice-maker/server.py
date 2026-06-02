@@ -16,6 +16,7 @@ DEFAULT_LANGUAGE = os.environ.get("OMNIVOICE_LANGUAGE", "auto")
 DEFAULT_VOICE_MODE = os.environ.get("OMNIVOICE_VOICE_MODE", "design")
 DEFAULT_INSTRUCT = os.environ.get("OMNIVOICE_INSTRUCT", "female, moderate pitch")
 DEFAULT_FORMAT = os.environ.get("OMNIVOICE_OUTPUT_FORMAT", "wav")
+REQUIRED_DEVICE = os.environ.get("NAIM_VOICE_MAKER_REQUIRED_DEVICE", "gpu").lower()
 FAKE_MODE = os.environ.get("NAIM_VOICE_MAKER_FAKE", "0") == "1"
 STATUS_PATH = os.environ.get(
     "NAIM_VOICE_MAKER_RUNTIME_STATUS_PATH",
@@ -24,6 +25,7 @@ STATUS_PATH = os.environ.get(
 
 _model = None
 _model_error = None
+_model_device = None
 
 
 def _write_status(status, ready, detail=""):
@@ -32,6 +34,8 @@ def _write_status(status, ready, detail=""):
         "ready": ready,
         "engine": "omnivoice",
         "model_path": MODEL_PATH,
+        "required_device": REQUIRED_DEVICE,
+        "device": _model_device,
         "fake": FAKE_MODE,
         "detail": detail,
         "updated_at_ms": int(time.time() * 1000),
@@ -78,8 +82,42 @@ def _fake_audio(text):
     ], sample_rate
 
 
+def _select_device(torch):
+    if REQUIRED_DEVICE in ("cuda", "gpu", "rocm"):
+        if torch.cuda.is_available():
+            return "cuda:0", torch.float16
+        raise RuntimeError(
+            "Voice Maker requires CUDA/ROCm GPU access through torch.cuda; "
+            "CPU fallback is disabled."
+        )
+
+    if REQUIRED_DEVICE == "vulkan":
+        vulkan = getattr(getattr(torch, "backends", None), "vulkan", None)
+        if vulkan is not None and vulkan.is_available():
+            return "vulkan", torch.float32
+        raise RuntimeError(
+            "Voice Maker requires a Vulkan-capable Torch backend; "
+            "CPU fallback is disabled."
+        )
+
+    raise RuntimeError(
+        "Unsupported NAIM_VOICE_MAKER_REQUIRED_DEVICE="
+        + REQUIRED_DEVICE
+        + "; expected cuda, rocm, gpu, or vulkan."
+    )
+
+
+def _probe_required_device():
+    if FAKE_MODE:
+        return None
+    import torch
+
+    device, _ = _select_device(torch)
+    return device
+
+
 def _load_model():
-    global _model, _model_error
+    global _model, _model_error, _model_device
     if FAKE_MODE:
         return None
     if _model is not None:
@@ -91,19 +129,10 @@ def _load_model():
         import torch
         from omnivoice import OmniVoice
 
-        dtype = torch.float32
-
-        # rocm and cuda
-        if torch.cuda.is_available():
-            device = "cuda:0"
-            dtype = torch.float16
-
-        elif hasattr(torch, 'backends') and hasattr(torch.backends, 'vulkan') and torch.backends.vulkan.is_available():
-            device = "vulkan"
-        else:
-            device = "cpu"
+        device, dtype = _select_device(torch)
 
         _model = OmniVoice.from_pretrained(MODEL_PATH, device_map=device, dtype=dtype)
+        _model_device = device
         _model_error = None
         return _model
     except Exception as error:
@@ -162,7 +191,21 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.split("?", 1)[0] == "/health":
-            ready = FAKE_MODE or (os.path.exists(MODEL_PATH) and _model_error is None)
+            ready = False
+            detail = ""
+            device = _model_device
+            if FAKE_MODE:
+                ready = True
+            elif not os.path.exists(MODEL_PATH):
+                detail = "OMNIVOICE_MODEL_PATH does not exist: " + MODEL_PATH
+            elif _model_error is not None:
+                detail = _model_error
+            else:
+                try:
+                    device = _probe_required_device()
+                    ready = True
+                except Exception as error:
+                    detail = str(error)
             _json_response(
                 self,
                 200,
@@ -170,8 +213,11 @@ class Handler(BaseHTTPRequestHandler):
                     "status": "ok",
                     "engine": "omnivoice",
                     "model_path": MODEL_PATH,
+                    "required_device": REQUIRED_DEVICE,
+                    "device": device,
                     "ready": ready,
                     "fake": FAKE_MODE,
+                    "detail": detail,
                 },
             )
             return
@@ -183,6 +229,8 @@ class Handler(BaseHTTPRequestHandler):
                     "status": "ok",
                     "engine": "omnivoice",
                     "model_path": MODEL_PATH,
+                    "required_device": REQUIRED_DEVICE,
+                    "device": _model_device,
                     "loaded": _model is not None,
                     "fake": FAKE_MODE,
                     "error": _model_error,
