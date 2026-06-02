@@ -65,6 +65,7 @@ int browsing_server_tests();
 int interaction_runtime_server_tests();
 int hostd_disk_runtime_support_tests();
 int worker_group_topology_tests();
+int infer_readiness_policy_tests();
 
 int main(int argc, char** argv) {
 
@@ -133,6 +134,7 @@ int main(int argc, char** argv) {
     interaction_runtime_server_tests();
     hostd_disk_runtime_support_tests();
     worker_group_topology_tests();
+    infer_readiness_policy_tests();
 
   } catch (std::exception e) {
     std::cerr << "THE TESTs IS FAILED" << std::endl;

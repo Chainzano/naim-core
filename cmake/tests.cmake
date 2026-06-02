@@ -19,6 +19,7 @@ if (NAIM_ENABLE_TESTS)
     common/src/state/assignment_repository_tests.cpp
     common/src/planning/compose_renderer_tests.cpp
     common/src/state/worker_group_topology_tests.cpp
+    runtime/infer/src/runtime/infer_readiness_policy_tests.cpp
 
     # runtime/knowledge
     runtime/knowledge/src/knowledge_store_keys.cpp
@@ -253,6 +254,7 @@ target_include_directories(
   controller/include
   runtime/interaction/include
   runtime/browsing/include
+  runtime/infer/include
   hostd/include
   launcher/include
 )

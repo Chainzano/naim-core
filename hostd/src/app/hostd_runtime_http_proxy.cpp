@@ -8,10 +8,59 @@
 #include <stdexcept>
 
 #include <netdb.h>
+#if defined(_WIN32)
+#include <winsock2.h>
+#else
+#include <sys/time.h>
+#endif
 
 #include "naim/core/platform_compat.h"
 
 namespace naim::hostd {
+
+namespace {
+
+int RuntimeProxyTimeoutSeconds(HostdRuntimeProxyPolicy policy) {
+  if (policy == HostdRuntimeProxyPolicy::VoiceMaker) {
+    return 120;
+  }
+  if (policy == HostdRuntimeProxyPolicy::Voice) {
+    return 90;
+  }
+  if (policy == HostdRuntimeProxyPolicy::Runtime) {
+    return 90;
+  }
+  return 30;
+}
+
+void ApplySocketTimeouts(
+    naim::platform::SocketHandle fd,
+    HostdRuntimeProxyPolicy policy) {
+  const int timeout_seconds = RuntimeProxyTimeoutSeconds(policy);
+#if defined(_WIN32)
+  const DWORD timeout_ms = static_cast<DWORD>(timeout_seconds * 1000);
+  setsockopt(
+      fd,
+      SOL_SOCKET,
+      SO_RCVTIMEO,
+      reinterpret_cast<const char*>(&timeout_ms),
+      sizeof(timeout_ms));
+  setsockopt(
+      fd,
+      SOL_SOCKET,
+      SO_SNDTIMEO,
+      reinterpret_cast<const char*>(&timeout_ms),
+      sizeof(timeout_ms));
+#else
+  timeval timeout{};
+  timeout.tv_sec = timeout_seconds;
+  timeout.tv_usec = 0;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+#endif
+}
+
+}  // namespace
 
 std::map<std::string, std::string> HostdRuntimeHttpProxy::ParseProxyHeaders(
     const nlohmann::json& headers_json) const {
@@ -82,6 +131,7 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
   if (!naim::platform::IsSocketValid(fd)) {
     throw std::runtime_error("failed to connect to " + proxy_label + " target");
   }
+  ApplySocketTimeouts(fd, policy);
 
   std::ostringstream request;
   request << method << " " << path << " HTTP/1.1\r\n";

@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "runtime/infer_control_support.h"
+#include "runtime/infer_readiness_policy.h"
 #include "runtime/infer_replica_support.h"
 #include "runtime/infer_runtime_support.h"
 #include "naim/runtime/runtime_status.h"
@@ -256,12 +257,15 @@ naim::RuntimeStatus BuildRuntimeStatus(
   const bool replica_topology_ready =
       topology.replica_groups_expected == 0 ||
       topology.replica_groups_ready >= topology.replica_groups_expected;
+  const bool required_topology_ready =
+      !RuntimeStatusRequiresReplicaTopologyReady(config, backend) ||
+      replica_topology_ready;
   status.active_model_ready = !active_model.empty();
   status.gateway_plan_ready = !gateway_plan.empty();
   status.inference_ready = inference_ready;
   status.gateway_ready = gateway_ready;
   status.launch_ready = status.active_model_ready && status.inference_ready &&
-                        status.gateway_ready && replica_topology_ready;
+                        status.gateway_ready && required_topology_ready;
   status.ready = status.launch_ready;
   for (const auto& entry : registry.value("entries", json::array())) {
     if (entry.is_object() && entry.contains("alias")) {
