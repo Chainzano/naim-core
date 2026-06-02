@@ -206,9 +206,12 @@ PlaneSkillsTargetResolver::ResolvePlaneLocalTarget(
     }
     if (current->status == HostAssignmentStatus::Applied) {
       const auto progress = json::parse(current->progress_json, nullptr, false);
-      return ParseProxyResponsePayload(progress);
+      const auto response = ParseProxyResponsePayload(progress);
+      store.CompactCompletedProxyAssignmentPayload(assignment_id);
+      return response;
     }
     if (current->status == HostAssignmentStatus::Failed) {
+      store.CompactCompletedProxyAssignmentPayload(assignment_id);
       return BuildProxyErrorResponse(
           502,
           "skills_runtime_proxy_failed",

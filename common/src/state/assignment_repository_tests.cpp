@@ -165,6 +165,50 @@ void ExpiredClaimedAssignmentsFailAfterExhaustedAttempts() {
   std::cout << "ok: claimed-assignment-lease-exhaustion\n";
 }
 
+void CompletedProxyAssignmentsCanReleasePayloads() {
+  const auto db_path = TempDbPath("naim-assignment-proxy-compact-test");
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  auto assignment = MakeAssignment(
+    "buildhost",
+    "runtime-http-proxy:skills:plane:request");
+  assignment.desired_state_json = std::string(10000, 'a');
+  assignment.progress_json = std::string(12000, 'b');
+  store.EnqueueHostAssignments({assignment}, "test supersede");
+
+  const auto claimed = store.ClaimNextHostAssignment("buildhost");
+  Expect(claimed.has_value(), "expected proxy assignment claim");
+  Expect(
+    !store.CompactCompletedProxyAssignmentPayload(claimed->id),
+    "claimed proxy should not compact before completion");
+  Expect(
+    store.TransitionClaimedHostAssignment(
+      claimed->id,
+      naim::HostAssignmentStatus::Applied,
+      "done"),
+    "expected proxy transition to applied");
+  Expect(
+    store.CompactCompletedProxyAssignmentPayload(claimed->id),
+    "completed proxy should compact payloads");
+
+  const auto compacted = store.LoadHostAssignment(claimed->id);
+  Expect(compacted.has_value(), "expected compacted assignment");
+  Expect(
+    compacted->desired_state_json.find("\"compacted\":true") != std::string::npos,
+    "desired payload should be replaced with compact marker");
+  Expect(
+    compacted->progress_json.find("\"compacted\":true") != std::string::npos,
+    "progress payload should be replaced with compact marker");
+  Expect(
+    compacted->desired_state_json.size() < 200,
+    "compacted desired payload should be small");
+  Expect(
+    compacted->progress_json.size() < 200,
+    "compacted progress payload should be small");
+  std::filesystem::remove(db_path);
+  std::cout << "ok: completed-proxy-payload-compaction\n";
+}
+
 }  // namespace
 
 int assignment_repository_tests() {
@@ -172,5 +216,6 @@ int assignment_repository_tests() {
   ExpiredRuntimeProxyPendingAssignmentsAreFailedBeforeClaim();
   ExpiredClaimedAssignmentsAreRequeuedBeforeClaim();
   ExpiredClaimedAssignmentsFailAfterExhaustedAttempts();
+  CompletedProxyAssignmentsCanReleasePayloads();
   return 0;
 }

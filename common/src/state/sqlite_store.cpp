@@ -1550,6 +1550,11 @@ bool ControllerStore::TransitionClaimedHostAssignment(
       assignment_id, status, status_message);
 }
 
+bool ControllerStore::CompactCompletedProxyAssignmentPayload(int assignment_id) {
+  return AssignmentRepository(AsSqlite(db_))
+      .CompactCompletedProxyAssignmentPayload(assignment_id);
+}
+
 bool ControllerStore::RetryFailedHostAssignment(
     int assignment_id,
     const std::string& status_message) {

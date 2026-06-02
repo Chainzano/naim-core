@@ -310,6 +310,28 @@ bool AssignmentRepository::TransitionClaimedHostAssignment(
   return sqlite3_changes(db_) > 0;
 }
 
+bool AssignmentRepository::CompactCompletedProxyAssignmentPayload(int assignment_id) {
+  Statement statement(
+      db_,
+      "UPDATE host_assignments "
+      "SET desired_state_json = ?2, progress_json = ?3 "
+      "WHERE id = ?1 "
+      "  AND assignment_type IN ('runtime-http-proxy', 'knowledge-vault-http-proxy') "
+      "  AND status IN ('applied', 'failed', 'superseded');");
+  statement.BindInt(1, assignment_id);
+  statement.BindText(
+      2,
+      "{\"compacted\":true,"
+      "\"reason\":\"ephemeral proxy request payload released\"}");
+  statement.BindText(
+      3,
+      "{\"compacted\":true,"
+      "\"phase\":\"completed\","
+      "\"detail\":\"Ephemeral proxy response payload released after caller consumed it.\"}");
+  statement.StepDone();
+  return sqlite3_changes(db_) > 0;
+}
+
 bool AssignmentRepository::RetryFailedHostAssignment(
     int assignment_id,
     const std::string& status_message) {

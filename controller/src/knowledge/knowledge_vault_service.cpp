@@ -541,9 +541,12 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
     if (current->status == naim::HostAssignmentStatus::Applied) {
       const auto progress =
           nlohmann::json::parse(current->progress_json, nullptr, false);
-      return ParseHostdProxyResponsePayload(progress);
+      const auto response = ParseHostdProxyResponsePayload(progress);
+      store.CompactCompletedProxyAssignmentPayload(assignment_id);
+      return response;
     }
     if (current->status == naim::HostAssignmentStatus::Failed) {
+      store.CompactCompletedProxyAssignmentPayload(assignment_id);
       return BuildJsonResponse(
           502,
           nlohmann::json{
