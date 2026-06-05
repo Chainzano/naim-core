@@ -162,7 +162,6 @@ int WorkerEngineHost::RunRpcWorker() {
         std::to_string(config_.rpc_port),
         "--threads",
         std::to_string(std::max(1, config_.llama_threads)),
-        "--cache",
     };
     if (!rpc_device.empty()) {
       args.push_back("--device");
@@ -184,7 +183,7 @@ int WorkerEngineHost::RunRpcWorker() {
             << " port=" << config_.rpc_port
             << " threads=" << std::max(1, config_.llama_threads)
             << " device=" << (rpc_device.empty() ? "(default)" : rpc_device)
-            << " cache_home=" << rpc_cache_path.string()
+            << " state_home=" << rpc_cache_path.string()
             << "\n";
   if (!EnsureTcpEndpointReady("127.0.0.1", config_.rpc_port, 60)) {
     StopChildProcess();
