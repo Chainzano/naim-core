@@ -45,4 +45,7 @@ turboquant_build_dir="${build_root}/${TARGET_OS}/${TARGET_ARCH}"
 "${script_dir}/configure-build.sh" "${TARGET_OS}" "${TARGET_ARCH}" "${BUILD_TYPE}" >/dev/null
 "$("${script_dir}/find-cmake.sh")" --build "${turboquant_build_dir}" --target llama-server rpc-server -j "${jobs}"
 
+printf '%s\n' "${thetom_ref}" > "${turboquant_build_dir}/.turboquant-ref"
+git -C "${source_dir}" rev-parse HEAD > "${turboquant_build_dir}/.turboquant-commit"
+
 echo "turboquant runtime ready: ${turboquant_build_dir}"
