@@ -8,7 +8,7 @@ source "${script_dir}/build-context.sh"
 naim_resolve_build_context "${script_dir}" "$@"
 
 thetom_repo="${NAIM_TURBOQUANT_LLAMA_REPO:-https://github.com/TheTom/llama-cpp-turboquant.git}"
-thetom_ref="${NAIM_TURBOQUANT_LLAMA_REF:-9e3fb40e8bc0f873ad4d3d8329b17dacff28e4ca}"
+thetom_ref="${NAIM_TURBOQUANT_LLAMA_REF:-a62320c2c1366b7b78c6692598f68c7390db7488}"
 source_dir="${NAIM_TURBOQUANT_LLAMA_SOURCE_DIR:-${repo_root}/var/turboquant/llama-cpp-turboquant}"
 build_root="${NAIM_TURBOQUANT_BUILD_ROOT:-${repo_root}/build-turboquant}"
 jobs="${NAIM_TURBOQUANT_BUILD_JOBS:-6}"
