@@ -17,6 +17,7 @@
 
 #include "skills/plane_skills_service.h"
 #include "naim/runtime/model_adapter.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/worker_group_topology.h"
 
 namespace naim::controller {
@@ -49,6 +50,12 @@ bool IsLoopbackRuntimeHost(const std::string& host) {
 
 bool IsControllerLocalNode(const std::string& node_name) {
   return node_name == "local-hostd" || node_name == "controller-local";
+}
+
+std::string InteractionDirectProxyToken(const naim::DesiredState& state) {
+  return naim::ComputeSha256Hex(
+      "naim-interaction-direct-proxy\n" + state.plane_name + "\n" +
+      state.control_root + "\n" + state.plane_shared_disk_name);
 }
 
 int ParseIntHeader(
@@ -2157,6 +2164,8 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
         IsLoopbackRuntimeHost(resolution.target->host)) {
       resolution.target->route_via_hostd_proxy = true;
       resolution.target->route_mode = "hostd-runtime-proxy";
+      resolution.target->direct_proxy_token =
+          InteractionDirectProxyToken(*desired_state);
     }
   }
 
