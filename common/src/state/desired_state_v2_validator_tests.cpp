@@ -485,6 +485,21 @@ int desired_state_v2_validator_tests() {
       Expect(state.instances.size() == 4,
              "llm-backend-only: expected aggregator + leaf infer + worker + interaction, got " +
                  std::to_string(state.instances.size()));
+      const auto interaction = std::find_if(
+          state.instances.begin(),
+          state.instances.end(),
+          [](const naim::InstanceSpec& instance) {
+            return instance.role == naim::InstanceRole::Interaction;
+          });
+      Expect(interaction != state.instances.end(),
+             "llm-backend-only: interaction instance missing");
+      Expect(!interaction->published_ports.empty() &&
+                 interaction->published_ports.front().host_ip == "0.0.0.0" &&
+                 interaction->published_ports.front().container_port == 18110,
+             "llm-backend-only: interaction should publish a node-reachable guarded port");
+      Expect(interaction->environment.count("NAIM_INTERACTION_DIRECT_PROXY_TOKEN") == 1 &&
+                 !interaction->environment.at("NAIM_INTERACTION_DIRECT_PROXY_TOKEN").empty(),
+             "llm-backend-only: interaction direct proxy token missing");
       std::cout << "ok: llm-backend-only" << '\n';
     }
 

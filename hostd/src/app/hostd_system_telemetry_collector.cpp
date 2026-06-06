@@ -22,6 +22,11 @@
 #include <sys/statvfs.h>
 #endif
 
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
+
 #ifdef NAIM_RUNTIME_CUDA
 #include <cstdlib>
 #endif
@@ -64,6 +69,46 @@ struct BlockDeviceIoStats {
   std::uint64_t io_time_ms = 0;
   std::uint64_t weighted_io_time_ms = 0;
 };
+
+#if defined(__APPLE__)
+void PopulateDarwinMemoryTelemetry(naim::CpuTelemetrySnapshot& snapshot) {
+  std::uint64_t total_memory_bytes = 0;
+  std::size_t total_memory_size = sizeof(total_memory_bytes);
+  if (sysctlbyname(
+          "hw.memsize",
+          &total_memory_bytes,
+          &total_memory_size,
+          nullptr,
+          0) == 0) {
+    snapshot.total_memory_bytes = total_memory_bytes;
+  }
+
+  mach_port_t host = mach_host_self();
+  vm_size_t page_size = 0;
+  if (host_page_size(host, &page_size) != KERN_SUCCESS || page_size == 0) {
+    return;
+  }
+
+  vm_statistics64_data_t stats{};
+  mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+  if (host_statistics64(
+          host,
+          HOST_VM_INFO64,
+          reinterpret_cast<host_info64_t>(&stats),
+          &count) != KERN_SUCCESS) {
+    return;
+  }
+
+  const std::uint64_t available_pages =
+      static_cast<std::uint64_t>(stats.free_count) +
+      static_cast<std::uint64_t>(stats.inactive_count);
+  snapshot.available_memory_bytes = available_pages * static_cast<std::uint64_t>(page_size);
+  snapshot.used_memory_bytes =
+      snapshot.total_memory_bytes >= snapshot.available_memory_bytes
+          ? (snapshot.total_memory_bytes - snapshot.available_memory_bytes)
+          : 0;
+}
+#endif
 
 std::optional<std::string> BlockDeviceNameFromPath(const std::string& device_path) {
   if (device_path.empty()) {
@@ -759,6 +804,9 @@ naim::CpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectCpuTelemetry() 
             ? (snapshot.total_memory_bytes - snapshot.available_memory_bytes)
             : 0;
   } else {
+#if defined(__APPLE__)
+    PopulateDarwinMemoryTelemetry(snapshot);
+#endif
     snapshot.degraded = true;
   }
 

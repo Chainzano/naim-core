@@ -70,6 +70,16 @@ bool RequestWantsStream(const HttpRequest& request) {
   return false;
 }
 
+bool DirectProxyTokenMatches(
+    const HttpRequest& request,
+    const std::string& expected_token) {
+  if (expected_token.empty()) {
+    return true;
+  }
+  const auto it = request.headers.find("x-naim-interaction-direct-proxy-token");
+  return it != request.headers.end() && it->second == expected_token;
+}
+
 std::optional<std::string> FindRequestHeader(
     const HttpRequest& request,
     const std::string& key) {
@@ -505,6 +515,13 @@ HttpResponse InteractionRuntimeServer::HandleGet(const HttpRequest& request) {
     return BuildJsonResponse(200, nlohmann::json{{"ok", true}, {"ready", true}});
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "models") {
+    if (!DirectProxyTokenMatches(request, config_.direct_proxy_token)) {
+      return BuildJsonResponse(
+          401,
+          nlohmann::json{
+              {"error", "unauthorized"},
+              {"message", "interaction runtime requires controller direct proxy token"}});
+    }
     return SendControllerHttpRequest(UpstreamTarget(), "GET", "/models");
   }
   return BuildJsonResponse(
@@ -515,6 +532,13 @@ HttpResponse InteractionRuntimeServer::HandleGet(const HttpRequest& request) {
 HttpResponse InteractionRuntimeServer::HandlePost(const HttpRequest& request) {
   if (request.path == "/v1/chat/completions" ||
       request.path == "/v1/chat/completions/stream") {
+    if (!DirectProxyTokenMatches(request, config_.direct_proxy_token)) {
+      return BuildJsonResponse(
+          401,
+          nlohmann::json{
+              {"error", "unauthorized"},
+              {"message", "interaction runtime requires controller direct proxy token"}});
+    }
     return ExecuteNonStream(request);
   }
   return BuildJsonResponse(

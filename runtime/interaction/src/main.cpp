@@ -39,6 +39,7 @@ int main() {
         "NAIM_INTERACTION_UPSTREAM_BASE",
         "http://127.0.0.1:8000/v1");
     config.webgateway_base_url = GetEnvOr("NAIM_WEBGATEWAY_BASE_URL", "");
+    config.direct_proxy_token = GetEnvOr("NAIM_INTERACTION_DIRECT_PROXY_TOKEN", "");
 
     std::cout << "[naim-interaction] booting plane=" << config.plane_name
               << " instance=" << config.instance_name << "\n";
@@ -47,6 +48,9 @@ int main() {
     if (!config.webgateway_base_url.empty()) {
       std::cout << "[naim-interaction] webgateway_base_url="
                 << config.webgateway_base_url << "\n";
+    }
+    if (!config.direct_proxy_token.empty()) {
+      std::cout << "[naim-interaction] direct_proxy_guard=enabled\n";
     }
     std::cout << "[naim-interaction] port=" << config.port << "\n";
     std::cout.flush();

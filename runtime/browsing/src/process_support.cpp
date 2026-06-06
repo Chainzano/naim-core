@@ -1,6 +1,7 @@
 #include "browsing/process_support.h"
 
 #include <array>
+#include <cstdlib>
 #include <stdexcept>
 #include <vector>
 
@@ -9,7 +10,23 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#if defined(__APPLE__)
+extern char** environ;
+#endif
+
 namespace naim::browsing {
+
+namespace {
+
+void ClearProcessEnvironment() {
+#if defined(__APPLE__)
+  ::environ = nullptr;
+#else
+  clearenv();
+#endif
+}
+
+}  // namespace
 
 CommandResult RunCommandCapture(const CommandRequest& request) {
   if (request.args.empty()) {
@@ -43,7 +60,7 @@ CommandResult RunCommandCapture(const CommandRequest& request) {
     close(pipe_fds[1]);
 
     if (request.clear_environment) {
-      clearenv();
+      ClearProcessEnvironment();
     }
 
     for (const auto& [key, value] : request.environment) {
