@@ -209,7 +209,14 @@ nlohmann::json KnowledgeVaultService::BuildStatus(const std::string& db_path) co
   try {
     const auto live =
         IsLoopbackEndpointHost(record->endpoint_host)
-            ? SendHostdRuntimeProxy(db_path, *record, "GET", "/v1/status", "", {})
+            ? SendHostdRuntimeProxy(
+                  db_path,
+                  *record,
+                  "GET",
+                  "/v1/status",
+                  "",
+                  {},
+                  kHostdRuntimeProxyTimeoutMs)
             : SendDirectRuntime(*record, "GET", "/v1/status", "", {});
     if (live.status_code >= 200 && live.status_code < 300) {
       const auto payload = nlohmann::json::parse(live.body, nullptr, false);
@@ -308,7 +315,10 @@ HttpResponse KnowledgeVaultService::StopService(
 HttpResponse KnowledgeVaultService::ProxyServiceRequest(
     const std::string& db_path,
     const HttpRequest& request,
-    const std::string& upstream_path) const {
+    const std::string& upstream_path,
+    int timeout_ms) const {
+  const int effective_timeout_ms =
+      timeout_ms > 0 ? timeout_ms : kHostdRuntimeProxyTimeoutMs;
   const auto record = KnowledgeVaultServiceRepository{}.LoadService(db_path, "kv_default");
   if (!record.has_value()) {
     return BuildJsonResponse(
@@ -336,7 +346,8 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequest(
         request.method,
         path,
         request.body,
-        headers);
+        headers,
+        effective_timeout_ms);
     RefreshCachedStatusFromMutationResponse(db_path, *record, request.method, response);
     return response;
   }
@@ -456,7 +467,8 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
     const std::string& method,
     const std::string& upstream_path,
     const std::string& body,
-    const std::map<std::string, std::string>& headers) const {
+    const std::map<std::string, std::string>& headers,
+    int timeout_ms) const {
   if (record.node_name.empty()) {
     return BuildJsonResponse(
         502,
@@ -512,7 +524,7 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
   const auto started_at = std::chrono::steady_clock::now();
   while (std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::steady_clock::now() - started_at)
-             .count() < kHostdRuntimeProxyTimeoutMs) {
+             .count() < timeout_ms) {
     const auto current = store.LoadHostAssignment(assignment_id);
     if (!current.has_value()) {
       return BuildJsonResponse(

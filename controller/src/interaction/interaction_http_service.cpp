@@ -21,6 +21,7 @@ namespace {
 constexpr const char* kKnowledgeSystemInstructionPayloadKey =
     "__naim_knowledge_system_instruction";
 constexpr const char* kKnowledgeContextPayloadKey = "__naim_knowledge_context";
+constexpr int kInteractionKnowledgeContextTimeoutMs = 5000;
 
 std::string LatestUserQuery(const nlohmann::json& payload) {
   if (!payload.contains("messages") || !payload.at("messages").is_array()) {
@@ -144,7 +145,8 @@ InteractionHttpService::ResolveRequestKnowledge(
       naim::controller::KnowledgeVaultService().ProxyServiceRequest(
           resolution.db_path,
           proxy_request,
-          "/v1/context");
+          "/v1/context",
+          kInteractionKnowledgeContextTimeoutMs);
   const auto parsed = nlohmann::json::parse(response.body, nullptr, false);
   if (response.status_code < 200 || response.status_code >= 300 || parsed.is_discarded()) {
     request_context->payload["__naim_knowledge_warning"] = nlohmann::json{
