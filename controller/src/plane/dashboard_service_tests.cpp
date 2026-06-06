@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <filesystem>
 #include <fstream>
@@ -985,6 +986,83 @@ void TestDashboardDoesNotApplyGenerationFromForeignObservation() {
   std::cout << "ok: dashboard-ignores-foreign-observation-applied-generation" << '\n';
 }
 
+void TestReadModelSchedulingUsesObservedGpuInventory() {
+  const auto db_path = MakeTempDbPath("read-model-observed-gpu-inventory");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+
+  naim::DesiredState desired_state;
+  desired_state.plane_name = "gpu-plane";
+  desired_state.plane_mode = naim::PlaneMode::Compute;
+  desired_state.control_root = "/tmp/gpu-plane";
+  naim::NodeInventory node;
+  node.name = "buildhost";
+  desired_state.nodes.push_back(node);
+  naim::InstanceSpec worker;
+  worker.name = "worker-gpu-plane";
+  worker.role = naim::InstanceRole::Worker;
+  worker.plane_name = desired_state.plane_name;
+  worker.node_name = "buildhost";
+  worker.gpu_device = std::string("1");
+  worker.gpu_fraction = 1.0;
+  worker.share_mode = naim::GpuShareMode::Exclusive;
+  worker.memory_cap_mb = 32768;
+  desired_state.instances.push_back(worker);
+  store.ReplaceDesiredState(desired_state, 3);
+
+  const naim::controller::ControllerRuntimeSupportService runtime_support_service;
+  const std::string now = runtime_support_service.UtcNowSqlTimestamp();
+  naim::HostObservation observation;
+  observation.node_name = "buildhost";
+  observation.plane_name = desired_state.plane_name;
+  observation.status = naim::HostObservationStatus::Applied;
+  observation.applied_generation = 3;
+  observation.heartbeat_at = now;
+  naim::GpuTelemetrySnapshot gpu_telemetry;
+  gpu_telemetry.source = "nvml";
+  gpu_telemetry.collected_at = now;
+  gpu_telemetry.devices = {
+    naim::GpuDeviceTelemetry{"0", 98304, 1024, 97280, 0, 0, false, {}},
+    naim::GpuDeviceTelemetry{"1", 98304, 40960, 57344, 0, 0, false, {}},
+  };
+  observation.gpu_telemetry_json = naim::SerializeGpuTelemetryJson(gpu_telemetry);
+  store.UpsertHostObservation(observation);
+
+  const SchedulerViewService scheduler_view_service;
+  const naim::controller::SchedulerDomainService scheduler_domain_service =
+    MakeSchedulerDomainService();
+  const naim::controller::StateAggregateLoader loader(
+    scheduler_domain_service,
+    scheduler_view_service,
+    1);
+  const auto view = loader.LoadStateAggregateViewData(db_path, 120, "gpu-plane");
+
+  Expect(view.desired_state.has_value(), "read model should load desired state");
+  Expect(
+    !view.desired_state->nodes.empty() &&
+      std::find(
+        view.desired_state->nodes[0].gpu_devices.begin(),
+        view.desired_state->nodes[0].gpu_devices.end(),
+        "1") != view.desired_state->nodes[0].gpu_devices.end(),
+    "read model effective desired state should include observed gpu inventory");
+  Expect(
+    view.scheduling_report.errors.empty(),
+    "read model scheduling should not report missing gpu when fresh observation has the gpu");
+  Expect(
+    view.scheduling_report.allocations.size() == 1,
+    "read model scheduling should build a gpu allocation");
+  Expect(
+    view.scheduling_report.capacities.size() == 2,
+    "read model scheduling should expose observed gpu capacity");
+
+  const auto persisted = store.LoadDesiredState("gpu-plane");
+  Expect(
+    persisted.has_value() && !persisted->nodes.empty() &&
+      persisted->nodes[0].gpu_devices.empty(),
+    "read model effective inventory must not mutate persisted desired state");
+  std::cout << "ok: read-model-scheduling-uses-observed-gpu-inventory" << '\n';
+}
+
 }  // namespace
 
 int dashboard_service_tests() {
@@ -1000,6 +1078,7 @@ int dashboard_service_tests() {
   TestPlanePayloadExposesExecutionNodeTargets();
   TestPlanePayloadExposesLegacyCompatibilityMode();
   TestDashboardDoesNotApplyGenerationFromForeignObservation();
+  TestReadModelSchedulingUsesObservedGpuInventory();
   return 0;
 
 }

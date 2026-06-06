@@ -29,6 +29,24 @@ SchedulerRuntimeView StateAggregateLoader::LoadSchedulerRuntimeView(
   return view;
 }
 
+std::optional<naim::DesiredState> StateAggregateLoader::BuildEffectiveDesiredStateForReadModel(
+    naim::ControllerStore& store,
+    const std::optional<naim::DesiredState>& desired_state) const {
+  if (!desired_state.has_value()) {
+    return std::nullopt;
+  }
+
+  naim::DesiredState effective_state = *desired_state;
+  desired_state_policy_service_.ApplyRegisteredHostExecutionModes(store, &effective_state);
+  try {
+    desired_state_policy_service_.ResolveDesiredStateDynamicPlacements(
+        store, &effective_state);
+  } catch (...) {
+    return effective_state;
+  }
+  return effective_state;
+}
+
 RolloutActionsViewData StateAggregateLoader::LoadRolloutActionsViewData(
     const std::string& db_path,
     const std::optional<std::string>& node_name,
@@ -95,6 +113,8 @@ RebalancePlanViewData StateAggregateLoader::LoadRebalancePlanViewData(
   view.desired_state =
       plane_name.has_value() ? store.LoadDesiredState(*plane_name)
                              : store.LoadDesiredState();
+  view.desired_state =
+      BuildEffectiveDesiredStateForReadModel(store, view.desired_state);
   if (!view.desired_state.has_value()) {
     return view;
   }
@@ -169,6 +189,8 @@ StateAggregateViewData StateAggregateLoader::LoadStateAggregateViewData(
   view.desired_state =
       plane_name.has_value() ? store.LoadDesiredState(*plane_name)
                              : store.LoadDesiredState();
+  view.desired_state =
+      BuildEffectiveDesiredStateForReadModel(store, view.desired_state);
   view.desired_generation =
       plane_name.has_value() ? store.LoadDesiredGeneration(*plane_name)
                              : store.LoadDesiredGeneration();
