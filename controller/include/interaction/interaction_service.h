@@ -307,6 +307,8 @@ class InteractionStreamSegmentExecutor {
       std::function<std::string(const nlohmann::json&)>;
   using SendDeltaFn =
       std::function<bool(const std::string&, const std::string&)>;
+  using SendEventFn =
+      std::function<bool(const std::string&, const nlohmann::json&)>;
 
   InteractionStreamSegmentExecutor(
       BuildInteractionUpstreamBodyFn build_interaction_upstream_body,
@@ -322,10 +324,12 @@ class InteractionStreamSegmentExecutor {
       const PlaneInteractionResolution& resolution,
       const InteractionRequestContext& request_context,
       const ResolvedInteractionPolicy& resolved_policy,
+      const std::string& session_id,
       const std::string& request_id,
       const nlohmann::json& payload,
       int segment_index,
-      SendDeltaFn send_delta) const;
+      SendDeltaFn send_delta,
+      SendEventFn send_event) const;
 
  private:
   BuildInteractionUpstreamBodyFn build_interaction_upstream_body_;

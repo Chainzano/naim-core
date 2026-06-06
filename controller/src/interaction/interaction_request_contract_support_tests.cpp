@@ -76,6 +76,7 @@ void TestBuildsContractMetadataPreferringRuntimeIdentity() {
   completion_policy.max_tokens = 512;
   resolution.desired_state.interaction->completion_policy = completion_policy;
   resolution.desired_state.interaction->thinking_enabled = true;
+  resolution.desired_state.interaction->intermediate_output_enabled = true;
 
   const auto metadata = support.BuildInteractionContractMetadata(
       resolution,
@@ -91,6 +92,8 @@ void TestBuildsContractMetadataPreferringRuntimeIdentity() {
          "metadata should include segment count");
   Expect(metadata.at("completion_policy").at("thinking_enabled").get<bool>(),
          "metadata should include thinking flag");
+  Expect(metadata.at("intermediate_output_enabled").get<bool>(),
+         "metadata should include intermediate output flag");
   std::cout << "ok: interaction-request-contract-builds-metadata" << '\n';
 }
 

@@ -283,6 +283,7 @@ void InteractionHttpService::StreamPlaneInteractionSse(
             resolution,
             request_context,
             resolved_policy,
+            stream_session_id,
             request_id,
             payload,
             segment_index,
@@ -299,6 +300,11 @@ void InteractionHttpService::StreamPlaneInteractionSse(
                           {"model", model},
                           {"delta", delta},
                       }));
+            },
+            [&](const std::string& event_name, const json& payload) {
+              return support_.SendAll(
+                  client_fd,
+                  sse_frame_builder.BuildEventFrame(event_name, payload));
             });
       },
       [&](const std::string& event_name, const json& payload) {

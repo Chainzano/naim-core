@@ -371,6 +371,7 @@ int desired_state_v2_validator_tests() {
           {"interaction",
            {
                {"thinking_enabled", true},
+               {"intermediate_output_enabled", true},
                {"default_response_language", "es"},
                {"follow_user_language", true},
                {"supported_response_languages", json::array({"es", "en"})},
@@ -414,6 +415,8 @@ int desired_state_v2_validator_tests() {
       Expect(loaded->interaction.has_value(), "state-file-v2-thinking: interaction missing");
       Expect(loaded->interaction->thinking_enabled,
              "state-file-v2-thinking: thinking_enabled should survive apply-state-file path");
+      Expect(loaded->interaction->intermediate_output_enabled,
+             "state-file-v2-thinking: intermediate_output_enabled should survive apply-state-file path");
       Expect(loaded->interaction->completion_policy.has_value(),
              "state-file-v2-thinking: completion_policy should survive v2 render");
       Expect(loaded->interaction->completion_policy->max_tokens == 2048,
@@ -431,6 +434,10 @@ int desired_state_v2_validator_tests() {
                  .at("max_total_completion_tokens")
                  .get<int>() == 12288,
              "state-file-v2-thinking: long_completion_policy should survive v2 projection");
+      Expect(projected.at("interaction")
+                 .at("intermediate_output_enabled")
+                 .get<bool>(),
+             "state-file-v2-thinking: intermediate_output_enabled should survive v2 projection");
       std::cout << "ok: state-file-v2-thinking" << '\n';
     }
 
