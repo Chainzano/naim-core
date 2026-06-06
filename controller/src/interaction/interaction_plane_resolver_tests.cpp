@@ -139,6 +139,9 @@ void TestRemoteLoopbackInteractionUsesHostdProxy() {
   Expect(
       resolution.target->host == "127.0.0.1",
       "hostd proxy target should remain node-local loopback");
+  Expect(
+      !resolution.target->direct_proxy_token.empty(),
+      "hostd proxy should forward the controller runtime proxy token");
 
   std::cout << "ok: interaction-plane-resolver-remote-loopback-hostd-proxy"
             << '\n';
