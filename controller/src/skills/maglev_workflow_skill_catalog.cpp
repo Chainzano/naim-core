@@ -210,6 +210,41 @@ MaglevWorkflowSkillCatalog::Definitions() {
               "деплой",
           },
       },
+      {
+          "maglev-cicd-triage-shared",
+          "Maglev CI/CD triage",
+          "Triage CI/CD runs through provider-neutral evidence before proposing recovery.",
+          "Use this skill when the user asks Maglev to inspect CI, GitHub Actions, GitLab CI, "
+          "local pipelines, failed jobs, skipped jobs, workflow logs, deployment gates, or "
+          "recovery plans. Prefer read-only evidence collection first: run metadata, job IDs, "
+          "step conclusions, failed-log excerpts, changed files, branch/head/base metadata, "
+          "and local repository status. Do not rerun, cancel, deploy, commit, or push without "
+          "explicit approval. Treat skipped jobs as skipped, not failed. Separate primary "
+          "build/test failures from secondary reporter/commenting failures. Summaries should "
+          "include provider, run id, workflow, branch, commit, failed jobs, failing steps, "
+          "relevant log excerpts, suspected files, safe next commands, and not-checked items.",
+          {
+              "ci triage",
+              "ci failure",
+              "failed ci",
+              "github actions",
+              "gitlab ci",
+              "pipeline failure",
+              "workflow logs",
+              "failed job",
+              "skipped job",
+              "rerun ci",
+              "cancel ci",
+              "deployment gate",
+              "recovery plan",
+              "ci/cd triage",
+              "проверить ci",
+              "ошибка ci",
+              "логи ci",
+              "пайплайн",
+              "github actions",
+          },
+      },
   };
   return definitions;
 }
