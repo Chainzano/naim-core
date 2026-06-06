@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "observation/plane_observation_matcher.h"
+#include "plane/desired_state_policy_service.h"
 #include "plane/dashboard_service.h"
 #include "scheduler/scheduler_domain_service.h"
 #include "scheduler/scheduler_view_service.h"
@@ -41,10 +42,14 @@ class StateAggregateLoader {
   SchedulerRuntimeView LoadSchedulerRuntimeView(
       naim::ControllerStore& store,
       const std::optional<naim::DesiredState>& desired_state) const;
+  std::optional<naim::DesiredState> BuildEffectiveDesiredStateForReadModel(
+      naim::ControllerStore& store,
+      const std::optional<naim::DesiredState>& desired_state) const;
 
   const SchedulerDomainService& scheduler_domain_service_;
   const SchedulerViewService& scheduler_view_service_;
   PlaneObservationMatcher plane_observation_matcher_;
+  DesiredStatePolicyService desired_state_policy_service_;
   int maximum_rebalance_iterations_ = 1;
 };
 
