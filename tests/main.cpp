@@ -17,6 +17,7 @@ int interaction_conversation_payload_builder_tests();
 int interaction_conversation_record_builder_tests() ;
 int interaction_http_support_tests();
 int interaction_model_identity_builder_tests();
+int interaction_plane_resolver_tests();
 int interaction_replica_group_summary_builder_tests();
 int interaction_request_contract_support_tests();
 int interaction_request_heuristics_tests();
@@ -87,6 +88,7 @@ int main(int argc, char** argv) {
     interaction_conversation_record_builder_tests() ;
     interaction_http_support_tests();
     interaction_model_identity_builder_tests();
+    interaction_plane_resolver_tests();
     interaction_replica_group_summary_builder_tests();
     interaction_request_contract_support_tests();
     interaction_request_heuristics_tests();

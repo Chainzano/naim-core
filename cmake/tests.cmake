@@ -163,6 +163,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/app/controller_language_support.cpp
     controller/src/interaction/interaction_http_support.cpp
     controller/src/interaction/interaction_payload_builder.cpp
+    controller/src/interaction/interaction_plane_resolver_tests.cpp
     controller/src/interaction/interaction_runtime_request_codec.cpp
     controller/src/interaction/interaction_utf8_payload_sanitizer.cpp
     controller/src/interaction/interaction_http_support_tests.cpp
