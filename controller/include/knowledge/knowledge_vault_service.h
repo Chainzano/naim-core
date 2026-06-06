@@ -33,7 +33,8 @@ class KnowledgeVaultService final {
   HttpResponse ProxyServiceRequest(
       const std::string& db_path,
       const HttpRequest& request,
-      const std::string& upstream_path) const;
+      const std::string& upstream_path,
+      int timeout_ms = 120000) const;
   static HttpResponse BuildJsonResponse(int status_code, const nlohmann::json& payload);
 
  private:
@@ -56,7 +57,8 @@ class KnowledgeVaultService final {
       const std::string& method,
       const std::string& upstream_path,
       const std::string& body,
-      const std::map<std::string, std::string>& headers) const;
+      const std::map<std::string, std::string>& headers,
+      int timeout_ms) const;
 };
 
 }  // namespace naim::controller
