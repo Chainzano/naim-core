@@ -1,0 +1,152 @@
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+
+#include "interaction/interaction_runtime_support_service.h"
+#include "interaction/interaction_service.h"
+#include "naim/state/sqlite_store.h"
+
+namespace fs = std::filesystem;
+
+namespace {
+
+void Expect(bool condition, const std::string& message) {
+  if (!condition) {
+    throw std::runtime_error(message);
+  }
+}
+
+std::string MakeTempDbPath(const std::string& test_name) {
+  const auto unique_suffix =
+      std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root =
+      fs::temp_directory_path() /
+      ("naim-interaction-plane-resolver-tests-" +
+       std::to_string(unique_suffix)) /
+      test_name;
+  std::error_code error;
+  fs::remove_all(root, error);
+  error.clear();
+  fs::create_directories(root, error);
+  Expect(!error, "failed to create test database directory: " + error.message());
+  return (root / "controller.sqlite").string();
+}
+
+naim::DesiredState BuildRemotePlaneState() {
+  naim::DesiredState state;
+  state.plane_name = "remote-plane";
+  state.plane_shared_disk_name = "remote-plane-shared";
+  state.control_root = "/tmp/naim/control";
+  state.plane_mode = naim::PlaneMode::Llm;
+  state.inference.primary_infer_node = "buildhost";
+  state.gateway.listen_host = "0.0.0.0";
+  state.gateway.listen_port = 48158;
+  naim::BootstrapModelSpec model;
+  model.model_id = "test-model";
+  model.served_model_name = "test-model";
+  state.bootstrap_model = model;
+
+  naim::NodeInventory node;
+  node.name = "buildhost";
+  node.execution_mode = naim::HostExecutionMode::Mixed;
+  state.nodes.push_back(node);
+
+  naim::InstanceSpec infer;
+  infer.name = "infer-remote-plane";
+  infer.role = naim::InstanceRole::Infer;
+  infer.plane_name = state.plane_name;
+  infer.node_name = "buildhost";
+  state.instances.push_back(infer);
+
+  naim::InstanceSpec interaction;
+  interaction.name = "interaction-remote-plane";
+  interaction.role = naim::InstanceRole::Interaction;
+  interaction.plane_name = state.plane_name;
+  interaction.node_name = "buildhost";
+  interaction.published_ports.push_back(
+      naim::PublishedPort{"0.0.0.0", 48158, 18110});
+  state.instances.push_back(interaction);
+  return state;
+}
+
+void SeedRemoteHost(
+    const std::string& db_path,
+    const std::string& advertised_address) {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+
+  naim::RegisteredHostRecord host;
+  host.node_name = "buildhost";
+  host.advertised_address = advertised_address;
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.session_state = "connected";
+  host.transport_mode = "out";
+  host.execution_mode = "mixed";
+  store.UpsertRegisteredHost(host);
+}
+
+naim::controller::InteractionPlaneResolver MakeResolver() {
+  return naim::controller::InteractionPlaneResolver(
+      [](const naim::DesiredState& desired_state) {
+        return naim::controller::InteractionRuntimeSupportService{}
+            .FindInferInstanceName(desired_state);
+      },
+      [](const naim::HostObservation&) {
+        return std::vector<naim::RuntimeProcessStatus>{};
+      },
+      [](const naim::HostObservation&, const std::string&) { return false; },
+      [](const naim::DesiredState&, const naim::HostObservation&) {
+        return std::optional<naim::RuntimeStatus>{};
+      },
+      [](const std::string& gateway_listen, int fallback_port) {
+        return naim::controller::InteractionRuntimeSupportService{}
+            .ParseInteractionTarget(gateway_listen, fallback_port);
+      },
+      [](const naim::DesiredState& desired_state) {
+        return naim::controller::InteractionRuntimeSupportService{}
+            .ResolvePlaneLocalInteractionTarget(desired_state);
+      },
+      [](naim::ControllerStore&, const naim::DesiredState&) { return 0; },
+      [](const std::optional<naim::controller::ControllerEndpointTarget>&,
+         const std::string&) { return false; },
+      [](const naim::DesiredState&, const std::string&) {
+        return std::optional<std::string>{};
+      });
+}
+
+void TestRemoteLoopbackInteractionUsesHostdProxy() {
+  const std::string db_path = MakeTempDbPath("remote-loopback");
+  SeedRemoteHost(db_path, "192.0.2.81");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  store.ReplaceDesiredState(BuildRemotePlaneState(), 7);
+
+  const auto resolution = MakeResolver().Resolve(db_path, "remote-plane");
+
+  Expect(resolution.target.has_value(), "expected interaction target");
+  Expect(
+      resolution.target->node_name == "buildhost",
+      "expected interaction target to keep remote node binding");
+  Expect(
+      resolution.target->route_via_hostd_proxy,
+      "remote loopback interaction target should use hostd proxy");
+  Expect(
+      resolution.target->route_mode == "hostd-runtime-proxy",
+      "remote loopback interaction target should expose hostd route mode");
+  Expect(
+      resolution.target->host == "127.0.0.1",
+      "hostd proxy target should remain node-local loopback");
+
+  std::cout << "ok: interaction-plane-resolver-remote-loopback-hostd-proxy"
+            << '\n';
+}
+
+}  // namespace
+
+int interaction_plane_resolver_tests() {
+  TestRemoteLoopbackInteractionUsesHostdProxy();
+  return 0;
+}
