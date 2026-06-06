@@ -84,6 +84,40 @@ double ParseDoubleHeader(
   return fallback;
 }
 
+bool IntermediateOutputEnabled(
+    const PlaneInteractionResolution& resolution) {
+  return resolution.desired_state.interaction.has_value() &&
+         resolution.desired_state.interaction->intermediate_output_enabled;
+}
+
+nlohmann::json BuildTraceStep(
+    const std::string& request_id,
+    const std::string& session_id,
+    const std::string& stage,
+    const std::string& status,
+    const std::string& summary,
+    const nlohmann::json& details,
+    const std::chrono::steady_clock::time_point& started_at) {
+  auto payload = nlohmann::json{
+      {"request_id", request_id},
+      {"stage", stage},
+      {"status", status},
+      {"summary", summary},
+      {"elapsed_ms",
+       static_cast<int>(
+           std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - started_at)
+               .count())},
+  };
+  if (!session_id.empty()) {
+    payload["session_id"] = session_id;
+  }
+  if (!details.is_null()) {
+    payload["details"] = details;
+  }
+  return payload;
+}
+
 naim::controller::InteractionSegmentSummary EffectiveSegmentUsage(
     const naim::controller::InteractionSessionResult& result) {
   if (!result.segments.empty()) {
@@ -1263,8 +1297,27 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
   InteractionSessionResult session;
   session.session_id = session_id;
   const auto session_started_at = std::chrono::steady_clock::now();
+  const bool trace_enabled = IntermediateOutputEnabled(resolution);
   const InteractionSessionPresenter session_presenter;
   const InteractionStreamPresenter stream_presenter;
+  const auto emit_trace = [&](const std::string& stage,
+                              const std::string& status,
+                              const std::string& summary,
+                              const nlohmann::json& details = nlohmann::json::object()) {
+    if (!trace_enabled) {
+      return;
+    }
+    send_event(
+        "trace_step",
+        BuildTraceStep(
+            request_id,
+            session.session_id,
+            stage,
+            status,
+            summary,
+            details,
+            session_started_at));
+  };
 
   try {
     if (!send_event(
@@ -1277,6 +1330,11 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
                 request_context))) {
       throw std::runtime_error("failed to write session_started");
     }
+    emit_trace(
+        "session",
+        "started",
+        "Interaction session started",
+        nlohmann::json{{"plane_name", plane_name}});
 
     nlohmann::json current_payload = original_payload;
     for (int segment_index = 0;; ++segment_index) {
@@ -1286,6 +1344,11 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
                   request_id, session.session_id, segment_index))) {
         throw std::runtime_error("failed to write segment_started");
       }
+      emit_trace(
+          "segment",
+          "started",
+          "Response segment started",
+          nlohmann::json{{"segment_index", segment_index}});
 
       const StreamedInteractionSegmentResult segment =
           execute_streamed_segment(current_payload, segment_index);
@@ -1321,6 +1384,16 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
                   request_id, session.session_id, segment_index, segment.summary))) {
         throw std::runtime_error("failed to write segment_complete");
       }
+      emit_trace(
+          "segment",
+          "complete",
+          "Response segment completed",
+          nlohmann::json{
+              {"segment_index", segment_index},
+              {"finish_reason", segment.summary.finish_reason},
+              {"latency_ms", segment.summary.latency_ms},
+              {"total_tokens", segment.summary.total_tokens},
+          });
 
       if (session.marker_seen &&
           session_reached_target_length_(policy, session.total_completion_tokens)) {
@@ -1365,6 +1438,14 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
                   segment.summary))) {
         throw std::runtime_error("failed to write continuation_started");
       }
+      emit_trace(
+          "continuation",
+          "started",
+          "Continuation started",
+          nlohmann::json{
+              {"continuation_index", session.continuation_count},
+              {"previous_finish_reason", segment.summary.finish_reason},
+          });
 
       current_payload = build_continuation_payload_(
           original_payload,
@@ -1378,6 +1459,15 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
       session.completion_status = "failed";
       session.stop_reason = "session_state_unresolved";
     }
+    emit_trace(
+        "session",
+        session.completion_status == "completed" ? "complete" : "incomplete",
+        "Interaction session reached terminal state",
+        nlohmann::json{
+            {"completion_status", session.completion_status},
+            {"stop_reason", session.stop_reason},
+            {"latency_ms", session.total_latency_ms},
+        });
 
     nlohmann::json session_payload = session_presenter.BuildSessionPayload(session);
     const InteractionRequestContractSupport request_contract_support;
@@ -1511,10 +1601,12 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
     const PlaneInteractionResolution& resolution,
     const InteractionRequestContext& request_context,
     const ResolvedInteractionPolicy& resolved_policy,
+    const std::string& session_id,
     const std::string& request_id,
     const nlohmann::json& payload,
     int segment_index,
-    SendDeltaFn send_delta) const {
+    SendDeltaFn send_delta,
+    SendEventFn send_event) const {
   const InteractionCompletionPolicy& policy = resolved_policy.policy;
   const InteractionModelIdentityBuilder model_identity_builder;
   const InteractionTextPostProcessor text_post_processor;
@@ -1525,6 +1617,25 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
   result.summary.index = segment_index;
   result.summary.continuation_index = segment_index;
   const auto segment_started_at = std::chrono::steady_clock::now();
+  const bool trace_enabled = IntermediateOutputEnabled(resolution);
+  const auto emit_trace = [&](const std::string& stage,
+                              const std::string& status,
+                              const std::string& summary,
+                              const nlohmann::json& details = nlohmann::json::object()) {
+    if (!trace_enabled) {
+      return;
+    }
+    send_event(
+        "trace_step",
+        BuildTraceStep(
+            request_id,
+            session_id,
+            stage,
+            status,
+            summary,
+            details,
+            segment_started_at));
+  };
   const auto mark_first_delta = [&]() {
     if (result.summary.stream_first_delta_ms == 0) {
       result.summary.stream_first_delta_ms = static_cast<int>(
@@ -1581,6 +1692,11 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
 
   const auto run_non_stream_fallback = [&](bool assign_only = false)
       -> std::optional<StreamedInteractionSegmentResult> {
+    emit_trace(
+        "upstream",
+        "fallback",
+        "Sending non-stream interaction request",
+        nlohmann::json{{"segment_index", segment_index}});
     const auto prompt_build_started_at = std::chrono::steady_clock::now();
     const std::string fallback_body = build_interaction_upstream_body_(
         resolution,
@@ -1605,6 +1721,14 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
             upstream_request_finished_at - upstream_request_started_at)
             .count());
     if (fallback.status_code != 200 || fallback.body.empty()) {
+      emit_trace(
+          "upstream",
+          "failed",
+          "Non-stream interaction request did not return a usable response",
+          nlohmann::json{
+              {"segment_index", segment_index},
+              {"status_code", fallback.status_code},
+          });
       return std::nullopt;
     }
     auto fallback_result =
@@ -1624,6 +1748,15 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
         fallback.headers, "x-naim-dialog-estimate-after", 0);
     fallback_result->context_compression_ratio = ParseDoubleHeader(
         fallback.headers, "x-naim-context-compression-ratio", 1.0);
+    emit_trace(
+        "upstream",
+        "complete",
+        "Non-stream interaction response received",
+        nlohmann::json{
+            {"segment_index", segment_index},
+            {"status_code", fallback.status_code},
+            {"latency_ms", fallback_result->summary.latency_ms},
+        });
     return fallback_result;
   };
 
@@ -1636,6 +1769,11 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
   }
 
   try {
+    emit_trace(
+        "upstream",
+        "started",
+        "Opening streaming interaction request",
+        nlohmann::json{{"segment_index", segment_index}});
     const auto prompt_build_started_at = std::chrono::steady_clock::now();
     const std::string upstream_body = build_interaction_upstream_body_(
         resolution,
@@ -1671,6 +1809,14 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
         stream.headers, "x-naim-dialog-estimate-after", 0);
     result.context_compression_ratio = ParseDoubleHeader(
         stream.headers, "x-naim-context-compression-ratio", 1.0);
+    emit_trace(
+        "upstream",
+        "stream_open",
+        "Streaming interaction connection opened",
+        nlohmann::json{
+            {"segment_index", segment_index},
+            {"context_compression", result.context_compression_status},
+        });
     const auto close_stream = [&]() {
       if (stream.close) {
         stream.close();
@@ -1841,6 +1987,20 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
           saw_complete = true;
           return true;
         }
+        if (frame.event_name == "trace_step") {
+          if (frame.data.empty() || !trace_enabled) {
+            return true;
+          }
+          nlohmann::json upstream_trace = nlohmann::json::parse(frame.data);
+          if (!upstream_trace.is_object()) {
+            return true;
+          }
+          upstream_trace["request_id"] = request_id;
+          upstream_trace["session_id"] = session_id;
+          upstream_trace["segment_index"] = segment_index;
+          send_event("trace_step", upstream_trace);
+          return true;
+        }
         if (frame.event_name == "error") {
           const nlohmann::json error_payload =
               nlohmann::json::parse(frame.data);
@@ -1953,6 +2113,15 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
       if (result.model.empty()) {
         result.model = complete_payload.value("model", std::string{});
       }
+      emit_trace(
+          "upstream",
+          "complete",
+          "Streaming interaction response completed",
+          nlohmann::json{
+              {"segment_index", segment_index},
+              {"finish_reason", result.summary.finish_reason},
+              {"latency_ms", result.summary.latency_ms},
+          });
       close_stream();
       return result;
     } catch (...) {

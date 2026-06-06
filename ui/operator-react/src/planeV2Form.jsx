@@ -131,6 +131,7 @@ const FIELD_INFO = {
   sha256: "Optional checksum used to validate downloaded model artifacts.",
   followUserLanguage: "If enabled, the assistant follows the language of the latest user message.",
   thinkingEnabled: "If enabled, the model may use hidden reasoning internally, but only the final answer is shown to the user.",
+  intermediateOutputEnabled: "If enabled, interaction streaming emits sanitized progress steps for clients that choose to display them.",
   systemPrompt: "Default system prompt injected into LLM interactions for this plane.",
   gatewayPort: "HTTP port exposed by the plane gateway.",
   inferencePort: "Internal inference API port used by infer and worker services.",
@@ -846,6 +847,7 @@ export function buildNewPlaneFormState() {
       "You are a helpful AI assistant. Reply clearly, concisely, and follow the user's instructions.",
     interactionImage: "",
     thinkingEnabled: false,
+    intermediateOutputEnabled: false,
     defaultResponseLanguage: "ru",
     followUserLanguage: true,
     runtimeEngine: "llama.cpp",
@@ -1075,6 +1077,8 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     interactionImage: value?.interaction?.image || "",
     thinkingEnabled:
       value?.interaction?.thinking_enabled ?? defaults.thinkingEnabled,
+    intermediateOutputEnabled:
+      value?.interaction?.intermediate_output_enabled ?? defaults.intermediateOutputEnabled,
     defaultResponseLanguage:
       value?.interaction?.default_response_language || defaults.defaultResponseLanguage,
     followUserLanguage:
@@ -1322,6 +1326,7 @@ export function buildDesiredStateV2FromForm(form) {
     desiredState.interaction = {
       system_prompt: form.systemPrompt,
       thinking_enabled: Boolean(form.thinkingEnabled),
+      intermediate_output_enabled: Boolean(form.intermediateOutputEnabled),
       default_response_language: form.defaultResponseLanguage,
       supported_response_languages: DEFAULT_SUPPORTED_RESPONSE_LANGUAGES,
       follow_user_language: Boolean(form.followUserLanguage),
@@ -3763,6 +3768,16 @@ export function PlaneV2FormBuilder({
               />
               <InfoLabel info={FIELD_INFO.thinkingEnabled} className="field-label-inline">
                 Enable thinking
+              </InfoLabel>
+            </label>
+            <label className="field-label plane-checkbox">
+              <input
+                type="checkbox"
+                checked={form.intermediateOutputEnabled}
+                onChange={bindCheck("intermediateOutputEnabled")}
+              />
+              <InfoLabel info={FIELD_INFO.intermediateOutputEnabled} className="field-label-inline">
+                Show intermediate output
               </InfoLabel>
             </label>
           </div>

@@ -198,6 +198,8 @@ nlohmann::json InteractionRequestContractSupport::BuildInteractionContractMetada
     metadata["continuation_count"] = *continuation_count;
   }
   if (resolution.desired_state.interaction.has_value()) {
+    metadata["intermediate_output_enabled"] =
+        resolution.desired_state.interaction->intermediate_output_enabled;
     if (resolution.desired_state.interaction->completion_policy.has_value()) {
       metadata["completion_policy"] = nlohmann::json{
           {"response_mode",
@@ -206,6 +208,8 @@ nlohmann::json InteractionRequestContractSupport::BuildInteractionContractMetada
            resolution.desired_state.interaction->completion_policy->max_tokens},
           {"thinking_enabled",
            resolution.desired_state.interaction->thinking_enabled},
+          {"intermediate_output_enabled",
+           resolution.desired_state.interaction->intermediate_output_enabled},
       };
     }
     if (resolution.desired_state.interaction->long_completion_policy.has_value()) {

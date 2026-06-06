@@ -120,6 +120,7 @@ json StateJsonSettingsCodecs::ToJson(
 json StateJsonSettingsCodecs::ToJson(const InteractionSettings& interaction) {
   json result = {
       {"thinking_enabled", interaction.thinking_enabled},
+      {"intermediate_output_enabled", interaction.intermediate_output_enabled},
       {"default_response_language", interaction.default_response_language},
       {"supported_response_languages", interaction.supported_response_languages},
       {"follow_user_language", interaction.follow_user_language},
@@ -318,6 +319,8 @@ InteractionSettings StateJsonSettingsCodecs::InteractionSettingsFromJson(
   }
   interaction.thinking_enabled =
       value.value("thinking_enabled", interaction.thinking_enabled);
+  interaction.intermediate_output_enabled = value.value(
+      "intermediate_output_enabled", interaction.intermediate_output_enabled);
   if (value.contains("default_temperature") &&
       !value.at("default_temperature").is_null()) {
     interaction.default_temperature = value.at("default_temperature").get<double>();
