@@ -304,8 +304,28 @@ HttpResponse InteractionHttpSupport::SendRuntimeHttpRequest(
     const std::string& body,
     const std::string& request_id,
     const std::vector<std::pair<std::string, std::string>>& headers) const {
+  auto effective_headers = headers;
+  if (!target.direct_proxy_token.empty()) {
+    effective_headers.emplace_back(
+        "X-Naim-Interaction-Direct-Proxy-Token",
+        target.direct_proxy_token);
+  }
+  const auto started_at = std::chrono::steady_clock::now();
+  auto annotate_response = [&](HttpResponse response) {
+    response.headers["x-naim-controller-runtime-route-mode"] =
+        target.route_mode.empty() ? std::string("direct-runtime") : target.route_mode;
+    response.headers["x-naim-controller-runtime-direct"] =
+        target.route_via_hostd_proxy ? "false" : "true";
+    response.headers["x-naim-controller-runtime-target-node"] = target.node_name;
+    response.headers["x-naim-controller-runtime-total-ms"] =
+        std::to_string(static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - started_at)
+                .count()));
+    return response;
+  };
   if (target.route_via_hostd_proxy) {
-    return SendHostdRuntimeProxyRequest(
+    return annotate_response(SendHostdRuntimeProxyRequest(
         resolution.db_path,
         target.node_name,
         resolution.desired_state.plane_name,
@@ -314,10 +334,11 @@ HttpResponse InteractionHttpSupport::SendRuntimeHttpRequest(
         path,
         body,
         request_id,
-        headers,
-        "runtime");
+        effective_headers,
+        "runtime"));
   }
-  return SendControllerHttpRequest(target, method, path, body, headers);
+  return annotate_response(
+      SendControllerHttpRequest(target, method, path, body, effective_headers));
 }
 
 HttpResponse InteractionHttpSupport::SendHostdRuntimeProxyRequest(

@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "naim/runtime/infer_runtime_config.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/desired_state_v2_validator.h"
 #include "naim/state/state_json_settings_codecs.h"
 #include "naim/state/worker_group_topology.h"
@@ -62,6 +63,12 @@ bool HasExplicitPrivateStorage(
 
 std::string LlamaRuntimeFlavor(const DesiredState& state) {
   return state.turboquant.has_value() && state.turboquant->enabled ? "turboquant" : "default";
+}
+
+std::string InteractionDirectProxyToken(const DesiredState& state) {
+  return naim::ComputeSha256Hex(
+      "naim-interaction-direct-proxy\n" + state.plane_name + "\n" +
+      state.control_root + "\n" + state.plane_shared_disk_name);
 }
 
 std::string PlacementExecutionNodeName(const nlohmann::json& placement) {
@@ -1483,6 +1490,7 @@ void DesiredStateV2Renderer::RenderInteractionInstance() {
            std::to_string(state_.gateway.listen_port) + "/v1"},
       {"NAIM_CONTROLLER_URL", "http://controller.internal:18080"},
       {"NAIM_CONTROL_ROOT", state_.control_root},
+      {"NAIM_INTERACTION_DIRECT_PROXY_TOKEN", InteractionDirectProxyToken(state_)},
   };
   if (browsing_json_.value("enabled", false)) {
     interaction.environment["NAIM_WEBGATEWAY_BASE_URL"] =
@@ -1496,7 +1504,7 @@ void DesiredStateV2Renderer::RenderInteractionInstance() {
       {"naim.node", interaction.node_name},
   };
   interaction.published_ports.push_back(PublishedPort{
-      "127.0.0.1",
+      "0.0.0.0",
       BuildInteractionHostPort(),
       kInteractionContainerPort,
   });

@@ -1,4 +1,4 @@
-#include <bits/exception.h>
+#include <exception>
 #include <iostream>
 
 
@@ -36,6 +36,7 @@ int plane_observation_matcher_tests();
 int dashboard_service_tests();
 int plane_deletion_support_tests();
 int plane_desired_state_request_parser_tests();
+int desired_state_v2_validator_tests();
 int plane_registry_service_tests();
 int read_model_service_tests();
 int plane_skills_service_tests();
@@ -105,6 +106,7 @@ int main(int argc, char** argv) {
     dashboard_service_tests();
     plane_deletion_support_tests();
     plane_desired_state_request_parser_tests();
+    desired_state_v2_validator_tests();
     plane_registry_service_tests();
     read_model_service_tests();
     plane_skills_service_tests();
@@ -136,7 +138,7 @@ int main(int argc, char** argv) {
     worker_group_topology_tests();
     infer_readiness_policy_tests();
 
-  } catch (std::exception e) {
+  } catch (const std::exception& e) {
     std::cerr << "THE TESTs IS FAILED" << std::endl;
     std::cerr << "REASON: " << e.what() << std::endl;
 

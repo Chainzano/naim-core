@@ -17,6 +17,7 @@
 
 #include "skills/plane_skills_service.h"
 #include "naim/runtime/model_adapter.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/worker_group_topology.h"
 
 namespace naim::controller {
@@ -49,6 +50,35 @@ bool IsLoopbackRuntimeHost(const std::string& host) {
 
 bool IsControllerLocalNode(const std::string& node_name) {
   return node_name == "local-hostd" || node_name == "controller-local";
+}
+
+std::string InteractionDirectProxyToken(const naim::DesiredState& state) {
+  return naim::ComputeSha256Hex(
+      "naim-interaction-direct-proxy\n" + state.plane_name + "\n" +
+      state.control_root + "\n" + state.plane_shared_disk_name);
+}
+
+std::string StripAdvertisedHost(std::string value) {
+  if (value.empty()) {
+    return {};
+  }
+  const auto scheme_pos = value.find("://");
+  if (scheme_pos != std::string::npos) {
+    value = value.substr(scheme_pos + 3);
+  }
+  const auto slash_pos = value.find('/');
+  if (slash_pos != std::string::npos) {
+    value = value.substr(0, slash_pos);
+  }
+  if (!value.empty() && value.front() == '[') {
+    const auto bracket_pos = value.find(']');
+    return bracket_pos == std::string::npos ? value : value.substr(1, bracket_pos - 1);
+  }
+  const auto colon_pos = value.rfind(':');
+  if (colon_pos != std::string::npos) {
+    value = value.substr(0, colon_pos);
+  }
+  return value;
 }
 
 int ParseIntHeader(
@@ -2155,8 +2185,22 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
     resolution.target->node_name = route_node;
     if (!IsControllerLocalNode(route_node) &&
         IsLoopbackRuntimeHost(resolution.target->host)) {
-      resolution.target->route_via_hostd_proxy = true;
-      resolution.target->route_mode = "hostd-runtime-proxy";
+      const auto host = store.LoadRegisteredHost(route_node);
+      const std::string advertised_host =
+          host.has_value() ? StripAdvertisedHost(host->advertised_address) : "";
+      if (!advertised_host.empty() && !IsLoopbackRuntimeHost(advertised_host)) {
+        resolution.target->host = advertised_host;
+        resolution.target->raw =
+            "http://" + advertised_host + ":" +
+            std::to_string(resolution.target->port);
+        resolution.target->route_via_hostd_proxy = false;
+        resolution.target->route_mode = "direct-node-runtime";
+        resolution.target->direct_proxy_token =
+            InteractionDirectProxyToken(*desired_state);
+      } else {
+        resolution.target->route_via_hostd_proxy = true;
+        resolution.target->route_mode = "hostd-runtime-proxy";
+      }
     }
   }
 

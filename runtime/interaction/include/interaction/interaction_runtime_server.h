@@ -26,6 +26,7 @@ struct InteractionRuntimeConfig {
   int port = 18110;
   std::string upstream_base = "http://127.0.0.1:8000/v1";
   std::string webgateway_base_url;
+  std::string direct_proxy_token;
 };
 
 class InteractionRuntimeServer final {

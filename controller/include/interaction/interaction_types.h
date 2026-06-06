@@ -22,6 +22,7 @@ struct ControllerEndpointTarget {
   std::string node_name;
   bool route_via_hostd_proxy = false;
   std::string route_mode = "direct-runtime";
+  std::string direct_proxy_token;
 };
 
 struct PlaneInteractionResolution {
