@@ -85,6 +85,16 @@ std::string ControllerTimeSupport::UtcNowSqlTimestamp() {
   return out.str();
 }
 
+std::string ControllerTimeSupport::FormatApiUtcTimestamp(const std::string& value) {
+  const auto parsed = ParseDisplayTimestamp(value);
+  if (!parsed.has_value()) {
+    return value;
+  }
+  std::ostringstream output;
+  output << std::put_time(&*parsed, "%Y-%m-%dT%H:%M:%SZ");
+  return output.str();
+}
+
 std::string ControllerTimeSupport::FormatDisplayTimestamp(const std::string& value) {
   const auto parsed = ParseDisplayTimestamp(value);
   if (!parsed.has_value()) {

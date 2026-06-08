@@ -297,7 +297,8 @@ std::string AuthSupportService::CreateControllerSession(
     naim::ControllerStore& store,
     int user_id,
     const std::string& session_kind,
-    const std::string& plane_name) const {
+    const std::string& plane_name,
+    const std::optional<std::string>& expires_at) const {
   const std::string now = UtcNowSqlTimestamp();
   const std::string token = naim::RandomTokenBase64(32);
   store.InsertAuthSession(naim::AuthSessionRecord{
@@ -305,9 +306,9 @@ std::string AuthSupportService::CreateControllerSession(
       user_id,
       session_kind,
       plane_name,
-      SqlTimestampAfterSeconds(
+      expires_at.value_or(SqlTimestampAfterSeconds(
           session_kind == "ssh" ? kSshSessionLifetimeSeconds
-                                : kBrowserSessionLifetimeSeconds),
+                                : kBrowserSessionLifetimeSeconds)),
       now,
       "",
       now,

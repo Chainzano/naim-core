@@ -144,6 +144,16 @@ std::string ExtractCookieToken(const std::string& set_cookie) {
   return token;
 }
 
+bool LooksLikeUtcApiTimestamp(const std::string& value) {
+  return value.size() == std::string("2026-06-08T11:51:48Z").size() &&
+         value.at(4) == '-' &&
+         value.at(7) == '-' &&
+         value.at(10) == 'T' &&
+         value.at(13) == ':' &&
+         value.at(16) == ':' &&
+         value.back() == 'Z';
+}
+
 void TestSshVerifyCanIssueCookieOnlySession() {
   auto temp = MakeTempDir("naim-auth-http-tests");
   const auto db_path = temp.path / "controller.sqlite";
@@ -194,6 +204,9 @@ void TestSshVerifyCanIssueCookieOnlySession() {
   const auto challenge_payload = json::parse(challenge_response->body);
   const auto challenge_id =
     challenge_payload.at("challenge_id").get<std::string>();
+  Expect(
+    LooksLikeUtcApiTimestamp(challenge_payload.at("expires_at").get<std::string>()),
+    "ssh challenge expires_at should be timezone-aware UTC API timestamp");
   const auto message = challenge_payload.at("message").get<std::string>();
   WriteFile(message_path, message);
   RunShellOrThrow(
@@ -225,6 +238,9 @@ void TestSshVerifyCanIssueCookieOnlySession() {
     verify_response->headers.contains("Set-Cookie"),
     "ssh verify should issue session cookie when requested");
   const auto verify_payload = json::parse(verify_response->body);
+  Expect(
+    LooksLikeUtcApiTimestamp(verify_payload.at("expires_at").get<std::string>()),
+    "ssh verify expires_at should be timezone-aware UTC API timestamp");
   Expect(
     verify_payload.value("issued_cookie", false),
     "ssh verify should mark issued_cookie in payload");
@@ -335,6 +351,10 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   Expect(
     accepted_response->status_code == 200,
     "secured challenge should accept HTTPS and selected User Storage user");
+  Expect(
+    LooksLikeUtcApiTimestamp(
+      json::parse(accepted_response->body).at("expires_at").get<std::string>()),
+    "secured ssh challenge expires_at should be timezone-aware UTC API timestamp");
 
   HttpRequest fingerprint_only_challenge = forbidden_challenge;
   fingerprint_only_challenge.body = json{

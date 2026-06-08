@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "app/controller_time_support.h"
 #include "naim/security/crypto_utils.h"
 
 using nlohmann::json;
@@ -33,6 +34,10 @@ bool ParseOptionalBooleanField(
 
 bool StartsWithPathPrefix(const std::string& path, const std::string& prefix) {
   return path.rfind(prefix, 0) == 0;
+}
+
+std::string FormatAuthApiUtcTimestamp(const std::string& value) {
+  return naim::controller::ControllerTimeSupport::FormatApiUtcTimestamp(value);
 }
 
 std::optional<std::string> FindHeaderString(
@@ -1285,7 +1290,7 @@ HttpResponse AuthHttpService::HandleSshChallenge(
           200,
           json{{"challenge_id", challenge.challenge_id},
                {"challenge_token", challenge.challenge_token},
-               {"expires_at", challenge.expires_at},
+               {"expires_at", FormatAuthApiUtcTimestamp(challenge.expires_at)},
                {"message", challenge.message}},
           {});
     }
@@ -1323,7 +1328,7 @@ HttpResponse AuthHttpService::HandleSshChallenge(
         200,
         json{{"challenge_id", challenge.challenge_id},
              {"challenge_token", challenge.challenge_token},
-             {"expires_at", challenge.expires_at},
+             {"expires_at", FormatAuthApiUtcTimestamp(challenge.expires_at)},
              {"message", challenge.message}},
         {});
   } catch (const std::exception& error) {
@@ -1436,13 +1441,15 @@ HttpResponse AuthHttpService::HandleSshVerify(
             {});
       }
       const std::string now = support_.utc_now_sql_timestamp();
+      const std::string session_expires_at =
+          support_.sql_timestamp_after_seconds(SshSessionLifetimeSeconds());
       store.TouchSecuredConnectionUser(secured_user->id, now);
       const std::string session_token = naim::RandomTokenBase64(32);
       store.InsertSecuredConnectionSession({
           session_token,
           secured_user->id,
           challenge->plane_name,
-          support_.sql_timestamp_after_seconds(SshSessionLifetimeSeconds()),
+          session_expires_at,
           "",
           "",
           now,
@@ -1463,8 +1470,7 @@ HttpResponse AuthHttpService::HandleSshVerify(
       support_.erase_pending_ssh_challenge(challenge_id);
       json payload{
           {"plane_name", challenge->plane_name},
-          {"expires_at",
-           support_.sql_timestamp_after_seconds(SshSessionLifetimeSeconds())},
+          {"expires_at", FormatAuthApiUtcTimestamp(session_expires_at)},
           {"session_kind", "secured_ssh"},
       };
       if (issue_cookie) {
@@ -1497,13 +1503,18 @@ HttpResponse AuthHttpService::HandleSshVerify(
           {});
     }
     store.TouchUserSshKey(ssh_key->id, support_.utc_now_sql_timestamp());
+    const std::string session_expires_at =
+        support_.sql_timestamp_after_seconds(SshSessionLifetimeSeconds());
     const std::string session_token = support_.create_controller_session(
-        store, challenge->user_id, "ssh", challenge->plane_name);
+        store,
+        challenge->user_id,
+        "ssh",
+        challenge->plane_name,
+        session_expires_at);
     support_.erase_pending_ssh_challenge(challenge_id);
     json payload{
         {"plane_name", challenge->plane_name},
-        {"expires_at",
-         support_.sql_timestamp_after_seconds(SshSessionLifetimeSeconds())},
+        {"expires_at", FormatAuthApiUtcTimestamp(session_expires_at)},
         {"session_kind", "ssh"},
     };
     if (issue_cookie) {
