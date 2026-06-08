@@ -47,7 +47,8 @@ class AuthHttpSupport final {
       naim::ControllerStore& store,
       int user_id,
       const std::string& session_kind,
-      const std::string& plane_name) const;
+      const std::string& plane_name,
+      const std::optional<std::string>& expires_at = std::nullopt) const;
   std::string UtcNowSqlTimestamp() const;
   std::string SqlTimestampAfterSeconds(int seconds) const;
   std::string Trim(const std::string& value) const;
@@ -125,8 +126,10 @@ class AuthHttpSupport final {
       naim::ControllerStore& store,
       int user_id,
       const std::string& session_kind,
-      const std::string& plane_name) const {
-    return CreateControllerSession(store, user_id, session_kind, plane_name);
+      const std::string& plane_name,
+      const std::optional<std::string>& expires_at = std::nullopt) const {
+    return CreateControllerSession(
+        store, user_id, session_kind, plane_name, expires_at);
   }
   std::string utc_now_sql_timestamp() const {
     return UtcNowSqlTimestamp();

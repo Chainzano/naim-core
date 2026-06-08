@@ -76,8 +76,10 @@ std::string AuthHttpSupport::CreateControllerSession(
     naim::ControllerStore& store,
     int user_id,
     const std::string& session_kind,
-    const std::string& plane_name) const {
-  return auth_support_.CreateControllerSession(store, user_id, session_kind, plane_name);
+    const std::string& plane_name,
+    const std::optional<std::string>& expires_at) const {
+  return auth_support_.CreateControllerSession(
+      store, user_id, session_kind, plane_name, expires_at);
 }
 
 std::string AuthHttpSupport::UtcNowSqlTimestamp() const {

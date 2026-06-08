@@ -41,7 +41,8 @@ class AuthSupportService {
       naim::ControllerStore& store,
       int user_id,
       const std::string& session_kind,
-      const std::string& plane_name = "") const;
+      const std::string& plane_name = "",
+      const std::optional<std::string>& expires_at = std::nullopt) const;
   std::string BuildSshChallengeMessage(
       const std::string& username,
       const std::string& plane_name,
