@@ -66,6 +66,106 @@ void BackfillRolloutActionPlaneName(sqlite3* db) {
   backfill_statement.StepDone();
 }
 
+bool TableHasColumn(sqlite3* db, const std::string& table, const std::string& column) {
+  Statement statement(db, "PRAGMA table_info(" + table + ");");
+  while (statement.StepRow()) {
+    const auto* value = sqlite3_column_text(statement.raw(), 1);
+    const std::string name =
+        value == nullptr ? std::string{} : reinterpret_cast<const char*>(value);
+    if (name == column) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void EnsureMaglevMeshPrincipalSchema(sqlite3* db) {
+  if (TableHasColumn(db, "maglev_devices", "principal_key") &&
+      TableHasColumn(db, "maglev_active_surfaces", "principal_key") &&
+      TableHasColumn(db, "maglev_relay_messages", "principal_key")) {
+    return;
+  }
+
+  Exec(db, "PRAGMA foreign_keys=OFF;");
+  Exec(db, "BEGIN IMMEDIATE;");
+  try {
+    Exec(db, "ALTER TABLE maglev_devices RENAME TO maglev_devices_old;");
+    Exec(db, "ALTER TABLE maglev_active_surfaces RENAME TO maglev_active_surfaces_old;");
+    Exec(db, "ALTER TABLE maglev_relay_messages RENAME TO maglev_relay_messages_old;");
+    Exec(
+        db,
+        "CREATE TABLE maglev_devices("
+        "device_id TEXT PRIMARY KEY,"
+        "user_id INTEGER NOT NULL DEFAULT 0,"
+        "principal_key TEXT NOT NULL DEFAULT '',"
+        "device_name TEXT NOT NULL,"
+        "device_role TEXT NOT NULL DEFAULT 'owner',"
+        "public_key TEXT NOT NULL DEFAULT '',"
+        "scopes_json TEXT NOT NULL DEFAULT '[]',"
+        "relay_url TEXT NOT NULL DEFAULT '',"
+        "lan_endpoint TEXT NOT NULL DEFAULT '',"
+        "transport_mode TEXT NOT NULL DEFAULT 'unknown',"
+        "last_seen_at TEXT NOT NULL DEFAULT '',"
+        "active INTEGER NOT NULL DEFAULT 0,"
+        "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+        "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+        "revoked_at TEXT NOT NULL DEFAULT ''"
+        ");");
+    Exec(
+        db,
+        "INSERT INTO maglev_devices("
+        "device_id,user_id,principal_key,device_name,device_role,public_key,scopes_json,"
+        "relay_url,lan_endpoint,transport_mode,last_seen_at,active,created_at,updated_at,revoked_at"
+        ") SELECT device_id,user_id,'user:' || user_id,device_name,device_role,public_key,scopes_json,"
+        "relay_url,lan_endpoint,transport_mode,last_seen_at,active,created_at,updated_at,revoked_at "
+        "FROM maglev_devices_old;");
+    Exec(
+        db,
+        "CREATE TABLE maglev_active_surfaces("
+        "principal_key TEXT PRIMARY KEY,"
+        "user_id INTEGER NOT NULL DEFAULT 0,"
+        "device_id TEXT NOT NULL,"
+        "lease_expires_at TEXT NOT NULL DEFAULT '',"
+        "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+        "FOREIGN KEY (device_id) REFERENCES maglev_devices(device_id) ON DELETE CASCADE"
+        ");");
+    Exec(
+        db,
+        "INSERT INTO maglev_active_surfaces(principal_key,user_id,device_id,lease_expires_at,updated_at) "
+        "SELECT 'user:' || user_id,user_id,device_id,lease_expires_at,updated_at "
+        "FROM maglev_active_surfaces_old;");
+    Exec(
+        db,
+        "CREATE TABLE maglev_relay_messages("
+        "message_id TEXT PRIMARY KEY,"
+        "user_id INTEGER NOT NULL DEFAULT 0,"
+        "principal_key TEXT NOT NULL DEFAULT '',"
+        "source_device_id TEXT NOT NULL,"
+        "target_device_id TEXT NOT NULL,"
+        "payload_ciphertext TEXT NOT NULL,"
+        "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+        "expires_at TEXT NOT NULL DEFAULT '',"
+        "delivered_at TEXT NOT NULL DEFAULT ''"
+        ");");
+    Exec(
+        db,
+        "INSERT INTO maglev_relay_messages("
+        "message_id,user_id,principal_key,source_device_id,target_device_id,payload_ciphertext,"
+        "created_at,expires_at,delivered_at"
+        ") SELECT message_id,user_id,'user:' || user_id,source_device_id,target_device_id,payload_ciphertext,"
+        "created_at,expires_at,delivered_at FROM maglev_relay_messages_old;");
+    Exec(db, "DROP TABLE maglev_relay_messages_old;");
+    Exec(db, "DROP TABLE maglev_active_surfaces_old;");
+    Exec(db, "DROP TABLE maglev_devices_old;");
+    Exec(db, "COMMIT;");
+  } catch (...) {
+    Exec(db, "ROLLBACK;");
+    Exec(db, "PRAGMA foreign_keys=ON;");
+    throw;
+  }
+  Exec(db, "PRAGMA foreign_keys=ON;");
+}
+
 }  // namespace
 
 void InitializeSchema(
@@ -210,7 +310,8 @@ void InitializeSchema(
       db,
       "CREATE TABLE IF NOT EXISTS maglev_devices("
       "device_id TEXT PRIMARY KEY,"
-      "user_id INTEGER NOT NULL,"
+      "user_id INTEGER NOT NULL DEFAULT 0,"
+      "principal_key TEXT NOT NULL DEFAULT '',"
       "device_name TEXT NOT NULL,"
       "device_role TEXT NOT NULL DEFAULT 'owner',"
       "public_key TEXT NOT NULL DEFAULT '',"
@@ -222,40 +323,48 @@ void InitializeSchema(
       "active INTEGER NOT NULL DEFAULT 0,"
       "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
       "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-      "revoked_at TEXT NOT NULL DEFAULT '',"
-      "FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE"
+      "revoked_at TEXT NOT NULL DEFAULT ''"
       ");");
   Exec(
       db,
-      "CREATE INDEX IF NOT EXISTS idx_maglev_devices_user_active "
-      "ON maglev_devices(user_id, active, last_seen_at DESC);");
-  Exec(
-      db,
       "CREATE TABLE IF NOT EXISTS maglev_active_surfaces("
-      "user_id INTEGER PRIMARY KEY,"
+      "principal_key TEXT PRIMARY KEY,"
+      "user_id INTEGER NOT NULL DEFAULT 0,"
       "device_id TEXT NOT NULL,"
       "lease_expires_at TEXT NOT NULL DEFAULT '',"
       "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
-      "FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,"
       "FOREIGN KEY (device_id) REFERENCES maglev_devices(device_id) ON DELETE CASCADE"
       ");");
   Exec(
       db,
       "CREATE TABLE IF NOT EXISTS maglev_relay_messages("
       "message_id TEXT PRIMARY KEY,"
-      "user_id INTEGER NOT NULL,"
+      "user_id INTEGER NOT NULL DEFAULT 0,"
+      "principal_key TEXT NOT NULL DEFAULT '',"
       "source_device_id TEXT NOT NULL,"
       "target_device_id TEXT NOT NULL,"
       "payload_ciphertext TEXT NOT NULL,"
       "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
       "expires_at TEXT NOT NULL DEFAULT '',"
-      "delivered_at TEXT NOT NULL DEFAULT '',"
-      "FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE"
+      "delivered_at TEXT NOT NULL DEFAULT ''"
       ");");
+  EnsureMaglevMeshPrincipalSchema(db);
+  Exec(
+      db,
+      "CREATE INDEX IF NOT EXISTS idx_maglev_devices_user_active "
+      "ON maglev_devices(user_id, active, last_seen_at DESC);");
+  Exec(
+      db,
+      "CREATE INDEX IF NOT EXISTS idx_maglev_devices_principal_active "
+      "ON maglev_devices(principal_key, active, last_seen_at DESC);");
   Exec(
       db,
       "CREATE INDEX IF NOT EXISTS idx_maglev_relay_messages_target "
       "ON maglev_relay_messages(user_id, target_device_id, delivered_at, created_at);");
+  Exec(
+      db,
+      "CREATE INDEX IF NOT EXISTS idx_maglev_relay_messages_principal_target "
+      "ON maglev_relay_messages(principal_key, target_device_id, delivered_at, created_at);");
   EnsureColumn(
       db,
       "planes",

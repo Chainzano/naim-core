@@ -90,6 +90,27 @@ int maglev_device_http_service_tests() {
       "",
       "",
   });
+  const std::string secured_token = "test-secured-session-token";
+  store.UpsertSecuredConnectionUser(naim::SecuredConnectionUserRecord{
+      "secured-user-1",
+      "secured-maglev-user",
+      "ssh-ed25519 secured",
+      "secured-fingerprint",
+      "secured maglev user",
+      "2999-01-01 00:00:00",
+      "",
+      "",
+      "",
+  });
+  store.InsertSecuredConnectionSession(naim::SecuredConnectionSessionRecord{
+      secured_token,
+      "secured-user-1",
+      "maglev-service",
+      "2999-01-01 00:00:00",
+      "",
+      "",
+      "",
+  });
 
   AuthSupportService auth_support;
   naim::controller::MaglevDeviceHttpService service(auth_support);
@@ -187,6 +208,26 @@ int maglev_device_http_service_tests() {
   Expect(
       plane_cleanup_response->status_code == 200,
       "plane-scoped SSH session should authorize mesh revocation");
+
+  auto secured_register_request =
+      AuthenticatedPlaneRequest(secured_token, "maglev-service");
+  secured_register_request.method = "POST";
+  secured_register_request.path = "/api/v1/maglev/devices/register";
+  secured_register_request.body = json{
+      {"deviceId", "maglev-device-secured-auth"},
+      {"deviceName", "secured-phone"},
+      {"role", "surface"},
+      {"publicKey", "ssh-ed25519 secured-device"},
+      {"scopes", json::array({"chat"})},
+  }.dump();
+  const auto secured_register_response =
+      service.HandleRequest(db_path.string(), secured_register_request);
+  Expect(
+      secured_register_response.has_value(),
+      "secured connection register request should be handled");
+  Expect(
+      secured_register_response->status_code == 200,
+      "secured connection session should authorize mesh registration");
 
   auto relay_send_request = AuthenticatedRequest(token);
   relay_send_request.method = "POST";

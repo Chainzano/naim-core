@@ -250,7 +250,8 @@ CREATE INDEX IF NOT EXISTS idx_secured_connection_auth_log_plane_created
 
 CREATE TABLE IF NOT EXISTS maglev_devices (
     device_id TEXT PRIMARY KEY,
-    user_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL DEFAULT 0,
+    principal_key TEXT NOT NULL DEFAULT '',
     device_name TEXT NOT NULL,
     device_role TEXT NOT NULL DEFAULT 'owner',
     public_key TEXT NOT NULL DEFAULT '',
@@ -262,36 +263,41 @@ CREATE TABLE IF NOT EXISTS maglev_devices (
     active INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    revoked_at TEXT NOT NULL DEFAULT '',
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    revoked_at TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_maglev_devices_user_active
     ON maglev_devices(user_id, active, last_seen_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_maglev_devices_principal_active
+    ON maglev_devices(principal_key, active, last_seen_at DESC);
+
 CREATE TABLE IF NOT EXISTS maglev_active_surfaces (
-    user_id INTEGER PRIMARY KEY,
+    principal_key TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL DEFAULT 0,
     device_id TEXT NOT NULL,
     lease_expires_at TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (device_id) REFERENCES maglev_devices(device_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS maglev_relay_messages (
     message_id TEXT PRIMARY KEY,
-    user_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL DEFAULT 0,
+    principal_key TEXT NOT NULL DEFAULT '',
     source_device_id TEXT NOT NULL,
     target_device_id TEXT NOT NULL,
     payload_ciphertext TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     expires_at TEXT NOT NULL DEFAULT '',
-    delivered_at TEXT NOT NULL DEFAULT '',
-    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    delivered_at TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_maglev_relay_messages_target
     ON maglev_relay_messages(user_id, target_device_id, delivered_at, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_maglev_relay_messages_principal_target
+    ON maglev_relay_messages(principal_key, target_device_id, delivered_at, created_at);
 
 CREATE TABLE IF NOT EXISTS model_library_download_jobs (
     id TEXT PRIMARY KEY,
