@@ -102,6 +102,10 @@ bool IsPlaneVoiceMakerRequest(const std::string& path) {
   return ExtractPlaneFeatureRequestName(path, "/voice-maker").has_value();
 }
 
+bool IsMaglevMeshRequest(const std::string& path) {
+  return ControllerHttpServerSupport::StartsWithPath(path, "/api/v1/maglev/");
+}
+
 bool IsPlaneSkillsRootRequest(
     const std::string& path,
     const std::string& plane_name) {
@@ -789,7 +793,8 @@ HttpResponse ControllerHttpRouter::HandleRequest(
       !ControllerHttpServerSupport::StartsWithPath(
           request.path,
           "/api/v1/hostd/")) {
-    if (IsKnowledgeVaultRequest(request.path)) {
+    if (IsKnowledgeVaultRequest(request.path) ||
+        IsMaglevMeshRequest(request.path)) {
       for (const auto& handler : post_auth_handlers_) {
         if (const auto response =
                 handler->TryHandle(db_path_, default_artifacts_root_, request);
