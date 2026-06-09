@@ -551,6 +551,7 @@ add_executable(
   controller/src/http/controller_http_server.cpp
   controller/src/http/controller_http_route_handlers.cpp
   controller/src/http/controller_http_router.cpp
+  controller/src/maglev/maglev_device_http_service.cpp
   controller/src/infra/controller_network_manager.cpp
   controller/src/http/controller_http_server_support.cpp
   controller/src/http/controller_http_transport.cpp

@@ -32,6 +32,7 @@ int interaction_text_post_processor_tests();
 int interaction_upstream_event_parser_tests();
 int interaction_utf8_payload_sanitizer_tests();
 int knowledge_vault_service_tests();
+int maglev_device_http_service_tests();
 int model_library_service_tests() ;
 int plane_observation_matcher_tests();
 int dashboard_service_tests();
@@ -103,6 +104,7 @@ int main(int argc, char** argv) {
     interaction_upstream_event_parser_tests();
     interaction_utf8_payload_sanitizer_tests();
     knowledge_vault_service_tests();
+    maglev_device_http_service_tests();
     model_library_service_tests() ;
     plane_observation_matcher_tests();
     dashboard_service_tests();

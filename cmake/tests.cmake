@@ -175,6 +175,8 @@ if (NAIM_ENABLE_TESTS)
     controller/src/knowledge/knowledge_vault_http_service.cpp
     controller/src/knowledge/knowledge_vault_service.cpp
     controller/src/knowledge/knowledge_vault_service_repository.cpp
+    controller/src/maglev/maglev_device_http_service.cpp
+    controller/src/maglev/maglev_device_http_service_tests.cpp
     controller/src/model/model_library_node_placement.cpp
     controller/src/knowledge/knowledge_vault_service_tests.cpp
 

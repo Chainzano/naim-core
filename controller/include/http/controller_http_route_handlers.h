@@ -8,6 +8,7 @@
 #include "http/controller_http_route_handler.h"
 #include "host/hostd_http_service.h"
 #include "knowledge/knowledge_vault_http_service.h"
+#include "maglev/maglev_device_http_service.h"
 #include "model/model_library_http_service.h"
 #include "plane/plane_http_service.h"
 #include "protocol/protocol_registry_service.h"
@@ -135,6 +136,18 @@ class ProtocolRegistryHttpRouteHandler final : public IControllerHttpRouteHandle
 
  private:
   ProtocolRegistryService& service_;
+};
+
+class MaglevDeviceHttpRouteHandler final : public IControllerHttpRouteHandler {
+ public:
+  explicit MaglevDeviceHttpRouteHandler(MaglevDeviceHttpService& service);
+  std::optional<HttpResponse> TryHandle(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const HttpRequest& request) const override;
+
+ private:
+  MaglevDeviceHttpService& service_;
 };
 
 }  // namespace naim::controller
