@@ -36,6 +36,12 @@ struct ScopedSqliteDb {
       }
       throw std::runtime_error("failed to open controller database: " + message);
     }
+    if (sqlite3_busy_timeout(db, 10000) != SQLITE_OK) {
+      const std::string message = sqlite3_errmsg(db);
+      sqlite3_close(db);
+      db = nullptr;
+      throw std::runtime_error("failed to configure sqlite busy timeout: " + message);
+    }
     char* error = nullptr;
     if (sqlite3_exec(db, "PRAGMA foreign_keys=ON;", nullptr, nullptr, &error) != SQLITE_OK) {
       std::string message = error == nullptr ? "unknown sqlite error" : error;
