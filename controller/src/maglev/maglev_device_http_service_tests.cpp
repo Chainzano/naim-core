@@ -52,6 +52,14 @@ HttpRequest AuthenticatedRequest(const std::string& token) {
   return request;
 }
 
+HttpRequest AuthenticatedPlaneRequest(
+    const std::string& token,
+    const std::string& plane_name) {
+  auto request = AuthenticatedRequest(token);
+  request.headers["x-naim-plane-name"] = plane_name;
+  return request;
+}
+
 }  // namespace
 
 int maglev_device_http_service_tests() {
@@ -66,6 +74,17 @@ int maglev_device_http_service_tests() {
       user.id,
       "web",
       "",
+      "2999-01-01 00:00:00",
+      "",
+      "",
+      "",
+  });
+  const std::string plane_token = "test-plane-session-token";
+  store.InsertAuthSession(naim::AuthSessionRecord{
+      plane_token,
+      user.id,
+      "ssh",
+      "maglev-service",
       "2999-01-01 00:00:00",
       "",
       "",
@@ -133,6 +152,41 @@ int maglev_device_http_service_tests() {
   Expect(
       list_payload.at("devices").at(0).at("publicKeyPresent").get<bool>(),
       "device list should expose key presence, not raw key material");
+
+  auto plane_register_request =
+      AuthenticatedPlaneRequest(plane_token, "maglev-service");
+  plane_register_request.method = "POST";
+  plane_register_request.path = "/api/v1/maglev/devices/register";
+  plane_register_request.body = json{
+      {"deviceId", "maglev-device-plane-auth"},
+      {"deviceName", "laptop-surface"},
+      {"role", "surface"},
+      {"publicKey", "ssh-ed25519 laptop"},
+      {"scopes", json::array({"chat"})},
+  }.dump();
+  const auto plane_register_response =
+      service.HandleRequest(db_path.string(), plane_register_request);
+  Expect(
+      plane_register_response.has_value(),
+      "plane-scoped register request should be handled");
+  Expect(
+      plane_register_response->status_code == 200,
+      "plane-scoped SSH session should authorize mesh endpoints");
+
+  auto plane_cleanup_request =
+      AuthenticatedPlaneRequest(plane_token, "maglev-service");
+  plane_cleanup_request.method = "POST";
+  plane_cleanup_request.path = "/api/v1/maglev/devices/revoke";
+  plane_cleanup_request.body =
+      json{{"deviceId", "maglev-device-plane-auth"}}.dump();
+  const auto plane_cleanup_response =
+      service.HandleRequest(db_path.string(), plane_cleanup_request);
+  Expect(
+      plane_cleanup_response.has_value(),
+      "plane-scoped cleanup request should be handled");
+  Expect(
+      plane_cleanup_response->status_code == 200,
+      "plane-scoped SSH session should authorize mesh revocation");
 
   auto relay_send_request = AuthenticatedRequest(token);
   relay_send_request.method = "POST";

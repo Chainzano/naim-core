@@ -1,6 +1,7 @@
 #include "maglev/maglev_device_http_service.h"
 
 #include <algorithm>
+#include <cctype>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -64,6 +65,47 @@ bool ShouldHandlePath(const std::string& path) {
          path == "/api/v1/maglev/relay/send" ||
          path == "/api/v1/maglev/relay/poll" ||
          path == "/api/v1/maglev/relay/ack";
+}
+
+std::string TrimCopy(const std::string& value) {
+  const auto begin = value.find_first_not_of(" \t\r\n");
+  if (begin == std::string::npos) {
+    return "";
+  }
+  const auto end = value.find_last_not_of(" \t\r\n");
+  return value.substr(begin, end - begin + 1);
+}
+
+std::string LowercaseCopy(std::string value) {
+  std::transform(
+      value.begin(),
+      value.end(),
+      value.begin(),
+      [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  return value;
+}
+
+std::optional<std::string> FindHeaderString(
+    const HttpRequest& request,
+    const std::string& name) {
+  const std::string lowered_name = LowercaseCopy(name);
+  for (const auto& [key, value] : request.headers) {
+    if (LowercaseCopy(key) == lowered_name) {
+      return value;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<std::string> PlaneNameFromRequest(const HttpRequest& request) {
+  if (const auto header = FindHeaderString(request, "x-naim-plane-name");
+      header.has_value()) {
+    const auto plane_name = TrimCopy(*header);
+    if (!plane_name.empty()) {
+      return plane_name;
+    }
+  }
+  return std::nullopt;
 }
 
 json ParseJsonBody(const HttpRequest& request) {
@@ -387,7 +429,14 @@ std::optional<HttpResponse> MaglevDeviceHttpService::HandleRequest(
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto authenticated = auth_support_.AuthenticateControllerUserSession(store, request);
+    const auto plane_name = PlaneNameFromRequest(request);
+    const auto authenticated =
+        plane_name.has_value()
+            ? auth_support_.AuthenticateProtectedPlaneRequest(
+                  store,
+                  request,
+                  *plane_name)
+            : auth_support_.AuthenticateControllerUserSession(store, request);
     if (!authenticated.has_value()) {
       return BuildJsonResponse(
           401,
