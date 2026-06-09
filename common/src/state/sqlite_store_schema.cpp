@@ -206,6 +206,56 @@ void InitializeSchema(
       db,
       "CREATE INDEX IF NOT EXISTS idx_secured_connection_auth_log_plane_created "
       "ON secured_connection_auth_log(plane_name, created_at DESC);");
+  Exec(
+      db,
+      "CREATE TABLE IF NOT EXISTS maglev_devices("
+      "device_id TEXT PRIMARY KEY,"
+      "user_id INTEGER NOT NULL,"
+      "device_name TEXT NOT NULL,"
+      "device_role TEXT NOT NULL DEFAULT 'owner',"
+      "public_key TEXT NOT NULL DEFAULT '',"
+      "scopes_json TEXT NOT NULL DEFAULT '[]',"
+      "relay_url TEXT NOT NULL DEFAULT '',"
+      "lan_endpoint TEXT NOT NULL DEFAULT '',"
+      "transport_mode TEXT NOT NULL DEFAULT 'unknown',"
+      "last_seen_at TEXT NOT NULL DEFAULT '',"
+      "active INTEGER NOT NULL DEFAULT 0,"
+      "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+      "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+      "revoked_at TEXT NOT NULL DEFAULT '',"
+      "FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE"
+      ");");
+  Exec(
+      db,
+      "CREATE INDEX IF NOT EXISTS idx_maglev_devices_user_active "
+      "ON maglev_devices(user_id, active, last_seen_at DESC);");
+  Exec(
+      db,
+      "CREATE TABLE IF NOT EXISTS maglev_active_surfaces("
+      "user_id INTEGER PRIMARY KEY,"
+      "device_id TEXT NOT NULL,"
+      "lease_expires_at TEXT NOT NULL DEFAULT '',"
+      "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+      "FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,"
+      "FOREIGN KEY (device_id) REFERENCES maglev_devices(device_id) ON DELETE CASCADE"
+      ");");
+  Exec(
+      db,
+      "CREATE TABLE IF NOT EXISTS maglev_relay_messages("
+      "message_id TEXT PRIMARY KEY,"
+      "user_id INTEGER NOT NULL,"
+      "source_device_id TEXT NOT NULL,"
+      "target_device_id TEXT NOT NULL,"
+      "payload_ciphertext TEXT NOT NULL,"
+      "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+      "expires_at TEXT NOT NULL DEFAULT '',"
+      "delivered_at TEXT NOT NULL DEFAULT '',"
+      "FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE"
+      ");");
+  Exec(
+      db,
+      "CREATE INDEX IF NOT EXISTS idx_maglev_relay_messages_target "
+      "ON maglev_relay_messages(user_id, target_device_id, delivered_at, created_at);");
   EnsureColumn(
       db,
       "planes",

@@ -101,4 +101,15 @@ std::optional<HttpResponse> ProtocolRegistryHttpRouteHandler::TryHandle(
   return service_.HandleRequest(request);
 }
 
+MaglevDeviceHttpRouteHandler::MaglevDeviceHttpRouteHandler(
+    MaglevDeviceHttpService& service)
+    : service_(service) {}
+
+std::optional<HttpResponse> MaglevDeviceHttpRouteHandler::TryHandle(
+    const std::string& db_path,
+    const std::string&,
+    const HttpRequest& request) const {
+  return service_.HandleRequest(db_path, request);
+}
+
 }  // namespace naim::controller
