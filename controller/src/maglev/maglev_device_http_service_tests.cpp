@@ -7,9 +7,12 @@
 #include <string>
 
 #include <nlohmann/json.hpp>
+#include <sqlite3.h>
 
 #include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/sqlite_store_support.h"
 
 namespace fs = std::filesystem;
 
@@ -60,9 +63,132 @@ HttpRequest AuthenticatedPlaneRequest(
   return request;
 }
 
+void CreateLegacyMaglevMeshSchema(const fs::path& db_path) {
+  sqlite3* raw_db = nullptr;
+  if (sqlite3_open(db_path.string().c_str(), &raw_db) != SQLITE_OK) {
+    const std::string error = raw_db == nullptr ? "unknown" : sqlite3_errmsg(raw_db);
+    sqlite3_close(raw_db);
+    throw std::runtime_error("failed to open legacy maglev db: " + error);
+  }
+  try {
+    naim::sqlite_store_support::Exec(
+        raw_db,
+        "CREATE TABLE users("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "username TEXT NOT NULL UNIQUE,"
+        "password_hash TEXT NOT NULL,"
+        "role TEXT NOT NULL DEFAULT 'admin',"
+        "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+        "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP"
+        ");"
+        "INSERT INTO users(id,username,password_hash,role) "
+        "VALUES(1,'legacy-admin','hash','admin');"
+        "CREATE TABLE maglev_devices("
+        "device_id TEXT PRIMARY KEY,"
+        "user_id INTEGER NOT NULL,"
+        "device_name TEXT NOT NULL,"
+        "device_role TEXT NOT NULL DEFAULT 'owner',"
+        "public_key TEXT NOT NULL DEFAULT '',"
+        "scopes_json TEXT NOT NULL DEFAULT '[]',"
+        "relay_url TEXT NOT NULL DEFAULT '',"
+        "lan_endpoint TEXT NOT NULL DEFAULT '',"
+        "transport_mode TEXT NOT NULL DEFAULT 'unknown',"
+        "last_seen_at TEXT NOT NULL DEFAULT '',"
+        "active INTEGER NOT NULL DEFAULT 0,"
+        "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+        "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+        "revoked_at TEXT NOT NULL DEFAULT '',"
+        "FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE"
+        ");"
+        "CREATE INDEX idx_maglev_devices_user_active "
+        "ON maglev_devices(user_id, active, last_seen_at DESC);"
+        "CREATE TABLE maglev_active_surfaces("
+        "user_id INTEGER PRIMARY KEY,"
+        "device_id TEXT NOT NULL,"
+        "lease_expires_at TEXT NOT NULL DEFAULT '',"
+        "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+        "FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE,"
+        "FOREIGN KEY(device_id) REFERENCES maglev_devices(device_id) ON DELETE CASCADE"
+        ");"
+        "CREATE TABLE maglev_relay_messages("
+        "message_id TEXT PRIMARY KEY,"
+        "user_id INTEGER NOT NULL,"
+        "source_device_id TEXT NOT NULL,"
+        "target_device_id TEXT NOT NULL,"
+        "payload_ciphertext TEXT NOT NULL,"
+        "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+        "expires_at TEXT NOT NULL DEFAULT '',"
+        "delivered_at TEXT NOT NULL DEFAULT '',"
+        "FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE"
+        ");"
+        "CREATE INDEX idx_maglev_relay_messages_target "
+        "ON maglev_relay_messages(user_id, target_device_id, delivered_at, created_at);"
+        "INSERT INTO maglev_devices("
+        "device_id,user_id,device_name,device_role,public_key,scopes_json,active"
+        ") VALUES('legacy-owner',1,'legacy desktop','owner','ssh-ed25519 legacy','[\"chat\"]',1);"
+        "INSERT INTO maglev_active_surfaces(user_id,device_id,lease_expires_at) "
+        "VALUES(1,'legacy-owner','2999-01-01 00:05:00');"
+        "INSERT INTO maglev_relay_messages("
+        "message_id,user_id,source_device_id,target_device_id,payload_ciphertext,expires_at"
+        ") VALUES('legacy-message',1,'legacy-owner','legacy-owner','{}','2999-01-01 00:05:00');");
+  } catch (...) {
+    sqlite3_close(raw_db);
+    throw;
+  }
+  sqlite3_close(raw_db);
+}
+
+void ExpectLegacyMaglevMeshSchemaMigrates() {
+  const auto temp = MakeTempDir("naim-maglev-legacy-schema");
+  const auto db_path = temp.path / "controller.sqlite";
+  CreateLegacyMaglevMeshSchema(db_path);
+
+  {
+    naim::ControllerStore store(db_path.string());
+    store.Initialize();
+  }
+
+  sqlite3* db = nullptr;
+  if (sqlite3_open_v2(
+          db_path.string().c_str(),
+          &db,
+          SQLITE_OPEN_READONLY,
+          nullptr) != SQLITE_OK) {
+    const std::string error = db == nullptr ? "unknown" : sqlite3_errmsg(db);
+    sqlite3_close(db);
+    throw std::runtime_error("failed to reopen migrated maglev db: " + error);
+  }
+  Expect(
+      naim::sqlite_store_support::TableHasColumn(db, "maglev_devices", "principal_key"),
+      "legacy maglev devices table should gain principal_key");
+  Expect(
+      naim::sqlite_store_support::TableHasColumn(db, "maglev_active_surfaces", "principal_key"),
+      "legacy active surfaces table should gain principal_key");
+  Expect(
+      naim::sqlite_store_support::TableHasColumn(db, "maglev_relay_messages", "principal_key"),
+      "legacy relay messages table should gain principal_key");
+
+  naim::SqliteStatement device_statement(
+      db,
+      "SELECT principal_key FROM maglev_devices WHERE device_id = 'legacy-owner';");
+  Expect(device_statement.StepRow(), "legacy device should survive schema migration");
+  Expect(
+      naim::sqlite_store_support::ToColumnText(device_statement.raw(), 0) == "user:1",
+      "legacy device should receive user principal key");
+
+  naim::SqliteStatement index_statement(
+      db,
+      "SELECT 1 FROM sqlite_master "
+      "WHERE type = 'index' AND name = 'idx_maglev_devices_principal_active';");
+  Expect(index_statement.StepRow(), "principal device index should be created after migration");
+  sqlite3_close(db);
+}
+
 }  // namespace
 
 int maglev_device_http_service_tests() {
+  ExpectLegacyMaglevMeshSchemaMigrates();
+
   const auto temp = MakeTempDir("naim-maglev-device-http");
   const auto db_path = temp.path / "controller.sqlite";
   naim::ControllerStore store(db_path.string());

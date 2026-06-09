@@ -269,9 +269,6 @@ CREATE TABLE IF NOT EXISTS maglev_devices (
 CREATE INDEX IF NOT EXISTS idx_maglev_devices_user_active
     ON maglev_devices(user_id, active, last_seen_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_maglev_devices_principal_active
-    ON maglev_devices(principal_key, active, last_seen_at DESC);
-
 CREATE TABLE IF NOT EXISTS maglev_active_surfaces (
     principal_key TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL DEFAULT 0,
@@ -295,9 +292,6 @@ CREATE TABLE IF NOT EXISTS maglev_relay_messages (
 
 CREATE INDEX IF NOT EXISTS idx_maglev_relay_messages_target
     ON maglev_relay_messages(user_id, target_device_id, delivered_at, created_at);
-
-CREATE INDEX IF NOT EXISTS idx_maglev_relay_messages_principal_target
-    ON maglev_relay_messages(principal_key, target_device_id, delivered_at, created_at);
 
 CREATE TABLE IF NOT EXISTS model_library_download_jobs (
     id TEXT PRIMARY KEY,
