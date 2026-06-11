@@ -1990,6 +1990,40 @@ int desired_state_v2_validator_tests() {
     }
 
     {
+      const json maglev_service_plane{
+          {"version", 2},
+          {"plane_name", "maglev-service"},
+          {"plane_mode", "llm"},
+          {"model",
+           {
+               {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+               {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+               {"served_model_name", "qwen-maglev"},
+           }},
+          {"runtime",
+           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+          {"infer", {{"replicas", 1}}},
+          {"features", {{"maglev_service", {{"enabled", true}, {"ttl_seconds", 90}}}}},
+      };
+      const auto state = RenderValid(maglev_service_plane, "maglev-service");
+      const auto helper = FindInstance(state, "app-maglev-service-maglev-service");
+      Expect(helper.role == naim::InstanceRole::App,
+             "maglev-service: discovery helper should render as app");
+      Expect(helper.environment.at("NAIM_APP_NAME") == "maglev-service",
+             "maglev-service: app name env mismatch");
+      Expect(helper.environment.at("NAIM_APP_PRIMARY") == "false",
+             "maglev-service: discovery helper must not become primary app");
+      Expect(helper.environment.at("MAGLEV_SERVICE_MODE") == "discovery-helper",
+             "maglev-service: mode env mismatch");
+      Expect(helper.environment.at("MAGLEV_SERVICE_MODEL_BASE_URL") ==
+                 "http://infer-maglev-service:8000/v1",
+             "maglev-service: raw model endpoint env mismatch");
+      Expect(helper.environment.at("MAGLEV_SERVICE_DISCOVERY_TTL_SECONDS") == "90",
+             "maglev-service: ttl env mismatch");
+      std::cout << "ok: maglev-service-discovery-helper-app" << '\n';
+    }
+
+    {
       const json app_model_plane{
           {"version", 2},
           {"plane_name", "app-model-plane"},

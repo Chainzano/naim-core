@@ -264,6 +264,13 @@ void HostdComposeRuntimeSupport::BuildNaimRuntimeImage(
     build_runtime("runtime/interaction/Dockerfile", image);
     return;
   }
+  if (image == "naim/maglev-service:dev") {
+    if (!DockerImageExists("naim/base-runtime:dev")) {
+      build_base();
+    }
+    build_runtime("runtime/maglev-service/Dockerfile", image);
+    return;
+  }
   if (image == "naim/web-ui:dev") {
     const std::string command =
         docker + " build -f " +

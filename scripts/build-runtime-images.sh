@@ -103,6 +103,7 @@ hostd_tag="${9:-naim/hostd:dev}"
 knowledge_tag="${10:-naim/knowledge-runtime:dev}"
 voice_module_tag="${11:-naim/voice-module:dev}"
 voice_maker_tag="${12:-naim/voice-maker:dev}"
+maglev_service_tag="${13:-naim/maglev-service:dev}"
 
 build_dir="$("${script_dir}/print-build-dir.sh")"
 turboquant_build_dir="${NAIM_TURBOQUANT_BUILD_DIR:-${repo_root}/build-turboquant/linux/x64}"
@@ -277,6 +278,17 @@ else
     echo "Skipping ${voice_maker_tag}: Dockerfile not found"
 fi
 
+if [ -f "${image_context}/runtime/maglev-service/Dockerfile" ]; then
+    echo "building ${maglev_service_tag}"
+    "${docker_cmd[@]}" build \
+      -f "${image_context}/runtime/maglev-service/Dockerfile" \
+      --build-arg "BASE_IMAGE=${base_tag}" \
+      -t "${maglev_service_tag}" \
+      "${image_context}"
+else
+    echo "Skipping ${maglev_service_tag}: Dockerfile not found"
+fi
+
 if [[ "${skip_web_ui}" != "yes" ]]; then
   echo "building ${web_ui_tag}"
   build_web_ui_image
@@ -295,6 +307,7 @@ echo "  webgateway=${webgateway_tag}"
 echo "  interaction=${interaction_tag}"
 echo "  voice_module=${voice_module_tag}"
 echo "  voice_maker=${voice_maker_tag}"
+echo "  maglev_service=${maglev_service_tag}"
 if [[ "${skip_web_ui}" != "yes" ]]; then
   echo "  web_ui=${web_ui_tag}"
 fi

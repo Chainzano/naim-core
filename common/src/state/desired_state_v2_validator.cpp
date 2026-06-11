@@ -397,6 +397,33 @@ void DesiredStateV2Validator::ValidateFeatures() const {
   RequireObject("features");
   const auto& features = value_.at("features");
   const std::string plane_mode = value_.value("plane_mode", std::string("llm"));
+  if (features.contains("maglev_service")) {
+    if (!features.at("maglev_service").is_object()) {
+      throw std::runtime_error("desired-state v2 features.maglev_service must be an object");
+    }
+    const auto& maglev_service = features.at("maglev_service");
+    if (maglev_service.contains("enabled") && !maglev_service.at("enabled").is_boolean()) {
+      throw std::runtime_error("desired-state v2 features.maglev_service.enabled must be a boolean");
+    }
+    if (maglev_service.contains("image") && !maglev_service.at("image").is_string()) {
+      throw std::runtime_error("desired-state v2 features.maglev_service.image must be a string");
+    }
+    if (maglev_service.contains("command") && !maglev_service.at("command").is_string()) {
+      throw std::runtime_error("desired-state v2 features.maglev_service.command must be a string");
+    }
+    if (maglev_service.contains("model_base_url") &&
+        !maglev_service.at("model_base_url").is_string()) {
+      throw std::runtime_error("desired-state v2 features.maglev_service.model_base_url must be a string");
+    }
+    if (maglev_service.contains("ttl_seconds") &&
+        (!maglev_service.at("ttl_seconds").is_number_integer() ||
+         maglev_service.at("ttl_seconds").get<int>() <= 0)) {
+      throw std::runtime_error("desired-state v2 features.maglev_service.ttl_seconds must be a positive integer");
+    }
+    if (maglev_service.value("enabled", false) && plane_mode != "llm") {
+      throw std::runtime_error("desired-state v2 features.maglev_service requires plane_mode=llm");
+    }
+  }
   if (features.contains("voice_listener")) {
     if (!features.at("voice_listener").is_object()) {
       throw std::runtime_error("desired-state v2 features.voice_listener must be an object");

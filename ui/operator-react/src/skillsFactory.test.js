@@ -468,6 +468,7 @@ describe("planeV2Form SkillsFactory mapping", () => {
     form.modelPath = "/models/qwen";
     form.contextCompressionEnabled = true;
     form.turboquantEnabled = true;
+    form.maglevServiceEnabled = true;
 
     const desiredState = buildDesiredStateV2FromForm(form);
     expect(desiredState.features).toEqual({
@@ -481,6 +482,9 @@ describe("planeV2Form SkillsFactory mapping", () => {
         enabled: true,
         cache_type_k: "turbo4",
         cache_type_v: "turbo4",
+      },
+      maglev_service: {
+        enabled: true,
       },
     });
   });
