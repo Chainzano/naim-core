@@ -1,5 +1,7 @@
 ARG BASE_IMAGE=naim/base-runtime:dev
 FROM ${BASE_IMAGE}
+ARG NAIM_ARTIFACT_OS=linux
+ARG NAIM_ARTIFACT_ARCH=x64
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -35,7 +37,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY runtime/browsing /runtime/browsing
-COPY build/linux/x64/naim-webgatewayd /runtime/bin/naim-webgatewayd
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-webgatewayd /runtime/bin/naim-webgatewayd
 
 RUN chmod +x \
       /runtime/browsing/entrypoint.sh \

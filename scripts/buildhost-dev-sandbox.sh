@@ -253,7 +253,7 @@ build_remote() {
 remote_repo="$1"
 remote_build_root="$2"
 cd "$remote_repo"
-NAIM_BUILD_ROOT="$remote_build_root" ./scripts/build-target.sh linux x64 Debug
+NAIM_BUILD_ROOT="$remote_build_root" ./scripts/build-target.sh Debug
 ' "${remote_repo}" "${remote_build_root}"
     return
   fi
@@ -263,8 +263,8 @@ remote_repo="$1"
 remote_build_root="$2"
 shift 2
 cd "$remote_repo"
-NAIM_BUILD_ROOT="$remote_build_root" ./scripts/configure-build.sh linux x64 Debug >/dev/null
-build_dir="$(NAIM_BUILD_ROOT="$remote_build_root" ./scripts/print-build-dir.sh linux x64)"
+NAIM_BUILD_ROOT="$remote_build_root" ./scripts/configure-build.sh Debug >/dev/null
+build_dir="$(NAIM_BUILD_ROOT="$remote_build_root" ./scripts/print-build-dir.sh)"
 cmake --build "$build_dir" --target "$@"
 ' "${remote_repo}" "${remote_build_root}" "${targets[@]}"
 }
@@ -281,7 +281,7 @@ skills_port="$7"
 
 mkdir -p "$remote_logs_root" "$artifacts_root"
 cd "$remote_repo"
-build_dir="$(NAIM_BUILD_ROOT="$remote_build_root" ./scripts/print-build-dir.sh linux x64)"
+build_dir="$(NAIM_BUILD_ROOT="$remote_build_root" ./scripts/print-build-dir.sh)"
 controller_bin="$build_dir/naim-controller"
 
 if [[ ! -x "$controller_bin" ]]; then
@@ -411,7 +411,7 @@ mkdir -p \
   "$hostd_state_root"
 
 cd "$remote_repo"
-build_dir="$(NAIM_BUILD_ROOT="$remote_build_root" ./scripts/print-build-dir.sh linux x64)"
+build_dir="$(NAIM_BUILD_ROOT="$remote_build_root" ./scripts/print-build-dir.sh)"
 launcher_bin="$build_dir/naim-node"
 controller_url="http://127.0.0.1:$controller_port"
 onboarding_dir="$remote_root/onboarding"
@@ -553,7 +553,7 @@ controller_db="${12}"
 
 mkdir -p "$remote_logs_root"
 cd "$remote_repo"
-build_dir="$(NAIM_BUILD_ROOT="$remote_build_root" ./scripts/print-build-dir.sh linux x64)"
+build_dir="$(NAIM_BUILD_ROOT="$remote_build_root" ./scripts/print-build-dir.sh)"
 launcher_bin="$build_dir/naim-node"
 controller_bin="$build_dir/naim-controller"
 pid_file="$remote_logs_root/hostd.pid"
@@ -660,7 +660,7 @@ hostd_state_root="$7"
 bundle_arg="$8"
 
 cd "$remote_repo"
-build_dir="$(NAIM_BUILD_ROOT="$remote_build_root" ./scripts/print-build-dir.sh linux x64)"
+build_dir="$(NAIM_BUILD_ROOT="$remote_build_root" ./scripts/print-build-dir.sh)"
 controller_bin="$build_dir/naim-controller"
 hostd_bin="$build_dir/naim-hostd"
 
@@ -842,7 +842,7 @@ for raw in sys.argv[1:]:
 PY
 
 cd "$remote_repo"
-build_dir="$(NAIM_BUILD_ROOT="$remote_build_root" ./scripts/print-build-dir.sh linux x64 2>/dev/null || true)"
+build_dir="$(NAIM_BUILD_ROOT="$remote_build_root" ./scripts/print-build-dir.sh 2>/dev/null || true)"
 if [[ -n "${build_dir}" ]] && [[ -x "$build_dir/naim-controller" ]]; then
   echo "--- host registry ---"
   "$build_dir/naim-controller" show-hostd-hosts --db "$controller_db" --node "$hostd_node" || true
