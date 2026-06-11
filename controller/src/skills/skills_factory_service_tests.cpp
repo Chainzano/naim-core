@@ -184,9 +184,31 @@ int skills_factory_service_tests() {
         std::string::npos,
       "Maglev workflow skill should guard against pasted JSON prompt guidance");
     Expect(
+      maglev_item.at("content").get<std::string>().find("plane_observe") !=
+        std::string::npos,
+      "Maglev workflow skill should document read-only plane observation");
+    Expect(
+      maglev_item.at("content").get<std::string>().find("ci_latest_triage") !=
+        std::string::npos,
+      "Maglev workflow skill should document read-only CI triage");
+    Expect(
+      maglev_item.at("content").get<std::string>().find(
+        "subordinate local capabilities") != std::string::npos,
+      "Maglev workflow skill should keep shortcuts subordinate to AgentTask routing");
+    Expect(
       store.LoadSkillsFactorySkill("maglev-client-knowledge-vault-local-first")
         .has_value(),
       "Maglev Knowledge Vault skill record should be seeded");
+    const auto& maglev_kv_item =
+      FindSkillById(payload.at("skills"), "maglev-client-knowledge-vault-local-first");
+    Expect(
+      maglev_kv_item.at("content").get<std::string>().find("kv_plane_export") !=
+        std::string::npos,
+      "Maglev Knowledge Vault skill should document plane export read-only evidence");
+    Expect(
+      maglev_kv_item.at("content").get<std::string>().find("kv_search") !=
+        std::string::npos,
+      "Maglev Knowledge Vault skill should document local read-only search evidence");
     Expect(
       store.LoadSkillsFactorySkill("maglev-secure-browsing-local-runtime")
         .has_value(),

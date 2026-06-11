@@ -28,6 +28,9 @@ KnowledgeVaultCommonSkillDefinitions() {
           "documentation, memory, notes, or facts that should exist in the current plane's "
           "Knowledge Vault replica. Use only Knowledge Base context injected by naim-node for "
           "the current plane. Do not use global SkillsFactory data or another plane's replica. "
+          "When the Maglev client exposes local Knowledge Vault tools, prefer read-only "
+          "kv_status, kv_search, kv_graph, and kv_plane_export evidence before proposing "
+          "writes, deletes, cleanup, or sync-push operations. "
           "If no relevant Knowledge Vault context is available, say that the current plane's "
           "Knowledge Vault does not contain enough information.",
           {
@@ -40,6 +43,10 @@ KnowledgeVaultCommonSkillDefinitions() {
               "memory",
               "replica",
               "search knowledge",
+              "kv_search",
+              "kv_status",
+              "kv_graph",
+              "kv_plane_export",
               "find in docs",
               "найди",
               "знания",
@@ -56,6 +63,8 @@ KnowledgeVaultCommonSkillDefinitions() {
           "Use this skill when the user asks a question that should be answered from the "
           "current plane's Knowledge Vault replica. Ground the answer in the injected Knowledge "
           "Base context. Cite the relevant knowledge_id and block_id when they are present. "
+          "For Maglev read-only Knowledge Vault audits, cite evidence gathered through "
+          "kv_search and kv_plane_export when those tool outputs are available. "
           "Separate facts found in Knowledge Vault from your own reasoning. Do not invent "
           "citations, source ids, or facts that are absent from the context.",
           {
@@ -68,6 +77,8 @@ KnowledgeVaultCommonSkillDefinitions() {
               "provenance",
               "knowledge_id",
               "block_id",
+              "kv_plane_export",
+              "kv_search",
               "ответь по базе",
               "с цитатами",
               "источник",
@@ -82,7 +93,9 @@ KnowledgeVaultCommonSkillDefinitions() {
           "Use this skill when the user asks whether something is known, documented, confirmed, "
           "or missing in the current plane's Knowledge Vault replica. Identify what the injected "
           "Knowledge Base context supports, what remains uncertain, and what should be added to "
-          "Knowledge Vault if the answer cannot be fully grounded.",
+          "Knowledge Vault if the answer cannot be fully grounded. In Maglev, treat "
+          "kv_status, kv_search, kv_graph, and kv_plane_export as read-only evidence tools "
+          "for this gap check and keep all writes or reconciliation steps approval-gated.",
           {
               "knowledge vault",
               "gap",
@@ -90,6 +103,10 @@ KnowledgeVaultCommonSkillDefinitions() {
               "unknown",
               "uncertain",
               "not documented",
+              "kv_status",
+              "kv_search",
+              "kv_graph",
+              "kv_plane_export",
               "is documented",
               "is known",
               "проверить",

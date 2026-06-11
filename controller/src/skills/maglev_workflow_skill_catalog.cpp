@@ -16,6 +16,13 @@ MaglevWorkflowSkillCatalog::Definitions() {
           "/skill-use, /skill-clear, /client-sync, /kv, and /remember. Explain the "
           "shortest local-first path and avoid sending the user to controller UI or "
           "plane internals unless they ask for administration or recovery steps. "
+          "Natural multi-step tasks such as health watch, incident investigation, "
+          "CI triage, deployment observation, and website UX audit should enter "
+          "AgentTask routing before convenience shortcuts. Use read-only internal "
+          "evidence tools such as plane_observe, remote_observe, and ci_latest_triage "
+          "when available. Treat natural shortcuts as subordinate local capabilities "
+          "for narrow direct prompts, not as a competing top-level router for agentic "
+          "tasks. "
           "For skill import, /skill-add requires a relative or absolute path to a "
           "skill JSON file; do not describe a pasted-JSON prompt flow unless the "
           "client explicitly implements one.",
@@ -25,6 +32,9 @@ MaglevWorkflowSkillCatalog::Definitions() {
               "dialog command",
               "slash command",
               "inside dialog",
+              "plane_observe",
+              "remote_observe",
+              "ci_latest_triage",
               "/auth",
               "/skills",
               "/skill-add",
@@ -47,9 +57,12 @@ MaglevWorkflowSkillCatalog::Definitions() {
           "normal request-time path is local-first: use the client-owned SQLite "
           "Knowledge Vault projection and cite local knowledge_id or block_id when "
           "available. Plane-owned Knowledge Vault APIs are bootstrap, sync, and "
-          "fallback channels. Use /remember for local writes, /kv status/search/"
+          "fallback channels. For read-only agent tasks, prefer the Maglev internal "
+          "tools kv_status, kv_search, kv_graph, and kv_plane_export before proposing "
+          "manual reconciliation. Use /remember for local writes, /kv status/search/"
           "graph/delete/cleanup for local inspection and maintenance, and "
-          "/client-sync push or pull when remote reconciliation is needed.",
+          "/client-sync push or pull only when remote reconciliation is needed and "
+          "the user explicitly approves the mutation or sync direction.",
           {
               "maglev knowledge vault",
               "local knowledge vault",
@@ -60,6 +73,12 @@ MaglevWorkflowSkillCatalog::Definitions() {
               "/kv",
               "kv search",
               "kv status",
+              "kv graph",
+              "kv plane export",
+              "kv_plane_export",
+              "kv_search",
+              "kv_status",
+              "kv_graph",
               "knowledge citations",
               "local sqlite",
               "локальный knowledge vault",
@@ -109,8 +128,10 @@ MaglevWorkflowSkillCatalog::Definitions() {
           "plane. Maglev should use local state immediately after activation. Plane "
           "sync pulls authorized Skills and Knowledge Vault data, pushes queued local "
           "writes when reachable, and keeps conflicts for review rather than silently "
-          "overwriting remote changes. Recommend /client-sync status before diagnosis "
-          "and /client-sync pull or push only when the user wants reconciliation.",
+          "overwriting remote changes. For read-only consistency checks, collect local "
+          "status/search/graph evidence and compare it with kv_plane_export before "
+          "suggesting /client-sync pull or push. Recommend /client-sync status before "
+          "diagnosis and /client-sync pull or push only when the user wants reconciliation.",
           {
               "maglev sync",
               "client sync",
@@ -121,6 +142,8 @@ MaglevWorkflowSkillCatalog::Definitions() {
               "/client-sync status",
               "/client-sync pull",
               "/client-sync push",
+              "kv_plane_export",
+              "consistency audit",
               "conflict review",
               "outbox",
               "синхронизация maglev",
@@ -218,8 +241,9 @@ MaglevWorkflowSkillCatalog::Definitions() {
           "local pipelines, failed jobs, skipped jobs, workflow logs, deployment gates, or "
           "recovery plans. Prefer read-only evidence collection first: run metadata, job IDs, "
           "step conclusions, failed-log excerpts, changed files, branch/head/base metadata, "
-          "and local repository status. Do not rerun, cancel, deploy, commit, or push without "
-          "explicit approval. Treat skipped jobs as skipped, not failed. Separate primary "
+          "and local repository status. When Maglev exposes internal tools, prefer "
+          "ci_latest_triage for this evidence before proposing mutation. Do not rerun, cancel, "
+          "deploy, commit, or push without explicit approval. Treat skipped jobs as skipped, not failed. Separate primary "
           "build/test failures from secondary reporter/commenting failures. Summaries should "
           "include provider, run id, workflow, branch, commit, failed jobs, failing steps, "
           "relevant log excerpts, suspected files, safe next commands, and not-checked items.",
@@ -238,6 +262,7 @@ MaglevWorkflowSkillCatalog::Definitions() {
               "deployment gate",
               "recovery plan",
               "ci/cd triage",
+              "ci_latest_triage",
               "проверить ci",
               "ошибка ci",
               "логи ci",
