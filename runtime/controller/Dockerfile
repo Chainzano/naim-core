@@ -1,4 +1,6 @@
 FROM ubuntu:26.04
+ARG NAIM_ARTIFACT_OS=linux
+ARG NAIM_ARTIFACT_ARCH=x64
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -11,7 +13,7 @@ RUN apt-get update \
       tini \
     && rm -rf /var/lib/apt/lists/*
 
-COPY build/linux/x64/naim-controller /runtime/bin/naim-controller
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-controller /runtime/bin/naim-controller
 
 RUN chmod +x /runtime/bin/naim-controller \
     && mkdir -p /naim/state /naim/artifacts

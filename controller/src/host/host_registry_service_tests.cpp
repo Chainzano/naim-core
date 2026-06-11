@@ -78,7 +78,8 @@ void SeedObservation(
     int gpu_count,
     std::uint64_t total_memory_bytes,
     std::uint64_t storage_total_bytes,
-    std::uint64_t storage_free_bytes) {
+    std::uint64_t storage_free_bytes,
+    int gpu_total_vram_mb = 24576) {
   naim::HostObservation observation;
   observation.node_name = node_name;
   observation.status = naim::HostObservationStatus::Idle;
@@ -90,9 +91,9 @@ void SeedObservation(
   for (int index = 0; index < gpu_count; ++index) {
     gpu.devices.push_back(naim::GpuDeviceTelemetry{
         std::to_string(index),
-        24576,
+        gpu_total_vram_mb,
         0,
-        24576,
+        gpu_total_vram_mb,
         0,
         0,
         false,
@@ -131,7 +132,8 @@ json LoadSingleHostPayload(
     const std::string& test_name,
     int gpu_count,
     std::uint64_t total_memory_bytes,
-    std::uint64_t storage_total_bytes) {
+    std::uint64_t storage_total_bytes,
+    int gpu_total_vram_mb = 24576) {
   const std::string db_path = MakeTempDbPath(test_name);
   naim::ControllerStore store(db_path);
   store.Initialize();
@@ -143,7 +145,8 @@ json LoadSingleHostPayload(
       gpu_count,
       total_memory_bytes,
       storage_total_bytes,
-      storage_total_bytes / 2);
+      storage_total_bytes / 2,
+      gpu_total_vram_mb);
 
   const naim::controller::HostRegistryService service(
       db_path,
@@ -188,6 +191,23 @@ void TestDerivesWorkerRole() {
   Expect(
       item.at("storage_role_eligible").get<bool>(),
       "worker with storage capacity should also be storage-role eligible");
+}
+
+void TestDerivesWorkerRoleWhenGpuMemoryMetricsUnavailable() {
+  constexpr std::uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+  const json item = LoadSingleHostPayload(
+      "worker-node-unified-gpu",
+      1,
+      128ULL * kGiB,
+      500ULL * kGiB,
+      0);
+  Expect(
+      item.at("derived_role").get<std::string>() == "worker",
+      "backend-visible GPU should make the host worker-eligible even when VRAM counters are unavailable");
+  Expect(item.at("role_eligible").get<bool>(), "worker role should be eligible");
+  Expect(
+      item.at("capacity_summary").at("gpu_count").get<int>() == 1,
+      "capacity summary should count GPUs with unavailable memory counters");
 }
 
 void TestDerivesIneligibleRole() {
@@ -524,6 +544,7 @@ void TestStartManagedReleaseRollout() {
 int host_registry_service_tests() {
   TestDerivesStorageRole();
   TestDerivesWorkerRole();
+  TestDerivesWorkerRoleWhenGpuMemoryMetricsUnavailable();
   TestDerivesIneligibleRole();
   TestHostRegistryPrunesExpiredLanPeers();
   TestSetHostStorageRole();

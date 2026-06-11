@@ -3,10 +3,27 @@ set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "${script_dir}/.." && pwd)"
+source "${script_dir}/build-context.sh"
 
-build_dir="${1:-${repo_root}/build/linux/x64}"
+read -r detected_target_os detected_target_arch < <(naim_detect_host_target "${script_dir}")
+runtime_target_os="${NAIM_RUNTIME_TARGET_OS:-${detected_target_os}}"
+runtime_target_arch="${NAIM_RUNTIME_TARGET_ARCH:-${detected_target_arch}}"
+
+if [[ "${runtime_target_os}" != "linux" ]]; then
+  cat >&2 <<EOF
+error: WebGateway runtime images require Linux binaries, but the detected build target is ${runtime_target_os}/${runtime_target_arch}
+
+Run this script on a Linux host, or set NAIM_RUNTIME_TARGET_OS=linux and
+NAIM_RUNTIME_TARGET_ARCH=<x64|arm64> on a Linux builder that can build that target.
+EOF
+  exit 1
+fi
+
+default_build_dir="$("${script_dir}/print-build-dir.sh" "${runtime_target_os}" "${runtime_target_arch}")"
+build_dir="${1:-${default_build_dir}}"
 image_tag="${2:-naim/webgateway-runtime:dev}"
 jobs="${NAIM_BUILD_JOBS:-8}"
+artifact_root="build/${runtime_target_os}/${runtime_target_arch}"
 
 declare -a docker_cmd
 
@@ -61,15 +78,17 @@ mkdir -p "${repo_root}/var"
 stage_root="$(mktemp -d "${repo_root}/var/webgateway-runtime-image.XXXXXX")"
 trap 'rm -rf "${stage_root}"' EXIT
 
-mkdir -p "${stage_root}/runtime" "${stage_root}/build/linux/x64"
+mkdir -p "${stage_root}/runtime" "${stage_root}/${artifact_root}"
 cp -R "${repo_root}/runtime/browsing" "${stage_root}/runtime/"
 
 copy_build_artifact \
   "${build_dir}/naim-webgatewayd" \
-  "${stage_root}/build/linux/x64/naim-webgatewayd"
+  "${stage_root}/${artifact_root}/naim-webgatewayd"
 
 "${docker_cmd[@]}" build \
   -f "${stage_root}/runtime/browsing/Dockerfile" \
+  --build-arg "NAIM_ARTIFACT_OS=${runtime_target_os}" \
+  --build-arg "NAIM_ARTIFACT_ARCH=${runtime_target_arch}" \
   -t "${image_tag}" \
   "${stage_root}"
 

@@ -1,5 +1,7 @@
 ARG BASE_IMAGE=naim/base-runtime:dev
 FROM ${BASE_IMAGE}
+ARG NAIM_ARTIFACT_OS=linux
+ARG NAIM_ARTIFACT_ARCH=x64
 
 ENV HOST=0.0.0.0 \
     PORT=18140 \
@@ -15,7 +17,7 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /models /tmp/naim-voice-module /runtime/bin
 
-COPY build/linux/x64/naim-voice-moduled /runtime/bin/naim-voice-moduled
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-voice-moduled /runtime/bin/naim-voice-moduled
 
 EXPOSE 18140
 

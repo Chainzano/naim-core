@@ -3,6 +3,7 @@ set -euo pipefail
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "${script_dir}/.." && pwd)"
+source "${script_dir}/build-context.sh"
 
 skip_web_ui="no"
 if [[ "${1:-}" == "--skip-web-ui" ]]; then
@@ -89,6 +90,21 @@ EOF
   return 1
 }
 
+read -r detected_target_os detected_target_arch < <(naim_detect_host_target "${script_dir}")
+runtime_target_os="${NAIM_RUNTIME_TARGET_OS:-${detected_target_os}}"
+runtime_target_arch="${NAIM_RUNTIME_TARGET_ARCH:-${detected_target_arch}}"
+runtime_build_type="${NAIM_RUNTIME_BUILD_TYPE:-${NAIM_BUILD_TYPE:-Debug}}"
+
+if [[ "${runtime_target_os}" != "linux" ]]; then
+  cat >&2 <<EOF
+error: runtime images require Linux binaries, but the detected build target is ${runtime_target_os}/${runtime_target_arch}
+
+Run this script on a Linux host, or set NAIM_RUNTIME_TARGET_OS=linux and
+NAIM_RUNTIME_TARGET_ARCH=<x64|arm64> on a Linux builder that can build that target.
+EOF
+  exit 1
+fi
+
 resolve_docker
 
 base_tag="${1:-naim/base-runtime:dev}"
@@ -105,8 +121,12 @@ voice_module_tag="${11:-naim/voice-module:dev}"
 voice_maker_tag="${12:-naim/voice-maker:dev}"
 maglev_service_tag="${13:-naim/maglev-service:dev}"
 
-build_dir="$("${script_dir}/print-build-dir.sh")"
-turboquant_build_dir="${NAIM_TURBOQUANT_BUILD_DIR:-${repo_root}/build-turboquant/linux/x64}"
+"${script_dir}/build-target.sh" "${runtime_target_os}" "${runtime_target_arch}" "${runtime_build_type}"
+
+build_dir="$("${script_dir}/print-build-dir.sh" "${runtime_target_os}" "${runtime_target_arch}")"
+artifact_root="build/${runtime_target_os}/${runtime_target_arch}"
+turboquant_artifact_root="build-turboquant/${runtime_target_os}/${runtime_target_arch}"
+turboquant_build_dir="${NAIM_TURBOQUANT_BUILD_DIR:-${repo_root}/${turboquant_artifact_root}}"
 image_work_root="${NAIM_RUNTIME_IMAGE_CONTEXT_ROOT:-${build_dir}/image-contexts}"
 cmake_exe="$("${script_dir}/find-cmake.sh")"
 
@@ -119,19 +139,19 @@ cleanup_image_context() {
 }
 trap cleanup_image_context EXIT
 
-mkdir -p "${image_context}/build/linux/x64/bin"
-mkdir -p "${image_context}/build-turboquant/linux/x64/bin"
+mkdir -p "${image_context}/${artifact_root}/bin"
+mkdir -p "${image_context}/${turboquant_artifact_root}/bin"
 cp -R "${repo_root}/runtime" "${image_context}/runtime"
 for binary in naim-controller naim-hostd naim-node naim-inferctl naim-workerd naim-skillsd naim-knowledged naim-webgatewayd naim-interactiond; do
-  cp "${build_dir}/${binary}" "${image_context}/build/linux/x64/${binary}"
+  cp "${build_dir}/${binary}" "${image_context}/${artifact_root}/${binary}"
 done
-cp "${build_dir}/naim-voice-moduled" "${image_context}/build/linux/x64/naim-voice-moduled"
-cp "${build_dir}/bin/llama-server" "${image_context}/build/linux/x64/bin/llama-server"
-cp "${build_dir}/bin/rpc-server" "${image_context}/build/linux/x64/bin/rpc-server"
+cp "${build_dir}/naim-voice-moduled" "${image_context}/${artifact_root}/naim-voice-moduled"
+cp "${build_dir}/bin/llama-server" "${image_context}/${artifact_root}/bin/llama-server"
+cp "${build_dir}/bin/rpc-server" "${image_context}/${artifact_root}/bin/rpc-server"
 copy_turboquant_binary() {
   local binary="$1"
   local source_path="${turboquant_build_dir}/bin/${binary}"
-  local target_path="${image_context}/build-turboquant/linux/x64/bin/${binary}"
+  local target_path="${image_context}/${turboquant_artifact_root}/bin/${binary}"
 
   if [[ -x "${source_path}" ]]; then
     cp "${source_path}" "${target_path}"
@@ -155,6 +175,13 @@ EOF
 
 copy_turboquant_binary llama-server
 copy_turboquant_binary rpc-server
+
+artifact_build_args=(
+  --build-arg "NAIM_ARTIFACT_OS=${runtime_target_os}"
+  --build-arg "NAIM_ARTIFACT_ARCH=${runtime_target_arch}"
+  --build-arg "NAIM_TURBOQUANT_ARTIFACT_OS=${runtime_target_os}"
+  --build-arg "NAIM_TURBOQUANT_ARTIFACT_ARCH=${runtime_target_arch}"
+)
 
 build_web_ui_image() {
   local temp_root
@@ -205,18 +232,21 @@ echo "building ${base_tag}"
 echo "building ${controller_tag}"
 "${docker_cmd[@]}" build \
   -f "${image_context}/runtime/controller/Dockerfile" \
+  "${artifact_build_args[@]}" \
   -t "${controller_tag}" \
   "${image_context}"
 
 echo "building ${hostd_tag}"
 "${docker_cmd[@]}" build \
   -f "${image_context}/runtime/hostd/Dockerfile" \
+  "${artifact_build_args[@]}" \
   -t "${hostd_tag}" \
   "${image_context}"
 
 echo "building ${infer_tag}"
 "${docker_cmd[@]}" build \
   -f "${image_context}/runtime/infer/Dockerfile" \
+  "${artifact_build_args[@]}" \
   --build-arg "BASE_IMAGE=${base_tag}" \
   -t "${infer_tag}" \
   "${image_context}"
@@ -224,6 +254,7 @@ echo "building ${infer_tag}"
 echo "building ${worker_tag}"
 "${docker_cmd[@]}" build \
   -f "${image_context}/runtime/worker/Dockerfile" \
+  "${artifact_build_args[@]}" \
   --build-arg "BASE_IMAGE=${base_tag}" \
   -t "${worker_tag}" \
   "${image_context}"
@@ -231,6 +262,7 @@ echo "building ${worker_tag}"
 echo "building ${skills_tag}"
 "${docker_cmd[@]}" build \
   -f "${image_context}/runtime/skills/Dockerfile" \
+  "${artifact_build_args[@]}" \
   --build-arg "BASE_IMAGE=${base_tag}" \
   -t "${skills_tag}" \
   "${image_context}"
@@ -238,6 +270,7 @@ echo "building ${skills_tag}"
 echo "building ${knowledge_tag}"
 "${docker_cmd[@]}" build \
   -f "${image_context}/runtime/knowledge/Dockerfile" \
+  "${artifact_build_args[@]}" \
   --build-arg "BASE_IMAGE=${base_tag}" \
   -t "${knowledge_tag}" \
   "${image_context}"
@@ -245,6 +278,7 @@ echo "building ${knowledge_tag}"
 echo "building ${webgateway_tag}"
 "${docker_cmd[@]}" build \
   -f "${image_context}/runtime/browsing/Dockerfile" \
+  "${artifact_build_args[@]}" \
   --build-arg "BASE_IMAGE=${base_tag}" \
   -t "${webgateway_tag}" \
   "${image_context}"
@@ -252,6 +286,7 @@ echo "building ${webgateway_tag}"
 echo "building ${interaction_tag}"
 "${docker_cmd[@]}" build \
   -f "${image_context}/runtime/interaction/Dockerfile" \
+  "${artifact_build_args[@]}" \
   --build-arg "BASE_IMAGE=${base_tag}" \
   -t "${interaction_tag}" \
   "${image_context}"
@@ -260,6 +295,7 @@ if [ -f "${image_context}/runtime/voice/Dockerfile" ]; then
     echo "building ${voice_module_tag}"
     "${docker_cmd[@]}" build \
       -f "${image_context}/runtime/voice/Dockerfile" \
+      "${artifact_build_args[@]}" \
       --build-arg "BASE_IMAGE=${base_tag}" \
       -t "${voice_module_tag}" \
       "${image_context}"

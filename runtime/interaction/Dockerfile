@@ -1,5 +1,7 @@
 ARG BASE_IMAGE=naim/base-runtime:dev
 FROM ${BASE_IMAGE}
+ARG NAIM_ARTIFACT_OS=linux
+ARG NAIM_ARTIFACT_ARCH=x64
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -9,7 +11,7 @@ RUN apt-get update \
       curl \
     && rm -rf /var/lib/apt/lists/*
 
-COPY build/linux/x64/naim-interactiond /runtime/bin/naim-interactiond
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-interactiond /runtime/bin/naim-interactiond
 
 RUN chmod +x /runtime/bin/naim-interactiond
 

@@ -883,6 +883,14 @@ std::string getCurrentTimestamp() {
   return ss.str();
 }
 
+int ParseNullableIntMetric(const std::string& value) {
+  const std::string trimmed = HostdCommandSupport{}.Trim(value);
+  if (trimmed.empty() || trimmed == "[N/A]" || trimmed == "N/A") {
+    return 0;
+  }
+  return std::stoi(trimmed);
+}
+
 #ifdef NAIM_RUNTIME_ROCM
 std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTelemetryWithROCm() const {
   GpuTelemetrySnapshot snapshot;
@@ -1062,13 +1070,13 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
     try {
       naim::GpuDeviceTelemetry device;
       device.gpu_device = columns[0];
-      device.total_vram_mb = std::stoi(columns[1]);
-      device.used_vram_mb = std::stoi(columns[2]);
-      device.free_vram_mb = std::stoi(columns[3]);
-      device.gpu_utilization_pct = std::stoi(columns[4]);
+      device.total_vram_mb = ParseNullableIntMetric(columns[1]);
+      device.used_vram_mb = ParseNullableIntMetric(columns[2]);
+      device.free_vram_mb = ParseNullableIntMetric(columns[3]);
+      device.gpu_utilization_pct = ParseNullableIntMetric(columns[4]);
       if (columns.size() >= 6 && columns[5] != "[N/A]" && columns[5] != "N/A" &&
           !columns[5].empty()) {
-        device.temperature_c = std::stoi(columns[5]);
+        device.temperature_c = ParseNullableIntMetric(columns[5]);
         device.temperature_available = true;
       }
       snapshot.devices.push_back(std::move(device));
@@ -1147,16 +1155,18 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
     }
     NvmlMemoryInfo memory{};
     NvmlUtilizationInfo utilization{};
-    if (get_memory(handle, &memory) != kNvmlSuccess ||
-        get_utilization(handle, &utilization) != kNvmlSuccess) {
-      continue;
-    }
+    const bool memory_available = get_memory(handle, &memory) == kNvmlSuccess;
+    const bool utilization_available = get_utilization(handle, &utilization) == kNvmlSuccess;
     naim::GpuDeviceTelemetry device;
     device.gpu_device = std::to_string(index);
-    device.total_vram_mb = static_cast<int>(memory.total / (1024 * 1024));
-    device.used_vram_mb = static_cast<int>(memory.used / (1024 * 1024));
-    device.free_vram_mb = static_cast<int>(memory.free / (1024 * 1024));
-    device.gpu_utilization_pct = static_cast<int>(utilization.gpu);
+    if (memory_available) {
+      device.total_vram_mb = static_cast<int>(memory.total / (1024 * 1024));
+      device.used_vram_mb = static_cast<int>(memory.used / (1024 * 1024));
+      device.free_vram_mb = static_cast<int>(memory.free / (1024 * 1024));
+    }
+    if (utilization_available) {
+      device.gpu_utilization_pct = static_cast<int>(utilization.gpu);
+    }
     unsigned int temperature_c = 0;
     if (get_temperature != nullptr &&
         get_temperature(handle, kNvmlTemperatureGpu, &temperature_c) == kNvmlSuccess) {
