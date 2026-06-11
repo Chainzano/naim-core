@@ -14,6 +14,7 @@ enum class HostdRuntimeProxyPolicy {
   WebGateway,
   Voice,
   VoiceMaker,
+  App,
 };
 
 struct HostdRuntimeHttpResponse {

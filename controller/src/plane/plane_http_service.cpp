@@ -1,11 +1,15 @@
 #include "plane/plane_http_service.h"
 
+#include <algorithm>
+#include <chrono>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "browsing/plane_browsing_service.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "skills/plane_skill_catalog_service.h"
 #include "skills/plane_skills_service.h"
@@ -17,6 +21,237 @@ namespace {
 
 bool StartsWithPathPrefix(const std::string& path, const std::string& prefix) {
   return path.rfind(prefix, 0) == 0;
+}
+
+std::string NormalizeControllerTargetHost(const naim::PublishedPort& port) {
+  if (port.host_ip.empty() || port.host_ip == "0.0.0.0") {
+    return "127.0.0.1";
+  }
+  return port.host_ip;
+}
+
+bool IsControllerLocalNode(const std::string& node_name) {
+  return node_name.empty() || node_name == "local-hostd" ||
+         node_name == "controller-local";
+}
+
+bool IsLoopbackTargetHost(const std::string& host) {
+  return host == "127.0.0.1" || host == "localhost" || host == "::1";
+}
+
+std::string NormalizeAppPathSuffix(const std::string& path_suffix) {
+  if (path_suffix.empty() || path_suffix == "/") {
+    return "/health";
+  }
+  if (path_suffix.front() == '/') {
+    return path_suffix;
+  }
+  return "/" + path_suffix;
+}
+
+json BuildHeaderArray(
+    const std::vector<std::pair<std::string, std::string>>& headers) {
+  json result = json::array();
+  for (const auto& [key, value] : headers) {
+    result.push_back(json::array({key, value}));
+  }
+  return result;
+}
+
+std::string EncodeBodyBase64(const std::string& body) {
+  if (body.empty()) {
+    return "";
+  }
+  return naim::EncodeBytesBase64(
+      std::vector<unsigned char>(body.begin(), body.end()));
+}
+
+HttpResponse BuildAppProxyErrorResponse(
+    int status_code,
+    const std::string& code,
+    const std::string& message) {
+  HttpResponse response;
+  response.status_code = status_code;
+  response.content_type = "application/json";
+  response.headers["Content-Type"] = response.content_type;
+  response.body =
+      json{{"status", "error"}, {"code", code}, {"message", message}}.dump();
+  return response;
+}
+
+HttpResponse ParseAppProxyResponsePayload(const json& progress) {
+  if (!progress.is_object() || !progress.contains("response") ||
+      !progress.at("response").is_object()) {
+    return BuildAppProxyErrorResponse(
+        502,
+        "app_runtime_proxy_response_missing",
+        "hostd app runtime proxy did not return an upstream response");
+  }
+  const auto& response_payload = progress.at("response");
+  HttpResponse response;
+  response.status_code = response_payload.value("status_code", 502);
+  response.content_type =
+      response_payload.value("content_type", std::string("application/json"));
+  response.body = response_payload.value("body", std::string{});
+  if (response_payload.contains("headers") &&
+      response_payload.at("headers").is_object()) {
+    for (const auto& [key, value] : response_payload.at("headers").items()) {
+      if (value.is_string()) {
+        response.headers[key] = value.get<std::string>();
+      }
+    }
+  }
+  if (!response.content_type.empty()) {
+    response.headers["Content-Type"] = response.content_type;
+  }
+  return response;
+}
+
+const naim::InstanceSpec* FindAppInstance(
+    const naim::DesiredState& desired_state,
+    const std::string& app_name) {
+  const auto it = std::find_if(
+      desired_state.instances.begin(),
+      desired_state.instances.end(),
+      [&](const naim::InstanceSpec& instance) {
+        const auto name_it = instance.environment.find("NAIM_APP_NAME");
+        return instance.role == naim::InstanceRole::App &&
+               name_it != instance.environment.end() &&
+               name_it->second == app_name;
+      });
+  if (it == desired_state.instances.end()) {
+    return nullptr;
+  }
+  return &*it;
+}
+
+std::optional<naim::controller::ControllerEndpointTarget> ResolveAppTarget(
+    const naim::DesiredState& desired_state,
+    const std::string& app_name) {
+  const auto* app = FindAppInstance(desired_state, app_name);
+  if (app == nullptr) {
+    return std::nullopt;
+  }
+  const auto published = std::find_if(
+      app->published_ports.begin(),
+      app->published_ports.end(),
+      [](const naim::PublishedPort& port) { return port.host_port > 0; });
+  if (published == app->published_ports.end()) {
+    return std::nullopt;
+  }
+  naim::controller::ControllerEndpointTarget target;
+  target.host = NormalizeControllerTargetHost(*published);
+  target.port = published->host_port;
+  target.raw = "http://" + target.host + ":" + std::to_string(target.port);
+  target.node_name = app->node_name;
+  if (!IsControllerLocalNode(target.node_name) &&
+      IsLoopbackTargetHost(target.host)) {
+    target.route_via_hostd_proxy = true;
+    target.route_mode = "hostd-runtime-proxy";
+  }
+  return target;
+}
+
+HttpResponse SendPlaneAppRequest(
+    const std::string& db_path,
+    const std::string& plane_name,
+    const std::string& app_name,
+    const naim::controller::ControllerEndpointTarget& target,
+    const std::string& method,
+    const std::string& path,
+    const std::string& body,
+    const std::vector<std::pair<std::string, std::string>>& headers) {
+  if (!target.route_via_hostd_proxy) {
+    return SendControllerHttpRequest(target, method, path, body, headers);
+  }
+  if (db_path.empty() || target.node_name.empty()) {
+    return BuildAppProxyErrorResponse(
+        502,
+        "app_runtime_proxy_route_missing",
+        "app runtime target requires hostd proxy routing but has no node binding");
+  }
+  if (!IsLoopbackTargetHost(target.host)) {
+    return BuildAppProxyErrorResponse(
+        502,
+        "app_runtime_proxy_target_rejected",
+        "hostd app runtime proxy only accepts node-local loopback targets");
+  }
+
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const std::string request_id =
+      "app-" + app_name + "-" + plane_name + "-" +
+      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+  const std::string proxy_plane_name =
+      "runtime-http-proxy:app:" + plane_name + ":" + app_name + ":" + request_id;
+
+  naim::HostAssignment assignment;
+  assignment.node_name = target.node_name;
+  assignment.plane_name = proxy_plane_name;
+  assignment.desired_generation = 0;
+  assignment.max_attempts = 3;
+  assignment.assignment_type = "runtime-http-proxy";
+  assignment.desired_state_json =
+      json{
+          {"target_host", target.host},
+          {"target_port", target.port},
+          {"method", method},
+          {"path", path},
+          {"body_base64", EncodeBodyBase64(body)},
+          {"headers", BuildHeaderArray(headers)},
+          {"request_id", request_id},
+          {"policy", "app"},
+      }
+          .dump();
+  assignment.artifacts_root = "";
+  assignment.status = naim::HostAssignmentStatus::Pending;
+  assignment.status_message = "proxy app runtime HTTP request";
+  store.EnqueueHostAssignments(
+      {assignment}, "superseded app runtime proxy request");
+
+  const auto assignments = store.LoadHostAssignments(
+      target.node_name,
+      std::nullopt,
+      proxy_plane_name);
+  if (assignments.empty()) {
+    return BuildAppProxyErrorResponse(
+        500,
+        "app_runtime_proxy_queue_failed",
+        "failed to queue hostd app runtime proxy assignment");
+  }
+  const int assignment_id = assignments.back().id;
+  const auto started_at = std::chrono::steady_clock::now();
+  while (std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now() - started_at)
+             .count() < 30000) {
+    const auto current = store.LoadHostAssignment(assignment_id);
+    if (!current.has_value()) {
+      return BuildAppProxyErrorResponse(
+          500,
+          "app_runtime_proxy_assignment_missing",
+          "hostd app runtime proxy assignment disappeared");
+    }
+    if (current->status == naim::HostAssignmentStatus::Applied) {
+      const auto progress = json::parse(current->progress_json, nullptr, false);
+      const auto response = ParseAppProxyResponsePayload(progress);
+      store.CompactCompletedProxyAssignmentPayload(assignment_id);
+      return response;
+    }
+    if (current->status == naim::HostAssignmentStatus::Failed) {
+      store.CompactCompletedProxyAssignmentPayload(assignment_id);
+      return BuildAppProxyErrorResponse(
+          502,
+          "app_runtime_proxy_failed",
+          current->status_message.empty()
+              ? "hostd app runtime proxy request failed"
+              : current->status_message);
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  return BuildAppProxyErrorResponse(
+      504,
+      "app_runtime_proxy_timeout",
+      "timed out waiting for hostd app runtime proxy response");
 }
 
 }  // namespace
@@ -562,6 +797,91 @@ HttpResponse PlaneHttpService::HandlePlanePath(
               {});
         }
         return *proxied;
+      } catch (const std::exception& error) {
+        return support_.build_json_response(
+            500,
+            json{{"status", "internal_error"}, {"message", error.what()}, {"path", request.path}},
+            {});
+      }
+    }
+  }
+
+  const auto apps_pos = remainder.find("/apps");
+  if (apps_pos != std::string::npos) {
+    const bool apps_suffix_valid =
+        apps_pos + std::string("/apps").size() == remainder.size() ||
+        remainder.at(apps_pos + std::string("/apps").size()) == '/';
+    if (apps_suffix_valid) {
+      const std::string plane_name = remainder.substr(0, apps_pos);
+      std::string app_and_suffix =
+          remainder.substr(apps_pos + std::string("/apps").size());
+      if (!app_and_suffix.empty() && app_and_suffix.front() == '/') {
+        app_and_suffix.erase(app_and_suffix.begin());
+      }
+      const auto slash = app_and_suffix.find('/');
+      const std::string app_name =
+          slash == std::string::npos ? app_and_suffix : app_and_suffix.substr(0, slash);
+      const std::string path_suffix =
+          slash == std::string::npos ? std::string{} : app_and_suffix.substr(slash);
+      if (app_name.empty()) {
+        return support_.build_json_response(
+            400,
+            json{{"status", "bad_request"},
+                 {"message", "app name is required"},
+                 {"path", request.path}},
+            {});
+      }
+      try {
+        naim::ControllerStore store(db_path);
+        store.Initialize();
+        const auto desired_state = store.LoadDesiredState(plane_name);
+        if (!desired_state.has_value()) {
+          return support_.build_json_response(
+              404,
+              json{{"status", "not_found"},
+                   {"message", "plane '" + plane_name + "' not found"},
+                   {"path", request.path}},
+              {});
+        }
+        const auto plane = store.LoadPlane(plane_name);
+        if (!plane.has_value() || plane->state != "running") {
+          return support_.build_json_response(
+              409,
+              json{{"status", "error"},
+                   {"message", "app plane runtime is not ready"},
+                   {"error",
+                    {{"code", "app_plane_not_ready"},
+                     {"message", "app plane runtime is not ready"}}},
+                   {"path", request.path}},
+              {});
+        }
+        const auto target = ResolveAppTarget(*desired_state, app_name);
+        if (!target.has_value()) {
+          return support_.build_json_response(
+              404,
+              json{{"status", "not_found"},
+                   {"message", "app '" + app_name + "' runtime target is not available"},
+                   {"path", request.path}},
+              {});
+        }
+        std::vector<std::pair<std::string, std::string>> upstream_headers;
+        for (const auto& [key, value] : request.headers) {
+          if (key == "content-type" || key == "Content-Type") {
+            upstream_headers.emplace_back("Content-Type", value);
+          }
+        }
+        if (upstream_headers.empty()) {
+          upstream_headers.emplace_back("Content-Type", "application/json");
+        }
+        return SendPlaneAppRequest(
+            db_path,
+            plane_name,
+            app_name,
+            *target,
+            request.method,
+            NormalizeAppPathSuffix(path_suffix),
+            request.body,
+            upstream_headers);
       } catch (const std::exception& error) {
         return support_.build_json_response(
             500,

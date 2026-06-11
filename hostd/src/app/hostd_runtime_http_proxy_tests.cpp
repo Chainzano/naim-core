@@ -99,6 +99,33 @@ void TestVoicePolicyAllowsTranscriptionRoutes() {
       "voice proxy should allow ASR transcription route");
 }
 
+void TestAppPolicyAllowsMaglevDiscoveryRoutes() {
+  Expect(
+      naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+          naim::hostd::HostdRuntimeProxyPolicy::App,
+          "GET",
+          "/health"),
+      "app proxy should allow health route");
+  Expect(
+      naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+          naim::hostd::HostdRuntimeProxyPolicy::App,
+          "GET",
+          "/v1/discovery/nodes"),
+      "app proxy should allow Maglev discovery node reads");
+  Expect(
+      naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+          naim::hostd::HostdRuntimeProxyPolicy::App,
+          "POST",
+          "/v1/discovery/announce"),
+      "app proxy should allow Maglev discovery announcements");
+  Expect(
+      !naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+          naim::hostd::HostdRuntimeProxyPolicy::App,
+          "POST",
+          "/v1/chat/completions"),
+      "app proxy should not inherit generic model chat routes");
+}
+
 }  // namespace
 
 int hostd_runtime_http_proxy_tests() {
@@ -106,6 +133,7 @@ int hostd_runtime_http_proxy_tests() {
   TestKnowledgeVaultPolicyAllowsDeleteRoutes();
   TestSkillsPolicyAllowsSyncRoute();
   TestVoicePolicyAllowsTranscriptionRoutes();
+  TestAppPolicyAllowsMaglevDiscoveryRoutes();
   std::cout << "hostd runtime HTTP proxy tests passed\n";
   return 0;
 }
