@@ -298,7 +298,10 @@ int maglev_device_http_service_tests() {
   Expect(list_payload.at("activeSurface").at("deviceId") == "maglev-device-test", "active surface should be persisted");
   Expect(
       list_payload.at("devices").at(0).at("publicKeyPresent").get<bool>(),
-      "device list should expose key presence, not raw key material");
+      "device list should expose key presence");
+  Expect(
+      !list_payload.at("devices").at(0).value("publicKey", std::string{}).empty(),
+      "device list should expose same-principal public key for mesh signature verification");
 
   auto plane_register_request =
       AuthenticatedPlaneRequest(plane_token, "maglev-service");

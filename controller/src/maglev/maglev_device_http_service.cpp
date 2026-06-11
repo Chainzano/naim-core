@@ -171,6 +171,7 @@ json ReadDeviceRow(sqlite3_stmt* row) {
       {"deviceName", text(3)},
       {"role", text(4)},
       {"publicKeyPresent", !text(5).empty()},
+      {"publicKey", text(5)},
       {"scopes", scopes.is_array() ? scopes : json::array()},
       {"relayUrl", text(7)},
       {"lanEndpoint", text(8)},
