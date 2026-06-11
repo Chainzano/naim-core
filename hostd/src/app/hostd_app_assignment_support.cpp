@@ -586,6 +586,8 @@ void HostdAppAssignmentSupport::ExecuteRuntimeHttpProxy(
     policy = HostdRuntimeProxyPolicy::Voice;
   } else if (policy_name == "voice-maker") {
     policy = HostdRuntimeProxyPolicy::VoiceMaker;
+  } else if (policy_name == "app") {
+    policy = HostdRuntimeProxyPolicy::App;
   }
   const auto headers = runtime_http_proxy_.ParseProxyHeaders(
       payload.value("headers", nlohmann::json::array()));

@@ -293,6 +293,22 @@ bool HostdRuntimeHttpProxy::IsAllowedProxyPath(
     }
     return false;
   }
+  if (policy == HostdRuntimeProxyPolicy::App) {
+    if (method == "GET" && route == "/health") {
+      return true;
+    }
+    if (method == "GET" &&
+        (route == "/.well-known/maglev-service.json" ||
+         route == "/v1/discovery/model" ||
+         route == "/v1/discovery/capabilities" ||
+         route == "/v1/discovery/nodes")) {
+      return true;
+    }
+    if (method == "POST" && route == "/v1/discovery/announce") {
+      return true;
+    }
+    return false;
+  }
   return IsAllowedRuntimeProxyPath(method, path);
 }
 
@@ -311,6 +327,9 @@ std::string HostdRuntimeHttpProxy::PolicyLabel(HostdRuntimeProxyPolicy policy) {
   }
   if (policy == HostdRuntimeProxyPolicy::VoiceMaker) {
     return "voice-maker-runtime-http";
+  }
+  if (policy == HostdRuntimeProxyPolicy::App) {
+    return "app-runtime-http";
   }
   return "runtime-direct-http";
 }

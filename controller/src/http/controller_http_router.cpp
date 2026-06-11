@@ -102,6 +102,10 @@ bool IsPlaneVoiceMakerRequest(const std::string& path) {
   return ExtractPlaneFeatureRequestName(path, "/voice-maker").has_value();
 }
 
+bool IsPlaneAppRequest(const std::string& path) {
+  return ExtractPlaneFeatureRequestName(path, "/apps").has_value();
+}
+
 bool IsMaglevMeshRequest(const std::string& path) {
   return ControllerHttpServerSupport::StartsWithPath(path, "/api/v1/maglev/");
 }
@@ -808,6 +812,7 @@ HttpResponse ControllerHttpRouter::HandleRequest(
     const bool browsing_request = IsPlaneBrowsingRequest(request.path);
     const bool voice_request = IsPlaneVoiceRequest(request.path);
     const bool voice_maker_request = IsPlaneVoiceMakerRequest(request.path);
+    const bool app_request = IsPlaneAppRequest(request.path);
     if (browsing_request && !webgateway_routes_enabled_) {
       return deps_.build_json_response(
           404,
@@ -817,7 +822,7 @@ HttpResponse ControllerHttpRouter::HandleRequest(
           {});
     }
     if (!interaction_request && !skills_request && !browsing_request && !voice_request &&
-        !voice_maker_request) {
+        !voice_maker_request && !app_request) {
       try {
         naim::ControllerStore store(db_path_);
         store.Initialize();
@@ -839,7 +844,8 @@ HttpResponse ControllerHttpRouter::HandleRequest(
                  {"path", request.path}},
             {});
       }
-    } else if (skills_request || browsing_request || voice_request || voice_maker_request) {
+    } else if (skills_request || browsing_request || voice_request || voice_maker_request ||
+               app_request) {
       try {
         naim::ControllerStore store(db_path_);
         store.Initialize();
@@ -850,8 +856,10 @@ HttpResponse ControllerHttpRouter::HandleRequest(
           plane_name = ExtractPlaneFeatureRequestName(request.path, "/webgateway");
         } else if (voice_request) {
           plane_name = ExtractPlaneFeatureRequestName(request.path, "/voice-listener");
-        } else {
+        } else if (voice_maker_request) {
           plane_name = ExtractPlaneFeatureRequestName(request.path, "/voice-maker");
+        } else {
+          plane_name = ExtractPlaneFeatureRequestName(request.path, "/apps");
         }
         if (plane_name.has_value()) {
           const auto desired_state = store.LoadDesiredState(*plane_name);
