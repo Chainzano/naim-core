@@ -193,6 +193,34 @@ DesiredStateV2Renderer::DesiredStateV2Renderer(const nlohmann::json& value)
   } else {
     app_json_ = nlohmann::json::object();
   }
+
+  const auto maglev_service =
+      features_json_.contains("maglev_service") && features_json_.at("maglev_service").is_object()
+          ? features_json_.at("maglev_service")
+          : nlohmann::json::object();
+  if (maglev_service.value("enabled", false)) {
+    const auto existing = std::find_if(
+        apps_json_.begin(),
+        apps_json_.end(),
+        [](const nlohmann::json& app_json) {
+          return app_json.value("name", std::string{}) == "maglev-service";
+        });
+    if (existing == apps_json_.end()) {
+      apps_json_.push_back(nlohmann::json{
+          {"name", "maglev-service"},
+          {"primary", false},
+          {"enabled", true},
+          {"image", maglev_service.value("image", std::string("naim/maglev-service:dev"))},
+          {"start", nlohmann::json{{"type", "command"},
+                                    {"command",
+                                     maglev_service.value(
+                                         "command",
+                                         std::string("python3 /runtime/maglev-service/server.py"))}}},
+          {"publish", nlohmann::json::array()},
+          {"storage", nlohmann::json{{"mount_path", "/naim/private"}, {"size_gb", 1}}},
+      });
+    }
+  }
 }
 
 DesiredState DesiredStateV2Renderer::RenderState() {
@@ -923,13 +951,19 @@ void DesiredStateV2Renderer::RenderAppInstance() {
     return;
   }
 
+  const bool has_primary_field = std::any_of(
+      apps_json_.begin(),
+      apps_json_.end(),
+      [](const nlohmann::json& app_json) {
+        return app_json.contains("primary");
+      });
   for (std::size_t index = 0; index < apps_json_.size(); ++index) {
     const auto& app_entry = apps_json_.at(index);
     if (!app_entry.value("enabled", true)) {
       continue;
     }
 
-    const bool primary = app_entry.value("primary", false) || index == 0;
+    const bool primary = app_entry.value("primary", false) || (!has_primary_field && index == 0);
     const std::string app_name =
         app_entry.value("name", primary ? std::string("primary")
                                         : "app-" + std::to_string(index));
@@ -973,6 +1007,31 @@ void DesiredStateV2Renderer::RenderAppInstance() {
     }
     app.environment["NAIM_APP_NAME"] = app_name;
     app.environment["NAIM_APP_PRIMARY"] = primary ? "true" : "false";
+    if (app_name == "maglev-service") {
+      const auto maglev_service_json =
+          features_json_.contains("maglev_service") && features_json_.at("maglev_service").is_object()
+              ? features_json_.at("maglev_service")
+              : nlohmann::json::object();
+      const std::string model_base_url =
+          !infer_names_.empty()
+              ? "http://" + infer_names_.front() + ":" + std::to_string(state_.inference.api_port) + "/v1"
+              : "";
+      app.environment["MAGLEV_SERVICE_MODE"] = "discovery-helper";
+      app.environment["MAGLEV_SERVICE_SCHEMA"] = "maglev.service.discovery.v1";
+      app.environment["MAGLEV_SERVICE_PLANE_NAME"] = state_.plane_name;
+      app.environment["MAGLEV_SERVICE_MODEL_BASE_URL"] =
+          maglev_service_json.value("model_base_url", model_base_url);
+      app.environment["MAGLEV_SERVICE_SERVED_MODEL_NAME"] =
+          state_.bootstrap_model.has_value() && state_.bootstrap_model->served_model_name.has_value()
+              ? *state_.bootstrap_model->served_model_name
+              : state_.plane_name;
+      app.environment["MAGLEV_SERVICE_CONTEXT_WINDOW"] =
+          std::to_string(state_.inference.max_model_len);
+      app.environment["MAGLEV_SERVICE_DISCOVERY_TTL_SECONDS"] =
+          std::to_string(maglev_service_json.value("ttl_seconds", 120));
+      app.environment["MAGLEV_SERVICE_STATE_PATH"] = "/naim/private/discovery-state.json";
+      app.environment["MAGLEV_SERVICE_CONTROL_ROOT"] = state_.control_root;
+    }
     if (app_entry.contains("models") && app_entry.at("models").is_array()) {
       for (const auto& model_entry : app_entry.at("models")) {
         const auto& source = model_entry.at("source");

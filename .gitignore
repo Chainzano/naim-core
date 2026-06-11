@@ -87,3 +87,4 @@ runtime/infer/Dockerfile
 runtime/worker/Dockerfile
 runtime/voice/Dockerfile
 runtime/voice-maker/Dockerfile
+runtime/maglev-service/Dockerfile

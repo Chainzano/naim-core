@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1.7
+ARG BASE_IMAGE=naim/base-runtime:dev
+FROM ${BASE_IMAGE}
+
+ENV HOST=0.0.0.0 \
+    PORT=18160 \
+    MAGLEV_SERVICE_MODE=discovery-helper \
+    MAGLEV_SERVICE_SCHEMA=maglev.service.discovery.v1 \
+    MAGLEV_SERVICE_STATE_PATH=/naim/private/discovery-state.json \
+    MAGLEV_SERVICE_DISCOVERY_TTL_SECONDS=120
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates python3 \
+  && rm -rf /var/lib/apt/lists/* \
+  && mkdir -p /runtime/maglev-service /naim/private
+
+COPY runtime/maglev-service/server.py /runtime/maglev-service/server.py
+
+EXPOSE 18160
+
+CMD ["python3", "/runtime/maglev-service/server.py"]

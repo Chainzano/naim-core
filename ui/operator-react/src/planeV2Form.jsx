@@ -97,6 +97,7 @@ const FIELD_INFO = {
   voiceListenerLanguage: "Language hint for whisper.cpp. Use auto unless a plane must listen in one fixed language.",
   voiceMakerEnabled: "Enable a plane-owned Voice Maker service backed by OmniVoice text-to-speech.",
   voiceMakerModel: "OmniVoice retained artifact used by the Voice Maker. Use a Model Library source bundle.",
+  maglevServiceEnabled: "Enable the Maglev discovery helper app. It publishes model and capability hints but does not own Maglev auth, mesh, KV, Skills, prompts, or relay traffic.",
   securedConnectionEnabled: "Require HTTPS/TLS plus SSH key authentication for users explicitly selected from User Storage.",
   securedConnectionUserIds: "Select User Storage identities that are allowed to authenticate to this plane.",
   browserSessionEnabled: "Allow approval-gated browser session APIs for this plane. Search and sanitized fetch stay enabled when Isolated Browsing is on.",
@@ -819,6 +820,7 @@ export function buildNewPlaneFormState() {
     voiceMakerInstruct: VOICE_MAKER_DEFAULT_INSTRUCT,
     securedConnectionEnabled: false,
     securedConnectionUserIds: [],
+    maglevServiceEnabled: false,
     planeMode: "llm",
     protectedPlane: false,
     factorySkillIds: [],
@@ -958,6 +960,7 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
   const contextCompression = value?.features?.context_compression || {};
   const voiceListener = value?.features?.voice_listener || {};
   const voiceMaker = value?.features?.voice_maker || {};
+  const maglevService = value?.features?.maglev_service || {};
   const securedConnection = value?.features?.secured_connection || {};
   const voiceListenerModel = voiceListener?.model || {};
   const voiceListenerModelSource = voiceListenerModel?.source || {};
@@ -1036,6 +1039,7 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
       : [],
     voiceMakerModelMountPath:
       voiceMakerModel?.mount_path || VOICE_MAKER_DEFAULT_MOUNT_PATH,
+    maglevServiceEnabled: Boolean(maglevService?.enabled),
     voiceMakerImage: voiceMaker?.image || defaults.voiceMakerImage,
     voiceMakerInstruct: voiceMaker?.instruct || VOICE_MAKER_DEFAULT_INSTRUCT,
     securedConnectionEnabled: Boolean(securedConnection?.enabled),
@@ -1514,6 +1518,11 @@ export function buildDesiredStateV2FromForm(form) {
       if (String(form.voiceMakerImage || "").trim()) {
         features.voice_maker.image = String(form.voiceMakerImage || "").trim();
       }
+    }
+    if (form.maglevServiceEnabled) {
+      features.maglev_service = {
+        enabled: true,
+      };
     }
     if (form.securedConnectionEnabled) {
       features.secured_connection = {
@@ -3028,6 +3037,14 @@ export function PlaneV2FormBuilder({
           disabled={form.planeMode !== "llm"}
           disabledLabel="LLM only"
           onToggle={toggleFeature("voiceMakerEnabled")}
+        />
+        <FeatureToggle
+          title="Maglev Service"
+          info={FIELD_INFO.maglevServiceEnabled}
+          active={form.planeMode === "llm" && form.maglevServiceEnabled}
+          disabled={form.planeMode !== "llm"}
+          disabledLabel="LLM only"
+          onToggle={toggleFeature("maglevServiceEnabled")}
         />
         <FeatureToggle
           title="App"
