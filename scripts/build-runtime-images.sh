@@ -121,6 +121,7 @@ voice_module_tag="${11:-naim/voice-module:dev}"
 voice_maker_tag="${12:-naim/voice-maker:dev}"
 maglev_service_tag="${13:-naim/maglev-service:dev}"
 vllm_tag="${14:-naim/vllm-runtime:dev}"
+vllm_deps_tag="${15:-naim/vllm-python-deps:dev}"
 
 "${script_dir}/build-target.sh" "${runtime_target_os}" "${runtime_target_arch}" "${runtime_build_type}"
 
@@ -202,6 +203,69 @@ prepare_vllm_wheelhouse_context() {
     cp -a "${source_dir}/." "${target_dir}/"
   fi
   echo "vLLM wheelhouse context=${target_dir}"
+}
+
+image_ref_looks_remote() {
+  local ref="$1"
+  local registry="${ref%%/*}"
+
+  [[ "${ref}" == */*:* ]] && [[ "${registry}" == *.* || "${registry}" == *:* || "${registry}" == "localhost" ]]
+}
+
+try_pull_existing_vllm_deps_image() {
+  local ref="$1"
+
+  if [[ "${NAIM_VLLM_DEPS_REFRESH:-0}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
+    return 1
+  fi
+  if ! image_ref_looks_remote "${ref}"; then
+    return 1
+  fi
+  if ! "${docker_cmd[@]}" manifest inspect "${ref}" >/dev/null 2>&1; then
+    return 1
+  fi
+
+  echo "using existing vLLM dependency image ${ref}"
+  "${docker_cmd[@]}" pull "${ref}"
+}
+
+build_vllm_deps_image() {
+  local -a vllm_deps_build_args=()
+
+  if [ ! -f "${image_context}/runtime/vllm-deps/Dockerfile" ]; then
+    return 1
+  fi
+
+  prepare_vllm_wheelhouse_context
+  if try_pull_existing_vllm_deps_image "${vllm_deps_tag}"; then
+    return 0
+  fi
+
+  if [[ -n "${NAIM_VLLM_PIP_PACKAGES:-}" ]]; then
+    vllm_deps_build_args+=(--build-arg "VLLM_PIP_PACKAGES=${NAIM_VLLM_PIP_PACKAGES}")
+  fi
+  if [[ -n "${NAIM_VLLM_WHEELHOUSE:-}" ]]; then
+    vllm_deps_build_args+=(--build-arg "VLLM_PIP_FIND_LINKS=/runtime/vllm/wheelhouse")
+  fi
+  if [[ -n "${NAIM_VLLM_PIP_EXTRA_ARGS:-}" ]]; then
+    vllm_deps_build_args+=(--build-arg "VLLM_PIP_EXTRA_ARGS=${NAIM_VLLM_PIP_EXTRA_ARGS}")
+  fi
+  if [[ -n "${NAIM_VLLM_PIP_RETRIES:-}" ]]; then
+    vllm_deps_build_args+=(--build-arg "VLLM_PIP_RETRIES=${NAIM_VLLM_PIP_RETRIES}")
+  fi
+  if [[ -n "${NAIM_VLLM_PIP_TIMEOUT:-}" ]]; then
+    vllm_deps_build_args+=(--build-arg "VLLM_PIP_TIMEOUT=${NAIM_VLLM_PIP_TIMEOUT}")
+  fi
+  if [[ -n "${NAIM_VLLM_PIP_NO_INDEX:-}" ]]; then
+    vllm_deps_build_args+=(--build-arg "VLLM_PIP_NO_INDEX=${NAIM_VLLM_PIP_NO_INDEX}")
+  fi
+
+  echo "building ${vllm_deps_tag}"
+  "${docker_cmd[@]}" build \
+    -f "${image_context}/runtime/vllm-deps/Dockerfile" \
+    "${vllm_deps_build_args[@]}" \
+    -t "${vllm_deps_tag}" \
+    "${image_context}"
 }
 
 artifact_build_args=(
@@ -288,17 +352,16 @@ echo "building ${worker_tag}"
   "${image_context}"
 
 if [ -f "${image_context}/runtime/vllm/Dockerfile" ]; then
-    prepare_vllm_wheelhouse_context
+    vllm_base_tag="${base_tag}"
+    if build_vllm_deps_image; then
+      vllm_base_tag="${vllm_deps_tag}"
+    else
+      prepare_vllm_wheelhouse_context
+    fi
     vllm_build_args=(
       "${artifact_build_args[@]}"
-      --build-arg "BASE_IMAGE=${base_tag}"
+      --build-arg "BASE_IMAGE=${vllm_base_tag}"
     )
-    if [[ -n "${NAIM_VLLM_PIP_PACKAGES:-}" ]]; then
-      vllm_build_args+=(--build-arg "VLLM_PIP_PACKAGES=${NAIM_VLLM_PIP_PACKAGES}")
-    fi
-    if [[ -n "${NAIM_VLLM_WHEELHOUSE:-}" ]]; then
-      vllm_build_args+=(--build-arg "VLLM_PIP_FIND_LINKS=/runtime/vllm/wheelhouse")
-    fi
     echo "building ${vllm_tag}"
     "${docker_cmd[@]}" build \
       -f "${image_context}/runtime/vllm/Dockerfile" \
