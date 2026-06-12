@@ -543,6 +543,60 @@ bool FileMatchesManifest(
          Lowercase(naim::ComputeFileSha256Hex(path)) == Lowercase(expected_sha256);
 }
 
+void PrepareSingleFileAppModelTarget(const std::string& target_path) {
+  std::error_code error;
+  const std::filesystem::path path(target_path);
+  std::filesystem::create_directories(path.parent_path(), error);
+  if (error) {
+    throw std::runtime_error("failed to create app model target directory: " + target_path);
+  }
+  if (!std::filesystem::exists(path, error) || error ||
+      std::filesystem::is_regular_file(path, error)) {
+    return;
+  }
+  error.clear();
+  std::filesystem::remove_all(path, error);
+  if (error) {
+    throw std::runtime_error(
+        "failed to remove stale app model target '" + target_path + "': " + error.message());
+  }
+}
+
+void CopyLocalAppModelDirectory(const std::string& source_path, const std::string& target_path) {
+  std::error_code error;
+  const std::filesystem::path target(target_path);
+  std::filesystem::create_directories(target.parent_path(), error);
+  if (error) {
+    throw std::runtime_error("failed to create app model target parent: " + target_path);
+  }
+  if (std::filesystem::exists(target, error) && !error &&
+      !std::filesystem::is_directory(target, error)) {
+    error.clear();
+    std::filesystem::remove(target, error);
+    if (error) {
+      throw std::runtime_error(
+          "failed to remove stale app model file target '" + target_path +
+          "': " + error.message());
+    }
+  }
+  error.clear();
+  std::filesystem::create_directories(target, error);
+  if (error) {
+    throw std::runtime_error("failed to create app model target directory: " + target_path);
+  }
+  std::filesystem::copy(
+      source_path,
+      target_path,
+      std::filesystem::copy_options::recursive |
+          std::filesystem::copy_options::overwrite_existing,
+      error);
+  if (error) {
+    throw std::runtime_error(
+        "failed to copy local app model directory from '" + source_path +
+        "' to '" + target_path + "': " + error.message());
+  }
+}
+
 bool TryMaterializeAppModelMountDirectly(
     const std::string& node_name,
     const naim::AppModelMountSpec& mount,
@@ -595,11 +649,8 @@ bool TryMaterializeAppModelMountDirectly(
     return true;
   }
 
+  PrepareSingleFileAppModelTarget(mount.host_path);
   std::error_code error;
-  std::filesystem::create_directories(std::filesystem::path(mount.host_path).parent_path(), error);
-  if (error) {
-    throw std::runtime_error("failed to create app model target directory: " + mount.host_path);
-  }
   const std::string temp_path = mount.host_path + ".part";
   std::filesystem::remove(temp_path, error);
   std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
@@ -684,17 +735,7 @@ void MaterializeAppModelMount(
   const std::vector<std::string> source_paths =
       mount.source_paths.empty() ? std::vector<std::string>{mount.source_path}
                                  : mount.source_paths;
-  if (source_paths.size() != 1) {
-    if (mount.required) {
-      throw std::runtime_error(
-          "app model mount '" + mount.name +
-          "' currently supports one retained file path; got " +
-          std::to_string(source_paths.size()));
-    }
-    return;
-  }
-  const std::string& source_path = source_paths.front();
-
+  const std::string& source_path = mount.source_path;
   auto publish = [&](const std::string& phase, const std::string& detail, int percent) {
     if (publish_progress) {
       publish_progress(
@@ -709,23 +750,40 @@ void MaterializeAppModelMount(
 
   std::error_code error;
   if (std::filesystem::exists(source_path, error) && !error &&
-      std::filesystem::is_regular_file(source_path, error) && !error) {
-    std::filesystem::create_directories(std::filesystem::path(mount.host_path).parent_path(), error);
-    if (error) {
-      throw std::runtime_error("failed to create app model target directory: " + mount.host_path);
+      std::filesystem::is_directory(source_path, error) && !error) {
+    CopyLocalAppModelDirectory(source_path, mount.host_path);
+    publish("app-model-ready", "Using app model directory from local storage.", 72);
+    return;
+  }
+
+  if (source_paths.size() != 1) {
+    if (mount.required) {
+      throw std::runtime_error(
+          "app model mount '" + mount.name +
+          "' currently supports one retained file path; got " +
+          std::to_string(source_paths.size()));
     }
-    if (std::filesystem::equivalent(source_path, mount.host_path, error) && !error) {
+    return;
+  }
+  const std::string& single_source_path = source_paths.front();
+
+  if (std::filesystem::exists(single_source_path, error) && !error &&
+      std::filesystem::is_regular_file(single_source_path, error) && !error) {
+    PrepareSingleFileAppModelTarget(mount.host_path);
+    if (std::filesystem::exists(mount.host_path, error) && !error &&
+        std::filesystem::is_regular_file(mount.host_path, error) && !error &&
+        std::filesystem::equivalent(single_source_path, mount.host_path, error) && !error) {
       return;
     }
     error.clear();
     std::filesystem::copy_file(
-        source_path,
+        single_source_path,
         mount.host_path,
         std::filesystem::copy_options::overwrite_existing,
         error);
     if (error) {
       throw std::runtime_error(
-          "failed to copy local app model artifact from '" + source_path +
+          "failed to copy local app model artifact from '" + single_source_path +
           "' to '" + mount.host_path + "': " + error.message());
     }
     publish("app-model-ready", "Using app model artifact from local storage.", 72);
@@ -818,10 +876,7 @@ void MaterializeAppModelMount(
     return;
   }
 
-  std::filesystem::create_directories(std::filesystem::path(mount.host_path).parent_path(), error);
-  if (error) {
-    throw std::runtime_error("failed to create app model target directory: " + mount.host_path);
-  }
+  PrepareSingleFileAppModelTarget(mount.host_path);
   const std::string temp_path = mount.host_path + ".part";
   std::filesystem::remove(temp_path, error);
   std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
@@ -835,7 +890,7 @@ void MaterializeAppModelMount(
     const nlohmann::json request = backend->RequestModelArtifactChunk(
         node_name,
         mount.source_node_name,
-        files.front().value("source_path", source_path),
+        files.front().value("source_path", single_source_path),
         offset,
         kAppModelChunkBytes);
     if (request.value("status", std::string{}) != "queued") {
@@ -921,7 +976,7 @@ void MaterializeAppModelMounts(
     HostdBackend* backend,
     const HostdDesiredStateApplySupport::ProgressPublisher& publish_progress) {
   for (const auto& instance : desired_node_state.instances) {
-    if (instance.node_name != node_name || instance.role != naim::InstanceRole::App) {
+    if (instance.node_name != node_name || instance.app_model_mounts.empty()) {
       continue;
     }
     for (const auto& mount : instance.app_model_mounts) {

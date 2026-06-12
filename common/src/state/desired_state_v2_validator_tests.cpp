@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/planning/planner.h"
+#include "naim/planning/scheduling_policy.h"
 #include "naim/planning/execution_plan.h"
 #include "naim/runtime/infer_runtime_config.h"
 #include "naim/state/state_json.h"
@@ -276,6 +277,46 @@ int desired_state_v2_validator_tests() {
               {"app", {{"enabled", false}}},
           },
           "turboquant-compute");
+    }
+
+    {
+      const json vllm_turboquant{
+          {"version", 2},
+          {"plane_name", "vllm-turboquant"},
+          {"plane_mode", "llm"},
+          {"model",
+           {
+               {"source", {{"type", "huggingface"}, {"ref", "Qwen/Qwen3.6-35B-A3B"}}},
+               {"served_model_name", "qwen-vllm"},
+           }},
+          {"features", {{"turboquant", {{"enabled", true}}}}},
+          {"runtime",
+           {{"engine", "vllm"},
+            {"distributed_backend", "mp"},
+            {"workers", 2},
+            {"tensor_parallel_size", 2},
+            {"max_model_len", 8192}}},
+          {"app", {{"enabled", false}}},
+      };
+      const auto state = RenderValid(vllm_turboquant, "vllm-turboquant");
+      Expect(state.inference.runtime_engine == "vllm",
+             "vllm-turboquant: runtime engine should be vllm");
+      Expect(state.inference.distributed_backend == "mp",
+             "vllm-turboquant: distributed backend should be mp");
+      Expect(state.inference.kv_cache_dtype == "fp8",
+             "vllm-turboquant: TurboQuant should select fp8 KV cache for vLLM");
+      Expect(FindInstance(state, "infer-vllm-turboquant").image == "naim/vllm-runtime:dev",
+             "vllm-turboquant: infer should use vllm runtime image");
+      Expect(FindInstance(state, "infer-vllm-turboquant")
+                     .environment.at("NAIM_INFER_RUNTIME_BACKEND") == "vllm",
+             "vllm-turboquant: infer should use vllm backend");
+      const auto runtime_config = json::parse(
+          naim::RenderInferRuntimeConfigJsonForInstance(state, "infer-vllm-turboquant"));
+      Expect(runtime_config.at("inference").at("runtime_engine").get<std::string>() == "vllm",
+             "vllm-turboquant: runtime config should keep engine");
+      Expect(runtime_config.at("inference").at("kv_cache_dtype").get<std::string>() == "fp8",
+             "vllm-turboquant: runtime config should keep fp8 KV cache dtype");
+      std::cout << "ok: vllm-turboquant" << '\n';
     }
 
     {
@@ -2300,6 +2341,155 @@ int desired_state_v2_validator_tests() {
       Expect(projected.at("resources").at("voice_maker").at("gpu_enabled") == true,
              "voice-maker-plane: projector should preserve voice maker GPU enablement");
       std::cout << "ok: voice-maker-plane" << '\n';
+    }
+
+    {
+      const json vllm_voice_single_gpu_plane{
+          {"version", 2},
+          {"plane_name", "vllm-voice-single-gpu"},
+          {"plane_mode", "llm"},
+          {"model",
+           {
+               {"source", {{"type", "huggingface"}, {"ref", "Qwen/Qwen3.6-35B-A3B"}}},
+               {"served_model_name", "qwen-vllm-voice"},
+           }},
+          {"runtime",
+           {{"engine", "vllm"},
+            {"distributed_backend", "mp"},
+            {"workers", 2},
+            {"tensor_parallel_size", 2},
+            {"gpu_memory_utilization", 0.88}}},
+          {"topology",
+           {{"nodes",
+             json::array(
+                 {{{"name", "gpu01-bcc9"},
+                   {"execution_mode", "mixed"},
+                   {"gpu_memory_mb", {{"0", 124546}}}}})}}},
+          {"worker",
+           {{"assignments",
+             json::array(
+                 {{{"node", "gpu01-bcc9"}, {"gpu_device", "0"}},
+                  {{"node", "gpu01-bcc9"}, {"gpu_device", "0"}}})}}},
+          {"features",
+           {{"voice_listener",
+             {{"enabled", true},
+              {"wake_phrase", "Hey Maglev"},
+              {"model",
+               {{"name", "whisper"},
+                {"source", {{"type", "library"}, {"path", "/models/whisper/ggml-base.bin"}}},
+                {"mount_path", "/models/whisper/ggml-base.bin"},
+                {"env", "WHISPER_MODEL_PATH"},
+                {"required", true}}}}},
+            {"voice_maker",
+             {{"enabled", true},
+              {"model",
+               {{"name", "omnivoice-neutral"},
+                {"source", {{"type", "library"}, {"path", "/models/tts/omnivoice-neutral"}}},
+                {"mount_path", "/models/omnivoice"},
+                {"env", "OMNIVOICE_MODEL_PATH"},
+                {"required", true}}}}}}},
+          {"resources",
+           {{"worker",
+             {{"share_mode", "shared"}, {"gpu_fraction", 0.35}, {"memory_cap_mb", 49152}}},
+            {"voice_module",
+             {{"gpu_enabled", true},
+              {"share_mode", "shared"},
+              {"gpu_fraction", 0.1},
+              {"memory_cap_mb", 8192}}},
+            {"voice_maker",
+             {{"gpu_enabled", true},
+              {"share_mode", "shared"},
+              {"gpu_fraction", 0.15},
+              {"memory_cap_mb", 12288}}}}},
+      };
+      const auto state = RenderValid(vllm_voice_single_gpu_plane, "vllm-voice-single-gpu");
+      Expect(state.inference.tensor_parallel_size == 1,
+             "vllm-voice-single-gpu: tensor parallel size should be capped to the unique GPU count");
+      Expect(std::abs(state.inference.gpu_memory_utilization - 0.7) < 1e-9,
+             "vllm-voice-single-gpu: vLLM GPU utilization should reserve room for voice workloads");
+      const auto first_worker = FindInstance(state, "worker-vllm-voice-single-gpu-a");
+      const auto second_worker = FindInstance(state, "worker-vllm-voice-single-gpu-b");
+      Expect(first_worker.share_mode == naim::GpuShareMode::Shared &&
+                 second_worker.share_mode == naim::GpuShareMode::Shared,
+             "vllm-voice-single-gpu: workers should soft-share with voice workloads");
+      Expect(first_worker.gpu_fraction + second_worker.gpu_fraction + 0.25 <= 1.0 + 1e-9,
+             "vllm-voice-single-gpu: worker fractions should fit after voice reservations");
+      Expect(first_worker.labels.at("naim.resource.role") == "gpu-slot",
+             "vllm-voice-single-gpu: vLLM worker should be marked as a GPU slot");
+      const auto scheduling_report = naim::EvaluateSchedulingPolicy(state);
+      Expect(scheduling_report.errors.empty(),
+             "vllm-voice-single-gpu: normalized GPU sharing should satisfy scheduling policy");
+      std::cout << "ok: vllm-voice-single-gpu" << '\n';
+    }
+
+    {
+      const json multi_gpu_voice_plane{
+          {"version", 2},
+          {"plane_name", "multi-gpu-voice-spread"},
+          {"plane_mode", "llm"},
+          {"model",
+           {
+               {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+               {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+               {"served_model_name", "qwen-multi-gpu-voice"},
+           }},
+          {"runtime",
+           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 2}}},
+          {"infer", {{"replicas", 1}}},
+          {"topology",
+           {{"nodes",
+             json::array(
+                 {{{"name", "buildhost"},
+                   {"execution_mode", "mixed"},
+                   {"gpu_memory_mb", {{"0", 24576}, {"1", 24576}}}}})}}},
+          {"worker",
+           {{"assignments",
+             json::array(
+                 {{{"node", "buildhost"}, {"gpu_device", "0"}},
+                  {{"node", "buildhost"}, {"gpu_device", "1"}}})}}},
+          {"features",
+           {{"voice_listener",
+             {{"enabled", true},
+              {"wake_phrase", "Hey Maglev"},
+              {"model",
+               {{"name", "whisper"},
+                {"source", {{"type", "library"}, {"path", "/models/whisper/ggml-base.bin"}}},
+                {"mount_path", "/models/whisper/ggml-base.bin"},
+                {"env", "WHISPER_MODEL_PATH"},
+                {"required", true}}}}},
+            {"voice_maker",
+             {{"enabled", true},
+              {"model",
+               {{"name", "omnivoice-neutral"},
+                {"source", {{"type", "library"}, {"path", "/models/tts/omnivoice-neutral"}}},
+                {"mount_path", "/models/omnivoice"},
+                {"env", "OMNIVOICE_MODEL_PATH"},
+                {"required", true}}}}}}},
+          {"resources",
+           {{"worker",
+             {{"share_mode", "shared"}, {"gpu_fraction", 0.8}, {"memory_cap_mb", 16384}}},
+            {"voice_module",
+             {{"gpu_enabled", true},
+              {"share_mode", "shared"},
+              {"gpu_fraction", 0.2},
+              {"memory_cap_mb", 4096}}},
+            {"voice_maker",
+             {{"gpu_enabled", true},
+              {"share_mode", "shared"},
+              {"gpu_fraction", 0.25},
+              {"memory_cap_mb", 4096}}}}},
+      };
+      const auto state = RenderValid(multi_gpu_voice_plane, "multi-gpu-voice-spread");
+      const auto voice_listener = FindInstance(state, "voice-module-multi-gpu-voice-spread");
+      const auto voice_maker = FindInstance(state, "voice-maker-multi-gpu-voice-spread");
+      Expect(voice_listener.gpu_device.has_value() && voice_maker.gpu_device.has_value(),
+             "multi-gpu-voice-spread: voice workloads should have GPU devices");
+      Expect(*voice_listener.gpu_device != *voice_maker.gpu_device,
+             "multi-gpu-voice-spread: voice workloads should spread to the least-loaded GPU");
+      const auto scheduling_report = naim::EvaluateSchedulingPolicy(state);
+      Expect(scheduling_report.errors.empty(),
+             "multi-gpu-voice-spread: distributed voice sharing should satisfy scheduling policy");
+      std::cout << "ok: multi-gpu-voice-spread" << '\n';
     }
 
     ExpectInvalid(

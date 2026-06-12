@@ -59,9 +59,10 @@ void InferCommandLine::PrintUsage() const {
       << "  naim-inferctl plan-launch [--config <path>]\n"
       << "  naim-inferctl doctor [--config <path>] [--checks <csv>]\n"
       << "  naim-inferctl bootstrap-dry-run [--config <path>] [--profile <name>] [--profiles <path>] [--apply]\n"
-      << "  naim-inferctl container-boot [--config <path>] [--backend <auto|embedded|llama|llama-rpc-head>]\n"
+      << "  naim-inferctl container-boot [--config <path>] [--backend <auto|embedded|llama|llama-rpc-head|vllm>]\n"
       << "  naim-inferctl launch-embedded-runtime [--config <path>]\n"
-      << "  naim-inferctl launch-runtime [--config <path>] [--backend <auto|embedded|llama|llama-rpc-head>]\n"
+      << "  naim-inferctl launch-runtime [--config <path>] [--backend <auto|embedded|llama|llama-rpc-head|vllm>]\n"
+      << "  naim-inferctl vllm-worker\n"
       << "  naim-inferctl probe-url <url>\n";
 }
 

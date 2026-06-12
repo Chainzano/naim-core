@@ -35,6 +35,10 @@ std::string DesiredStateSqliteCodec::SerializeInferenceSettings(
       {"max_num_seqs", settings.max_num_seqs},
       {"gpu_memory_utilization", settings.gpu_memory_utilization},
       {"enforce_eager", settings.enforce_eager},
+      {"dtype", settings.dtype},
+      {"quantization", settings.quantization},
+      {"kv_cache_dtype", settings.kv_cache_dtype},
+      {"trust_remote_code", settings.trust_remote_code},
       {"gguf_cache_dir", settings.gguf_cache_dir},
       {"infer_log_dir", settings.infer_log_dir},
       {"llama_port", settings.llama_port},
@@ -306,6 +310,11 @@ InferenceRuntimeSettings DesiredStateSqliteCodec::DeserializeInferenceSettings(
   settings.gpu_memory_utilization =
       value.value("gpu_memory_utilization", settings.gpu_memory_utilization);
   settings.enforce_eager = value.value("enforce_eager", settings.enforce_eager);
+  settings.dtype = value.value("dtype", settings.dtype);
+  settings.quantization = value.value("quantization", settings.quantization);
+  settings.kv_cache_dtype = value.value("kv_cache_dtype", settings.kv_cache_dtype);
+  settings.trust_remote_code =
+      value.value("trust_remote_code", settings.trust_remote_code);
   settings.gguf_cache_dir =
       value.value("gguf_cache_dir", value.value("model_cache_dir", settings.gguf_cache_dir));
   settings.infer_log_dir =

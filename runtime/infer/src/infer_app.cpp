@@ -15,6 +15,7 @@
 #include "runtime/llama_library_engine.h"
 #include "runtime/llama_rpc_runtime.h"
 #include "runtime/local_runtime.h"
+#include "runtime/vllm_runtime.h"
 #include "naim/runtime/model_adapter.h"
 #include "naim/runtime/runtime_status.h"
 
@@ -68,6 +69,7 @@ using InferCommandLineOptions = naim::infer::InferCommandLineOptions;
 using LlamaLibraryEngine = naim::infer::LlamaLibraryEngine;
 using LlamaRpcRuntime = naim::infer::LlamaRpcRuntime;
 using RuntimeConfig = naim::infer::RuntimeConfig;
+using VllmRuntime = naim::infer::VllmRuntime;
 using RuntimeProfile = naim::infer::control_support::RuntimeProfile;
 using HttpRequest = naim::infer::HttpRequest;
 using LocalRuntime = naim::infer::LocalRuntime;
@@ -304,9 +306,20 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
   config.api_port = inference.value("api_port", config.api_port);
   config.llama_port = Require<int>(inference, "llama_port", "inference");
   config.max_model_len = inference.value("max_model_len", config.max_model_len);
+  config.tensor_parallel_size =
+      inference.value("tensor_parallel_size", config.tensor_parallel_size);
+  config.pipeline_parallel_size =
+      inference.value("pipeline_parallel_size", config.pipeline_parallel_size);
   config.max_num_seqs = inference.value("max_num_seqs", config.max_num_seqs);
   config.gpu_memory_utilization =
       inference.value("gpu_memory_utilization", config.gpu_memory_utilization);
+  config.enforce_eager = inference.value("enforce_eager", config.enforce_eager);
+  config.dtype = inference.value("dtype", config.dtype);
+  config.quantization = inference.value("quantization", config.quantization);
+  config.kv_cache_dtype =
+      inference.value("kv_cache_dtype", config.kv_cache_dtype);
+  config.trust_remote_code =
+      inference.value("trust_remote_code", config.trust_remote_code);
   config.llama_ctx_size = inference.value("llama_ctx_size", config.llama_ctx_size);
   config.llama_threads = inference.value("llama_threads", config.llama_threads);
   config.llama_gpu_layers = inference.value("llama_gpu_layers", config.llama_gpu_layers);
@@ -1419,6 +1432,20 @@ int LaunchLlamaRpcHeadRuntime(
   return runtime.Run();
 }
 
+int LaunchVllmRuntime(const RuntimeConfig& config, InferSignalService& signal_service) {
+  VllmRuntime runtime(config, UtcNowIso(), signal_service);
+  return runtime.Run();
+}
+
+int RunVllmWorkerSlot(InferSignalService& signal_service) {
+  signal_service.RegisterHandlers();
+  TouchReadyFile();
+  while (!signal_service.StopRequested()) {
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+  }
+  return 0;
+}
+
 int LaunchRuntime(
     const RuntimeConfig& config,
     const std::string& requested_backend,
@@ -1432,12 +1459,18 @@ int LaunchRuntime(
   if (requested_backend == "llama-rpc-head") {
     return LaunchLlamaRpcHeadRuntime(config, signal_service);
   }
+  if (requested_backend == "vllm") {
+    return LaunchVllmRuntime(config, signal_service);
+  }
   if (requested_backend != "auto") {
     Throw("unsupported backend: " + requested_backend);
   }
   if (config.runtime_engine == "llama.cpp" &&
       config.distributed_backend == "llama_rpc") {
     return LaunchLlamaRpcHeadRuntime(config, signal_service);
+  }
+  if (config.runtime_engine == "vllm") {
+    return LaunchVllmRuntime(config, signal_service);
   }
   const json active_model = LoadActiveModel(config);
   if (active_model.empty()) {
@@ -1582,6 +1615,9 @@ int InferApp::Run() {
     if (args.command == "list-profiles") {
       cli_output_support::PrintListProfiles(LoadProfiles(args.profiles_path));
       return 0;
+    }
+    if (args.command == "vllm-worker") {
+      return RunVllmWorkerSlot(signal_service);
     }
 
     const RuntimeConfig config = LoadRuntimeConfig(args.config_path);

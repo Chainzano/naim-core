@@ -1,6 +1,7 @@
 #include "naim/state/desired_state_v2_renderer.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -50,6 +51,9 @@ constexpr double kDefaultVoiceModuleGpuFraction = 0.2;
 constexpr int kDefaultVoiceModuleGpuPriority = 50;
 constexpr double kDefaultVoiceMakerGpuFraction = 0.25;
 constexpr int kDefaultVoiceMakerGpuPriority = 45;
+constexpr double kGpuFractionEpsilon = 1e-9;
+constexpr double kVllmSharedGpuSafetyFraction = 0.05;
+constexpr double kMinimumWorkerGpuFraction = 0.01;
 constexpr std::string_view kTurboQuantDefaultCacheTypeK = "turbo4";
 constexpr std::string_view kTurboQuantDefaultCacheTypeV = "turbo4";
 
@@ -87,6 +91,17 @@ struct VoiceGpuHost {
   std::string first_worker_name;
 };
 
+bool IsGpuSchedulingConsumer(InstanceRole role) {
+  return role == InstanceRole::Worker ||
+         role == InstanceRole::VoiceModule ||
+         role == InstanceRole::VoiceMaker;
+}
+
+bool IsSpecializedGpuConsumer(InstanceRole role) {
+  return role == InstanceRole::VoiceModule ||
+         role == InstanceRole::VoiceMaker;
+}
+
 std::optional<VoiceGpuHost> SelectVoiceGpuHost(const DesiredState& state) {
   std::map<std::pair<std::string, std::string>, VoiceGpuHost> hosts;
   for (const auto& instance : state.instances) {
@@ -103,6 +118,19 @@ std::optional<VoiceGpuHost> SelectVoiceGpuHost(const DesiredState& state) {
     host.allocated_fraction += instance.gpu_fraction;
     host.allocated_memory_cap_mb += instance.memory_cap_mb.value_or(0);
   }
+  for (const auto& instance : state.instances) {
+    if (!IsSpecializedGpuConsumer(instance.role) ||
+        !instance.gpu_device.has_value() ||
+        instance.gpu_device->empty()) {
+      continue;
+    }
+    const auto host_it = hosts.find({instance.node_name, *instance.gpu_device});
+    if (host_it == hosts.end()) {
+      continue;
+    }
+    host_it->second.allocated_fraction += instance.gpu_fraction;
+    host_it->second.allocated_memory_cap_mb += instance.memory_cap_mb.value_or(0);
+  }
 
   std::optional<VoiceGpuHost> best;
   for (const auto& [_, host] : hosts) {
@@ -118,6 +146,24 @@ std::optional<VoiceGpuHost> SelectVoiceGpuHost(const DesiredState& state) {
     }
   }
   return best;
+}
+
+std::optional<int> GpuMemoryCapacityMb(
+    const DesiredState& state,
+    const std::string& node_name,
+    const std::string& gpu_device) {
+  const auto node_it = std::find_if(
+      state.nodes.begin(),
+      state.nodes.end(),
+      [&](const NodeInventory& node) { return node.name == node_name; });
+  if (node_it == state.nodes.end()) {
+    return std::nullopt;
+  }
+  const auto memory_it = node_it->gpu_memory_mb.find(gpu_device);
+  if (memory_it == node_it->gpu_memory_mb.end()) {
+    return std::nullopt;
+  }
+  return memory_it->second;
 }
 
 }  // namespace
@@ -232,6 +278,7 @@ DesiredState DesiredStateV2Renderer::RenderState() {
   RenderInteraction();
   RenderRuntime();
   RenderNodeTopology();
+  NormalizeVllmParallelismWithTopology();
   RenderWorkerGroup();
   RenderSharedDisk();
   RenderInferInstance();
@@ -242,6 +289,7 @@ DesiredState DesiredStateV2Renderer::RenderState() {
   RenderInteractionInstance();
   RenderVoiceModuleInstance();
   RenderVoiceMakerInstance();
+  NormalizeGpuResourceSharing();
   return state_;
 }
 
@@ -625,7 +673,7 @@ void DesiredStateV2Renderer::RenderRuntime() {
   state_.inference.distributed_backend = runtime_json.value(
       "distributed_backend",
       state_.inference.runtime_engine == "llama.cpp" ? std::string("llama_rpc")
-                                                     : std::string("local"));
+                                                     : std::string("mp"));
   state_.inference.worker_selection_policy = "prefer-free-then-share";
   state_.inference.net_if = "eth0";
   state_.inference.models_root = "/naim/shared/models";
@@ -645,6 +693,15 @@ void DesiredStateV2Renderer::RenderRuntime() {
       runtime_json.value("pipeline_parallel_size", state_.inference.pipeline_parallel_size);
   state_.inference.enforce_eager =
       runtime_json.value("enforce_eager", state_.inference.enforce_eager);
+  state_.inference.dtype =
+      runtime_json.value("dtype", state_.inference.dtype);
+  if (runtime_json.contains("quantization") && !runtime_json.at("quantization").is_null()) {
+    state_.inference.quantization = runtime_json.at("quantization").get<std::string>();
+  }
+  state_.inference.kv_cache_dtype =
+      runtime_json.value("kv_cache_dtype", state_.inference.kv_cache_dtype);
+  state_.inference.trust_remote_code =
+      runtime_json.value("trust_remote_code", state_.inference.trust_remote_code);
 
   const nlohmann::json network_json =
       value_.contains("network") && value_.at("network").is_object() ? value_.at("network")
@@ -749,7 +806,10 @@ void DesiredStateV2Renderer::RenderInferInstance() {
     infer.role = InstanceRole::Infer;
     infer.plane_name = state_.plane_name;
     infer.node_name = ResolveInferNodeName(infer_index);
-    infer.image = infer_json_.value("image", std::string("naim/infer-runtime:dev"));
+    infer.image = infer_json_.value(
+        "image",
+        state_.inference.runtime_engine == "vllm" ? std::string("naim/vllm-runtime:dev")
+                                                  : std::string("naim/infer-runtime:dev"));
     infer.command =
         BuildCommandFromStartSpec(infer_json_.value("start", nlohmann::json::object()),
                                   "/runtime/bin/naim-inferctl container-boot");
@@ -844,10 +904,17 @@ void DesiredStateV2Renderer::RenderWorkerInstances() {
     worker.plane_name = state_.plane_name;
     worker.node_name = ResolveWorkerNodeName(worker_index);
     worker.gpu_device = ResolveWorkerGpuDevice(worker_index);
-    worker.image = worker_json_.value("image", std::string("naim/worker-runtime:dev"));
+    worker.image = worker_json_.value(
+        "image",
+        state_.inference.runtime_engine == "vllm" ? std::string("naim/vllm-runtime:dev")
+                                                  : std::string("naim/worker-runtime:dev"));
+    const std::string default_worker_command =
+        state_.inference.runtime_engine == "vllm"
+            ? std::string("/runtime/bin/naim-inferctl vllm-worker")
+            : std::string("/runtime/bin/naim-workerd");
     worker.command =
         BuildCommandFromStartSpec(worker_json_.value("start", nlohmann::json::object()),
-                                  "/runtime/bin/naim-workerd");
+                                  default_worker_command);
     worker.private_disk_name = worker.name + "-private";
     worker.shared_disk_name = state_.plane_shared_disk_name;
     worker.placement_mode =
@@ -880,6 +947,12 @@ void DesiredStateV2Renderer::RenderWorkerInstances() {
       worker.environment["NAIM_WORKER_RPC_HOST"] = "0.0.0.0";
       worker.environment["NAIM_WORKER_RPC_ENDPOINT"] =
           worker.name + ":" + std::to_string(rpc_port);
+    } else if (state_.inference.runtime_engine == "vllm" &&
+               state_.inference.distributed_backend == "ray") {
+      worker.environment["NAIM_VLLM_RAY_ADDRESS"] =
+          BuildInferInstanceName() + ":" + std::to_string(state_.inference.rendezvous_port);
+      worker.environment["NAIM_VLLM_RAY_PORT"] =
+          std::to_string(state_.inference.rendezvous_port);
     }
     if (worker_json_.contains("env") && worker_json_.at("env").is_object()) {
       const auto custom_env = worker_json_.at("env").get<std::map<std::string, std::string>>();
@@ -892,6 +965,9 @@ void DesiredStateV2Renderer::RenderWorkerInstances() {
         {"naim.role", "worker"},
         {"naim.node", worker.node_name},
     };
+    if (state_.inference.runtime_engine == "vllm") {
+      worker.labels["naim.resource.role"] = "gpu-slot";
+    }
     if (worker_json_.contains("publish") && worker_json_.at("publish").is_array()) {
       for (const auto& port_json : worker_json_.at("publish")) {
         worker.published_ports.push_back(PublishedPort{
@@ -903,13 +979,17 @@ void DesiredStateV2Renderer::RenderWorkerInstances() {
     }
     state_.instances.push_back(worker);
 
-    if (state_.inference.distributed_backend == "llama_rpc") {
+    if (state_.inference.distributed_backend == "llama_rpc" ||
+        state_.inference.runtime_engine == "vllm") {
       WorkerGroupMemberSpec member;
       member.name = worker.name;
       member.infer_instance_name = InferInstanceNameForWorker(worker_index);
       member.node_name = worker.node_name;
       member.gpu_device = worker.gpu_device.value_or("");
-      member.rpc_port = std::stoi(worker.environment.at("NAIM_WORKER_RPC_PORT"));
+      member.rpc_port =
+          state_.inference.distributed_backend == "llama_rpc"
+              ? std::stoi(worker.environment.at("NAIM_WORKER_RPC_PORT"))
+              : 0;
       member.rank = worker_index;
       member.replica_group_id = member.infer_instance_name.empty() ? worker.name : member.infer_instance_name;
       const int replica_groups = std::max(1, InferReplicaCount());
@@ -1733,6 +1813,25 @@ std::optional<std::string> DesiredStateV2Renderer::ResolveWorkerGpuDevice(int wo
   return std::nullopt;
 }
 
+std::vector<std::pair<std::string, std::string>> DesiredStateV2Renderer::ResolveWorkerGpuSlots()
+    const {
+  std::vector<std::pair<std::string, std::string>> slots;
+  for (int worker_index = 0; worker_index < WorkerCount(); ++worker_index) {
+    const auto gpu_device = ResolveWorkerGpuDevice(worker_index);
+    if (!gpu_device.has_value() || gpu_device->empty()) {
+      continue;
+    }
+    const std::pair<std::string, std::string> slot{
+        ResolveWorkerNodeName(worker_index),
+        *gpu_device,
+    };
+    if (std::find(slots.begin(), slots.end(), slot) == slots.end()) {
+      slots.push_back(slot);
+    }
+  }
+  return slots;
+}
+
 std::optional<std::string> DesiredStateV2Renderer::ResolveLegacyServiceNodeName(
     const nlohmann::json& service_json,
     const char* service_name) const {
@@ -2021,6 +2120,9 @@ int DesiredStateV2Renderer::BuildVoiceMakerHostPort() const {
 }
 
 std::string DesiredStateV2Renderer::DefaultInferRuntimeBackend() const {
+  if (state_.inference.runtime_engine == "vllm") {
+    return "vllm";
+  }
   if (state_.inference.runtime_engine == "llama.cpp" &&
       state_.inference.distributed_backend == "llama_rpc") {
     return "llama-rpc-head";
@@ -2029,11 +2131,162 @@ std::string DesiredStateV2Renderer::DefaultInferRuntimeBackend() const {
 }
 
 std::string DesiredStateV2Renderer::DefaultWorkerBootMode() const {
+  if (state_.inference.runtime_engine == "vllm") {
+    return state_.inference.distributed_backend == "ray" ? "vllm-ray" : "vllm-slot";
+  }
   if (state_.inference.runtime_engine == "llama.cpp" &&
       state_.inference.distributed_backend == "llama_rpc") {
     return "llama-rpc";
   }
   return "llama-idle";
+}
+
+void DesiredStateV2Renderer::NormalizeVllmParallelismWithTopology() {
+  if (state_.inference.runtime_engine != "vllm") {
+    return;
+  }
+
+  const auto slots = ResolveWorkerGpuSlots();
+  if (slots.empty()) {
+    return;
+  }
+
+  const int unique_gpu_slots = static_cast<int>(slots.size());
+  if (state_.inference.pipeline_parallel_size > unique_gpu_slots) {
+    state_.inference.pipeline_parallel_size = unique_gpu_slots;
+  }
+  const int pipeline_parallel_size =
+      std::max(1, state_.inference.pipeline_parallel_size);
+  const int max_tensor_parallel_size =
+      std::max(1, unique_gpu_slots / pipeline_parallel_size);
+  if (state_.inference.tensor_parallel_size > max_tensor_parallel_size) {
+    state_.inference.tensor_parallel_size = max_tensor_parallel_size;
+  }
+}
+
+void DesiredStateV2Renderer::NormalizeGpuResourceSharing() {
+  struct Group {
+    std::vector<std::size_t> worker_indices;
+    std::vector<std::size_t> specialized_indices;
+  };
+
+  std::map<std::pair<std::string, std::string>, Group> groups;
+  for (std::size_t index = 0; index < state_.instances.size(); ++index) {
+    const auto& instance = state_.instances[index];
+    if (!IsGpuSchedulingConsumer(instance.role) ||
+        !instance.gpu_device.has_value() ||
+        instance.gpu_device->empty()) {
+      continue;
+    }
+    auto& group = groups[{instance.node_name, *instance.gpu_device}];
+    if (instance.role == InstanceRole::Worker) {
+      group.worker_indices.push_back(index);
+    } else if (IsSpecializedGpuConsumer(instance.role)) {
+      group.specialized_indices.push_back(index);
+    }
+  }
+
+  double vllm_gpu_memory_utilization_cap = 1.0;
+  for (const auto& [key, group] : groups) {
+    const auto& [node_name, gpu_device] = key;
+    double specialized_fraction = 0.0;
+    int specialized_memory_cap_mb = 0;
+    for (const std::size_t index : group.specialized_indices) {
+      const auto& instance = state_.instances[index];
+      specialized_fraction += instance.gpu_fraction;
+      specialized_memory_cap_mb += instance.memory_cap_mb.value_or(0);
+    }
+
+    if (specialized_fraction > kGpuFractionEpsilon &&
+        state_.inference.runtime_engine == "vllm") {
+      const double cap =
+          std::max(0.1, 1.0 - specialized_fraction - kVllmSharedGpuSafetyFraction);
+      vllm_gpu_memory_utilization_cap =
+          std::min(vllm_gpu_memory_utilization_cap, cap);
+    }
+
+    const bool needs_soft_share =
+        group.worker_indices.size() + group.specialized_indices.size() > 1 ||
+        specialized_fraction > kGpuFractionEpsilon;
+    if (!needs_soft_share || group.worker_indices.empty()) {
+      continue;
+    }
+
+    double worker_fraction_total = 0.0;
+    for (const std::size_t index : group.worker_indices) {
+      worker_fraction_total += state_.instances[index].gpu_fraction;
+    }
+    const double available_worker_fraction =
+        std::max(0.0, 1.0 - specialized_fraction);
+    const bool worker_fraction_exceeds_budget =
+        worker_fraction_total > available_worker_fraction + kGpuFractionEpsilon;
+
+    for (const std::size_t index : group.worker_indices) {
+      auto& worker = state_.instances[index];
+      if (needs_soft_share) {
+        worker.share_mode = GpuShareMode::Shared;
+      }
+      if (worker_fraction_exceeds_budget ||
+          worker.gpu_fraction <= 0.0 ||
+          worker.share_mode == GpuShareMode::Exclusive) {
+        const double equal_fraction =
+            available_worker_fraction / static_cast<double>(group.worker_indices.size());
+        worker.gpu_fraction =
+            available_worker_fraction >=
+                    kMinimumWorkerGpuFraction * static_cast<double>(group.worker_indices.size())
+                ? std::max(kMinimumWorkerGpuFraction, equal_fraction)
+                : equal_fraction;
+      }
+    }
+
+    const auto capacity_mb = GpuMemoryCapacityMb(state_, node_name, gpu_device);
+    if (!capacity_mb.has_value()) {
+      continue;
+    }
+    const int available_worker_memory_mb =
+        std::max(0, *capacity_mb - specialized_memory_cap_mb);
+    int worker_memory_total_mb = 0;
+    bool missing_worker_memory_cap = false;
+    for (const std::size_t index : group.worker_indices) {
+      const auto& worker = state_.instances[index];
+      if (worker.memory_cap_mb.has_value()) {
+        worker_memory_total_mb += *worker.memory_cap_mb;
+      } else {
+        missing_worker_memory_cap = true;
+      }
+    }
+    if (missing_worker_memory_cap ||
+        worker_memory_total_mb > available_worker_memory_mb) {
+      const int worker_memory_cap_mb =
+          available_worker_memory_mb / static_cast<int>(group.worker_indices.size());
+      for (const std::size_t index : group.worker_indices) {
+        state_.instances[index].memory_cap_mb = std::max(1, worker_memory_cap_mb);
+      }
+    }
+  }
+
+  if (state_.inference.runtime_engine == "vllm" &&
+      state_.inference.gpu_memory_utilization > vllm_gpu_memory_utilization_cap) {
+    state_.inference.gpu_memory_utilization = vllm_gpu_memory_utilization_cap;
+  }
+
+  for (auto& member : state_.worker_group.members) {
+    const auto instance_it = std::find_if(
+        state_.instances.begin(),
+        state_.instances.end(),
+        [&](const InstanceSpec& instance) {
+          return instance.role == InstanceRole::Worker &&
+                 instance.name == member.name;
+        });
+    if (instance_it == state_.instances.end()) {
+      continue;
+    }
+    member.gpu_fraction = instance_it->gpu_fraction;
+    member.share_mode = instance_it->share_mode;
+    member.priority = instance_it->priority;
+    member.preemptible = instance_it->preemptible;
+    member.memory_cap_mb = instance_it->memory_cap_mb;
+  }
 }
 
 void DesiredStateV2Renderer::NormalizeInferenceSettings() {
@@ -2043,7 +2296,11 @@ void DesiredStateV2Renderer::NormalizeInferenceSettings() {
   }
   if (settings.distributed_backend.empty()) {
     settings.distributed_backend =
-        settings.runtime_engine == "llama.cpp" ? "llama_rpc" : "local";
+        settings.runtime_engine == "llama.cpp" ? "llama_rpc" : "mp";
+  }
+  if (settings.runtime_engine == "vllm" && settings.kv_cache_dtype == "auto" &&
+      state_.turboquant.has_value() && state_.turboquant->enabled) {
+    settings.kv_cache_dtype = "fp8";
   }
   if (settings.data_parallel_mode.empty()) {
     settings.data_parallel_mode = kDataParallelModeOff;

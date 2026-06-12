@@ -369,6 +369,18 @@ void DesiredStateV2Projector::ProjectRuntime() {
   if (state_.inference.enforce_eager) {
     runtime["enforce_eager"] = true;
   }
+  if (state_.inference.dtype != "auto") {
+    runtime["dtype"] = state_.inference.dtype;
+  }
+  if (!state_.inference.quantization.empty()) {
+    runtime["quantization"] = state_.inference.quantization;
+  }
+  if (state_.inference.kv_cache_dtype != "auto") {
+    runtime["kv_cache_dtype"] = state_.inference.kv_cache_dtype;
+  }
+  if (state_.inference.trust_remote_code) {
+    runtime["trust_remote_code"] = true;
+  }
   value_["runtime"] = std::move(runtime);
 }
 

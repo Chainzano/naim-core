@@ -29,8 +29,15 @@ struct RuntimeConfig {
   int api_port = 8000;
   int llama_port = 8000;
   int max_model_len = 8192;
+  int tensor_parallel_size = 1;
+  int pipeline_parallel_size = 1;
   int max_num_seqs = 16;
   double gpu_memory_utilization = 0.9;
+  bool enforce_eager = false;
+  std::string dtype = "auto";
+  std::string quantization;
+  std::string kv_cache_dtype = "auto";
+  bool trust_remote_code = false;
   int llama_ctx_size = 8192;
   int llama_threads = 8;
   int llama_gpu_layers = 99;
