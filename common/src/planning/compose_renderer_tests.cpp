@@ -122,6 +122,27 @@ int compose_renderer_tests() {
     assigned_gpu != worker_it->environment.end() && assigned_gpu->second == "0",
     "planner should preserve assigned host gpu through NAIM_GPU_DEVICE");
 
+  auto vllm_state = naim::BuildDemoState();
+  vllm_state.inference.runtime_engine = "vllm";
+  vllm_state.inference.distributed_backend = "mp";
+  vllm_state.inference.tensor_parallel_size = 1;
+  const auto vllm_plans = naim::BuildNodeComposePlans(vllm_state);
+  const auto vllm_infer_it = std::find_if(
+    vllm_plans.front().services.begin(),
+    vllm_plans.front().services.end(),
+    [](const naim::ComposeService& compose_service) {
+      return compose_service.name == "infer-main";
+    });
+  Expect(vllm_infer_it != vllm_plans.front().services.end(),
+         "planner should include infer service in vllm compose plan");
+  Expect(vllm_infer_it->gpu_devices.size() == 1 && vllm_infer_it->gpu_devices.front() == "0",
+         "planner should inherit local worker gpu devices for vllm infer");
+  const auto vllm_visible_devices = vllm_infer_it->environment.find("NVIDIA_VISIBLE_DEVICES");
+  Expect(
+    vllm_visible_devices != vllm_infer_it->environment.end() &&
+      vllm_visible_devices->second == "0",
+    "planner should expose vllm inherited gpu devices through NVIDIA_VISIBLE_DEVICES");
+
 #if defined(_WIN32)
   _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "");
 #else

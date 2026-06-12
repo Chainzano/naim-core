@@ -74,6 +74,8 @@ int hostd_bootstrap_active_model_support_tests() {
   fs::create_directories(temp_root / "shared");
 
   auto state = BuildState((temp_root / "shared").string());
+  state.interaction = naim::InteractionSettings{};
+  state.interaction->thinking_enabled = false;
   support.WriteBootstrapActiveModel(
     state,
     "node-a",
@@ -87,6 +89,10 @@ int hostd_bootstrap_active_model_support_tests() {
     contents.find("\"runtime_model_path\": \"/workspace/shared/models/gguf/model.gguf\"") !=
       std::string::npos,
     "WriteBootstrapActiveModel should store runtime model path");
+  Expect(
+    contents.find("\"--reasoning\"") != std::string::npos &&
+      contents.find("\"off\"") != std::string::npos,
+    "WriteBootstrapActiveModel should disable runtime thinking when interaction thinking is off");
   Expect(
     support.ActiveModelPathForNode(state, "node-a") == active_model_path.string(),
     "ActiveModelPathForNode should resolve control file location");

@@ -118,10 +118,12 @@ run_as_invoking_user() {
       DOCKER_HOST="${DOCKER_HOST:-}" \
       VCPKG_ROOT="${VCPKG_ROOT:-}" \
       XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
+      NAIM_BUILD_JOBS="${NAIM_BUILD_JOBS:-}" \
       NAIM_ENABLE_CUDA="${NAIM_ENABLE_CUDA:-}" \
       NAIM_CUDA_NATIVE="${NAIM_CUDA_NATIVE:-}" \
       NAIM_CUDA_ARCHITECTURES="${NAIM_CUDA_ARCHITECTURES:-}" \
       NAIM_CUDA_NVCC_JOBS="${NAIM_CUDA_NVCC_JOBS:-}" \
+      NAIM_RUNTIME_BUILD_TYPE="${NAIM_RUNTIME_BUILD_TYPE:-}" \
       "$@"
     return
   fi
@@ -319,6 +321,7 @@ if [[ "${skip_image_build}" != "yes" ]]; then
   if [[ "${with_web_ui}" != "yes" ]]; then
     image_build_args+=(--skip-web-ui)
   fi
+  export NAIM_RUNTIME_BUILD_TYPE="${build_type}"
   run_as_invoking_user "${script_dir}/build-runtime-images.sh" "${image_build_args[@]}"
 fi
 

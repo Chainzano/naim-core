@@ -28,6 +28,33 @@ bool IsSupportedTurboQuantCacheType(const std::string& value) {
   return kSupportedTypes.find(value) != kSupportedTypes.end();
 }
 
+bool IsSupportedRuntimeEngine(const std::string& value) {
+  return value == "llama.cpp" || value == "vllm";
+}
+
+bool IsSupportedDistributedBackend(
+    const std::string& engine,
+    const std::string& distributed_backend) {
+  if (engine == "llama.cpp") {
+    return distributed_backend == "llama_rpc";
+  }
+  if (engine == "vllm") {
+    return distributed_backend == "mp" || distributed_backend == "ray" ||
+           distributed_backend == "local";
+  }
+  return false;
+}
+
+bool IsSupportedVllmKvCacheDtype(const std::string& value) {
+  static const std::set<std::string> kSupportedTypes = {
+      "auto",
+      "fp8",
+      "fp8_e4m3",
+      "fp8_e5m2",
+  };
+  return kSupportedTypes.find(value) != kSupportedTypes.end();
+}
+
 std::optional<std::string> PlacementExecutionNodeName(const nlohmann::json& placement) {
   const std::string execution_node = placement.value("execution_node", std::string{});
   const std::string legacy_primary_node = placement.value("primary_node", std::string{});
@@ -479,10 +506,14 @@ void DesiredStateV2Validator::ValidateFeatures() const {
       const std::string distributed_backend =
           runtime.value("distributed_backend", engine == "llama.cpp" ? std::string("llama_rpc")
                                                                       : std::string("local"));
-      if (plane_mode != "llm" || engine != "llama.cpp" || distributed_backend != "llama_rpc") {
+      const bool llama_turboquant =
+          engine == "llama.cpp" && distributed_backend == "llama_rpc";
+      const bool vllm_turboquant = engine == "vllm";
+      if (plane_mode != "llm" || (!llama_turboquant && !vllm_turboquant)) {
         throw std::runtime_error(
             "desired-state v2 features.turboquant requires plane_mode=llm with "
-            "runtime.engine=llama.cpp and runtime.distributed_backend=llama_rpc");
+            "runtime.engine=llama.cpp/runtime.distributed_backend=llama_rpc or "
+            "runtime.engine=vllm");
       }
       const std::string cache_type_k = turboquant.value(
           "cache_type_k",
@@ -634,19 +665,19 @@ void DesiredStateV2Validator::ValidateRuntime() const {
   const std::string data_parallel_mode = runtime.value("data_parallel_mode", std::string("off"));
   const std::string distributed_backend =
       runtime.value("distributed_backend", engine == "llama.cpp" ? std::string("llama_rpc")
-                                                                  : std::string("local"));
-  if (plane_mode == "llm" && engine != "llama.cpp") {
+                                                                  : std::string("mp"));
+  if (plane_mode == "llm" && !IsSupportedRuntimeEngine(engine)) {
     throw std::runtime_error(
-        "desired-state v2 llm planes require runtime.engine=llama.cpp");
+        "desired-state v2 runtime.engine must be llama.cpp or vllm");
   }
-  if (plane_mode == "llm" && distributed_backend != "llama_rpc") {
+  if (plane_mode == "llm" && !IsSupportedDistributedBackend(engine, distributed_backend)) {
     throw std::runtime_error(
-        "desired-state v2 llm planes require runtime.distributed_backend=llama_rpc");
+        "desired-state v2 runtime.distributed_backend is not supported for runtime.engine");
   }
   if (data_parallel_mode != "off") {
     throw std::runtime_error(
         "desired-state v2 no longer supports data_parallel_mode; use infer.replicas with "
-        "llama.cpp runtime.distributed_backend=llama_rpc");
+        "llama.cpp/runtime.distributed_backend=llama_rpc or vllm tensor/pipeline parallelism");
   }
   if (runtime.contains("data_parallel_lb_mode")) {
     throw std::runtime_error(
@@ -662,6 +693,49 @@ void DesiredStateV2Validator::ValidateRuntime() const {
       runtime.contains("data_parallel_lb_mode")) {
     throw std::runtime_error(
         "desired-state v2 llama_rpc runtime does not use data_parallel_lb_mode");
+  }
+  if (runtime.contains("tensor_parallel_size") &&
+      (!runtime.at("tensor_parallel_size").is_number_integer() ||
+       runtime.at("tensor_parallel_size").get<int>() <= 0)) {
+    throw std::runtime_error(
+        "desired-state v2 runtime.tensor_parallel_size must be a positive integer");
+  }
+  if (runtime.contains("pipeline_parallel_size") &&
+      (!runtime.at("pipeline_parallel_size").is_number_integer() ||
+       runtime.at("pipeline_parallel_size").get<int>() <= 0)) {
+    throw std::runtime_error(
+        "desired-state v2 runtime.pipeline_parallel_size must be a positive integer");
+  }
+  if (runtime.contains("gpu_memory_utilization")) {
+    if (!runtime.at("gpu_memory_utilization").is_number()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.gpu_memory_utilization must be a number");
+    }
+    const double utilization = runtime.at("gpu_memory_utilization").get<double>();
+    if (utilization <= 0.0 || utilization > 1.0) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.gpu_memory_utilization must be in (0, 1]");
+    }
+  }
+  if (runtime.contains("dtype") && !runtime.at("dtype").is_string()) {
+    throw std::runtime_error("desired-state v2 runtime.dtype must be a string");
+  }
+  if (runtime.contains("quantization") &&
+      !runtime.at("quantization").is_string() &&
+      !runtime.at("quantization").is_null()) {
+    throw std::runtime_error("desired-state v2 runtime.quantization must be a string");
+  }
+  if (runtime.contains("kv_cache_dtype")) {
+    if (!runtime.at("kv_cache_dtype").is_string()) {
+      throw std::runtime_error("desired-state v2 runtime.kv_cache_dtype must be a string");
+    }
+    if (!IsSupportedVllmKvCacheDtype(runtime.at("kv_cache_dtype").get<std::string>())) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.kv_cache_dtype must be auto, fp8, fp8_e4m3, or fp8_e5m2");
+    }
+  }
+  if (runtime.contains("trust_remote_code") && !runtime.at("trust_remote_code").is_boolean()) {
+    throw std::runtime_error("desired-state v2 runtime.trust_remote_code must be a boolean");
   }
 }
 
@@ -786,8 +860,8 @@ void DesiredStateV2Validator::ValidateInfer() const {
   const std::string engine = runtime.value("engine", std::string{});
   const std::string distributed_backend =
       runtime.value("distributed_backend", engine == "llama.cpp" ? std::string("llama_rpc")
-                                                                  : std::string("local"));
-  if (plane_mode == "llm") {
+                                                                  : std::string("mp"));
+  if (plane_mode == "llm" && engine == "llama.cpp") {
     if (!value_.contains("infer") || !value_.at("infer").is_object()) {
       throw std::runtime_error(
           "desired-state v2 llm planes require infer object with replicas");

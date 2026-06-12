@@ -19,6 +19,38 @@ bool NodeSupportsWorkerExecutionMode(const NodeInventory& node) {
   return node.execution_mode != HostExecutionMode::InferOnly;
 }
 
+bool IsGpuSchedulingConsumer(InstanceRole role) {
+  return role == InstanceRole::Worker ||
+         role == InstanceRole::VoiceModule ||
+         role == InstanceRole::VoiceMaker;
+}
+
+std::string GpuConsumerKind(InstanceRole role) {
+  switch (role) {
+    case InstanceRole::Worker:
+      return "worker";
+    case InstanceRole::VoiceModule:
+      return "voice-module";
+    case InstanceRole::VoiceMaker:
+      return "voice-maker";
+    case InstanceRole::Infer:
+      return "infer";
+    case InstanceRole::App:
+      return "app";
+    case InstanceRole::Skills:
+      return "skills";
+    case InstanceRole::Browsing:
+      return "browsing";
+    case InstanceRole::Interaction:
+      return "interaction";
+  }
+  return "instance";
+}
+
+std::string GpuConsumerLabel(const InstanceSpec& instance) {
+  return GpuConsumerKind(instance.role) + " '" + instance.name + "'";
+}
+
 std::string EffectiveWorkerSelectionPolicy(const DesiredState& state) {
   if (!state.worker_group.worker_selection_policy.empty()) {
     return state.worker_group.worker_selection_policy;
@@ -61,6 +93,7 @@ struct AllocationAccumulator {
 
 struct WorkerAllocationRecord {
   std::string worker_name;
+  InstanceRole role = InstanceRole::Worker;
   std::string node_name;
   std::string gpu_device;
   GpuShareMode share_mode = GpuShareMode::Exclusive;
@@ -81,10 +114,10 @@ struct VictimSelection {
 std::string PreemptionReason(const AllocationAccumulator& allocation) {
   if (!allocation.best_effort_worker_names.empty() &&
       (!allocation.exclusive_worker_names.empty() || !allocation.shared_worker_names.empty())) {
-    return "protect guaranteed workers before best-effort workers on the same GPU";
+    return "protect guaranteed GPU consumers before best-effort GPU consumers on the same GPU";
   }
   if (allocation.worker_names.size() > 1) {
-    return "reduce soft-share pressure by evicting the lowest-priority best-effort workers first";
+    return "reduce soft-share pressure by evicting the lowest-priority best-effort GPU consumers first";
   }
   return "free capacity for higher-priority or guaranteed work";
 }
@@ -267,27 +300,28 @@ SchedulingPolicyReport EvaluateSchedulingPolicy(const DesiredState& state) {
   std::vector<WorkerAllocationRecord> worker_records;
 
   for (const auto& instance : state.instances) {
-    if (instance.role != InstanceRole::Worker) {
+    if (!IsGpuSchedulingConsumer(instance.role)) {
       continue;
     }
 
+    const std::string consumer_label = GpuConsumerLabel(instance);
     if (!instance.gpu_device.has_value() || instance.gpu_device->empty()) {
       report.errors.push_back(
-          "worker '" + instance.name +
-          "' must pin gpu_device explicitly; implicit scheduler defaults are not allowed");
+          consumer_label +
+          " must pin gpu_device explicitly; implicit scheduler defaults are not allowed");
       continue;
     }
 
     if (instance.priority < 0) {
       report.errors.push_back(
-          "worker '" + instance.name + "' has invalid priority=" +
+          consumer_label + " has invalid priority=" +
           std::to_string(instance.priority) + "; allowed range is >= 0");
       continue;
     }
 
     if (instance.gpu_fraction <= 0.0 || instance.gpu_fraction > 1.0 + kFractionEpsilon) {
       std::ostringstream message;
-      message << "worker '" << instance.name << "' has invalid gpu_fraction=" << instance.gpu_fraction
+      message << consumer_label << " has invalid gpu_fraction=" << instance.gpu_fraction
               << "; allowed range is (0, 1]";
       report.errors.push_back(message.str());
       continue;
@@ -295,39 +329,39 @@ SchedulingPolicyReport EvaluateSchedulingPolicy(const DesiredState& state) {
 
     if (instance.memory_cap_mb.has_value() && *instance.memory_cap_mb <= 0) {
       report.errors.push_back(
-          "worker '" + instance.name +
-          "' has invalid memory_cap_mb; allowed range is > 0");
+          consumer_label +
+          " has invalid memory_cap_mb; allowed range is > 0");
       continue;
     }
 
     if (instance.share_mode == GpuShareMode::Exclusive &&
         std::abs(instance.gpu_fraction - 1.0) > kFractionEpsilon) {
       std::ostringstream message;
-      message << "worker '" << instance.name
-              << "' uses share_mode=exclusive but gpu_fraction=" << instance.gpu_fraction
-              << "; exclusive workers must reserve the whole GPU";
+      message << consumer_label
+              << " uses share_mode=exclusive but gpu_fraction=" << instance.gpu_fraction
+              << "; exclusive GPU consumers must reserve the whole GPU";
       report.errors.push_back(message.str());
       continue;
     }
 
     if (instance.share_mode == GpuShareMode::BestEffort && !instance.preemptible) {
       report.errors.push_back(
-          "worker '" + instance.name +
-          "' uses share_mode=best-effort but preemptible=false; best-effort workers must be preemptible");
+          consumer_label +
+          " uses share_mode=best-effort but preemptible=false; best-effort GPU consumers must be preemptible");
       continue;
     }
 
     const auto node_it = nodes_by_name.find(instance.node_name);
     if (node_it == nodes_by_name.end()) {
       report.errors.push_back(
-          "worker '" + instance.name + "' references unknown node '" + instance.node_name + "'");
+          consumer_label + " references unknown node '" + instance.node_name + "'");
       continue;
     }
 
     const auto& node = node_it->second;
     if (!NodeSupportsWorkerExecutionMode(node)) {
       report.errors.push_back(
-          "worker '" + instance.name + "' targets node '" + instance.node_name +
+          consumer_label + " targets node '" + instance.node_name +
           "' which is not worker-capable");
       continue;
     }
@@ -336,7 +370,7 @@ SchedulingPolicyReport EvaluateSchedulingPolicy(const DesiredState& state) {
         node_gpu_devices.begin(), node_gpu_devices.end(), *instance.gpu_device);
     if (gpu_it == node_gpu_devices.end()) {
       report.errors.push_back(
-          "worker '" + instance.name + "' pins missing gpu '" + *instance.gpu_device +
+          consumer_label + " pins missing gpu '" + *instance.gpu_device +
           "' on node '" + instance.node_name + "'");
       continue;
     }
@@ -382,6 +416,7 @@ SchedulingPolicyReport EvaluateSchedulingPolicy(const DesiredState& state) {
     worker_records.push_back(
         WorkerAllocationRecord{
             instance.name,
+            instance.role,
             instance.node_name,
             *instance.gpu_device,
             instance.share_mode,
@@ -425,7 +460,7 @@ SchedulingPolicyReport EvaluateSchedulingPolicy(const DesiredState& state) {
     if (!allocation.exclusive_worker_names.empty() && allocation.worker_names.size() > 1) {
       report.errors.push_back(
           "gpu '" + key.second + "' on node '" + key.first +
-          "' mixes share_mode=exclusive with other workers: " +
+          "' mixes share_mode=exclusive with other GPU consumers: " +
           JoinStrings(allocation.worker_names, ","));
     }
 
@@ -433,7 +468,7 @@ SchedulingPolicyReport EvaluateSchedulingPolicy(const DesiredState& state) {
       std::ostringstream message;
       message << "gpu oversubscription on node '" << key.first << "' gpu '" << key.second
               << "': total requested fraction=" << allocation.total_fraction
-              << " by workers " << JoinStrings(allocation.worker_names, ",");
+              << " by GPU consumers " << JoinStrings(allocation.worker_names, ",");
       report.errors.push_back(message.str());
     }
 
@@ -443,7 +478,7 @@ SchedulingPolicyReport EvaluateSchedulingPolicy(const DesiredState& state) {
       message << "gpu memory oversubscription on node '" << key.first << "' gpu '" << key.second
               << "': total requested memory_cap_mb=" << allocation.total_memory_cap_mb
               << " exceeds capacity_mb=" << *allocation.memory_capacity_mb
-              << " by workers " << JoinStrings(allocation.worker_names, ",");
+              << " by GPU consumers " << JoinStrings(allocation.worker_names, ",");
       report.errors.push_back(message.str());
     }
 
@@ -456,7 +491,7 @@ SchedulingPolicyReport EvaluateSchedulingPolicy(const DesiredState& state) {
     if (allocation.worker_names.size() > 1) {
       std::ostringstream message;
       message << "soft-share group on node '" << key.first << "' gpu '" << key.second
-              << "': workers=" << JoinStrings(allocation.worker_names, ",")
+              << "': gpu_consumers=" << JoinStrings(allocation.worker_names, ",")
               << " total_fraction=" << allocation.total_fraction
               << " shared=" << allocation.shared_worker_names.size()
               << " best_effort=" << allocation.best_effort_worker_names.size()
@@ -470,14 +505,14 @@ SchedulingPolicyReport EvaluateSchedulingPolicy(const DesiredState& state) {
     if (allocation.missing_memory_cap && allocation.worker_names.size() > 1) {
       report.warnings.push_back(
           "soft-share group on node '" + key.first + "' gpu '" + key.second +
-          "' is missing memory_cap_mb on one or more workers; memory-aware admission will be incomplete");
+          "' is missing memory_cap_mb on one or more GPU consumers; memory-aware admission will be incomplete");
     }
 
     if (!allocation.best_effort_worker_names.empty() &&
         allocation.highest_guaranteed_priority != std::numeric_limits<int>::min() &&
         allocation.highest_best_effort_priority >= allocation.highest_guaranteed_priority) {
       report.warnings.push_back(
-          "best-effort workers on node '" + key.first + "' gpu '" + key.second +
+          "best-effort GPU consumers on node '" + key.first + "' gpu '" + key.second +
           "' do not have lower priority than the rest of the group");
     }
 
@@ -563,6 +598,9 @@ SchedulingPolicyReport EvaluateSchedulingPolicy(const DesiredState& state) {
   }
 
   for (const auto& worker : worker_records) {
+    if (worker.role != InstanceRole::Worker) {
+      continue;
+    }
     const bool needs_rebalance_hint =
         worker.currently_soft_shared ||
         worker.gpu_fraction < 1.0 - kFractionEpsilon ||
@@ -658,6 +696,9 @@ SchedulingPolicyReport EvaluateSchedulingPolicy(const DesiredState& state) {
   }
 
   for (const auto& worker : worker_records) {
+    if (worker.role != InstanceRole::Worker) {
+      continue;
+    }
     const bool needs_recommendation =
         worker.currently_soft_shared ||
         worker.gpu_fraction < 1.0 - kFractionEpsilon ||
@@ -851,7 +892,7 @@ std::string RenderSchedulingPolicyReport(const SchedulingPolicyReport& report) {
     for (const auto& allocation : report.allocations) {
       out << "  - node=" << allocation.node_name
           << " gpu=" << allocation.gpu_device
-          << " workers=" << JoinStrings(allocation.worker_names, ",")
+          << " gpu_consumers=" << JoinStrings(allocation.worker_names, ",")
           << " exclusive=" << JoinStrings(allocation.exclusive_worker_names, ",")
           << " shared=" << JoinStrings(allocation.shared_worker_names, ",")
           << " best_effort=" << JoinStrings(allocation.best_effort_worker_names, ",")
@@ -874,9 +915,9 @@ std::string RenderSchedulingPolicyReport(const SchedulingPolicyReport& report) {
     for (const auto& capacity : report.capacities) {
       out << "    - node=" << capacity.node_name
           << " gpu=" << capacity.gpu_device
-          << " workers=" << capacity.worker_count
-          << " guaranteed_workers=" << capacity.guaranteed_worker_count
-          << " best_effort_workers=" << capacity.best_effort_worker_count
+          << " gpu_consumers=" << capacity.worker_count
+          << " guaranteed_consumers=" << capacity.guaranteed_worker_count
+          << " best_effort_consumers=" << capacity.best_effort_worker_count
           << " allocated_fraction=" << capacity.allocated_fraction
           << " free_fraction=" << capacity.free_fraction
           << " releasable_best_effort_fraction=" << capacity.releasable_best_effort_fraction

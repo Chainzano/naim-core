@@ -17,10 +17,14 @@ bool UsesLlamaRpcRuntime(const DesiredState& state) {
          state.inference.distributed_backend == "llama_rpc";
 }
 
+bool UsesVllmRuntime(const DesiredState& state) {
+  return state.inference.runtime_engine == "vllm";
+}
+
 std::optional<ComposeVolume> BuildDirectModelCacheVolume(
     const DesiredState& state,
     const InstanceSpec& instance) {
-  if (!UsesLlamaRpcRuntime(state) ||
+  if (!(UsesLlamaRpcRuntime(state) || UsesVllmRuntime(state)) ||
       instance.role == InstanceRole::Browsing ||
       !state.bootstrap_model.has_value() || !state.bootstrap_model->local_path.has_value() ||
       state.bootstrap_model->materialization_mode != "reference") {
@@ -195,6 +199,7 @@ ComposeService BuildComposeService(
   service.command = instance.command;
   service.extra_hosts = DefaultComposeExtraHosts();
   const bool use_llama_rpc = UsesLlamaRpcRuntime(state);
+  const bool use_vllm = UsesVllmRuntime(state);
   for (const auto& dependency : instance.depends_on) {
     const auto dependency_it = std::find_if(
         node_instances.begin(),
@@ -235,7 +240,7 @@ ComposeService BuildComposeService(
     AppendUniquePublishedPort(&service.published_ports, port);
   }
   service.gpu_device = instance.gpu_device;
-  if (use_llama_rpc && instance.role == InstanceRole::Infer) {
+  if ((use_llama_rpc || use_vllm) && instance.role == InstanceRole::Infer) {
     service.gpu_devices = LocalWorkerGpuDevices(node_instances);
     if (!service.gpu_device.has_value() && !service.gpu_devices.empty()) {
       service.gpu_device = service.gpu_devices.front();
@@ -262,7 +267,7 @@ ComposeService BuildComposeService(
         service.gpu_devices.empty() ? *service.gpu_device
                                     : JoinStrings(service.gpu_devices, ",");
     service.security_opts.push_back("apparmor=unconfined");
-  } else if (use_llama_rpc && instance.role == InstanceRole::Infer) {
+  } else if ((use_llama_rpc || use_vllm) && instance.role == InstanceRole::Infer) {
     service.use_nvidia_runtime = true;
     service.environment["NVIDIA_VISIBLE_DEVICES"] = "none";
     service.environment["NVIDIA_DRIVER_CAPABILITIES"] = "compute,utility";

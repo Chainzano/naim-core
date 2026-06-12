@@ -76,12 +76,15 @@ void HostdBootstrapActiveModelSupport::WriteBootstrapActiveModel(
         std::string(kTurboQuantDefaultCacheTypeK));
     active_cache_type_v = state.turboquant->cache_type_v.value_or(
         std::string(kTurboQuantDefaultCacheTypeV));
-    llama_args = {
+    llama_args.insert(llama_args.end(), {
         "--cache-type-k",
         *active_cache_type_k,
         "--cache-type-v",
         *active_cache_type_v,
-    };
+    });
+  }
+  if (state.interaction.has_value() && !state.interaction->thinking_enabled) {
+    llama_args.insert(llama_args.end(), {"--reasoning", "off"});
   }
   json payload{
       {"version", 1},
@@ -99,6 +102,8 @@ void HostdBootstrapActiveModelSupport::WriteBootstrapActiveModel(
   };
   if (!llama_args.empty()) {
     payload["llama_args"] = llama_args;
+  }
+  if (state.turboquant.has_value() && state.turboquant->enabled) {
     payload["turboquant_enabled"] = true;
     payload["active_cache_type_k"] = *active_cache_type_k;
     payload["active_cache_type_v"] = *active_cache_type_v;

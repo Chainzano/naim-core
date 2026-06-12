@@ -222,6 +222,138 @@ int hostd_desired_state_apply_support_tests() {
       stop_phases.end(),
     "stopped empty state should publish stale runtime cleanup progress");
 
+  const fs::path app_model_source = temp_root / "voice-source.bin";
+  const fs::path app_model_target =
+      temp_root / "runtime" / "app-models" / "voice-module" / "model.bin";
+  {
+    std::ofstream source(app_model_source, std::ios::binary | std::ios::trunc);
+    source << "voice-model";
+  }
+  fs::create_directories(app_model_target);
+
+  naim::DesiredState voice_model_state;
+  voice_model_state.plane_name = "voice-model-plane";
+  voice_model_state.plane_shared_disk_name = "voice-model-shared";
+  voice_model_state.control_root = "/naim/shared/control/voice-model-plane";
+  voice_model_state.nodes.push_back({.name = node_name, .platform = "linux"});
+  voice_model_state.disks.push_back(
+      naim::DiskSpec{
+          .name = voice_model_state.plane_shared_disk_name,
+          .kind = naim::DiskKind::PlaneShared,
+          .plane_name = voice_model_state.plane_name,
+          .node_name = node_name,
+          .host_path = (temp_root / "runtime" / "voice-model-shared").string(),
+          .container_path = "/naim/shared",
+          .size_gb = 1,
+      });
+  naim::InstanceSpec voice_instance;
+  voice_instance.name = "voice-module";
+  voice_instance.role = naim::InstanceRole::VoiceModule;
+  voice_instance.plane_name = voice_model_state.plane_name;
+  voice_instance.node_name = node_name;
+  voice_instance.image = "naim/voice-module:dev";
+  voice_instance.command = "/runtime/bin/naim-voice-moduled";
+  voice_instance.shared_disk_name = voice_model_state.plane_shared_disk_name;
+  voice_instance.app_model_mounts.push_back(
+      naim::AppModelMountSpec{
+          .name = "whisper",
+          .source_path = app_model_source.string(),
+          .source_paths = {app_model_source.string()},
+          .host_path = app_model_target.string(),
+          .mount_path = "/models/whisper/model.bin",
+          .env_var = "WHISPER_MODEL_PATH",
+      });
+  voice_model_state.instances.push_back(std::move(voice_instance));
+
+  support.ApplyDesiredNodeState(
+    voice_model_state,
+    artifacts_root,
+    storage_root,
+    runtime_root,
+    state_root,
+    naim::hostd::ComposeMode::Skip,
+    "test-voice-app-model",
+    9,
+    44,
+    nullptr,
+    {});
+  Expect(
+    fs::is_regular_file(app_model_target),
+    "app model materialization should replace stale directories for voice-module instances");
+  {
+    std::ifstream target(app_model_target, std::ios::binary);
+    std::string contents;
+    std::getline(target, contents);
+    Expect(
+      contents == "voice-model",
+      "app model materialization should copy source bytes for non-app instances");
+  }
+
+  const fs::path directory_model_source = temp_root / "voice-maker-source";
+  const fs::path directory_model_target =
+      temp_root / "runtime" / "app-models" / "voice-maker" / "omnivoice";
+  fs::create_directories(directory_model_source / "audio_tokenizer");
+  {
+    std::ofstream config(directory_model_source / "config.json", std::ios::binary | std::ios::trunc);
+    config << "{\"model\":\"voice\"}";
+    std::ofstream tokenizer(
+        directory_model_source / "audio_tokenizer" / "config.json",
+        std::ios::binary | std::ios::trunc);
+    tokenizer << "{\"audio\":true}";
+  }
+  {
+    fs::create_directories(directory_model_target.parent_path());
+    std::ofstream stale_file(directory_model_target, std::ios::binary | std::ios::trunc);
+    stale_file << "stale";
+  }
+
+  naim::DesiredState voice_maker_model_state = voice_model_state;
+  voice_maker_model_state.plane_name = "voice-maker-model-plane";
+  voice_maker_model_state.plane_shared_disk_name = "voice-maker-model-shared";
+  voice_maker_model_state.disks.front().name = voice_maker_model_state.plane_shared_disk_name;
+  voice_maker_model_state.disks.front().plane_name = voice_maker_model_state.plane_name;
+  voice_maker_model_state.instances.clear();
+  naim::InstanceSpec voice_maker_instance;
+  voice_maker_instance.name = "voice-maker";
+  voice_maker_instance.role = naim::InstanceRole::VoiceMaker;
+  voice_maker_instance.plane_name = voice_maker_model_state.plane_name;
+  voice_maker_instance.node_name = node_name;
+  voice_maker_instance.image = "naim/voice-maker:dev";
+  voice_maker_instance.command = "python3 /runtime/voice-maker/server.py";
+  voice_maker_instance.shared_disk_name = voice_maker_model_state.plane_shared_disk_name;
+  voice_maker_instance.app_model_mounts.push_back(
+      naim::AppModelMountSpec{
+          .name = "omnivoice",
+          .source_path = directory_model_source.string(),
+          .source_paths = {
+              (directory_model_source / "config.json").string(),
+              (directory_model_source / "audio_tokenizer" / "config.json").string(),
+          },
+          .host_path = directory_model_target.string(),
+          .mount_path = "/models/omnivoice",
+          .env_var = "OMNIVOICE_MODEL_PATH",
+      });
+  voice_maker_model_state.instances.push_back(std::move(voice_maker_instance));
+
+  support.ApplyDesiredNodeState(
+    voice_maker_model_state,
+    artifacts_root,
+    storage_root,
+    runtime_root,
+    state_root,
+    naim::hostd::ComposeMode::Skip,
+    "test-voice-maker-app-model",
+    10,
+    45,
+    nullptr,
+    {});
+  Expect(
+    fs::is_regular_file(directory_model_target / "config.json"),
+    "app model materialization should copy directory model files for voice-maker instances");
+  Expect(
+    fs::is_regular_file(directory_model_target / "audio_tokenizer" / "config.json"),
+    "app model materialization should preserve directory model subdirectories");
+
   fs::remove_all(temp_root, cleanup_error);
 
   std::cout << "ok: hostd-desired-state-apply-support-progress-and-generation\n";

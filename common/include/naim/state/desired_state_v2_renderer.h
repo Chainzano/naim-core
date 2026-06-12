@@ -33,6 +33,8 @@ class DesiredStateV2Renderer final {
   void RenderInteractionInstance();
   void RenderVoiceModuleInstance();
   void RenderVoiceMakerInstance();
+  void NormalizeVllmParallelismWithTopology();
+  void NormalizeGpuResourceSharing();
 
   bool InferEnabled() const;
   int InferReplicaCount() const;
@@ -80,6 +82,7 @@ class DesiredStateV2Renderer final {
   int BuildVoiceMakerHostPort() const;
   std::string BuildReplicaUpstreams(const std::vector<InstanceSpec>& infer_instances) const;
   std::string InferInstanceNameForWorker(int worker_index) const;
+  std::vector<std::pair<std::string, std::string>> ResolveWorkerGpuSlots() const;
   std::string BuildPlaneSharedHostPath() const;
   std::string BuildInstancePrivateHostPath(const std::string& instance_name) const;
   std::string BuildAppModelHostPath(

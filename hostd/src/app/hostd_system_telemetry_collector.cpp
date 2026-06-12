@@ -322,9 +322,17 @@ std::vector<double> CollectCpuTemperatureSamples() {
   std::vector<double> samples;
 
   const fs::path hwmon_root("/sys/class/hwmon");
-  if (fs::exists(hwmon_root)) {
-    for (const auto& hwmon_entry : fs::directory_iterator(hwmon_root)) {
-      if (!hwmon_entry.is_directory() && !hwmon_entry.is_symlink()) {
+  std::error_code error;
+  if (fs::exists(hwmon_root, error)) {
+    for (fs::directory_iterator iterator(
+             hwmon_root,
+             fs::directory_options::skip_permission_denied,
+             error);
+         !error && iterator != fs::directory_iterator();
+         iterator.increment(error)) {
+      const auto& hwmon_entry = *iterator;
+      std::error_code entry_error;
+      if (!hwmon_entry.is_directory(entry_error) && !hwmon_entry.is_symlink(entry_error)) {
         continue;
       }
       const std::string hwmon_name =
@@ -332,7 +340,14 @@ std::vector<double> CollectCpuTemperatureSamples() {
       const bool hwmon_cpu_related = ContainsAnyToken(
           hwmon_name,
           {"coretemp", "k10temp", "zenpower", "cpu", "package", "acpitz", "soc"});
-      for (const auto& sensor_entry : fs::directory_iterator(hwmon_entry.path())) {
+      std::error_code sensor_error;
+      for (fs::directory_iterator sensor_iterator(
+               hwmon_entry.path(),
+               fs::directory_options::skip_permission_denied,
+               sensor_error);
+           !sensor_error && sensor_iterator != fs::directory_iterator();
+           sensor_iterator.increment(sensor_error)) {
+        const auto& sensor_entry = *sensor_iterator;
         const std::string file_name = sensor_entry.path().filename().string();
         if (file_name.rfind("temp", 0) != 0 ||
             file_name.find("_input") == std::string::npos) {
@@ -361,8 +376,15 @@ std::vector<double> CollectCpuTemperatureSamples() {
   }
 
   const fs::path thermal_root("/sys/class/thermal");
-  if (fs::exists(thermal_root)) {
-    for (const auto& zone_entry : fs::directory_iterator(thermal_root)) {
+  error.clear();
+  if (fs::exists(thermal_root, error)) {
+    for (fs::directory_iterator iterator(
+             thermal_root,
+             fs::directory_options::skip_permission_denied,
+             error);
+         !error && iterator != fs::directory_iterator();
+         iterator.increment(error)) {
+      const auto& zone_entry = *iterator;
       const std::string zone_name = zone_entry.path().filename().string();
       if (zone_name.rfind("thermal_zone", 0) != 0) {
         continue;
@@ -1099,11 +1121,6 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
 #else
   (void)state;
   (void)node_name;
-  void* lib = dlopen("libnvidia-ml.so.1", RTLD_LAZY);
-  if (lib == nullptr) {
-    return std::nullopt;
-  }
-
   using nvmlReturn_t = int;
   using nvmlDevice_t = void*;
   constexpr nvmlReturn_t kNvmlSuccess = 0;
@@ -1116,26 +1133,53 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
   using NvmlTemperatureFn = nvmlReturn_t (*)(nvmlDevice_t, unsigned int, unsigned int*);
   constexpr unsigned int kNvmlTemperatureGpu = 0;
 
-  const auto init = reinterpret_cast<NvmlInitFn>(dlsym(lib, "nvmlInit_v2"));
-  const auto shutdown = reinterpret_cast<NvmlShutdownFn>(dlsym(lib, "nvmlShutdown"));
-  const auto get_count =
-    reinterpret_cast<NvmlGetCountFn>(dlsym(lib, "nvmlDeviceGetCount_v2"));
-  const auto get_handle =
-    reinterpret_cast<NvmlGetHandleFn>(dlsym(lib, "nvmlDeviceGetHandleByIndex_v2"));
-  const auto get_memory =
-    reinterpret_cast<NvmlMemoryInfoFn>(dlsym(lib, "nvmlDeviceGetMemoryInfo"));
-  const auto get_utilization =
-    reinterpret_cast<NvmlUtilizationFn>(dlsym(lib, "nvmlDeviceGetUtilizationRates"));
-  const auto get_temperature =
-    reinterpret_cast<NvmlTemperatureFn>(dlsym(lib, "nvmlDeviceGetTemperature"));
-  if (init == nullptr || shutdown == nullptr || get_count == nullptr || get_handle == nullptr ||
-      get_memory == nullptr || get_utilization == nullptr) {
-    dlclose(lib);
-    return std::nullopt;
-  }
+  struct NvmlBindings {
+    void* lib = nullptr;
+    NvmlShutdownFn shutdown = nullptr;
+    NvmlGetCountFn get_count = nullptr;
+    NvmlGetHandleFn get_handle = nullptr;
+    NvmlMemoryInfoFn get_memory = nullptr;
+    NvmlUtilizationFn get_utilization = nullptr;
+    NvmlTemperatureFn get_temperature = nullptr;
+    bool available = false;
 
-  if (init() != kNvmlSuccess) {
-    dlclose(lib);
+    NvmlBindings() {
+      lib = dlopen("libnvidia-ml.so.1", RTLD_LAZY);
+      if (lib == nullptr) {
+        return;
+      }
+      const auto init = reinterpret_cast<NvmlInitFn>(dlsym(lib, "nvmlInit_v2"));
+      shutdown = reinterpret_cast<NvmlShutdownFn>(dlsym(lib, "nvmlShutdown"));
+      get_count = reinterpret_cast<NvmlGetCountFn>(dlsym(lib, "nvmlDeviceGetCount_v2"));
+      get_handle =
+        reinterpret_cast<NvmlGetHandleFn>(dlsym(lib, "nvmlDeviceGetHandleByIndex_v2"));
+      get_memory = reinterpret_cast<NvmlMemoryInfoFn>(dlsym(lib, "nvmlDeviceGetMemoryInfo"));
+      get_utilization =
+        reinterpret_cast<NvmlUtilizationFn>(dlsym(lib, "nvmlDeviceGetUtilizationRates"));
+      get_temperature =
+        reinterpret_cast<NvmlTemperatureFn>(dlsym(lib, "nvmlDeviceGetTemperature"));
+      if (init == nullptr || shutdown == nullptr || get_count == nullptr ||
+          get_handle == nullptr || get_memory == nullptr || get_utilization == nullptr ||
+          init() != kNvmlSuccess) {
+        dlclose(lib);
+        lib = nullptr;
+        return;
+      }
+      available = true;
+    }
+
+    ~NvmlBindings() {
+      if (available && shutdown != nullptr) {
+        shutdown();
+      }
+      if (lib != nullptr) {
+        dlclose(lib);
+      }
+    }
+  };
+
+  static const NvmlBindings nvml;
+  if (!nvml.available) {
     return std::nullopt;
   }
 
@@ -1143,20 +1187,19 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
   snapshot.degraded = false;
   snapshot.source = "nvml";
   unsigned int device_count = 0;
-  if (get_count(&device_count) != kNvmlSuccess) {
-    shutdown();
-    dlclose(lib);
+  if (nvml.get_count(&device_count) != kNvmlSuccess) {
     return std::nullopt;
   }
   for (unsigned int index = 0; index < device_count; ++index) {
     nvmlDevice_t handle = nullptr;
-    if (get_handle(index, &handle) != kNvmlSuccess || handle == nullptr) {
+    if (nvml.get_handle(index, &handle) != kNvmlSuccess || handle == nullptr) {
       continue;
     }
     NvmlMemoryInfo memory{};
     NvmlUtilizationInfo utilization{};
-    const bool memory_available = get_memory(handle, &memory) == kNvmlSuccess;
-    const bool utilization_available = get_utilization(handle, &utilization) == kNvmlSuccess;
+    const bool memory_available = nvml.get_memory(handle, &memory) == kNvmlSuccess;
+    const bool utilization_available =
+      nvml.get_utilization(handle, &utilization) == kNvmlSuccess;
     naim::GpuDeviceTelemetry device;
     device.gpu_device = std::to_string(index);
     if (memory_available) {
@@ -1168,16 +1211,14 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
       device.gpu_utilization_pct = static_cast<int>(utilization.gpu);
     }
     unsigned int temperature_c = 0;
-    if (get_temperature != nullptr &&
-        get_temperature(handle, kNvmlTemperatureGpu, &temperature_c) == kNvmlSuccess) {
+    if (nvml.get_temperature != nullptr &&
+        nvml.get_temperature(handle, kNvmlTemperatureGpu, &temperature_c) == kNvmlSuccess) {
       device.temperature_c = static_cast<int>(temperature_c);
       device.temperature_available = true;
     }
     snapshot.devices.push_back(std::move(device));
   }
 
-  shutdown();
-  dlclose(lib);
   return snapshot;
 #endif
 }

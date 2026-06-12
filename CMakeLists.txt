@@ -24,7 +24,7 @@ option(NAIM_ENABLE_VOICE_MODULE
 set(NAIM_CEF_ROOT "" CACHE PATH "Path to an unpacked CEF binary distribution")
 set(NAIM_CEF_DOWNLOAD_URL "" CACHE STRING "Optional URL to a CEF binary distribution archive")
 set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
-    "torch==2.9.0+cu128 torchaudio==2.9.0+cu128"
+    "torch==2.10.0+cu128 torchaudio==2.10.0+cu128"
     CACHE STRING "PyTorch packages used by the CUDA Voice Maker image")
 set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
     "--extra-index-url https://download.pytorch.org/whl/cu128"
@@ -295,6 +295,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     message(STATUS "Naim CUDA explicit architectures: ${NAIM_CUDA_ARCHITECTURES}")
     add_definitions(-DNAIM_RUNTIME_CUDA)
     set(DOCKER_BASE_IMAGE "nvidia/cuda:13.0.1-runtime-ubuntu24.04")
+    set(BACK_END_DEPENDS_LIST libibverbs1)
     set(NAIM_RUNTIME_BACKEND "cuda")
     set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
     set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "cuda")
@@ -357,6 +358,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
 
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/base/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/infer/Dockerfile")
+  configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/vllm/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/worker/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/maglev-service/Dockerfile")
 
@@ -895,6 +897,7 @@ if(NOT WIN32)
     runtime/infer/src/runtime/llama_library_engine.cpp
     runtime/infer/src/runtime/llama_rpc_runtime.cpp
     runtime/infer/src/runtime/local_runtime.cpp
+    runtime/infer/src/runtime/vllm_runtime.cpp
     runtime/infer/src/infer_app.cpp
     runtime/infer/src/main.cpp
     common/src/runtime/runtime_status.cpp

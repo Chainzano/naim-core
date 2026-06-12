@@ -204,6 +204,10 @@ struct InferenceRuntimeSettings {
   int max_num_seqs = 16;
   double gpu_memory_utilization = 0.9;
   bool enforce_eager = false;
+  std::string dtype = "auto";
+  std::string quantization;
+  std::string kv_cache_dtype = "auto";
+  bool trust_remote_code = false;
   std::string gguf_cache_dir = "/naim/shared/models/gguf";
   std::string infer_log_dir = "/naim/shared/logs/infer";
   int llama_port = 8000;

@@ -37,7 +37,7 @@ void NormalizeInferenceSettings(InferenceRuntimeSettings* settings) {
   }
   if (settings->distributed_backend.empty()) {
     settings->distributed_backend =
-        settings->runtime_engine == "llama.cpp" ? "llama_rpc" : "local";
+        settings->runtime_engine == "llama.cpp" ? "llama_rpc" : "mp";
   }
   if (settings->data_parallel_mode.empty()) {
     settings->data_parallel_mode = kDataParallelModeOff;
@@ -257,6 +257,10 @@ json DesiredStateToJson(const DesiredState& state) {
            {"max_num_seqs", state.inference.max_num_seqs},
            {"gpu_memory_utilization", state.inference.gpu_memory_utilization},
            {"enforce_eager", state.inference.enforce_eager},
+           {"dtype", state.inference.dtype},
+           {"quantization", state.inference.quantization},
+           {"kv_cache_dtype", state.inference.kv_cache_dtype},
+           {"trust_remote_code", state.inference.trust_remote_code},
            {"gguf_cache_dir", state.inference.gguf_cache_dir},
            {"infer_log_dir", state.inference.infer_log_dir},
            {"llama_port", state.inference.llama_port},
@@ -560,6 +564,14 @@ DesiredState DesiredStateFromJson(const json& value) {
             state.inference.gpu_memory_utilization);
     state.inference.enforce_eager =
         inference.value("enforce_eager", state.inference.enforce_eager);
+    state.inference.dtype =
+        inference.value("dtype", state.inference.dtype);
+    state.inference.quantization =
+        inference.value("quantization", state.inference.quantization);
+    state.inference.kv_cache_dtype =
+        inference.value("kv_cache_dtype", state.inference.kv_cache_dtype);
+    state.inference.trust_remote_code =
+        inference.value("trust_remote_code", state.inference.trust_remote_code);
     state.inference.gguf_cache_dir =
         inference.value(
             "gguf_cache_dir",

@@ -120,6 +120,7 @@ knowledge_tag="${10:-naim/knowledge-runtime:dev}"
 voice_module_tag="${11:-naim/voice-module:dev}"
 voice_maker_tag="${12:-naim/voice-maker:dev}"
 maglev_service_tag="${13:-naim/maglev-service:dev}"
+vllm_tag="${14:-naim/vllm-runtime:dev}"
 
 "${script_dir}/build-target.sh" "${runtime_target_os}" "${runtime_target_arch}" "${runtime_build_type}"
 
@@ -259,6 +260,18 @@ echo "building ${worker_tag}"
   -t "${worker_tag}" \
   "${image_context}"
 
+if [ -f "${image_context}/runtime/vllm/Dockerfile" ]; then
+    echo "building ${vllm_tag}"
+    "${docker_cmd[@]}" build \
+      -f "${image_context}/runtime/vllm/Dockerfile" \
+      "${artifact_build_args[@]}" \
+      --build-arg "BASE_IMAGE=${base_tag}" \
+      -t "${vllm_tag}" \
+      "${image_context}"
+else
+    echo "Skipping ${vllm_tag}: Dockerfile not found"
+fi
+
 echo "building ${skills_tag}"
 "${docker_cmd[@]}" build \
   -f "${image_context}/runtime/skills/Dockerfile" \
@@ -337,6 +350,7 @@ echo "  controller=${controller_tag}"
 echo "  hostd=${hostd_tag}"
 echo "  infer=${infer_tag}"
 echo "  worker=${worker_tag}"
+echo "  vllm=${vllm_tag}"
 echo "  skills=${skills_tag}"
 echo "  knowledge=${knowledge_tag}"
 echo "  webgateway=${webgateway_tag}"

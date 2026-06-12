@@ -16,6 +16,7 @@ const DEFAULT_SUPPORTED_RESPONSE_LANGUAGES = ["en", "de", "uk", "ru"];
 const TURBOQUANT_DEFAULT_CACHE_TYPE_K = "turbo4";
 const TURBOQUANT_DEFAULT_CACHE_TYPE_V = "turbo4";
 const TURBOQUANT_CACHE_TYPES = ["f16", "turbo3", "turbo4"];
+const VLLM_KV_CACHE_DTYPES = ["auto", "fp8", "fp8_e4m3", "fp8_e5m2"];
 const CONTEXT_COMPRESSION_DEFAULT_MODE = "auto";
 const CONTEXT_COMPRESSION_DEFAULT_TARGET = "dialog_and_knowledge";
 const CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY = "balanced";
@@ -106,13 +107,20 @@ const FIELD_INFO = {
   browsingMaxSearchResults: "Maximum number of web search results returned by one WebGateway search request.",
   browsingMaxFetchBytes: "Maximum sanitized fetch response size returned by WebGateway.",
   webgatewayImage: "Optional WebGateway runtime image override. Leave blank to use the controller default.",
-  turboquantEnabled: "Enable KV-cache quantization for llama.cpp + llama_rpc planes. This requires a compatible turboquant-capable llama.cpp build.",
+  turboquantEnabled: "Enable KV-cache quantization. For llama.cpp this selects TurboQuant cache types; for vLLM this maps to FP8 KV cache unless a KV cache dtype is set explicitly.",
   turboquantCacheTypeK: "KV cache type used for K cache pages. Defaults to turbo4 when TurboQuant is enabled.",
   turboquantCacheTypeV: "KV cache type used for V cache pages. Defaults to turbo4 when TurboQuant is enabled.",
   planeMode: "Choose llm for model serving planes or compute for custom GPU workloads without chat interaction.",
   protectedPlane: "Protected planes require an explicit confirmation before destructive actions such as delete.",
   factorySkillIds: "Select global Skills Factory records that should be copied into this plane when the rollout is applied.",
   runtimeEngine: "Runtime implementation used by infer and worker services.",
+  distributedBackend: "Execution backend used by the runtime. llama.cpp uses llama_rpc; vLLM supports local, mp, and ray.",
+  tensorParallelSize: "Number of GPU shards used by vLLM tensor parallelism.",
+  pipelineParallelSize: "Number of pipeline stages used by vLLM pipeline parallelism.",
+  vllmDtype: "vLLM model dtype. auto lets vLLM choose the model default.",
+  vllmQuantization: "Optional vLLM weight quantization backend. Leave blank unless the selected model requires one.",
+  vllmKvCacheDtype: "vLLM KV cache dtype. TurboQuant sets this to fp8 by default.",
+  vllmTrustRemoteCode: "Allow vLLM to execute model repository custom code. Enable only for trusted model sources.",
   workers: "How many worker instances should be created for this plane.",
   inferReplicas: "How many leaf infer replicas should be created behind the aggregator head.",
   maxModelLen: "Maximum context window exposed by the serving runtime.",
@@ -599,6 +607,13 @@ function applyLtCypherPresetToForm(form, modelLibraryItems, hostdHosts = []) {
     defaultResponseLanguage: "ru",
     followUserLanguage: true,
     runtimeEngine: "llama.cpp",
+    distributedBackend: "llama_rpc",
+    tensorParallelSize: 1,
+    pipelineParallelSize: 1,
+    vllmDtype: "auto",
+    vllmQuantization: "",
+    vllmKvCacheDtype: "auto",
+    vllmTrustRemoteCode: false,
     workers: 1,
     inferReplicas: 1,
     maxModelLen: 8192,
@@ -1088,6 +1103,17 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     followUserLanguage:
       value?.interaction?.follow_user_language ?? defaults.followUserLanguage,
     runtimeEngine: runtime.engine || defaults.runtimeEngine,
+    distributedBackend:
+      runtime.distributed_backend ||
+      (runtime.engine === "vllm" ? "mp" : defaults.distributedBackend),
+    tensorParallelSize: Number(runtime.tensor_parallel_size ?? defaults.tensorParallelSize),
+    pipelineParallelSize: Number(runtime.pipeline_parallel_size ?? defaults.pipelineParallelSize),
+    vllmDtype: runtime.dtype || defaults.vllmDtype,
+    vllmQuantization: runtime.quantization || "",
+    vllmKvCacheDtype: VLLM_KV_CACHE_DTYPES.includes(runtime.kv_cache_dtype)
+      ? runtime.kv_cache_dtype
+      : defaults.vllmKvCacheDtype,
+    vllmTrustRemoteCode: Boolean(runtime.trust_remote_code),
     workers: Number(runtime.workers ?? defaults.workers),
     inferReplicas: Number(infer.replicas ?? defaults.inferReplicas),
     maxModelLen: Number(runtime.max_model_len ?? defaults.maxModelLen),
@@ -1210,9 +1236,18 @@ export function buildDesiredStateV2FromForm(form) {
     plane_mode: form.planeMode,
     protected: Boolean(form.protectedPlane || form.securedConnectionEnabled),
     runtime: {
-      engine: form.planeMode === "compute" ? "custom" : "llama.cpp",
+      engine: form.planeMode === "compute" ? "custom" : form.runtimeEngine || "llama.cpp",
       workers: parseNumber(form.workers, 1),
-      ...(form.planeMode === "llm" ? { distributed_backend: "llama_rpc" } : {}),
+      ...(form.planeMode === "llm"
+        ? {
+            distributed_backend:
+              form.runtimeEngine === "vllm"
+                ? (form.distributedBackend === "ray" || form.distributedBackend === "local"
+                    ? form.distributedBackend
+                    : "mp")
+                : "llama_rpc",
+          }
+        : {}),
       max_model_len: parseNumber(form.maxModelLen, 8192),
       max_num_seqs: parseNumber(form.maxNumSeqs, 8),
       gpu_memory_utilization: Number(form.gpuMemoryUtilization) || 0.85,
@@ -1276,6 +1311,21 @@ export function buildDesiredStateV2FromForm(form) {
   }
 
   if (form.planeMode === "llm") {
+    if (form.runtimeEngine === "vllm") {
+      desiredState.runtime.tensor_parallel_size = parseNumber(form.tensorParallelSize, 1);
+      desiredState.runtime.pipeline_parallel_size = parseNumber(form.pipelineParallelSize, 1);
+      desiredState.runtime.dtype = String(form.vllmDtype || "auto").trim() || "auto";
+      desiredState.runtime.kv_cache_dtype =
+        form.turboquantEnabled && String(form.vllmKvCacheDtype || "auto") === "auto"
+          ? "fp8"
+          : String(form.vllmKvCacheDtype || "auto").trim() || "auto";
+      if (String(form.vllmQuantization || "").trim()) {
+        desiredState.runtime.quantization = String(form.vllmQuantization || "").trim();
+      }
+      if (form.vllmTrustRemoteCode) {
+        desiredState.runtime.trust_remote_code = true;
+      }
+    }
     desiredState.model = {
       source,
       materialization: {
@@ -1339,7 +1389,7 @@ export function buildDesiredStateV2FromForm(form) {
       desiredState.interaction.image = String(form.interactionImage || "").trim();
     }
     desiredState.infer = {
-      replicas: parseNumber(form.inferReplicas, 1),
+      ...(form.runtimeEngine === "llama.cpp" ? { replicas: parseNumber(form.inferReplicas, 1) } : {}),
     };
     if (form.skillsEnabled) {
       desiredState.skills = {
@@ -1796,11 +1846,29 @@ export function validatePlaneV2Form(form) {
     if (form?.voiceMakerEnabled && !String(form?.voiceMakerModelPath || "").trim()) {
       errors.push("Voice Maker requires an OmniVoice model.");
     }
-    if (Number(form?.inferReplicas || 0) <= 0) {
+    if (form?.runtimeEngine === "llama.cpp" && Number(form?.inferReplicas || 0) <= 0) {
       errors.push("Infer replicas must be a positive integer for llm planes.");
     }
-    if (Number(form?.workers || 0) % Number(form?.inferReplicas || 1) !== 0) {
+    if (
+      form?.runtimeEngine === "llama.cpp" &&
+      Number(form?.workers || 0) % Number(form?.inferReplicas || 1) !== 0
+    ) {
       errors.push("Workers must be divisible by infer replicas.");
+    }
+    if (!["llama.cpp", "vllm"].includes(form?.runtimeEngine)) {
+      errors.push("Runtime engine must be llama.cpp or vllm for llm planes.");
+    }
+    if (
+      form?.runtimeEngine === "vllm" &&
+      !["local", "mp", "ray"].includes(form?.distributedBackend)
+    ) {
+      errors.push("vLLM backend must be local, mp, or ray.");
+    }
+    if (form?.runtimeEngine === "vllm" && Number(form?.tensorParallelSize || 0) <= 0) {
+      errors.push("Tensor parallel size must be a positive integer.");
+    }
+    if (form?.runtimeEngine === "vllm" && Number(form?.pipelineParallelSize || 0) <= 0) {
+      errors.push("Pipeline parallel size must be a positive integer.");
     }
   }
   if (form?.shareMode === "exclusive" && Number(form?.gpuFraction) !== 1) {
@@ -3483,10 +3551,51 @@ export function PlaneV2FormBuilder({
         description={
           form.planeMode === "compute"
             ? "Custom worker runtime plane with explicit worker container startup."
-            : "Replica-parallel llama.cpp serving layout with infer and worker services."
+            : "Choose the infer runtime and GPU placement layout used by this LLM plane."
         }
       />
       <div className="plane-form-grid">
+        {form.planeMode === "llm" ? (
+          <>
+            <label className="field-label">
+              <InfoLabel info={FIELD_INFO.runtimeEngine}>Runtime engine</InfoLabel>
+              <select
+                className="text-input"
+                value={form.runtimeEngine}
+                onChange={(event) =>
+                  updatePlaneDialogForm(setDialog, (current) => ({
+                    ...current,
+                    runtimeEngine: event.target.value,
+                    distributedBackend: event.target.value === "vllm" ? "mp" : "llama_rpc",
+                    inferReplicas: event.target.value === "vllm" ? 1 : current.inferReplicas,
+                  }))
+                }
+              >
+                <option value="llama.cpp">llama.cpp</option>
+                <option value="vllm">vLLM</option>
+              </select>
+            </label>
+            <label className="field-label">
+              <InfoLabel info={FIELD_INFO.distributedBackend}>Backend</InfoLabel>
+              <select
+                className="text-input"
+                value={form.runtimeEngine === "vllm" ? form.distributedBackend : "llama_rpc"}
+                onChange={bindText("distributedBackend")}
+                disabled={form.runtimeEngine !== "vllm"}
+              >
+                {form.runtimeEngine === "vllm" ? (
+                  <>
+                    <option value="mp">mp</option>
+                    <option value="ray">ray</option>
+                    <option value="local">local</option>
+                  </>
+                ) : (
+                  <option value="llama_rpc">llama_rpc</option>
+                )}
+              </select>
+            </label>
+          </>
+        ) : null}
         <label className="field-label">
           <InfoLabel info={FIELD_INFO.workers}>Workers</InfoLabel>
           <input
@@ -3816,23 +3925,25 @@ export function PlaneV2FormBuilder({
         {form.planeMode === "llm" ? (
           <>
             <div className="plane-form-grid">
-              <label className="field-label">
-                <InfoLabel info={FIELD_INFO.inferReplicas}>Infer replicas</InfoLabel>
-                <input
-                  className={inputClassName(
-                    Boolean(
-                      fieldError("Infer replicas must be a positive integer") ||
-                        fieldError("Workers must be divisible by infer replicas"),
-                    ),
-                  )}
-                  type="number"
-                  min="1"
-                  value={form.inferReplicas}
-                  onChange={bindNumber("inferReplicas")}
-                />
-                <FieldHint message={fieldError("Infer replicas must be a positive integer")} />
-                <FieldHint message={fieldError("Workers must be divisible by infer replicas")} />
-              </label>
+              {form.runtimeEngine === "llama.cpp" ? (
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.inferReplicas}>Infer replicas</InfoLabel>
+                  <input
+                    className={inputClassName(
+                      Boolean(
+                        fieldError("Infer replicas must be a positive integer") ||
+                          fieldError("Workers must be divisible by infer replicas"),
+                      ),
+                    )}
+                    type="number"
+                    min="1"
+                    value={form.inferReplicas}
+                    onChange={bindNumber("inferReplicas")}
+                  />
+                  <FieldHint message={fieldError("Infer replicas must be a positive integer")} />
+                  <FieldHint message={fieldError("Workers must be divisible by infer replicas")} />
+                </label>
+              ) : null}
               <label className="field-label">
                 <InfoLabel info={FIELD_INFO.maxModelLen}>Max model len</InfoLabel>
                 <input
@@ -3854,6 +3965,72 @@ export function PlaneV2FormBuilder({
                 />
               </label>
             </div>
+            {form.runtimeEngine === "vllm" ? (
+              <div className="plane-form-grid">
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.tensorParallelSize}>Tensor parallel size</InfoLabel>
+                  <input
+                    className={inputClassName(Boolean(fieldError("Tensor parallel size must be a positive integer")))}
+                    type="number"
+                    min="1"
+                    value={form.tensorParallelSize}
+                    onChange={bindNumber("tensorParallelSize")}
+                  />
+                  <FieldHint message={fieldError("Tensor parallel size must be a positive integer")} />
+                </label>
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.pipelineParallelSize}>Pipeline parallel size</InfoLabel>
+                  <input
+                    className={inputClassName(Boolean(fieldError("Pipeline parallel size must be a positive integer")))}
+                    type="number"
+                    min="1"
+                    value={form.pipelineParallelSize}
+                    onChange={bindNumber("pipelineParallelSize")}
+                  />
+                  <FieldHint message={fieldError("Pipeline parallel size must be a positive integer")} />
+                </label>
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.vllmDtype}>vLLM dtype</InfoLabel>
+                  <select className="text-input" value={form.vllmDtype} onChange={bindText("vllmDtype")}>
+                    <option value="auto">auto</option>
+                    <option value="float16">float16</option>
+                    <option value="bfloat16">bfloat16</option>
+                    <option value="float32">float32</option>
+                  </select>
+                </label>
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.vllmKvCacheDtype}>vLLM KV cache dtype</InfoLabel>
+                  <select
+                    className="text-input"
+                    value={form.vllmKvCacheDtype}
+                    onChange={bindText("vllmKvCacheDtype")}
+                  >
+                    {VLLM_KV_CACHE_DTYPES.map((value) => (
+                      <option key={value} value={value}>{value}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.vllmQuantization}>vLLM quantization</InfoLabel>
+                  <input
+                    className="text-input"
+                    value={form.vllmQuantization}
+                    onChange={bindText("vllmQuantization")}
+                    placeholder="awq, gptq, bitsandbytes, ..."
+                  />
+                </label>
+                <label className="field-label plane-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={form.vllmTrustRemoteCode}
+                    onChange={bindCheck("vllmTrustRemoteCode")}
+                  />
+                  <InfoLabel info={FIELD_INFO.vllmTrustRemoteCode} className="field-label-inline">
+                    Trust remote code
+                  </InfoLabel>
+                </label>
+              </div>
+            ) : null}
             <div className="plane-form-grid">
               <label className="field-label">
                 <InfoLabel info={FIELD_INFO.gpuMemoryUtilization}>GPU memory utilization</InfoLabel>
