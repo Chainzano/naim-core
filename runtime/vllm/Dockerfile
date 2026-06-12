@@ -7,7 +7,8 @@ ARG VLLM_PIP_EXTRA_ARGS=
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-RUN apt-get update \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
       ca-certificates \
       curl \
@@ -16,7 +17,7 @@ RUN apt-get update \
       python3-pip \
       python3-venv \
        \
-    && python3 -m pip install --break-system-packages --no-cache-dir ${VLLM_PIP_EXTRA_ARGS} "${VLLM_PIP_PACKAGE}" \
+    && python3 -m pip install --break-system-packages --prefer-binary ${VLLM_PIP_EXTRA_ARGS} "${VLLM_PIP_PACKAGE}" \
     && rm -rf /var/lib/apt/lists/*
 
 COPY runtime/infer /runtime/infer
