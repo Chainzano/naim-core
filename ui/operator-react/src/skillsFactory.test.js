@@ -812,8 +812,8 @@ describe("PlaneEditorDialog", () => {
     expect(html).toContain("Isolated Browsing");
     expect(html).toContain("Context Compression");
     expect(html).toContain("TurboQuant");
+    expect(html).toContain("Runtime engine");
     expect(html).toContain("Generated JSON");
-    expect(html).not.toContain("Runtime engine");
   });
 });
 
