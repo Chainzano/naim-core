@@ -3,13 +3,16 @@ FROM ${BASE_IMAGE}
 ARG NAIM_ARTIFACT_OS=linux
 ARG NAIM_ARTIFACT_ARCH=x64
 ARG VLLM_PIP_PACKAGE=vllm
+ARG VLLM_PIP_PACKAGES="vllm ray"
 ARG VLLM_PIP_EXTRA_ARGS=
 ARG VLLM_PIP_RETRIES=20
 ARG VLLM_PIP_TIMEOUT=180
+ARG VLLM_PIP_FIND_LINKS=/runtime/vllm/wheelhouse
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=bind,source=runtime/vllm/wheelhouse,target=/runtime/vllm/wheelhouse,ro \
     apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
       ca-certificates \
@@ -19,10 +22,17 @@ RUN --mount=type=cache,target=/root/.cache/pip \
       python3-pip \
       python3-venv \
        \
-    && python3 -m pip install --break-system-packages --prefer-binary \
+    && packages="${VLLM_PIP_PACKAGES:-${VLLM_PIP_PACKAGE}}" \
+    && pip_args=( \
+      --break-system-packages \
+      --prefer-binary \
       --retries "${VLLM_PIP_RETRIES}" \
       --timeout "${VLLM_PIP_TIMEOUT}" \
-      ${VLLM_PIP_EXTRA_ARGS} "${VLLM_PIP_PACKAGE}" \
+    ) \
+    && if [[ -d "${VLLM_PIP_FIND_LINKS}" ]] && compgen -G "${VLLM_PIP_FIND_LINKS}/*.whl" >/dev/null; then \
+      pip_args+=(--no-index --find-links "${VLLM_PIP_FIND_LINKS}"); \
+    fi \
+    && python3 -m pip install "${pip_args[@]}" ${VLLM_PIP_EXTRA_ARGS} ${packages} \
     && rm -rf /var/lib/apt/lists/*
 
 COPY runtime/infer /runtime/infer

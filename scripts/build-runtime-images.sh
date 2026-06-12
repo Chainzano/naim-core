@@ -177,6 +177,33 @@ EOF
 copy_turboquant_binary llama-server
 copy_turboquant_binary rpc-server
 
+prepare_vllm_wheelhouse_context() {
+  local source_dir="${NAIM_VLLM_WHEELHOUSE:-}"
+  local target_dir="${image_context}/runtime/vllm/wheelhouse"
+
+  rm -rf "${target_dir}"
+  mkdir -p "${target_dir}"
+
+  if [[ -z "${source_dir}" ]]; then
+    return 0
+  fi
+  if [[ ! -d "${source_dir}" ]]; then
+    echo "warning: vLLM wheelhouse directory does not exist, falling back to pip index: ${source_dir}" >&2
+    return 0
+  fi
+  if ! find "${source_dir}" -maxdepth 1 -name '*.whl' -print -quit | grep -q .; then
+    echo "warning: vLLM wheelhouse has no wheels, falling back to pip index: ${source_dir}" >&2
+    return 0
+  fi
+
+  if cp -al "${source_dir}/." "${target_dir}/" 2>/dev/null; then
+    :
+  else
+    cp -a "${source_dir}/." "${target_dir}/"
+  fi
+  echo "vLLM wheelhouse context=${target_dir}"
+}
+
 artifact_build_args=(
   --build-arg "NAIM_ARTIFACT_OS=${runtime_target_os}"
   --build-arg "NAIM_ARTIFACT_ARCH=${runtime_target_arch}"
@@ -261,11 +288,21 @@ echo "building ${worker_tag}"
   "${image_context}"
 
 if [ -f "${image_context}/runtime/vllm/Dockerfile" ]; then
+    prepare_vllm_wheelhouse_context
+    vllm_build_args=(
+      "${artifact_build_args[@]}"
+      --build-arg "BASE_IMAGE=${base_tag}"
+    )
+    if [[ -n "${NAIM_VLLM_PIP_PACKAGES:-}" ]]; then
+      vllm_build_args+=(--build-arg "VLLM_PIP_PACKAGES=${NAIM_VLLM_PIP_PACKAGES}")
+    fi
+    if [[ -n "${NAIM_VLLM_WHEELHOUSE:-}" ]]; then
+      vllm_build_args+=(--build-arg "VLLM_PIP_FIND_LINKS=/runtime/vllm/wheelhouse")
+    fi
     echo "building ${vllm_tag}"
     "${docker_cmd[@]}" build \
       -f "${image_context}/runtime/vllm/Dockerfile" \
-      "${artifact_build_args[@]}" \
-      --build-arg "BASE_IMAGE=${base_tag}" \
+      "${vllm_build_args[@]}" \
       -t "${vllm_tag}" \
       "${image_context}"
 else
