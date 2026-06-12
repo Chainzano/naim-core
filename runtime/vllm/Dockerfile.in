@@ -8,6 +8,7 @@ ARG VLLM_PIP_EXTRA_ARGS=
 ARG VLLM_PIP_RETRIES=20
 ARG VLLM_PIP_TIMEOUT=180
 ARG VLLM_PIP_FIND_LINKS=/runtime/vllm/wheelhouse
+ARG VLLM_PIP_NO_INDEX=0
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -30,7 +31,10 @@ RUN --mount=type=cache,target=/root/.cache/pip \
       --timeout "${VLLM_PIP_TIMEOUT}" \
     ) \
     && if [[ -d "${VLLM_PIP_FIND_LINKS}" ]] && compgen -G "${VLLM_PIP_FIND_LINKS}/*.whl" >/dev/null; then \
-      pip_args+=(--no-index --find-links "${VLLM_PIP_FIND_LINKS}"); \
+      pip_args+=(--find-links "${VLLM_PIP_FIND_LINKS}"); \
+      if [[ "${VLLM_PIP_NO_INDEX}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then \
+        pip_args+=(--no-index); \
+      fi; \
     fi \
     && python3 -m pip install "${pip_args[@]}" ${VLLM_PIP_EXTRA_ARGS} ${packages} \
     && rm -rf /var/lib/apt/lists/*
