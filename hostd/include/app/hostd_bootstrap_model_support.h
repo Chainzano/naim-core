@@ -73,6 +73,9 @@ class HostdBootstrapModelSupport final {
       const std::optional<std::uintmax_t>& prepared_size,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const;
+  bool ShouldSkipRedundantPreparedWriteback(
+      const naim::BootstrapModelSpec& bootstrap_model,
+      const std::string& target_node) const;
   bool TryUseSharedBootstrapFromOtherNode(
       const naim::DesiredState& state,
       const std::string& node_name,

@@ -543,6 +543,85 @@ bool FileMatchesManifest(
          Lowercase(naim::ComputeFileSha256Hex(path)) == Lowercase(expected_sha256);
 }
 
+bool IsSafeAppModelRelativePath(const std::filesystem::path& relative_path) {
+  if (relative_path.empty() || relative_path.is_absolute()) {
+    return false;
+  }
+  for (const auto& part : relative_path) {
+    const std::string text = part.string();
+    if (text.empty() || text == "." || text == "..") {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::filesystem::path AppModelRelativePathFromManifestFile(const nlohmann::json& file) {
+  std::filesystem::path relative_path(file.value("relative_path", std::string{}));
+  if (relative_path.empty()) {
+    relative_path = std::filesystem::path(file.value("source_path", std::string{})).filename();
+  }
+  relative_path = relative_path.lexically_normal();
+  if (!IsSafeAppModelRelativePath(relative_path)) {
+    throw std::runtime_error(
+        "app model manifest contains unsafe relative path: " + relative_path.generic_string());
+  }
+  return relative_path;
+}
+
+bool UsesSingleFileAppModelTarget(
+    const std::string& target_path,
+    const std::vector<nlohmann::json>& files) {
+  if (files.size() != 1) {
+    return false;
+  }
+  const std::filesystem::path relative_path = AppModelRelativePathFromManifestFile(files.front());
+  return relative_path.filename() == std::filesystem::path(target_path).filename();
+}
+
+std::filesystem::path AppModelTargetPathForManifestFile(
+    const std::string& target_path,
+    const std::vector<nlohmann::json>& files,
+    const nlohmann::json& file) {
+  if (UsesSingleFileAppModelTarget(target_path, files)) {
+    return std::filesystem::path(target_path);
+  }
+  return std::filesystem::path(target_path) / AppModelRelativePathFromManifestFile(file);
+}
+
+bool AppModelManifestAlreadyPresent(
+    const std::string& target_path,
+    const std::vector<nlohmann::json>& files) {
+  for (const auto& file : files) {
+    const auto expected_size = JsonUintmax(file, "size_bytes");
+    if (!expected_size.has_value()) {
+      return false;
+    }
+    if (!FileMatchesManifest(
+            AppModelTargetPathForManifestFile(target_path, files, file).string(),
+            *expected_size,
+            file.value("sha256", std::string{}))) {
+      return false;
+    }
+  }
+  return !files.empty();
+}
+
+std::uintmax_t AppModelManifestTotalSize(const std::vector<nlohmann::json>& files) {
+  std::uintmax_t total_size = 0;
+  for (const auto& file : files) {
+    const auto expected_size = JsonUintmax(file, "size_bytes");
+    if (!expected_size.has_value()) {
+      throw std::runtime_error("app model manifest is missing file size metadata");
+    }
+    if (file.value("sha256", std::string{}).empty()) {
+      throw std::runtime_error("app model manifest is missing file checksum metadata");
+    }
+    total_size += *expected_size;
+  }
+  return total_size;
+}
+
 void PrepareSingleFileAppModelTarget(const std::string& target_path) {
   std::error_code error;
   const std::filesystem::path path(target_path);
@@ -860,112 +939,154 @@ void MaterializeAppModelMount(
   }
 
   const auto files = manifest.at("files").get<std::vector<nlohmann::json>>();
-  if (files.size() != 1) {
-    throw std::runtime_error("app model mount currently supports one manifest file");
-  }
-  const auto expected_size = JsonUintmax(files.front(), "size_bytes");
-  if (!expected_size.has_value()) {
-    throw std::runtime_error("app model manifest is missing file size metadata");
-  }
-  const std::string expected_sha256 = files.front().value("sha256", std::string{});
-  if (expected_sha256.empty()) {
-    throw std::runtime_error("app model manifest is missing file checksum metadata");
-  }
-  if (FileMatchesManifest(mount.host_path, *expected_size, expected_sha256)) {
+  const std::uintmax_t total_size = AppModelManifestTotalSize(files);
+  if (AppModelManifestAlreadyPresent(mount.host_path, files)) {
     publish("app-model-ready", "Using cached app model artifact.", 72);
     return;
   }
 
-  PrepareSingleFileAppModelTarget(mount.host_path);
-  const std::string temp_path = mount.host_path + ".part";
-  std::filesystem::remove(temp_path, error);
-  std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
-  if (!output.is_open()) {
-    throw std::runtime_error("failed to open app model relay target: " + temp_path);
-  }
-
-  std::uintmax_t offset = 0;
-  bool eof = false;
-  while (!eof) {
-    const nlohmann::json request = backend->RequestModelArtifactChunk(
-        node_name,
-        mount.source_node_name,
-        files.front().value("source_path", single_source_path),
-        offset,
-        kAppModelChunkBytes);
-    if (request.value("status", std::string{}) != "queued") {
+  const bool single_file_target = UsesSingleFileAppModelTarget(mount.host_path, files);
+  const std::filesystem::path staging_root =
+      single_file_target ? std::filesystem::path{} : std::filesystem::path(mount.host_path + ".part");
+  if (single_file_target) {
+    PrepareSingleFileAppModelTarget(mount.host_path);
+  } else {
+    std::filesystem::remove_all(staging_root, error);
+    error.clear();
+    std::filesystem::create_directories(staging_root, error);
+    if (error) {
       throw std::runtime_error(
-          "controller did not queue app model chunk relay: " +
-          request.value("message", std::string("unknown error")));
+          "failed to create app model relay staging directory: " + error.message());
     }
-    const int chunk_assignment_id = request.value("assignment_id", 0);
-    if (chunk_assignment_id <= 0) {
-      throw std::runtime_error("controller returned invalid app model chunk assignment id");
+  }
+
+  std::uintmax_t completed_bytes = 0;
+  for (const auto& file : files) {
+    const auto expected_size = JsonUintmax(file, "size_bytes");
+    if (!expected_size.has_value()) {
+      throw std::runtime_error("app model manifest is missing file size metadata");
+    }
+    const std::string expected_sha256 = file.value("sha256", std::string{});
+    const std::filesystem::path final_path =
+        AppModelTargetPathForManifestFile(mount.host_path, files, file);
+    const std::filesystem::path target_path =
+        single_file_target ? std::filesystem::path(mount.host_path + ".part")
+                           : staging_root / AppModelRelativePathFromManifestFile(file);
+    std::filesystem::create_directories(target_path.parent_path(), error);
+    if (error) {
+      throw std::runtime_error(
+          "failed to create app model relay target directory: " + error.message());
+    }
+    error.clear();
+    std::filesystem::remove(target_path, error);
+    std::ofstream output(target_path, std::ios::binary | std::ios::trunc);
+    if (!output.is_open()) {
+      throw std::runtime_error("failed to open app model relay target: " + target_path.string());
     }
 
-    bool chunk_ready = false;
-    for (int attempt = 0; attempt < kAppModelPollAttempts; ++attempt) {
-      const nlohmann::json poll = backend->LoadModelArtifactChunk(node_name, chunk_assignment_id);
-      const std::string status = poll.value("status", std::string{});
-      if (status == "failed" || status == "superseded") {
+    std::uintmax_t offset = 0;
+    bool eof = false;
+    while (!eof) {
+      const nlohmann::json request = backend->RequestModelArtifactChunk(
+          node_name,
+          mount.source_node_name,
+          file.value("source_path", single_source_path),
+          offset,
+          kAppModelChunkBytes);
+      if (request.value("status", std::string{}) != "queued") {
         throw std::runtime_error(
-            "app model chunk relay failed: " +
-            poll.value("status_message", std::string("unknown error")));
+            "controller did not queue app model chunk relay: " +
+            request.value("message", std::string("unknown error")));
       }
-      if (status == "applied") {
-        const nlohmann::json progress =
-            poll.contains("progress") && poll.at("progress").is_object()
-                ? poll.at("progress")
-                : nlohmann::json::object();
-        if (progress.value("phase", std::string{}) != "chunk-ready") {
-          throw std::runtime_error("app model chunk relay applied without chunk payload");
+      const int chunk_assignment_id = request.value("assignment_id", 0);
+      if (chunk_assignment_id <= 0) {
+        throw std::runtime_error("controller returned invalid app model chunk assignment id");
+      }
+
+      bool chunk_ready = false;
+      for (int attempt = 0; attempt < kAppModelPollAttempts; ++attempt) {
+        const nlohmann::json poll = backend->LoadModelArtifactChunk(node_name, chunk_assignment_id);
+        const std::string status = poll.value("status", std::string{});
+        if (status == "failed" || status == "superseded") {
+          throw std::runtime_error(
+              "app model chunk relay failed: " +
+              poll.value("status_message", std::string("unknown error")));
         }
-        const auto progress_offset = JsonUintmax(progress, "offset").value_or(offset);
-        if (progress_offset != offset) {
-          throw std::runtime_error("app model chunk relay returned an unexpected offset");
-        }
-        const std::vector<unsigned char> bytes =
-            naim::DecodeBytesBase64(progress.value("bytes_base64", std::string{}));
-        if (bytes.empty() && !progress.value("eof", false)) {
-          throw std::runtime_error("app model chunk relay returned an empty non-final chunk");
-        }
-        if (!bytes.empty()) {
-          output.write(
-              reinterpret_cast<const char*>(bytes.data()),
-              static_cast<std::streamsize>(bytes.size()));
-          if (!output.good()) {
-            throw std::runtime_error("failed to write app model relay target: " + temp_path);
+        if (status == "applied") {
+          const nlohmann::json progress =
+              poll.contains("progress") && poll.at("progress").is_object()
+                  ? poll.at("progress")
+                  : nlohmann::json::object();
+          if (progress.value("phase", std::string{}) != "chunk-ready") {
+            throw std::runtime_error("app model chunk relay applied without chunk payload");
           }
+          const auto progress_offset = JsonUintmax(progress, "offset").value_or(offset);
+          if (progress_offset != offset) {
+            throw std::runtime_error("app model chunk relay returned an unexpected offset");
+          }
+          const std::vector<unsigned char> bytes =
+              naim::DecodeBytesBase64(progress.value("bytes_base64", std::string{}));
+          if (bytes.empty() && !progress.value("eof", false)) {
+            throw std::runtime_error("app model chunk relay returned an empty non-final chunk");
+          }
+          if (!bytes.empty()) {
+            output.write(
+                reinterpret_cast<const char*>(bytes.data()),
+                static_cast<std::streamsize>(bytes.size()));
+            if (!output.good()) {
+              throw std::runtime_error(
+                  "failed to write app model relay target: " + target_path.string());
+            }
+          }
+          const auto next_offset =
+              JsonUintmax(progress, "next_offset").value_or(offset + bytes.size());
+          offset = next_offset;
+          eof = progress.value("eof", false);
+          const int percent =
+              total_size > 0
+                  ? 20 + static_cast<int>(
+                             (static_cast<double>(completed_bytes + offset) /
+                              static_cast<double>(total_size)) *
+                             50.0)
+                  : 60;
+          publish(
+              "app-model-copy",
+              "Copying app model artifact through controller relay.",
+              percent);
+          chunk_ready = true;
+          break;
         }
-        const auto next_offset = JsonUintmax(progress, "next_offset").value_or(offset + bytes.size());
-        offset = next_offset;
-        eof = progress.value("eof", false);
-        const int percent = *expected_size > 0
-                                ? 20 + static_cast<int>((static_cast<double>(offset) /
-                                                         static_cast<double>(*expected_size)) *
-                                                        50.0)
-                                : 60;
-        publish("app-model-copy", "Copying app model artifact through controller relay.", percent);
-        chunk_ready = true;
-        break;
+        std::this_thread::sleep_for(kAppModelPollInterval);
       }
-      std::this_thread::sleep_for(kAppModelPollInterval);
+      if (!chunk_ready) {
+        throw std::runtime_error("timed out waiting for app model chunk relay");
+      }
     }
-    if (!chunk_ready) {
-      throw std::runtime_error("timed out waiting for app model chunk relay");
+
+    output.close();
+    if (!output.good()) {
+      throw std::runtime_error("failed to close app model relay target: " + target_path.string());
     }
+    if (!FileMatchesManifest(target_path.string(), *expected_size, expected_sha256)) {
+      throw std::runtime_error("app model artifact checksum mismatch: " + target_path.string());
+    }
+    if (single_file_target) {
+      std::filesystem::rename(target_path, final_path, error);
+      if (error) {
+        throw std::runtime_error("failed to finalize app model relay target: " + error.message());
+      }
+    }
+    completed_bytes += *expected_size;
   }
 
-  output.close();
-  if (!output.good()) {
-    throw std::runtime_error("failed to close app model relay target: " + temp_path);
-  }
-  std::filesystem::rename(temp_path, mount.host_path, error);
-  if (error) {
-    throw std::runtime_error("failed to finalize app model relay target: " + error.message());
-  }
-  if (!FileMatchesManifest(mount.host_path, *expected_size, expected_sha256)) {
-    throw std::runtime_error("app model artifact checksum mismatch: " + mount.host_path);
+  if (!single_file_target) {
+    std::filesystem::remove_all(mount.host_path, error);
+    error.clear();
+    std::filesystem::rename(staging_root, mount.host_path, error);
+    if (error) {
+      throw std::runtime_error(
+          "failed to finalize app model relay directory: " + error.message());
+    }
   }
   publish("app-model-ready", "App model artifact is ready.", 72);
 }

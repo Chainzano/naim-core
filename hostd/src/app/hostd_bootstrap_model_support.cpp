@@ -1503,6 +1503,20 @@ bool HostdBootstrapModelSupport::TryWriteBackPreparedModel(
   if (target_node.empty() || target_node == node_name) {
     return false;
   }
+  if (ShouldSkipRedundantPreparedWriteback(bootstrap_model, target_node)) {
+    PublishAssignmentProgress(
+        backend,
+        assignment_id,
+        "writeback-skipped",
+        "Storage writeback skipped",
+        "Prepared model matches the source storage artifact; no duplicate upload is needed.",
+        96,
+        state.plane_name,
+        node_name,
+        prepared_size,
+        prepared_size);
+    return true;
+  }
   try {
     const std::string sha256 = prepared_sha256.value_or(std::string{});
     const auto size = prepared_size.has_value()
@@ -1614,6 +1628,41 @@ bool HostdBootstrapModelSupport::TryWriteBackPreparedModel(
         node_name);
     return false;
   }
+}
+
+bool HostdBootstrapModelSupport::ShouldSkipRedundantPreparedWriteback(
+    const naim::BootstrapModelSpec& bootstrap_model,
+    const std::string& target_node) const {
+  if (bootstrap_model.materialization_mode != "prepare_on_worker" ||
+      !bootstrap_model.source_node_name.has_value() ||
+      *bootstrap_model.source_node_name != target_node ||
+      bootstrap_model.source_paths.size() != 1 ||
+      !bootstrap_model.source_urls.empty() ||
+      bootstrap_model.source_url.has_value()) {
+    return false;
+  }
+
+  const std::string source_format =
+      NormalizeLowercase(bootstrap_model.source_format.value_or(""));
+  if (source_format != "gguf") {
+    return false;
+  }
+
+  const std::string quantization =
+      bootstrap_model.quantization.value_or("base").empty()
+          ? std::string("base")
+          : bootstrap_model.quantization.value_or("base");
+  const bool source_quantization_matches =
+      quantization != "base" &&
+      NormalizeLowercase(bootstrap_model.source_quantization.value_or("")) ==
+          NormalizeLowercase(quantization);
+  const bool should_quantize = quantization != "base" && !source_quantization_matches;
+  if (should_quantize) {
+    return false;
+  }
+
+  const fs::path source_path(bootstrap_model.source_paths.front());
+  return EndsWithIgnoreCase(source_path.filename().string(), ".gguf");
 }
 
 bool HostdBootstrapModelSupport::TryUseSharedBootstrapFromOtherNode(
