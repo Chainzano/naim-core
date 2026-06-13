@@ -707,7 +707,7 @@ bool TryMaterializeAppModelMountDirectly(
       nlohmann::json{
           {"ticket_id", ticket_id},
           {"source_paths", source_paths},
-          {"defer_sha256", true},
+          {"defer_sha256", false},
       },
       "direct app model manifest request");
   const nlohmann::json manifest = nlohmann::json::parse(manifest_response.body, nullptr, false);
@@ -876,34 +876,25 @@ void MaterializeAppModelMount(
     return;
   }
 
-  if (source_paths.size() != 1) {
-    if (mount.required) {
-      throw std::runtime_error(
-          "app model mount '" + mount.name +
-          "' currently supports one retained file path; got " +
-          std::to_string(source_paths.size()));
-    }
-    return;
-  }
-  const std::string& single_source_path = source_paths.front();
+  const std::string first_source_path = source_paths.empty() ? source_path : source_paths.front();
 
-  if (std::filesystem::exists(single_source_path, error) && !error &&
-      std::filesystem::is_regular_file(single_source_path, error) && !error) {
+  if (source_paths.size() == 1 && std::filesystem::exists(first_source_path, error) && !error &&
+      std::filesystem::is_regular_file(first_source_path, error) && !error) {
     PrepareSingleFileAppModelTarget(mount.host_path);
     if (std::filesystem::exists(mount.host_path, error) && !error &&
         std::filesystem::is_regular_file(mount.host_path, error) && !error &&
-        std::filesystem::equivalent(single_source_path, mount.host_path, error) && !error) {
+        std::filesystem::equivalent(first_source_path, mount.host_path, error) && !error) {
       return;
     }
     error.clear();
     std::filesystem::copy_file(
-        single_source_path,
+        first_source_path,
         mount.host_path,
         std::filesystem::copy_options::overwrite_existing,
         error);
     if (error) {
       throw std::runtime_error(
-          "failed to copy local app model artifact from '" + single_source_path +
+          "failed to copy local app model artifact from '" + first_source_path +
           "' to '" + mount.host_path + "': " + error.message());
     }
     publish("app-model-ready", "Using app model artifact from local storage.", 72);
@@ -1031,7 +1022,7 @@ void MaterializeAppModelMount(
       const nlohmann::json request = backend->RequestModelArtifactChunk(
           node_name,
           mount.source_node_name,
-          file.value("source_path", single_source_path),
+          file.value("source_path", first_source_path),
           offset,
           kAppModelChunkBytes);
       if (request.value("status", std::string{}) != "queued") {
