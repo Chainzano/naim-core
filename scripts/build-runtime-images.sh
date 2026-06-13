@@ -261,14 +261,67 @@ image_ref_looks_remote() {
   [[ "${ref}" == */*:* ]] && [[ "${registry}" == *.* || "${registry}" == *:* || "${registry}" == "localhost" ]]
 }
 
+manifest_dependency_image_ref() {
+  local image_name="$1"
+  local manifest_path="${NAIM_DEPENDENCY_IMAGES_MANIFEST:-}"
+
+  if [[ -z "${manifest_path}" || ! -f "${manifest_path}" ]]; then
+    return 1
+  fi
+
+  python3 - "${manifest_path}" "${image_name}" <<'PY'
+import json
+import sys
+
+manifest_path, image_name = sys.argv[1:3]
+with open(manifest_path, "r", encoding="utf-8") as handle:
+    manifest = json.load(handle)
+ref = manifest.get("images", {}).get(image_name, "")
+if not ref:
+    raise SystemExit(1)
+print(ref)
+PY
+}
+
+try_use_dependency_source_image() {
+  local target_ref="$1"
+  local source_ref="$2"
+  local label="$3"
+
+  if [[ -z "${source_ref}" || "${source_ref}" == "${target_ref}" ]]; then
+    return 1
+  fi
+
+  if ! "${docker_cmd[@]}" image inspect "${source_ref}" >/dev/null 2>&1; then
+    if ! image_ref_looks_remote "${source_ref}"; then
+      return 1
+    fi
+    echo "pulling ${label} dependency source image ${source_ref}"
+    if ! "${docker_cmd[@]}" pull "${source_ref}"; then
+      return 1
+    fi
+  fi
+
+  echo "using ${label} dependency source image ${source_ref} as ${target_ref}"
+  "${docker_cmd[@]}" tag "${source_ref}" "${target_ref}"
+}
+
 try_pull_existing_vllm_deps_image() {
   local ref="$1"
+  local source_ref=""
 
   if [[ "${NAIM_VLLM_DEPS_REFRESH:-0}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
     return 1
   fi
   if "${docker_cmd[@]}" image inspect "${ref}" >/dev/null 2>&1; then
     echo "using local vLLM dependency image ${ref}"
+    return 0
+  fi
+  source_ref="${NAIM_VLLM_DEPS_SOURCE_IMAGE:-}"
+  if [[ -z "${source_ref}" ]]; then
+    source_ref="$(manifest_dependency_image_ref "vllm-python-deps" || true)"
+  fi
+  if try_use_dependency_source_image "${ref}" "${source_ref}" "vLLM"; then
     return 0
   fi
   if ! image_ref_looks_remote "${ref}"; then
@@ -323,12 +376,20 @@ build_vllm_deps_image() {
 
 try_pull_existing_voice_maker_deps_image() {
   local ref="$1"
+  local source_ref=""
 
   if [[ "${NAIM_VOICE_MAKER_DEPS_REFRESH:-0}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
     return 1
   fi
   if "${docker_cmd[@]}" image inspect "${ref}" >/dev/null 2>&1; then
     echo "using local Voice Maker dependency image ${ref}"
+    return 0
+  fi
+  source_ref="${NAIM_VOICE_MAKER_DEPS_SOURCE_IMAGE:-}"
+  if [[ -z "${source_ref}" ]]; then
+    source_ref="$(manifest_dependency_image_ref "voice-maker-python-deps" || true)"
+  fi
+  if try_use_dependency_source_image "${ref}" "${source_ref}" "Voice Maker"; then
     return 0
   fi
   if ! image_ref_looks_remote "${ref}"; then
