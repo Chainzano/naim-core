@@ -208,11 +208,8 @@ std::vector<naim::HostAssignment> PlaneRealizationService::BuildHostAssignments(
                 availability_override_map, node.name))) {
       continue;
     }
-    if (ObservedSchedulingGateReason(
-            observations, node.name, default_stale_after_seconds_)
-            .has_value()) {
-      continue;
-    }
+    const auto observation_gate_reason =
+        ObservedSchedulingGateReason(observations, node.name, default_stale_after_seconds_);
     naim::HostAssignment assignment;
     assignment.node_name = node.name;
     assignment.plane_name = desired_state.plane_name;
@@ -243,6 +240,14 @@ std::vector<naim::HostAssignment> PlaneRealizationService::BuildHostAssignments(
         message << worker_name;
       }
       assignment.status_message = message.str();
+    }
+    if (observation_gate_reason.has_value()) {
+      if (!assignment.status_message.empty()) {
+        assignment.status_message += "; ";
+      }
+      assignment.status_message +=
+          "explicit start-plane apply queued despite observation gate: " +
+          *observation_gate_reason;
     }
     assignments.push_back(std::move(assignment));
   }
