@@ -266,6 +266,7 @@ public:
     const std::string&,
     std::uintmax_t,
     bool) override {
+    ++upload_ticket_requests;
     return nlohmann::json{{"status", "not_available"}};
   }
 
@@ -286,6 +287,7 @@ public:
   }
 
   std::vector<nlohmann::json> progress_updates;
+  int upload_ticket_requests = 0;
 
 private:
   struct Request {
@@ -434,6 +436,38 @@ int hostd_bootstrap_model_support_factory_tests() {
   }
 
   {
+    fs::create_directories(temp_root / "shared-prepare-noop");
+    auto state = BuildBootstrapState(
+      (temp_root / "shared-prepare-noop").string(),
+      source_model_path.string());
+    state.bootstrap_model->materialization_mode = "prepare_on_worker";
+    state.bootstrap_model->source_node_name = "storage-a";
+    state.bootstrap_model->source_paths = {"/storage/models/model.gguf"};
+    state.bootstrap_model->source_format = "gguf";
+    state.bootstrap_model->source_quantization = "Q8_0";
+    state.bootstrap_model->quantization = "Q8_0";
+    state.bootstrap_model->writeback_enabled = true;
+    state.bootstrap_model->writeback_target_node_name = "storage-a";
+    auto support = factory.Create();
+    RelayHostdBackend backend("unused");
+    support.BootstrapPlaneModelIfNeeded(state, "node-a", &backend, 80);
+
+    const bool skipped_writeback =
+      std::any_of(
+        backend.progress_updates.begin(),
+        backend.progress_updates.end(),
+        [](const nlohmann::json& progress) {
+          return progress.value("phase", std::string{}) == "writeback-skipped";
+        });
+    Expect(
+      skipped_writeback,
+      "no-op prepare_on_worker should report skipped storage writeback");
+    Expect(
+      backend.upload_ticket_requests == 0,
+      "no-op prepare_on_worker should not request an upload ticket");
+  }
+
+  {
     auto state = BuildBootstrapState((temp_root / "shared").string(), source_model_path.string());
     state.bootstrap_model.reset();
     auto support = factory.Create();
@@ -452,6 +486,7 @@ int hostd_bootstrap_model_support_factory_tests() {
   std::cout << "ok: hostd-bootstrap-model-support-factory-controller-relay\n";
   std::cout << "ok: hostd-bootstrap-model-support-factory-controller-relay-multipart\n";
   std::cout << "ok: hostd-bootstrap-model-support-factory-controller-relay-directory\n";
+  std::cout << "ok: hostd-bootstrap-model-support-factory-skip-redundant-writeback\n";
   std::cout << "ok: hostd-bootstrap-model-support-factory-remove-active-model\n";
   return 0;
 
