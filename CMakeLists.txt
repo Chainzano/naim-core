@@ -24,13 +24,13 @@ option(NAIM_ENABLE_VOICE_MODULE
 set(NAIM_CEF_ROOT "" CACHE PATH "Path to an unpacked CEF binary distribution")
 set(NAIM_CEF_DOWNLOAD_URL "" CACHE STRING "Optional URL to a CEF binary distribution archive")
 set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
-    "torch==2.10.0+cu128 torchaudio==2.10.0+cu128"
+    "torch==2.9.0+cu128 torchaudio==2.9.0+cu128"
     CACHE STRING "PyTorch packages used by the CUDA Voice Maker image")
 set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
     "--extra-index-url https://download.pytorch.org/whl/cu128"
     CACHE STRING "PyTorch package index arguments used by the CUDA Voice Maker image")
 set(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES
-    "torch==2.10.0 torchaudio==2.10.0"
+    "torch==2.10.0+rocm7.1 torchaudio==2.10.0+rocm7.1"
     CACHE STRING "PyTorch packages used by the ROCm Voice Maker image")
 set(NAIM_VOICE_MAKER_ROCM_TORCH_INDEX_ARGS
     "--index-url https://download.pytorch.org/whl/rocm7.1"
@@ -42,6 +42,16 @@ set(NAIM_VOICE_MAKER_VULKAN_TORCH_INDEX_ARGS
     ""
     CACHE STRING "Package index arguments for the explicit Vulkan Voice Maker packages")
 
+if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES STREQUAL "torch==2.10.0+cu128 torchaudio==2.10.0+cu128")
+  set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
+      "torch==2.9.0+cu128 torchaudio==2.9.0+cu128"
+      CACHE STRING "PyTorch packages used by the CUDA Voice Maker image" FORCE)
+endif()
+if(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES STREQUAL "torch==2.10.0 torchaudio==2.10.0")
+  set(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES
+      "torch==2.10.0+rocm7.1 torchaudio==2.10.0+rocm7.1"
+      CACHE STRING "PyTorch packages used by the ROCm Voice Maker image" FORCE)
+endif()
 
 if (CCACHE_ENABLED)
     include(cmake/ccache.cmake)
