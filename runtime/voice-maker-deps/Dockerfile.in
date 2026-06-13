@@ -20,5 +20,4 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     if [ "${VOICE_MAKER_PIP_NO_INDEX}" = "1" ]; then export PIP_NO_INDEX=1; fi; \
     @NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND@; \
     unset PIP_FIND_LINKS PIP_NO_INDEX; \
-    python3 -m pip install --break-system-packages --prefer-binary \
-    numpy soundfile git+https://github.com/k2-fsa/OmniVoice.git
+    @NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND@
