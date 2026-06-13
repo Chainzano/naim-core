@@ -9,9 +9,9 @@ ENV HOST=0.0.0.0 \
     MAGLEV_SERVICE_STATE_PATH=/naim/private/discovery-state.json \
     MAGLEV_SERVICE_DISCOVERY_TTL_SECONDS=120
 
-RUN apt-get update \
-  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests ca-certificates curl python3 \
-  && rm -rf /var/lib/apt/lists/* \
+RUN command -v python3 \
+  && command -v curl \
+  && test -e /etc/ssl/certs/ca-certificates.crt \
   && mkdir -p /runtime/maglev-service /naim/private
 
 COPY runtime/maglev-service/server.py /runtime/maglev-service/server.py
