@@ -206,6 +206,36 @@ prepare_vllm_wheelhouse_context() {
   echo "vLLM wheelhouse context=${target_dir}"
 }
 
+voice_maker_wheelhouse_context_ready="no"
+prepare_voice_maker_wheelhouse_context() {
+  local source_dir="${NAIM_VOICE_MAKER_WHEELHOUSE:-}"
+  local target_dir="${image_context}/runtime/voice-maker-deps/wheelhouse"
+
+  voice_maker_wheelhouse_context_ready="no"
+  rm -rf "${target_dir}"
+  mkdir -p "${target_dir}"
+
+  if [[ -z "${source_dir}" ]]; then
+    return 0
+  fi
+  if [[ ! -d "${source_dir}" ]]; then
+    echo "warning: Voice Maker wheelhouse directory does not exist, falling back to pip index: ${source_dir}" >&2
+    return 0
+  fi
+  if ! find "${source_dir}" -maxdepth 1 -name '*.whl' -print -quit | grep -q .; then
+    echo "warning: Voice Maker wheelhouse has no wheels, falling back to pip index: ${source_dir}" >&2
+    return 0
+  fi
+
+  if cp -al "${source_dir}/." "${target_dir}/" 2>/dev/null; then
+    :
+  else
+    cp -a "${source_dir}/." "${target_dir}/"
+  fi
+  voice_maker_wheelhouse_context_ready="yes"
+  echo "Voice Maker wheelhouse context=${target_dir}"
+}
+
 image_ref_looks_remote() {
   local ref="$1"
   local registry="${ref%%/*}"
@@ -295,6 +325,8 @@ try_pull_existing_voice_maker_deps_image() {
 }
 
 build_voice_maker_deps_image() {
+  local -a voice_maker_deps_build_args=()
+
   if [ ! -f "${image_context}/runtime/voice-maker-deps/Dockerfile" ]; then
     return 1
   fi
@@ -303,9 +335,18 @@ build_voice_maker_deps_image() {
     return 0
   fi
 
+  prepare_voice_maker_wheelhouse_context
+  if [[ "${voice_maker_wheelhouse_context_ready}" == "yes" ]]; then
+    voice_maker_deps_build_args+=(--build-arg "VOICE_MAKER_PIP_FIND_LINKS=/runtime/voice-maker-deps/wheelhouse")
+    if [[ "${NAIM_VOICE_MAKER_PIP_NO_INDEX:-1}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
+      voice_maker_deps_build_args+=(--build-arg "VOICE_MAKER_PIP_NO_INDEX=1")
+    fi
+  fi
+
   echo "building ${voice_maker_deps_tag}"
   "${docker_cmd[@]}" build \
     -f "${image_context}/runtime/voice-maker-deps/Dockerfile" \
+    "${voice_maker_deps_build_args[@]}" \
     -t "${voice_maker_deps_tag}" \
     "${image_context}"
 }

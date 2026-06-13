@@ -5,11 +5,20 @@ FROM ${VOICE_MAKER_DEPS_BASE_IMAGE}
 ENV PIP_DEFAULT_TIMEOUT=180 \
     PIP_RETRIES=20
 
+ARG VOICE_MAKER_PIP_FIND_LINKS=
+ARG VOICE_MAKER_PIP_NO_INDEX=
+
 RUN apt-get update \
   && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates git libsndfile1 python3 python3-pip @BACK_END_DEPENDS_LIST@ \
   && rm -rf /var/lib/apt/lists/*
 
+COPY runtime/voice-maker-deps/wheelhouse/ /runtime/voice-maker-deps/wheelhouse/
+
 RUN --mount=type=cache,target=/root/.cache/pip \
-    @NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND@ \
-  && python3 -m pip install --break-system-packages --prefer-binary \
+    set -eu; \
+    if [ -n "${VOICE_MAKER_PIP_FIND_LINKS}" ]; then export PIP_FIND_LINKS="${VOICE_MAKER_PIP_FIND_LINKS}"; fi; \
+    if [ "${VOICE_MAKER_PIP_NO_INDEX}" = "1" ]; then export PIP_NO_INDEX=1; fi; \
+    @NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND@; \
+    unset PIP_FIND_LINKS PIP_NO_INDEX; \
+    python3 -m pip install --break-system-packages --prefer-binary \
     numpy soundfile git+https://github.com/k2-fsa/OmniVoice.git
