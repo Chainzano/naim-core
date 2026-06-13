@@ -965,6 +965,10 @@ if(NOT WIN32)
         "Pinned whisper.cpp release used for the NAIM voice-module runtime")
     set(NAIM_CPP_HTTPLIB_GIT_TAG "v0.26.0" CACHE STRING
         "Pinned cpp-httplib release used for the NAIM voice-module runtime")
+    set(NAIM_WHISPER_CPP_SOURCE_DIR "" CACHE PATH
+        "Optional prepared whisper.cpp source directory for mirrored CI builds")
+    set(NAIM_CPP_HTTPLIB_SOURCE_DIR "" CACHE PATH
+        "Optional prepared cpp-httplib source directory for mirrored CI builds")
     include(ExternalProject)
 
     set(_naim_voice_module_build_dir "${CMAKE_BINARY_DIR}/runtime/voice-module-build")
@@ -1004,6 +1008,14 @@ if(NOT WIN32)
     if(CMAKE_CUDA_COMPILER_LAUNCHER)
       list(APPEND _naim_voice_module_cmake_args
            "-DCMAKE_CUDA_COMPILER_LAUNCHER=${CMAKE_CUDA_COMPILER_LAUNCHER}")
+    endif()
+    if(NAIM_WHISPER_CPP_SOURCE_DIR)
+      list(APPEND _naim_voice_module_cmake_args
+           "-DNAIM_WHISPER_CPP_SOURCE_DIR=${NAIM_WHISPER_CPP_SOURCE_DIR}")
+    endif()
+    if(NAIM_CPP_HTTPLIB_SOURCE_DIR)
+      list(APPEND _naim_voice_module_cmake_args
+           "-DNAIM_CPP_HTTPLIB_SOURCE_DIR=${NAIM_CPP_HTTPLIB_SOURCE_DIR}")
     endif()
 
     ExternalProject_Add(

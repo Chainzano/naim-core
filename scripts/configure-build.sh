@@ -45,6 +45,8 @@ openmp_library=""
 : "${NAIM_CUDA_NVCC_JOBS:=1}"
 : "${NAIM_COMPILER_CACHE:=auto}"
 : "${NAIM_LLAMA_CPP_SOURCE_DIR:=}"
+: "${NAIM_WHISPER_CPP_SOURCE_DIR:=}"
+: "${NAIM_CPP_HTTPLIB_SOURCE_DIR:=}"
 
 detect_cuda_root() {
   local candidate=""
@@ -294,6 +296,24 @@ if [[ -f "${cache_path}" ]]; then
   elif grep -Eq '^NAIM_LLAMA_CPP_SOURCE_DIR:(PATH|STRING|UNINITIALIZED)=[^[:space:]]+' "${cache_path}"; then
     needs_clean_reconfigure=1
   fi
+  if [[ -n "${NAIM_WHISPER_CPP_SOURCE_DIR}" ]]; then
+    if ! grep -Fq "NAIM_WHISPER_CPP_SOURCE_DIR:PATH=${NAIM_WHISPER_CPP_SOURCE_DIR}" "${cache_path}" \
+      && ! grep -Fq "NAIM_WHISPER_CPP_SOURCE_DIR:STRING=${NAIM_WHISPER_CPP_SOURCE_DIR}" "${cache_path}" \
+      && ! grep -Fq "NAIM_WHISPER_CPP_SOURCE_DIR:UNINITIALIZED=${NAIM_WHISPER_CPP_SOURCE_DIR}" "${cache_path}"; then
+      needs_clean_reconfigure=1
+    fi
+  elif grep -Eq '^NAIM_WHISPER_CPP_SOURCE_DIR:(PATH|STRING|UNINITIALIZED)=[^[:space:]]+' "${cache_path}"; then
+    needs_clean_reconfigure=1
+  fi
+  if [[ -n "${NAIM_CPP_HTTPLIB_SOURCE_DIR}" ]]; then
+    if ! grep -Fq "NAIM_CPP_HTTPLIB_SOURCE_DIR:PATH=${NAIM_CPP_HTTPLIB_SOURCE_DIR}" "${cache_path}" \
+      && ! grep -Fq "NAIM_CPP_HTTPLIB_SOURCE_DIR:STRING=${NAIM_CPP_HTTPLIB_SOURCE_DIR}" "${cache_path}" \
+      && ! grep -Fq "NAIM_CPP_HTTPLIB_SOURCE_DIR:UNINITIALIZED=${NAIM_CPP_HTTPLIB_SOURCE_DIR}" "${cache_path}"; then
+      needs_clean_reconfigure=1
+    fi
+  elif grep -Eq '^NAIM_CPP_HTTPLIB_SOURCE_DIR:(PATH|STRING|UNINITIALIZED)=[^[:space:]]+' "${cache_path}"; then
+    needs_clean_reconfigure=1
+  fi
 fi
 
 if [[ "${needs_clean_reconfigure}" == "1" ]]; then
@@ -317,6 +337,12 @@ cmake_args+=("-DNAIM_ENABLE_VULKAN=${NAIM_ENABLE_VULKAN}")
 cmake_args+=("-DNAIM_ENABLE_ROCM=${NAIM_ENABLE_ROCM}")
 if [[ -n "${NAIM_LLAMA_CPP_SOURCE_DIR}" ]]; then
   cmake_args+=("-DNAIM_LLAMA_CPP_SOURCE_DIR=${NAIM_LLAMA_CPP_SOURCE_DIR}")
+fi
+if [[ -n "${NAIM_WHISPER_CPP_SOURCE_DIR}" ]]; then
+  cmake_args+=("-DNAIM_WHISPER_CPP_SOURCE_DIR=${NAIM_WHISPER_CPP_SOURCE_DIR}")
+fi
+if [[ -n "${NAIM_CPP_HTTPLIB_SOURCE_DIR}" ]]; then
+  cmake_args+=("-DNAIM_CPP_HTTPLIB_SOURCE_DIR=${NAIM_CPP_HTTPLIB_SOURCE_DIR}")
 fi
 
 cmake_args+=("-DCMAKE_C_COMPILER_LAUNCHER=${compiler_cache_launcher}")
@@ -372,6 +398,12 @@ if [[ "${NAIM_ENABLE_CUDA}" == "ON" ]]; then
 fi
 if [[ -n "${NAIM_LLAMA_CPP_SOURCE_DIR}" ]]; then
   expect_cache_value "NAIM_LLAMA_CPP_SOURCE_DIR" "${NAIM_LLAMA_CPP_SOURCE_DIR}"
+fi
+if [[ -n "${NAIM_WHISPER_CPP_SOURCE_DIR}" ]]; then
+  expect_cache_value "NAIM_WHISPER_CPP_SOURCE_DIR" "${NAIM_WHISPER_CPP_SOURCE_DIR}"
+fi
+if [[ -n "${NAIM_CPP_HTTPLIB_SOURCE_DIR}" ]]; then
+  expect_cache_value "NAIM_CPP_HTTPLIB_SOURCE_DIR" "${NAIM_CPP_HTTPLIB_SOURCE_DIR}"
 fi
 
 echo "${BUILD_DIR}"

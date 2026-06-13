@@ -16,6 +16,10 @@ set(NAIM_WHISPER_CPP_GIT_TAG "v1.8.6" CACHE STRING
     "Pinned whisper.cpp release used for the NAIM voice-module runtime")
 set(NAIM_CPP_HTTPLIB_GIT_TAG "v0.26.0" CACHE STRING
     "Pinned cpp-httplib release used for the NAIM voice-module runtime")
+set(NAIM_WHISPER_CPP_SOURCE_DIR "" CACHE PATH
+    "Optional prepared whisper.cpp source directory for mirrored CI builds")
+set(NAIM_CPP_HTTPLIB_SOURCE_DIR "" CACHE PATH
+    "Optional prepared cpp-httplib source directory for mirrored CI builds")
 
 option(NAIM_ENABLE_CUDA "Build whisper.cpp with CUDA backend for the NAIM voice-module runtime" OFF)
 option(NAIM_ENABLE_VULKAN "Build llama.cpp runtime with Vulkan backend" OFF)
@@ -75,18 +79,32 @@ set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
 
-FetchContent_Declare(
-  whisper_cpp
-  GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git
-  GIT_TAG ${NAIM_WHISPER_CPP_GIT_TAG}
-  GIT_SHALLOW TRUE
-)
-FetchContent_Declare(
-  cpp_httplib
-  GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
-  GIT_TAG ${NAIM_CPP_HTTPLIB_GIT_TAG}
-  GIT_SHALLOW TRUE
-)
+if(NAIM_WHISPER_CPP_SOURCE_DIR AND EXISTS "${NAIM_WHISPER_CPP_SOURCE_DIR}/CMakeLists.txt")
+  FetchContent_Declare(
+    whisper_cpp
+    SOURCE_DIR "${NAIM_WHISPER_CPP_SOURCE_DIR}"
+  )
+else()
+  FetchContent_Declare(
+    whisper_cpp
+    GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git
+    GIT_TAG ${NAIM_WHISPER_CPP_GIT_TAG}
+    GIT_SHALLOW TRUE
+  )
+endif()
+if(NAIM_CPP_HTTPLIB_SOURCE_DIR AND EXISTS "${NAIM_CPP_HTTPLIB_SOURCE_DIR}/httplib.h")
+  FetchContent_Declare(
+    cpp_httplib
+    SOURCE_DIR "${NAIM_CPP_HTTPLIB_SOURCE_DIR}"
+  )
+else()
+  FetchContent_Declare(
+    cpp_httplib
+    GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
+    GIT_TAG ${NAIM_CPP_HTTPLIB_GIT_TAG}
+    GIT_SHALLOW TRUE
+  )
+endif()
 FetchContent_MakeAvailable(whisper_cpp cpp_httplib)
 
 if(NAIM_ENABLE_CUDA AND TARGET ggml-cuda AND CMAKE_GENERATOR STREQUAL "Ninja")
