@@ -34,6 +34,7 @@ RUN --mount=type=cache,id=naim-vllm-pip-cache,target=/root/.cache/pip \
       pip_args+=(--find-links "${VLLM_PIP_FIND_LINKS}"); \
       if [[ "${VLLM_PIP_NO_INDEX}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then \
         pip_args+=(--no-index); \
+        VLLM_PIP_EXTRA_ARGS=; \
       fi; \
     fi \
     && python3 -m pip install "${pip_args[@]}" ${VLLM_PIP_EXTRA_ARGS} ${packages} \
