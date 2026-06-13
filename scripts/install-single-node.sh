@@ -18,6 +18,7 @@ EOF
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "${script_dir}/.." && pwd)"
+source "${script_dir}/build-context.sh"
 
 build_type="Debug"
 listen_port="18080"
@@ -25,24 +26,8 @@ node_name="local-hostd"
 with_web_ui="no"
 skip_prereqs="no"
 skip_image_build="no"
-enable_cuda="${NAIM_ENABLE_CUDA:-OFF}"
-
-normalize_on_off() {
-  case "${1:-}" in
-    1|ON|On|on|TRUE|True|true|YES|Yes|yes)
-      printf 'ON\n'
-      ;;
-    0|OFF|Off|off|FALSE|False|false|NO|No|no)
-      printf 'OFF\n'
-      ;;
-    *)
-      echo "error: expected ON/OFF boolean value, got '${1:-}'" >&2
-      exit 1
-      ;;
-  esac
-}
-
-enable_cuda="$(normalize_on_off "${enable_cuda}")"
+enable_cuda="$(naim_normalize_on_off_auto "${NAIM_ENABLE_CUDA:-auto}")"
+backend_auto_detect="${NAIM_BACKEND_AUTO_DETECT:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -120,6 +105,7 @@ run_as_invoking_user() {
       XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-}" \
       NAIM_BUILD_JOBS="${NAIM_BUILD_JOBS:-}" \
       NAIM_ENABLE_CUDA="${NAIM_ENABLE_CUDA:-}" \
+      NAIM_BACKEND_AUTO_DETECT="${NAIM_BACKEND_AUTO_DETECT:-}" \
       NAIM_CUDA_NATIVE="${NAIM_CUDA_NATIVE:-}" \
       NAIM_CUDA_ARCHITECTURES="${NAIM_CUDA_ARCHITECTURES:-}" \
       NAIM_CUDA_NVCC_JOBS="${NAIM_CUDA_NVCC_JOBS:-}" \
@@ -300,7 +286,21 @@ storage_root="$(printf '%s\n' "${config_summary}" | sed -n '1p')"
 model_cache_root="$(printf '%s\n' "${config_summary}" | sed -n '2p')"
 
 install_prereqs_if_needed
+if [[ "${enable_cuda}" == "AUTO" ]]; then
+  if [[ -z "${backend_auto_detect}" ]]; then
+    backend_auto_detect="ON"
+  fi
+  if naim_host_has_nvidia_gpu; then
+    enable_cuda="ON"
+  else
+    enable_cuda="OFF"
+  fi
+elif [[ -z "${backend_auto_detect}" ]]; then
+  backend_auto_detect="OFF"
+fi
+
 export NAIM_ENABLE_CUDA="${enable_cuda}"
+export NAIM_BACKEND_AUTO_DETECT="$(naim_normalize_on_off "${backend_auto_detect}")"
 
 if [[ "${NAIM_ENABLE_CUDA}" == "ON" ]]; then
   install_cuda_toolkit_if_needed
@@ -309,7 +309,15 @@ else
 fi
 
 if [[ "${NAIM_ENABLE_CUDA}" == "ON" && -z "${NAIM_CUDA_NATIVE:-}" && -z "${NAIM_CUDA_ARCHITECTURES:-}" ]]; then
-  export NAIM_CUDA_NATIVE=ON
+  if detected_cuda_architectures="$(naim_detect_cuda_architectures)"; then
+    export NAIM_CUDA_ARCHITECTURES="${detected_cuda_architectures}"
+  else
+    export NAIM_CUDA_NATIVE=ON
+  fi
+fi
+
+if [[ "${NAIM_ENABLE_CUDA}" == "ON" && "${NAIM_CUDA_ARCHITECTURES:-}" == "121a-real" && -z "${NAIM_CUDA_NVCC_JOBS:-}" ]]; then
+  export NAIM_CUDA_NVCC_JOBS=4
 fi
 
 echo "[install-single-node] building host binaries (${build_type})"

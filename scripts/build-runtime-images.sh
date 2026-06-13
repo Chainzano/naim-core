@@ -145,6 +145,24 @@ trap cleanup_image_context EXIT
 mkdir -p "${image_context}/${artifact_root}/bin"
 mkdir -p "${image_context}/${turboquant_artifact_root}/bin"
 cp -R "${repo_root}/runtime" "${image_context}/runtime"
+overlay_generated_runtime_dockerfiles() {
+  local generated_runtime_dir="${build_dir}/generated/runtime"
+  local generated_file=""
+  local relative_path=""
+  local target_path=""
+
+  if [[ ! -d "${generated_runtime_dir}" ]]; then
+    return 0
+  fi
+
+  while IFS= read -r generated_file; do
+    relative_path="${generated_file#${generated_runtime_dir}/}"
+    target_path="${image_context}/runtime/${relative_path}"
+    mkdir -p "$(dirname -- "${target_path}")"
+    cp "${generated_file}" "${target_path}"
+  done < <(find "${generated_runtime_dir}" -type f -name Dockerfile | sort)
+}
+overlay_generated_runtime_dockerfiles
 for binary in naim-controller naim-hostd naim-node naim-inferctl naim-workerd naim-skillsd naim-knowledged naim-webgatewayd naim-interactiond; do
   cp "${build_dir}/${binary}" "${image_context}/${artifact_root}/${binary}"
 done
@@ -249,14 +267,14 @@ try_pull_existing_vllm_deps_image() {
   if [[ "${NAIM_VLLM_DEPS_REFRESH:-0}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
     return 1
   fi
+  if "${docker_cmd[@]}" image inspect "${ref}" >/dev/null 2>&1; then
+    echo "using local vLLM dependency image ${ref}"
+    return 0
+  fi
   if ! image_ref_looks_remote "${ref}"; then
     return 1
   fi
   if ! "${docker_cmd[@]}" manifest inspect "${ref}" >/dev/null 2>&1; then
-    if "${docker_cmd[@]}" image inspect "${ref}" >/dev/null 2>&1; then
-      echo "using local vLLM dependency image ${ref}"
-      return 0
-    fi
     return 1
   fi
 
@@ -271,10 +289,10 @@ build_vllm_deps_image() {
     return 1
   fi
 
-  prepare_vllm_wheelhouse_context
   if try_pull_existing_vllm_deps_image "${vllm_deps_tag}"; then
     return 0
   fi
+  prepare_vllm_wheelhouse_context
 
   if [[ -n "${NAIM_VLLM_PIP_PACKAGES:-}" ]]; then
     vllm_deps_build_args+=(--build-arg "VLLM_PIP_PACKAGES=${NAIM_VLLM_PIP_PACKAGES}")
@@ -309,14 +327,14 @@ try_pull_existing_voice_maker_deps_image() {
   if [[ "${NAIM_VOICE_MAKER_DEPS_REFRESH:-0}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
     return 1
   fi
+  if "${docker_cmd[@]}" image inspect "${ref}" >/dev/null 2>&1; then
+    echo "using local Voice Maker dependency image ${ref}"
+    return 0
+  fi
   if ! image_ref_looks_remote "${ref}"; then
     return 1
   fi
   if ! "${docker_cmd[@]}" manifest inspect "${ref}" >/dev/null 2>&1; then
-    if "${docker_cmd[@]}" image inspect "${ref}" >/dev/null 2>&1; then
-      echo "using local Voice Maker dependency image ${ref}"
-      return 0
-    fi
     return 1
   fi
 

@@ -40,6 +40,7 @@ openmp_library=""
 : "${NAIM_ENABLE_VULKAN:=OFF}"
 : "${NAIM_ENABLE_ROCM:=OFF}"
 : "${NAIM_ENABLE_CUDA:=OFF}"
+: "${NAIM_BACKEND_AUTO_DETECT:=OFF}"
 : "${NAIM_CUDA_NATIVE:=OFF}"
 : "${NAIM_CUDA_ARCHITECTURES:=}"
 : "${NAIM_CUDA_NVCC_JOBS:=1}"
@@ -285,6 +286,11 @@ if [[ -f "${cache_path}" ]]; then
   if ! grep -Fq "NAIM_ENABLE_CUDA:BOOL=${NAIM_ENABLE_CUDA}" "${cache_path}" \
     && ! grep -Fq "NAIM_ENABLE_CUDA:UNINITIALIZED=${NAIM_ENABLE_CUDA}" "${cache_path}" \
     && ! grep -Fq "NAIM_ENABLE_CUDA:STRING=${NAIM_ENABLE_CUDA}" "${cache_path}"; then
+      needs_clean_reconfigure=1
+  fi
+  if ! grep -Fq "NAIM_BACKEND_AUTO_DETECT:BOOL=${NAIM_BACKEND_AUTO_DETECT}" "${cache_path}" \
+    && ! grep -Fq "NAIM_BACKEND_AUTO_DETECT:UNINITIALIZED=${NAIM_BACKEND_AUTO_DETECT}" "${cache_path}" \
+    && ! grep -Fq "NAIM_BACKEND_AUTO_DETECT:STRING=${NAIM_BACKEND_AUTO_DETECT}" "${cache_path}"; then
     needs_clean_reconfigure=1
   fi
   if [[ -n "${NAIM_LLAMA_CPP_SOURCE_DIR}" ]]; then
@@ -333,6 +339,7 @@ cmake_args=(
 )
 
 cmake_args+=("-DNAIM_ENABLE_CUDA=${NAIM_ENABLE_CUDA}")
+cmake_args+=("-DNAIM_BACKEND_AUTO_DETECT=${NAIM_BACKEND_AUTO_DETECT}")
 cmake_args+=("-DNAIM_ENABLE_VULKAN=${NAIM_ENABLE_VULKAN}")
 cmake_args+=("-DNAIM_ENABLE_ROCM=${NAIM_ENABLE_ROCM}")
 if [[ -n "${NAIM_LLAMA_CPP_SOURCE_DIR}" ]]; then
@@ -392,6 +399,7 @@ expect_cache_value() {
 }
 
 expect_cache_value "NAIM_ENABLE_CUDA" "${NAIM_ENABLE_CUDA}"
+expect_cache_value "NAIM_BACKEND_AUTO_DETECT" "${NAIM_BACKEND_AUTO_DETECT}"
 if [[ "${NAIM_ENABLE_CUDA}" == "ON" ]]; then
   expect_cache_value "NAIM_CUDA_ARCHITECTURES" "${NAIM_CUDA_ARCHITECTURES}"
   expect_cache_value "NAIM_CUDA_NVCC_JOBS" "${NAIM_CUDA_NVCC_JOBS}"

@@ -88,6 +88,7 @@ if is_wsl; then
 fi
 candidates+=(
   "${repo_dir}/.tools/vcpkg"
+  "/opt/naim/vcpkg"
   "/opt/vcpkg"
   "/usr/local/vcpkg"
   "/mnt/d/example/tools/vcpkg"
