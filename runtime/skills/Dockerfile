@@ -5,10 +5,7 @@ ARG NAIM_ARTIFACT_ARCH=x64
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-RUN apt-get update \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      bash \
-    && rm -rf /var/lib/apt/lists/*
+RUN command -v bash
 
 COPY runtime/skills /runtime/skills
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-skillsd /runtime/bin/naim-skillsd
