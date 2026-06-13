@@ -163,6 +163,42 @@ int bundle_cli_service_tests() {
     store.LoadSkillsFactorySkill("knowledge-vault-replica-search").has_value(),
     "Knowledge Vault common skill should be seeded during apply");
 
+  {
+    const auto lifecycle_state = BuildRenderedState(16);
+    naim::HostObservation failed_observation;
+    failed_observation.node_name = "gpu-hostd";
+    failed_observation.plane_name = lifecycle_state.plane_name;
+    failed_observation.status = naim::HostObservationStatus::Failed;
+
+    const auto assignments = plane_realization_service.BuildHostAssignments(
+      lifecycle_state,
+      artifacts_root.string(),
+      42,
+      {},
+      {failed_observation},
+      naim::EvaluateSchedulingPolicy(lifecycle_state));
+    Expect(
+      assignments.size() == 1,
+      "explicit lifecycle start should still enqueue an assignment for an active node with failed observation");
+    Expect(
+      assignments.front().status_message.find("observation gate: failed") != std::string::npos,
+      "assignment should keep the observation gate reason visible");
+
+    naim::NodeAvailabilityOverride inactive_node;
+    inactive_node.node_name = "gpu-hostd";
+    inactive_node.availability = naim::NodeAvailability::Draining;
+    const auto drained_assignments = plane_realization_service.BuildHostAssignments(
+      lifecycle_state,
+      artifacts_root.string(),
+      43,
+      {inactive_node},
+      {failed_observation},
+      naim::EvaluateSchedulingPolicy(lifecycle_state));
+    Expect(
+      drained_assignments.empty(),
+      "explicit lifecycle start should still respect node availability overrides");
+  }
+
   std::cout << "bundle_cli_service_tests passed\n";
   return 0;
 
