@@ -122,6 +122,7 @@ voice_maker_tag="${12:-naim/voice-maker:dev}"
 maglev_service_tag="${13:-naim/maglev-service:dev}"
 vllm_tag="${14:-naim/vllm-runtime:dev}"
 vllm_deps_tag="${15:-naim/vllm-python-deps:dev}"
+voice_maker_deps_tag="${16:-naim/voice-maker-python-deps:dev}"
 
 "${script_dir}/build-target.sh" "${runtime_target_os}" "${runtime_target_arch}" "${runtime_build_type}"
 
@@ -265,6 +266,39 @@ build_vllm_deps_image() {
     -f "${image_context}/runtime/vllm-deps/Dockerfile" \
     "${vllm_deps_build_args[@]}" \
     -t "${vllm_deps_tag}" \
+    "${image_context}"
+}
+
+try_pull_existing_voice_maker_deps_image() {
+  local ref="$1"
+
+  if [[ "${NAIM_VOICE_MAKER_DEPS_REFRESH:-0}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
+    return 1
+  fi
+  if ! image_ref_looks_remote "${ref}"; then
+    return 1
+  fi
+  if ! "${docker_cmd[@]}" manifest inspect "${ref}" >/dev/null 2>&1; then
+    return 1
+  fi
+
+  echo "using existing Voice Maker dependency image ${ref}"
+  "${docker_cmd[@]}" pull "${ref}"
+}
+
+build_voice_maker_deps_image() {
+  if [ ! -f "${image_context}/runtime/voice-maker-deps/Dockerfile" ]; then
+    return 1
+  fi
+
+  if try_pull_existing_voice_maker_deps_image "${voice_maker_deps_tag}"; then
+    return 0
+  fi
+
+  echo "building ${voice_maker_deps_tag}"
+  "${docker_cmd[@]}" build \
+    -f "${image_context}/runtime/voice-maker-deps/Dockerfile" \
+    -t "${voice_maker_deps_tag}" \
     "${image_context}"
 }
 
@@ -417,10 +451,16 @@ else
 fi
 
 if [ -f "${image_context}/runtime/voice-maker/Dockerfile" ]; then
+    voice_maker_build_args=(
+      --build-arg "BASE_IMAGE=${base_tag}"
+    )
+    if build_voice_maker_deps_image; then
+      voice_maker_build_args+=(--build-arg "VOICE_MAKER_DEPS_IMAGE=${voice_maker_deps_tag}")
+    fi
     echo "building ${voice_maker_tag}"
     "${docker_cmd[@]}" build \
       -f "${image_context}/runtime/voice-maker/Dockerfile" \
-      --build-arg "BASE_IMAGE=${base_tag}" \
+      "${voice_maker_build_args[@]}" \
       -t "${voice_maker_tag}" \
       "${image_context}"
 else
@@ -457,6 +497,7 @@ echo "  webgateway=${webgateway_tag}"
 echo "  interaction=${interaction_tag}"
 echo "  voice_module=${voice_module_tag}"
 echo "  voice_maker=${voice_maker_tag}"
+echo "  voice_maker_deps=${voice_maker_deps_tag}"
 echo "  maglev_service=${maglev_service_tag}"
 if [[ "${skip_web_ui}" != "yes" ]]; then
   echo "  web_ui=${web_ui_tag}"
