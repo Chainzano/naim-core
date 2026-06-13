@@ -147,6 +147,8 @@ set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
 set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "gpu")
 set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
     "python3 -c \"print('NAIM Voice Maker GPU dependencies are not installed for this backend; real synthesis requires CUDA, ROCm, or explicit Vulkan packages.')\"")
+set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
+    "python3 -m pip install --break-system-packages --prefer-binary numpy soundfile git+https://github.com/k2-fsa/OmniVoice.git")
 
 if(NAIM_ENABLE_LLAMA_RUNTIME)
   include(FetchContent)
@@ -324,6 +326,8 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
       set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
           "python3 -c \"import torch, torchaudio; print('Voice Maker torch', torch.__version__, 'torchaudio', torchaudio.__version__)\"")
     endif()
+    set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
+        "python3 -c \"import numpy, soundfile, omnivoice; print('Voice Maker runtime dependencies are already present in the CUDA base image.')\"")
 
   elseif(NAIM_ENABLE_VULKAN)
     find_package(Vulkan REQUIRED)
