@@ -957,6 +957,7 @@ if(NOT WIN32)
   if(NAIM_ENABLE_VOICE_MODULE)
 
     configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice/Dockerfile")
+    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice-maker-deps/Dockerfile")
     configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice-maker/Dockerfile")
 
 
