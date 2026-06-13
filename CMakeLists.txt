@@ -32,6 +32,11 @@ set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
 set(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE
     "registry.example.org/naim/voice-maker@sha256:09076093b6d5b1dc3a90bcf962c4d67921050ba8db76aa7698303e80b76f35a4"
     CACHE STRING "Base image used by the CUDA Voice Maker dependency image")
+if(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE STREQUAL "pytorch/pytorch:2.9.0-cuda12.8-cudnn9-runtime")
+  set(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE
+      "registry.example.org/naim/voice-maker@sha256:09076093b6d5b1dc3a90bcf962c4d67921050ba8db76aa7698303e80b76f35a4"
+      CACHE STRING "Base image used by the CUDA Voice Maker dependency image" FORCE)
+endif()
 set(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES
     "torch==2.10.0+rocm7.1 torchaudio==2.10.0+rocm7.1"
     CACHE STRING "PyTorch packages used by the ROCm Voice Maker image")
