@@ -152,6 +152,7 @@ set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
 set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "gpu")
 set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
     "python3 -c \"print('NAIM Voice Maker GPU dependencies are not installed for this backend; real synthesis requires CUDA, ROCm, or explicit Vulkan packages.')\"")
+set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND "")
 set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
     "python3 -m pip install --break-system-packages --prefer-binary numpy soundfile git+https://github.com/k2-fsa/OmniVoice.git")
 
@@ -331,6 +332,8 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
       set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
           "python3 -c \"import torch, torchaudio; print('Voice Maker torch', torch.__version__, 'torchaudio', torchaudio.__version__)\"")
     endif()
+    set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND
+        "command -v python3 && command -v git && python3 -c \"import ctypes.util; assert ctypes.util.find_library('sndfile'), 'libsndfile is required'\"")
     set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
         "python3 -c \"import numpy, soundfile, omnivoice; print('Voice Maker runtime dependencies are already present in the CUDA base image.')\"")
 
@@ -387,6 +390,10 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   message(STATUS "Voice Maker runtime backend: ${NAIM_RUNTIME_BACKEND}")
   message(STATUS "Voice Maker required device: ${NAIM_VOICE_MAKER_REQUIRED_DEVICE}")
   message(STATUS "Voice Maker dependency base image: ${NAIM_VOICE_MAKER_DEPS_BASE_IMAGE}")
+  if(NOT NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND)
+    set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND
+        "apt-get update && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates git libsndfile1 python3 python3-pip ${BACK_END_DEPENDS_LIST} && rm -rf /var/lib/apt/lists/*")
+  endif()
 
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/base/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/infer/Dockerfile")
