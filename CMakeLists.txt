@@ -24,11 +24,14 @@ option(NAIM_ENABLE_VOICE_MODULE
 set(NAIM_CEF_ROOT "" CACHE PATH "Path to an unpacked CEF binary distribution")
 set(NAIM_CEF_DOWNLOAD_URL "" CACHE STRING "Optional URL to a CEF binary distribution archive")
 set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
-    "torch==2.9.0+cu128 torchaudio==2.9.0+cu128"
-    CACHE STRING "PyTorch packages used by the CUDA Voice Maker image")
+    ""
+    CACHE STRING "Optional PyTorch packages used by the CUDA Voice Maker image when not supplied by the base image")
 set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
     "--extra-index-url https://download.pytorch.org/whl/cu128"
     CACHE STRING "PyTorch package index arguments used by the CUDA Voice Maker image")
+set(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE
+    "pytorch/pytorch:2.9.0-cuda12.8-cudnn9-runtime"
+    CACHE STRING "Base image used by the CUDA Voice Maker dependency image")
 set(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES
     "torch==2.10.0+rocm7.1 torchaudio==2.10.0+rocm7.1"
     CACHE STRING "PyTorch packages used by the ROCm Voice Maker image")
@@ -44,8 +47,13 @@ set(NAIM_VOICE_MAKER_VULKAN_TORCH_INDEX_ARGS
 
 if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES STREQUAL "torch==2.10.0+cu128 torchaudio==2.10.0+cu128")
   set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
-      "torch==2.9.0+cu128 torchaudio==2.9.0+cu128"
-      CACHE STRING "PyTorch packages used by the CUDA Voice Maker image" FORCE)
+      ""
+      CACHE STRING "Optional PyTorch packages used by the CUDA Voice Maker image when not supplied by the base image" FORCE)
+endif()
+if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES STREQUAL "torch==2.9.0+cu128 torchaudio==2.9.0+cu128")
+  set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
+      ""
+      CACHE STRING "Optional PyTorch packages used by the CUDA Voice Maker image when not supplied by the base image" FORCE)
 endif()
 if(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES STREQUAL "torch==2.10.0 torchaudio==2.10.0")
   set(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES
@@ -307,10 +315,15 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     set(DOCKER_BASE_IMAGE "nvidia/cuda:13.0.1-runtime-ubuntu24.04")
     set(BACK_END_DEPENDS_LIST libibverbs1)
     set(NAIM_RUNTIME_BACKEND "cuda")
-    set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
+    set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE}")
     set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "cuda")
-    set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
-        "python3 -m pip install --break-system-packages --prefer-binary ${NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS}")
+    if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES)
+      set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
+          "python3 -m pip install --break-system-packages --prefer-binary --no-deps ${NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS}")
+    else()
+      set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
+          "python3 -c \"import torch, torchaudio; print('Voice Maker torch', torch.__version__, 'torchaudio', torchaudio.__version__)\"")
+    endif()
 
   elseif(NAIM_ENABLE_VULKAN)
     find_package(Vulkan REQUIRED)
