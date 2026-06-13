@@ -79,6 +79,9 @@ endmacro()
 #  name - it is name of the target for that will be configuret selected file.
 #  file - it is file that will be configured
 function(configure_file_in name file)
+    file(RELATIVE_PATH _configured_relative_file "${CMAKE_CURRENT_SOURCE_DIR}" "${file}")
+    set(_configured_output_file "${CMAKE_BINARY_DIR}/generated/${_configured_relative_file}")
+    get_filename_component(_configured_output_dir "${_configured_output_file}" DIRECTORY)
 
     if (TARGET ${name}Templates)
         target_sources(${name}Templates PRIVATE "${file}.in")
@@ -88,6 +91,7 @@ function(configure_file_in name file)
         )
     endif()
 
-    configure_file("${file}.in" ${file} @ONLY)
+    file(MAKE_DIRECTORY "${_configured_output_dir}")
+    configure_file("${file}.in" "${_configured_output_file}" @ONLY)
 
 endfunction()

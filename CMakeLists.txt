@@ -13,6 +13,9 @@ option(NAIM_ENABLE_LLAMA_RUNTIME
        ON)
 option(NAIM_ENABLE_TESTS "Build tests" ON)
 
+option(NAIM_BACKEND_AUTO_DETECT
+       "Auto-detect a GPU backend when no backend was explicitly selected"
+       ON)
 option(NAIM_ENABLE_CUDA "Build llama.cpp runtime with CUDA backend" OFF)
 option(NAIM_ENABLE_VULKAN "Build llama.cpp runtime with Vulkan backend" OFF)
 option(NAIM_ENABLE_ROCM "Build llama.cpp runtime with ROCm backend" OFF)
@@ -186,7 +189,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   set(GGML_NATIVE OFF CACHE BOOL "" FORCE)
   set(GGML_VULKAN OFF CACHE BOOL "" FORCE)
 
-  if(NOT NAIM_ENABLE_CUDA AND NOT NAIM_ENABLE_VULKAN AND NOT NAIM_ENABLE_ROCM)
+  if(NAIM_BACKEND_AUTO_DETECT AND NOT NAIM_ENABLE_CUDA AND NOT NAIM_ENABLE_VULKAN AND NOT NAIM_ENABLE_ROCM)
     # --- Auto-detection logic ---
     message(STATUS "Detecting available GPU hardware...")
 

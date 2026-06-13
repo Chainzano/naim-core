@@ -36,9 +36,89 @@ naim_normalize_on_off() {
   esac
 }
 
+naim_normalize_on_off_auto() {
+  case "${1:-}" in
+    ""|AUTO|Auto|auto)
+      printf 'AUTO\n'
+      ;;
+    1|ON|On|on|TRUE|True|true|YES|Yes|yes)
+      printf 'ON\n'
+      ;;
+    0|OFF|Off|off|FALSE|False|false|NO|No|no)
+      printf 'OFF\n'
+      ;;
+    *)
+      echo "error: expected ON/OFF/AUTO value, got '${1:-}'" >&2
+      exit 1
+      ;;
+  esac
+}
+
 naim_detect_host_target() {
   local script_dir="${1}"
   "${script_dir}/detect-host-target.sh"
+}
+
+naim_host_has_nvidia_gpu() {
+  if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+    return 0
+  fi
+  compgen -G "/proc/driver/nvidia/gpus/*/information" >/dev/null 2>&1
+}
+
+naim_host_has_cuda_toolkit() {
+  local candidate=""
+  for candidate in \
+    "${CUDA_TOOLKIT_ROOT_DIR:-}" \
+    "${CUDA_HOME:-}" \
+    "${CUDA_PATH:-}" \
+    "/usr/local/cuda-13.2" \
+    "/usr/local/cuda-13.1" \
+    "/usr/local/cuda-13.0" \
+    "/usr/local/cuda" \
+    "/usr/local/cuda-12.9" \
+    "/usr/local/cuda-12.8" \
+    "/usr/local/cuda-12.7" \
+    "/usr/local/cuda-12.6" \
+    "/usr/local/cuda-12.5" \
+    "/usr/local/cuda-12.4" \
+    "/usr/local/cuda-12.3" \
+    "/usr/local/cuda-12.2" \
+    "/usr/local/cuda-12.1" \
+    "/usr/local/cuda-12.0" \
+    "/usr/lib/nvidia-cuda-toolkit"; do
+    if [[ -n "${candidate}" && -x "${candidate}/bin/nvcc" && -f "${candidate}/include/cuda_runtime.h" ]]; then
+      return 0
+    fi
+  done
+  command -v nvcc >/dev/null 2>&1
+}
+
+naim_detect_cuda_architectures() {
+  local names=""
+  local compute_cap=""
+
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    names="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null || true)"
+    compute_cap="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n1 | tr -d '[:space:]' || true)"
+  fi
+
+  if printf '%s\n' "${names}" | grep -qi 'GB10'; then
+    printf '121a-real\n'
+    return 0
+  fi
+
+  case "${compute_cap}" in
+    12.1)
+      printf '121a-real\n'
+      ;;
+    12.0)
+      printf '120a-real\n'
+      ;;
+    *)
+      return 1
+      ;;
+  esac
 }
 
 naim_is_wsl() {
@@ -189,10 +269,13 @@ naim_resolve_build_context() {
 
   local build_type="${NAIM_BUILD_TYPE:-Debug}"
   local enable_cuda
+  local cuda_from_auto="0"
+  local detected_cuda_architectures=""
+  local backend_auto_detect="${NAIM_BACKEND_AUTO_DETECT:-}"
   local -a target_args=()
   local -a positional_args=()
 
-  enable_cuda="$(naim_normalize_on_off "${NAIM_ENABLE_CUDA:-OFF}")"
+  enable_cuda="$(naim_normalize_on_off_auto "${NAIM_ENABLE_CUDA:-auto}")"
 
   while [[ $# -gt 0 ]]; do
     case "${1}" in
@@ -226,7 +309,6 @@ naim_resolve_build_context() {
   done
 
   set -- "${positional_args[@]}"
-  export NAIM_ENABLE_CUDA="${enable_cuda}"
 
   case $# in
     0)
@@ -257,6 +339,32 @@ naim_resolve_build_context() {
     naim_resolve_target_context "${script_dir}"
   else
     naim_resolve_target_context "${script_dir}" "${target_args[@]}"
+  fi
+  if [[ "${enable_cuda}" == "AUTO" ]]; then
+    if [[ -z "${backend_auto_detect}" ]]; then
+      backend_auto_detect="ON"
+    fi
+    if [[ "${TARGET_OS}" == "linux" ]] && naim_host_has_nvidia_gpu && naim_host_has_cuda_toolkit; then
+      enable_cuda="ON"
+      cuda_from_auto="1"
+    else
+      enable_cuda="OFF"
+    fi
+  elif [[ -z "${backend_auto_detect}" ]]; then
+    backend_auto_detect="OFF"
+  fi
+
+  export NAIM_ENABLE_CUDA="${enable_cuda}"
+  export NAIM_BACKEND_AUTO_DETECT="$(naim_normalize_on_off "${backend_auto_detect}")"
+  if [[ "${enable_cuda}" == "ON" && -z "${NAIM_CUDA_ARCHITECTURES:-}" ]]; then
+    if detected_cuda_architectures="$(naim_detect_cuda_architectures)"; then
+      export NAIM_CUDA_ARCHITECTURES="${detected_cuda_architectures}"
+      echo "[build] CUDA architectures auto-detected: ${NAIM_CUDA_ARCHITECTURES}" >&2
+    fi
+  fi
+  if [[ "${cuda_from_auto}" == "1" && "${NAIM_CUDA_ARCHITECTURES:-}" == "121a-real" && -z "${NAIM_CUDA_NVCC_JOBS:-}" ]]; then
+    export NAIM_CUDA_NVCC_JOBS=4
+    echo "[build] CUDA nvcc jobs auto-selected: ${NAIM_CUDA_NVCC_JOBS}" >&2
   fi
   BUILD_TYPE="${build_type}"
 }
