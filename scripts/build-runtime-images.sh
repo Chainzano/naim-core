@@ -223,6 +223,10 @@ try_pull_existing_vllm_deps_image() {
     return 1
   fi
   if ! "${docker_cmd[@]}" manifest inspect "${ref}" >/dev/null 2>&1; then
+    if "${docker_cmd[@]}" image inspect "${ref}" >/dev/null 2>&1; then
+      echo "using local vLLM dependency image ${ref}"
+      return 0
+    fi
     return 1
   fi
 
@@ -279,6 +283,10 @@ try_pull_existing_voice_maker_deps_image() {
     return 1
   fi
   if ! "${docker_cmd[@]}" manifest inspect "${ref}" >/dev/null 2>&1; then
+    if "${docker_cmd[@]}" image inspect "${ref}" >/dev/null 2>&1; then
+      echo "using local Voice Maker dependency image ${ref}"
+      return 0
+    fi
     return 1
   fi
 
