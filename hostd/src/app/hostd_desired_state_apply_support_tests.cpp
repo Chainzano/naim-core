@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "backend/hostd_backend.h"
 #include "app/hostd_bootstrap_model_support.h"
 #include "app/hostd_bootstrap_model_support_factory.h"
 #include "app/hostd_command_support.h"
@@ -23,6 +24,7 @@
 #include "app/hostd_reporting_support.h"
 #include "naim/planning/execution_plan.h"
 #include "naim/planning/planner.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/demo_state.h"
 #include "naim/state/state_json.h"
 
@@ -33,6 +35,128 @@ void Expect(bool condition, const std::string& message) {
     throw std::runtime_error(message);
   }
 }
+
+class AppModelRelayBackend final : public naim::hostd::HostdBackend {
+ public:
+  nlohmann::json RequestFileTransferTicket(
+      const std::string&,
+      const std::string&,
+      const std::vector<std::string>&) override {
+    return nlohmann::json{{"status", "not_available"}};
+  }
+
+  nlohmann::json RequestModelArtifactManifest(
+      const std::string&,
+      const std::string&,
+      const std::vector<std::string>& source_paths) override {
+    requested_source_paths = source_paths;
+    return nlohmann::json{{"status", "queued"}, {"assignment_id", 101}};
+  }
+
+  nlohmann::json LoadModelArtifactManifest(const std::string&, int assignment_id) override {
+    Expect(assignment_id == 101, "relay manifest assignment id should match request");
+    return nlohmann::json{
+        {"status", "applied"},
+        {"progress",
+         {{"phase", "manifest-ready"},
+          {"files",
+           {{{"source_path", "/remote/omnivoice/config.json"},
+             {"relative_path", "config.json"},
+             {"size_bytes", config_bytes.size()},
+             {"sha256", naim::ComputeSha256Hex(config_bytes)}},
+            {{"source_path", "/remote/omnivoice/audio_tokenizer/config.json"},
+             {"relative_path", "audio_tokenizer/config.json"},
+             {"size_bytes", tokenizer_bytes.size()},
+             {"sha256", naim::ComputeSha256Hex(tokenizer_bytes)}}}}}}};
+  }
+
+  nlohmann::json RequestModelArtifactChunk(
+      const std::string&,
+      const std::string&,
+      const std::string& source_path,
+      std::uintmax_t offset,
+      std::uintmax_t max_bytes) override {
+    last_chunk_source_path = source_path;
+    last_chunk_offset = offset;
+    last_chunk_max_bytes = max_bytes;
+    return nlohmann::json{{"status", "queued"}, {"assignment_id", ++chunk_assignment_id}};
+  }
+
+  nlohmann::json LoadModelArtifactChunk(const std::string&, int) override {
+    const std::string bytes = BytesForPath(last_chunk_source_path);
+    const std::uintmax_t end =
+        std::min<std::uintmax_t>(bytes.size(), last_chunk_offset + last_chunk_max_bytes);
+    const std::string chunk = bytes.substr(
+        static_cast<std::size_t>(last_chunk_offset),
+        static_cast<std::size_t>(end - last_chunk_offset));
+    return nlohmann::json{
+        {"status", "applied"},
+        {"progress",
+         {{"phase", "chunk-ready"},
+          {"offset", last_chunk_offset},
+          {"next_offset", end},
+          {"eof", end >= bytes.size()},
+          {"bytes_base64", naim::EncodeBytesBase64(
+                               std::vector<unsigned char>(chunk.begin(), chunk.end()))}}}};
+  }
+
+  std::optional<naim::HostAssignment> ClaimNextHostAssignment(const std::string&) override {
+    return std::nullopt;
+  }
+  bool TransitionClaimedHostAssignment(
+      int,
+      naim::HostAssignmentStatus,
+      const std::string&) override {
+    return true;
+  }
+  bool UpdateHostAssignmentProgress(int, const nlohmann::json&) override {
+    return true;
+  }
+  nlohmann::json ValidateFileTransferTicket(const std::string&, const std::string&) override {
+    return nlohmann::json{{"status", "denied"}};
+  }
+  nlohmann::json RequestFileUploadTicket(
+      const std::string&,
+      const std::string&,
+      const std::string&,
+      const std::string&,
+      std::uintmax_t,
+      bool) override {
+    return nlohmann::json{{"status", "not_available"}};
+  }
+  nlohmann::json ValidateFileUploadTicket(const std::string&, const std::string&) override {
+    return nlohmann::json{{"status", "denied"}};
+  }
+  void UpsertHostObservation(const naim::HostObservation&) override {}
+  void UpsertHostTelemetry(const naim::HostTelemetryFrame&) override {}
+  void AppendEvent(const naim::EventRecord&) override {}
+  void UpsertDiskRuntimeState(const naim::DiskRuntimeState&) override {}
+  std::optional<naim::DiskRuntimeState> LoadDiskRuntimeState(
+      const std::string&,
+      const std::string&) override {
+    return std::nullopt;
+  }
+
+  std::vector<std::string> requested_source_paths;
+  std::string config_bytes = "{\"model\":\"voice\"}";
+  std::string tokenizer_bytes = "{\"audio\":true}";
+
+ private:
+  std::string BytesForPath(const std::string& source_path) const {
+    if (source_path == "/remote/omnivoice/config.json") {
+      return config_bytes;
+    }
+    if (source_path == "/remote/omnivoice/audio_tokenizer/config.json") {
+      return tokenizer_bytes;
+    }
+    throw std::runtime_error("unexpected chunk source path: " + source_path);
+  }
+
+  int chunk_assignment_id = 200;
+  std::string last_chunk_source_path;
+  std::uintmax_t last_chunk_offset = 0;
+  std::uintmax_t last_chunk_max_bytes = 0;
+};
 
 }  // namespace
 
@@ -353,6 +477,70 @@ int hostd_desired_state_apply_support_tests() {
   Expect(
     fs::is_regular_file(directory_model_target / "audio_tokenizer" / "config.json"),
     "app model materialization should preserve directory model subdirectories");
+
+  const fs::path remote_directory_model_target =
+      temp_root / "runtime" / "app-models" / "voice-maker-remote" / "omnivoice";
+  naim::DesiredState remote_voice_maker_state = voice_maker_model_state;
+  remote_voice_maker_state.plane_name = "remote-voice-maker-model-plane";
+  remote_voice_maker_state.plane_shared_disk_name = "remote-voice-maker-model-shared";
+  remote_voice_maker_state.disks.front().name =
+      remote_voice_maker_state.plane_shared_disk_name;
+  remote_voice_maker_state.disks.front().plane_name = remote_voice_maker_state.plane_name;
+  remote_voice_maker_state.instances.clear();
+  naim::InstanceSpec remote_voice_maker_instance;
+  remote_voice_maker_instance.name = "voice-maker";
+  remote_voice_maker_instance.role = naim::InstanceRole::VoiceMaker;
+  remote_voice_maker_instance.plane_name = remote_voice_maker_state.plane_name;
+  remote_voice_maker_instance.node_name = node_name;
+  remote_voice_maker_instance.image = "naim/voice-maker:dev";
+  remote_voice_maker_instance.command = "python3 /runtime/voice-maker/server.py";
+  remote_voice_maker_instance.shared_disk_name =
+      remote_voice_maker_state.plane_shared_disk_name;
+  remote_voice_maker_instance.app_model_mounts.push_back(
+      naim::AppModelMountSpec{
+          .name = "omnivoice",
+          .source_path = "/remote/omnivoice",
+          .source_node_name = "storage-a",
+          .source_paths = {
+              "/remote/omnivoice/config.json",
+              "/remote/omnivoice/audio_tokenizer/config.json",
+          },
+          .host_path = remote_directory_model_target.string(),
+          .mount_path = "/models/omnivoice",
+          .env_var = "OMNIVOICE_MODEL_PATH",
+      });
+  remote_voice_maker_state.instances.push_back(std::move(remote_voice_maker_instance));
+
+  AppModelRelayBackend relay_backend;
+  support.ApplyDesiredNodeState(
+    remote_voice_maker_state,
+    artifacts_root,
+    storage_root,
+    runtime_root,
+    state_root,
+    naim::hostd::ComposeMode::Skip,
+    "test-remote-voice-maker-app-model",
+    11,
+    46,
+    &relay_backend,
+    {});
+  Expect(
+    relay_backend.requested_source_paths.size() == 2,
+    "remote app model relay should retain all requested source paths");
+  Expect(
+    fs::is_regular_file(remote_directory_model_target / "config.json"),
+    "remote app model materialization should copy root files");
+  Expect(
+    fs::is_regular_file(remote_directory_model_target / "audio_tokenizer" / "config.json"),
+    "remote app model materialization should preserve nested files");
+  {
+    std::ifstream target(remote_directory_model_target / "config.json", std::ios::binary);
+    std::string contents;
+    std::getline(target, contents);
+    Expect(
+      contents == relay_backend.config_bytes,
+      "remote app model materialization should write relayed root bytes");
+  }
 
   fs::remove_all(temp_root, cleanup_error);
 
