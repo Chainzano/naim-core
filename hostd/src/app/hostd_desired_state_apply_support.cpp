@@ -28,7 +28,7 @@ namespace naim::hostd {
 
 namespace {
 
-constexpr std::uintmax_t kAppModelChunkBytes = 4ULL * 1024ULL * 1024ULL;
+constexpr std::uintmax_t kAppModelChunkBytes = 512ULL * 1024ULL;
 constexpr std::uintmax_t kAppModelPeerChunkBytes = 64ULL * 1024ULL * 1024ULL;
 constexpr int kAppModelPollAttempts = 600;
 constexpr std::chrono::milliseconds kAppModelPollInterval(500);
@@ -716,66 +716,107 @@ bool TryMaterializeAppModelMountDirectly(
     return false;
   }
   const auto files = manifest.at("files").get<std::vector<nlohmann::json>>();
-  if (files.size() != 1) {
-    return false;
-  }
-  const auto expected_size = JsonUintmax(files.front(), "size_bytes");
-  if (!expected_size.has_value()) {
-    return false;
-  }
-  if (FileMatchesManifest(mount.host_path, *expected_size, files.front().value("sha256", ""))) {
+  const std::uintmax_t total_size = AppModelManifestTotalSize(files);
+  if (AppModelManifestAlreadyPresent(mount.host_path, files)) {
     publish("app-model-ready", "Using cached app model artifact.", 72);
     return true;
   }
 
-  PrepareSingleFileAppModelTarget(mount.host_path);
   std::error_code error;
-  const std::string temp_path = mount.host_path + ".part";
-  std::filesystem::remove(temp_path, error);
-  std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
-  if (!output.is_open()) {
-    throw std::runtime_error("failed to open app model direct target: " + temp_path);
+  const bool single_file_target = UsesSingleFileAppModelTarget(mount.host_path, files);
+  const std::filesystem::path staging_root =
+      single_file_target ? std::filesystem::path{} : std::filesystem::path(mount.host_path + ".part");
+  if (single_file_target) {
+    PrepareSingleFileAppModelTarget(mount.host_path);
+  } else {
+    std::filesystem::remove_all(staging_root, error);
+    error.clear();
+    std::filesystem::create_directories(staging_root, error);
+    if (error) {
+      throw std::runtime_error(
+          "failed to create app model direct staging directory: " + error.message());
+    }
   }
 
-  std::uintmax_t offset = 0;
-  while (offset < *expected_size) {
-    const PeerChunkStreamResult chunk = StreamPeerChunkToOutput(
-        peer_endpoint,
-        nlohmann::json{
-            {"ticket_id", ticket_id},
-            {"source_path", files.front().value("source_path", source_paths.front())},
-            {"offset", offset},
-            {"max_bytes", kAppModelPeerChunkBytes},
-        },
-        output);
-    if (chunk.bytes_written == 0 && offset < *expected_size) {
-      throw std::runtime_error("direct app model transfer returned an empty non-final chunk");
+  std::uintmax_t completed_bytes = 0;
+  for (const auto& file : files) {
+    const auto expected_size = JsonUintmax(file, "size_bytes");
+    if (!expected_size.has_value()) {
+      throw std::runtime_error("app model manifest is missing file size metadata");
     }
+    const std::string expected_sha256 = file.value("sha256", std::string{});
+    const std::filesystem::path final_path =
+        AppModelTargetPathForManifestFile(mount.host_path, files, file);
+    const std::filesystem::path target_path =
+        single_file_target ? std::filesystem::path(mount.host_path + ".part")
+                           : staging_root / AppModelRelativePathFromManifestFile(file);
+    std::filesystem::create_directories(target_path.parent_path(), error);
+    if (error) {
+      throw std::runtime_error(
+          "failed to create app model direct target directory: " + error.message());
+    }
+    error.clear();
+    std::filesystem::remove(target_path, error);
+    std::ofstream output(target_path, std::ios::binary | std::ios::trunc);
+    if (!output.is_open()) {
+      throw std::runtime_error("failed to open app model direct target: " + target_path.string());
+    }
+
+    std::uintmax_t offset = 0;
+    while (offset < *expected_size) {
+      const PeerChunkStreamResult chunk = StreamPeerChunkToOutput(
+          peer_endpoint,
+          nlohmann::json{
+              {"ticket_id", ticket_id},
+              {"source_path", file.value("source_path", source_paths.front())},
+              {"offset", offset},
+              {"max_bytes", kAppModelPeerChunkBytes},
+          },
+          output);
+      if (chunk.bytes_written == 0 && offset < *expected_size) {
+        throw std::runtime_error("direct app model transfer returned an empty non-final chunk");
+      }
+      if (!output.good()) {
+        throw std::runtime_error(
+            "failed to write app model direct target: " + target_path.string());
+      }
+      offset += chunk.bytes_written;
+      const int percent =
+          total_size > 0
+              ? 20 + static_cast<int>(
+                         (static_cast<double>(completed_bytes + offset) /
+                          static_cast<double>(total_size)) *
+                         50.0)
+              : 60;
+      publish(
+          "app-model-direct",
+          "Copying app model artifact directly from storage node " + mount.source_node_name + ".",
+          percent);
+    }
+    output.close();
     if (!output.good()) {
-      throw std::runtime_error("failed to write app model direct target: " + temp_path);
+      throw std::runtime_error("failed to close app model direct target: " + target_path.string());
     }
-    offset += chunk.bytes_written;
-    const int percent =
-        *expected_size > 0
-            ? 20 + static_cast<int>(
-                       (static_cast<double>(offset) / static_cast<double>(*expected_size)) * 50.0)
-            : 60;
-    publish(
-        "app-model-direct",
-        "Copying app model artifact directly from storage node " + mount.source_node_name + ".",
-        percent);
+    if (!FileMatchesManifest(target_path.string(), *expected_size, expected_sha256)) {
+      throw std::runtime_error("direct app model artifact checksum mismatch: " + target_path.string());
+    }
+    if (single_file_target) {
+      std::filesystem::rename(target_path, final_path, error);
+      if (error) {
+        throw std::runtime_error("failed to finalize app model direct target: " + error.message());
+      }
+    }
+    completed_bytes += *expected_size;
   }
-  output.close();
-  if (!output.good()) {
-    throw std::runtime_error("failed to close app model direct target: " + temp_path);
-  }
-  std::filesystem::rename(temp_path, mount.host_path, error);
-  if (error) {
-    throw std::runtime_error("failed to finalize app model direct target: " + error.message());
-  }
-  const auto final_size = std::filesystem::file_size(mount.host_path, error);
-  if (error || final_size != *expected_size) {
-    throw std::runtime_error("direct app model transfer size mismatch: " + mount.host_path);
+
+  if (!single_file_target) {
+    std::filesystem::remove_all(mount.host_path, error);
+    error.clear();
+    std::filesystem::rename(staging_root, mount.host_path, error);
+    if (error) {
+      throw std::runtime_error(
+          "failed to finalize app model direct directory: " + error.message());
+    }
   }
   publish("app-model-ready", "App model artifact is ready.", 72);
   return true;
