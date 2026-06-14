@@ -315,10 +315,15 @@ int desired_state_v2_validator_tests() {
       Expect(FindInstance(state, "infer-vllm-turboquant")
                      .environment.at("NAIM_INFER_RUNTIME_BACKEND") == "vllm",
              "vllm-turboquant: infer should use vllm backend");
+      Expect(FindInstance(state, "infer-vllm-turboquant")
+                     .environment.at("NAIM_LLAMA_RUNTIME_FLAVOR") == "default",
+             "vllm-turboquant: infer should not use llama.cpp turboquant flavor");
       const auto runtime_config = json::parse(
           naim::RenderInferRuntimeConfigJsonForInstance(state, "infer-vllm-turboquant"));
       Expect(runtime_config.at("inference").at("runtime_engine").get<std::string>() == "vllm",
              "vllm-turboquant: runtime config should keep engine");
+      Expect(runtime_config.at("inference").at("runtime_flavor").get<std::string>() == "default",
+             "vllm-turboquant: runtime config should keep default llama flavor");
       Expect(runtime_config.at("inference").at("kv_cache_dtype").get<std::string>() == "fp8",
              "vllm-turboquant: runtime config should keep fp8 KV cache dtype");
       Expect(runtime_config.at("inference").at("moe_backend").get<std::string>() == "triton",

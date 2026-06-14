@@ -185,7 +185,8 @@ copy_turboquant_binary() {
     exit 1
   fi
 
-  echo "warning: TurboQuant binary not found; adding unsupported-runtime placeholder for ${binary}" >&2
+  echo "info: llama.cpp TurboQuant binary not found; adding unsupported-runtime placeholder for ${binary}" >&2
+  echo "info: vLLM TurboQuant uses runtime kv_cache_dtype and does not require this binary" >&2
   cat > "${target_path}" <<EOF
 #!/usr/bin/env sh
 echo "TurboQuant runtime is not included in this local image. Run scripts/build-turboquant-runtime.sh and rebuild images, or use the default runtime flavor." >&2

@@ -71,7 +71,10 @@ void HostdBootstrapActiveModelSupport::WriteBootstrapActiveModel(
   std::vector<std::string> llama_args;
   std::optional<std::string> active_cache_type_k;
   std::optional<std::string> active_cache_type_v;
-  if (state.turboquant.has_value() && state.turboquant->enabled) {
+  const bool llama_turboquant =
+      state.inference.runtime_engine == "llama.cpp" && state.turboquant.has_value() &&
+      state.turboquant->enabled;
+  if (llama_turboquant) {
     active_cache_type_k = state.turboquant->cache_type_k.value_or(
         std::string(kTurboQuantDefaultCacheTypeK));
     active_cache_type_v = state.turboquant->cache_type_v.value_or(
@@ -105,8 +108,12 @@ void HostdBootstrapActiveModelSupport::WriteBootstrapActiveModel(
   }
   if (state.turboquant.has_value() && state.turboquant->enabled) {
     payload["turboquant_enabled"] = true;
-    payload["active_cache_type_k"] = *active_cache_type_k;
-    payload["active_cache_type_v"] = *active_cache_type_v;
+    if (active_cache_type_k.has_value()) {
+      payload["active_cache_type_k"] = *active_cache_type_k;
+    }
+    if (active_cache_type_v.has_value()) {
+      payload["active_cache_type_v"] = *active_cache_type_v;
+    }
   }
   file_support_.WriteTextFile(
       ActiveModelPathForNode(state, node_name),
