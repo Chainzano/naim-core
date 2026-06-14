@@ -66,7 +66,10 @@ bool HasExplicitPrivateStorage(
 }
 
 std::string LlamaRuntimeFlavor(const DesiredState& state) {
-  return state.turboquant.has_value() && state.turboquant->enabled ? "turboquant" : "default";
+  const bool llama_turboquant =
+      state.inference.runtime_engine == "llama.cpp" && state.turboquant.has_value() &&
+      state.turboquant->enabled;
+  return llama_turboquant ? "turboquant" : "default";
 }
 
 std::string InteractionDirectProxyToken(const DesiredState& state) {
