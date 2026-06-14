@@ -350,7 +350,7 @@ build_vllm_deps_image() {
   if [[ -n "${NAIM_VLLM_PIP_PACKAGES:-}" ]]; then
     vllm_deps_build_args+=(--build-arg "VLLM_PIP_PACKAGES=${NAIM_VLLM_PIP_PACKAGES}")
   fi
-  if [[ -n "${NAIM_VLLM_WHEELHOUSE:-}" ]]; then
+  if [[ -n "${NAIM_VLLM_WHEELHOUSE:-}" && -d "${NAIM_VLLM_WHEELHOUSE}" ]]; then
     vllm_deps_build_args+=(--build-arg "VLLM_PIP_FIND_LINKS=/runtime/vllm/wheelhouse")
   fi
   if [[ -n "${NAIM_VLLM_PIP_EXTRA_ARGS:-}" ]]; then
