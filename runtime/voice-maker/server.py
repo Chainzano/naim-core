@@ -17,6 +17,7 @@ DEFAULT_VOICE_MODE = os.environ.get("OMNIVOICE_VOICE_MODE", "design")
 DEFAULT_INSTRUCT = os.environ.get("OMNIVOICE_INSTRUCT", "female, moderate pitch")
 DEFAULT_FORMAT = os.environ.get("OMNIVOICE_OUTPUT_FORMAT", "wav")
 REQUIRED_DEVICE = os.environ.get("NAIM_VOICE_MAKER_REQUIRED_DEVICE", "gpu").lower()
+TORCH_DTYPE = os.environ.get("NAIM_VOICE_MAKER_TORCH_DTYPE", "auto").lower()
 FAKE_MODE = os.environ.get("NAIM_VOICE_MAKER_FAKE", "0") == "1"
 STATUS_PATH = os.environ.get(
     "NAIM_VOICE_MAKER_RUNTIME_STATUS_PATH",
@@ -26,6 +27,8 @@ STATUS_PATH = os.environ.get(
 _model = None
 _model_error = None
 _model_device = None
+_model_dtype = None
+_model_dtype_override = None
 
 
 def _write_status(status, ready, detail=""):
@@ -36,6 +39,7 @@ def _write_status(status, ready, detail=""):
         "model_path": MODEL_PATH,
         "required_device": REQUIRED_DEVICE,
         "device": _model_device,
+        "dtype": _model_dtype,
         "fake": FAKE_MODE,
         "detail": detail,
         "updated_at_ms": int(time.time() * 1000),
@@ -82,10 +86,33 @@ def _fake_audio(text):
     ], sample_rate
 
 
+def _dtype_name(dtype):
+    if dtype is None:
+        return None
+    return str(dtype).replace("torch.", "")
+
+
+def _torch_dtype(torch, default_dtype):
+    requested = _model_dtype_override or TORCH_DTYPE
+    if requested in ("", "auto"):
+        return default_dtype
+    if requested in ("float16", "fp16", "half"):
+        return torch.float16
+    if requested in ("bfloat16", "bf16"):
+        return torch.bfloat16
+    if requested in ("float32", "fp32", "full"):
+        return torch.float32
+    raise RuntimeError(
+        "Unsupported NAIM_VOICE_MAKER_TORCH_DTYPE="
+        + requested
+        + "; expected auto, float16, bfloat16, or float32."
+    )
+
+
 def _select_device(torch):
     if REQUIRED_DEVICE in ("cuda", "gpu", "rocm"):
         if torch.cuda.is_available():
-            return "cuda:0", torch.float16
+            return "cuda:0", _torch_dtype(torch, torch.float16)
         raise RuntimeError(
             "Voice Maker requires CUDA/ROCm GPU access through torch.cuda; "
             "CPU fallback is disabled."
@@ -94,7 +121,7 @@ def _select_device(torch):
     if REQUIRED_DEVICE == "vulkan":
         vulkan = getattr(getattr(torch, "backends", None), "vulkan", None)
         if vulkan is not None and vulkan.is_available():
-            return "vulkan", torch.float32
+            return "vulkan", _torch_dtype(torch, torch.float32)
         raise RuntimeError(
             "Voice Maker requires a Vulkan-capable Torch backend; "
             "CPU fallback is disabled."
@@ -117,7 +144,7 @@ def _probe_required_device():
 
 
 def _load_model():
-    global _model, _model_error, _model_device
+    global _model, _model_error, _model_device, _model_dtype
     if FAKE_MODE:
         return None
     if _model is not None:
@@ -133,6 +160,7 @@ def _load_model():
 
         _model = OmniVoice.from_pretrained(MODEL_PATH, device_map=device, dtype=dtype)
         _model_device = device
+        _model_dtype = _dtype_name(dtype)
         _model_error = None
         return _model
     except Exception as error:
@@ -140,7 +168,65 @@ def _load_model():
         raise
 
 
+def _clear_loaded_model(error=None):
+    global _model, _model_error, _model_device, _model_dtype
+    _model = None
+    _model_device = None
+    _model_dtype = None
+    _model_error = str(error) if error is not None else None
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def _looks_like_dtype_mismatch(error):
+    message = str(error).lower()
+    return "same dtype" in message or (
+        "mat1" in message and "mat2" in message and "dtype" in message
+    )
+
+
+def _enable_dtype_fallback(torch):
+    global _model_dtype_override
+    if _model_dtype_override in ("float32", "fp32", "full"):
+        return False
+    if TORCH_DTYPE not in ("", "auto", "float16", "fp16", "half", "bfloat16", "bf16"):
+        return False
+    _model_dtype_override = "float32"
+    _clear_loaded_model("retrying with float32 after dtype mismatch")
+    return True
+
+
+def _generate_samples(payload, text):
+    if FAKE_MODE:
+        samples, sample_rate = _fake_audio(text)
+        return samples, sample_rate
+
+    model = _load_model()
+    kwargs = {"text": text}
+    voice = payload.get("voice") if isinstance(payload.get("voice"), dict) else {}
+    ref_audio = voice.get("reference_audio_path") or payload.get("ref_audio")
+    ref_text = voice.get("reference_text") or payload.get("ref_text")
+    instruct = voice.get("instruct") or payload.get("instruct") or DEFAULT_INSTRUCT
+    if ref_audio:
+        kwargs["ref_audio"] = ref_audio
+        if ref_text:
+            kwargs["ref_text"] = ref_text
+    elif DEFAULT_VOICE_MODE == "design" and instruct:
+        kwargs["instruct"] = instruct
+    for key in ("speed", "duration", "num_step", "language"):
+        if key in payload:
+            kwargs[key] = payload[key]
+    generated = model.generate(**kwargs)
+    return generated[0], 24000
+
+
 def _synthesize(payload):
+    global _model_error
     text = str(payload.get("text", "")).strip()
     if not text:
         raise ValueError("text is required")
@@ -149,27 +235,24 @@ def _synthesize(payload):
         raise ValueError("only wav output is supported in this runtime contract")
 
     started = time.monotonic()
-    if FAKE_MODE:
-        samples, sample_rate = _fake_audio(text)
-    else:
-        model = _load_model()
-        kwargs = {"text": text}
-        voice = payload.get("voice") if isinstance(payload.get("voice"), dict) else {}
-        ref_audio = voice.get("reference_audio_path") or payload.get("ref_audio")
-        ref_text = voice.get("reference_text") or payload.get("ref_text")
-        instruct = voice.get("instruct") or payload.get("instruct") or DEFAULT_INSTRUCT
-        if ref_audio:
-            kwargs["ref_audio"] = ref_audio
-            if ref_text:
-                kwargs["ref_text"] = ref_text
-        elif DEFAULT_VOICE_MODE == "design" and instruct:
-            kwargs["instruct"] = instruct
-        for key in ("speed", "duration", "num_step", "language"):
-            if key in payload:
-                kwargs[key] = payload[key]
-        generated = model.generate(**kwargs)
-        samples = generated[0]
-        sample_rate = 24000
+    try:
+        samples, sample_rate = _generate_samples(payload, text)
+    except Exception as error:
+        if not FAKE_MODE and _looks_like_dtype_mismatch(error):
+            import torch
+
+            if _enable_dtype_fallback(torch):
+                try:
+                    samples, sample_rate = _generate_samples(payload, text)
+                except Exception as retry_error:
+                    _model_error = str(retry_error)
+                    raise
+            else:
+                _model_error = str(error)
+                raise
+        else:
+            _model_error = str(error)
+            raise
 
     audio = _wav_bytes(samples, sample_rate)
     duration_ms = int((time.monotonic() - started) * 1000)
@@ -215,6 +298,7 @@ class Handler(BaseHTTPRequestHandler):
                     "model_path": MODEL_PATH,
                     "required_device": REQUIRED_DEVICE,
                     "device": device,
+                    "dtype": _model_dtype,
                     "ready": ready,
                     "fake": FAKE_MODE,
                     "detail": detail,
@@ -231,6 +315,8 @@ class Handler(BaseHTTPRequestHandler):
                     "model_path": MODEL_PATH,
                     "required_device": REQUIRED_DEVICE,
                     "device": _model_device,
+                    "dtype": _model_dtype,
+                    "dtype_policy": TORCH_DTYPE,
                     "loaded": _model is not None,
                     "fake": FAKE_MODE,
                     "error": _model_error,
