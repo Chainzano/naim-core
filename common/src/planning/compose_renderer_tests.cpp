@@ -55,6 +55,10 @@ int compose_renderer_tests() {
   infer_service.image = "example/infer:dev";
   infer_service.command = "/runtime/bin/naim-inferctl container-boot --backend llama-rpc-head";
   infer_service.healthcheck = "NONE";
+  infer_service.healthcheck_interval_sec = 7;
+  infer_service.healthcheck_timeout_sec = 3;
+  infer_service.healthcheck_retries = 42;
+  infer_service.healthcheck_start_period_sec = 60;
   plan.services.push_back(std::move(infer_service));
 
   naim::ComposeService browsing_service;
@@ -74,6 +78,12 @@ int compose_renderer_tests() {
   Expect(
     yaml_with_infer.find("privileged: true") != std::string::npos,
     "compose renderer should emit privileged mode for services that require it");
+  Expect(
+    yaml_with_infer.find("interval: 7s") != std::string::npos &&
+      yaml_with_infer.find("timeout: 3s") != std::string::npos &&
+      yaml_with_infer.find("retries: 42") != std::string::npos &&
+      yaml_with_infer.find("start_period: 60s") != std::string::npos,
+    "compose renderer should use service-specific healthcheck timing");
 
 #if defined(_WIN32)
   _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "10.101.21.13");

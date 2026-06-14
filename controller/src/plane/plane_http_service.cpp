@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "browsing/plane_browsing_service.h"
+#include "infra/controller_local_node.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "skills/plane_skill_catalog_service.h"
@@ -31,8 +32,7 @@ std::string NormalizeControllerTargetHost(const naim::PublishedPort& port) {
 }
 
 bool IsControllerLocalNode(const std::string& node_name) {
-  return node_name.empty() || node_name == "local-hostd" ||
-         node_name == "controller-local";
+  return naim::controller::IsControllerLocalNodeName(node_name);
 }
 
 bool IsLoopbackTargetHost(const std::string& host) {

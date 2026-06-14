@@ -700,6 +700,16 @@ void DesiredStateV2Renderer::RenderRuntime() {
   }
   state_.inference.kv_cache_dtype =
       runtime_json.value("kv_cache_dtype", state_.inference.kv_cache_dtype);
+  state_.inference.moe_backend =
+      runtime_json.value("moe_backend", state_.inference.moe_backend);
+  state_.inference.attention_backend =
+      runtime_json.value("attention_backend", state_.inference.attention_backend);
+  state_.inference.gdn_prefill_backend =
+      runtime_json.value("gdn_prefill_backend", state_.inference.gdn_prefill_backend);
+  state_.inference.flashinfer_sampler =
+      runtime_json.value("flashinfer_sampler", state_.inference.flashinfer_sampler);
+  state_.inference.flashinfer_autotune =
+      runtime_json.value("flashinfer_autotune", state_.inference.flashinfer_autotune);
   state_.inference.trust_remote_code =
       runtime_json.value("trust_remote_code", state_.inference.trust_remote_code);
 

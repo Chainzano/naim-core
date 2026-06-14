@@ -1,6 +1,8 @@
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -11,6 +13,38 @@
 namespace fs = std::filesystem;
 
 namespace {
+
+class ScopedEnvVar {
+ public:
+  ScopedEnvVar(std::string name, std::optional<std::string> value)
+      : name_(std::move(name)) {
+    if (const char* current = std::getenv(name_.c_str());
+        current != nullptr) {
+      previous_ = current;
+    }
+    Set(value);
+  }
+
+  ~ScopedEnvVar() {
+    Set(previous_);
+  }
+
+ private:
+  void Set(const std::optional<std::string>& value) const {
+#if defined(_WIN32)
+    _putenv_s(name_.c_str(), value.value_or("").c_str());
+#else
+    if (value.has_value()) {
+      setenv(name_.c_str(), value->c_str(), 1);
+    } else {
+      unsetenv(name_.c_str());
+    }
+#endif
+  }
+
+  std::string name_;
+  std::optional<std::string> previous_;
+};
 
 void Expect(bool condition, const std::string& message) {
   if (!condition) {
@@ -71,6 +105,21 @@ naim::DesiredState BuildRemotePlaneState() {
   return state;
 }
 
+naim::DesiredState BuildLocalControllerPlaneState() {
+  naim::DesiredState state = BuildRemotePlaneState();
+  state.plane_name = "local-controller-plane";
+  state.plane_shared_disk_name = "local-controller-plane-shared";
+  state.inference.primary_infer_node = "controller-node";
+  state.nodes.front().name = "controller-node";
+  for (auto& instance : state.instances) {
+    instance.plane_name = state.plane_name;
+    instance.node_name = "controller-node";
+  }
+  state.instances.front().name = "infer-local-controller-plane";
+  state.instances.back().name = "interaction-local-controller-plane";
+  return state;
+}
+
 void SeedRemoteHost(
     const std::string& db_path,
     const std::string& advertised_address) {
@@ -118,6 +167,7 @@ naim::controller::InteractionPlaneResolver MakeResolver() {
 }
 
 void TestRemoteLoopbackInteractionUsesHostdProxy() {
+  const ScopedEnvVar controller_node("NAIM_HOSTD_NODE_NAME", std::nullopt);
   const std::string db_path = MakeTempDbPath("remote-loopback");
   SeedRemoteHost(db_path, "192.0.2.81");
   naim::ControllerStore store(db_path);
@@ -147,9 +197,43 @@ void TestRemoteLoopbackInteractionUsesHostdProxy() {
             << '\n';
 }
 
+void TestConfiguredControllerNodeUsesDirectLoopbackRoute() {
+  const ScopedEnvVar controller_node(
+      "NAIM_HOSTD_NODE_NAME",
+      std::optional<std::string>("controller-node"));
+  const std::string db_path = MakeTempDbPath("local-controller-loopback");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  store.ReplaceDesiredState(BuildLocalControllerPlaneState(), 7);
+
+  const auto resolution =
+      MakeResolver().Resolve(db_path, "local-controller-plane");
+
+  Expect(resolution.target.has_value(), "expected interaction target");
+  Expect(
+      resolution.target->node_name == "controller-node",
+      "expected interaction target to keep configured controller node binding");
+  Expect(
+      !resolution.target->route_via_hostd_proxy,
+      "configured controller node loopback target should use direct routing");
+  Expect(
+      resolution.target->route_mode != "hostd-runtime-proxy",
+      "direct loopback target should not expose hostd proxy route mode");
+  Expect(
+      resolution.target->host == "127.0.0.1",
+      "direct target should keep loopback host");
+  Expect(
+      !resolution.target->direct_proxy_token.empty(),
+      "controller direct interaction route should carry the runtime proxy token");
+
+  std::cout << "ok: interaction-plane-resolver-controller-node-direct-loopback"
+            << '\n';
+}
+
 }  // namespace
 
 int interaction_plane_resolver_tests() {
   TestRemoteLoopbackInteractionUsesHostdProxy();
+  TestConfiguredControllerNodeUsesDirectLoopbackRoute();
   return 0;
 }

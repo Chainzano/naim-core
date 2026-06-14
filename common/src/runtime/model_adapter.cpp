@@ -271,7 +271,8 @@ void ModelAdapter::AdaptInteractionPayload(
       !payload->at("chat_template_kwargs").is_object()) {
     (*payload)["chat_template_kwargs"] = json::object();
   }
-  if (DetectFamily(identity) == ModelFamily::Gemma4) {
+  const ModelFamily family = DetectFamily(identity);
+  if (family == ModelFamily::Gemma4 || family == ModelFamily::QwenLegacyChat) {
     (*payload)["chat_template_kwargs"]["enable_thinking"] = policy.thinking_enabled;
   }
 }

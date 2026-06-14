@@ -29,10 +29,14 @@ std::vector<HostdBootstrapModelArtifact> HostdBootstrapModelArtifactSupport::Bui
     const naim::DesiredState& state,
     const std::string& node_name) const {
   const auto& shared_disk = RequirePlaneSharedDiskForNode(state, node_name);
+  const std::string runtime_model_dir =
+      state.inference.runtime_engine == "vllm"
+          ? (fs::path(state.inference.models_root) / "vllm").generic_string()
+          : state.inference.gguf_cache_dir;
   const fs::path target_root = path_support_.SharedDiskHostPathForContainerPath(
       shared_disk,
-      state.inference.gguf_cache_dir,
-      "models/gguf");
+      runtime_model_dir,
+      state.inference.runtime_engine == "vllm" ? "models/vllm" : "models/gguf");
 
   std::vector<HostdBootstrapModelArtifact> artifacts;
   std::string filename = "model.gguf";

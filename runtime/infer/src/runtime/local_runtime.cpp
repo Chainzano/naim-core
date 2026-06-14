@@ -12,8 +12,8 @@ namespace naim::infer {
 
 namespace {
 
-bool UsesRemoteUpstream(bool dynamic_upstream, const std::optional<UpstreamTarget>& upstream) {
-  return dynamic_upstream || upstream.has_value();
+std::string UpstreamBaseUrl(const UpstreamTarget& upstream) {
+  return "http://" + upstream.host + ":" + std::to_string(upstream.port);
 }
 
 }  // namespace
@@ -58,19 +58,14 @@ int LocalRuntime::Run() {
   signal_service_.RegisterHandlers();
   prewarm_support::ResetPrewarmState(config_);
   WriteCurrentRuntimeStatus("starting");
-  const bool remote_upstream = UsesRemoteUpstream(dynamic_upstream_, upstream_);
-  if (!remote_upstream) {
-    inference_server_.Start();
-  }
+  inference_server_.Start();
   while (!signal_service_.StopRequested() && !EnsureReplicaLeadersPrewarmed()) {
     std::this_thread::sleep_for(std::chrono::seconds(2));
     WriteCurrentRuntimeStatus("starting");
   }
   if (signal_service_.StopRequested()) {
     WriteCurrentRuntimeStatus("stopping");
-    if (!remote_upstream) {
-      inference_server_.Stop();
-    }
+    inference_server_.Stop();
     WriteCurrentRuntimeStatus("stopped");
     return 0;
   }
@@ -84,9 +79,7 @@ int LocalRuntime::Run() {
   }
   WriteCurrentRuntimeStatus("stopping");
   gateway_server_.Stop();
-  if (!remote_upstream) {
-    inference_server_.Stop();
-  }
+  inference_server_.Stop();
   WriteCurrentRuntimeStatus("stopped");
   return 0;
 }
@@ -99,7 +92,12 @@ bool LocalRuntime::InferenceReady() const {
   if (!WorkerGroupReady()) {
     return false;
   }
-  if (dynamic_upstream_ || upstream_.has_value()) {
+  if (upstream_.has_value()) {
+    const std::string base_url = UpstreamBaseUrl(*upstream_);
+    return runtime_support::ProbeUrl(base_url + "/health") &&
+           runtime_support::ProbeModelsUrl(base_url + "/v1/models");
+  }
+  if (dynamic_upstream_) {
     const std::string health_url = runtime_support::RuntimeUpstreamHealthUrl(config_);
     const std::string models_url = runtime_support::RuntimeUpstreamModelsUrl(config_);
     return !health_url.empty() && !models_url.empty() && runtime_support::ProbeUrl(health_url) &&

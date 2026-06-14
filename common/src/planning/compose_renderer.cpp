@@ -75,6 +75,18 @@ void RenderHealthcheckTest(
   out << indent << "test: [\"CMD-SHELL\", \"" << EscapeYamlDoubleQuoted(healthcheck) << "\"]\n";
 }
 
+void RenderHealthcheckTiming(
+  std::ostringstream& out,
+  const std::string& indent,
+  const ComposeService& service) {
+  out << indent << "interval: " << std::max(1, service.healthcheck_interval_sec) << "s\n";
+  out << indent << "timeout: " << std::max(1, service.healthcheck_timeout_sec) << "s\n";
+  out << indent << "retries: " << std::max(1, service.healthcheck_retries) << "\n";
+  if (service.healthcheck_start_period_sec > 0) {
+    out << indent << "start_period: " << service.healthcheck_start_period_sec << "s\n";
+  }
+}
+
 std::vector<std::string> UniqueGpuDevices(
   const std::vector<std::string>& gpu_devices) {
   std::vector<std::string> result;
@@ -287,9 +299,7 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
 
     out << "    healthcheck:\n";
     RenderHealthcheckTest(out, "      ", service.healthcheck);
-    out << "      interval: 15s\n";
-    out << "      timeout: 5s\n";
-    out << "      retries: 10\n";
+    RenderHealthcheckTiming(out, "      ", service);
   }
 
   out << "networks:\n";

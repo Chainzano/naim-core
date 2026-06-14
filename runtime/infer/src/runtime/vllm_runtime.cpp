@@ -66,6 +66,23 @@ std::optional<std::string> OptionalString(const json& value, const char* key) {
   return result.empty() ? std::nullopt : std::optional<std::string>(result);
 }
 
+std::filesystem::path ResolveCacheRoot(const RuntimeConfig& config) {
+  if (!config.model_cache_dir.empty()) {
+    return std::filesystem::path(config.model_cache_dir);
+  }
+  if (!config.models_root.empty()) {
+    return std::filesystem::path(config.models_root) / "cache";
+  }
+  return std::filesystem::path("/tmp") / "naim-vllm-cache";
+}
+
+bool IsLocalModelRef(const std::string& model_ref) {
+  if (model_ref.empty()) {
+    return false;
+  }
+  return std::filesystem::exists(std::filesystem::path(model_ref));
+}
+
 void AppendArg(std::vector<std::string>* args, const std::string& key, const std::string& value) {
   if (args == nullptr || value.empty()) {
     return;
@@ -108,6 +125,9 @@ int VllmRuntime::Run() {
   if (active_model.empty()) {
     throw std::runtime_error("vllm backend requires an active model");
   }
+  const std::filesystem::path cache_root = ResolveCacheRoot(config_);
+  const std::string model_ref = ResolveModelRef();
+  std::filesystem::create_directories(cache_root);
 
   std::vector<std::string> args = {
       "python3",
@@ -118,7 +138,7 @@ int VllmRuntime::Run() {
       "--port",
       std::to_string(config_.llama_port),
       "--model",
-      ResolveModelRef(),
+      model_ref,
       "--max-model-len",
       std::to_string(std::max(1, config_.max_model_len)),
       "--tensor-parallel-size",
@@ -142,6 +162,18 @@ int VllmRuntime::Run() {
   if (config_.kv_cache_dtype != "auto") {
     AppendArg(&args, "--kv-cache-dtype", config_.kv_cache_dtype);
   }
+  if (config_.moe_backend != "auto") {
+    AppendArg(&args, "--moe-backend", config_.moe_backend);
+  }
+  if (config_.attention_backend != "auto") {
+    AppendArg(&args, "--attention-backend", config_.attention_backend);
+  }
+  if (config_.gdn_prefill_backend != "auto") {
+    AppendArg(&args, "--gdn-prefill-backend", config_.gdn_prefill_backend);
+  }
+  if (!config_.flashinfer_autotune) {
+    args.push_back("--no-enable-flashinfer-autotune");
+  }
   AppendFlag(&args, "--trust-remote-code", config_.trust_remote_code);
   AppendFlag(&args, "--enforce-eager", config_.enforce_eager);
   if (const auto served_model_name = OptionalString(active_model, "served_model_name");
@@ -154,6 +186,12 @@ int VllmRuntime::Run() {
     throw std::runtime_error("failed to fork vLLM process");
   }
   if (child == 0) {
+    setenv("XDG_CACHE_HOME", cache_root.string().c_str(), 1);
+    if (config_.flashinfer_sampler == "disabled") {
+      setenv("VLLM_USE_FLASHINFER_SAMPLER", "0", 1);
+    } else if (config_.flashinfer_sampler == "enabled") {
+      setenv("VLLM_USE_FLASHINFER_SAMPLER", "1", 1);
+    }
     std::cerr << "[naim-inferctl] launching vLLM: " << ShellJoin(args) << std::endl;
     std::vector<char*> argv;
     argv.reserve(args.size() + 1);
@@ -167,7 +205,8 @@ int VllmRuntime::Run() {
   }
   child_pid_ = child;
 
-  if (!EnsureLocalServerReady(300)) {
+  constexpr int kLocalStartupTimeoutSec = 900;
+  if (!EnsureLocalServerReady(kLocalStartupTimeoutSec)) {
     StopServer();
     throw std::runtime_error(
         "timed out waiting for vLLM on 127.0.0.1:" + std::to_string(config_.llama_port));
@@ -193,14 +232,26 @@ std::string VllmRuntime::ResolveModelRef() const {
       active_model.value("runtime_model_path", std::string{}),
       active_model.value("cached_local_model_path", std::string{}),
       active_model.value("model_path", std::string{}),
-      active_model.value("model_id", std::string{}),
   };
+  std::string first_missing_path;
   for (const auto& candidate : candidates) {
-    if (!candidate.empty()) {
+    if (candidate.empty()) {
+      continue;
+    }
+    if (IsLocalModelRef(candidate)) {
       return candidate;
     }
+    if (first_missing_path.empty()) {
+      first_missing_path = candidate;
+    }
   }
-  throw std::runtime_error("vllm backend requires a local model path or Hugging Face model id");
+  if (!first_missing_path.empty()) {
+    throw std::runtime_error(
+        "vllm backend requires a local model path prepared by NAIM model loading; path is missing: " +
+        first_missing_path);
+  }
+  throw std::runtime_error(
+      "vllm backend requires a local model path prepared by NAIM model loading");
 }
 
 bool VllmRuntime::EnsureLocalServerReady(int timeout_sec) const {

@@ -1253,6 +1253,18 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
         storage_root,
         runtime_root,
         "disk runtime verified by hostd");
+    if (!desired_node_state.instances.empty()) {
+      disk_runtime_support_.EnsureDesiredDisksReady(
+          backend,
+          desired_node_state,
+          storage_root,
+          runtime_root);
+      bootstrap_model_support_.BootstrapPlaneModelIfNeeded(
+          desired_node_state,
+          node_name,
+          backend,
+          assignment_id);
+    }
     MaterializeAppModelMounts(
         desired_node_state,
         node_name,

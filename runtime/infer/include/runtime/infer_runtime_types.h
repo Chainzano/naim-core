@@ -37,6 +37,11 @@ struct RuntimeConfig {
   std::string dtype = "auto";
   std::string quantization;
   std::string kv_cache_dtype = "auto";
+  std::string moe_backend = "auto";
+  std::string attention_backend = "auto";
+  std::string gdn_prefill_backend = "auto";
+  std::string flashinfer_sampler = "auto";
+  bool flashinfer_autotune = true;
   bool trust_remote_code = false;
   int llama_ctx_size = 8192;
   int llama_threads = 8;
