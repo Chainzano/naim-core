@@ -33,12 +33,15 @@ set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
     "--extra-index-url https://download.pytorch.org/whl/cu128"
     CACHE STRING "PyTorch package index arguments used by the CUDA Voice Maker image")
 set(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE
+    ""
+    CACHE STRING "Optional override for the CUDA Voice Maker dependency base image")
+set(NAIM_VOICE_MAKER_CUDA_AMD64_DEPS_BASE_IMAGE
     "registry.example.org/naim/voice-maker@sha256:09076093b6d5b1dc3a90bcf962c4d67921050ba8db76aa7698303e80b76f35a4"
-    CACHE STRING "Base image used by the CUDA Voice Maker dependency image")
+    CACHE STRING "CUDA Voice Maker dependency base image used for x86_64 builds")
 if(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE STREQUAL "pytorch/pytorch:2.9.0-cuda12.8-cudnn9-runtime")
   set(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE
-      "registry.example.org/naim/voice-maker@sha256:09076093b6d5b1dc3a90bcf962c4d67921050ba8db76aa7698303e80b76f35a4"
-      CACHE STRING "Base image used by the CUDA Voice Maker dependency image" FORCE)
+      ""
+      CACHE STRING "Optional override for the CUDA Voice Maker dependency base image" FORCE)
 endif()
 set(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES
     "torch==2.10.0+rocm7.1 torchaudio==2.10.0+rocm7.1"
@@ -52,6 +55,15 @@ set(NAIM_VOICE_MAKER_VULKAN_TORCH_PACKAGES
 set(NAIM_VOICE_MAKER_VULKAN_TORCH_INDEX_ARGS
     ""
     CACHE STRING "Package index arguments for the explicit Vulkan Voice Maker packages")
+
+function(naim_is_amd64 output_var)
+  string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _naim_system_processor)
+  if(_naim_system_processor MATCHES "^(x86_64|amd64)$")
+    set("${output_var}" TRUE PARENT_SCOPE)
+  else()
+    set("${output_var}" FALSE PARENT_SCOPE)
+  endif()
+endfunction()
 
 if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES STREQUAL "torch==2.10.0+cu128 torchaudio==2.10.0+cu128")
   set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
@@ -326,19 +338,44 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     set(DOCKER_BASE_IMAGE "nvidia/cuda:13.0.1-runtime-ubuntu24.04")
     set(BACK_END_DEPENDS_LIST libibverbs1)
     set(NAIM_RUNTIME_BACKEND "cuda")
-    set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE}")
+    naim_is_amd64(_naim_voice_maker_amd64)
+    if(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE)
+      set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE}")
+    elseif(_naim_voice_maker_amd64)
+      set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${NAIM_VOICE_MAKER_CUDA_AMD64_DEPS_BASE_IMAGE}")
+    else()
+      set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
+    endif()
     set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "cuda")
+    if(NOT _naim_voice_maker_amd64 AND NOT NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES)
+      set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
+          "torch==2.11.0+cu128 torchaudio==2.11.0+cu128")
+      set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
+          "--index-url https://download.pytorch.org/whl/cu128")
+    endif()
     if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES)
-      set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
-          "python3 -m pip install --break-system-packages --prefer-binary --no-deps ${NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS}")
+      if(_naim_voice_maker_amd64)
+        set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
+            "python3 -m pip install --break-system-packages --prefer-binary --no-deps ${NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS}")
+      else()
+        set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
+            "python3 -m pip install --break-system-packages --prefer-binary ${NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS}")
+      endif()
     else()
       set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
           "python3 -c \"import torch, torchaudio; print('Voice Maker torch', torch.__version__, 'torchaudio', torchaudio.__version__)\"")
     endif()
-    set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND
-        "command -v python3 && command -v git && python3 -c \"import ctypes.util; assert ctypes.util.find_library('sndfile'), 'libsndfile is required'\"")
-    set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
-        "python3 -c \"import numpy, soundfile, omnivoice; print('Voice Maker runtime dependencies are already present in the CUDA base image.')\"")
+    if(_naim_voice_maker_amd64)
+      set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND
+          "command -v python3 && command -v git && python3 -c \"import ctypes.util; assert ctypes.util.find_library('sndfile'), 'libsndfile is required'\"")
+      set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
+          "python3 -c \"import numpy, soundfile, omnivoice; print('Voice Maker runtime dependencies are already present in the CUDA base image.')\"")
+    else()
+      set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND
+          "apt-get update && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates git libsndfile1 python3 python3-pip ${BACK_END_DEPENDS_LIST} && rm -rf /var/lib/apt/lists/*")
+      set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
+          "python3 -m pip install --break-system-packages --prefer-binary numpy soundfile git+https://github.com/k2-fsa/OmniVoice.git")
+    endif()
 
   elseif(NAIM_ENABLE_VULKAN)
     find_package(Vulkan REQUIRED)
