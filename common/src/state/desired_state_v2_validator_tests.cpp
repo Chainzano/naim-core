@@ -295,6 +295,11 @@ int desired_state_v2_validator_tests() {
             {"distributed_backend", "mp"},
             {"workers", 2},
             {"tensor_parallel_size", 2},
+            {"moe_backend", "triton"},
+            {"attention_backend", "TRITON_ATTN"},
+            {"gdn_prefill_backend", "triton"},
+            {"flashinfer_sampler", "disabled"},
+            {"flashinfer_autotune", false},
             {"max_model_len", 8192}}},
           {"app", {{"enabled", false}}},
       };
@@ -316,6 +321,19 @@ int desired_state_v2_validator_tests() {
              "vllm-turboquant: runtime config should keep engine");
       Expect(runtime_config.at("inference").at("kv_cache_dtype").get<std::string>() == "fp8",
              "vllm-turboquant: runtime config should keep fp8 KV cache dtype");
+      Expect(runtime_config.at("inference").at("moe_backend").get<std::string>() == "triton",
+             "vllm-turboquant: runtime config should keep MoE backend");
+      Expect(runtime_config.at("inference").at("attention_backend").get<std::string>() ==
+                 "TRITON_ATTN",
+             "vllm-turboquant: runtime config should keep attention backend");
+      Expect(runtime_config.at("inference").at("gdn_prefill_backend").get<std::string>() ==
+                 "triton",
+             "vllm-turboquant: runtime config should keep GDN prefill backend");
+      Expect(runtime_config.at("inference").at("flashinfer_sampler").get<std::string>() ==
+                 "disabled",
+             "vllm-turboquant: runtime config should keep FlashInfer sampler mode");
+      Expect(!runtime_config.at("inference").at("flashinfer_autotune").get<bool>(),
+             "vllm-turboquant: runtime config should keep FlashInfer autotune mode");
       std::cout << "ok: vllm-turboquant" << '\n';
     }
 

@@ -4,6 +4,8 @@
 #include <chrono>
 #include <thread>
 
+#include "infra/controller_local_node.h"
+
 namespace naim::controller {
 
 namespace {
@@ -22,8 +24,7 @@ std::string NormalizeControllerTargetHost(const PublishedPort& port) {
 }
 
 bool IsControllerLocalNode(const std::string& node_name) {
-  return node_name.empty() || node_name == "local-hostd" ||
-         node_name == "controller-local";
+  return IsControllerLocalNodeName(node_name);
 }
 
 bool IsLoopbackTargetHost(const std::string& host) {

@@ -378,6 +378,21 @@ void DesiredStateV2Projector::ProjectRuntime() {
   if (state_.inference.kv_cache_dtype != "auto") {
     runtime["kv_cache_dtype"] = state_.inference.kv_cache_dtype;
   }
+  if (state_.inference.moe_backend != "auto") {
+    runtime["moe_backend"] = state_.inference.moe_backend;
+  }
+  if (state_.inference.attention_backend != "auto") {
+    runtime["attention_backend"] = state_.inference.attention_backend;
+  }
+  if (state_.inference.gdn_prefill_backend != "auto") {
+    runtime["gdn_prefill_backend"] = state_.inference.gdn_prefill_backend;
+  }
+  if (state_.inference.flashinfer_sampler != "auto") {
+    runtime["flashinfer_sampler"] = state_.inference.flashinfer_sampler;
+  }
+  if (!state_.inference.flashinfer_autotune) {
+    runtime["flashinfer_autotune"] = false;
+  }
   if (state_.inference.trust_remote_code) {
     runtime["trust_remote_code"] = true;
   }

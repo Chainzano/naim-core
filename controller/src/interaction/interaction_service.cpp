@@ -9,6 +9,7 @@
 #include "interaction/interaction_runtime_text_support.h"
 #include "interaction/interaction_text_post_processor.h"
 #include "interaction/interaction_upstream_event_parser.h"
+#include "infra/controller_local_node.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -49,7 +50,7 @@ bool IsLoopbackRuntimeHost(const std::string& host) {
 }
 
 bool IsControllerLocalNode(const std::string& node_name) {
-  return node_name == "local-hostd" || node_name == "controller-local";
+  return IsControllerLocalNodeName(node_name);
 }
 
 std::string InteractionDirectProxyToken(const naim::DesiredState& state) {
@@ -2329,12 +2330,12 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
             ? resolution.runtime_status->node_name
             : primary_node;
     resolution.target->node_name = route_node;
+    resolution.target->direct_proxy_token =
+        InteractionDirectProxyToken(*desired_state);
     if (!IsControllerLocalNode(route_node) &&
         IsLoopbackRuntimeHost(resolution.target->host)) {
       resolution.target->route_via_hostd_proxy = true;
       resolution.target->route_mode = "hostd-runtime-proxy";
-      resolution.target->direct_proxy_token =
-          InteractionDirectProxyToken(*desired_state);
     }
   }
 

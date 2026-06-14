@@ -207,6 +207,11 @@ struct InferenceRuntimeSettings {
   std::string dtype = "auto";
   std::string quantization;
   std::string kv_cache_dtype = "auto";
+  std::string moe_backend = "auto";
+  std::string attention_backend = "auto";
+  std::string gdn_prefill_backend = "auto";
+  std::string flashinfer_sampler = "auto";
+  bool flashinfer_autotune = true;
   bool trust_remote_code = false;
   std::string gguf_cache_dir = "/naim/shared/models/gguf";
   std::string infer_log_dir = "/naim/shared/logs/infer";
@@ -446,6 +451,10 @@ struct ComposeService {
   std::vector<std::string> gpu_devices;
   std::optional<std::string> shm_size;
   std::string healthcheck;
+  int healthcheck_interval_sec = 15;
+  int healthcheck_timeout_sec = 5;
+  int healthcheck_retries = 10;
+  int healthcheck_start_period_sec = 0;
 };
 
 struct NodeComposePlan {

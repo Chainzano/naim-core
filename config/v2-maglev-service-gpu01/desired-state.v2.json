@@ -5,9 +5,22 @@
   "protected": true,
   "model": {
     "source": {
-      "type": "huggingface",
-      "ref": "Qwen/Qwen3.6-35B-A3B"
+      "type": "library",
+      "ref": "Qwen/Qwen3.6-35B-A3B",
+      "path": "/var/lib/naim/storage/safetensors/Qwen/Qwen3.6-35B-A3B"
     },
+    "materialization": {
+      "mode": "copy",
+      "local_path": "/var/lib/naim/storage/safetensors/Qwen/Qwen3.6-35B-A3B",
+      "source_node_name": "gpu01-bcc9",
+      "source_paths": [
+        "/var/lib/naim/storage/safetensors/Qwen/Qwen3.6-35B-A3B"
+      ],
+      "source_format": "safetensors",
+      "desired_output_format": "safetensors",
+      "keep_source": true
+    },
+    "target_filename": "Qwen3.6-35B-A3B",
     "served_model_name": "Qwen/Qwen3.6-35B-A3B"
   },
   "runtime": {
@@ -18,8 +31,13 @@
     "pipeline_parallel_size": 1,
     "max_model_len": 32768,
     "max_num_seqs": 16,
-    "gpu_memory_utilization": 0.88,
+    "gpu_memory_utilization": 0.62,
     "dtype": "auto",
+    "moe_backend": "triton",
+    "attention_backend": "TRITON_ATTN",
+    "gdn_prefill_backend": "triton",
+    "flashinfer_sampler": "disabled",
+    "flashinfer_autotune": false,
     "kv_cache_dtype": "fp8"
   },
   "topology": {
@@ -53,15 +71,31 @@
     "server_name": "maglev-service.local"
   },
   "interaction": {
-    "system_prompt": "You are the backend model serving Maglev. Follow user instructions exactly, keep answers grounded in provided context, and do not invent files, hosts, commands, or tool results.",
+    "system_prompt": "You are Maglev Service, a coding and operations assistant running inside a NAIM plane. Answer directly, keep technical details accurate, use available skills and Knowledge Vault context when relevant, and avoid exposing internal service details unless the user explicitly asks for implementation details.",
     "default_response_language": "en",
-    "default_temperature": 0.2,
-    "default_top_p": 0.9,
     "follow_user_language": true,
     "supported_response_languages": [
       "en",
+      "de",
+      "uk",
       "ru"
     ],
+    "completion_policy": {
+      "max_continuations": 0,
+      "max_elapsed_time_ms": 90000,
+      "max_tokens": 2048,
+      "max_total_completion_tokens": 2048,
+      "response_mode": "normal"
+    },
+    "long_completion_policy": {
+      "max_continuations": 6,
+      "max_elapsed_time_ms": 180000,
+      "max_tokens": 2048,
+      "max_total_completion_tokens": 12288,
+      "response_mode": "very_long",
+      "semantic_goal": "complete the requested artifact fully before emitting [[TASK_COMPLETE]]"
+    },
+    "intermediate_output_enabled": false,
     "thinking_enabled": false
   },
   "skills": {
@@ -164,8 +198,8 @@
     "voice_maker": {
       "gpu_enabled": true,
       "share_mode": "shared",
-      "gpu_fraction": 0.15,
-      "memory_cap_mb": 12288
+      "gpu_fraction": 0.23,
+      "memory_cap_mb": 24576
     },
     "shared_disk_gb": 160
   }

@@ -51,6 +51,19 @@ void TestGemmaLaunchArgs() {
       "expected active-model llama args");
 }
 
+void TestInteractionPayloadAdaptation() {
+  json payload = {
+      {"messages", json::array({json{{"role", "user"}, {"content", "Hello"}}})},
+  };
+  ModelAdapter::AdaptInteractionPayload(
+      &payload,
+      Id("Qwen/Qwen3.6-35B-A3B"),
+      naim::runtime::ModelAdapterPolicy{false});
+  Expect(
+      payload["chat_template_kwargs"]["enable_thinking"].get<bool>() == false,
+      "expected qwen thinking disable chat template kwarg");
+}
+
 void TestPromptBuilder() {
   const json payload = {
       {"messages",
@@ -98,6 +111,7 @@ void TestSanitizers() {
 int model_adapter_tests() {
   TestFamilyDetection();
   TestGemmaLaunchArgs();
+  TestInteractionPayloadAdaptation();
   TestPromptBuilder();
   TestSanitizers();
   return 0;

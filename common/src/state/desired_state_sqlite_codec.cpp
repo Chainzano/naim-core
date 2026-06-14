@@ -38,6 +38,11 @@ std::string DesiredStateSqliteCodec::SerializeInferenceSettings(
       {"dtype", settings.dtype},
       {"quantization", settings.quantization},
       {"kv_cache_dtype", settings.kv_cache_dtype},
+      {"moe_backend", settings.moe_backend},
+      {"attention_backend", settings.attention_backend},
+      {"gdn_prefill_backend", settings.gdn_prefill_backend},
+      {"flashinfer_sampler", settings.flashinfer_sampler},
+      {"flashinfer_autotune", settings.flashinfer_autotune},
       {"trust_remote_code", settings.trust_remote_code},
       {"gguf_cache_dir", settings.gguf_cache_dir},
       {"infer_log_dir", settings.infer_log_dir},
@@ -313,6 +318,11 @@ InferenceRuntimeSettings DesiredStateSqliteCodec::DeserializeInferenceSettings(
   settings.dtype = value.value("dtype", settings.dtype);
   settings.quantization = value.value("quantization", settings.quantization);
   settings.kv_cache_dtype = value.value("kv_cache_dtype", settings.kv_cache_dtype);
+  settings.moe_backend = value.value("moe_backend", settings.moe_backend);
+  settings.attention_backend = value.value("attention_backend", settings.attention_backend);
+  settings.gdn_prefill_backend = value.value("gdn_prefill_backend", settings.gdn_prefill_backend);
+  settings.flashinfer_sampler = value.value("flashinfer_sampler", settings.flashinfer_sampler);
+  settings.flashinfer_autotune = value.value("flashinfer_autotune", settings.flashinfer_autotune);
   settings.trust_remote_code =
       value.value("trust_remote_code", settings.trust_remote_code);
   settings.gguf_cache_dir =

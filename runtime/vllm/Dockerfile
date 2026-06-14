@@ -5,6 +5,13 @@ ARG NAIM_ARTIFACT_ARCH=x64
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
+      g++ \
+      gcc \
+      python3-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 COPY runtime/infer /runtime/infer
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-inferctl /runtime/bin/naim-inferctl
 

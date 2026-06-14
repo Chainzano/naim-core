@@ -260,6 +260,11 @@ json DesiredStateToJson(const DesiredState& state) {
            {"dtype", state.inference.dtype},
            {"quantization", state.inference.quantization},
            {"kv_cache_dtype", state.inference.kv_cache_dtype},
+           {"moe_backend", state.inference.moe_backend},
+           {"attention_backend", state.inference.attention_backend},
+           {"gdn_prefill_backend", state.inference.gdn_prefill_backend},
+           {"flashinfer_sampler", state.inference.flashinfer_sampler},
+           {"flashinfer_autotune", state.inference.flashinfer_autotune},
            {"trust_remote_code", state.inference.trust_remote_code},
            {"gguf_cache_dir", state.inference.gguf_cache_dir},
            {"infer_log_dir", state.inference.infer_log_dir},
@@ -570,6 +575,16 @@ DesiredState DesiredStateFromJson(const json& value) {
         inference.value("quantization", state.inference.quantization);
     state.inference.kv_cache_dtype =
         inference.value("kv_cache_dtype", state.inference.kv_cache_dtype);
+    state.inference.moe_backend =
+        inference.value("moe_backend", state.inference.moe_backend);
+    state.inference.attention_backend =
+        inference.value("attention_backend", state.inference.attention_backend);
+    state.inference.gdn_prefill_backend =
+        inference.value("gdn_prefill_backend", state.inference.gdn_prefill_backend);
+    state.inference.flashinfer_sampler =
+        inference.value("flashinfer_sampler", state.inference.flashinfer_sampler);
+    state.inference.flashinfer_autotune =
+        inference.value("flashinfer_autotune", state.inference.flashinfer_autotune);
     state.inference.trust_remote_code =
         inference.value("trust_remote_code", state.inference.trust_remote_code);
     state.inference.gguf_cache_dir =

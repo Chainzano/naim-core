@@ -55,6 +55,47 @@ bool IsSupportedVllmKvCacheDtype(const std::string& value) {
   return kSupportedTypes.find(value) != kSupportedTypes.end();
 }
 
+bool IsSupportedVllmMoeBackend(const std::string& value) {
+  static const std::set<std::string> kSupportedTypes = {
+      "auto",
+      "aiter",
+      "cutlass",
+      "deep_gemm",
+      "deep_gemm_mega_moe",
+      "emulation",
+      "flashinfer_b12x",
+      "flashinfer_cutedsl",
+      "triton",
+      "triton_unfused",
+      "flashinfer_cutlass",
+      "flashinfer_trtllm",
+      "flashinfer_all2allv",
+      "deepep_high_throughput",
+      "deepep_low_latency",
+      "pplx",
+  };
+  return kSupportedTypes.find(value) != kSupportedTypes.end();
+}
+
+bool IsSupportedVllmGdnPrefillBackend(const std::string& value) {
+  static const std::set<std::string> kSupportedTypes = {
+      "auto",
+      "flashinfer",
+      "triton",
+      "cutedsl",
+  };
+  return kSupportedTypes.find(value) != kSupportedTypes.end();
+}
+
+bool IsSupportedVllmFlashinferSampler(const std::string& value) {
+  static const std::set<std::string> kSupportedTypes = {
+      "auto",
+      "enabled",
+      "disabled",
+  };
+  return kSupportedTypes.find(value) != kSupportedTypes.end();
+}
+
 std::optional<std::string> PlacementExecutionNodeName(const nlohmann::json& placement) {
   const std::string execution_node = placement.value("execution_node", std::string{});
   const std::string legacy_primary_node = placement.value("primary_node", std::string{});
@@ -733,6 +774,42 @@ void DesiredStateV2Validator::ValidateRuntime() const {
       throw std::runtime_error(
           "desired-state v2 runtime.kv_cache_dtype must be auto, fp8, fp8_e4m3, or fp8_e5m2");
     }
+  }
+  if (runtime.contains("moe_backend")) {
+    if (!runtime.at("moe_backend").is_string()) {
+      throw std::runtime_error("desired-state v2 runtime.moe_backend must be a string");
+    }
+    if (!IsSupportedVllmMoeBackend(runtime.at("moe_backend").get<std::string>())) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.moe_backend must be a supported vLLM MoE backend");
+    }
+  }
+  if (runtime.contains("attention_backend") && !runtime.at("attention_backend").is_string()) {
+    throw std::runtime_error("desired-state v2 runtime.attention_backend must be a string");
+  }
+  if (runtime.contains("gdn_prefill_backend")) {
+    if (!runtime.at("gdn_prefill_backend").is_string()) {
+      throw std::runtime_error("desired-state v2 runtime.gdn_prefill_backend must be a string");
+    }
+    if (!IsSupportedVllmGdnPrefillBackend(
+            runtime.at("gdn_prefill_backend").get<std::string>())) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.gdn_prefill_backend must be auto, flashinfer, triton, or cutedsl");
+    }
+  }
+  if (runtime.contains("flashinfer_sampler")) {
+    if (!runtime.at("flashinfer_sampler").is_string()) {
+      throw std::runtime_error("desired-state v2 runtime.flashinfer_sampler must be a string");
+    }
+    if (!IsSupportedVllmFlashinferSampler(
+            runtime.at("flashinfer_sampler").get<std::string>())) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.flashinfer_sampler must be auto, enabled, or disabled");
+    }
+  }
+  if (runtime.contains("flashinfer_autotune") &&
+      !runtime.at("flashinfer_autotune").is_boolean()) {
+    throw std::runtime_error("desired-state v2 runtime.flashinfer_autotune must be a boolean");
   }
   if (runtime.contains("trust_remote_code") && !runtime.at("trust_remote_code").is_boolean()) {
     throw std::runtime_error("desired-state v2 runtime.trust_remote_code must be a boolean");

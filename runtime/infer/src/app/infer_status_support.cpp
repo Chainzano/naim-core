@@ -137,6 +137,9 @@ std::optional<std::string> ValidateTurboQuantSupport(const RuntimeConfig& config
   if (!active_model.value("turboquant_enabled", false)) {
     return std::nullopt;
   }
+  if (config.runtime_engine != "llama.cpp") {
+    return std::nullopt;
+  }
   const std::string cache_type_k = active_model.value("active_cache_type_k", std::string{});
   const std::string cache_type_v = active_model.value("active_cache_type_v", std::string{});
   const std::string llama_server = ResolveLlamaServerPath(config);

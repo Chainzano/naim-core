@@ -318,6 +318,16 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
   config.quantization = inference.value("quantization", config.quantization);
   config.kv_cache_dtype =
       inference.value("kv_cache_dtype", config.kv_cache_dtype);
+  config.moe_backend =
+      inference.value("moe_backend", config.moe_backend);
+  config.attention_backend =
+      inference.value("attention_backend", config.attention_backend);
+  config.gdn_prefill_backend =
+      inference.value("gdn_prefill_backend", config.gdn_prefill_backend);
+  config.flashinfer_sampler =
+      inference.value("flashinfer_sampler", config.flashinfer_sampler);
+  config.flashinfer_autotune =
+      inference.value("flashinfer_autotune", config.flashinfer_autotune);
   config.trust_remote_code =
       inference.value("trust_remote_code", config.trust_remote_code);
   config.llama_ctx_size = inference.value("llama_ctx_size", config.llama_ctx_size);
@@ -855,6 +865,36 @@ std::string BuildUpstreamRequest(
   return out.str();
 }
 
+bool ActiveModelDisablesReasoning(const naim::runtime::ModelIdentity& identity) {
+  for (std::size_t index = 0; index < identity.llama_args.size(); ++index) {
+    if (identity.llama_args[index] != "--reasoning") {
+      continue;
+    }
+    return index + 1 < identity.llama_args.size() &&
+           Lowercase(identity.llama_args[index + 1]) == "off";
+  }
+  return false;
+}
+
+HttpRequest AdaptUpstreamChatRequest(const RuntimeConfig& config, HttpRequest request) {
+  if (request.method != "POST" || request.path != "/v1/chat/completions" ||
+      request.body.empty()) {
+    return request;
+  }
+  const naim::runtime::ModelIdentity identity =
+      naim::runtime::ModelAdapter::IdentityFromActiveModelJson(LoadActiveModel(config));
+  if (!ActiveModelDisablesReasoning(identity)) {
+    return request;
+  }
+  json payload = json::parse(request.body);
+  naim::runtime::ModelAdapter::AdaptInteractionPayload(
+      &payload,
+      identity,
+      naim::runtime::ModelAdapterPolicy{false});
+  request.body = payload.dump();
+  return request;
+}
+
 std::optional<SimpleResponse> ParseUpstreamResponse(const std::string& response) {
   const std::size_t line_end = response.find("\r\n");
   if (line_end == std::string::npos) {
@@ -906,7 +946,9 @@ bool ProxyHttpRequest(
   const HttpRequest request = naim::infer::runtime_support::ParseHttpRequest(request_data);
   if (request.method == "POST" && request.path == "/v1/chat/completions" &&
       !RequestWantsStream(request)) {
-    auto response = naim::infer::runtime_support::ForwardHttpRequest(request, upstream);
+    auto response = naim::infer::runtime_support::ForwardHttpRequest(
+        AdaptUpstreamChatRequest(config, request),
+        upstream);
     if (!response.has_value()) {
       return false;
     }
@@ -932,7 +974,10 @@ bool ProxyHttpRequest(
     return false;
   }
 
-  const std::string proxied_request = ForceConnectionClose(request_data);
+  std::string proxied_request = ForceConnectionClose(request_data);
+  if (request.method == "POST" && request.path == "/v1/chat/completions") {
+    proxied_request = BuildUpstreamRequest(AdaptUpstreamChatRequest(config, request), upstream);
+  }
   if (!SendAll(upstream_fd, proxied_request)) {
     std::cerr << "[naim-infer] proxy send failed upstream="
               << upstream.host << ":" << upstream.port << std::endl;

@@ -279,6 +279,10 @@ ComposeService BuildComposeService(
         "http://127.0.0.1:$${NAIM_GATEWAY_PORT:-80}/health || "
         "/runtime/infer/inferctl.sh probe-url "
         "http://127.0.0.1:$${NAIM_INFERENCE_PORT:-8000}/health";
+    service.healthcheck_interval_sec =
+        std::max(1, state.inference.inference_healthcheck_interval_sec);
+    service.healthcheck_retries =
+        std::max(1, state.inference.inference_healthcheck_retries);
   } else if (instance.role == InstanceRole::App) {
     service.healthcheck =
         "CMD-SHELL curl -fsS http://127.0.0.1:$${PORT:-8080}/health >/dev/null";
