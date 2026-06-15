@@ -98,6 +98,17 @@
     "intermediate_output_enabled": false,
     "thinking_enabled": false
   },
+  "knowledge": {
+    "enabled": true,
+    "service_id": "kv_default",
+    "selection_mode": "latest",
+    "selected_knowledge_ids": [],
+    "context_policy": {
+      "include_graph": true,
+      "max_graph_depth": 1,
+      "token_budget": 12000
+    }
+  },
   "skills": {
     "enabled": true,
     "factory_skill_ids": [

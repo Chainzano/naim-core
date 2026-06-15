@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "host/host_assignment_reconciliation_service.h"
+#include "knowledge/knowledge_vault_service.h"
 #include "naim/state/state_json.h"
 
 namespace naim::controller {
@@ -174,6 +175,10 @@ int PlaneService::StartPlane(const std::string& plane_name) const {
   }
 
   lifecycle_support_->PrepareDesiredState(store, &*desired_state);
+  (void)KnowledgeVaultService{}.EnsureServiceForDesiredState(
+      db_path_,
+      *desired_state,
+      "start-plane");
   const bool stale_running_plane =
       plane->state == "running" && plane->applied_generation < plane->generation;
   if (plane->state == "running" && !stale_running_plane) {
