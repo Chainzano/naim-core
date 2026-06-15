@@ -15,6 +15,7 @@
 #include "naim/planning/planner.h"
 #include "naim/planning/reconcile.h"
 #include "naim/state/state_json.h"
+#include "knowledge/knowledge_vault_service.h"
 #include "skills/knowledge_vault_common_skills.h"
 #include "skills/maglev_workflow_skills.h"
 #include "skills/plane_skills_target_resolver.h"
@@ -498,6 +499,11 @@ int BundleCliService::ApplyDesiredState(
   store.ClearSchedulerPlaneRuntime(effective_desired_state.plane_name);
   store.ReplaceRolloutActions(effective_desired_state.plane_name, desired_generation, {});
   RequestSkillsRuntimeRefresh(db_path, effective_desired_state, source_label);
+  const auto knowledge_ensure =
+      KnowledgeVaultService{}.EnsureServiceForDesiredState(
+          db_path,
+          effective_desired_state,
+          source_label);
 
   const bool existed = current_state.has_value();
   AppendEvent(
@@ -516,6 +522,7 @@ int BundleCliService::ApplyDesiredState(
                : nlohmann::json(0)},
           {"worker_count", effective_desired_state.instances.size()},
           {"disk_count", effective_desired_state.disks.size()},
+          {"knowledge_vault", knowledge_ensure},
       },
       effective_desired_state.plane_name,
       "",

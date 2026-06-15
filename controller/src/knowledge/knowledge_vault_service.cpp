@@ -232,6 +232,63 @@ nlohmann::json KnowledgeVaultService::BuildStatus(const std::string& db_path) co
   return status;
 }
 
+nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
+    const std::string& db_path,
+    const naim::DesiredState& desired_state,
+    const std::string& source_label) const {
+  if (!desired_state.knowledge.has_value() || !desired_state.knowledge->enabled) {
+    return nlohmann::json{
+        {"status", "skipped"},
+        {"reason", "desired state does not enable Knowledge Vault"},
+        {"plane_name", desired_state.plane_name},
+    };
+  }
+
+  const std::string service_id =
+      desired_state.knowledge->service_id.empty()
+          ? std::string("kv_default")
+          : desired_state.knowledge->service_id;
+  const auto existing =
+      KnowledgeVaultServiceRepository{}.LoadService(db_path, service_id);
+  if (existing.has_value()) {
+    return nlohmann::json{
+        {"status", "exists"},
+        {"service_id", service_id},
+        {"node_name", existing->node_name},
+        {"image", existing->image},
+        {"source", source_label},
+    };
+  }
+
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/apply";
+  request.headers["Content-Type"] = "application/json";
+  request.body = nlohmann::json{
+      {"service_id", service_id},
+  }.dump();
+  HttpResponse response;
+  try {
+    response = ApplyService(db_path, request);
+  } catch (const std::exception& error) {
+    return nlohmann::json{
+        {"status", "unavailable"},
+        {"reason", error.what()},
+        {"service_id", service_id},
+        {"source", source_label},
+        {"plane_name", desired_state.plane_name},
+    };
+  }
+  auto payload = nlohmann::json::parse(response.body, nullptr, false);
+  if (payload.is_discarded() || !payload.is_object()) {
+    payload = nlohmann::json::object();
+  }
+  payload["source"] = source_label;
+  payload["plane_name"] = desired_state.plane_name;
+  payload["ensure_status_code"] = response.status_code;
+  return payload;
+}
+
 HttpResponse KnowledgeVaultService::ApplyService(
     const std::string& db_path,
     const HttpRequest& request) const {

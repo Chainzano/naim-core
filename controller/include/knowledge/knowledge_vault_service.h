@@ -8,6 +8,7 @@
 
 #include "http/controller_http_transport.h"
 #include "http/controller_http_types.h"
+#include "naim/state/models.h"
 
 namespace naim::controller {
 
@@ -28,6 +29,10 @@ struct KnowledgeVaultServiceRecord {
 class KnowledgeVaultService final {
  public:
   nlohmann::json BuildStatus(const std::string& db_path) const;
+  nlohmann::json EnsureServiceForDesiredState(
+      const std::string& db_path,
+      const naim::DesiredState& desired_state,
+      const std::string& source_label) const;
   HttpResponse ApplyService(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse StopService(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse ProxyServiceRequest(

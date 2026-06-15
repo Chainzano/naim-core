@@ -84,6 +84,8 @@ std::size_t CountAssignments(const std::string& db_path) {
   return store.LoadHostAssignments(std::nullopt, std::nullopt, std::nullopt).size();
 }
 
+naim::DesiredState BuildKnowledgePlaneState();
+
 void SeedStorageHost(
     const std::string& db_path,
     const std::string& node_name,
@@ -142,6 +144,56 @@ void TestApplyUsesLoopbackEndpointByDefault() {
   Expect(
       desired_state.value("endpoint_host", std::string{}) == "127.0.0.1",
       "knowledge vault assignment should carry loopback endpoint");
+}
+
+void TestEnsureServiceForKnowledgeDesiredState() {
+  const std::string db_path = MakeTempDbPath("ensure-desired-state");
+  SeedStorageHost(
+      db_path,
+      "store01",
+      "192.0.2.81",
+      "/srv/naim-storage");
+
+  auto desired_state = BuildKnowledgePlaneState();
+  const auto result =
+      naim::controller::KnowledgeVaultService{}.EnsureServiceForDesiredState(
+          db_path,
+          desired_state,
+          "test");
+  Expect(result.value("status", std::string{}) == "queued", "ensure should queue missing service");
+  Expect(
+      result.value("service_id", std::string{}) == "kv_default",
+      "ensure should use default service id");
+
+  const auto record =
+      naim::controller::KnowledgeVaultServiceRepository{}.LoadService(db_path, "kv_default");
+  Expect(record.has_value(), "ensure should record knowledge vault service");
+  Expect(record->node_name == "store01", "ensure should select storage node");
+  Expect(CountAssignments(db_path) == 1, "ensure should enqueue one assignment");
+
+  const auto second_result =
+      naim::controller::KnowledgeVaultService{}.EnsureServiceForDesiredState(
+          db_path,
+          desired_state,
+          "test");
+  Expect(
+      second_result.value("status", std::string{}) == "exists",
+      "second ensure should reuse existing service");
+  Expect(CountAssignments(db_path) == 1, "second ensure should not enqueue duplicate assignment");
+}
+
+void TestEnsureServiceReportsMissingStorageWithoutThrowing() {
+  const std::string db_path = MakeTempDbPath("ensure-missing-storage");
+
+  const auto result =
+      naim::controller::KnowledgeVaultService{}.EnsureServiceForDesiredState(
+          db_path,
+          BuildKnowledgePlaneState(),
+          "test");
+  Expect(
+      result.value("status", std::string{}) == "unavailable",
+      "ensure should report unavailable when no storage node is ready");
+  Expect(CountAssignments(db_path) == 0, "unavailable ensure should not enqueue assignments");
 }
 
 void TestStatusUsesApplyStateWhileApplyIsPending() {
@@ -437,6 +489,8 @@ void TestPlaneScopedClientSyncRequestAddsPlane() {
 
 int knowledge_vault_service_tests() {
   TestApplyUsesLoopbackEndpointByDefault();
+  TestEnsureServiceForKnowledgeDesiredState();
+  TestEnsureServiceReportsMissingStorageWithoutThrowing();
   TestStatusUsesApplyStateWhileApplyIsPending();
   TestStatusReportsApplyFailureWithoutExtraRequests();
   TestReadyStatusUsesCacheWithoutExtraRequests();
