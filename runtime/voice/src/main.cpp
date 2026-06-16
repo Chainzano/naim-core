@@ -59,6 +59,9 @@ std::string getenv_string(const char *name, const std::string &fallback = "") {
   return value;
 }
 
+std::string lowercase_copy(const std::string &value);
+std::string trim_copy(std::string value);
+
 int getenv_int(const char *name, int fallback) {
   const std::string value = getenv_string(name);
   if (value.empty()) {
@@ -259,6 +262,50 @@ std::string extract_request_audio(const httplib::Request &req) {
   return extract_multipart_audio(req.body, content_type);
 }
 
+std::string normalize_language_hint(std::string value) {
+  value = lowercase_copy(trim_copy(value));
+  if (value == "russian" || value == "русский") {
+    return "ru";
+  }
+  if (value == "english") {
+    return "en";
+  }
+  if (value == "auto") {
+    return {};
+  }
+  if (value.size() >= 2 && value.size() <= 8 &&
+      std::all_of(value.begin(), value.end(), [](unsigned char ch) {
+        return std::isalnum(ch) || ch == '-' || ch == '_';
+      })) {
+    return value;
+  }
+  return {};
+}
+
+std::string request_language_hint(const httplib::Request &req) {
+  for (const auto *name : {"language", "preferred_language", "preferredLanguage"}) {
+    if (req.has_param(name)) {
+      const auto normalized = normalize_language_hint(req.get_param_value(name));
+      if (!normalized.empty()) {
+        return normalized;
+      }
+    }
+    if (req.form.has_field(name)) {
+      const auto normalized = normalize_language_hint(req.form.get_field(name));
+      if (!normalized.empty()) {
+        return normalized;
+      }
+    }
+  }
+  for (const auto *name : {"x-naim-voice-language", "x-maglev-voice-language"}) {
+    const auto normalized = normalize_language_hint(req.get_header_value(name));
+    if (!normalized.empty()) {
+      return normalized;
+    }
+  }
+  return {};
+}
+
 std::filesystem::path write_temp_file(const Config &config, const std::string &prefix, const std::string &data) {
   std::filesystem::create_directories(config.tmp_dir);
   const auto path = std::filesystem::path(config.tmp_dir) / (prefix + "-" + request_id());
@@ -366,7 +413,7 @@ AudioPcm decode_audio_to_pcm(const Config &config, const std::string &audio_byte
   return read_wav_pcm16_mono_16k(output_file.path());
 }
 
-std::string transcribe(whisper_context *ctx, const Config &config, const AudioPcm &audio) {
+std::string transcribe(whisper_context *ctx, const Config &config, const AudioPcm &audio, const std::string &language_hint) {
   whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
   params.n_threads = config.threads;
   params.translate = config.translate;
@@ -376,8 +423,9 @@ std::string transcribe(whisper_context *ctx, const Config &config, const AudioPc
   params.print_special = false;
   params.no_context = true;
   params.single_segment = false;
-  if (config.language != "auto") {
-    params.language = config.language.c_str();
+  const auto effective_language = language_hint.empty() ? config.language : language_hint;
+  if (effective_language != "auto") {
+    params.language = effective_language.c_str();
   }
 
   std::lock_guard<std::mutex> lock(g_whisper_mutex);
@@ -515,9 +563,10 @@ int main() {
       }
 
       const auto input_bytes = audio_bytes.size();
+      const auto language_hint = request_language_hint(req);
       AudioPcm audio = decode_audio_to_pcm(config, audio_bytes);
       std::fill(audio_bytes.begin(), audio_bytes.end(), '\0');
-      const std::string raw_transcript = transcribe(ctx, config, audio);
+      const std::string raw_transcript = transcribe(ctx, config, audio, language_hint);
       bool wake_phrase_detected = false;
       const std::string transcript =
         strip_configured_wake_phrase(raw_transcript, config.wake_phrase, &wake_phrase_detected);
@@ -530,7 +579,7 @@ int main() {
         make_transcription_json(
           id,
           transcript,
-          config.language,
+          language_hint.empty() ? config.language : language_hint,
           duration_ms,
           input_bytes,
           wake_phrase_detected,
