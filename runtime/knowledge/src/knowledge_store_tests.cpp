@@ -65,6 +65,40 @@ int knowledge_store_tests() {
   });
   Expect(!search.value("results", nlohmann::json::array()).empty(), "search should return result");
 
+  const auto auto_head_write = store.WriteBlock(nlohmann::json{
+      {"block_id", "auto-head-block-v1"},
+      {"knowledge_id", "knowledge.auto-head"},
+      {"version_id", "v1"},
+      {"title", "Auto Head V1"},
+      {"body", "The first version should become the knowledge head."},
+      {"scope_ids", nlohmann::json::array({"scope.default"})},
+  });
+  Expect(
+      auto_head_write.value("event_sequence", 0) ==
+          auto_head_write.value("head_event_sequence", 0),
+      "write block should report the head update as latest event sequence");
+  const auto auto_head_v1 = store.ResolveHead("knowledge.auto-head").value("head", nlohmann::json(nullptr));
+  Expect(auto_head_v1.is_object(), "write block should create a knowledge head");
+  Expect(
+      auto_head_v1.value("head_block_id", std::string{}) == "auto-head-block-v1",
+      "write block should point head to the written block");
+
+  store.WriteBlock(nlohmann::json{
+      {"block_id", "auto-head-block-v2"},
+      {"knowledge_id", "knowledge.auto-head"},
+      {"version_id", "v2"},
+      {"title", "Auto Head V2"},
+      {"body", "The second version should replace the knowledge head."},
+      {"scope_ids", nlohmann::json::array({"scope.default"})},
+  });
+  const auto auto_head_v2 = store.ResolveHead("knowledge.auto-head").value("head", nlohmann::json(nullptr));
+  Expect(
+      auto_head_v2.value("head_block_id", std::string{}) == "auto-head-block-v2",
+      "write block should advance head for the same knowledge id");
+  Expect(
+      auto_head_v2.value("version_id", std::string{}) == "v2",
+      "advanced head should expose the latest version id");
+
   store.WriteBlock(nlohmann::json{
       {"block_id", "lt-cypher-ai.market.assets"},
       {"knowledge_id", "lt-cypher-ai.market.assets"},
