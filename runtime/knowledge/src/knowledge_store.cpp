@@ -148,21 +148,42 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
     block.content_hash = naim::ComputeSha256Hex(block.title + "\n" + block.body);
   }
 
+  naim::knowledge::KnowledgeHead head;
+  head.knowledge_id = block.knowledge_id;
+  head.head_block_id = block.block_id;
+  head.version_id = block.version_id;
+  head.updated_at = UtcNow();
+  head.event_id = NewId("evt");
+  head.content_hash = block.content_hash;
+
   const auto block_json = naim::knowledge::KnowledgeJsonCodec::ToJson(block);
+  const auto head_json = naim::knowledge::KnowledgeJsonCodec::ToJson(head);
   rocksdb::WriteBatch batch;
   batch.Put("blocks:" + block.block_id, block_json.dump());
+  batch.Put("heads:" + block.knowledge_id, head_json.dump());
   KnowledgeTextProcessor::IndexTerms(batch, block_json);
   for (const auto& scope_id : block.scope_ids) {
     batch.Put("acl:" + scope_id + ":" + block.block_id, block_json.dump());
   }
   repository_->Write(batch, "write knowledge block");
 
-  const int sequence = AppendEvent(
+  const int block_sequence = AppendEvent(
       "block.created",
       {block.knowledge_id},
       {block.block_id},
       nlohmann::json{{"block_id", block.block_id}, {"knowledge_id", block.knowledge_id}});
-  return nlohmann::json{{"block", block_json}, {"event_sequence", sequence}};
+  const int head_sequence = AppendEvent(
+      "head.updated",
+      {block.knowledge_id},
+      {block.block_id},
+      nlohmann::json{{"knowledge_id", block.knowledge_id}, {"head_block_id", block.block_id}});
+  return nlohmann::json{
+      {"block", block_json},
+      {"head", head_json},
+      {"event_sequence", head_sequence},
+      {"block_event_sequence", block_sequence},
+      {"head_event_sequence", head_sequence},
+  };
 }
 
 nlohmann::json KnowledgeStore::ReadBlock(const std::string& block_id) const {
@@ -1101,13 +1122,7 @@ nlohmann::json KnowledgeStore::TriggerReplicaMerge(const nlohmann::json& payload
         if (!block.is_object()) {
           continue;
         }
-        const auto written = WriteBlock(block);
-        const auto block_json = written.value("block", nlohmann::json::object());
-        const std::string knowledge_id = block_json.value("knowledge_id", std::string{});
-        const std::string block_id = block_json.value("block_id", std::string{});
-        if (!knowledge_id.empty() && !block_id.empty()) {
-          UpdateHead(knowledge_id, nlohmann::json{{"head_block_id", block_id}});
-        }
+        WriteBlock(block);
         ++accepted;
       }
       for (const auto& relation : proposal.proposed_relations) {
@@ -1325,13 +1340,7 @@ nlohmann::json KnowledgeStore::DecideReviewItem(
         if (!block.is_object()) {
           continue;
         }
-        const auto written = WriteBlock(block);
-        const auto block_json = written.value("block", nlohmann::json::object());
-        const std::string knowledge_id = block_json.value("knowledge_id", std::string{});
-        const std::string block_id = block_json.value("block_id", std::string{});
-        if (!knowledge_id.empty() && !block_id.empty()) {
-          UpdateHead(knowledge_id, nlohmann::json{{"head_block_id", block_id}});
-        }
+        WriteBlock(block);
       }
       for (const auto& relation : overlay_json.value("proposed_relations", nlohmann::json::array())) {
         if (relation.is_object()) {
