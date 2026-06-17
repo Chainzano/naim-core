@@ -2,7 +2,6 @@
 
 #include <filesystem>
 #include <memory>
-#include <optional>
 #include <string>
 #include <vector>
 
@@ -13,7 +12,7 @@ namespace naim::knowledge_runtime {
 class RocksDbJsonRepository;
 
 class KnowledgeStore final {
- public:
+public:
   explicit KnowledgeStore(std::filesystem::path store_path);
   KnowledgeStore(std::filesystem::path store_path, bool protected_plane);
   ~KnowledgeStore();
@@ -25,8 +24,13 @@ class KnowledgeStore final {
   nlohmann::json Status(const std::string& service_id) const;
   nlohmann::json WriteBlock(const nlohmann::json& payload);
   nlohmann::json ReadBlock(const std::string& block_id) const;
+  nlohmann::json ReadBlockForUsing(const std::string& block_id);
+
   nlohmann::json ResolveHead(const std::string& knowledge_id) const;
-  nlohmann::json UpdateHead(const std::string& knowledge_id, const nlohmann::json& payload);
+  nlohmann::json UpdateHead(const std::string& knowledge_id,
+                            const nlohmann::json& payload,
+                            bool force_update_usage_time = false);
+
   nlohmann::json WriteRelation(const nlohmann::json& payload);
   nlohmann::json DeleteBlock(const std::string& block_id, const nlohmann::json& payload);
   nlohmann::json DeleteRelation(const std::string& relation_id, const nlohmann::json& payload);
@@ -55,29 +59,75 @@ class KnowledgeStore final {
   nlohmann::json ReconcileDailyReplicaSchedules(const nlohmann::json& payload);
   nlohmann::json ClientSyncExport(const nlohmann::json& payload) const;
   nlohmann::json ClientSyncPush(const nlohmann::json& payload);
+  nlohmann::json RecalculationUsageIndexs();
+  nlohmann::json CleanUnusageData(const nlohmann::json& payload);
+  nlohmann::json SetRecomendetStorageSize(const unsigned long long sizeInBytes);
+  unsigned long long GetAvailableSpace() const;
 
- private:
+private:
+
+  /**
+   * @brief UpdateHeadImpl updates the JSON value of the block header.
+   * @param block The data of the actual block.
+   * @param created_at_utc The timestamp when the block was created.
+   * @param updated_at_utc The last read timestamp used for AI processing.
+   * @param prune_flag A marker indicating whether the data is deprecated.
+   * @param obsolescence_index The calculated index of obsolescence.
+   * @return The header object that was inserted into the database.
+   */
+  knowledge::KnowledgeHead UpdateHeadImpl(const knowledge::KnowledgeBlock& block,
+                                          int created_at_utc,
+                                          int updated_at_utc,
+                                          int expires_at_utc,
+                                          bool prune_flag,
+                                          double obsolescence_index);
+
+  /**
+   * @brief MarkAsUsedHeadImpl updates the JSON value of the block header (only updated_at_utc to now).
+   */
+  void MarkAsUsedHeadImpl(const std::string& knowledge_id);
+
+  /**
+   * @brief RecalculationUsageIndexImpl
+   * is an internal method that performs the actual recalculation of usage indices
+   * It returns a pair where the first element is the new usage index value
+   * and the second element is a boolean indicating whether the recalculation was successful.
+   * @param blockHead An optional JSON object representing the head of a knowledge block.
+   *  This may contain metadata or other relevant information needed for the recalculation process.
+   * @return std::pair<double, bool> - A pair containing the new usage index and a success flag.
+   */
+  std::pair<double, bool>
+  RecalculationUsageIndexImpl(const nlohmann::json& blockHead,
+                              unsigned long long available_size,
+                              double alpha = 0.5,
+                              double beta = 0.5,
+                              double gamma = 0,
+                              unsigned long long recomendet_size = 1 * 1024 * 1024 * 1024,
+                              bool use_extra_weight_by_type = false) const;
+
+  double getExtraWightByType(const std::string &type) const;
+
   std::string UtcNow() const;
   std::string NewId(const std::string& prefix) const;
   int LatestEventSequence() const;
   int LastCheckpointSequence(const std::string& plane_id, const std::string& capsule_id) const;
   int AppendEvent(
-      const std::string& type,
-      const std::vector<std::string>& knowledge_ids,
-      const std::vector<std::string>& block_ids,
-      const nlohmann::json& payload);
+    const std::string& type,
+    const std::vector<std::string>& knowledge_ids,
+    const std::vector<std::string>& block_ids,
+    const nlohmann::json& payload);
   void PersistReviewItem(const naim::knowledge::ReviewItem& item);
   bool ScopeAllowed(
-      const nlohmann::json& record_scope_ids,
-      const std::vector<std::string>& requested_scope_ids) const;
+    const nlohmann::json& record_scope_ids,
+    const std::vector<std::string>& requested_scope_ids) const;
   static std::vector<std::string> JsonStringArray(const nlohmann::json& value);
   static std::string JsonText(const nlohmann::json& value);
   static std::string NormalizeTerm(const std::string& value);
   static std::string MarkdownEscape(const std::string& value);
   bool ProtectedPlaneRequested(const nlohmann::json& payload) const;
   nlohmann::json BuildProtectedReplicaMergeSkip(
-      const std::string& plane_id,
-      const std::string& capsule_id);
+    const std::string& plane_id,
+    const std::string& capsule_id);
 
   std::unique_ptr<RocksDbJsonRepository> repository_;
   bool protected_plane_ = false;

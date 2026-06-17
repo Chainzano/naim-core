@@ -1,7 +1,6 @@
 #pragma once
 
 #include <map>
-#include <optional>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -41,6 +40,13 @@ class KnowledgeVaultService final {
       const std::string& upstream_path,
       int timeout_ms = 120000) const;
   static HttpResponse BuildJsonResponse(int status_code, const nlohmann::json& payload);
+
+
+  HttpResponse RecalculationUsageIndexs(
+    const std::string& db_path) const;
+
+  HttpResponse CleanUnusageData(
+    const std::string& db_path) const;
 
  private:
   static nlohmann::json ParseJsonBody(const HttpRequest& request);

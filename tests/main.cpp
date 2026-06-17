@@ -69,11 +69,14 @@ int interaction_runtime_server_tests();
 int hostd_disk_runtime_support_tests();
 int worker_group_topology_tests();
 int infer_readiness_policy_tests();
+int knowledge_store_tests();
 
 int main(int argc, char** argv) {
 
 
   try {
+    knowledge_store_tests();
+
     interaction_completion_policy_support_tests();
     auth_http_service_tests();
     webauthn_service_tests();

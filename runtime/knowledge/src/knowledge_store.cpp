@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <iostream>
 #include <map>
 #include <random>
 #include <set>
@@ -38,18 +39,18 @@ bool KeyEndsWith(const std::string& key, const std::string& suffix) {
 
 std::string BlockSearchText(const nlohmann::json& block) {
   return KnowledgeTextProcessor::Lowercase(
-      block.value("title", std::string{}) + "\n" +
-      block.value("body", std::string{}) + "\n" +
-      block.value("knowledge_id", std::string{}) + "\n" +
-      block.value("block_id", std::string{}));
+    block.value("title", std::string{}) + "\n" +
+    block.value("body", std::string{}) + "\n" +
+    block.value("knowledge_id", std::string{}) + "\n" +
+    block.value("block_id", std::string{}));
 }
 
 std::string RelationSearchText(const nlohmann::json& relation) {
   return KnowledgeTextProcessor::Lowercase(
-      relation.value("relation_id", std::string{}) + "\n" +
-      relation.value("type", std::string{}) + "\n" +
-      relation.value("from_block_id", std::string{}) + "\n" +
-      relation.value("to_block_id", std::string{}));
+    relation.value("relation_id", std::string{}) + "\n" +
+    relation.value("type", std::string{}) + "\n" +
+    relation.value("from_block_id", std::string{}) + "\n" +
+    relation.value("to_block_id", std::string{}));
 }
 
 std::string JsonPayloadHash(const nlohmann::json& payload) {
@@ -58,8 +59,8 @@ std::string JsonPayloadHash(const nlohmann::json& payload) {
 
 std::vector<std::string> QueryTerms(const std::string& query) {
   static const std::set<std::string> kIgnoredTerms = {
-      "a", "an", "and", "are", "for", "in", "is", "of", "on", "or", "the",
-      "to", "with",
+    "a", "an", "and", "are", "for", "in", "is", "of", "on", "or", "the",
+    "to", "with",
   };
   std::vector<std::string> terms;
   std::set<std::string> seen;
@@ -83,10 +84,10 @@ std::vector<std::string> QueryTerms(const std::string& query) {
 }
 
 int TokenSearchScore(
-    const std::string& lowered_query,
-    const std::vector<std::string>& query_terms,
-    const std::string& text,
-    int token_weight) {
+  const std::string& lowered_query,
+  const std::vector<std::string>& query_terms,
+  const std::string& text,
+  int token_weight) {
   if (lowered_query.empty()) {
     return 0;
   }
@@ -102,11 +103,11 @@ int TokenSearchScore(
 }  // namespace
 
 KnowledgeStore::KnowledgeStore(std::filesystem::path store_path)
-    : KnowledgeStore(std::move(store_path), false) {}
+  : KnowledgeStore(std::move(store_path), false) {}
 
 KnowledgeStore::KnowledgeStore(std::filesystem::path store_path, bool protected_plane)
-    : repository_(std::make_unique<RocksDbJsonRepository>(std::move(store_path))),
-      protected_plane_(protected_plane) {}
+  : repository_(std::make_unique<RocksDbJsonRepository>(std::move(store_path))),
+  protected_plane_(protected_plane) {}
 
 KnowledgeStore::~KnowledgeStore() = default;
 
@@ -116,15 +117,15 @@ void KnowledgeStore::Open() {
 
 nlohmann::json KnowledgeStore::Status(const std::string& service_id) const {
   return nlohmann::json{
-      {"service_id", service_id},
-      {"status", "ready"},
-      {"store_profile", "canonical-shard"},
-      {"storage_engine", "rocksdb"},
-      {"store_path", repository_->path().string()},
-      {"schema_version", "knowledge.v1"},
-      {"index_epoch", "idx_" + std::to_string(LatestEventSequence())},
-      {"latest_event_sequence", LatestEventSequence()},
-  };
+                        {"service_id", service_id},
+                        {"status", "ready"},
+                        {"store_profile", "canonical-shard"},
+                        {"storage_engine", "rocksdb"},
+                        {"store_path", repository_->path().string()},
+                        {"schema_version", "knowledge.v1"},
+                        {"index_epoch", "idx_" + std::to_string(LatestEventSequence())},
+                        {"latest_event_sequence", LatestEventSequence()},
+                        };
 }
 
 nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
@@ -148,13 +149,16 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
     block.content_hash = naim::ComputeSha256Hex(block.title + "\n" + block.body);
   }
 
-  naim::knowledge::KnowledgeHead head;
-  head.knowledge_id = block.knowledge_id;
-  head.head_block_id = block.block_id;
-  head.version_id = block.version_id;
-  head.updated_at = UtcNow();
-  head.event_id = NewId("evt");
-  head.content_hash = block.content_hash;
+  auto old_header = repository_->GetJson("heads:" + block.knowledge_id);
+  time_t current_time = time(0);
+
+  auto head = UpdateHeadImpl(block,
+                             (old_header.has_value())? old_header->value("created_at_utc", current_time): current_time,
+                             (old_header.has_value())? old_header->value("updated_at_utc", current_time): current_time,
+                             (old_header.has_value())? old_header->value("expires_at_utc", 0): 0,
+
+                             false,
+                             0);
 
   const auto block_json = naim::knowledge::KnowledgeJsonCodec::ToJson(block);
   const auto head_json = naim::knowledge::KnowledgeJsonCodec::ToJson(head);
@@ -168,22 +172,31 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
   repository_->Write(batch, "write knowledge block");
 
   const int block_sequence = AppendEvent(
-      "block.created",
-      {block.knowledge_id},
-      {block.block_id},
-      nlohmann::json{{"block_id", block.block_id}, {"knowledge_id", block.knowledge_id}});
+    "block.created",
+    {block.knowledge_id},
+    {block.block_id},
+    nlohmann::json{{"block_id", block.block_id}, {"knowledge_id", block.knowledge_id}});
   const int head_sequence = AppendEvent(
-      "head.updated",
-      {block.knowledge_id},
-      {block.block_id},
-      nlohmann::json{{"knowledge_id", block.knowledge_id}, {"head_block_id", block.block_id}});
+    "head.updated",
+    {block.knowledge_id},
+    {block.block_id},
+    nlohmann::json{{"knowledge_id", block.knowledge_id}, {"head_block_id", block.block_id}});
   return nlohmann::json{
-      {"block", block_json},
-      {"head", head_json},
-      {"event_sequence", head_sequence},
-      {"block_event_sequence", block_sequence},
-      {"head_event_sequence", head_sequence},
-  };
+                        {"block", block_json},
+                        {"head", head_json},
+                        {"event_sequence", head_sequence},
+                        {"block_event_sequence", block_sequence},
+                        {"head_event_sequence", head_sequence},
+                        };
+}
+
+nlohmann::json KnowledgeStore::ReadBlockForUsing(const std::string &block_id) {
+  const auto responce = ReadBlock(block_id);
+  if (responce.contains("block")) {
+    MarkAsUsedHeadImpl(responce.value("knowledge_id", ""));
+
+  }
+  return responce;
 }
 
 nlohmann::json KnowledgeStore::ReadBlock(const std::string& block_id) const {
@@ -194,6 +207,7 @@ nlohmann::json KnowledgeStore::ReadBlock(const std::string& block_id) const {
   if (IsDeletedRecord(*block)) {
     return nlohmann::json{{"status", "deleted"}, {"block", *block}};
   }
+
   return nlohmann::json{{"block", *block}};
 }
 
@@ -211,8 +225,10 @@ nlohmann::json KnowledgeStore::ResolveHead(const std::string& knowledge_id) cons
 }
 
 nlohmann::json KnowledgeStore::UpdateHead(
-    const std::string& knowledge_id,
-    const nlohmann::json& payload) {
+  const std::string& knowledge_id,
+  const nlohmann::json& payload,
+  bool force_update_usage_time) {
+
   const std::string head_block_id = payload.value("head_block_id", std::string{});
   if (head_block_id.empty()) {
     throw std::runtime_error("head_block_id is required");
@@ -222,21 +238,67 @@ nlohmann::json KnowledgeStore::UpdateHead(
       block_payload.value("status", std::string{}) == "deleted") {
     throw std::runtime_error("head block does not exist");
   }
+
   const auto block = block_payload.at("block");
+
+  auto old_header = repository_->GetJson("heads:" + knowledge_id);
+  time_t current_time = time(0);
+
+  auto head = UpdateHeadImpl(naim::knowledge::KnowledgeJsonCodec::BlockFromJson(block),
+                             (old_header.has_value() && !force_update_usage_time)?
+                               old_header->value("created_at_utc", current_time):
+                               payload.value("created_at_utc", current_time),
+                             (old_header.has_value() && !force_update_usage_time)?
+                               old_header->value("updated_at_utc", current_time):
+                               payload.value("updated_at_utc", current_time),
+                             (old_header.has_value() && !force_update_usage_time)?
+                               old_header->value("expires_at_utc", 0):
+                               payload.value("expires_at_utc", 0),
+                              payload.value("prune_flag", false),
+                             payload.value("obsolescence_index", 0.0));
+
+  const int sequence = AppendEvent(
+    "head.updated",
+    {knowledge_id},
+    {head_block_id},
+    nlohmann::json{{"knowledge_id", knowledge_id}, {"head_block_id", head_block_id}});
+  return nlohmann::json{{"head", naim::knowledge::KnowledgeJsonCodec::ToJson(head)}, {"event_sequence", sequence}};
+}
+
+template <typename T>
+size_t get_data_bytes(const std::basic_string<T>& str) {
+  return str.size() * sizeof(T);
+}
+
+naim::knowledge::KnowledgeHead KnowledgeStore::UpdateHeadImpl(const knowledge::KnowledgeBlock &block,
+                                                              int created_at_utc,
+                                                              int updated_at_utc,
+                                                              int expires_at_utc,
+                                                              bool prune_flag,
+                                                              double obsolescence_index) {
+
+
   naim::knowledge::KnowledgeHead head;
-  head.knowledge_id = knowledge_id;
-  head.head_block_id = head_block_id;
-  head.version_id = payload.value("version_id", block.value("version_id", std::string("v1")));
+  head.knowledge_id = block.knowledge_id;
+  head.head_block_id = block.block_id;
+  head.version_id = block.version_id;
   head.updated_at = UtcNow();
   head.event_id = NewId("evt");
-  head.content_hash = block.value("content_hash", std::string{});
-  repository_->PutJson("heads:" + knowledge_id, naim::knowledge::KnowledgeJsonCodec::ToJson(head));
-  const int sequence = AppendEvent(
-      "head.updated",
-      {knowledge_id},
-      {head_block_id},
-      nlohmann::json{{"knowledge_id", knowledge_id}, {"head_block_id", head_block_id}});
-  return nlohmann::json{{"head", naim::knowledge::KnowledgeJsonCodec::ToJson(head)}, {"event_sequence", sequence}};
+  head.content_hash = block.content_hash;
+
+  head.expires_at_utc = expires_at_utc;
+  head.created_at_utc = created_at_utc;
+
+  // note the updated_at_utc shold increment only after usable reading of the data.
+  // for example ML get this block, and mark data as usable. or jost read.
+  head.updated_at_utc = updated_at_utc;
+  head.size = get_data_bytes(block.body);
+  head.prune_flag = prune_flag;
+  head.obsolescence_index = obsolescence_index;
+
+  repository_->PutJson("heads:" + block.knowledge_id, naim::knowledge::KnowledgeJsonCodec::ToJson(head));
+  return head;
+
 }
 
 nlohmann::json KnowledgeStore::WriteRelation(const nlohmann::json& payload) {
@@ -256,25 +318,25 @@ nlohmann::json KnowledgeStore::WriteRelation(const nlohmann::json& payload) {
   const auto relation_json = naim::knowledge::KnowledgeJsonCodec::ToJson(relation);
   rocksdb::WriteBatch batch;
   batch.Put(
-      "edges_out:" + relation.from_block_id + ":" + relation.type + ":" + relation.to_block_id +
-          ":" + relation.relation_id,
-      relation_json.dump());
+    "edges_out:" + relation.from_block_id + ":" + relation.type + ":" + relation.to_block_id +
+      ":" + relation.relation_id,
+    relation_json.dump());
   batch.Put(
-      "edges_in:" + relation.to_block_id + ":" + relation.type + ":" + relation.from_block_id +
-          ":" + relation.relation_id,
-      relation_json.dump());
+    "edges_in:" + relation.to_block_id + ":" + relation.type + ":" + relation.from_block_id +
+      ":" + relation.relation_id,
+    relation_json.dump());
   repository_->Write(batch, "write relation");
   const int sequence = AppendEvent(
-      "relation.created",
-      {},
-      {relation.from_block_id, relation.to_block_id},
-      nlohmann::json{{"relation_id", relation.relation_id}});
+    "relation.created",
+    {},
+    {relation.from_block_id, relation.to_block_id},
+    nlohmann::json{{"relation_id", relation.relation_id}});
   return nlohmann::json{{"relation", relation_json}, {"event_sequence", sequence}};
 }
 
 nlohmann::json KnowledgeStore::DeleteRelation(
-    const std::string& relation_id,
-    const nlohmann::json& payload) {
+  const std::string& relation_id,
+  const nlohmann::json& payload) {
   if (relation_id.empty()) {
     throw std::runtime_error("relation_id is required");
   }
@@ -305,21 +367,21 @@ nlohmann::json KnowledgeStore::DeleteRelation(
 
   repository_->Write(batch, "delete knowledge relation");
   const int sequence = AppendEvent(
-      "relation.deleted",
-      {},
-      {},
-      nlohmann::json{{"relation_id", relation_id}, {"reason", payload.value("reason", std::string{})}});
+    "relation.deleted",
+    {},
+    {},
+    nlohmann::json{{"relation_id", relation_id}, {"reason", payload.value("reason", std::string{})}});
   return nlohmann::json{
-      {"status", "deleted"},
-      {"relation_id", relation_id},
-      {"relations", deleted},
-      {"event_sequence", sequence},
-  };
+                        {"status", "deleted"},
+                        {"relation_id", relation_id},
+                        {"relations", deleted},
+                        {"event_sequence", sequence},
+                        };
 }
 
 nlohmann::json KnowledgeStore::DeleteBlock(
-    const std::string& block_id,
-    const nlohmann::json& payload) {
+  const std::string& block_id,
+  const nlohmann::json& payload) {
   const auto current = repository_->GetJson("blocks:" + block_id);
   if (!current.has_value()) {
     return nlohmann::json{{"error", "not_found"}, {"message", "block not found"}};
@@ -371,21 +433,21 @@ nlohmann::json KnowledgeStore::DeleteBlock(
   }
   repository_->Write(batch, "delete knowledge block");
   const int sequence = AppendEvent(
-      "block.deleted",
-      knowledge_id.empty() ? std::vector<std::string>{} : std::vector<std::string>{knowledge_id},
-      {block_id},
-      nlohmann::json{{"block_id", block_id}, {"knowledge_id", knowledge_id}, {"reason", payload.value("reason", std::string{})}});
+    "block.deleted",
+    knowledge_id.empty() ? std::vector<std::string>{} : std::vector<std::string>{knowledge_id},
+    {block_id},
+    nlohmann::json{{"block_id", block_id}, {"knowledge_id", knowledge_id}, {"reason", payload.value("reason", std::string{})}});
   return nlohmann::json{
-      {"status", "deleted"},
-      {"block_id", block_id},
-      {"knowledge_id", knowledge_id},
-      {"event_sequence", sequence},
-  };
+                        {"status", "deleted"},
+                        {"block_id", block_id},
+                        {"knowledge_id", knowledge_id},
+                        {"event_sequence", sequence},
+                        };
 }
 
 nlohmann::json KnowledgeStore::DeleteSource(
-    const std::string& source_ref,
-    const nlohmann::json& payload) {
+  const std::string& source_ref,
+  const nlohmann::json& payload) {
   if (source_ref.empty()) {
     throw std::runtime_error("source id is required");
   }
@@ -408,8 +470,8 @@ nlohmann::json KnowledgeStore::DeleteSource(
 
   const std::string block_id = source_record->value("block_id", std::string{});
   auto block_result = block_id.empty()
-                          ? nlohmann::json{{"status", "not_applicable"}}
-                          : DeleteBlock(block_id, payload);
+                        ? nlohmann::json{{"status", "not_applicable"}}
+                        : DeleteBlock(block_id, payload);
 
   rocksdb::WriteBatch batch;
   batch.Delete("sources:" + *source_key);
@@ -438,17 +500,17 @@ nlohmann::json KnowledgeStore::DeleteSource(
   batch.Put("tombstones:sources:" + *source_key, tombstone.dump());
   repository_->Write(batch, "delete knowledge source");
   const int sequence = AppendEvent(
-      "source.deleted",
-      {},
-      block_id.empty() ? std::vector<std::string>{} : std::vector<std::string>{block_id},
-      nlohmann::json{{"source_key", *source_key}, {"block_id", block_id}, {"reason", payload.value("reason", std::string{})}});
+    "source.deleted",
+    {},
+    block_id.empty() ? std::vector<std::string>{} : std::vector<std::string>{block_id},
+    nlohmann::json{{"source_key", *source_key}, {"block_id", block_id}, {"reason", payload.value("reason", std::string{})}});
   return nlohmann::json{
-      {"status", "deleted"},
-      {"source_key", *source_key},
-      {"source_block_id", block_id},
-      {"block_delete", block_result},
-      {"event_sequence", sequence},
-  };
+                        {"status", "deleted"},
+                        {"source_key", *source_key},
+                        {"source_block_id", block_id},
+                        {"block_delete", block_result},
+                        {"event_sequence", sequence},
+                        };
 }
 
 nlohmann::json KnowledgeStore::Cleanup(const nlohmann::json& payload) {
@@ -526,24 +588,24 @@ nlohmann::json KnowledgeStore::Cleanup(const nlohmann::json& payload) {
     repository_->Write(batch, "cleanup knowledge vault tombstones");
   }
   const int sequence = AppendEvent(
-      "cleanup.completed",
-      {},
-      {},
-      nlohmann::json{
-          {"apply", apply},
-          {"purged_blocks", purged_blocks},
-          {"purged_relations", purged_relations},
-          {"purged_sources", purged_sources},
-          {"purged_index_keys", purged_index_keys},
-      });
+    "cleanup.completed",
+    {},
+    {},
+    nlohmann::json{
+                   {"apply", apply},
+                   {"purged_blocks", purged_blocks},
+                   {"purged_relations", purged_relations},
+                   {"purged_sources", purged_sources},
+                   {"purged_index_keys", purged_index_keys},
+                   });
   return nlohmann::json{
-      {"status", apply ? "completed" : "planned"},
-      {"purged_blocks", purged_blocks},
-      {"purged_relations", purged_relations},
-      {"purged_sources", purged_sources},
-      {"purged_index_keys", purged_index_keys},
-      {"event_sequence", sequence},
-  };
+                        {"status", apply ? "completed" : "planned"},
+                        {"purged_blocks", purged_blocks},
+                        {"purged_relations", purged_relations},
+                        {"purged_sources", purged_sources},
+                        {"purged_index_keys", purged_index_keys},
+                        {"event_sequence", sequence},
+                        };
 }
 
 nlohmann::json KnowledgeStore::Neighbors(const std::string& block_id) const {
@@ -582,12 +644,12 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
   const std::string query = payload.value("query", std::string{});
   const bool list_all = payload.value("list_all", false);
   const auto selected_knowledge_ids =
-      payload.contains("selected_knowledge_ids")
-          ? JsonStringArray(payload.at("selected_knowledge_ids"))
-          : std::vector<std::string>{};
+    payload.contains("selected_knowledge_ids")
+      ? JsonStringArray(payload.at("selected_knowledge_ids"))
+      : std::vector<std::string>{};
   const std::set<std::string> selected_filter(
-      selected_knowledge_ids.begin(),
-      selected_knowledge_ids.end());
+    selected_knowledge_ids.begin(),
+    selected_knowledge_ids.end());
   if (query.empty() && !list_all && selected_filter.empty()) {
     return nlohmann::json{{"results", nlohmann::json::array()}};
   }
@@ -611,16 +673,16 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
       continue;
     }
     const auto neighbors = Neighbors(block.value("block_id", std::string{}))
-                               .value("neighbors", nlohmann::json::array());
+                             .value("neighbors", nlohmann::json::array());
     int score = query.empty() || list_all
-                    ? 1
-                    : TokenSearchScore(lowered_query, query_terms, BlockSearchText(block), 10);
+                  ? 1
+                  : TokenSearchScore(lowered_query, query_terms, BlockSearchText(block), 10);
     for (const auto& relation : neighbors) {
       score += TokenSearchScore(lowered_query, query_terms, RelationSearchText(relation), 5);
       const std::string from = relation.value("from_block_id", std::string{});
       const std::string to = relation.value("to_block_id", std::string{});
       const std::string neighbor_id =
-          from == block.value("block_id", std::string{}) ? to : from;
+        from == block.value("block_id", std::string{}) ? to : from;
       const auto neighbor = repository_->GetJson("blocks:" + neighbor_id);
       if (neighbor.has_value() && !IsDeletedRecord(*neighbor)) {
         score += TokenSearchScore(lowered_query, query_terms, BlockSearchText(*neighbor), 3);
@@ -632,42 +694,42 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
     const auto scope_ids = block.value("scope_ids", nlohmann::json::array());
     if (!ScopeAllowed(scope_ids, requested_scopes)) {
       scored_results.push_back({score, nlohmann::json{
-          {"block_id", block.value("block_id", std::string{})},
-          {"knowledge_id", knowledge_id},
-          {"score", score},
-          {"mode", "redacted"},
-          {"redaction", nlohmann::json{{"reason", "out_of_scope"}}},
-      }});
+                                                      {"block_id", block.value("block_id", std::string{})},
+                                                      {"knowledge_id", knowledge_id},
+                                                      {"score", score},
+                                                      {"mode", "redacted"},
+                                                      {"redaction", nlohmann::json{{"reason", "out_of_scope"}}},
+                                                      }});
     } else {
       const std::string body = block.value("body", std::string{});
       scored_results.push_back({score, nlohmann::json{
-          {"block_id", block.value("block_id", std::string{})},
-          {"knowledge_id", knowledge_id},
-          {"version_id", block.value("version_id", std::string{})},
-          {"title", block.value("title", std::string{})},
-          {"type", block.value("type", std::string("note"))},
-          {"scope_ids", scope_ids},
-          {"summary", body.substr(0, 240)},
-          {"score", score},
-          {"confidence", block.value("confidence", 1.0)},
-          {"freshness", "current"},
-          {"relation_count", neighbors.size()},
-          {"shard_id", std::string(KnowledgeStoreKeys::kDefaultShardId)},
-          {"content_hash", block.value("content_hash", std::string{})},
-          {"redaction", nullptr},
-      }});
+                                                      {"block_id", block.value("block_id", std::string{})},
+                                                      {"knowledge_id", knowledge_id},
+                                                      {"version_id", block.value("version_id", std::string{})},
+                                                      {"title", block.value("title", std::string{})},
+                                                      {"type", block.value("type", std::string("note"))},
+                                                      {"scope_ids", scope_ids},
+                                                      {"summary", body.substr(0, 240)},
+                                                      {"score", score},
+                                                      {"confidence", block.value("confidence", 1.0)},
+                                                      {"freshness", "current"},
+                                                      {"relation_count", neighbors.size()},
+                                                      {"shard_id", std::string(KnowledgeStoreKeys::kDefaultShardId)},
+                                                      {"content_hash", block.value("content_hash", std::string{})},
+                                                      {"redaction", nullptr},
+                                                      }});
     }
   }
   std::sort(
-      scored_results.begin(),
-      scored_results.end(),
-      [](const auto& left, const auto& right) {
-        if (left.first != right.first) {
-          return left.first > right.first;
-        }
-        return left.second.value("block_id", std::string{}) <
-               right.second.value("block_id", std::string{});
-      });
+    scored_results.begin(),
+    scored_results.end(),
+    [](const auto& left, const auto& right) {
+      if (left.first != right.first) {
+        return left.first > right.first;
+      }
+      return left.second.value("block_id", std::string{}) <
+             right.second.value("block_id", std::string{});
+    });
   nlohmann::json results = nlohmann::json::array();
   for (const auto& [score, result] : scored_results) {
     (void)score;
@@ -682,11 +744,11 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
 nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
   auto request = naim::knowledge::KnowledgeJsonCodec::ContextRequestFromJson(payload);
   const auto search = Search(nlohmann::json{
-      {"query", request.query},
-      {"scope_id", request.scope_id},
-      {"selected_knowledge_ids", payload.value("selected_knowledge_ids", nlohmann::json::array())},
-      {"limit", std::max(1, std::min(20, request.token_budget / 600))},
-  });
+                                            {"query", request.query},
+                                            {"scope_id", request.scope_id},
+                                            {"selected_knowledge_ids", payload.value("selected_knowledge_ids", nlohmann::json::array())},
+                                            {"limit", std::max(1, std::min(20, request.token_budget / 600))},
+                                            });
   nlohmann::json context = nlohmann::json::array();
   nlohmann::json redacted = nlohmann::json::array();
   for (const auto& result : search.value("results", nlohmann::json::array())) {
@@ -695,28 +757,28 @@ nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
       continue;
     }
     nlohmann::json entry{
-        {"block_id", result.value("block_id", std::string{})},
-        {"knowledge_id", result.value("knowledge_id", std::string{})},
-        {"version_id", result.value("version_id", std::string{})},
-        {"shard_id", result.value("shard_id", std::string(KnowledgeStoreKeys::kDefaultShardId))},
-        {"title", result.value("title", std::string{})},
-        {"text", result.value("summary", std::string{})},
-        {"relations", nlohmann::json::array()},
-        {"provenance", nlohmann::json::array()},
-        {"confidence", result.value("confidence", 1.0)},
-        {"freshness", result.value("freshness", std::string("current"))},
-        {"content_hash", result.value("content_hash", std::string{})},
-    };
+                         {"block_id", result.value("block_id", std::string{})},
+                         {"knowledge_id", result.value("knowledge_id", std::string{})},
+                         {"version_id", result.value("version_id", std::string{})},
+                         {"shard_id", result.value("shard_id", std::string(KnowledgeStoreKeys::kDefaultShardId))},
+                         {"title", result.value("title", std::string{})},
+                         {"text", result.value("summary", std::string{})},
+                         {"relations", nlohmann::json::array()},
+                         {"provenance", nlohmann::json::array()},
+                         {"confidence", result.value("confidence", 1.0)},
+                         {"freshness", result.value("freshness", std::string("current"))},
+                         {"content_hash", result.value("content_hash", std::string{})},
+                         };
     if (request.include_graph && request.max_graph_depth > 0) {
       entry["relations"] = Neighbors(result.value("block_id", std::string{})).value(
-          "neighbors",
-          nlohmann::json::array());
+        "neighbors",
+        nlohmann::json::array());
     }
     context.push_back(entry);
   }
   if (!request.plane_id.empty() && payload.contains("capsule_id")) {
     const std::string prefix =
-        "overlays:" + request.plane_id + ":" + payload.value("capsule_id", std::string{}) + ":";
+      "overlays:" + request.plane_id + ":" + payload.value("capsule_id", std::string{}) + ":";
     auto overlays = repository_->ScanJson(prefix);
     std::reverse(overlays.begin(), overlays.end());
     for (const auto& [key, overlay] : overlays) {
@@ -725,27 +787,27 @@ nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
           continue;
         }
         context.push_back(nlohmann::json{
-            {"block_id", block.value("block_id", std::string{})},
-            {"knowledge_id", block.value("knowledge_id", std::string{})},
-            {"version_id", block.value("version_id", std::string("overlay"))},
-            {"shard_id", "overlay"},
-            {"title", block.value("title", std::string{})},
-            {"text", block.value("body", std::string{})},
-            {"relations", nlohmann::json::array()},
-            {"provenance", nlohmann::json::array({nlohmann::json{{"source", "overlay"}}})},
-            {"confidence", overlay.value("confidence", 1.0)},
-            {"freshness", "overlay"},
-            {"content_hash", block.value("content_hash", std::string{})},
-        });
+                                         {"block_id", block.value("block_id", std::string{})},
+                                         {"knowledge_id", block.value("knowledge_id", std::string{})},
+                                         {"version_id", block.value("version_id", std::string("overlay"))},
+                                         {"shard_id", "overlay"},
+                                         {"title", block.value("title", std::string{})},
+                                         {"text", block.value("body", std::string{})},
+                                         {"relations", nlohmann::json::array()},
+                                         {"provenance", nlohmann::json::array({nlohmann::json{{"source", "overlay"}}})},
+                                         {"confidence", overlay.value("confidence", 1.0)},
+                                         {"freshness", "overlay"},
+                                         {"content_hash", block.value("content_hash", std::string{})},
+                                         });
       }
     }
   }
   return nlohmann::json{
-      {"request_id", request.request_id},
-      {"context", context},
-      {"redacted", redacted},
-      {"warnings", nlohmann::json::array()},
-  };
+                        {"request_id", request.request_id},
+                        {"context", context},
+                        {"redacted", redacted},
+                        {"warnings", nlohmann::json::array()},
+                        };
 }
 
 nlohmann::json KnowledgeStore::BuildCapsule(const nlohmann::json& payload) {
@@ -767,7 +829,7 @@ nlohmann::json KnowledgeStore::BuildCapsule(const nlohmann::json& payload) {
   batch.Put("capsules:" + manifest.capsule_id, manifest_json.dump());
   for (const auto& item : manifest.included) {
     const std::string block_id =
-        item.is_string() ? item.get<std::string>() : item.value("block_id", std::string{});
+      item.is_string() ? item.get<std::string>() : item.value("block_id", std::string{});
     if (!block_id.empty()) {
       batch.Put("capsule_members:" + manifest.capsule_id + ":" + block_id, manifest_json.dump());
     }
@@ -791,69 +853,69 @@ nlohmann::json KnowledgeStore::ReadCapsule(const std::string& capsule_id) const 
 nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
   auto request = naim::knowledge::KnowledgeJsonCodec::SourceIngestRequestFromJson(payload);
   static const std::set<std::string> kAllowedKinds{
-      "document",
-      "api",
-      "operator",
-      "agent",
-      "runtime",
-      "web",
+    "document",
+    "api",
+    "operator",
+    "agent",
+    "runtime",
+    "web",
   };
   if (kAllowedKinds.find(request.source_kind) == kAllowedKinds.end()) {
     const int sequence = AppendEvent(
-        "source.rejected",
-        {},
-        {},
-        nlohmann::json{{"source_kind", request.source_kind}, {"reason", "unsupported_source_kind"}});
+      "source.rejected",
+      {},
+      {},
+      nlohmann::json{{"source_kind", request.source_kind}, {"reason", "unsupported_source_kind"}});
     return nlohmann::json{
-        {"status", "rejected"},
-        {"reason", "unsupported_source_kind"},
-        {"source_event_sequence", sequence},
-    };
+                          {"status", "rejected"},
+                          {"reason", "unsupported_source_kind"},
+                          {"source_event_sequence", sequence},
+                          };
   }
   if (request.content.empty() && request.content_hash.empty()) {
     const int sequence = AppendEvent(
-        "source.rejected",
-        {},
-        {},
-        nlohmann::json{{"source_kind", request.source_kind}, {"reason", "missing_content"}});
+      "source.rejected",
+      {},
+      {},
+      nlohmann::json{{"source_kind", request.source_kind}, {"reason", "missing_content"}});
     return nlohmann::json{
-        {"status", "rejected"},
-        {"reason", "missing_content"},
-        {"source_event_sequence", sequence},
-    };
+                          {"status", "rejected"},
+                          {"reason", "missing_content"},
+                          {"source_event_sequence", sequence},
+                          };
   }
   if (request.content_hash.empty()) {
     request.content_hash = naim::ComputeSha256Hex(request.content);
   }
   const std::string source_key = naim::ComputeSha256Hex(
-      request.source_kind + "\n" + request.source_ref + "\n" + request.content_hash);
+    request.source_kind + "\n" + request.source_ref + "\n" + request.content_hash);
   if (const auto existing = repository_->GetJson("sources:" + source_key); existing.has_value()) {
     const int sequence = AppendEvent(
-        "source.duplicate",
-        {},
-        {existing->value("block_id", std::string{})},
-        nlohmann::json{{"source_key", source_key}, {"content_hash", request.content_hash}});
+      "source.duplicate",
+      {},
+      {existing->value("block_id", std::string{})},
+      nlohmann::json{{"source_key", source_key}, {"content_hash", request.content_hash}});
     return nlohmann::json{
-        {"status", "duplicate"},
-        {"source_block_id", existing->value("block_id", std::string{})},
-        {"source_event_id", existing->value("event_id", std::string{})},
-        {"event_sequence", sequence},
-    };
+                          {"status", "duplicate"},
+                          {"source_block_id", existing->value("block_id", std::string{})},
+                          {"source_event_id", existing->value("event_id", std::string{})},
+                          {"event_sequence", sequence},
+                          };
   }
   const auto hash_hits = repository_->ScanJson("source_hash:" + request.content_hash + ":");
   if (!hash_hits.empty()) {
     const auto existing = hash_hits.front().second;
     const int sequence = AppendEvent(
-        "source.duplicate",
-        {},
-        {existing.value("block_id", std::string{})},
-        nlohmann::json{{"source_key", source_key}, {"content_hash", request.content_hash}});
+      "source.duplicate",
+      {},
+      {existing.value("block_id", std::string{})},
+      nlohmann::json{{"source_key", source_key}, {"content_hash", request.content_hash}});
     return nlohmann::json{
-        {"status", "duplicate"},
-        {"source_block_id", existing.value("block_id", std::string{})},
-        {"source_event_id", existing.value("event_id", std::string{})},
-        {"event_sequence", sequence},
-    };
+                          {"status", "duplicate"},
+                          {"source_block_id", existing.value("block_id", std::string{})},
+                          {"source_event_id", existing.value("event_id", std::string{})},
+                          {"event_sequence", sequence},
+                          };
   }
 
   naim::knowledge::KnowledgeBlock block;
@@ -862,7 +924,7 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
   block.version_id = "v1";
   block.type = "source";
   block.title =
-      request.metadata.value("title", request.source_ref.empty() ? request.source_kind : request.source_ref);
+    request.metadata.value("title", request.source_ref.empty() ? request.source_kind : request.source_ref);
   block.body = request.content;
   block.content_hash = request.content_hash;
   block.created_at = UtcNow();
@@ -874,46 +936,46 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
   nlohmann::json relation_candidates = nlohmann::json::array();
   for (const auto& claim : claims) {
     relation_candidates.push_back(nlohmann::json{
-        {"from_block_id", block.block_id},
-        {"to_block_id", ""},
-        {"type", "supports"},
-        {"claim_id", claim.value("claim_id", std::string{})},
-        {"confidence", claim.value("confidence", 0.5)},
-    });
+                                                 {"from_block_id", block.block_id},
+                                                 {"to_block_id", ""},
+                                                 {"type", "supports"},
+                                                 {"claim_id", claim.value("claim_id", std::string{})},
+                                                 {"confidence", claim.value("confidence", 0.5)},
+                                                 });
   }
   block.payload = nlohmann::json{
-      {"source_kind", request.source_kind},
-      {"source_ref", request.source_ref},
-      {"metadata", request.metadata},
-      {"provenance", nlohmann::json{{"content_hash", request.content_hash}}},
-      {"chunks", chunks},
-      {"claims", claims},
-      {"relation_candidates", relation_candidates},
-  };
+                                 {"source_kind", request.source_kind},
+                                 {"source_ref", request.source_ref},
+                                 {"metadata", request.metadata},
+                                 {"provenance", nlohmann::json{{"content_hash", request.content_hash}}},
+                                 {"chunks", chunks},
+                                 {"claims", claims},
+                                 {"relation_candidates", relation_candidates},
+                                 };
 
   const auto written = WriteBlock(naim::knowledge::KnowledgeJsonCodec::ToJson(block));
   const std::string event_id = NewId("evt_source");
   const int sequence = AppendEvent(
-      "source.ingested",
-      {block.knowledge_id},
-      {block.block_id},
-      nlohmann::json{
-          {"source_kind", request.source_kind},
-          {"source_ref", request.source_ref},
-          {"content_hash", request.content_hash},
-          {"block_id", block.block_id},
-      });
+    "source.ingested",
+    {block.knowledge_id},
+    {block.block_id},
+    nlohmann::json{
+                   {"source_kind", request.source_kind},
+                   {"source_ref", request.source_ref},
+                   {"content_hash", request.content_hash},
+                   {"block_id", block.block_id},
+                   });
   nlohmann::json source_record{
-      {"source_key", source_key},
-      {"source_kind", request.source_kind},
-      {"source_ref", request.source_ref},
-      {"content_hash", request.content_hash},
-      {"block_id", block.block_id},
-      {"event_id", event_id},
-      {"status", "accepted"},
-      {"metadata", request.metadata},
-      {"created_at", block.created_at},
-  };
+                               {"source_key", source_key},
+                               {"source_kind", request.source_kind},
+                               {"source_ref", request.source_ref},
+                               {"content_hash", request.content_hash},
+                               {"block_id", block.block_id},
+                               {"event_id", event_id},
+                               {"status", "accepted"},
+                               {"metadata", request.metadata},
+                               {"created_at", block.created_at},
+                               };
   rocksdb::WriteBatch batch;
   batch.Put("sources:" + source_key, source_record.dump());
   batch.Put("source_hash:" + request.content_hash + ":" + source_key, source_record.dump());
@@ -925,17 +987,17 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
   }
   repository_->Write(batch, "write source ingest records");
   return nlohmann::json{
-      {"status", "accepted"},
-      {"source_event_id", event_id},
-      {"source_block_id", block.block_id},
-      {"event_sequence", sequence},
-      {"block", written.value("block", nlohmann::json::object())},
-      {"chunks", chunks},
-      {"claims", claims},
-      {"relation_candidates", relation_candidates},
-      {"provenance", nlohmann::json{{"source_key", source_key}, {"content_hash", request.content_hash}}},
-      {"index_triggers", nlohmann::json::array({"text", "catalog", "capsule-delta"})},
-  };
+                        {"status", "accepted"},
+                        {"source_event_id", event_id},
+                        {"source_block_id", block.block_id},
+                        {"event_sequence", sequence},
+                        {"block", written.value("block", nlohmann::json::object())},
+                        {"chunks", chunks},
+                        {"claims", claims},
+                        {"relation_candidates", relation_candidates},
+                        {"provenance", nlohmann::json{{"source_key", source_key}, {"content_hash", request.content_hash}}},
+                        {"index_triggers", nlohmann::json::array({"text", "catalog", "capsule-delta"})},
+                        };
 }
 
 nlohmann::json KnowledgeStore::WriteOverlay(const nlohmann::json& payload) {
@@ -953,10 +1015,10 @@ nlohmann::json KnowledgeStore::WriteOverlay(const nlohmann::json& payload) {
     proposal.created_by = "plane-runtime";
   }
   const int sequence = AppendEvent(
-      "overlay.proposed",
-      {},
-      {},
-      nlohmann::json{{"overlay_change_id", proposal.overlay_change_id}});
+    "overlay.proposed",
+    {},
+    {},
+    nlohmann::json{{"overlay_change_id", proposal.overlay_change_id}});
   auto proposal_json = naim::knowledge::KnowledgeJsonCodec::ToJson(proposal);
   proposal_json["overlay_event_seq"] = sequence;
   if (ProtectedPlaneRequested(payload)) {
@@ -965,17 +1027,17 @@ nlohmann::json KnowledgeStore::WriteOverlay(const nlohmann::json& payload) {
   const std::string sequence_key = KnowledgeStoreKeys::EventKey(sequence).substr(std::string("events:").size());
   rocksdb::WriteBatch batch;
   batch.Put(
-      "overlays:" + proposal.plane_id + ":" + proposal.capsule_id + ":" + sequence_key + ":" +
-          proposal.overlay_change_id,
-      proposal_json.dump());
+    "overlays:" + proposal.plane_id + ":" + proposal.capsule_id + ":" + sequence_key + ":" +
+      proposal.overlay_change_id,
+    proposal_json.dump());
   batch.Put("overlay_by_id:" + proposal.overlay_change_id, proposal_json.dump());
   repository_->Write(batch, "write overlay");
   return nlohmann::json{
-      {"overlay_change_id", proposal.overlay_change_id},
-      {"status", "stored"},
-      {"event_sequence", sequence},
-      {"overlay_event_seq", sequence},
-  };
+                        {"overlay_change_id", proposal.overlay_change_id},
+                        {"status", "stored"},
+                        {"event_sequence", sequence},
+                        {"overlay_event_seq", sequence},
+                        };
 }
 
 nlohmann::json KnowledgeStore::ScheduleReplicaMerge(const nlohmann::json& payload) {
@@ -990,21 +1052,21 @@ nlohmann::json KnowledgeStore::ScheduleReplicaMerge(const nlohmann::json& payloa
   }
   const std::string next_run_at = payload.value("next_run_at", UtcNow());
   nlohmann::json schedule{
-      {"plane_id", plane_id},
-      {"capsule_id", capsule_id},
-      {"cadence", cadence},
-      {"protected_plane", ProtectedPlaneRequested(payload)},
-      {"next_run_at", next_run_at},
-      {"last_checkpoint", nlohmann::json::object()},
-      {"status", "scheduled"},
-      {"updated_at", UtcNow()},
-  };
+                          {"plane_id", plane_id},
+                          {"capsule_id", capsule_id},
+                          {"cadence", cadence},
+                          {"protected_plane", ProtectedPlaneRequested(payload)},
+                          {"next_run_at", next_run_at},
+                          {"last_checkpoint", nlohmann::json::object()},
+                          {"status", "scheduled"},
+                          {"updated_at", UtcNow()},
+                          };
   repository_->PutJson("replica_schedules:" + plane_id + ":" + capsule_id, schedule);
   AppendEvent(
-      "replica.merge.scheduled",
-      {},
-      {},
-      nlohmann::json{{"plane_id", plane_id}, {"capsule_id", capsule_id}, {"cadence", cadence}});
+    "replica.merge.scheduled",
+    {},
+    {},
+    nlohmann::json{{"plane_id", plane_id}, {"capsule_id", capsule_id}, {"cadence", cadence}});
   return schedule;
 }
 
@@ -1025,15 +1087,15 @@ nlohmann::json KnowledgeStore::RunScheduledReplicaMerges(const nlohmann::json& p
     }
     if (ProtectedPlaneRequested(payload) || schedule.value("protected_plane", false)) {
       jobs.push_back(BuildProtectedReplicaMergeSkip(
-          plane_id,
-          schedule.value("capsule_id", std::string{})));
+        plane_id,
+        schedule.value("capsule_id", std::string{})));
       continue;
     }
     auto result = TriggerReplicaMerge(nlohmann::json{
-        {"plane_id", plane_id},
-        {"capsule_id", schedule.value("capsule_id", std::string{})},
-        {"reason", "scheduled"},
-    });
+                                                     {"plane_id", plane_id},
+                                                     {"capsule_id", schedule.value("capsule_id", std::string{})},
+                                                     {"reason", "scheduled"},
+                                                     });
     jobs.push_back(result);
     auto updated = schedule;
     updated["last_checkpoint"] = result.value("checkpoint", nlohmann::json::object());
@@ -1057,18 +1119,18 @@ nlohmann::json KnowledgeStore::TriggerReplicaMerge(const nlohmann::json& payload
   }
   checkpoint.base_event_seq = payload.value("base_event_seq", 0);
   checkpoint.overlay_event_seq_from =
-      LastCheckpointSequence(checkpoint.plane_id, checkpoint.capsule_id) + 1;
+    LastCheckpointSequence(checkpoint.plane_id, checkpoint.capsule_id) + 1;
   checkpoint.canonical_event_seq_before = LatestEventSequence();
   checkpoint.started_at = UtcNow();
   AppendEvent(
-      "replica.merge.started",
-      {},
-      {},
-      nlohmann::json{
-          {"replica_merge_id", checkpoint.replica_merge_id},
-          {"plane_id", checkpoint.plane_id},
-          {"capsule_id", checkpoint.capsule_id},
-      });
+    "replica.merge.started",
+    {},
+    {},
+    nlohmann::json{
+                   {"replica_merge_id", checkpoint.replica_merge_id},
+                   {"plane_id", checkpoint.plane_id},
+                   {"capsule_id", checkpoint.capsule_id},
+                   });
 
   int accepted = 0;
   int review = 0;
@@ -1093,9 +1155,9 @@ nlohmann::json KnowledgeStore::TriggerReplicaMerge(const nlohmann::json& payload
         for (const auto& item : proposal.base_versions.items()) {
           const std::string knowledge_id = item.key();
           const std::string expected_version =
-              item.value().is_string() ? item.value().get<std::string>() : std::string{};
+            item.value().is_string() ? item.value().get<std::string>() : std::string{};
           const nlohmann::json current_head =
-              ResolveHead(knowledge_id).value("head", nlohmann::json(nullptr));
+            ResolveHead(knowledge_id).value("head", nlohmann::json(nullptr));
           if (!current_head.is_null() &&
               current_head.value("version_id", std::string{}) != expected_version) {
             conflict = true;
@@ -1136,47 +1198,47 @@ nlohmann::json KnowledgeStore::TriggerReplicaMerge(const nlohmann::json& payload
     checkpoint.status = "completed";
     checkpoint.completed_at = UtcNow();
     checkpoint.canonical_event_seq_after = AppendEvent(
-        "replica.merge.completed",
-        {},
-        {},
-        nlohmann::json{
-            {"replica_merge_id", checkpoint.replica_merge_id},
-            {"plane_id", checkpoint.plane_id},
-            {"capsule_id", checkpoint.capsule_id},
-            {"accepted", accepted},
-            {"review", review},
-            {"rejected", rejected},
-            {"capsule_publication", accepted > 0 ? "delta_requested" : "skipped"},
-        });
+      "replica.merge.completed",
+      {},
+      {},
+      nlohmann::json{
+                     {"replica_merge_id", checkpoint.replica_merge_id},
+                     {"plane_id", checkpoint.plane_id},
+                     {"capsule_id", checkpoint.capsule_id},
+                     {"accepted", accepted},
+                     {"review", review},
+                     {"rejected", rejected},
+                     {"capsule_publication", accepted > 0 ? "delta_requested" : "skipped"},
+                     });
   } catch (const std::exception& error) {
     checkpoint.status = "failed";
     checkpoint.completed_at = UtcNow();
     checkpoint.overlay_event_seq_to = max_overlay_seq;
     checkpoint.canonical_event_seq_after = LatestEventSequence();
     AppendEvent(
-        "replica.merge.failed",
-        {},
-        {},
-        nlohmann::json{
-            {"replica_merge_id", checkpoint.replica_merge_id},
-            {"plane_id", checkpoint.plane_id},
-            {"capsule_id", checkpoint.capsule_id},
-            {"message", error.what()},
-        });
+      "replica.merge.failed",
+      {},
+      {},
+      nlohmann::json{
+                     {"replica_merge_id", checkpoint.replica_merge_id},
+                     {"plane_id", checkpoint.plane_id},
+                     {"capsule_id", checkpoint.capsule_id},
+                     {"message", error.what()},
+                     });
   }
   const auto checkpoint_json = naim::knowledge::KnowledgeJsonCodec::ToJson(checkpoint);
   repository_->PutJson(
-      "replica_checkpoints:" + checkpoint.plane_id + ":" + checkpoint.capsule_id + ":" +
-          checkpoint.replica_merge_id,
-      checkpoint_json);
+    "replica_checkpoints:" + checkpoint.plane_id + ":" + checkpoint.capsule_id + ":" +
+      checkpoint.replica_merge_id,
+    checkpoint_json);
   return nlohmann::json{
-      {"replica_merge_id", checkpoint.replica_merge_id},
-      {"status", checkpoint.status},
-      {"accepted", accepted},
-      {"review", review},
-      {"rejected", rejected},
-      {"checkpoint", checkpoint_json},
-  };
+                        {"replica_merge_id", checkpoint.replica_merge_id},
+                        {"status", checkpoint.status},
+                        {"accepted", accepted},
+                        {"review", review},
+                        {"rejected", rejected},
+                        {"checkpoint", checkpoint_json},
+                        };
 }
 
 nlohmann::json KnowledgeStore::ReconcileDailyReplicaSchedules(const nlohmann::json& payload) {
@@ -1194,16 +1256,16 @@ nlohmann::json KnowledgeStore::ReconcileDailyReplicaSchedules(const nlohmann::js
     }
     if (ProtectedPlaneRequested(payload) || schedule.value("protected_plane", false)) {
       skipped.push_back(nlohmann::json{
-          {"plane_id", plane_id},
-          {"capsule_id", schedule.value("capsule_id", std::string{})},
-          {"reason", "protected_plane"}});
+                                       {"plane_id", plane_id},
+                                       {"capsule_id", schedule.value("capsule_id", std::string{})},
+                                       {"reason", "protected_plane"}});
       continue;
     }
     reconciled.push_back(TriggerReplicaMerge(nlohmann::json{
-        {"plane_id", plane_id},
-        {"capsule_id", schedule.value("capsule_id", std::string{})},
-        {"reason", "daily_reconcile"},
-    }));
+                                                            {"plane_id", plane_id},
+                                                            {"capsule_id", schedule.value("capsule_id", std::string{})},
+                                                            {"reason", "daily_reconcile"},
+                                                            }));
   }
   return nlohmann::json{{"status", "completed"}, {"reconciled", reconciled}, {"skipped", skipped}};
 }
@@ -1212,7 +1274,7 @@ nlohmann::json KnowledgeStore::ReplicaMergeStatus(const std::string& plane_id) c
   nlohmann::json latest = nullptr;
   std::string latest_started;
   const std::string prefix =
-      plane_id.empty() ? std::string("replica_checkpoints:") : "replica_checkpoints:" + plane_id + ":";
+    plane_id.empty() ? std::string("replica_checkpoints:") : "replica_checkpoints:" + plane_id + ":";
   for (const auto& [key, checkpoint] : repository_->ScanJson(prefix)) {
     if (checkpoint.value("status", std::string{}) != "completed") {
       continue;
@@ -1224,9 +1286,9 @@ nlohmann::json KnowledgeStore::ReplicaMergeStatus(const std::string& plane_id) c
     }
   }
   return nlohmann::json{
-      {"last_successful_checkpoint", latest},
-      {"status", latest.is_null() ? "skipped" : "completed"},
-  };
+                        {"last_successful_checkpoint", latest},
+                        {"status", latest.is_null() ? "skipped" : "completed"},
+                        };
 }
 
 bool KnowledgeStore::ProtectedPlaneRequested(const nlohmann::json& payload) const {
@@ -1248,8 +1310,8 @@ bool KnowledgeStore::ProtectedPlaneRequested(const nlohmann::json& payload) cons
 }
 
 nlohmann::json KnowledgeStore::BuildProtectedReplicaMergeSkip(
-    const std::string& plane_id,
-    const std::string& capsule_id) {
+  const std::string& plane_id,
+  const std::string& capsule_id) {
   naim::knowledge::ReplicaMergeCheckpoint checkpoint;
   checkpoint.replica_merge_id = NewId("rm");
   checkpoint.plane_id = plane_id;
@@ -1262,29 +1324,50 @@ nlohmann::json KnowledgeStore::BuildProtectedReplicaMergeSkip(
   checkpoint.completed_at = checkpoint.started_at;
   checkpoint.status = "skipped";
   checkpoint.canonical_event_seq_after = AppendEvent(
-      "replica.merge.skipped",
-      {},
-      {},
-      nlohmann::json{
-          {"replica_merge_id", checkpoint.replica_merge_id},
-          {"plane_id", checkpoint.plane_id},
-          {"capsule_id", checkpoint.capsule_id},
-          {"reason", "protected_plane"},
-      });
+    "replica.merge.skipped",
+    {},
+    {},
+    nlohmann::json{
+                   {"replica_merge_id", checkpoint.replica_merge_id},
+                   {"plane_id", checkpoint.plane_id},
+                   {"capsule_id", checkpoint.capsule_id},
+                   {"reason", "protected_plane"},
+                   });
   const auto checkpoint_json = naim::knowledge::KnowledgeJsonCodec::ToJson(checkpoint);
   repository_->PutJson(
-      "replica_checkpoints:" + checkpoint.plane_id + ":" + checkpoint.capsule_id + ":" +
-          checkpoint.replica_merge_id,
-      checkpoint_json);
+    "replica_checkpoints:" + checkpoint.plane_id + ":" + checkpoint.capsule_id + ":" +
+      checkpoint.replica_merge_id,
+    checkpoint_json);
   return nlohmann::json{
-      {"replica_merge_id", checkpoint.replica_merge_id},
-      {"status", "skipped"},
-      {"reason", "protected_plane"},
-      {"accepted", 0},
-      {"review", 0},
-      {"rejected", 0},
-      {"checkpoint", checkpoint_json},
-  };
+                        {"replica_merge_id", checkpoint.replica_merge_id},
+                        {"status", "skipped"},
+                        {"reason", "protected_plane"},
+                        {"accepted", 0},
+                        {"review", 0},
+                        {"rejected", 0},
+                        {"checkpoint", checkpoint_json},
+                        };
+}
+
+unsigned long long KnowledgeStore::GetAvailableSpace() const {
+
+  if (!std::filesystem::exists(repository_->path())) {
+    throw std::filesystem::filesystem_error("Path does not exist",
+                                            std::make_error_code(std::errc::no_such_file_or_directory));
+  }
+
+  std::filesystem::space_info i = std::filesystem::space(repository_->path());
+  return i.available;
+}
+
+void KnowledgeStore::MarkAsUsedHeadImpl(const std::string &knowledge_id) {
+  if (knowledge_id.size()) {
+
+    repository_->MergeJson("heads:" + knowledge_id,
+                           nlohmann::json{
+                                          {"updated_at_utc", time(0)},
+                                          });
+  }
 }
 
 nlohmann::json KnowledgeStore::ListReviewItems(const nlohmann::json& payload) const {
@@ -1304,14 +1387,14 @@ nlohmann::json KnowledgeStore::ListReviewItems(const nlohmann::json& payload) co
 }
 
 nlohmann::json KnowledgeStore::DecideReviewItem(
-    const std::string& review_id,
-    const nlohmann::json& payload) {
+  const std::string& review_id,
+  const nlohmann::json& payload) {
   const std::string action = payload.value("action", std::string{});
   static const std::set<std::string> kAllowedActions{
-      "accept",
-      "reject",
-      "request-more-evidence",
-      "needs_evidence",
+    "accept",
+    "reject",
+    "request-more-evidence",
+    "needs_evidence",
   };
   if (kAllowedActions.find(action) == kAllowedActions.end()) {
     throw std::runtime_error("unsupported review action");
@@ -1327,10 +1410,10 @@ nlohmann::json KnowledgeStore::DecideReviewItem(
   }
   item_json["status"] = new_status;
   item_json["decision"] = nlohmann::json{
-      {"action", action},
-      {"reason", payload.value("reason", std::string{})},
-      {"decided_at", UtcNow()},
-  };
+                                         {"action", action},
+                                         {"reason", payload.value("reason", std::string{})},
+                                         {"decided_at", UtcNow()},
+                                         };
   repository_->PutJson("review_items:" + review_id, item_json);
   if (action == "accept" && item_json.contains("conflicts") && item_json.at("conflicts").is_array() &&
       !item_json.at("conflicts").empty()) {
@@ -1350,10 +1433,10 @@ nlohmann::json KnowledgeStore::DecideReviewItem(
     }
   }
   AppendEvent(
-      "review." + new_status,
-      {},
-      {},
-      nlohmann::json{{"review_id", review_id}, {"action", action}});
+    "review." + new_status,
+    {},
+    {},
+    nlohmann::json{{"review_id", review_id}, {"action", action}});
   return nlohmann::json{{"review_id", review_id}, {"status", new_status}, {"item", item_json}};
 }
 
@@ -1436,7 +1519,7 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
     const std::string capsule_id = manifest.value("capsule_id", std::string{});
     for (const auto& item : manifest.value("included", nlohmann::json::array())) {
       const std::string block_id =
-          item.is_string() ? item.get<std::string>() : item.value("block_id", std::string{});
+        item.is_string() ? item.get<std::string>() : item.value("block_id", std::string{});
       if (block_id.empty()) {
         continue;
       }
@@ -1458,24 +1541,24 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
 
   const std::string report_id = NewId("rr");
   const nlohmann::json report{
-      {"report_id", report_id},
-      {"status", findings.empty() ? "clean" : "findings"},
-      {"findings", findings},
-      {"created_at", UtcNow()},
-  };
+                              {"report_id", report_id},
+                              {"status", findings.empty() ? "clean" : "findings"},
+                              {"findings", findings},
+                              {"created_at", UtcNow()},
+                              };
   repository_->PutJson("repair_reports:" + report_id, report);
   const int sequence = AppendEvent(
-      "repair.completed",
-      {},
-      {},
-      nlohmann::json{{"report_id", report_id}, {"finding_count", findings.size()}});
+    "repair.completed",
+    {},
+    {},
+    nlohmann::json{{"report_id", report_id}, {"finding_count", findings.size()}});
   return nlohmann::json{
-      {"report_id", report_id},
-      {"status", findings.empty() ? "clean" : "findings"},
-      {"findings", findings},
-      {"event_sequence", sequence},
-      {"index_epoch", "idx_" + std::to_string(LatestEventSequence())},
-  };
+                        {"report_id", report_id},
+                        {"status", findings.empty() ? "clean" : "findings"},
+                        {"findings", findings},
+                        {"event_sequence", sequence},
+                        {"index_epoch", "idx_" + std::to_string(LatestEventSequence())},
+                        };
 }
 
 nlohmann::json KnowledgeStore::MarkdownExport(const nlohmann::json& payload) const {
@@ -1492,7 +1575,7 @@ nlohmann::json KnowledgeStore::MarkdownExport(const nlohmann::json& payload) con
       continue;
     }
     titles[block.value("block_id", std::string{})] =
-        block.value("title", block.value("knowledge_id", std::string{}));
+      block.value("title", block.value("knowledge_id", std::string{}));
   }
   for (const auto& [key, block] : repository_->ScanJson("blocks:")) {
     if (IsDeletedRecord(block)) {
@@ -1501,13 +1584,13 @@ nlohmann::json KnowledgeStore::MarkdownExport(const nlohmann::json& payload) con
     const auto scope_ids = block.value("scope_ids", nlohmann::json::array());
     if (!ScopeAllowed(scope_ids, requested_scopes)) {
       warnings.push_back(nlohmann::json{
-          {"warning", "restricted_export_skipped"},
-      });
+                                        {"warning", "restricted_export_skipped"},
+                                        });
       continue;
     }
     const std::string block_id = block.value("block_id", std::string{});
     const std::string title =
-        block.value("title", block.value("knowledge_id", std::string("Knowledge Note")));
+      block.value("title", block.value("knowledge_id", std::string("Knowledge Note")));
     std::string slug = NormalizeTerm(title);
     std::replace(slug.begin(), slug.end(), ' ', '-');
     if (slug.empty()) {
@@ -1517,9 +1600,9 @@ nlohmann::json KnowledgeStore::MarkdownExport(const nlohmann::json& payload) con
     std::ostringstream link_section;
     for (const auto& relation : Neighbors(block_id).value("neighbors", nlohmann::json::array())) {
       const std::string other =
-          relation.value("from_block_id", std::string{}) == block_id
-              ? relation.value("to_block_id", std::string{})
-              : relation.value("from_block_id", std::string{});
+        relation.value("from_block_id", std::string{}) == block_id
+          ? relation.value("to_block_id", std::string{})
+          : relation.value("from_block_id", std::string{});
       const auto title_it = titles.find(other);
       if (title_it == titles.end()) {
         continue;
@@ -1543,8 +1626,8 @@ nlohmann::json KnowledgeStore::MarkdownExport(const nlohmann::json& payload) con
              << "scope_ids: " << scope_ids.dump() << "\n"
              << "source_ids: " << block.value("source_ids", nlohmann::json::array()).dump() << "\n"
              << "aliases: " << block.value("payload", nlohmann::json::object())
-                                    .value("aliases", nlohmann::json::array())
-                                    .dump()
+                                 .value("aliases", nlohmann::json::array())
+                                 .dump()
              << "\n"
              << "related: " << related.dump() << "\n"
              << "---\n\n"
@@ -1591,8 +1674,8 @@ nlohmann::json KnowledgeStore::MarkdownImport(const nlohmann::json& payload) {
           std::string key = line.substr(0, colon);
           std::string value = line.substr(colon + 1);
           value.erase(value.begin(), std::find_if(value.begin(), value.end(), [](unsigned char ch) {
-            return std::isspace(ch) == 0;
-          }));
+                        return std::isspace(ch) == 0;
+                      }));
           auto parsed = nlohmann::json::parse(value, nullptr, false);
           frontmatter[key] = parsed.is_discarded() ? nlohmann::json(value) : parsed;
         }
@@ -1614,43 +1697,43 @@ nlohmann::json KnowledgeStore::MarkdownImport(const nlohmann::json& payload) {
       title = file.value("path", std::string("Imported Markdown"));
     }
     const std::string knowledge_id = frontmatter.value(
-        "knowledge_id",
-        "markdown." + naim::ComputeSha256Hex(title).substr(0, 16));
+      "knowledge_id",
+      "markdown." + naim::ComputeSha256Hex(title).substr(0, 16));
     const auto overlay = WriteOverlay(nlohmann::json{
-        {"plane_id", plane_id},
-        {"capsule_id", capsule_id},
-        {"change_type", "markdown_import"},
-        {"confidence", 0.4},
-        {"proposed_blocks",
-         nlohmann::json::array({nlohmann::json{
-             {"knowledge_id", knowledge_id},
-             {"title", title},
-             {"body", body},
-             {"scope_ids", file.value("scope_ids", frontmatter.value("scope_ids", nlohmann::json::array()))},
-             {"source_ids", frontmatter.value(
-                                "source_ids",
-                                nlohmann::json::array({file.value("path", std::string{})}))},
-             {"payload",
-              nlohmann::json{
-                  {"aliases", frontmatter.value("aliases", nlohmann::json::array())},
-                  {"related", frontmatter.value("related", nlohmann::json::array())},
-                  {"import_frontmatter", frontmatter},
-              }},
-         }})},
-        {"rationale", "Imported Markdown is treated as a proposal, not canonical truth."},
-    });
+                                                     {"plane_id", plane_id},
+                                                     {"capsule_id", capsule_id},
+                                                     {"change_type", "markdown_import"},
+                                                     {"confidence", 0.4},
+                                                     {"proposed_blocks",
+                                                      nlohmann::json::array({nlohmann::json{
+                                                                                            {"knowledge_id", knowledge_id},
+                                                                                            {"title", title},
+                                                                                            {"body", body},
+                                                                                            {"scope_ids", file.value("scope_ids", frontmatter.value("scope_ids", nlohmann::json::array()))},
+                                                                                            {"source_ids", frontmatter.value(
+                                                                                                             "source_ids",
+                                                                                                             nlohmann::json::array({file.value("path", std::string{})}))},
+                                                                                            {"payload",
+                                                                                             nlohmann::json{
+                                                                                               {"aliases", frontmatter.value("aliases", nlohmann::json::array())},
+                                                                                               {"related", frontmatter.value("related", nlohmann::json::array())},
+                                                                                               {"import_frontmatter", frontmatter},
+                                                                                               }},
+                                                                                            }})},
+                                                     {"rationale", "Imported Markdown is treated as a proposal, not canonical truth."},
+                                                     });
     accepted_for_review.push_back(overlay);
   }
   AppendEvent(
-      "markdown.import.proposed",
-      {},
-      {},
-      nlohmann::json{{"accepted", accepted_for_review.size()}, {"rejected", rejected.size()}});
+    "markdown.import.proposed",
+    {},
+    {},
+    nlohmann::json{{"accepted", accepted_for_review.size()}, {"rejected", rejected.size()}});
   return nlohmann::json{
-      {"accepted_for_review", accepted_for_review},
-      {"rejected", rejected},
-      {"status", "proposed"},
-  };
+                        {"accepted_for_review", accepted_for_review},
+                        {"rejected", rejected},
+                        {"status", "proposed"},
+                        };
 }
 
 nlohmann::json KnowledgeStore::GraphNeighborhood(const nlohmann::json& payload) const {
@@ -1674,9 +1757,9 @@ nlohmann::json KnowledgeStore::GraphNeighborhood(const nlohmann::json& payload) 
     }
   }
   const auto knowledge_ids =
-      payload.contains("knowledge_ids")
-          ? JsonStringArray(payload.at("knowledge_ids"))
-          : std::vector<std::string>{};
+    payload.contains("knowledge_ids")
+      ? JsonStringArray(payload.at("knowledge_ids"))
+      : std::vector<std::string>{};
   for (const auto& knowledge_id : knowledge_ids) {
     const auto head = ResolveHead(knowledge_id).value("head", nlohmann::json(nullptr));
     if (head.is_object()) {
@@ -1779,20 +1862,20 @@ nlohmann::json KnowledgeStore::CatalogQuery(const nlohmann::json& payload) const
     const auto scope_ids = object.value("scope_ids", nlohmann::json::array());
     if (!ScopeAllowed(scope_ids, requested_scopes)) {
       candidates.push_back(nlohmann::json{
-          {"object_id", object.value("object_id", std::string{})},
-          {"mode", "redacted"},
-          {"redaction", nlohmann::json{{"reason", "out_of_scope"}}},
-      });
+                                          {"object_id", object.value("object_id", std::string{})},
+                                          {"mode", "redacted"},
+                                          {"redaction", nlohmann::json{{"reason", "out_of_scope"}}},
+                                          });
     } else {
       const std::string shard_id = object.value("shard_id", std::string(KnowledgeStoreKeys::kDefaultShardId));
       const auto health = repository_->GetJson("shard_health:" + shard_id);
       candidates.push_back(nlohmann::json{
-          {"object_id", object.value("object_id", std::string{})},
-          {"shard_id", shard_id},
-          {"scope_ids", scope_ids},
-          {"stale_hint", !repository_->GetJson("catalog_objects:" + object.value("object_id", std::string{})).has_value()},
-          {"shard_status", health.value_or(nlohmann::json{{"status", "unknown"}}).value("status", "unknown")},
-      });
+                                          {"object_id", object.value("object_id", std::string{})},
+                                          {"shard_id", shard_id},
+                                          {"scope_ids", scope_ids},
+                                          {"stale_hint", !repository_->GetJson("catalog_objects:" + object.value("object_id", std::string{})).has_value()},
+                                          {"shard_status", health.value_or(nlohmann::json{{"status", "unknown"}}).value("status", "unknown")},
+                                          });
     }
     if (static_cast<int>(candidates.size()) >= limit) {
       break;
@@ -1803,10 +1886,10 @@ nlohmann::json KnowledgeStore::CatalogQuery(const nlohmann::json& payload) const
 
 nlohmann::json KnowledgeStore::QueryRoute(const nlohmann::json& payload) const {
   const auto catalog = CatalogQuery(nlohmann::json{
-      {"term", payload.value("query", payload.value("term", std::string{}))},
-      {"scope_ids", payload.value("scope_ids", nlohmann::json::array())},
-      {"limit", payload.value("limit", 50)},
-  });
+                                                   {"term", payload.value("query", payload.value("term", std::string{}))},
+                                                   {"scope_ids", payload.value("scope_ids", nlohmann::json::array())},
+                                                   {"limit", payload.value("limit", 50)},
+                                                   });
   std::map<std::string, nlohmann::json> shard_requests;
   nlohmann::json redacted = nlohmann::json::array();
   nlohmann::json warnings = nlohmann::json::array();
@@ -1818,7 +1901,7 @@ nlohmann::json KnowledgeStore::QueryRoute(const nlohmann::json& payload) const {
     const std::string shard_id = candidate.value("shard_id", std::string(KnowledgeStoreKeys::kDefaultShardId));
     const auto health = repository_->GetJson("shard_health:" + shard_id);
     const std::string shard_status =
-        health.value_or(nlohmann::json{{"status", "unknown"}}).value("status", "unknown");
+      health.value_or(nlohmann::json{{"status", "unknown"}}).value("status", "unknown");
     if (shard_status == "failed" || shard_status == "offline") {
       warnings.push_back(nlohmann::json{{"shard_id", shard_id}, {"warning", "partial_failure"}});
       continue;
@@ -1833,12 +1916,12 @@ nlohmann::json KnowledgeStore::QueryRoute(const nlohmann::json& payload) const {
     requests.push_back(request);
   }
   return nlohmann::json{
-      {"status", "planned"},
-      {"shard_requests", requests},
-      {"redacted", redacted},
-      {"warnings", warnings},
-      {"partial", !warnings.empty()},
-  };
+                        {"status", "planned"},
+                        {"shard_requests", requests},
+                        {"redacted", redacted},
+                        {"warnings", warnings},
+                        {"partial", !warnings.empty()},
+                        };
 }
 
 nlohmann::json KnowledgeStore::ClientSyncExport(const nlohmann::json& payload) const {
@@ -1877,11 +1960,11 @@ nlohmann::json KnowledgeStore::ClientSyncExport(const nlohmann::json& payload) c
   }
 
   return nlohmann::json{
-      {"status", "ok"},
-      {"revision", nlohmann::json{{"latest_event_sequence", LatestEventSequence()}}},
-      {"blocks", blocks},
-      {"relations", relations},
-  };
+                        {"status", "ok"},
+                        {"revision", nlohmann::json{{"latest_event_sequence", LatestEventSequence()}}},
+                        {"blocks", blocks},
+                        {"relations", relations},
+                        };
 }
 
 nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
@@ -1903,24 +1986,24 @@ nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
       const std::string remote_hash = remote.has_value() ? JsonPayloadHash(*remote) : std::string{};
       if (!base_hash.empty() && remote.has_value() && remote_hash != base_hash) {
         conflicts.push_back(nlohmann::json{
-            {"outbox_id", outbox_id},
-            {"entity_type", entity_type},
-            {"entity_id", entity_id},
-            {"reason", "remote_changed"},
-            {"local_payload", local_payload},
-            {"remote_payload", *remote},
-        });
+                                           {"outbox_id", outbox_id},
+                                           {"entity_type", entity_type},
+                                           {"entity_id", entity_id},
+                                           {"reason", "remote_changed"},
+                                           {"local_payload", local_payload},
+                                           {"remote_payload", *remote},
+                                           });
         continue;
       }
       if (operation == "delete") {
         conflicts.push_back(nlohmann::json{
-            {"outbox_id", outbox_id},
-            {"entity_type", entity_type},
-            {"entity_id", entity_id},
-            {"reason", "delete_not_supported"},
-            {"local_payload", local_payload},
-            {"remote_payload", remote.value_or(nlohmann::json::object())},
-        });
+                                           {"outbox_id", outbox_id},
+                                           {"entity_type", entity_type},
+                                           {"entity_id", entity_id},
+                                           {"reason", "delete_not_supported"},
+                                           {"local_payload", local_payload},
+                                           {"remote_payload", remote.value_or(nlohmann::json::object())},
+                                           });
         continue;
       }
       WriteBlock(local_payload);
@@ -1931,13 +2014,13 @@ nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
     if (entity_type == "kv_relation") {
       if (operation == "delete") {
         conflicts.push_back(nlohmann::json{
-            {"outbox_id", outbox_id},
-            {"entity_type", entity_type},
-            {"entity_id", entity_id},
-            {"reason", "delete_not_supported"},
-            {"local_payload", local_payload},
-            {"remote_payload", nlohmann::json::object()},
-        });
+                                           {"outbox_id", outbox_id},
+                                           {"entity_type", entity_type},
+                                           {"entity_id", entity_id},
+                                           {"reason", "delete_not_supported"},
+                                           {"local_payload", local_payload},
+                                           {"remote_payload", nlohmann::json::object()},
+                                           });
         continue;
       }
       WriteRelation(local_payload);
@@ -1946,11 +2029,179 @@ nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
   }
 
   return nlohmann::json{
-      {"status", conflicts.empty() ? "ok" : "conflicts"},
-      {"accepted_outbox_ids", accepted},
-      {"conflicts", conflicts},
-      {"revision", nlohmann::json{{"latest_event_sequence", LatestEventSequence()}}},
-  };
+                        {"status", conflicts.empty() ? "ok" : "conflicts"},
+                        {"accepted_outbox_ids", accepted},
+                        {"conflicts", conflicts},
+                        {"revision", nlohmann::json{{"latest_event_sequence", LatestEventSequence()}}},
+                        };
+}
+
+std::pair<double, bool>
+KnowledgeStore::RecalculationUsageIndexImpl(const nlohmann::json& blockHead,
+                                            unsigned long long available_size,
+                                            double alpha, double beta, double gamma,
+                                            unsigned long long recomendet_size,
+                                            bool use_extra_weight_by_type) const {
+
+  double S_i = blockHead.value("size", 0ull);
+  unsigned long long T_c = blockHead.value("created_at_utc", 0ull);
+  unsigned long long T_u = blockHead.value("updated_at_utc", 0ull);
+
+  time_t unix_now_time = time(0);
+
+  unsigned long long dT_u = std::max(0ull, unix_now_time - T_u);
+  unsigned long long dT_c = std::max(1ull, unix_now_time - T_c);
+
+  double base_weight = (alpha * (S_i / recomendet_size) +
+                        beta * (static_cast<double>(dT_u) / dT_c)) *
+                       (recomendet_size / static_cast<double>(available_size));
+
+  unsigned long long T_l = blockHead.value("expires_at_utc", 0ull);
+
+  if (T_l > 0) {
+    base_weight += std::max(0.0, static_cast<double>(unix_now_time - T_l)) * gamma;
+  }
+
+  if (use_extra_weight_by_type) {
+    std::string type = repository_->GetJson("blocks:" + blockHead.value("head_block_id", std::string{}))->value("type", "");
+
+    if (type.size()) {
+      base_weight += getExtraWightByType(type);
+    }
+  }
+
+  return {base_weight, base_weight > 1.0};
+}
+
+nlohmann::json KnowledgeStore::RecalculationUsageIndexs() {
+
+  const double alpha = 0.5;
+  const double beta = 0.5;
+  const double gamma = 0.5;
+
+  unsigned long long recomendet_size = 10 * std::pow(1024, 3);
+  if (auto json = repository_->GetJson("storage_options")) {
+    recomendet_size = json->value("recommended_size_reserve", recomendet_size);
+  }
+
+  const unsigned long long available_size = GetAvailableSpace();
+
+  bool extra_weigth = false;
+  for ( const auto &[key, weight] :repository_->ScanJson("weights_of_block_types")) {
+    if (weight > 0) {
+      extra_weigth = true;
+      break;
+    }
+  }
+
+  for (const auto& [key, blockHead] : repository_->ScanJson("heads:")) {
+    if (blockHead.value("prune_flag", false)) continue;
+
+    auto [base_weight, pruno_flag] = RecalculationUsageIndexImpl(blockHead,
+                                                                 available_size,
+                                                                 alpha,
+                                                                 beta,
+                                                                 gamma,
+                                                                 recomendet_size,
+                                                                 extra_weigth);
+
+
+    auto newPayland = blockHead;
+
+    newPayland["obsolescence_index"] = base_weight;
+    newPayland["prune_flag"] = bool(pruno_flag);
+
+    UpdateHead(key, newPayland);
+
+  }
+
+  return nlohmann::json{
+                        {"status", "ok"},
+                        };
+}
+
+nlohmann::json KnowledgeStore::CleanUnusageData(const nlohmann::json &payload) {
+  long long required_to_clean = 10 * std::pow(1024, 3);
+  if (auto json = repository_->GetJson("storage_options")) {
+    required_to_clean = json->value("recommended_size_reserve", required_to_clean);
+  }
+  required_to_clean = std::max(required_to_clean,
+                               1ll * 1024 * 1024 * 1024); // default 1GB if not setted
+  required_to_clean = payload.value("required_size", required_to_clean);   // deafult recommended size if not setted
+  const long long available_size = GetAvailableSpace();
+
+  if (required_to_clean <= available_size) {
+    return nlohmann::json{
+                          {"status", "clean is not required"},
+                          };
+  }
+
+  required_to_clean -= available_size;
+
+  bool need_to_update = false;
+  for (const auto& [key, blockHead] : repository_->ScanJson("heads:")) {
+    if (blockHead.value("prune_flag", false) && required_to_clean > 0) {
+
+      double obsolescence_index = blockHead.value("obsolescence_index", 0.0);
+      if (obsolescence_index < 1.0) {
+        throw std::runtime_error("obsolescence_index is less then 1.0. Please report to a bug");
+      }
+
+      auto payland_with_delete_resoan = payload;
+      payland_with_delete_resoan["deleted_by"] = "clean data system";
+      payland_with_delete_resoan["delete_reason"] = "this data was marked to clean with obsolescence_index: "
+                                                    + std::to_string(obsolescence_index);
+
+
+      auto updatedHead = blockHead;
+      updatedHead["pruno_flag"] = false;
+      updatedHead["obsolescence_index"] = 0.0;
+      updatedHead["size"] = 0;
+
+      UpdateHead(key, updatedHead);
+
+      DeleteBlock(blockHead.value("head_block_id", std::string{}),
+                  payland_with_delete_resoan);
+
+
+      required_to_clean -= blockHead.value("size", 0ull);
+      need_to_update = true;
+
+    }
+  }
+
+  if (need_to_update) {
+    return RecalculationUsageIndexs();
+  }
+
+  return nlohmann::json{
+                        {"status", "clean is required, but skipped"},
+                        };
+
+}
+
+nlohmann::json KnowledgeStore::SetRecomendetStorageSize(const unsigned long long sizeInBytes) {
+  nlohmann::json result;
+  if (repository_) {
+    result = nlohmann::json{
+                            {"recommended_size_reserve", sizeInBytes},
+                            };
+
+    repository_->PutJson("storage_options", result);
+  }
+
+  return result;
+}
+
+double KnowledgeStore::getExtraWightByType(const std::string& type) const {
+
+  for (const auto& [key, value] : repository_->ScanJson("weights_of_block_types") ) {
+    if (key == type) {
+      return value;
+    }
+  }
+
+  return 0;
 }
 
 std::string KnowledgeStore::UtcNow() const {
@@ -1984,8 +2235,8 @@ int KnowledgeStore::LatestEventSequence() const {
 }
 
 int KnowledgeStore::LastCheckpointSequence(
-    const std::string& plane_id,
-    const std::string& capsule_id) const {
+  const std::string& plane_id,
+  const std::string& capsule_id) const {
   int latest = 0;
   for (const auto& [key, checkpoint] :
        repository_->ScanJson("replica_checkpoints:" + plane_id + ":" + capsule_id + ":")) {
@@ -1998,22 +2249,22 @@ int KnowledgeStore::LastCheckpointSequence(
 }
 
 int KnowledgeStore::AppendEvent(
-    const std::string& type,
-    const std::vector<std::string>& knowledge_ids,
-    const std::vector<std::string>& block_ids,
-    const nlohmann::json& payload) {
+  const std::string& type,
+  const std::vector<std::string>& knowledge_ids,
+  const std::vector<std::string>& block_ids,
+  const nlohmann::json& payload) {
   const int sequence = LatestEventSequence() + 1;
   nlohmann::json event{
-      {"sequence", sequence},
-      {"event_id", NewId("evt")},
-      {"type", type},
-      {"scope_ids", nlohmann::json::array()},
-      {"knowledge_ids", knowledge_ids},
-      {"block_ids", block_ids},
-      {"payload", payload},
-      {"created_at", UtcNow()},
-      {"created_by", "naim-knowledged"},
-  };
+                       {"sequence", sequence},
+                       {"event_id", NewId("evt")},
+                       {"type", type},
+                       {"scope_ids", nlohmann::json::array()},
+                       {"knowledge_ids", knowledge_ids},
+                       {"block_ids", block_ids},
+                       {"payload", payload},
+                       {"created_at", UtcNow()},
+                       {"created_by", "naim-knowledged"},
+                       };
   rocksdb::WriteBatch batch;
   batch.Put(KnowledgeStoreKeys::EventKey(sequence), event.dump());
   batch.Put("meta:latest_event_sequence", std::to_string(sequence));
@@ -2028,15 +2279,15 @@ void KnowledgeStore::PersistReviewItem(const naim::knowledge::ReviewItem& item) 
   }
   repository_->PutJson("review_items:" + item.review_id, item_json);
   AppendEvent(
-      "review.queued",
-      {item.knowledge_id},
-      {},
-      nlohmann::json{{"review_id", item.review_id}, {"overlay_change_id", item.overlay_change_id}});
+    "review.queued",
+    {item.knowledge_id},
+    {},
+    nlohmann::json{{"review_id", item.review_id}, {"overlay_change_id", item.overlay_change_id}});
 }
 
 bool KnowledgeStore::ScopeAllowed(
-    const nlohmann::json& record_scope_ids,
-    const std::vector<std::string>& requested_scope_ids) const {
+  const nlohmann::json& record_scope_ids,
+  const std::vector<std::string>& requested_scope_ids) const {
   if (requested_scope_ids.empty()) {
     return true;
   }

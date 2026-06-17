@@ -2,7 +2,6 @@
 
 #include <chrono>
 #include <cstdlib>
-#include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -617,6 +616,86 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
           {"status", "error"},
           {"code", "knowledge_vault_proxy_timeout"},
           {"message", "timed out waiting for hostd knowledge vault proxy response"}});
+}
+
+HttpResponse KnowledgeVaultService::RecalculationUsageIndexs(const std::string &db_path) const {
+  const KnowledgeVaultServiceRepository repository;
+
+  const auto record = repository.LoadService(db_path, "kv_default");
+  if (!record.has_value()) {
+    return BuildJsonResponse(
+      500,
+      nlohmann::json{
+                     {"status", "error"},
+                     {"code", "knowledge_vault_not_available"},
+                     {"message", "the knowledge service is not available"}});
+  }
+
+  std::string error_msg;
+  try {
+    return IsLoopbackEndpointHost(record->endpoint_host)
+             ? SendHostdRuntimeProxy(db_path, *record, "POST", "/v1/recalcUsageIdeces", "", {},
+                                     kHostdRuntimeProxyTimeoutMs)
+             : SendDirectRuntime(*record, "POST", "/v1/recalcUsageIdeces", {}, {});
+
+  } catch (const std::exception& error) {
+
+    return BuildJsonResponse(
+      500,
+      nlohmann::json{
+                     {"status", "error"},
+                     {"code", "knowledge_vault_not_available"},
+                     {"message", "the knowledge service is not available"}});
+
+    error_msg = error.what();
+  }
+
+  return BuildJsonResponse(
+    500,
+    nlohmann::json{
+                   {"status", "error"},
+                   {"code", "runtime_error"},
+                   {"message", error_msg}});
+}
+
+HttpResponse KnowledgeVaultService::CleanUnusageData(const std::string &db_path) const {
+  const KnowledgeVaultServiceRepository repository;
+
+  const auto record = repository.LoadService(db_path, "kv_default");
+  if (!record.has_value()) {
+    return BuildJsonResponse(
+      500,
+      nlohmann::json{
+                     {"status", "error"},
+                     {"code", "knowledge_vault_not_available"},
+                     {"message", "the knowledge service is not available"}});
+  }
+
+  std::string error_msg;
+  try {
+    return IsLoopbackEndpointHost(record->endpoint_host)
+             ? SendHostdRuntimeProxy(db_path, *record, "POST", "/v1/cleanUnusageData", "", {},
+                                     kHostdRuntimeProxyTimeoutMs)
+    : SendDirectRuntime(*record, "POST", "/v1/cleanUnusageData", {}, {});
+
+  } catch (const std::exception& error) {
+
+    return BuildJsonResponse(
+      500,
+      nlohmann::json{
+                     {"status", "error"},
+                     {"code", "knowledge_vault_not_available"},
+                     {"message", "the knowledge service is not available"}});
+
+    error_msg = error.what();
+  }
+
+  return BuildJsonResponse(
+    500,
+    nlohmann::json{
+                   {"status", "error"},
+                   {"code", "runtime_error"},
+                   {"message", error_msg}});
 }
 
 }  // namespace naim::controller

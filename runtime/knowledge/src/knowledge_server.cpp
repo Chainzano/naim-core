@@ -3,7 +3,6 @@
 #include <array>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <stdexcept>
 #include <thread>
 
@@ -162,7 +161,7 @@ HttpResponse KnowledgeServer::HandleGet(const HttpRequest& request) {
     return BuildJsonResponse(200, store_.Status(config_.service_id));
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "blocks") {
-    const auto result = store_.ReadBlock(parts[2]);
+    const auto result = store_.ReadBlockForUsing(parts[2]);
     if (result.contains("error")) {
       throw ApiError(404, result.value("error", "not_found"), result.value("message", "not found"));
     }
@@ -274,6 +273,15 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "catalog") {
     return BuildJsonResponse(200, store_.CatalogUpsert(ParseJsonBody(request)));
   }
+
+  if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "recalcUsageIdeces") {
+    return BuildJsonResponse(200, store_.RecalculationUsageIndexs());
+  }
+
+  if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "cleanUnusageData") {
+    return BuildJsonResponse(200, store_.CleanUnusageData(ParseJsonBody(request)));
+  }
+
   throw ApiError(404, "not_found", "route not found");
 }
 

@@ -41,6 +41,12 @@ nlohmann::json KnowledgeJsonCodec::ToJson(const KnowledgeHead& value) {
       {"updated_at", value.updated_at},
       {"event_id", value.event_id},
       {"content_hash", value.content_hash},
+      {"size", value.size},
+      {"updated_at_utc", value.updated_at_utc},
+      {"created_at_utc", value.created_at_utc},
+      {"expires_at_utc", value.expires_at_utc},
+      {"prune_flag", value.prune_flag},
+      {"obsolescence_index", value.obsolescence_index}
   };
 }
 

@@ -31,6 +31,13 @@ struct KnowledgeHead {
   std::string updated_at;
   std::string event_id;
   std::string content_hash;
+
+  unsigned long long created_at_utc = 0;
+  unsigned long long updated_at_utc = 0;
+  unsigned long long expires_at_utc = 0;
+  unsigned int size = 0;
+  bool prune_flag = false;
+  double obsolescence_index = 1.0;
 };
 
 struct KnowledgeRelation {

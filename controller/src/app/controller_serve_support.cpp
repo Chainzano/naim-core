@@ -113,6 +113,24 @@ int ServeControllerHttp(
       },
   });
 
+  // run auto clean aand auto reindex knowlable database see https://github.com/Chainzano/naim-node/issues/327
+    std::thread([db_path]() {
+    while (true) {
+      std::this_thread::sleep_for(std::chrono::hours(1));
+
+      try {
+        KnowledgeVaultService service;
+        service.RecalculationUsageIndexs(db_path);
+
+        std::this_thread::sleep_for(std::chrono::minutes(5));
+        service.CleanUnusageData(db_path);
+
+      } catch (const std::exception& e) {
+        std::cerr << "Failed to recalculate usage indexes: " << e.what() << "\n";
+      }
+    }
+  }).detach();
+
   return server.Serve({
       db_path,
       artifacts_root,

@@ -49,6 +49,11 @@ void RocksDbJsonRepository::PutJson(
   CheckStatus(db_->Put(rocksdb::WriteOptions{}, key, value.dump()), "rocksdb put " + key);
 }
 
+void RocksDbJsonRepository::MergeJson(const std::string &key, const nlohmann::json &value) {
+  CheckStatus(db_->Merge(rocksdb::WriteOptions{}, key, value.dump()), "rocksdb merge " + key);
+}
+
+
 void RocksDbJsonRepository::Write(
     rocksdb::WriteBatch& batch,
     const std::string& action) {
