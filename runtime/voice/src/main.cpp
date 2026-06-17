@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -40,12 +41,38 @@ struct Config {
   std::string runtime_status_path;
   int threads = std::max(1u, std::thread::hardware_concurrency());
   int max_body_bytes = 16 * 1024 * 1024;
+  int beam_size = 5;
+  int best_of = 5;
+  int max_len = 0;
+  bool split_on_word = true;
+  bool no_context = true;
+  bool suppress_blank = true;
   bool translate = false;
+  float temperature = 0.0f;
+  float entropy_threshold = 2.4f;
+  float log_prob_threshold = -1.0f;
+  float no_speech_threshold = 0.35f;
+  float min_rms = 0.0002f;
+  std::string initial_prompt;
 };
 
 struct AudioPcm {
   std::vector<float> samples;
   int sample_rate = 16000;
+};
+
+struct TranscriptionOptions {
+  int beam_size = 5;
+  int best_of = 5;
+  int max_len = 0;
+  bool split_on_word = true;
+  bool no_context = true;
+  bool suppress_blank = true;
+  float temperature = 0.0f;
+  float entropy_threshold = 2.4f;
+  float log_prob_threshold = -1.0f;
+  float no_speech_threshold = 0.35f;
+  std::string initial_prompt;
 };
 
 std::atomic<uint64_t> g_request_seq{0};
@@ -69,6 +96,18 @@ int getenv_int(const char *name, int fallback) {
   }
   try {
     return std::stoi(value);
+  } catch (...) {
+    return fallback;
+  }
+}
+
+float getenv_float(const char *name, float fallback) {
+  const std::string value = getenv_string(name);
+  if (value.empty()) {
+    return fallback;
+  }
+  try {
+    return std::stof(value);
   } catch (...) {
     return fallback;
   }
@@ -104,6 +143,18 @@ Config load_config() {
   config.threads = getenv_int("VOICE_ASR_THREADS", config.threads);
   config.max_body_bytes = getenv_int("VOICE_BODY_LIMIT_BYTES", config.max_body_bytes);
   config.translate = getenv_bool("VOICE_ASR_TRANSLATE", config.translate);
+  config.beam_size = std::max(1, getenv_int("VOICE_ASR_BEAM_SIZE", config.beam_size));
+  config.best_of = std::max(1, getenv_int("VOICE_ASR_BEST_OF", config.best_of));
+  config.max_len = std::max(0, getenv_int("VOICE_ASR_MAX_LEN", config.max_len));
+  config.split_on_word = getenv_bool("VOICE_ASR_SPLIT_ON_WORD", config.split_on_word);
+  config.no_context = getenv_bool("VOICE_ASR_NO_CONTEXT", config.no_context);
+  config.suppress_blank = getenv_bool("VOICE_ASR_SUPPRESS_BLANK", config.suppress_blank);
+  config.temperature = getenv_float("VOICE_ASR_TEMPERATURE", config.temperature);
+  config.entropy_threshold = getenv_float("VOICE_ASR_ENTROPY_THRESHOLD", config.entropy_threshold);
+  config.log_prob_threshold = getenv_float("VOICE_ASR_LOG_PROB_THRESHOLD", config.log_prob_threshold);
+  config.no_speech_threshold = getenv_float("VOICE_ASR_NO_SPEECH_THRESHOLD", config.no_speech_threshold);
+  config.min_rms = getenv_float("VOICE_ASR_MIN_RMS", config.min_rms);
+  config.initial_prompt = getenv_string("VOICE_ASR_INITIAL_PROMPT", config.initial_prompt);
   return config;
 }
 
@@ -306,6 +357,91 @@ std::string request_language_hint(const httplib::Request &req) {
   return {};
 }
 
+std::optional<std::string> request_field(const httplib::Request &req, std::initializer_list<const char *> names) {
+  for (const auto *name : names) {
+    if (req.has_param(name)) {
+      const auto value = trim_copy(req.get_param_value(name));
+      if (!value.empty()) {
+        return value;
+      }
+    }
+    if (req.form.has_field(name)) {
+      const auto value = trim_copy(req.form.get_field(name));
+      if (!value.empty()) {
+        return value;
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+int parse_request_int(const httplib::Request &req, std::initializer_list<const char *> names, int fallback, int min_value, int max_value) {
+  const auto value = request_field(req, names);
+  if (!value.has_value()) {
+    return fallback;
+  }
+  try {
+    return std::clamp(std::stoi(*value), min_value, max_value);
+  } catch (...) {
+    return fallback;
+  }
+}
+
+float parse_request_float(const httplib::Request &req, std::initializer_list<const char *> names, float fallback, float min_value, float max_value) {
+  const auto value = request_field(req, names);
+  if (!value.has_value()) {
+    return fallback;
+  }
+  try {
+    return std::clamp(std::stof(*value), min_value, max_value);
+  } catch (...) {
+    return fallback;
+  }
+}
+
+bool parse_request_bool(const httplib::Request &req, std::initializer_list<const char *> names, bool fallback) {
+  const auto value = request_field(req, names);
+  if (!value.has_value()) {
+    return fallback;
+  }
+  const auto lowered = lowercase_copy(trim_copy(*value));
+  if (lowered == "1" || lowered == "true" || lowered == "yes" || lowered == "on") {
+    return true;
+  }
+  if (lowered == "0" || lowered == "false" || lowered == "no" || lowered == "off") {
+    return false;
+  }
+  return fallback;
+}
+
+TranscriptionOptions request_transcription_options(const httplib::Request &req, const Config &config) {
+  TranscriptionOptions options;
+  options.beam_size = parse_request_int(req, {"beam_size", "beamSize"}, config.beam_size, 1, 16);
+  options.best_of = parse_request_int(req, {"best_of", "bestOf"}, config.best_of, 1, 16);
+  options.max_len = parse_request_int(req, {"max_len", "maxLen"}, config.max_len, 0, 256);
+  options.split_on_word = parse_request_bool(req, {"split_on_word", "splitOnWord"}, config.split_on_word);
+  options.no_context = parse_request_bool(
+    req,
+    {"no_context", "noContext", "condition_on_previous_text", "conditionOnPreviousText"},
+    config.no_context);
+  if (const auto condition = request_field(req, {"condition_on_previous_text", "conditionOnPreviousText"}); condition.has_value()) {
+    options.no_context = !parse_request_bool(req, {"condition_on_previous_text", "conditionOnPreviousText"}, !config.no_context);
+  }
+  options.suppress_blank = parse_request_bool(req, {"suppress_blank", "suppressBlank"}, config.suppress_blank);
+  options.temperature = parse_request_float(req, {"temperature"}, config.temperature, 0.0f, 1.0f);
+  options.entropy_threshold = parse_request_float(req, {"entropy_threshold", "entropyThreshold"}, config.entropy_threshold, 0.0f, 10.0f);
+  options.log_prob_threshold = parse_request_float(req, {"log_prob_threshold", "logProbThreshold"}, config.log_prob_threshold, -10.0f, 0.0f);
+  options.no_speech_threshold = parse_request_float(req, {"no_speech_threshold", "noSpeechThreshold"}, config.no_speech_threshold, 0.0f, 1.0f);
+  options.initial_prompt = config.initial_prompt;
+  if (const auto prompt = request_field(req, {"initial_prompt", "initialPrompt", "asr_prompt", "asrPrompt"}); prompt.has_value()) {
+    options.initial_prompt = *prompt;
+  }
+  if (const auto hints = request_field(req, {"speech_hints", "speechHints"}); hints.has_value()) {
+    options.initial_prompt = trim_copy(options.initial_prompt.empty() ? *hints : options.initial_prompt + ". " + *hints);
+  }
+  return options;
+}
+
 std::filesystem::path write_temp_file(const Config &config, const std::string &prefix, const std::string &data) {
   std::filesystem::create_directories(config.tmp_dir);
   const auto path = std::filesystem::path(config.tmp_dir) / (prefix + "-" + request_id());
@@ -413,16 +549,48 @@ AudioPcm decode_audio_to_pcm(const Config &config, const std::string &audio_byte
   return read_wav_pcm16_mono_16k(output_file.path());
 }
 
-std::string transcribe(whisper_context *ctx, const Config &config, const AudioPcm &audio, const std::string &language_hint) {
-  whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+float pcm_rms(const AudioPcm &audio) {
+  if (audio.samples.empty()) {
+    return 0.0f;
+  }
+  double sum = 0.0;
+  for (const auto sample : audio.samples) {
+    sum += static_cast<double>(sample) * static_cast<double>(sample);
+  }
+  return static_cast<float>(std::sqrt(sum / static_cast<double>(audio.samples.size())));
+}
+
+std::string transcribe(
+  whisper_context *ctx,
+  const Config &config,
+  const AudioPcm &audio,
+  const std::string &language_hint,
+  const TranscriptionOptions &options
+) {
+  whisper_full_params params = whisper_full_default_params(
+    options.beam_size > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
   params.n_threads = config.threads;
   params.translate = config.translate;
   params.print_progress = false;
   params.print_realtime = false;
   params.print_timestamps = false;
   params.print_special = false;
-  params.no_context = true;
+  params.no_context = options.no_context;
   params.single_segment = false;
+  params.temperature = options.temperature;
+  params.entropy_thold = options.entropy_threshold;
+  params.logprob_thold = options.log_prob_threshold;
+  params.no_speech_thold = options.no_speech_threshold;
+  params.suppress_blank = options.suppress_blank;
+  params.greedy.best_of = options.best_of;
+  params.beam_search.beam_size = options.beam_size;
+  if (options.max_len > 0) {
+    params.max_len = options.max_len;
+    params.split_on_word = options.split_on_word;
+  }
+  if (!options.initial_prompt.empty()) {
+    params.initial_prompt = options.initial_prompt.c_str();
+  }
   const auto effective_language = language_hint.empty() ? config.language : language_hint;
   if (effective_language != "auto") {
     params.language = effective_language.c_str();
@@ -439,7 +607,13 @@ std::string transcribe(whisper_context *ctx, const Config &config, const AudioPc
   for (int i = 0; i < segments; ++i) {
     const char *segment = whisper_full_get_segment_text(ctx, i);
     if (segment) {
-      text += segment;
+      const auto cleaned_segment = trim_copy(segment);
+      if (!cleaned_segment.empty()) {
+        if (!text.empty()) {
+          text += " ";
+        }
+        text += cleaned_segment;
+      }
     }
   }
   while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
@@ -564,9 +738,14 @@ int main() {
 
       const auto input_bytes = audio_bytes.size();
       const auto language_hint = request_language_hint(req);
+      const auto options = request_transcription_options(req, config);
       AudioPcm audio = decode_audio_to_pcm(config, audio_bytes);
       std::fill(audio_bytes.begin(), audio_bytes.end(), '\0');
-      const std::string raw_transcript = transcribe(ctx, config, audio, language_hint);
+      const float rms = pcm_rms(audio);
+      const bool silence_gate = rms < config.min_rms;
+      const std::string raw_transcript = silence_gate
+        ? std::string{}
+        : transcribe(ctx, config, audio, language_hint, options);
       bool wake_phrase_detected = false;
       const std::string transcript =
         strip_configured_wake_phrase(raw_transcript, config.wake_phrase, &wake_phrase_detected);
@@ -575,6 +754,15 @@ int main() {
       const int duration_ms = static_cast<int>(
         std::chrono::duration_cast<std::chrono::milliseconds>(finished - started).count()
       );
+      std::cout << "{\"event\":\"voice_listener.transcribe.ok\",\"request_id\":\"" << id
+                << "\",\"duration_ms\":" << duration_ms
+                << ",\"language\":\"" << json_escape(language_hint.empty() ? config.language : language_hint) << "\""
+                << ",\"beam_size\":" << options.beam_size
+                << ",\"temperature\":" << options.temperature
+                << ",\"rms\":" << rms
+                << ",\"silence_gate\":" << (silence_gate ? "true" : "false")
+                << ",\"initial_prompt\":" << (options.initial_prompt.empty() ? "false" : "true")
+                << "}\n";
       res.set_content(
         make_transcription_json(
           id,
