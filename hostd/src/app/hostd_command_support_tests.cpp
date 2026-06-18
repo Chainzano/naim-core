@@ -3,6 +3,7 @@
 #include <string>
 
 #include "app/hostd_command_support.h"
+#include "app/hostd_knowledge_vault_command_support.h"
 
 namespace {
 
@@ -20,7 +21,25 @@ int hostd_command_support_tests() {
   Expect(
     support.ShellQuote("a'b") == "'a'\"'\"'b'",
     "ShellQuote should escape single quotes");
+  const naim::hostd::HostdKnowledgeVaultCommandSupport kv_support;
+  const std::string kv_run_command = kv_support.BuildRunCommand(
+      support,
+      "docker",
+      "naim-knowledge-vault-kv_default",
+      18200,
+      "/mnt/storage/knowledge-vault/kv_default",
+      "kv_default",
+      "store01",
+      "registry.example.org/naim/knowledge-runtime:test");
+  Expect(
+      kv_run_command.find("--ulimit nofile=65535:65535") != std::string::npos,
+      "knowledge vault container should raise the nofile limit");
+  Expect(
+      kv_run_command.find("NAIM_KNOWLEDGE_ROCKSDB_MAX_OPEN_FILES=256") !=
+          std::string::npos,
+      "knowledge vault container should cap RocksDB open files");
   std::cout << "ok: hostd-command-support-trim\n";
   std::cout << "ok: hostd-command-support-shell-quote\n";
+  std::cout << "ok: hostd-knowledge-vault-run-command-limits\n";
   return 0;
 }

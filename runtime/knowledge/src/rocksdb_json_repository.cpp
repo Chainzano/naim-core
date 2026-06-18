@@ -1,6 +1,8 @@
 #include "knowledge/rocksdb_json_repository.h"
 
+#include <cstdlib>
 #include <stdexcept>
+#include <string>
 
 #include <rocksdb/db.h>
 #include <rocksdb/iterator.h>
@@ -8,6 +10,22 @@
 #include <rocksdb/write_batch.h>
 
 namespace naim::knowledge_runtime {
+namespace {
+
+int ReadMaxOpenFiles() {
+  const char* raw_value = std::getenv("NAIM_KNOWLEDGE_ROCKSDB_MAX_OPEN_FILES");
+  if (raw_value == nullptr || std::string(raw_value).empty()) {
+    return 256;
+  }
+  try {
+    const int value = std::stoi(raw_value);
+    return value > 0 ? value : 256;
+  } catch (...) {
+    return 256;
+  }
+}
+
+}  // namespace
 
 RocksDbJsonRepository::RocksDbJsonRepository(std::filesystem::path store_path)
     : store_path_(std::move(store_path)) {}
@@ -18,6 +36,7 @@ void RocksDbJsonRepository::Open() {
   std::filesystem::create_directories(store_path_);
   rocksdb::Options options;
   options.create_if_missing = true;
+  options.max_open_files = ReadMaxOpenFiles();
   options.IncreaseParallelism();
   options.OptimizeLevelStyleCompaction();
   CheckStatus(
