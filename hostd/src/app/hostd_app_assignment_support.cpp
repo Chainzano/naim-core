@@ -458,30 +458,24 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
           {"storage_root", service_root.string()}});
 
   const std::string docker = command_support_.ResolvedDockerCommand();
-  const auto quote = [&](const std::string& value) {
-    return command_support_.ShellQuote(value);
-  };
   command_support_.RunCommandOk(
-      docker + " rm -f " + quote(container_name) + " >/dev/null 2>&1 || true");
-  if (!command_support_.RunCommandOk(docker + " pull " + quote(image))) {
+      docker + " rm -f " + command_support_.ShellQuote(container_name) +
+      " >/dev/null 2>&1 || true");
+  if (!command_support_.RunCommandOk(
+          docker + " pull " + command_support_.ShellQuote(image))) {
     throw std::runtime_error("failed to pull knowledge vault image: " + image);
   }
 
-  std::ostringstream run_command;
-  run_command
-      << docker << " run -d"
-      << " --name " << quote(container_name)
-      << " --restart unless-stopped"
-      << " -p 0.0.0.0:" << port << ":" << port
-      << " -v " << quote(service_root.string()) << ":/naim/knowledge"
-      << " -e " << quote("NAIM_KNOWLEDGE_SERVICE_ID=" + service_id)
-      << " -e " << quote("NAIM_NODE_NAME=" + node_name)
-      << " -e " << quote("NAIM_KNOWLEDGE_LISTEN_HOST=0.0.0.0")
-      << " -e " << quote("NAIM_KNOWLEDGE_PORT=" + std::to_string(port))
-      << " -e " << quote("NAIM_KNOWLEDGE_STORE_PATH=/naim/knowledge/store")
-      << " -e " << quote("NAIM_KNOWLEDGE_STATUS_PATH=/naim/knowledge/runtime-status.json")
-      << " " << quote(image);
-  if (!command_support_.RunCommandOk(run_command.str())) {
+  const std::string run_command = knowledge_vault_command_support_.BuildRunCommand(
+      command_support_,
+      docker,
+      container_name,
+      port,
+      service_root.string(),
+      service_id,
+      node_name,
+      image);
+  if (!command_support_.RunCommandOk(run_command)) {
     throw std::runtime_error("failed to start knowledge vault container: " + container_name);
   }
 

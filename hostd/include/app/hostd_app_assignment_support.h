@@ -20,6 +20,7 @@
 #include "app/hostd_disk_runtime_support.h"
 #include "app/hostd_file_support.h"
 #include "app/hostd_install_layout_support.h"
+#include "app/hostd_knowledge_vault_command_support.h"
 #include "app/hostd_local_runtime_state_support.h"
 #include "app/hostd_local_state_path_support.h"
 #include "app/hostd_local_state_repository.h"
@@ -162,6 +163,7 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
   HostdSelfUpdateSupport self_update_support_;
   HostdModelArtifactRequestSupport model_artifact_request_support_;
   HostdContainerNameSupport container_name_support_;
+  HostdKnowledgeVaultCommandSupport knowledge_vault_command_support_;
   HostdBootstrapTransferSupport model_library_transfer_support_;
   HostdBootstrapModelSupportFactory bootstrap_model_support_factory_;
   HostdBootstrapModelSupport bootstrap_model_support_;
