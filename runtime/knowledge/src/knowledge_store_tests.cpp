@@ -118,6 +118,63 @@ void MainStoreTest() {
       "lt-cypher-ai.market.assets",
     "token search should rank the matching deterministic market block first");
 
+  for (int index = 0; index < 250; ++index) {
+    store.WriteBlock(nlohmann::json{
+                                    {"block_id", "noise-block-" + std::to_string(index)},
+                                    {"knowledge_id", "knowledge.noise." + std::to_string(index)},
+                                    {"title", "Noise block " + std::to_string(index)},
+                                    {"body", "Large unrelated term index should not slow targeted delete."},
+                                    {"scope_ids", nlohmann::json::array({"scope.noise"})},
+                                    });
+  }
+  store.WriteBlock(nlohmann::json{
+                                  {"block_id", "delete-target-block"},
+                                  {"knowledge_id", "knowledge.delete-target"},
+                                  {"title", "Delete Target"},
+                                  {"body", "Targeted delete should remove this exact term index."},
+                                  {"scope_ids", nlohmann::json::array({"scope.default"})},
+                                  });
+  store.WriteRelation(nlohmann::json{
+                                     {"relation_id", "delete-target-out"},
+                                     {"from_block_id", "delete-target-block"},
+                                     {"to_block_id", "lt-cypher-ai.market.assets"},
+                                     {"type", "related"},
+                                     });
+  store.WriteRelation(nlohmann::json{
+                                     {"relation_id", "delete-target-in"},
+                                     {"from_block_id", "lt-cypher-ai.market.assets"},
+                                     {"to_block_id", "delete-target-block"},
+                                     {"type", "related"},
+                                     });
+  const auto delete_started = std::chrono::steady_clock::now();
+  const auto delete_result = store.DeleteBlock(
+      "delete-target-block",
+      nlohmann::json{{"reason", "test targeted delete"}});
+  const auto delete_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - delete_started).count();
+  Expect(
+    delete_result.value("status", std::string{}) == "deleted",
+    "delete block should return deleted status");
+  Expect(delete_ms < 500, "delete block should avoid full-store index scans");
+  Expect(
+    store.ReadBlock("delete-target-block").value("status", std::string{}) == "deleted",
+    "deleted block should be returned as a tombstone on raw reads");
+  Expect(
+    store.ResolveHead("knowledge.delete-target").value("head", nlohmann::json(nullptr)).is_null(),
+    "delete block should remove the direct knowledge head");
+  Expect(
+    store.Neighbors("lt-cypher-ai.market.assets").value("neighbors", nlohmann::json::array()).empty(),
+    "delete block should remove incoming and outgoing relation indexes");
+  const auto after_delete_search = store.Search(nlohmann::json{
+                                                               {"query", "Targeted delete exact"},
+                                                               {"scope_id", "scope.default"},
+                                                               });
+  for (const auto& result : after_delete_search.value("results", nlohmann::json::array())) {
+    Expect(
+      result.value("block_id", std::string{}) != "delete-target-block",
+      "deleted block should be absent from search results");
+  }
+
   const auto client_export = store.ClientSyncExport(nlohmann::json{
                                                                    {"scope_ids", nlohmann::json::array({"scope.default"})},
                                                                    });
