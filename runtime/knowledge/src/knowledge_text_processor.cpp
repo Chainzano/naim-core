@@ -37,7 +37,13 @@ void KnowledgeTextProcessor::IndexTerms(
   if (block_id.empty()) {
     return;
   }
+  for (const auto& term : TermsForBlock(block)) {
+    batch.Put("terms:" + term + ":" + block_id, block.dump());
+  }
+}
 
+std::vector<std::string> KnowledgeTextProcessor::TermsForBlock(
+    const nlohmann::json& block) {
   std::set<std::string> terms;
   auto add_terms = [&](const std::string& text) {
     std::string current;
@@ -56,9 +62,7 @@ void KnowledgeTextProcessor::IndexTerms(
 
   add_terms(block.value("title", std::string{}));
   add_terms(block.value("body", std::string{}));
-  for (const auto& term : terms) {
-    batch.Put("terms:" + term + ":" + block_id, block.dump());
-  }
+  return std::vector<std::string>(terms.begin(), terms.end());
 }
 
 std::vector<nlohmann::json> KnowledgeTextProcessor::ChunkSource(

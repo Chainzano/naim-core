@@ -398,25 +398,21 @@ nlohmann::json KnowledgeStore::DeleteBlock(
   rocksdb::WriteBatch batch;
   batch.Put("blocks:" + block_id, block.dump());
   batch.Put("tombstones:blocks:" + block_id, block.dump());
-  for (const auto& [key, value] : repository_->ScanRaw("terms:")) {
-    if (KeyEndsWith(key, ":" + block_id)) {
-      batch.Delete(key);
+  for (const auto& term : KnowledgeTextProcessor::TermsForBlock(block)) {
+    batch.Delete("terms:" + term + ":" + block_id);
+  }
+  for (const auto& scope_id : block.value("scope_ids", nlohmann::json::array())) {
+    if (scope_id.is_string()) {
+      batch.Delete("acl:" + scope_id.get<std::string>() + ":" + block_id);
     }
   }
-  for (const auto& [key, value] : repository_->ScanRaw("acl:")) {
-    if (KeyEndsWith(key, ":" + block_id)) {
-      batch.Delete(key);
-    }
-  }
-  for (const auto& [key, relation] : repository_->ScanJson("edges_out:")) {
+  const auto tombstone_relation = [&](const std::string& key, const nlohmann::json& relation) {
     const std::string from = relation.value("from_block_id", std::string{});
     const std::string to = relation.value("to_block_id", std::string{});
-    if (from != block_id && to != block_id) {
-      continue;
-    }
     const std::string type = relation.value("type", std::string{});
     const std::string relation_id = relation.value("relation_id", std::string{});
     batch.Delete(key);
+    batch.Delete("edges_out:" + from + ":" + type + ":" + to + ":" + relation_id);
     batch.Delete("edges_in:" + to + ":" + type + ":" + from + ":" + relation_id);
     auto tombstone = relation;
     tombstone["deleted"] = true;
@@ -424,12 +420,15 @@ nlohmann::json KnowledgeStore::DeleteBlock(
     tombstone["deleted_by"] = block["deleted_by"];
     tombstone["delete_reason"] = "endpoint block deleted";
     batch.Put("tombstones:relations:" + relation_id, tombstone.dump());
+  };
+  for (const auto& [key, relation] : repository_->ScanJson("edges_out:" + block_id + ":")) {
+    tombstone_relation(key, relation);
   }
-  for (const auto& [key, head] : repository_->ScanJson("heads:")) {
-    if (head.value("head_block_id", std::string{}) == block_id ||
-        head.value("knowledge_id", std::string{}) == knowledge_id) {
-      batch.Delete(key);
-    }
+  for (const auto& [key, relation] : repository_->ScanJson("edges_in:" + block_id + ":")) {
+    tombstone_relation(key, relation);
+  }
+  if (!knowledge_id.empty()) {
+    batch.Delete("heads:" + knowledge_id);
   }
   repository_->Write(batch, "delete knowledge block");
   const int sequence = AppendEvent(
