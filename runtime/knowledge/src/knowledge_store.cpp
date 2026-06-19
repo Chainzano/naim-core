@@ -10,13 +10,14 @@
 #include <sstream>
 #include <stdexcept>
 #include <utility>
-
+#include <thread>
 #include <rocksdb/write_batch.h>
 
 #include "knowledge/knowledge_store_keys.h"
 #include "knowledge/knowledge_text_processor.h"
 #include "knowledge/rocksdb_json_repository.h"
 #include "naim/security/crypto_utils.h"
+
 
 namespace naim::knowledge_runtime {
 
@@ -2093,25 +2094,45 @@ nlohmann::json KnowledgeStore::RecalculationUsageIndexs() {
     }
   }
 
-  for (const auto& [key, blockHead] : repository_->ScanJson("heads:")) {
-    if (blockHead.value("prune_flag", false)) continue;
+  auto heads = repository_->ScanJson("heads:");
+  unsigned int num_threads = std::thread::hardware_concurrency();
+  if (num_threads == 0) num_threads = 2;
+  size_t total_elements = heads.size();
 
-    auto [base_weight, pruno_flag] = RecalculationUsageIndexImpl(blockHead,
-                                                                 available_size,
-                                                                 alpha,
-                                                                 beta,
-                                                                 gamma,
-                                                                 recomendet_size,
-                                                                 extra_weigth);
+  auto worker = [&](unsigned int thread_id) {
+    size_t stride = num_threads;
 
+    for (size_t i = thread_id; i < total_elements; i += stride) {
+      const auto& [key, blockHead] = heads[i];
 
-    auto newPayland = blockHead;
+      auto [base_weight, pruno_flag] = RecalculationUsageIndexImpl(
+        blockHead,
+        available_size,
+        alpha,
+        beta,
+        gamma,
+        recomendet_size,
+        extra_weigth
+        );
 
-    newPayland["obsolescence_index"] = base_weight;
-    newPayland["prune_flag"] = bool(pruno_flag);
+      auto newPayland = blockHead;
+      newPayland["obsolescence_index"] = base_weight;
+      newPayland["prune_flag"] = bool(pruno_flag);
 
-    UpdateHead(key, newPayland);
+      // here should be fine bacause we write to defirent json objects
+      UpdateHead(key, newPayland);
+    }
+  };
 
+  std::vector<std::thread> threads;
+  threads.reserve(num_threads);
+
+  for (unsigned int i = 0; i < num_threads; ++i) {
+    threads.emplace_back(worker, i);
+  }
+
+  for (auto& th : threads) {
+    th.join();
   }
 
   return nlohmann::json{
