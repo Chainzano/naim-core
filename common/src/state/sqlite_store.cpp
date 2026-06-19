@@ -255,6 +255,8 @@ CREATE TABLE IF NOT EXISTS maglev_devices (
     device_name TEXT NOT NULL,
     device_role TEXT NOT NULL DEFAULT 'owner',
     public_key TEXT NOT NULL DEFAULT '',
+    signature_algorithm TEXT NOT NULL DEFAULT '',
+    device_address TEXT NOT NULL DEFAULT '',
     scopes_json TEXT NOT NULL DEFAULT '[]',
     relay_url TEXT NOT NULL DEFAULT '',
     lan_endpoint TEXT NOT NULL DEFAULT '',

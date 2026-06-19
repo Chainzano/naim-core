@@ -83,6 +83,12 @@ void EnsureMaglevMeshPrincipalSchema(sqlite3* db) {
   if (TableHasColumn(db, "maglev_devices", "principal_key") &&
       TableHasColumn(db, "maglev_active_surfaces", "principal_key") &&
       TableHasColumn(db, "maglev_relay_messages", "principal_key")) {
+    if (!TableHasColumn(db, "maglev_devices", "signature_algorithm")) {
+      Exec(db, "ALTER TABLE maglev_devices ADD COLUMN signature_algorithm TEXT NOT NULL DEFAULT '';");
+    }
+    if (!TableHasColumn(db, "maglev_devices", "device_address")) {
+      Exec(db, "ALTER TABLE maglev_devices ADD COLUMN device_address TEXT NOT NULL DEFAULT '';");
+    }
     return;
   }
 
@@ -101,6 +107,8 @@ void EnsureMaglevMeshPrincipalSchema(sqlite3* db) {
         "device_name TEXT NOT NULL,"
         "device_role TEXT NOT NULL DEFAULT 'owner',"
         "public_key TEXT NOT NULL DEFAULT '',"
+        "signature_algorithm TEXT NOT NULL DEFAULT '',"
+        "device_address TEXT NOT NULL DEFAULT '',"
         "scopes_json TEXT NOT NULL DEFAULT '[]',"
         "relay_url TEXT NOT NULL DEFAULT '',"
         "lan_endpoint TEXT NOT NULL DEFAULT '',"
@@ -114,9 +122,9 @@ void EnsureMaglevMeshPrincipalSchema(sqlite3* db) {
     Exec(
         db,
         "INSERT INTO maglev_devices("
-        "device_id,user_id,principal_key,device_name,device_role,public_key,scopes_json,"
+        "device_id,user_id,principal_key,device_name,device_role,public_key,signature_algorithm,device_address,scopes_json,"
         "relay_url,lan_endpoint,transport_mode,last_seen_at,active,created_at,updated_at,revoked_at"
-        ") SELECT device_id,user_id,'user:' || user_id,device_name,device_role,public_key,scopes_json,"
+        ") SELECT device_id,user_id,'user:' || user_id,device_name,device_role,public_key,'','',scopes_json,"
         "relay_url,lan_endpoint,transport_mode,last_seen_at,active,created_at,updated_at,revoked_at "
         "FROM maglev_devices_old;");
     Exec(
@@ -315,6 +323,8 @@ void InitializeSchema(
       "device_name TEXT NOT NULL,"
       "device_role TEXT NOT NULL DEFAULT 'owner',"
       "public_key TEXT NOT NULL DEFAULT '',"
+      "signature_algorithm TEXT NOT NULL DEFAULT '',"
+      "device_address TEXT NOT NULL DEFAULT '',"
       "scopes_json TEXT NOT NULL DEFAULT '[]',"
       "relay_url TEXT NOT NULL DEFAULT '',"
       "lan_endpoint TEXT NOT NULL DEFAULT '',"

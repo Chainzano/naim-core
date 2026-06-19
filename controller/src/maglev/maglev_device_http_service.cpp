@@ -163,7 +163,7 @@ json ReadDeviceRow(sqlite3_stmt* row) {
     const unsigned char* value = sqlite3_column_text(row, index);
     return value == nullptr ? std::string{} : reinterpret_cast<const char*>(value);
   };
-  const auto scopes = json::parse(text(6), nullptr, false);
+  const auto scopes = json::parse(text(8), nullptr, false);
   return json{
       {"deviceId", text(0)},
       {"userId", sqlite3_column_int(row, 1)},
@@ -172,22 +172,25 @@ json ReadDeviceRow(sqlite3_stmt* row) {
       {"role", text(4)},
       {"publicKeyPresent", !text(5).empty()},
       {"publicKey", text(5)},
+      {"signatureAlgorithm", text(6)},
+      {"deviceAddress", text(7)},
       {"scopes", scopes.is_array() ? scopes : json::array()},
-      {"relayUrl", text(7)},
-      {"lanEndpoint", text(8)},
-      {"transportMode", text(9)},
-      {"lastSeenAt", text(10)},
-      {"active", sqlite3_column_int(row, 11) != 0},
-      {"createdAt", text(12)},
-      {"updatedAt", text(13)},
-      {"revokedAt", text(14)},
+      {"relayUrl", text(9)},
+      {"lanEndpoint", text(10)},
+      {"transportMode", text(11)},
+      {"lastSeenAt", text(12)},
+      {"active", sqlite3_column_int(row, 13) != 0},
+      {"createdAt", text(14)},
+      {"updatedAt", text(15)},
+      {"revokedAt", text(16)},
   };
 }
 
 json LoadDevices(sqlite3* db, const MeshPrincipal& principal) {
   Statement statement(
       db,
-      "SELECT device_id,user_id,principal_key,device_name,device_role,public_key,scopes_json,"
+      "SELECT device_id,user_id,principal_key,device_name,device_role,public_key,"
+      "signature_algorithm,device_address,scopes_json,"
       "relay_url,lan_endpoint,transport_mode,last_seen_at,active,created_at,updated_at,revoked_at "
       "FROM maglev_devices WHERE principal_key = ?1 AND revoked_at = '' "
       "ORDER BY active DESC, last_seen_at DESC, device_name ASC;");
@@ -259,6 +262,8 @@ json RegisterDevice(sqlite3* db, const MeshPrincipal& principal, const json& pay
   EnsureDeviceIdIsAvailable(db, principal, device_id);
   const auto role = payload.value("role", std::string("owner"));
   const auto public_key = payload.value("publicKey", std::string{});
+  const auto signature_algorithm = payload.value("signatureAlgorithm", std::string{});
+  const auto device_address = payload.value("deviceAddress", std::string{});
   const auto scopes = payload.contains("scopes") && payload.at("scopes").is_array()
                           ? payload.at("scopes")
                           : json::array();
@@ -267,15 +272,18 @@ json RegisterDevice(sqlite3* db, const MeshPrincipal& principal, const json& pay
   Statement statement(
       db,
       "INSERT INTO maglev_devices("
-      "device_id,user_id,principal_key,device_name,device_role,public_key,scopes_json,relay_url,lan_endpoint,"
+      "device_id,user_id,principal_key,device_name,device_role,public_key,signature_algorithm,device_address,"
+      "scopes_json,relay_url,lan_endpoint,"
       "transport_mode,last_seen_at,updated_at"
-      ") VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'registered',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) "
+      ") VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,'registered',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) "
       "ON CONFLICT(device_id) DO UPDATE SET "
       "user_id=excluded.user_id,"
       "principal_key=excluded.principal_key,"
       "device_name=excluded.device_name,"
       "device_role=excluded.device_role,"
       "public_key=excluded.public_key,"
+      "signature_algorithm=excluded.signature_algorithm,"
+      "device_address=excluded.device_address,"
       "scopes_json=excluded.scopes_json,"
       "relay_url=excluded.relay_url,"
       "lan_endpoint=excluded.lan_endpoint,"
@@ -289,9 +297,11 @@ json RegisterDevice(sqlite3* db, const MeshPrincipal& principal, const json& pay
   statement.BindText(4, device_name);
   statement.BindText(5, role.empty() ? std::string("owner") : role);
   statement.BindText(6, public_key);
-  statement.BindText(7, scopes.dump());
-  statement.BindText(8, relay_url);
-  statement.BindText(9, lan_endpoint);
+  statement.BindText(7, signature_algorithm);
+  statement.BindText(8, device_address);
+  statement.BindText(9, scopes.dump());
+  statement.BindText(10, relay_url);
+  statement.BindText(11, lan_endpoint);
   statement.StepDone();
   return json{{"status", "registered"}, {"deviceId", device_id}};
 }

@@ -125,7 +125,7 @@ void CreateLegacyMaglevMeshSchema(const fs::path& db_path) {
         "ON maglev_relay_messages(user_id, target_device_id, delivered_at, created_at);"
         "INSERT INTO maglev_devices("
         "device_id,user_id,device_name,device_role,public_key,scopes_json,active"
-        ") VALUES('legacy-owner',1,'legacy desktop','owner','ssh-ed25519 legacy','[\"chat\"]',1);"
+        ") VALUES('legacy-owner',1,'legacy desktop','owner','-----BEGIN PUBLIC KEY-----\\nRSA-LEGACY\\n-----END PUBLIC KEY-----','[\"chat\"]',1);"
         "INSERT INTO maglev_active_surfaces(user_id,device_id,lease_expires_at) "
         "VALUES(1,'legacy-owner','2999-01-01 00:05:00');"
         "INSERT INTO maglev_relay_messages("
@@ -220,7 +220,7 @@ int maglev_device_http_service_tests() {
   store.UpsertSecuredConnectionUser(naim::SecuredConnectionUserRecord{
       "secured-user-1",
       "secured-maglev-user",
-      "ssh-ed25519 secured",
+      "-----BEGIN PUBLIC KEY-----\nRSA-SECURED\n-----END PUBLIC KEY-----",
       "secured-fingerprint",
       "secured maglev user",
       "2999-01-01 00:00:00",
@@ -255,7 +255,9 @@ int maglev_device_http_service_tests() {
       {"deviceId", "maglev-device-test"},
       {"deviceName", "desktop-main"},
       {"role", "owner"},
-      {"publicKey", "ssh-ed25519 test"},
+      {"publicKey", "-----BEGIN PUBLIC KEY-----\nRSA-TEST\n-----END PUBLIC KEY-----"},
+      {"signatureAlgorithm", "rsa-pss-sha256-envelope-v1"},
+      {"deviceAddress", "mgv1-1111111111111111111111111111111111111111"},
       {"scopes", json::array({"chat", "kv_context"})},
       {"relayUrl", "https://controller.example.test/api/v1/maglev/relay"},
       {"lanEndpoint", "192.168.1.10:4747"},
@@ -271,7 +273,9 @@ int maglev_device_http_service_tests() {
       {"deviceId", "maglev-device-phone"},
       {"deviceName", "phone-surface"},
       {"role", "surface"},
-      {"publicKey", "ssh-ed25519 phone"},
+      {"publicKey", "-----BEGIN PUBLIC KEY-----\nRSA-PHONE\n-----END PUBLIC KEY-----"},
+      {"signatureAlgorithm", "rsa-pss-sha256-envelope-v1"},
+      {"deviceAddress", "mgv1-2222222222222222222222222222222222222222"},
       {"scopes", json::array({"chat", "notifications"})},
       {"relayUrl", "https://controller.example.test/api/v1/maglev/relay"},
   }.dump();
@@ -302,6 +306,13 @@ int maglev_device_http_service_tests() {
   Expect(
       !list_payload.at("devices").at(0).value("publicKey", std::string{}).empty(),
       "device list should expose same-principal public key for mesh signature verification");
+  Expect(
+      list_payload.at("devices").at(0).value("signatureAlgorithm", std::string{}) ==
+          "rsa-pss-sha256-envelope-v1",
+      "device list should expose RSA signature algorithm");
+  Expect(
+      !list_payload.at("devices").at(0).value("deviceAddress", std::string{}).empty(),
+      "device list should expose stable Maglev device address");
 
   auto plane_register_request =
       AuthenticatedPlaneRequest(plane_token, "maglev-service");
@@ -311,7 +322,9 @@ int maglev_device_http_service_tests() {
       {"deviceId", "maglev-device-plane-auth"},
       {"deviceName", "laptop-surface"},
       {"role", "surface"},
-      {"publicKey", "ssh-ed25519 laptop"},
+      {"publicKey", "-----BEGIN PUBLIC KEY-----\nRSA-LAPTOP\n-----END PUBLIC KEY-----"},
+      {"signatureAlgorithm", "rsa-pss-sha256-envelope-v1"},
+      {"deviceAddress", "mgv1-3333333333333333333333333333333333333333"},
       {"scopes", json::array({"chat"})},
   }.dump();
   const auto plane_register_response =
@@ -346,7 +359,9 @@ int maglev_device_http_service_tests() {
       {"deviceId", "maglev-device-secured-auth"},
       {"deviceName", "secured-phone"},
       {"role", "surface"},
-      {"publicKey", "ssh-ed25519 secured-device"},
+      {"publicKey", "-----BEGIN PUBLIC KEY-----\nRSA-SECURED-DEVICE\n-----END PUBLIC KEY-----"},
+      {"signatureAlgorithm", "rsa-pss-sha256-envelope-v1"},
+      {"deviceAddress", "mgv1-4444444444444444444444444444444444444444"},
       {"scopes", json::array({"chat"})},
   }.dump();
   const auto secured_register_response =
