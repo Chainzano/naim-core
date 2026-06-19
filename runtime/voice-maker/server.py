@@ -69,17 +69,56 @@ def _json_response(handler, status, payload):
 
 
 def _wav_bytes(samples, sample_rate):
-    pcm = bytearray()
-    for sample in samples:
-        clipped = max(-1.0, min(1.0, float(sample)))
-        pcm.extend(int(clipped * 32767.0).to_bytes(2, "little", signed=True))
+    pcm = _pcm_s16le_bytes(samples)
     output = io.BytesIO()
     with wave.open(output, "wb") as wav:
         wav.setnchannels(1)
         wav.setsampwidth(2)
         wav.setframerate(sample_rate)
-        wav.writeframes(bytes(pcm))
+        wav.writeframes(pcm)
     return output.getvalue()
+
+
+def _pcm_s16le_bytes(samples):
+    pcm = bytearray()
+    for sample in samples:
+        clipped = max(-1.0, min(1.0, float(sample)))
+        pcm.extend(int(clipped * 32767.0).to_bytes(2, "little", signed=True))
+    return bytes(pcm)
+
+
+def _audio_bytes_for_format(samples, sample_rate, output_format):
+    if output_format == "wav":
+        return _wav_bytes(samples, sample_rate)
+    if output_format in ("pcm_s16le", "pcm-s16le", "s16le", "raw_pcm"):
+        return _pcm_s16le_bytes(samples)
+    raise ValueError("unsupported voice output format: " + output_format)
+
+
+def _normalized_output_format(payload):
+    output_format = str(payload.get("format") or DEFAULT_FORMAT).lower()
+    if output_format in ("pcm_s16le", "pcm-s16le", "s16le", "raw_pcm"):
+        return "pcm_s16le"
+    if output_format == "wav":
+        return "wav"
+    raise ValueError("supported voice output formats are wav and pcm_s16le")
+
+
+def _audio_payload(audio, sample_rate, output_format):
+    payload = {
+        "encoding": "base64",
+        "format": output_format,
+        "sample_rate": sample_rate,
+        "sampleRate": sample_rate,
+        "channels": 1,
+        "content_base64": base64.b64encode(audio).decode("ascii"),
+    }
+    if output_format == "pcm_s16le":
+        payload["content_type"] = "audio/L16; rate=" + str(sample_rate) + "; channels=1"
+        payload["pcmEncoding"] = "pcm_s16le"
+    else:
+        payload["content_type"] = "audio/wav"
+    return payload
 
 
 def _fake_audio(text):
@@ -365,9 +404,19 @@ def _iter_synthesize_chunks(payload, text):
     avg_tokens_per_char = full_task.target_lens[0] / max(1, len(text))
     frame_rate = getattr(model.audio_tokenizer.config, "frame_rate", 50)
     chunk_len = int(gen_config.audio_chunk_duration * frame_rate / max(0.1, avg_tokens_per_char))
-    chunks = chunk_text_punctuation(text=text, chunk_len=max(20, chunk_len), min_chunk_len=3)
+    target_chunk_chars = max(20, chunk_len)
+    chunks = chunk_text_punctuation(text=text, chunk_len=target_chunk_chars, min_chunk_len=3)
     if not chunks:
         chunks = _text_chunks(text, _stream_target_chars(payload, text)) or [text]
+    else:
+        max_chunk_chars = max(90, int(target_chunk_chars * 1.35))
+        bounded_chunks = []
+        for chunk in chunks:
+            if len(chunk) > max_chunk_chars:
+                bounded_chunks.extend(_text_chunks(chunk, max_chunk_chars) or [chunk])
+            else:
+                bounded_chunks.append(chunk)
+        chunks = bounded_chunks
 
     reference_tokens = full_task.ref_audio_tokens[0]
     reference_text = full_task.ref_texts[0]
@@ -429,9 +478,7 @@ def _synthesize(payload):
     text = str(payload.get("text", "")).strip()
     if not text:
         raise ValueError("text is required")
-    output_format = str(payload.get("format") or DEFAULT_FORMAT).lower()
-    if output_format != "wav":
-        raise ValueError("only wav output is supported in this runtime contract")
+    output_format = _normalized_output_format(payload)
 
     started = time.monotonic()
     try:
@@ -453,13 +500,14 @@ def _synthesize(payload):
             _model_error = str(error)
             raise
 
-    audio = _wav_bytes(samples, sample_rate)
+    audio = _audio_bytes_for_format(samples, sample_rate, output_format)
     duration_ms = int((time.monotonic() - started) * 1000)
     return {
         "status": "ok",
-        "format": "wav",
+        "format": output_format,
         "sample_rate": sample_rate,
-        "audio": {"encoding": "base64", "content_base64": base64.b64encode(audio).decode("ascii")},
+        "channels": 1,
+        "audio": _audio_payload(audio, sample_rate, output_format),
         "metrics": {
             "duration_ms": duration_ms,
             "input_chars": len(text),
@@ -473,9 +521,7 @@ def _stream_synthesize(handler, payload):
     text = str(payload.get("text", "")).strip()
     if not text:
         raise ValueError("text is required")
-    output_format = str(payload.get("format") or DEFAULT_FORMAT).lower()
-    if output_format != "wav":
-        raise ValueError("only wav output is supported in this runtime contract")
+    output_format = _normalized_output_format(payload)
 
     started = time.monotonic()
     handler.send_response(200)
@@ -486,20 +532,18 @@ def _stream_synthesize(handler, payload):
     count = 0
     try:
         for index, chunk_text, samples, sample_rate, chunk_ms in _iter_synthesize_chunks(payload, text):
-            audio = _wav_bytes(samples, sample_rate)
+            audio = _audio_bytes_for_format(samples, sample_rate, output_format)
             handler.wfile.write(
                 _json_line(
                     {
                         "status": "ok",
                         "type": "audio",
-                        "format": "wav",
+                        "format": output_format,
                         "sample_rate": sample_rate,
+                        "channels": 1,
                         "chunkIndex": index,
                         "text": chunk_text,
-                        "audio": {
-                            "encoding": "base64",
-                            "content_base64": base64.b64encode(audio).decode("ascii"),
-                        },
+                        "audio": _audio_payload(audio, sample_rate, output_format),
                         "metrics": {
                             "duration_ms": chunk_ms,
                             "input_chars": len(chunk_text),
