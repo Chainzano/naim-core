@@ -411,11 +411,16 @@ def _iter_synthesize_chunks(payload, text):
                 preprocess_prompt=gen_config.preprocess_prompt,
                 speed=speed,
             )
-        tokens = model._generate_iterative(task, gen_config)[0]
+        import torch
+
+        with torch.inference_mode():
+            tokens = model._generate_iterative(task, gen_config)[0]
+            samples = model._decode_and_post_process(tokens, task.ref_rms[0], gen_config)
         if first_chunk_tokens is None and reference_tokens is None:
             first_chunk_tokens = tokens
             first_chunk_text = chunk
-        samples = model._decode_and_post_process(tokens, task.ref_rms[0], gen_config)
+        if hasattr(samples, "detach"):
+            samples = samples.detach().cpu()
         yield index, chunk, samples, model.sampling_rate or 24000, int((time.monotonic() - started) * 1000)
 
 
