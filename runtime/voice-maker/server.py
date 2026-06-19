@@ -4,6 +4,7 @@ import io
 import json
 import math
 import os
+import re
 import time
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,6 +17,8 @@ DEFAULT_LANGUAGE = os.environ.get("OMNIVOICE_LANGUAGE", "auto")
 DEFAULT_VOICE_MODE = os.environ.get("OMNIVOICE_VOICE_MODE", "design")
 DEFAULT_INSTRUCT = os.environ.get("OMNIVOICE_INSTRUCT", "female, moderate pitch")
 DEFAULT_FORMAT = os.environ.get("OMNIVOICE_OUTPUT_FORMAT", "wav")
+DEFAULT_STREAM_CHUNK_DURATION = float(os.environ.get("OMNIVOICE_STREAM_CHUNK_DURATION", "3.0"))
+DEFAULT_STREAM_CHUNK_THRESHOLD = float(os.environ.get("OMNIVOICE_STREAM_CHUNK_THRESHOLD", "0.0"))
 REQUIRED_DEVICE = os.environ.get("NAIM_VOICE_MAKER_REQUIRED_DEVICE", "gpu").lower()
 TORCH_DTYPE = os.environ.get("NAIM_VOICE_MAKER_TORCH_DTYPE", "auto").lower()
 FAKE_MODE = os.environ.get("NAIM_VOICE_MAKER_FAKE", "0") == "1"
@@ -29,6 +32,10 @@ _model_error = None
 _model_device = None
 _model_dtype = None
 _model_dtype_override = None
+
+
+def _json_line(payload):
+    return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def _write_status(status, ready, detail=""):
@@ -84,6 +91,45 @@ def _fake_audio(text):
         0.15 * math.sin(2.0 * math.pi * freq * index / sample_rate)
         for index in range(count)
     ], sample_rate
+
+
+def _text_chunks(text, target_chars=220):
+    normalized = " ".join(str(text).split())
+    if not normalized:
+        return []
+    target = max(80, int(target_chars or 220))
+    parts = [part.strip() for part in re.split(r"(?<=[.!?。！？])\s+", normalized) if part.strip()]
+    if not parts:
+        parts = [normalized]
+    chunks = []
+    current = ""
+    for part in parts:
+        if not current:
+            current = part
+            continue
+        if len(current) + 1 + len(part) <= target:
+            current += " " + part
+            continue
+        chunks.append(current)
+        current = part
+    if current:
+        chunks.append(current)
+    expanded = []
+    for chunk in chunks:
+        if len(chunk) <= target * 2:
+            expanded.append(chunk)
+            continue
+        words = chunk.split()
+        current = ""
+        for word in words:
+            if current and len(current) + 1 + len(word) > target:
+                expanded.append(current)
+                current = word
+            else:
+                current = word if not current else current + " " + word
+        if current:
+            expanded.append(current)
+    return expanded
 
 
 def _dtype_name(dtype):
@@ -201,12 +247,7 @@ def _enable_dtype_fallback(torch):
     return True
 
 
-def _generate_samples(payload, text):
-    if FAKE_MODE:
-        samples, sample_rate = _fake_audio(text)
-        return samples, sample_rate
-
-    model = _load_model()
+def _generation_kwargs(payload, text):
     kwargs = {"text": text}
     voice = payload.get("voice") if isinstance(payload.get("voice"), dict) else {}
     ref_audio = voice.get("reference_audio_path") or payload.get("ref_audio")
@@ -218,11 +259,164 @@ def _generate_samples(payload, text):
             kwargs["ref_text"] = ref_text
     elif DEFAULT_VOICE_MODE == "design" and instruct:
         kwargs["instruct"] = instruct
-    for key in ("speed", "duration", "num_step", "language"):
+    for key in (
+        "speed",
+        "duration",
+        "num_step",
+        "guidance_scale",
+        "t_shift",
+        "denoise",
+        "postprocess_output",
+        "layer_penalty_factor",
+        "position_temperature",
+        "class_temperature",
+        "audio_chunk_duration",
+        "audio_chunk_threshold",
+        "language",
+    ):
         if key in payload:
             kwargs[key] = payload[key]
+    return kwargs
+
+
+def _generate_samples(payload, text):
+    if FAKE_MODE:
+        samples, sample_rate = _fake_audio(text)
+        return samples, sample_rate
+
+    model = _load_model()
+    kwargs = _generation_kwargs(payload, text)
     generated = model.generate(**kwargs)
     return generated[0], 24000
+
+
+def _stream_target_chars(payload, text):
+    explicit = payload.get("stream_chunk_chars") or payload.get("streamChunkChars")
+    if explicit is not None:
+        return max(60, int(explicit))
+    if FAKE_MODE:
+        return 160
+    try:
+        model = _load_model()
+        kwargs = _generation_kwargs(payload, text)
+        speed = float(kwargs.get("speed", 1.0) or 1.0)
+        target_tokens = model._estimate_target_tokens(text, kwargs.get("ref_text"), None, speed=speed)
+        avg_tokens_per_char = target_tokens / max(1, len(text))
+        frame_rate = getattr(model.audio_tokenizer.config, "frame_rate", 50)
+        target = int(DEFAULT_STREAM_CHUNK_DURATION * frame_rate / max(0.1, avg_tokens_per_char))
+        return max(90, min(360, target))
+    except Exception:
+        return 220
+
+
+def _iter_synthesize_chunks(payload, text):
+    if FAKE_MODE:
+        chunks = _text_chunks(text, _stream_target_chars(payload, text)) or [text]
+        for index, chunk in enumerate(chunks):
+            started = time.monotonic()
+            samples, sample_rate = _fake_audio(chunk)
+            yield index, chunk, samples, sample_rate, int((time.monotonic() - started) * 1000)
+        return
+
+    model = _load_model()
+    from omnivoice import OmniVoiceGenerationConfig
+    from omnivoice.models.omnivoice import GenerationTask
+    from omnivoice.utils.text import chunk_text_punctuation
+
+    generation_config_keys = {
+        "num_step",
+        "guidance_scale",
+        "t_shift",
+        "denoise",
+        "postprocess_output",
+        "layer_penalty_factor",
+        "position_temperature",
+        "class_temperature",
+        "audio_chunk_duration",
+        "audio_chunk_threshold",
+    }
+    generation_config_payload = {key: payload[key] for key in generation_config_keys if key in payload}
+    generation_config_payload.setdefault("audio_chunk_duration", DEFAULT_STREAM_CHUNK_DURATION)
+    generation_config_payload.setdefault("audio_chunk_threshold", DEFAULT_STREAM_CHUNK_THRESHOLD)
+    gen_config = OmniVoiceGenerationConfig.from_dict(generation_config_payload)
+
+    kwargs = _generation_kwargs(payload, text)
+    language = kwargs.get("language")
+    speed = float(kwargs.get("speed", 1.0) or 1.0)
+    ref_text = kwargs.get("ref_text")
+    ref_audio = kwargs.get("ref_audio")
+    instruct = kwargs.get("instruct")
+    voice_clone_prompt = None
+    if ref_audio:
+        voice_clone_prompt = model.create_voice_clone_prompt(
+            ref_audio=ref_audio,
+            ref_text=ref_text,
+            preprocess_prompt=gen_config.preprocess_prompt,
+        )
+
+    full_task = model._preprocess_all(
+        text=text,
+        language=language,
+        voice_clone_prompt=voice_clone_prompt,
+        instruct=None if voice_clone_prompt is not None else instruct,
+        preprocess_prompt=gen_config.preprocess_prompt,
+        speed=speed,
+    )
+    avg_tokens_per_char = full_task.target_lens[0] / max(1, len(text))
+    frame_rate = getattr(model.audio_tokenizer.config, "frame_rate", 50)
+    chunk_len = int(gen_config.audio_chunk_duration * frame_rate / max(0.1, avg_tokens_per_char))
+    chunks = chunk_text_punctuation(text=text, chunk_len=max(20, chunk_len), min_chunk_len=3)
+    if not chunks:
+        chunks = _text_chunks(text, _stream_target_chars(payload, text)) or [text]
+
+    reference_tokens = full_task.ref_audio_tokens[0]
+    reference_text = full_task.ref_texts[0]
+    reference_rms = full_task.ref_rms[0]
+    first_chunk_tokens = None
+    first_chunk_text = None
+
+    for index, chunk in enumerate(chunks):
+        started = time.monotonic()
+        if reference_tokens is not None:
+            target_len = model._estimate_target_tokens(chunk, reference_text, reference_tokens.size(-1), speed=speed)
+            task = GenerationTask(
+                batch_size=1,
+                texts=[chunk],
+                target_lens=[target_len],
+                langs=[full_task.langs[0]],
+                instructs=[None],
+                ref_texts=[reference_text],
+                ref_audio_tokens=[reference_tokens],
+                ref_rms=[reference_rms],
+                speed=[speed],
+            )
+        elif first_chunk_tokens is not None:
+            target_len = model._estimate_target_tokens(chunk, first_chunk_text, first_chunk_tokens.size(-1), speed=speed)
+            task = GenerationTask(
+                batch_size=1,
+                texts=[chunk],
+                target_lens=[target_len],
+                langs=[full_task.langs[0]],
+                instructs=[None],
+                ref_texts=[first_chunk_text],
+                ref_audio_tokens=[first_chunk_tokens],
+                ref_rms=[None],
+                speed=[speed],
+            )
+        else:
+            task = model._preprocess_all(
+                text=chunk,
+                language=language,
+                instruct=instruct,
+                preprocess_prompt=gen_config.preprocess_prompt,
+                speed=speed,
+            )
+        tokens = model._generate_iterative(task, gen_config)[0]
+        if first_chunk_tokens is None and reference_tokens is None:
+            first_chunk_tokens = tokens
+            first_chunk_text = chunk
+        samples = model._decode_and_post_process(tokens, task.ref_rms[0], gen_config)
+        yield index, chunk, samples, model.sampling_rate or 24000, int((time.monotonic() - started) * 1000)
 
 
 def _synthesize(payload):
@@ -267,6 +461,80 @@ def _synthesize(payload):
             "audio_bytes": len(audio),
         },
     }
+
+
+def _stream_synthesize(handler, payload):
+    global _model_error
+    text = str(payload.get("text", "")).strip()
+    if not text:
+        raise ValueError("text is required")
+    output_format = str(payload.get("format") or DEFAULT_FORMAT).lower()
+    if output_format != "wav":
+        raise ValueError("only wav output is supported in this runtime contract")
+
+    started = time.monotonic()
+    handler.send_response(200)
+    handler.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
+    handler.send_header("Cache-Control", "no-store")
+    handler.send_header("X-Accel-Buffering", "no")
+    handler.end_headers()
+    count = 0
+    try:
+        for index, chunk_text, samples, sample_rate, chunk_ms in _iter_synthesize_chunks(payload, text):
+            audio = _wav_bytes(samples, sample_rate)
+            handler.wfile.write(
+                _json_line(
+                    {
+                        "status": "ok",
+                        "type": "audio",
+                        "format": "wav",
+                        "sample_rate": sample_rate,
+                        "chunkIndex": index,
+                        "text": chunk_text,
+                        "audio": {
+                            "encoding": "base64",
+                            "content_base64": base64.b64encode(audio).decode("ascii"),
+                        },
+                        "metrics": {
+                            "duration_ms": chunk_ms,
+                            "input_chars": len(chunk_text),
+                            "audio_bytes": len(audio),
+                        },
+                    }
+                )
+            )
+            handler.wfile.flush()
+            count += 1
+        handler.wfile.write(
+            _json_line(
+                {
+                    "status": "ok",
+                    "type": "done",
+                    "chunks": count,
+                    "metrics": {
+                        "duration_ms": int((time.monotonic() - started) * 1000),
+                        "input_chars": len(text),
+                    },
+                }
+            )
+        )
+        handler.wfile.flush()
+    except Exception as error:
+        _model_error = str(error)
+        try:
+            handler.wfile.write(
+                _json_line(
+                    {
+                        "status": "error",
+                        "type": "error",
+                        "message": str(error),
+                        "chunks": count,
+                    }
+                )
+            )
+            handler.wfile.flush()
+        except OSError:
+            pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -329,13 +597,17 @@ class Handler(BaseHTTPRequestHandler):
         _json_response(self, 404, {"status": "error", "message": "not found"})
 
     def do_POST(self):
-        if self.path.split("?", 1)[0] != "/v1/synthesize":
+        route = self.path.split("?", 1)[0]
+        if route not in ("/v1/synthesize", "/v1/synthesize/stream"):
             _json_response(self, 404, {"status": "error", "message": "not found"})
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
             payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
-            _json_response(self, 200, _synthesize(payload))
+            if route == "/v1/synthesize/stream":
+                _stream_synthesize(self, payload)
+            else:
+                _json_response(self, 200, _synthesize(payload))
         except ValueError as error:
             _json_response(self, 400, {"status": "error", "message": str(error)})
         except Exception as error:
