@@ -266,6 +266,11 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
     out << "      " << mesh_network_key << ":\n";
     out << "        aliases:\n";
     out << "          - " << service.name << "\n";
+    for (const auto& alias : service.network_aliases) {
+      if (!alias.empty() && alias != service.name) {
+        out << "          - " << alias << "\n";
+      }
+    }
 
     // Render GPU specific blocks
     if (!gpu_devices.empty()) {

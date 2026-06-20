@@ -444,6 +444,7 @@ struct ComposeService {
   std::vector<ComposeVolume> volumes;
   std::vector<PublishedPort> published_ports;
   std::vector<std::string> extra_hosts;
+  std::vector<std::string> network_aliases;
   std::vector<std::string> security_opts;
   bool privileged = false;
   bool use_nvidia_runtime = false;

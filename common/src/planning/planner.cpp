@@ -212,6 +212,12 @@ ComposeService BuildComposeService(
   service.environment = instance.environment;
   service.environment["NAIM_PLANE_NAME"] = state.plane_name;
   service.environment["NAIM_PLANE_PROTECTED"] = state.protected_plane ? "1" : "0";
+  if (instance.role == InstanceRole::App) {
+    const auto app_name_it = service.environment.find("NAIM_APP_NAME");
+    if (app_name_it != service.environment.end() && !app_name_it->second.empty()) {
+      service.network_aliases.push_back("app-" + app_name_it->second);
+    }
+  }
   if (use_llama_rpc && instance.role == InstanceRole::Worker) {
     const auto* worker_group_member = FindWorkerGroupMember(state, instance.name);
     const int rpc_port = ManagedLlamaRpcWorkerPort(state, instance, worker_group_member);
