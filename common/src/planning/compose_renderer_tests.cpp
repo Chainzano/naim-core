@@ -29,6 +29,7 @@ int compose_renderer_tests() {
   service.command = "/runtime/bin/naim-workerd";
   service.use_nvidia_runtime = true;
   service.gpu_devices = {"0", "2", "3", "0"};
+  service.network_aliases = {"worker-short", "worker-a"};
   service.healthcheck = "CMD-SHELL test -f /tmp/naim-ready";
   service.environment["NAIM_WEBGATEWAY_POLICY_JSON"] =
     R"({"blocked_domains":["localhost","127.0.0.1","internal"],"browser_session_enabled":true})";
@@ -49,6 +50,12 @@ int compose_renderer_tests() {
   Expect(
     yaml.find(R"(command: ["/runtime/bin/naim-workerd"])") != std::string::npos,
     "compose renderer should keep single-token commands as a single array element");
+  Expect(
+    yaml.find("          - worker-short\n") != std::string::npos,
+    "compose renderer should emit additional network aliases");
+  Expect(
+    yaml.find("          - worker-a\n          - worker-a\n") == std::string::npos,
+    "compose renderer should not duplicate the service name as an alias");
 
   naim::ComposeService infer_service;
   infer_service.name = "infer-a";

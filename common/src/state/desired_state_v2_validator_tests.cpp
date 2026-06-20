@@ -2084,6 +2084,21 @@ int desired_state_v2_validator_tests() {
              "maglev-service: raw model endpoint env mismatch");
       Expect(helper.environment.at("MAGLEV_SERVICE_DISCOVERY_TTL_SECONDS") == "90",
              "maglev-service: ttl env mismatch");
+      const auto compose_plans = naim::BuildNodeComposePlans(state);
+      Expect(!compose_plans.empty(),
+             "maglev-service: compose plan should be rendered");
+      const auto service_it = std::find_if(
+          compose_plans.front().services.begin(),
+          compose_plans.front().services.end(),
+          [](const naim::ComposeService& candidate) {
+            return candidate.name == "app-maglev-service-maglev-service";
+          });
+      Expect(service_it != compose_plans.front().services.end(),
+             "maglev-service: compose service should be rendered");
+      Expect(std::find(service_it->network_aliases.begin(),
+                       service_it->network_aliases.end(),
+                       "app-maglev-service") != service_it->network_aliases.end(),
+             "maglev-service: compose service must expose stable app-maglev-service alias");
       std::cout << "ok: maglev-service-discovery-helper-app" << '\n';
     }
 
