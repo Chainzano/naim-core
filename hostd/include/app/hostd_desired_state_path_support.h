@@ -24,6 +24,10 @@ class HostdDesiredStatePathSupport final {
       naim::DesiredState state,
       const std::string& storage_root,
       const std::optional<std::string>& runtime_root) const;
+  std::optional<std::string> LiveManagedPathForRuntimePath(
+      const std::string& path,
+      const std::string& storage_root,
+      const std::optional<std::string>& runtime_root) const;
   const naim::DiskSpec* FindSharedDiskForNode(
       const naim::DesiredState& state,
       const std::string& node_name) const;

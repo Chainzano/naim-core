@@ -1,4 +1,5 @@
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -81,10 +82,22 @@ int hostd_desired_state_path_support_tests() {
       "SharedDiskHostPathForContainerPath should preserve relative path");
   }
 
+  {
+    const auto live_path = support.LiveManagedPathForRuntimePath(
+      "/var/lib/naim/storage/runtime/var/lib/naim/storage/disks/planes/plane-a/shared/control/plane-a/desired-state.v2.json",
+      "/var/lib/naim/storage",
+      std::optional<std::string>("/var/lib/naim/storage/runtime"));
+    Expect(live_path.has_value(), "LiveManagedPathForRuntimePath should resolve rebased runtime path");
+    Expect(
+      *live_path == "/var/lib/naim/disks/planes/plane-a/shared/control/plane-a/desired-state.v2.json",
+      "LiveManagedPathForRuntimePath should map runtime storage path back to live managed disk");
+  }
+
   std::cout << "ok: hostd-desired-state-path-support-rebase-state\n";
   std::cout << "ok: hostd-desired-state-path-support-control-file\n";
   std::cout << "ok: hostd-desired-state-path-support-runtime-status\n";
   std::cout << "ok: hostd-desired-state-path-support-shared-disk-path\n";
+  std::cout << "ok: hostd-desired-state-path-support-live-managed-path\n";
   return 0;
 
 }
