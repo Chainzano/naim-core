@@ -87,6 +87,37 @@ naim::DesiredState HostdDesiredStatePathSupport::RebaseStateForRuntimeRoot(
   return state;
 }
 
+std::optional<std::string> HostdDesiredStatePathSupport::LiveManagedPathForRuntimePath(
+    const std::string& path,
+    const std::string& storage_root,
+    const std::optional<std::string>& runtime_root) const {
+  if (!runtime_root.has_value() || runtime_root->empty()) {
+    return std::nullopt;
+  }
+  const std::filesystem::path runtime_base(*runtime_root);
+  const std::filesystem::path runtime_path(path);
+  if (!runtime_path.is_absolute() || !runtime_base.is_absolute() ||
+      !HasPathPrefix(runtime_path, runtime_base)) {
+    return std::nullopt;
+  }
+
+  std::filesystem::path host_path =
+      std::filesystem::path("/") / runtime_path.lexically_relative(runtime_base);
+  const std::filesystem::path configured_root(storage_root);
+  const std::filesystem::path default_root(kDefaultManagedStorageRoot);
+  if (!configured_root.is_absolute() ||
+      configured_root.lexically_normal() == default_root.lexically_normal() ||
+      !HasPathPrefix(configured_root, default_root) ||
+      !HasPathPrefix(host_path, configured_root)) {
+    return std::nullopt;
+  }
+  host_path = default_root / host_path.lexically_relative(configured_root);
+  if (host_path.lexically_normal() == runtime_path.lexically_normal()) {
+    return std::nullopt;
+  }
+  return host_path.string();
+}
+
 const naim::DiskSpec* HostdDesiredStatePathSupport::FindSharedDiskForNode(
     const naim::DesiredState& state,
     const std::string& node_name) const {

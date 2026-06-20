@@ -825,15 +825,23 @@ bool TryMaterializeAppModelMountDirectly(
 void WriteDesiredStateSnapshot(
     const HostdDesiredStatePathSupport& path_support,
     const naim::DesiredState& desired_node_state,
-    const std::string& node_name) {
+    const std::string& node_name,
+    const std::string& storage_root,
+    const std::optional<std::string>& runtime_root) {
   const auto snapshot_path =
       path_support.DesiredStateSnapshotPathForNode(desired_node_state, node_name);
   if (!snapshot_path.has_value()) {
     return;
   }
+  const auto snapshot_text = naim::SerializeDesiredStateJson(desired_node_state);
   HostdFileSupport().WriteTextFile(
       *snapshot_path,
-      naim::SerializeDesiredStateJson(desired_node_state));
+      snapshot_text);
+  const auto live_snapshot_path =
+      path_support.LiveManagedPathForRuntimePath(*snapshot_path, storage_root, runtime_root);
+  if (live_snapshot_path.has_value() && *live_snapshot_path != *snapshot_path) {
+    HostdFileSupport().WriteTextFile(*live_snapshot_path, snapshot_text);
+  }
 }
 
 void MaterializeAppModelMount(
@@ -1225,7 +1233,12 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
             << (compose_mode == ComposeMode::Exec ? "exec" : "skip") << "\n";
 
   ValidateDesiredNodeStateForCurrentHost(desired_node_state, compose_mode);
-  WriteDesiredStateSnapshot(path_support_, desired_node_state, node_name);
+  WriteDesiredStateSnapshot(
+      path_support_,
+      desired_node_state,
+      node_name,
+      storage_root,
+      runtime_root);
 
   auto maybe_publish_progress =
       [&](const std::string& phase,
