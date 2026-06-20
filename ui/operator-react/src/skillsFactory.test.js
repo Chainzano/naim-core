@@ -301,6 +301,29 @@ describe("planeV2Form SkillsFactory mapping", () => {
     expect(reparsed.turboquantCacheTypeV).toBe("turbo4");
   });
 
+  it("round-trips vLLM MoE tuned config folder through desired state v2", () => {
+    const form = buildNewPlaneFormState();
+    form.planeName = "moe-plane";
+    form.modelPath = "/models/qwen";
+    form.runtimeEngine = "vllm";
+    form.distributedBackend = "mp";
+    form.vllmQuantization = "fp8";
+    form.vllmTunedConfigEnabled = true;
+    form.vllmTunedConfigFolder = "/naim/shared/control/moe-plane/vllm-tuned-configs";
+
+    const desiredState = buildDesiredStateV2FromForm(form);
+    expect(desiredState.runtime.vllm_tuned_config_folder).toBe(
+      "/naim/shared/control/moe-plane/vllm-tuned-configs",
+    );
+
+    const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
+    expect(reparsed.runtimeEngine).toBe("vllm");
+    expect(reparsed.vllmTunedConfigEnabled).toBe(true);
+    expect(reparsed.vllmTunedConfigFolder).toBe(
+      "/naim/shared/control/moe-plane/vllm-tuned-configs",
+    );
+  });
+
   it("round-trips context compression capability through desired state v2", () => {
     const form = buildNewPlaneFormState();
     form.planeName = "compression-plane";

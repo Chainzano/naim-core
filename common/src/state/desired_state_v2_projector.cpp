@@ -384,6 +384,12 @@ void DesiredStateV2Projector::ProjectRuntime() {
   if (state_.inference.calculate_kv_scales) {
     runtime["calculate_kv_scales"] = true;
   }
+  if (!state_.inference.vllm_fp8_scale_artifact.empty()) {
+    runtime["vllm_fp8_scale_artifact"] = state_.inference.vllm_fp8_scale_artifact;
+  }
+  if (state_.inference.vllm_fp8_scale_policy != "disabled") {
+    runtime["vllm_fp8_scale_policy"] = state_.inference.vllm_fp8_scale_policy;
+  }
   if (!state_.inference.vllm_tuned_config_folder.empty()) {
     runtime["vllm_tuned_config_folder"] = state_.inference.vllm_tuned_config_folder;
   }

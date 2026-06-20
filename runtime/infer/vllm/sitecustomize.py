@@ -1,0 +1,20 @@
+"""Install NAIM vLLM runtime hooks in every Python process."""
+
+from __future__ import annotations
+
+import os
+import sys
+
+
+def _log(message: str) -> None:
+    print(f"[naim-vllm-sitecustomize] {message}", file=sys.stderr, flush=True)
+
+
+if os.environ.get("NAIM_VLLM_FP8_SCALE_POLICY", "disabled").strip() != "disabled":
+    try:
+        from naim_vllm_entrypoint import _install_fp8_scale_hook
+
+        _install_fp8_scale_hook()
+    except Exception as exc:
+        _log(f"FP8 scale hook installation failed: {exc}")
+        raise

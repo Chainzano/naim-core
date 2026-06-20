@@ -247,6 +247,8 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.runtime_quantization_config = config.quantization_config;
   status.kv_cache_dtype = config.kv_cache_dtype;
   status.calculate_kv_scales = config.calculate_kv_scales;
+  status.vllm_fp8_scale_artifact = config.vllm_fp8_scale_artifact;
+  status.vllm_fp8_scale_policy = config.vllm_fp8_scale_policy;
   status.vllm_tuned_config_folder = config.vllm_tuned_config_folder;
   status.turboquant_enabled = active_model.value("turboquant_enabled", false);
   status.active_cache_type_k = active_model.value("active_cache_type_k", std::string{});
@@ -312,6 +314,12 @@ naim::RuntimeStatus MergeWithObservedRuntimeStatus(
     status.kv_cache_dtype = observed->kv_cache_dtype;
   }
   status.calculate_kv_scales = observed->calculate_kv_scales || status.calculate_kv_scales;
+  if (!observed->vllm_fp8_scale_artifact.empty()) {
+    status.vllm_fp8_scale_artifact = observed->vllm_fp8_scale_artifact;
+  }
+  if (!observed->vllm_fp8_scale_policy.empty()) {
+    status.vllm_fp8_scale_policy = observed->vllm_fp8_scale_policy;
+  }
   if (!observed->vllm_tuned_config_folder.empty()) {
     status.vllm_tuned_config_folder = observed->vllm_tuned_config_folder;
   }
@@ -434,6 +442,13 @@ int PrintStatus(const RuntimeConfig& config, const std::string& backend, bool ap
               << "\n";
     std::cout << "kv_cache_dtype="
               << (status.kv_cache_dtype.empty() ? "(empty)" : status.kv_cache_dtype)
+              << "\n";
+    std::cout << "vllm_fp8_scale_policy="
+              << (status.vllm_fp8_scale_policy.empty() ? "(empty)" : status.vllm_fp8_scale_policy)
+              << "\n";
+    std::cout << "vllm_fp8_scale_artifact="
+              << (status.vllm_fp8_scale_artifact.empty() ? "(empty)"
+                                                         : status.vllm_fp8_scale_artifact)
               << "\n";
     std::cout << "active_cache_type_k="
               << (status.active_cache_type_k.empty() ? "(empty)" : status.active_cache_type_k)

@@ -121,6 +121,8 @@ const FIELD_INFO = {
   vllmQuantization: "Optional vLLM weight quantization backend. Leave blank unless the selected model requires one.",
   vllmKvCacheDtype: "vLLM KV cache dtype. TurboQuant sets this to fp8 by default.",
   vllmTrustRemoteCode: "Allow vLLM to execute model repository custom code. Enable only for trusted model sources.",
+  vllmTunedConfigEnabled: "Enable a plane-managed vLLM MoE tuned config folder. Use this for hardware-specific fused-MoE JSON configs generated on the target GPU.",
+  vllmTunedConfigFolder: "Folder mounted into the vLLM runtime as VLLM_TUNED_CONFIG_FOLDER. The tuner writes device-specific JSON files here.",
   workers: "How many worker instances should be created for this plane.",
   inferReplicas: "How many leaf infer replicas should be created behind the aggregator head.",
   maxModelLen: "Maximum context window exposed by the serving runtime.",
@@ -688,6 +690,10 @@ function deriveServerName(planeName) {
   return `${slugifyPlaneName(planeName, "plane")}.local`;
 }
 
+function deriveVllmTunedConfigFolder(planeName) {
+  return `/naim/shared/control/${slugifyPlaneName(planeName, "plane")}/vllm-tuned-configs`;
+}
+
 function syncDerivedPlaneFields(form) {
   const next = { ...form };
   if (!next.servedModelNameManual) {
@@ -868,6 +874,15 @@ export function buildNewPlaneFormState() {
     defaultResponseLanguage: "ru",
     followUserLanguage: true,
     runtimeEngine: "llama.cpp",
+    distributedBackend: "llama_rpc",
+    tensorParallelSize: 1,
+    pipelineParallelSize: 1,
+    vllmDtype: "auto",
+    vllmQuantization: "",
+    vllmKvCacheDtype: "auto",
+    vllmTrustRemoteCode: false,
+    vllmTunedConfigEnabled: false,
+    vllmTunedConfigFolder: "",
     workers: 1,
     inferReplicas: 1,
     maxModelLen: 8192,
@@ -1114,6 +1129,8 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
       ? runtime.kv_cache_dtype
       : defaults.vllmKvCacheDtype,
     vllmTrustRemoteCode: Boolean(runtime.trust_remote_code),
+    vllmTunedConfigEnabled: Boolean(runtime.vllm_tuned_config_folder),
+    vllmTunedConfigFolder: runtime.vllm_tuned_config_folder || "",
     workers: Number(runtime.workers ?? defaults.workers),
     inferReplicas: Number(infer.replicas ?? defaults.inferReplicas),
     maxModelLen: Number(runtime.max_model_len ?? defaults.maxModelLen),
@@ -1324,6 +1341,13 @@ export function buildDesiredStateV2FromForm(form) {
       }
       if (form.vllmTrustRemoteCode) {
         desiredState.runtime.trust_remote_code = true;
+      }
+      if (
+        form.vllmTunedConfigEnabled &&
+        String(form.vllmTunedConfigFolder || "").trim()
+      ) {
+        desiredState.runtime.vllm_tuned_config_folder =
+          String(form.vllmTunedConfigFolder || "").trim();
       }
     }
     desiredState.model = {
@@ -1869,6 +1893,20 @@ export function validatePlaneV2Form(form) {
     }
     if (form?.runtimeEngine === "vllm" && Number(form?.pipelineParallelSize || 0) <= 0) {
       errors.push("Pipeline parallel size must be a positive integer.");
+    }
+    if (
+      form?.runtimeEngine === "vllm" &&
+      form?.vllmTunedConfigEnabled &&
+      !String(form?.vllmTunedConfigFolder || "").trim()
+    ) {
+      errors.push("vLLM MoE tuned config folder is required when MoE tuning is enabled.");
+    }
+    if (
+      form?.runtimeEngine === "vllm" &&
+      !form?.vllmTunedConfigEnabled &&
+      String(form?.vllmQuantization || "").trim().toLowerCase().includes("fp8")
+    ) {
+      warnings.push("vLLM FP8 MoE planes should use a tuned config folder generated on the target GPU.");
     }
   }
   if (form?.shareMode === "exclusive" && Number(form?.gpuFraction) !== 1) {
@@ -2522,6 +2560,9 @@ export function PlaneV2FormBuilder({
           next.appHostSshKeyPath = "";
           next.appHostUsername = "";
           next.appHostPassword = "";
+        }
+        if (key === "vllmTunedConfigEnabled" && event.target.checked && !next.vllmTunedConfigFolder) {
+          next.vllmTunedConfigFolder = deriveVllmTunedConfigFolder(next.planeName);
         }
         return next;
       });
@@ -4028,6 +4069,46 @@ export function PlaneV2FormBuilder({
                   <InfoLabel info={FIELD_INFO.vllmTrustRemoteCode} className="field-label-inline">
                     Trust remote code
                   </InfoLabel>
+                </label>
+                <label className="field-label plane-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={form.vllmTunedConfigEnabled}
+                    onChange={bindCheck("vllmTunedConfigEnabled")}
+                  />
+                  <InfoLabel info={FIELD_INFO.vllmTunedConfigEnabled} className="field-label-inline">
+                    MoE tuned config
+                  </InfoLabel>
+                </label>
+                <label className="field-label plane-form-wide">
+                  <InfoLabel info={FIELD_INFO.vllmTunedConfigFolder}>MoE tuned config folder</InfoLabel>
+                  <div className="inline-field-actions">
+                    <input
+                      className={inputClassName(Boolean(fieldError("vLLM MoE tuned config folder is required")))}
+                      value={form.vllmTunedConfigFolder}
+                      onChange={bindText("vllmTunedConfigFolder")}
+                      disabled={!form.vllmTunedConfigEnabled}
+                      placeholder={deriveVllmTunedConfigFolder(form.planeName)}
+                    />
+                    <button
+                      type="button"
+                      className="ghost-button compact-button"
+                      disabled={!form.vllmTunedConfigEnabled}
+                      onClick={() =>
+                        updatePlaneDialogForm(setDialog, (current) => ({
+                          ...current,
+                          vllmTunedConfigFolder: deriveVllmTunedConfigFolder(current.planeName),
+                        }))
+                      }
+                    >
+                      Use plane path
+                    </button>
+                  </div>
+                  <div className="field-hint">
+                    Create or refresh this folder with naim-inferctl tune-vllm-moe-config on the target vLLM node.
+                  </div>
+                  <FieldHint message={fieldError("vLLM MoE tuned config folder is required")} />
+                  <FieldHint message={fieldWarning("vLLM FP8 MoE planes should use a tuned config folder")} severity="warning" />
                 </label>
               </div>
             ) : null}

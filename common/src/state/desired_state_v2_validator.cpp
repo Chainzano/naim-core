@@ -64,6 +64,15 @@ bool IsSupportedVllmQuantization(const std::string& value) {
   return kSupportedTypes.find(value) != kSupportedTypes.end();
 }
 
+bool IsSupportedVllmFp8ScalePolicy(const std::string& value) {
+  static const std::set<std::string> kSupportedTypes = {
+      "disabled",
+      "prefer",
+      "required",
+  };
+  return kSupportedTypes.find(value) != kSupportedTypes.end();
+}
+
 bool IsSupportedVllmMoeBackend(const std::string& value) {
   static const std::set<std::string> kSupportedTypes = {
       "auto",
@@ -817,6 +826,42 @@ void DesiredStateV2Validator::ValidateRuntime() const {
     if (engine != "vllm" && runtime.at("calculate_kv_scales").get<bool>()) {
       throw std::runtime_error(
           "desired-state v2 runtime.calculate_kv_scales is currently supported only for vLLM");
+    }
+  }
+  if (runtime.contains("vllm_fp8_scale_artifact")) {
+    if (!runtime.at("vllm_fp8_scale_artifact").is_string() &&
+        !runtime.at("vllm_fp8_scale_artifact").is_null()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.vllm_fp8_scale_artifact must be a string");
+    }
+    if (engine != "vllm" &&
+        runtime.at("vllm_fp8_scale_artifact").is_string() &&
+        !runtime.at("vllm_fp8_scale_artifact").get<std::string>().empty()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.vllm_fp8_scale_artifact is supported only for vLLM");
+    }
+  }
+  if (runtime.contains("vllm_fp8_scale_policy")) {
+    if (!runtime.at("vllm_fp8_scale_policy").is_string()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.vllm_fp8_scale_policy must be a string");
+    }
+    const std::string policy = runtime.at("vllm_fp8_scale_policy").get<std::string>();
+    if (!IsSupportedVllmFp8ScalePolicy(policy)) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.vllm_fp8_scale_policy must be disabled, prefer, or required");
+    }
+    if (engine != "vllm" && policy != "disabled") {
+      throw std::runtime_error(
+          "desired-state v2 runtime.vllm_fp8_scale_policy is supported only for vLLM");
+    }
+    const bool has_artifact =
+        runtime.contains("vllm_fp8_scale_artifact") &&
+        runtime.at("vllm_fp8_scale_artifact").is_string() &&
+        !runtime.at("vllm_fp8_scale_artifact").get<std::string>().empty();
+    if (policy == "required" && !has_artifact) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.vllm_fp8_scale_policy=required needs vllm_fp8_scale_artifact");
     }
   }
   if (runtime.contains("vllm_tuned_config_folder")) {

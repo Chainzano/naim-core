@@ -208,6 +208,8 @@ struct RuntimeStatus {
   std::string runtime_quantization_config;
   std::string kv_cache_dtype = "auto";
   bool calculate_kv_scales = false;
+  std::string vllm_fp8_scale_artifact;
+  std::string vllm_fp8_scale_policy = "disabled";
   std::string vllm_tuned_config_folder;
   bool turboquant_enabled = false;
   std::string active_cache_type_k;

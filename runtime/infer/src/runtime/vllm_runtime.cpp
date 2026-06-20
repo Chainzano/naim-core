@@ -129,10 +129,17 @@ int VllmRuntime::Run() {
   const std::string model_ref = ResolveModelRef();
   std::filesystem::create_directories(cache_root);
 
-  std::vector<std::string> args = {
-      "python3",
-      "-m",
-      "vllm.entrypoints.openai.api_server",
+  const bool use_fp8_scale_artifact =
+      config_.vllm_fp8_scale_policy != "disabled" &&
+      !config_.vllm_fp8_scale_artifact.empty();
+  std::vector<std::string> args = {"python3"};
+  if (use_fp8_scale_artifact) {
+    args.push_back("/runtime/infer/vllm/naim_vllm_entrypoint.py");
+  } else {
+    args.push_back("-m");
+    args.push_back("vllm.entrypoints.openai.api_server");
+  }
+  args.insert(args.end(), {
       "--host",
       "127.0.0.1",
       "--port",
@@ -149,7 +156,7 @@ int VllmRuntime::Run() {
       std::to_string(std::max(1, config_.max_num_seqs)),
       "--gpu-memory-utilization",
       std::to_string(config_.gpu_memory_utilization),
-  };
+  });
   if (config_.distributed_backend == "mp" || config_.distributed_backend == "ray") {
     AppendArg(&args, "--distributed-executor-backend", config_.distributed_backend);
   }
@@ -165,7 +172,7 @@ int VllmRuntime::Run() {
   if (config_.kv_cache_dtype != "auto") {
     AppendArg(&args, "--kv-cache-dtype", config_.kv_cache_dtype);
   }
-  AppendFlag(&args, "--calculate-kv-scales", config_.calculate_kv_scales);
+  AppendFlag(&args, "--calculate-kv-scales", config_.calculate_kv_scales && !use_fp8_scale_artifact);
   if (config_.moe_backend != "auto") {
     AppendArg(&args, "--moe-backend", config_.moe_backend);
   }
@@ -193,6 +200,18 @@ int VllmRuntime::Run() {
     setenv("XDG_CACHE_HOME", cache_root.string().c_str(), 1);
     if (!config_.vllm_tuned_config_folder.empty()) {
       setenv("VLLM_TUNED_CONFIG_FOLDER", config_.vllm_tuned_config_folder.c_str(), 1);
+    }
+    if (use_fp8_scale_artifact) {
+      setenv("NAIM_VLLM_FP8_SCALE_ARTIFACT", config_.vllm_fp8_scale_artifact.c_str(), 1);
+      setenv("NAIM_VLLM_FP8_SCALE_POLICY", config_.vllm_fp8_scale_policy.c_str(), 1);
+      setenv("VLLM_ENABLE_V1_MULTIPROCESSING", "0", 1);
+      const char* existing_python_path = std::getenv("PYTHONPATH");
+      std::string python_path = "/runtime/infer/vllm";
+      if (existing_python_path != nullptr && existing_python_path[0] != '\0') {
+        python_path += ":";
+        python_path += existing_python_path;
+      }
+      setenv("PYTHONPATH", python_path.c_str(), 1);
     }
     if (config_.flashinfer_sampler == "disabled") {
       setenv("VLLM_USE_FLASHINFER_SAMPLER", "0", 1);
