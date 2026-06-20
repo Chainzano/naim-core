@@ -55,6 +55,15 @@ bool IsSupportedVllmKvCacheDtype(const std::string& value) {
   return kSupportedTypes.find(value) != kSupportedTypes.end();
 }
 
+bool IsSupportedVllmQuantization(const std::string& value) {
+  static const std::set<std::string> kSupportedTypes = {
+      "",
+      "auto",
+      "fp8",
+  };
+  return kSupportedTypes.find(value) != kSupportedTypes.end();
+}
+
 bool IsSupportedVllmMoeBackend(const std::string& value) {
   static const std::set<std::string> kSupportedTypes = {
       "auto",
@@ -765,6 +774,18 @@ void DesiredStateV2Validator::ValidateRuntime() const {
       !runtime.at("quantization").is_string() &&
       !runtime.at("quantization").is_null()) {
     throw std::runtime_error("desired-state v2 runtime.quantization must be a string");
+  }
+  if (runtime.contains("quantization") && runtime.at("quantization").is_string()) {
+    const std::string quantization = runtime.at("quantization").get<std::string>();
+    if (engine == "vllm") {
+      if (!IsSupportedVllmQuantization(quantization)) {
+        throw std::runtime_error(
+            "desired-state v2 runtime.quantization for vLLM must be auto or fp8");
+      }
+    } else if (!quantization.empty() && quantization != "auto") {
+      throw std::runtime_error(
+          "desired-state v2 runtime.quantization is currently supported only for vLLM");
+    }
   }
   if (runtime.contains("kv_cache_dtype")) {
     if (!runtime.at("kv_cache_dtype").is_string()) {

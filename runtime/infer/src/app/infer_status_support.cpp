@@ -243,6 +243,8 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.active_model_id = active_model.value("model_id", std::string{});
   status.active_served_model_name = active_model.value("served_model_name", std::string{});
   status.active_runtime_profile = active_model.value("runtime_profile", std::string{});
+  status.runtime_quantization = config.quantization;
+  status.kv_cache_dtype = config.kv_cache_dtype;
   status.turboquant_enabled = active_model.value("turboquant_enabled", false);
   status.active_cache_type_k = active_model.value("active_cache_type_k", std::string{});
   status.active_cache_type_v = active_model.value("active_cache_type_v", std::string{});
@@ -297,6 +299,12 @@ naim::RuntimeStatus MergeWithObservedRuntimeStatus(
     status.runtime_phase = observed->runtime_phase;
   }
   status.turboquant_enabled = observed->turboquant_enabled || status.turboquant_enabled;
+  if (!observed->runtime_quantization.empty()) {
+    status.runtime_quantization = observed->runtime_quantization;
+  }
+  if (!observed->kv_cache_dtype.empty()) {
+    status.kv_cache_dtype = observed->kv_cache_dtype;
+  }
   if (!observed->active_cache_type_k.empty()) {
     status.active_cache_type_k = observed->active_cache_type_k;
   }
@@ -411,6 +419,12 @@ int PrintStatus(const RuntimeConfig& config, const std::string& backend, bool ap
                      active_model.value("cached_local_model_path", std::string{"(empty)"}))
               << "\n";
     std::cout << "turboquant_enabled=" << (status.turboquant_enabled ? "yes" : "no") << "\n";
+    std::cout << "runtime_quantization="
+              << (status.runtime_quantization.empty() ? "(empty)" : status.runtime_quantization)
+              << "\n";
+    std::cout << "kv_cache_dtype="
+              << (status.kv_cache_dtype.empty() ? "(empty)" : status.kv_cache_dtype)
+              << "\n";
     std::cout << "active_cache_type_k="
               << (status.active_cache_type_k.empty() ? "(empty)" : status.active_cache_type_k)
               << "\n";

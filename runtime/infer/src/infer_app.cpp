@@ -316,6 +316,9 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
   config.enforce_eager = inference.value("enforce_eager", config.enforce_eager);
   config.dtype = inference.value("dtype", config.dtype);
   config.quantization = inference.value("quantization", config.quantization);
+  if (config.quantization == "auto") {
+    config.quantization.clear();
+  }
   config.kv_cache_dtype =
       inference.value("kv_cache_dtype", config.kv_cache_dtype);
   config.moe_backend =
@@ -465,6 +468,8 @@ naim::RuntimeStatus BuildRuntimeStatus(
       active_model.value("served_model_name", std::string{});
   status.active_runtime_profile =
       active_model.value("runtime_profile", std::string{});
+  status.runtime_quantization = config.quantization;
+  status.kv_cache_dtype = config.kv_cache_dtype;
   status.turboquant_enabled = active_model.value("turboquant_enabled", false);
   status.active_cache_type_k =
       active_model.value("active_cache_type_k", std::string{});

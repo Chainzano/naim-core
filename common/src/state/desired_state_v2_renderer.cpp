@@ -2315,6 +2315,9 @@ void DesiredStateV2Renderer::NormalizeInferenceSettings() {
       state_.turboquant.has_value() && state_.turboquant->enabled) {
     settings.kv_cache_dtype = "fp8";
   }
+  if (settings.quantization == "auto") {
+    settings.quantization.clear();
+  }
   if (settings.data_parallel_mode.empty()) {
     settings.data_parallel_mode = kDataParallelModeOff;
   }

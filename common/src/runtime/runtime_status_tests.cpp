@@ -55,11 +55,17 @@ void ValidRuntimeStatusFilesStillLoad() {
   source.launch_ready = true;
   source.inference_ready = true;
   source.runtime_phase = "running";
+  source.runtime_quantization = "fp8";
+  source.kv_cache_dtype = "fp8";
   naim::SaveRuntimeStatusJson(source, path.string());
   const auto status = naim::LoadRuntimeStatusJson(path.string());
   Expect(status.has_value(), "valid runtime status should load");
   Expect(status->ready, "valid runtime status should preserve ready flag");
   Expect(status->runtime_phase == "running", "valid runtime status should preserve phase");
+  Expect(status->runtime_quantization == "fp8",
+         "valid runtime status should preserve runtime quantization");
+  Expect(status->kv_cache_dtype == "fp8",
+         "valid runtime status should preserve KV cache dtype");
   std::filesystem::remove(path);
   std::cout << "ok: valid-runtime-status-loads\n";
 }

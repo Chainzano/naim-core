@@ -204,6 +204,8 @@ struct RuntimeStatus {
   std::string active_model_id;
   std::string active_served_model_name;
   std::string active_runtime_profile;
+  std::string runtime_quantization;
+  std::string kv_cache_dtype = "auto";
   bool turboquant_enabled = false;
   std::string active_cache_type_k;
   std::string active_cache_type_v;

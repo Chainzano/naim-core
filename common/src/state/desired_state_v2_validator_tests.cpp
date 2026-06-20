@@ -300,6 +300,7 @@ int desired_state_v2_validator_tests() {
             {"gdn_prefill_backend", "triton"},
             {"flashinfer_sampler", "disabled"},
             {"flashinfer_autotune", false},
+            {"quantization", "fp8"},
             {"max_model_len", 8192}}},
           {"app", {{"enabled", false}}},
       };
@@ -326,6 +327,8 @@ int desired_state_v2_validator_tests() {
              "vllm-turboquant: runtime config should keep default llama flavor");
       Expect(runtime_config.at("inference").at("kv_cache_dtype").get<std::string>() == "fp8",
              "vllm-turboquant: runtime config should keep fp8 KV cache dtype");
+      Expect(runtime_config.at("inference").at("quantization").get<std::string>() == "fp8",
+             "vllm-turboquant: runtime config should keep fp8 weight quantization");
       Expect(runtime_config.at("inference").at("moe_backend").get<std::string>() == "triton",
              "vllm-turboquant: runtime config should keep MoE backend");
       Expect(runtime_config.at("inference").at("attention_backend").get<std::string>() ==
@@ -341,6 +344,50 @@ int desired_state_v2_validator_tests() {
              "vllm-turboquant: runtime config should keep FlashInfer autotune mode");
       std::cout << "ok: vllm-turboquant" << '\n';
     }
+
+    {
+      const json vllm_auto_quantization{
+          {"version", 2},
+          {"plane_name", "vllm-auto-quantization"},
+          {"plane_mode", "llm"},
+          {"model",
+           {
+               {"source", {{"type", "huggingface"}, {"ref", "Qwen/Qwen3.6-35B-A3B"}}},
+               {"served_model_name", "qwen-vllm-auto"},
+           }},
+          {"runtime",
+           {{"engine", "vllm"},
+            {"distributed_backend", "mp"},
+            {"workers", 1},
+            {"quantization", "auto"}}},
+          {"app", {{"enabled", false}}},
+      };
+      const auto state = RenderValid(vllm_auto_quantization, "vllm-auto-quantization");
+      Expect(state.inference.quantization.empty(),
+             "vllm-auto-quantization: auto should normalize to empty runtime quantization");
+      const auto runtime_config = json::parse(
+          naim::RenderInferRuntimeConfigJsonForInstance(state, "infer-vllm-auto-quantization"));
+      Expect(runtime_config.at("inference").at("quantization").get<std::string>().empty(),
+             "vllm-auto-quantization: runtime config should not preserve auto as vLLM arg");
+      std::cout << "ok: vllm-auto-quantization" << '\n';
+    }
+
+    ExpectInvalid(
+        json{
+            {"version", 2},
+            {"plane_name", "bad-vllm-quantization"},
+            {"plane_mode", "llm"},
+            {"model",
+             {{"source", {{"type", "huggingface"}, {"ref", "Qwen/Qwen3.6-35B-A3B"}}},
+              {"served_model_name", "qwen-vllm-bad-quant"}}},
+            {"runtime",
+             {{"engine", "vllm"},
+              {"distributed_backend", "mp"},
+              {"workers", 1},
+              {"quantization", "awq"}}},
+            {"app", {{"enabled", false}}},
+        },
+        "bad-vllm-quantization");
 
     {
       const json context_compression_defaults{
