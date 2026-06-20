@@ -150,6 +150,24 @@ void HostdDesiredStateDisplaySupport::ShowRuntimeStatus(
                     ? "(empty)"
                     : runtime_status->active_runtime_profile)
             << "\n";
+  std::cout << "runtime_quantization="
+            << (runtime_status->runtime_quantization.empty()
+                    ? "(empty)"
+                    : runtime_status->runtime_quantization)
+            << "\n";
+  std::cout << "runtime_quantization_config="
+            << (runtime_status->runtime_quantization_config.empty()
+                    ? "(empty)"
+                    : runtime_status->runtime_quantization_config)
+            << "\n";
+  std::cout << "kv_cache_dtype=" << runtime_status->kv_cache_dtype << "\n";
+  std::cout << "calculate_kv_scales="
+            << (runtime_status->calculate_kv_scales ? "yes" : "no") << "\n";
+  std::cout << "vllm_tuned_config_folder="
+            << (runtime_status->vllm_tuned_config_folder.empty()
+                    ? "(empty)"
+                    : runtime_status->vllm_tuned_config_folder)
+            << "\n";
   std::cout << "gateway_listen=" << runtime_status->gateway_listen << "\n";
   std::cout << "upstream_models_url=" << runtime_status->upstream_models_url << "\n";
   std::cout << "inference_health_url=" << runtime_status->inference_health_url << "\n";

@@ -180,7 +180,8 @@ std::optional<int> ControllerCli::TryRun() const {
     return bundle_cli_service_.ApplyStateFile(
         command_line_.db().value_or("var/controller.sqlite"),
         *state_path,
-        command_line_.artifacts_root().value_or("var/artifacts"));
+        command_line_.artifacts_root().value_or("var/artifacts"),
+        !command_line_.managed_rollout());
   }
 
   if (command == "plan-host-ops") {

@@ -159,9 +159,13 @@ int VllmRuntime::Run() {
   if (!config_.quantization.empty()) {
     AppendArg(&args, "--quantization", config_.quantization);
   }
+  if (!config_.quantization_config.empty()) {
+    AppendArg(&args, "--quantization-config", config_.quantization_config);
+  }
   if (config_.kv_cache_dtype != "auto") {
     AppendArg(&args, "--kv-cache-dtype", config_.kv_cache_dtype);
   }
+  AppendFlag(&args, "--calculate-kv-scales", config_.calculate_kv_scales);
   if (config_.moe_backend != "auto") {
     AppendArg(&args, "--moe-backend", config_.moe_backend);
   }
@@ -187,6 +191,9 @@ int VllmRuntime::Run() {
   }
   if (child == 0) {
     setenv("XDG_CACHE_HOME", cache_root.string().c_str(), 1);
+    if (!config_.vllm_tuned_config_folder.empty()) {
+      setenv("VLLM_TUNED_CONFIG_FOLDER", config_.vllm_tuned_config_folder.c_str(), 1);
+    }
     if (config_.flashinfer_sampler == "disabled") {
       setenv("VLLM_USE_FLASHINFER_SAMPLER", "0", 1);
     } else if (config_.flashinfer_sampler == "enabled") {

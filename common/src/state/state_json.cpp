@@ -259,7 +259,10 @@ json DesiredStateToJson(const DesiredState& state) {
            {"enforce_eager", state.inference.enforce_eager},
            {"dtype", state.inference.dtype},
            {"quantization", state.inference.quantization},
+           {"quantization_config", state.inference.quantization_config},
            {"kv_cache_dtype", state.inference.kv_cache_dtype},
+           {"calculate_kv_scales", state.inference.calculate_kv_scales},
+           {"vllm_tuned_config_folder", state.inference.vllm_tuned_config_folder},
            {"moe_backend", state.inference.moe_backend},
            {"attention_backend", state.inference.attention_backend},
            {"gdn_prefill_backend", state.inference.gdn_prefill_backend},
@@ -573,8 +576,14 @@ DesiredState DesiredStateFromJson(const json& value) {
         inference.value("dtype", state.inference.dtype);
     state.inference.quantization =
         inference.value("quantization", state.inference.quantization);
+    state.inference.quantization_config =
+        inference.value("quantization_config", state.inference.quantization_config);
     state.inference.kv_cache_dtype =
         inference.value("kv_cache_dtype", state.inference.kv_cache_dtype);
+    state.inference.calculate_kv_scales =
+        inference.value("calculate_kv_scales", state.inference.calculate_kv_scales);
+    state.inference.vllm_tuned_config_folder =
+        inference.value("vllm_tuned_config_folder", state.inference.vllm_tuned_config_folder);
     state.inference.moe_backend =
         inference.value("moe_backend", state.inference.moe_backend);
     state.inference.attention_backend =

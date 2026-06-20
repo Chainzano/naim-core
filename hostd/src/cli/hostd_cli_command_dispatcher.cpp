@@ -22,6 +22,7 @@ bool HostdCliCommandDispatcher::Dispatch(
          DispatchReportObservedState(command_line, node_config, node_name) ||
          DispatchReportTelemetry(command_line, node_config, node_name) ||
          DispatchApplyStateOps(command_line, node_config, node_name) ||
+         DispatchAdoptStateOps(command_line, node_config, node_name) ||
          DispatchApplyNextAssignment(command_line, node_config, node_name);
 }
 
@@ -162,6 +163,25 @@ bool HostdCliCommandDispatcher::DispatchApplyStateOps(
   return true;
 }
 
+bool HostdCliCommandDispatcher::DispatchAdoptStateOps(
+    const HostdCommandLine& command_line,
+    const NaimNodeConfig& node_config,
+    const std::string& node_name) const {
+  if (command_line.command() != "adopt-state-ops") {
+    return false;
+  }
+  const auto request =
+      resolution_support_.ResolveStateOpsRequest(command_line, node_config, node_name);
+  assignment_service_.AdoptStateOps(
+      request.db_path,
+      request.common.node_name,
+      request.artifacts_root,
+      request.common.storage_root,
+      request.common.runtime_root,
+      request.common.state_root);
+  return true;
+}
+
 bool HostdCliCommandDispatcher::DispatchApplyNextAssignment(
     const HostdCommandLine& command_line,
     const NaimNodeConfig& node_config,
@@ -177,6 +197,7 @@ bool HostdCliCommandDispatcher::DispatchApplyNextAssignment(
       request.host_private_key_path,
       request.controller_fingerprint,
       request.onboarding_key,
+      request.hostd_compose_file,
       request.common.node_name,
       request.common.storage_root,
       request.common.runtime_root,

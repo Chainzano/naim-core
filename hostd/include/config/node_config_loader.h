@@ -6,7 +6,18 @@
 namespace naim::hostd {
 
 struct NaimNodeConfig {
+  std::string db_path = "var/controller.sqlite";
+  std::string artifacts_root = "var/artifacts";
+  std::string node_name;
+  std::string controller_url;
   std::string storage_root = "/var/lib/naim";
+  std::optional<std::string> runtime_root;
+  std::string state_root = "var/hostd-state";
+  std::string compose_mode = "skip";
+  std::optional<std::string> hostd_compose_file;
+  std::optional<std::string> host_private_key;
+  std::optional<std::string> controller_fingerprint;
+  std::optional<std::string> onboarding_key;
 };
 
 class NodeConfigLoader {

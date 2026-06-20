@@ -56,11 +56,17 @@ class BundleCliService : public IBundleCliService {
       const std::string& db_path,
       const naim::DesiredState& desired_state,
       const std::string& artifacts_root,
-      const std::string& source_label) const;
+      const std::string& source_label,
+      bool materialize_artifacts = true) const;
   int ApplyStateFile(
       const std::string& db_path,
       const std::string& state_path,
       const std::string& artifacts_root) const override;
+  int ApplyStateFile(
+      const std::string& db_path,
+      const std::string& state_path,
+      const std::string& artifacts_root,
+      bool materialize_artifacts) const override;
   int RenderCompose(
       const std::string& db_path,
       const std::optional<std::string>& node_name) const override;

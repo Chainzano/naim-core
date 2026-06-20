@@ -60,6 +60,12 @@ class IHostdAssignmentSupport {
       const std::optional<int>& desired_generation,
       const std::optional<int>& assignment_id,
       HostdBackend* backend) const = 0;
+  virtual void AdoptDesiredNodeState(
+      const naim::DesiredState& desired_node_state,
+      const std::string& artifacts_root,
+      const std::optional<std::string>& runtime_root,
+      const std::string& state_root,
+      const std::optional<int>& desired_generation) const = 0;
   virtual void DownloadModelLibraryArtifacts(
       const nlohmann::json& payload,
       const std::string& node_name,
@@ -95,6 +101,7 @@ class IHostdAssignmentSupport {
       const nlohmann::json& payload,
       const std::string& node_name,
       const std::optional<std::string>& host_private_key_path,
+      const std::optional<std::string>& hostd_compose_file,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const = 0;
   virtual void ShowDemoOps(
@@ -148,12 +155,20 @@ class HostdAssignmentService {
       const std::optional<std::string>& runtime_root,
       const std::string& state_root,
       ComposeMode compose_mode) const;
+  void AdoptStateOps(
+      const std::string& db_path,
+      const std::string& node_name,
+      const std::string& artifacts_root,
+      const std::string& storage_root,
+      const std::optional<std::string>& runtime_root,
+      const std::string& state_root) const;
   void ApplyNextAssignment(
       const std::optional<std::string>& db_path,
       const std::optional<std::string>& controller_url,
       const std::optional<std::string>& host_private_key_path,
       const std::optional<std::string>& controller_fingerprint,
       const std::optional<std::string>& onboarding_key,
+      const std::optional<std::string>& hostd_compose_file,
       const std::string& node_name,
       const std::string& storage_root,
       const std::optional<std::string>& runtime_root,

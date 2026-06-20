@@ -453,7 +453,8 @@ int BundleCliService::ApplyDesiredState(
     const std::string& db_path,
     const naim::DesiredState& desired_state,
     const std::string& artifacts_root,
-    const std::string& source_label) const {
+    const std::string& source_label,
+    bool materialize_artifacts) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
   naim::DesiredState effective_desired_state = desired_state;
@@ -488,10 +489,12 @@ int BundleCliService::ApplyDesiredState(
   controller_print_service_.PrintRolloutGateSummary(scheduling_report);
   std::cout << naim::RenderNodeExecutionPlans(host_plans);
 
-  plane_realization_service_.MaterializeComposeArtifacts(
-      effective_desired_state, host_plans);
-  plane_realization_service_.MaterializeInferRuntimeArtifact(
-      effective_desired_state, artifacts_root);
+  if (materialize_artifacts) {
+    plane_realization_service_.MaterializeComposeArtifacts(
+        effective_desired_state, host_plans);
+    plane_realization_service_.MaterializeInferRuntimeArtifact(
+        effective_desired_state, artifacts_root);
+  }
   store.ReplaceDesiredState(effective_desired_state, desired_generation, 0);
   DetachRemovedFactorySkillBindings(store, current_state, effective_desired_state);
   VerifyStoredDesiredStateInference(store, effective_desired_state);
@@ -515,6 +518,7 @@ int BundleCliService::ApplyDesiredState(
       nlohmann::json{
           {"source", source_label},
           {"artifacts_root", artifacts_root},
+          {"materialize_artifacts", materialize_artifacts},
           {"desired_generation", desired_generation},
           {"applied_generation",
            current_state.has_value()
@@ -541,6 +545,9 @@ int BundleCliService::ApplyDesiredState(
   std::cout << "applied runtime: "
             << RenderInferenceKnobs(effective_desired_state.inference) << "\n";
   std::cout << "runtime rollout is staged; use start-plane to enqueue host assignments\n";
+  if (!materialize_artifacts) {
+    std::cout << "managed rollout: artifacts will be materialized by hostd\n";
+  }
   return 0;
 }
 
@@ -548,6 +555,14 @@ int BundleCliService::ApplyStateFile(
     const std::string& db_path,
     const std::string& state_path,
     const std::string& artifacts_root) const {
+  return ApplyStateFile(db_path, state_path, artifacts_root, true);
+}
+
+int BundleCliService::ApplyStateFile(
+    const std::string& db_path,
+    const std::string& state_path,
+    const std::string& artifacts_root,
+    bool materialize_artifacts) const {
   const auto desired_state = naim::LoadDesiredStateJson(state_path);
   if (!desired_state.has_value()) {
     throw std::runtime_error("failed to load desired state file '" + state_path + "'");
@@ -556,7 +571,8 @@ int BundleCliService::ApplyStateFile(
       db_path,
       *desired_state,
       artifacts_root,
-      "state-file:" + state_path);
+      "state-file:" + state_path,
+      materialize_artifacts);
 }
 
 int BundleCliService::RenderCompose(

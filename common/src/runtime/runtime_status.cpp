@@ -548,7 +548,10 @@ json ToJson(const RuntimeStatus& status) {
       {"active_served_model_name", status.active_served_model_name},
       {"active_runtime_profile", status.active_runtime_profile},
       {"runtime_quantization", status.runtime_quantization},
+      {"runtime_quantization_config", status.runtime_quantization_config},
       {"kv_cache_dtype", status.kv_cache_dtype},
+      {"calculate_kv_scales", status.calculate_kv_scales},
+      {"vllm_tuned_config_folder", status.vllm_tuned_config_folder},
       {"turboquant_enabled", status.turboquant_enabled},
       {"active_cache_type_k", status.active_cache_type_k},
       {"active_cache_type_v", status.active_cache_type_v},
@@ -606,7 +609,12 @@ RuntimeStatus RuntimeStatusFromJson(const json& value) {
   status.active_served_model_name = value.value("active_served_model_name", std::string{});
   status.active_runtime_profile = value.value("active_runtime_profile", std::string{});
   status.runtime_quantization = value.value("runtime_quantization", std::string{});
+  status.runtime_quantization_config =
+      value.value("runtime_quantization_config", std::string{});
   status.kv_cache_dtype = value.value("kv_cache_dtype", std::string{"auto"});
+  status.calculate_kv_scales = value.value("calculate_kv_scales", false);
+  status.vllm_tuned_config_folder =
+      value.value("vllm_tuned_config_folder", std::string{});
   status.turboquant_enabled = value.value("turboquant_enabled", false);
   status.active_cache_type_k = value.value("active_cache_type_k", std::string{});
   status.active_cache_type_v = value.value("active_cache_type_v", std::string{});

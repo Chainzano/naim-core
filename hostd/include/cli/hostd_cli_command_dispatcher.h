@@ -49,6 +49,10 @@ class HostdCliCommandDispatcher final {
       const HostdCommandLine& command_line,
       const NaimNodeConfig& node_config,
       const std::string& node_name) const;
+  bool DispatchAdoptStateOps(
+      const HostdCommandLine& command_line,
+      const NaimNodeConfig& node_config,
+      const std::string& node_name) const;
   bool DispatchApplyNextAssignment(
       const HostdCommandLine& command_line,
       const NaimNodeConfig& node_config,

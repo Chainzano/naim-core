@@ -47,6 +47,13 @@ class HostdDesiredStateApplySupport final {
       HostdBackend* backend,
       const ProgressPublisher& publish_progress) const;
 
+  void AdoptDesiredNodeState(
+      const naim::DesiredState& desired_node_state,
+      const std::string& artifacts_root,
+      const std::optional<std::string>& runtime_root,
+      const std::string& state_root,
+      const std::optional<int>& desired_generation) const;
+
  private:
   static std::string CurrentHostPlatform();
   static const naim::NodeInventory* FindNodeInventory(

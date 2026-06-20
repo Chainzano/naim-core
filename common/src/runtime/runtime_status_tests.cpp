@@ -56,7 +56,10 @@ void ValidRuntimeStatusFilesStillLoad() {
   source.inference_ready = true;
   source.runtime_phase = "running";
   source.runtime_quantization = "fp8";
+  source.runtime_quantization_config = "/naim/shared/control/fp8/config.json";
   source.kv_cache_dtype = "fp8";
+  source.calculate_kv_scales = true;
+  source.vllm_tuned_config_folder = "/naim/shared/control/vllm-tuned-configs";
   naim::SaveRuntimeStatusJson(source, path.string());
   const auto status = naim::LoadRuntimeStatusJson(path.string());
   Expect(status.has_value(), "valid runtime status should load");
@@ -64,8 +67,14 @@ void ValidRuntimeStatusFilesStillLoad() {
   Expect(status->runtime_phase == "running", "valid runtime status should preserve phase");
   Expect(status->runtime_quantization == "fp8",
          "valid runtime status should preserve runtime quantization");
+  Expect(status->runtime_quantization_config == "/naim/shared/control/fp8/config.json",
+         "valid runtime status should preserve runtime quantization config");
   Expect(status->kv_cache_dtype == "fp8",
          "valid runtime status should preserve KV cache dtype");
+  Expect(status->calculate_kv_scales,
+         "valid runtime status should preserve calculate_kv_scales");
+  Expect(status->vllm_tuned_config_folder == "/naim/shared/control/vllm-tuned-configs",
+         "valid runtime status should preserve vllm tuned config folder");
   std::filesystem::remove(path);
   std::cout << "ok: valid-runtime-status-loads\n";
 }
