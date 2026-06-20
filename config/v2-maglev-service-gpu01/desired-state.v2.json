@@ -38,6 +38,7 @@
     "gdn_prefill_backend": "triton",
     "flashinfer_sampler": "disabled",
     "flashinfer_autotune": false,
+    "quantization": "fp8",
     "kv_cache_dtype": "fp8"
   },
   "topology": {
