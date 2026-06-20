@@ -62,6 +62,35 @@ void TestResolvesAnalysisLongPolicy() {
   std::cout << "ok: interaction-completion-policy-resolves-analysis-long" << '\n';
 }
 
+void TestResolvesEnumerativeMarketOverviewAsLongPolicy() {
+  const naim::controller::InteractionCompletionPolicySupport support;
+  naim::DesiredState desired_state;
+  desired_state.interaction = naim::InteractionSettings{};
+  naim::InteractionSettings::CompletionPolicy default_policy;
+  default_policy.response_mode = "normal";
+  default_policy.max_tokens = 512;
+  desired_state.interaction->completion_policy = default_policy;
+  naim::InteractionSettings::CompletionPolicy long_policy;
+  long_policy.response_mode = "very_long";
+  long_policy.max_tokens = 1500;
+  long_policy.max_continuations = 4;
+  long_policy.max_total_completion_tokens = 6000;
+  desired_state.interaction->long_completion_policy = long_policy;
+
+  const nlohmann::json payload = {
+      {"messages",
+       nlohmann::json::array(
+           {nlohmann::json{{"role", "user"},
+                           {"content", "Опиши, какие виды мороженого Magnum существуют на рынке."}}})},
+  };
+  const auto resolved = support.ResolvePolicy(desired_state, payload);
+  Expect(resolved.mode == "long", "enumerative market overview should use long policy");
+  Expect(resolved.long_form, "enumerative market overview should be long-form");
+  Expect(resolved.policy.response_mode == "very_long", "long policy should be selected");
+  Expect(resolved.policy.max_continuations == 4, "long policy continuation budget should be preserved");
+  std::cout << "ok: interaction-completion-policy-resolves-enumerative-market-overview-long" << '\n';
+}
+
 void TestBuildsSemanticAndContinuationPrompts() {
   const naim::controller::InteractionCompletionPolicySupport support;
   naim::controller::InteractionCompletionPolicy policy;
@@ -133,6 +162,7 @@ void TestNaturalStopRules() {
 int interaction_completion_policy_support_tests() {
   TestNormalizesConfiguredPolicy();
   TestResolvesAnalysisLongPolicy();
+  TestResolvesEnumerativeMarketOverviewAsLongPolicy();
   TestBuildsSemanticAndContinuationPrompts();
   TestNaturalStopRules();
   return 0;
