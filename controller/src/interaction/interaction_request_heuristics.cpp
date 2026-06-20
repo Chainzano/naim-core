@@ -47,9 +47,13 @@ bool InteractionRequestHeuristics::LooksLikeLongFormTaskRequest(
   static const std::vector<std::string> long_form_keywords = {
       "напиши историю", "напиши рассказ", "напиши эссе", "напиши статью",
       "подробный план", "подробно опиши", "развернуто опиши", "детально опиши",
+      "опиши какие виды", "опиши все виды", "какие виды", "какие варианты",
+      "перечисли виды", "перечисли варианты", "обзор рынка", "существуют на рынке",
       "историю", "рассказ", "эссе", "статью", "гайд", "руководство",
       "write a story", "write an essay", "write an article", "write a guide",
       "detailed plan", "detailed analysis", "long-form", "long form",
+      "describe all types", "describe the types", "list all types",
+      "list the types", "market overview", "available on the market",
       "структуру проекта", "архитектуру проекта", "изучи весь проект",
       "объясни проект", "проследи путь", "по всему репозиторию",
       "repository-wide", "repo-wide", "entire repository", "whole repository",

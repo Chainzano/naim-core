@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import threading
 import time
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,7 @@ DEFAULT_INSTRUCT = os.environ.get("OMNIVOICE_INSTRUCT", "female, moderate pitch"
 DEFAULT_FORMAT = os.environ.get("OMNIVOICE_OUTPUT_FORMAT", "wav")
 DEFAULT_STREAM_CHUNK_DURATION = float(os.environ.get("OMNIVOICE_STREAM_CHUNK_DURATION", "3.0"))
 DEFAULT_STREAM_CHUNK_THRESHOLD = float(os.environ.get("OMNIVOICE_STREAM_CHUNK_THRESHOLD", "0.0"))
+DEFAULT_STREAM_MIN_CHUNK_CHARS = int(os.environ.get("OMNIVOICE_STREAM_MIN_CHUNK_CHARS", "64"))
 REQUIRED_DEVICE = os.environ.get("NAIM_VOICE_MAKER_REQUIRED_DEVICE", "gpu").lower()
 TORCH_DTYPE = os.environ.get("NAIM_VOICE_MAKER_TORCH_DTYPE", "auto").lower()
 FAKE_MODE = os.environ.get("NAIM_VOICE_MAKER_FAKE", "0") == "1"
@@ -32,6 +34,8 @@ _model_error = None
 _model_device = None
 _model_dtype = None
 _model_dtype_override = None
+_model_lock = threading.RLock()
+_generation_lock = threading.Lock()
 
 
 def _json_line(payload):
@@ -232,33 +236,35 @@ def _load_model():
     global _model, _model_error, _model_device, _model_dtype
     if FAKE_MODE:
         return None
-    if _model is not None:
-        return _model
-    if not MODEL_PATH or not os.path.exists(MODEL_PATH):
-        _model_error = "OMNIVOICE_MODEL_PATH does not exist: " + MODEL_PATH
-        raise RuntimeError(_model_error)
-    try:
-        import torch
-        from omnivoice import OmniVoice
+    with _model_lock:
+        if _model is not None:
+            return _model
+        if not MODEL_PATH or not os.path.exists(MODEL_PATH):
+            _model_error = "OMNIVOICE_MODEL_PATH does not exist: " + MODEL_PATH
+            raise RuntimeError(_model_error)
+        try:
+            import torch
+            from omnivoice import OmniVoice
 
-        device, dtype = _select_device(torch)
+            device, dtype = _select_device(torch)
 
-        _model = OmniVoice.from_pretrained(MODEL_PATH, device_map=device, dtype=dtype)
-        _model_device = device
-        _model_dtype = _dtype_name(dtype)
-        _model_error = None
-        return _model
-    except Exception as error:
-        _model_error = str(error)
-        raise
+            _model = OmniVoice.from_pretrained(MODEL_PATH, device_map=device, dtype=dtype)
+            _model_device = device
+            _model_dtype = _dtype_name(dtype)
+            _model_error = None
+            return _model
+        except Exception as error:
+            _model_error = str(error)
+            raise
 
 
 def _clear_loaded_model(error=None):
     global _model, _model_error, _model_device, _model_dtype
-    _model = None
-    _model_device = None
-    _model_dtype = None
-    _model_error = str(error) if error is not None else None
+    with _model_lock:
+        _model = None
+        _model_device = None
+        _model_dtype = None
+        _model_error = str(error) if error is not None else None
     try:
         import torch
 
@@ -325,7 +331,8 @@ def _generate_samples(payload, text):
 
     model = _load_model()
     kwargs = _generation_kwargs(payload, text)
-    generated = model.generate(**kwargs)
+    with _generation_lock:
+        generated = model.generate(**kwargs)
     return generated[0], 24000
 
 
@@ -348,9 +355,36 @@ def _stream_target_chars(payload, text):
         return 220
 
 
+def _stream_min_chunk_chars(payload):
+    explicit = payload.get("stream_min_chunk_chars") or payload.get("streamMinChunkChars")
+    if explicit is not None:
+        return max(24, int(explicit))
+    return max(24, DEFAULT_STREAM_MIN_CHUNK_CHARS)
+
+
+def _merge_short_text_chunks(chunks, min_chars):
+    merged = []
+    pending = ""
+    for chunk in chunks:
+        chunk = " ".join(str(chunk).split())
+        if not chunk:
+            continue
+        pending = (pending + " " + chunk).strip() if pending else chunk
+        if len(pending) >= min_chars:
+            merged.append(pending)
+            pending = ""
+    if pending:
+        if merged:
+            merged[-1] = (merged[-1] + " " + pending).strip()
+        else:
+            merged.append(pending)
+    return merged
+
+
 def _iter_synthesize_chunks(payload, text):
     if FAKE_MODE:
         chunks = _text_chunks(text, _stream_target_chars(payload, text)) or [text]
+        chunks = _merge_short_text_chunks(chunks, _stream_min_chunk_chars(payload))
         for index, chunk in enumerate(chunks):
             started = time.monotonic()
             samples, sample_rate = _fake_audio(chunk)
@@ -404,12 +438,13 @@ def _iter_synthesize_chunks(payload, text):
     avg_tokens_per_char = full_task.target_lens[0] / max(1, len(text))
     frame_rate = getattr(model.audio_tokenizer.config, "frame_rate", 50)
     chunk_len = int(gen_config.audio_chunk_duration * frame_rate / max(0.1, avg_tokens_per_char))
-    target_chunk_chars = max(20, chunk_len)
-    chunks = chunk_text_punctuation(text=text, chunk_len=target_chunk_chars, min_chunk_len=3)
+    min_chunk_chars = _stream_min_chunk_chars(payload)
+    target_chunk_chars = max(min_chunk_chars, chunk_len)
+    chunks = chunk_text_punctuation(text=text, chunk_len=target_chunk_chars, min_chunk_len=max(12, min_chunk_chars // 2))
     if not chunks:
         chunks = _text_chunks(text, _stream_target_chars(payload, text)) or [text]
     else:
-        max_chunk_chars = max(90, int(target_chunk_chars * 1.35))
+        max_chunk_chars = max(min_chunk_chars * 2, int(target_chunk_chars * 1.35))
         bounded_chunks = []
         for chunk in chunks:
             if len(chunk) > max_chunk_chars:
@@ -417,6 +452,7 @@ def _iter_synthesize_chunks(payload, text):
             else:
                 bounded_chunks.append(chunk)
         chunks = bounded_chunks
+    chunks = _merge_short_text_chunks(chunks, min_chunk_chars)
 
     reference_tokens = full_task.ref_audio_tokens[0]
     reference_text = full_task.ref_texts[0]
@@ -462,9 +498,10 @@ def _iter_synthesize_chunks(payload, text):
             )
         import torch
 
-        with torch.inference_mode():
-            tokens = model._generate_iterative(task, gen_config)[0]
-            samples = model._decode_and_post_process(tokens, task.ref_rms[0], gen_config)
+        with _generation_lock:
+            with torch.inference_mode():
+                tokens = model._generate_iterative(task, gen_config)[0]
+                samples = model._decode_and_post_process(tokens, task.ref_rms[0], gen_config)
         if first_chunk_tokens is None and reference_tokens is None:
             first_chunk_tokens = tokens
             first_chunk_text = chunk
