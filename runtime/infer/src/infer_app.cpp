@@ -319,8 +319,14 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
   if (config.quantization == "auto") {
     config.quantization.clear();
   }
+  config.quantization_config =
+      ExpandUserPath(inference.value("quantization_config", config.quantization_config));
   config.kv_cache_dtype =
       inference.value("kv_cache_dtype", config.kv_cache_dtype);
+  config.calculate_kv_scales =
+      inference.value("calculate_kv_scales", config.calculate_kv_scales);
+  config.vllm_tuned_config_folder =
+      ExpandUserPath(inference.value("vllm_tuned_config_folder", config.vllm_tuned_config_folder));
   config.moe_backend =
       inference.value("moe_backend", config.moe_backend);
   config.attention_backend =
@@ -469,7 +475,10 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.active_runtime_profile =
       active_model.value("runtime_profile", std::string{});
   status.runtime_quantization = config.quantization;
+  status.runtime_quantization_config = config.quantization_config;
   status.kv_cache_dtype = config.kv_cache_dtype;
+  status.calculate_kv_scales = config.calculate_kv_scales;
+  status.vllm_tuned_config_folder = config.vllm_tuned_config_folder;
   status.turboquant_enabled = active_model.value("turboquant_enabled", false);
   status.active_cache_type_k =
       active_model.value("active_cache_type_k", std::string{});

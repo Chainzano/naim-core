@@ -206,7 +206,10 @@ struct InferenceRuntimeSettings {
   bool enforce_eager = false;
   std::string dtype = "auto";
   std::string quantization;
+  std::string quantization_config;
   std::string kv_cache_dtype = "auto";
+  bool calculate_kv_scales = false;
+  std::string vllm_tuned_config_folder;
   std::string moe_backend = "auto";
   std::string attention_backend = "auto";
   std::string gdn_prefill_backend = "auto";

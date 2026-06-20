@@ -1,8 +1,10 @@
 #include "config/node_config_loader.h"
 
+#include <cctype>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <stdexcept>
 #include <vector>
 
@@ -14,6 +16,87 @@ namespace {
 using nlohmann::json;
 
 constexpr const char* kDefaultNodeConfigRelativePath = "config/naim-node-config.json";
+
+std::string Trim(const std::string& value) {
+  std::size_t begin = 0;
+  while (begin < value.size() && std::isspace(static_cast<unsigned char>(value[begin])) != 0) {
+    ++begin;
+  }
+  std::size_t end = value.size();
+  while (end > begin && std::isspace(static_cast<unsigned char>(value[end - 1])) != 0) {
+    --end;
+  }
+  return value.substr(begin, end - begin);
+}
+
+std::string UnquoteTomlValue(const std::string& value) {
+  const std::string trimmed = Trim(value);
+  if (trimmed.size() >= 2 && trimmed.front() == '"' && trimmed.back() == '"') {
+    return trimmed.substr(1, trimmed.size() - 2);
+  }
+  return trimmed;
+}
+
+NaimNodeConfig LoadGeneratedTomlConfig(const std::filesystem::path& config_path) {
+  std::ifstream input(config_path);
+  if (!input.is_open()) {
+    throw std::runtime_error(
+        "failed to open naim node config file '" + config_path.string() + "'");
+  }
+
+  NaimNodeConfig config;
+  std::string section;
+  std::string line;
+  while (std::getline(input, line)) {
+    const std::string trimmed = Trim(line);
+    if (trimmed.empty() || trimmed.front() == '#') {
+      continue;
+    }
+    if (trimmed.size() >= 3 && trimmed.front() == '[' && trimmed.back() == ']') {
+      section = trimmed.substr(1, trimmed.size() - 2);
+      continue;
+    }
+    const std::size_t equals = trimmed.find('=');
+    if (equals == std::string::npos) {
+      continue;
+    }
+    const std::string key = Trim(trimmed.substr(0, equals));
+    const std::string value = UnquoteTomlValue(trimmed.substr(equals + 1));
+    if (section == "controller") {
+      if (key == "db_path") {
+        config.db_path = value;
+      } else if (key == "artifacts_root") {
+        config.artifacts_root = value;
+      }
+      continue;
+    }
+    if (section != "hostd") {
+      continue;
+    }
+    if (key == "node_name") {
+      config.node_name = value;
+    } else if (key == "controller_url") {
+      config.controller_url = value;
+    } else if (key == "onboarding_key") {
+      config.onboarding_key = value;
+    } else if (key == "storage_root") {
+      config.storage_root = value;
+    } else if (key == "runtime_root") {
+      config.runtime_root = value;
+    } else if (key == "state_root") {
+      config.state_root = value;
+    } else if (key == "compose_mode") {
+      config.compose_mode = value;
+    } else if (key == "compose_file") {
+      config.hostd_compose_file = value;
+    } else if (key == "host_private_key") {
+      config.host_private_key = value;
+    } else if (key == "trusted_controller_fingerprint") {
+      config.controller_fingerprint = value;
+    }
+  }
+  return config;
+}
 
 }  // namespace
 
@@ -71,6 +154,10 @@ NaimNodeConfig NodeConfigLoader::Load(
     return {};
   }
 
+  if (config_path->extension() == ".toml") {
+    return LoadGeneratedTomlConfig(*config_path);
+  }
+
   std::ifstream input(*config_path);
   if (!input.is_open()) {
     throw std::runtime_error(
@@ -84,6 +171,50 @@ NaimNodeConfig NodeConfigLoader::Load(
   }
 
   NaimNodeConfig config;
+  if (value.contains("controller") && value.at("controller").is_object()) {
+    const auto& controller = value.at("controller");
+    if (controller.contains("db_path") && controller.at("db_path").is_string()) {
+      config.db_path = controller.at("db_path").get<std::string>();
+    }
+    if (controller.contains("artifacts_root") && controller.at("artifacts_root").is_string()) {
+      config.artifacts_root = controller.at("artifacts_root").get<std::string>();
+    }
+  }
+  if (value.contains("hostd") && value.at("hostd").is_object()) {
+    const auto& hostd = value.at("hostd");
+    if (hostd.contains("node_name") && hostd.at("node_name").is_string()) {
+      config.node_name = hostd.at("node_name").get<std::string>();
+    }
+    if (hostd.contains("controller_url") && hostd.at("controller_url").is_string()) {
+      config.controller_url = hostd.at("controller_url").get<std::string>();
+    }
+    if (hostd.contains("onboarding_key") && hostd.at("onboarding_key").is_string()) {
+      config.onboarding_key = hostd.at("onboarding_key").get<std::string>();
+    }
+    if (hostd.contains("runtime_root") && hostd.at("runtime_root").is_string()) {
+      config.runtime_root = hostd.at("runtime_root").get<std::string>();
+    }
+    if (hostd.contains("state_root") && hostd.at("state_root").is_string()) {
+      config.state_root = hostd.at("state_root").get<std::string>();
+    }
+    if (hostd.contains("compose_mode") && hostd.at("compose_mode").is_string()) {
+      config.compose_mode = hostd.at("compose_mode").get<std::string>();
+    }
+    if (hostd.contains("compose_file") && hostd.at("compose_file").is_string()) {
+      config.hostd_compose_file = hostd.at("compose_file").get<std::string>();
+    }
+    if (hostd.contains("host_private_key") && hostd.at("host_private_key").is_string()) {
+      config.host_private_key = hostd.at("host_private_key").get<std::string>();
+    }
+    if (hostd.contains("trusted_controller_fingerprint") &&
+        hostd.at("trusted_controller_fingerprint").is_string()) {
+      config.controller_fingerprint =
+          hostd.at("trusted_controller_fingerprint").get<std::string>();
+    }
+    if (hostd.contains("storage_root") && hostd.at("storage_root").is_string()) {
+      config.storage_root = hostd.at("storage_root").get<std::string>();
+    }
+  }
   if (value.contains("paths")) {
     if (!value.at("paths").is_object()) {
       throw std::runtime_error(

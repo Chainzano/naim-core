@@ -787,6 +787,19 @@ void DesiredStateV2Validator::ValidateRuntime() const {
           "desired-state v2 runtime.quantization is currently supported only for vLLM");
     }
   }
+  if (runtime.contains("quantization_config")) {
+    if (!runtime.at("quantization_config").is_string() &&
+        !runtime.at("quantization_config").is_null()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.quantization_config must be a string");
+    }
+    if (engine != "vllm" &&
+        runtime.at("quantization_config").is_string() &&
+        !runtime.at("quantization_config").get<std::string>().empty()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.quantization_config is currently supported only for vLLM");
+    }
+  }
   if (runtime.contains("kv_cache_dtype")) {
     if (!runtime.at("kv_cache_dtype").is_string()) {
       throw std::runtime_error("desired-state v2 runtime.kv_cache_dtype must be a string");
@@ -794,6 +807,29 @@ void DesiredStateV2Validator::ValidateRuntime() const {
     if (!IsSupportedVllmKvCacheDtype(runtime.at("kv_cache_dtype").get<std::string>())) {
       throw std::runtime_error(
           "desired-state v2 runtime.kv_cache_dtype must be auto, fp8, fp8_e4m3, or fp8_e5m2");
+    }
+  }
+  if (runtime.contains("calculate_kv_scales")) {
+    if (!runtime.at("calculate_kv_scales").is_boolean()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.calculate_kv_scales must be a boolean");
+    }
+    if (engine != "vllm" && runtime.at("calculate_kv_scales").get<bool>()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.calculate_kv_scales is currently supported only for vLLM");
+    }
+  }
+  if (runtime.contains("vllm_tuned_config_folder")) {
+    if (!runtime.at("vllm_tuned_config_folder").is_string() &&
+        !runtime.at("vllm_tuned_config_folder").is_null()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.vllm_tuned_config_folder must be a string");
+    }
+    if (engine != "vllm" &&
+        runtime.at("vllm_tuned_config_folder").is_string() &&
+        !runtime.at("vllm_tuned_config_folder").get<std::string>().empty()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.vllm_tuned_config_folder is currently supported only for vLLM");
     }
   }
   if (runtime.contains("moe_backend")) {

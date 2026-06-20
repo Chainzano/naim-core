@@ -244,7 +244,10 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.active_served_model_name = active_model.value("served_model_name", std::string{});
   status.active_runtime_profile = active_model.value("runtime_profile", std::string{});
   status.runtime_quantization = config.quantization;
+  status.runtime_quantization_config = config.quantization_config;
   status.kv_cache_dtype = config.kv_cache_dtype;
+  status.calculate_kv_scales = config.calculate_kv_scales;
+  status.vllm_tuned_config_folder = config.vllm_tuned_config_folder;
   status.turboquant_enabled = active_model.value("turboquant_enabled", false);
   status.active_cache_type_k = active_model.value("active_cache_type_k", std::string{});
   status.active_cache_type_v = active_model.value("active_cache_type_v", std::string{});
@@ -302,8 +305,15 @@ naim::RuntimeStatus MergeWithObservedRuntimeStatus(
   if (!observed->runtime_quantization.empty()) {
     status.runtime_quantization = observed->runtime_quantization;
   }
+  if (!observed->runtime_quantization_config.empty()) {
+    status.runtime_quantization_config = observed->runtime_quantization_config;
+  }
   if (!observed->kv_cache_dtype.empty()) {
     status.kv_cache_dtype = observed->kv_cache_dtype;
+  }
+  status.calculate_kv_scales = observed->calculate_kv_scales || status.calculate_kv_scales;
+  if (!observed->vllm_tuned_config_folder.empty()) {
+    status.vllm_tuned_config_folder = observed->vllm_tuned_config_folder;
   }
   if (!observed->active_cache_type_k.empty()) {
     status.active_cache_type_k = observed->active_cache_type_k;

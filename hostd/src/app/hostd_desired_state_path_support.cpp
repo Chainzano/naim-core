@@ -50,6 +50,12 @@ std::string HostdDesiredStatePathSupport::RebaseManagedPath(
 
   const std::filesystem::path original(storage_rebased);
   const std::filesystem::path base(*runtime_root);
+  if (original.is_absolute() && base.is_absolute() && HasPathPrefix(original, base)) {
+    throw std::runtime_error(
+        "refusing to rebase managed path already under runtime_root: path='" +
+        original.string() + "' runtime_root='" + base.string() +
+        "'; check storage_root/runtime_root configuration");
+  }
   const std::filesystem::path rebased =
       original.is_absolute() ? (base / original.relative_path()) : (base / original);
   if (node_name.has_value() && !node_name->empty()) {

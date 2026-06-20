@@ -301,6 +301,9 @@ int desired_state_v2_validator_tests() {
             {"flashinfer_sampler", "disabled"},
             {"flashinfer_autotune", false},
             {"quantization", "fp8"},
+            {"quantization_config", "/naim/shared/control/vllm/fp8-config.json"},
+            {"calculate_kv_scales", true},
+            {"vllm_tuned_config_folder", "/naim/shared/control/vllm-tuned-configs"},
             {"max_model_len", 8192}}},
           {"app", {{"enabled", false}}},
       };
@@ -329,6 +332,14 @@ int desired_state_v2_validator_tests() {
              "vllm-turboquant: runtime config should keep fp8 KV cache dtype");
       Expect(runtime_config.at("inference").at("quantization").get<std::string>() == "fp8",
              "vllm-turboquant: runtime config should keep fp8 weight quantization");
+      Expect(runtime_config.at("inference").at("quantization_config").get<std::string>() ==
+                 "/naim/shared/control/vllm/fp8-config.json",
+             "vllm-turboquant: runtime config should keep quantization config");
+      Expect(runtime_config.at("inference").at("calculate_kv_scales").get<bool>(),
+             "vllm-turboquant: runtime config should keep calculate_kv_scales");
+      Expect(runtime_config.at("inference").at("vllm_tuned_config_folder").get<std::string>() ==
+                 "/naim/shared/control/vllm-tuned-configs",
+             "vllm-turboquant: runtime config should keep tuned config folder");
       Expect(runtime_config.at("inference").at("moe_backend").get<std::string>() == "triton",
              "vllm-turboquant: runtime config should keep MoE backend");
       Expect(runtime_config.at("inference").at("attention_backend").get<std::string>() ==

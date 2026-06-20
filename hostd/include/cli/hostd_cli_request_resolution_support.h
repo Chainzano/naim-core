@@ -34,6 +34,7 @@ struct HostdCliAssignmentRequest {
   std::optional<std::string> host_private_key_path;
   std::optional<std::string> controller_fingerprint;
   std::optional<std::string> onboarding_key;
+  std::optional<std::string> hostd_compose_file;
   ComposeMode compose_mode = ComposeMode::Skip;
 };
 

@@ -701,8 +701,17 @@ void DesiredStateV2Renderer::RenderRuntime() {
   if (runtime_json.contains("quantization") && !runtime_json.at("quantization").is_null()) {
     state_.inference.quantization = runtime_json.at("quantization").get<std::string>();
   }
+  if (runtime_json.contains("quantization_config") &&
+      !runtime_json.at("quantization_config").is_null()) {
+    state_.inference.quantization_config =
+        runtime_json.at("quantization_config").get<std::string>();
+  }
   state_.inference.kv_cache_dtype =
       runtime_json.value("kv_cache_dtype", state_.inference.kv_cache_dtype);
+  state_.inference.calculate_kv_scales =
+      runtime_json.value("calculate_kv_scales", state_.inference.calculate_kv_scales);
+  state_.inference.vllm_tuned_config_folder =
+      runtime_json.value("vllm_tuned_config_folder", state_.inference.vllm_tuned_config_folder);
   state_.inference.moe_backend =
       runtime_json.value("moe_backend", state_.inference.moe_backend);
   state_.inference.attention_backend =

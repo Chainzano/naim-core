@@ -37,7 +37,10 @@ std::string DesiredStateSqliteCodec::SerializeInferenceSettings(
       {"enforce_eager", settings.enforce_eager},
       {"dtype", settings.dtype},
       {"quantization", settings.quantization},
+      {"quantization_config", settings.quantization_config},
       {"kv_cache_dtype", settings.kv_cache_dtype},
+      {"calculate_kv_scales", settings.calculate_kv_scales},
+      {"vllm_tuned_config_folder", settings.vllm_tuned_config_folder},
       {"moe_backend", settings.moe_backend},
       {"attention_backend", settings.attention_backend},
       {"gdn_prefill_backend", settings.gdn_prefill_backend},
@@ -317,7 +320,13 @@ InferenceRuntimeSettings DesiredStateSqliteCodec::DeserializeInferenceSettings(
   settings.enforce_eager = value.value("enforce_eager", settings.enforce_eager);
   settings.dtype = value.value("dtype", settings.dtype);
   settings.quantization = value.value("quantization", settings.quantization);
+  settings.quantization_config =
+      value.value("quantization_config", settings.quantization_config);
   settings.kv_cache_dtype = value.value("kv_cache_dtype", settings.kv_cache_dtype);
+  settings.calculate_kv_scales =
+      value.value("calculate_kv_scales", settings.calculate_kv_scales);
+  settings.vllm_tuned_config_folder =
+      value.value("vllm_tuned_config_folder", settings.vllm_tuned_config_folder);
   settings.moe_backend = value.value("moe_backend", settings.moe_backend);
   settings.attention_backend = value.value("attention_backend", settings.attention_backend);
   settings.gdn_prefill_backend = value.value("gdn_prefill_backend", settings.gdn_prefill_backend);

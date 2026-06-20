@@ -56,6 +56,24 @@ int hostd_desired_state_path_support_tests() {
   }
 
   {
+    bool rejected = false;
+    try {
+      auto state = BuildState();
+      state.disks.front().host_path =
+        "/var/lib/naim-node/runtime/var/lib/naim/storage/disks/plane-a/shared";
+      (void)support.RebaseStateForRuntimeRoot(
+        state,
+        "/var/lib/naim-node/runtime",
+        "/var/lib/naim-node/runtime");
+    } catch (const std::exception&) {
+      rejected = true;
+    }
+    Expect(
+      rejected,
+      "RebaseStateForRuntimeRoot should reject paths already under runtime_root");
+  }
+
+  {
     const auto control_path = support.ControlFilePathForNode(BuildState(), "node-a", "file.json");
     Expect(control_path.has_value(), "ControlFilePathForNode should resolve");
     Expect(
@@ -94,6 +112,7 @@ int hostd_desired_state_path_support_tests() {
   }
 
   std::cout << "ok: hostd-desired-state-path-support-rebase-state\n";
+  std::cout << "ok: hostd-desired-state-path-support-reject-double-runtime-root\n";
   std::cout << "ok: hostd-desired-state-path-support-control-file\n";
   std::cout << "ok: hostd-desired-state-path-support-runtime-status\n";
   std::cout << "ok: hostd-desired-state-path-support-shared-disk-path\n";

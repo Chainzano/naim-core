@@ -39,7 +39,9 @@
     "flashinfer_sampler": "disabled",
     "flashinfer_autotune": false,
     "quantization": "fp8",
-    "kv_cache_dtype": "fp8"
+    "kv_cache_dtype": "fp8",
+    "calculate_kv_scales": true,
+    "vllm_tuned_config_folder": "/naim/shared/control/maglev-service/vllm-tuned-configs"
   },
   "topology": {
     "nodes": [

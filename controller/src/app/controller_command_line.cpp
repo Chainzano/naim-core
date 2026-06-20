@@ -43,7 +43,7 @@ void ControllerCommandLine::PrintUsage(std::ostream& output) const {
       << "  naim-controller preview-bundle --bundle <dir> [--node <node-name>]\n"
       << "  naim-controller plan-bundle --bundle <dir> [--db <path>]\n"
       << "  naim-controller plan-host-ops --bundle <dir> [--db <path>] [--artifacts-root <path>] [--node <node-name>]\n"
-      << "  naim-controller apply-state-file --state <path> [--db <path>] [--artifacts-root <path>]\n"
+      << "  naim-controller apply-state-file --state <path> [--db <path>] [--artifacts-root <path>] [--managed-rollout]\n"
       << "  naim-controller apply-bundle --bundle <dir> [--db <path>] [--artifacts-root <path>]\n"
       << "  naim-controller import-bundle --bundle <dir> [--db <path>]\n"
       << "  naim-controller show-host-assignments [--db <path>] [--node <node-name>]\n"
@@ -199,6 +199,10 @@ std::optional<std::string> ControllerCommandLine::manifest() const {
   return FindOptionValue("--manifest");
 }
 
+bool ControllerCommandLine::managed_rollout() const {
+  return HasFlag("--managed-rollout");
+}
+
 std::optional<std::string> ControllerCommandLine::FindOptionValue(const char* name) const {
   for (std::size_t index = kFirstOptionIndex; index < args_.size(); ++index) {
     if (args_[index] == name && index + 1 < args_.size()) {
@@ -214,6 +218,15 @@ std::optional<int> ControllerCommandLine::FindIntOption(const char* name) const 
     return std::nullopt;
   }
   return std::stoi(*value);
+}
+
+bool ControllerCommandLine::HasFlag(const char* name) const {
+  for (std::size_t index = kFirstOptionIndex; index < args_.size(); ++index) {
+    if (args_[index] == name) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::string ControllerCommandLine::ReadTextFile(const std::string& path) {

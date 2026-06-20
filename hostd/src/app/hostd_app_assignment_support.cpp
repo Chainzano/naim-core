@@ -7,10 +7,47 @@
 #include <map>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 #include "naim/security/crypto_utils.h"
 
 namespace naim::hostd {
+
+namespace {
+
+std::filesystem::path ResolveHostdSelfUpdateComposeFile(
+    const nlohmann::json& payload,
+    const std::optional<std::string>& hostd_compose_file,
+    const std::filesystem::path& hostd_root) {
+  std::vector<std::filesystem::path> candidates;
+  if (payload.contains("compose_file_path") && payload.at("compose_file_path").is_string()) {
+    candidates.emplace_back(payload.at("compose_file_path").get<std::string>());
+  }
+  if (hostd_compose_file.has_value() && !hostd_compose_file->empty()) {
+    candidates.emplace_back(*hostd_compose_file);
+  }
+  candidates.emplace_back(hostd_root / "docker-compose.yml");
+  candidates.emplace_back(hostd_root / "docker-compose.yaml");
+  candidates.emplace_back(hostd_root / "hostd" / "docker-compose.yml");
+  candidates.emplace_back(hostd_root / "hostd" / "docker-compose.yaml");
+  candidates.emplace_back("/etc/naim/hostd/docker-compose.yml");
+  candidates.emplace_back("/etc/naim-node/hostd/docker-compose.yml");
+
+  std::string checked;
+  for (const auto& candidate : candidates) {
+    if (!checked.empty()) {
+      checked += ", ";
+    }
+    checked += candidate.string();
+    if (std::filesystem::exists(candidate)) {
+      return candidate;
+    }
+  }
+  throw std::runtime_error(
+      "hostd-self-update compose file does not exist; checked: " + checked);
+}
+
+}  // namespace
 
 HostdAppAssignmentSupport::HostdAppAssignmentSupport()
     : path_support_(),
@@ -164,6 +201,20 @@ void HostdAppAssignmentSupport::ApplyDesiredNodeState(
                 plane_name,
                 node_name));
       });
+}
+
+void HostdAppAssignmentSupport::AdoptDesiredNodeState(
+    const naim::DesiredState& desired_node_state,
+    const std::string& artifacts_root,
+    const std::optional<std::string>& runtime_root,
+    const std::string& state_root,
+    const std::optional<int>& desired_generation) const {
+  apply_support_.AdoptDesiredNodeState(
+      desired_node_state,
+      artifacts_root,
+      runtime_root,
+      state_root,
+      desired_generation);
 }
 
 void HostdAppAssignmentSupport::DownloadModelLibraryArtifacts(
@@ -628,6 +679,7 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
     const nlohmann::json& payload,
     const std::string& node_name,
     const std::optional<std::string>& host_private_key_path,
+    const std::optional<std::string>& hostd_compose_file,
     HostdBackend* backend,
     const std::optional<int>& assignment_id) const {
   if (backend == nullptr || !assignment_id.has_value()) {
@@ -649,13 +701,7 @@ void HostdAppAssignmentSupport::ExecuteHostSelfUpdate(
     throw std::runtime_error("failed to derive hostd root from host private key path");
   }
   const std::filesystem::path compose_file =
-      payload.contains("compose_file_path") && payload.at("compose_file_path").is_string()
-          ? std::filesystem::path(payload.at("compose_file_path").get<std::string>())
-          : hostd_root / "docker-compose.yml";
-  if (!std::filesystem::exists(compose_file)) {
-    throw std::runtime_error("hostd-self-update compose file does not exist: " +
-                             compose_file.string());
-  }
+      ResolveHostdSelfUpdateComposeFile(payload, hostd_compose_file, hostd_root);
 
   const std::filesystem::path registry_config_dir =
       payload.contains("registry_config_dir") && payload.at("registry_config_dir").is_string()

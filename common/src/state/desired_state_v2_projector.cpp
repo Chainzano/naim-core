@@ -375,8 +375,17 @@ void DesiredStateV2Projector::ProjectRuntime() {
   if (!state_.inference.quantization.empty()) {
     runtime["quantization"] = state_.inference.quantization;
   }
+  if (!state_.inference.quantization_config.empty()) {
+    runtime["quantization_config"] = state_.inference.quantization_config;
+  }
   if (state_.inference.kv_cache_dtype != "auto") {
     runtime["kv_cache_dtype"] = state_.inference.kv_cache_dtype;
+  }
+  if (state_.inference.calculate_kv_scales) {
+    runtime["calculate_kv_scales"] = true;
+  }
+  if (!state_.inference.vllm_tuned_config_folder.empty()) {
+    runtime["vllm_tuned_config_folder"] = state_.inference.vllm_tuned_config_folder;
   }
   if (state_.inference.moe_backend != "auto") {
     runtime["moe_backend"] = state_.inference.moe_backend;

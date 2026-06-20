@@ -17,7 +17,17 @@ void Expect(bool condition, const std::string& message) {
 int hostd_cli_request_resolution_support_tests() {
   naim::hostd::HostdCliRequestResolutionSupport support;
   naim::hostd::NaimNodeConfig node_config;
+  node_config.db_path = "/srv/naim/controller.sqlite";
+  node_config.artifacts_root = "/srv/naim/artifacts";
   node_config.storage_root = "/srv/naim";
+  node_config.runtime_root = "/srv/naim/runtime";
+  node_config.state_root = "/srv/naim/state";
+  node_config.compose_mode = "exec";
+  node_config.controller_url = "http://controller.internal:18080";
+  node_config.host_private_key = "/srv/naim/keys/hostd.key.b64";
+  node_config.controller_fingerprint = "sha256:configured";
+  node_config.onboarding_key = "configured-token";
+  node_config.hostd_compose_file = "/srv/naim/hostd/docker-compose.yml";
 
   {
     char command[] = "show-local-state";
@@ -136,9 +146,72 @@ int hostd_cli_request_resolution_support_tests() {
       request.onboarding_key.has_value() && *request.onboarding_key == "token",
       "onboarding key should be preserved");
     Expect(
-      request.compose_mode == naim::hostd::ComposeMode::Skip,
-      "compose mode should default to skip");
+      request.hostd_compose_file.has_value() &&
+        *request.hostd_compose_file == "/srv/naim/hostd/docker-compose.yml",
+      "hostd compose file should come from config");
+    Expect(
+      request.compose_mode == naim::hostd::ComposeMode::Exec,
+      "assignment compose mode should use config when no explicit compose mode is provided");
     std::cout << "ok: hostd-cli-request-resolution-assignment\n";
+  }
+
+  {
+    char command[] = "show-state-ops";
+    char* argv[] = {
+      command,
+      command,
+    };
+    const naim::hostd::HostdCommandLine command_line(2, argv);
+    const auto request =
+      support.ResolveStateOpsRequest(command_line, node_config, "configured-node");
+    Expect(request.common.node_name == "configured-node", "configured node should be preserved");
+    Expect(request.common.storage_root == "/srv/naim", "configured storage root should be used");
+    Expect(
+      request.common.runtime_root.has_value() &&
+        *request.common.runtime_root == "/srv/naim/runtime",
+      "configured runtime root should be used");
+    Expect(request.common.state_root == "/srv/naim/state", "configured state root should be used");
+    Expect(request.db_path == "/srv/naim/controller.sqlite", "configured db should be used");
+    Expect(request.artifacts_root == "/srv/naim/artifacts", "configured artifacts should be used");
+    Expect(
+      request.compose_mode == naim::hostd::ComposeMode::Exec,
+      "configured compose mode should be used");
+    std::cout << "ok: hostd-cli-request-resolution-config-defaults\n";
+  }
+
+  {
+    char command[] = "apply-next-assignment";
+    char* argv[] = {
+      command,
+      command,
+    };
+    const naim::hostd::HostdCommandLine command_line(2, argv);
+    const auto request =
+      support.ResolveAssignmentRequest(command_line, node_config, "configured-node");
+    Expect(
+      request.controller_url.has_value() &&
+        *request.controller_url == "http://controller.internal:18080",
+      "configured controller url should be used");
+    Expect(
+      request.host_private_key_path.has_value() &&
+        *request.host_private_key_path == "/srv/naim/keys/hostd.key.b64",
+      "configured host private key should be used");
+    Expect(
+      request.controller_fingerprint.has_value() &&
+        *request.controller_fingerprint == "sha256:configured",
+      "configured controller fingerprint should be used");
+    Expect(
+      request.onboarding_key.has_value() &&
+        *request.onboarding_key == "configured-token",
+      "configured onboarding key should be used");
+    Expect(
+      request.hostd_compose_file.has_value() &&
+        *request.hostd_compose_file == "/srv/naim/hostd/docker-compose.yml",
+      "configured hostd compose file should be used");
+    Expect(
+      request.compose_mode == naim::hostd::ComposeMode::Exec,
+      "configured assignment compose mode should be used");
+    std::cout << "ok: hostd-cli-request-resolution-assignment-config-defaults\n";
   }
 
   {

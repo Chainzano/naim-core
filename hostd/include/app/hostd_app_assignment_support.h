@@ -84,6 +84,12 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const std::optional<int>& desired_generation,
       const std::optional<int>& assignment_id,
       HostdBackend* backend) const override;
+  void AdoptDesiredNodeState(
+      const naim::DesiredState& desired_node_state,
+      const std::string& artifacts_root,
+      const std::optional<std::string>& runtime_root,
+      const std::string& state_root,
+      const std::optional<int>& desired_generation) const override;
   void DownloadModelLibraryArtifacts(
       const nlohmann::json& payload,
       const std::string& node_name,
@@ -119,6 +125,7 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const nlohmann::json& payload,
       const std::string& node_name,
       const std::optional<std::string>& host_private_key_path,
+      const std::optional<std::string>& hostd_compose_file,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const override;
   void ShowDemoOps(

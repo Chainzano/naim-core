@@ -458,6 +458,23 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   endif()
   FetchContent_MakeAvailable(llama_cpp)
 
+  # llama.cpp is an external dependency and should not inherit NAIM's C++23
+  # requirement. Current pinned llama.cpp T5 graph specializations are accepted
+  # by Apple clang under C++20 but rejected under C++23.
+  foreach(_naim_llama_cpp_target
+      llama
+      llama-common
+      llama-gguf
+      llama-llava
+      llama-minicpmv
+      llama-server)
+    if(TARGET ${_naim_llama_cpp_target})
+      set_property(TARGET ${_naim_llama_cpp_target} PROPERTY CXX_STANDARD 20)
+      set_property(TARGET ${_naim_llama_cpp_target} PROPERTY CXX_STANDARD_REQUIRED ON)
+      set_property(TARGET ${_naim_llama_cpp_target} PROPERTY CXX_EXTENSIONS OFF)
+    endif()
+  endforeach()
+
   if(NAIM_ENABLE_CUDA AND TARGET ggml-cuda AND CMAKE_GENERATOR STREQUAL "Ninja")
     if(NAIM_CUDA_NVCC_JOBS MATCHES "^[1-9][0-9]*$")
       set_property(GLOBAL APPEND PROPERTY JOB_POOLS "naim_cuda_pool=${NAIM_CUDA_NVCC_JOBS}")

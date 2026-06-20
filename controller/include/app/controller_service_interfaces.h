@@ -44,6 +44,11 @@ class IBundleCliService {
       const std::string& db_path,
       const std::string& state_path,
       const std::string& artifacts_root) const = 0;
+  virtual int ApplyStateFile(
+      const std::string& db_path,
+      const std::string& state_path,
+      const std::string& artifacts_root,
+      bool materialize_artifacts) const = 0;
   virtual int PlanHostOps(
       const std::string& db_path,
       const std::string& bundle_dir,

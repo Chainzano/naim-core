@@ -154,12 +154,39 @@ void HostdAssignmentService::ApplyStateOps(
   }
 }
 
+void HostdAssignmentService::AdoptStateOps(
+    const std::string& db_path,
+    const std::string& node_name,
+    const std::string& artifacts_root,
+    const std::string& storage_root,
+    const std::optional<std::string>& runtime_root,
+    const std::string& state_root) const {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const auto state = store.LoadDesiredState();
+  if (!state.has_value()) {
+    throw std::runtime_error("no desired state found in db '" + db_path + "'");
+  }
+  const auto desired_generation = store.LoadDesiredGeneration();
+  const naim::DesiredState rebased_full_state =
+      support_.RebaseStateForRuntimeRoot(*state, storage_root, runtime_root);
+  const naim::DesiredState desired_node_state =
+      naim::SliceDesiredStateForNode(rebased_full_state, node_name);
+  support_.AdoptDesiredNodeState(
+      desired_node_state,
+      artifacts_root,
+      runtime_root,
+      state_root,
+      desired_generation);
+}
+
 void HostdAssignmentService::ApplyNextAssignment(
     const std::optional<std::string>& db_path,
     const std::optional<std::string>& controller_url,
     const std::optional<std::string>& host_private_key_path,
     const std::optional<std::string>& controller_fingerprint,
     const std::optional<std::string>& onboarding_key,
+    const std::optional<std::string>& hostd_compose_file,
     const std::string& node_name,
     const std::string& storage_root,
     const std::optional<std::string>& runtime_root,
@@ -331,6 +358,7 @@ void HostdAssignmentService::ApplyNextAssignment(
           nlohmann::json::parse(assignment->desired_state_json),
           node_name,
           host_private_key_path,
+          hostd_compose_file,
           backend.get(),
           assignment->id);
       backend->TransitionClaimedHostAssignment(

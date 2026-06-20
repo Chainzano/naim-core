@@ -17,9 +17,11 @@
 #include "app/hostd_file_support.h"
 #include "app/hostd_runtime_telemetry_support.h"
 #include "naim/core/platform_compat.h"
+#include "naim/planning/compose_renderer.h"
+#include "naim/planning/planner.h"
+#include "naim/runtime/infer_runtime_config.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/state_json.h"
-#include "naim/planning/planner.h"
 
 #include <netdb.h>
 #include <sodium.h>
@@ -27,6 +29,46 @@
 namespace naim::hostd {
 
 namespace {
+
+std::string ReadTextFile(const std::filesystem::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input.is_open()) {
+    throw std::runtime_error("failed to open live file for adoption: " + path.string());
+  }
+  std::ostringstream buffer;
+  buffer << input.rdbuf();
+  return buffer.str();
+}
+
+std::string TrimTrailingWhitespace(std::string value) {
+  while (!value.empty() &&
+         std::isspace(static_cast<unsigned char>(value.back())) != 0) {
+    value.pop_back();
+  }
+  return value;
+}
+
+void RequireEquivalentJsonFile(
+    const std::filesystem::path& path,
+    const std::string& expected,
+    const std::string& label) {
+  const auto live_json = nlohmann::json::parse(ReadTextFile(path));
+  const auto expected_json = nlohmann::json::parse(expected);
+  if (live_json != expected_json) {
+    throw std::runtime_error(
+        "cannot adopt live state: " + label + " differs from desired at " + path.string());
+  }
+}
+
+void RequireEquivalentTextFile(
+    const std::filesystem::path& path,
+    const std::string& expected,
+    const std::string& label) {
+  if (TrimTrailingWhitespace(ReadTextFile(path)) != TrimTrailingWhitespace(expected)) {
+    throw std::runtime_error(
+        "cannot adopt live state: " + label + " differs from desired at " + path.string());
+  }
+}
 
 constexpr std::uintmax_t kAppModelChunkBytes = 512ULL * 1024ULL;
 constexpr std::uintmax_t kAppModelPeerChunkBytes = 64ULL * 1024ULL * 1024ULL;
@@ -1171,6 +1213,70 @@ HostdDesiredStateApplySupport::HostdDesiredStateApplySupport(
       local_state_repository_(local_state_repository),
       local_runtime_state_support_(local_runtime_state_support),
       bootstrap_model_support_(bootstrap_model_support) {}
+
+void HostdDesiredStateApplySupport::AdoptDesiredNodeState(
+    const naim::DesiredState& desired_node_state,
+    const std::string& artifacts_root,
+    const std::optional<std::string>& runtime_root,
+    const std::string& state_root,
+    const std::optional<int>& desired_generation) const {
+  const std::string node_name =
+      local_state_repository_.RequireSingleNodeName(desired_node_state);
+  const std::string& plane_name = desired_node_state.plane_name;
+  const auto compose_plan = RequireNodeComposePlan(desired_node_state, node_name);
+  const std::filesystem::path compose_path =
+      std::filesystem::path(artifacts_root) / plane_name / node_name / "docker-compose.yml";
+
+  std::cout << "hostd adopt-state-ops\n";
+  std::cout << "artifacts_root=" << artifacts_root << "\n";
+  if (runtime_root.has_value()) {
+    std::cout << "runtime_root=" << *runtime_root << "\n";
+  }
+  std::cout << "compose=" << compose_path.string() << "\n";
+
+  ValidateDesiredNodeStateForCurrentHost(desired_node_state, ComposeMode::Skip);
+  RequireEquivalentTextFile(
+      compose_path,
+      naim::RenderComposeYaml(compose_plan),
+      "docker compose artifact");
+
+  for (const auto& instance : desired_node_state.instances) {
+    if (instance.role != naim::InstanceRole::Infer) {
+      continue;
+    }
+    const auto runtime_config_path =
+        path_support_.ControlFilePathForNode(
+            desired_node_state,
+            node_name,
+            naim::InferRuntimeConfigRelativePath(instance.name));
+    if (!runtime_config_path.has_value()) {
+      throw std::runtime_error(
+          "cannot adopt live state: failed to resolve infer runtime config path");
+    }
+    std::cout << "infer_runtime_config=" << *runtime_config_path << "\n";
+    RequireEquivalentJsonFile(
+        *runtime_config_path,
+        naim::RenderInferRuntimeConfigJsonForInstance(desired_node_state, instance.name),
+        "infer runtime config");
+  }
+
+  local_state_repository_.SaveLocalAppliedState(
+      state_root,
+      node_name,
+      desired_node_state,
+      plane_name);
+  if (desired_generation.has_value()) {
+    local_state_repository_.SaveLocalAppliedGeneration(
+        state_root,
+        node_name,
+        *desired_generation,
+        plane_name);
+  }
+  local_state_repository_.RewriteAggregateLocalState(state_root, node_name);
+  local_state_repository_.RewriteAggregateLocalGeneration(state_root, node_name);
+  std::cout << "adopted live state for node=" << node_name
+            << " plane=" << plane_name << "\n";
+}
 
 void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
     const naim::DesiredState& desired_node_state,
