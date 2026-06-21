@@ -36,12 +36,17 @@ set(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE
     ""
     CACHE STRING "Optional override for the CUDA Voice Maker dependency base image")
 set(NAIM_VOICE_MAKER_CUDA_AMD64_DEPS_BASE_IMAGE
-    "registry.example.org/naim/voice-maker@sha256:09076093b6d5b1dc3a90bcf962c4d67921050ba8db76aa7698303e80b76f35a4"
-    CACHE STRING "CUDA Voice Maker dependency base image used for x86_64 builds")
+    ""
+    CACHE STRING "Optional prebuilt CUDA Voice Maker dependency base image used for x86_64 builds")
 if(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE STREQUAL "pytorch/pytorch:2.9.0-cuda12.8-cudnn9-runtime")
   set(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE
       ""
       CACHE STRING "Optional override for the CUDA Voice Maker dependency base image" FORCE)
+endif()
+if(NAIM_VOICE_MAKER_CUDA_AMD64_DEPS_BASE_IMAGE STREQUAL "registry.example.org/naim/voice-maker@sha256:09076093b6d5b1dc3a90bcf962c4d67921050ba8db76aa7698303e80b76f35a4")
+  set(NAIM_VOICE_MAKER_CUDA_AMD64_DEPS_BASE_IMAGE
+      ""
+      CACHE STRING "Optional prebuilt CUDA Voice Maker dependency base image used for x86_64 builds" FORCE)
 endif()
 set(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES
     "torch==2.10.0+rocm7.1 torchaudio==2.10.0+rocm7.1"
@@ -341,20 +346,24 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     naim_is_amd64(_naim_voice_maker_amd64)
     if(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE)
       set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE}")
-    elseif(_naim_voice_maker_amd64)
+    elseif(_naim_voice_maker_amd64 AND NAIM_VOICE_MAKER_CUDA_AMD64_DEPS_BASE_IMAGE)
       set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${NAIM_VOICE_MAKER_CUDA_AMD64_DEPS_BASE_IMAGE}")
     else()
       set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
     endif()
     set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "cuda")
-    if(NOT _naim_voice_maker_amd64 AND NOT NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES)
+    set(_naim_voice_maker_cuda_deps_preloaded OFF)
+    if(_naim_voice_maker_amd64 AND NOT NAIM_VOICE_MAKER_DEPS_BASE_IMAGE STREQUAL DOCKER_BASE_IMAGE)
+      set(_naim_voice_maker_cuda_deps_preloaded ON)
+    endif()
+    if(NOT _naim_voice_maker_cuda_deps_preloaded AND NOT NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES)
       set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
           "torch==2.11.0+cu128 torchaudio==2.11.0+cu128")
       set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
           "--index-url https://download.pytorch.org/whl/cu128")
     endif()
     if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES)
-      if(_naim_voice_maker_amd64)
+      if(_naim_voice_maker_cuda_deps_preloaded)
         set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
             "python3 -m pip install --break-system-packages --prefer-binary --no-deps ${NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS}")
       else()
@@ -365,7 +374,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
       set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
           "python3 -c \"import torch, torchaudio; print('Voice Maker torch', torch.__version__, 'torchaudio', torchaudio.__version__)\"")
     endif()
-    if(_naim_voice_maker_amd64)
+    if(_naim_voice_maker_cuda_deps_preloaded)
       set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND
           "command -v python3 && command -v git && python3 -c \"import ctypes.util; assert ctypes.util.find_library('sndfile'), 'libsndfile is required'\"")
       set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
