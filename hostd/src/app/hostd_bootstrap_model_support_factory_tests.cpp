@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -318,7 +319,9 @@ int hostd_bootstrap_model_support_factory_tests() {
     reporting_support);
 
   const fs::path temp_root =
-    fs::temp_directory_path() / "naim-hostd-bootstrap-model-support-factory-tests";
+    fs::temp_directory_path() /
+    ("naim-hostd-bootstrap-model-support-factory-tests-" +
+     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   std::error_code cleanup_error;
   fs::remove_all(temp_root, cleanup_error);
   fs::create_directories(temp_root / "shared");

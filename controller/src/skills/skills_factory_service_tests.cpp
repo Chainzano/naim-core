@@ -1,3 +1,4 @@
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -97,8 +98,9 @@ json FindSkillById(const json& skills, const std::string& skill_id) {
 
 int skills_factory_service_tests() {
 
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
   const fs::path temp_root =
-    fs::temp_directory_path() / "naim-skills-factory-service-tests";
+    fs::temp_directory_path() / ("naim-skills-factory-service-tests-" + std::to_string(suffix));
   std::error_code error;
   fs::remove_all(temp_root, error);
   fs::create_directories(temp_root);

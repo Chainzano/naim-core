@@ -2,6 +2,7 @@
 #include <iostream>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cctype>
 #include <map>
 #include <mutex>
@@ -1506,8 +1507,9 @@ const json& BrowsingSummary(
 }
 
 std::string MakeTempDbPath() {
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
   const auto root =
-    fs::temp_directory_path() / "naim-plane-skills-service-tests";
+    fs::temp_directory_path() / ("naim-plane-skills-service-tests-" + std::to_string(suffix));
   fs::create_directories(root);
   return (root / "controller.sqlite").string();
 }

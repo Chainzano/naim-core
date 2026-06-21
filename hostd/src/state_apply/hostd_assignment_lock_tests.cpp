@@ -3,6 +3,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <optional>
@@ -37,7 +38,9 @@ bool ChildCanAcquire(const std::string& root, const std::string& node) {
 }  // namespace
 
 int hostd_assignment_lock_tests() {
-  const fs::path root = fs::temp_directory_path() / "naim-hostd-assignment-lock-tests";
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root =
+    fs::temp_directory_path() / ("naim-hostd-assignment-lock-tests-" + std::to_string(suffix));
   std::error_code error;
   fs::remove_all(root, error);
   fs::create_directories(root);

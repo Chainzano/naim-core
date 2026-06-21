@@ -1,3 +1,4 @@
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -80,8 +81,9 @@ naim::DesiredState BuildRenderedState(int max_num_seqs, bool enable_knowledge_sk
 }  // namespace
 
 int bundle_cli_service_tests() {
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
   const fs::path temp_root =
-    fs::temp_directory_path() / "naim-bundle-cli-service-tests";
+    fs::temp_directory_path() / ("naim-bundle-cli-service-tests-" + std::to_string(suffix));
   const fs::path db_path = temp_root / "controller.sqlite";
   const fs::path artifacts_root = temp_root / "artifacts";
   std::error_code error;

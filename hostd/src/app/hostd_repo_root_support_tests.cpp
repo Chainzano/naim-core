@@ -1,3 +1,4 @@
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -47,7 +48,9 @@ naim::DesiredState BuildDesiredState(const std::string& plane_name) {
 int hostd_repo_root_support_tests() {
   namespace fs = std::filesystem;
   const fs::path temp_root =
-    fs::temp_directory_path() / "naim-hostd-repo-root-support-tests";
+    fs::temp_directory_path() /
+    ("naim-hostd-repo-root-support-tests-" +
+     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   std::error_code cleanup_error;
   fs::remove_all(temp_root, cleanup_error);
 

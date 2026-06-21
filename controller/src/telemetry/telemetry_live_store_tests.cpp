@@ -617,7 +617,8 @@ void TestStreamMetricsAndOpenMetrics() {
   auto& store = naim::controller::TelemetryLiveStore::Instance();
   store.ResetForTests();
   const auto replay_db_path =
-      (std::filesystem::temp_directory_path() / "naim-telemetry-replay-health-test.sqlite").string();
+      (std::filesystem::temp_directory_path() /
+       ("naim-telemetry-replay-health-test-" + std::to_string(CurrentMillis()) + ".sqlite")).string();
   store.ConfigurePersistence(replay_db_path);
   Expect(store.Upsert(MakeFrame("node-replay", "plane-replay", CurrentMillis())), "replay frame");
   store.RecordStreamReplayRequired("live");

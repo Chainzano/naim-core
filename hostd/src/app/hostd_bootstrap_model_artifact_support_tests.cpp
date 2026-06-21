@@ -1,3 +1,4 @@
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -62,7 +63,9 @@ int hostd_bootstrap_model_artifact_support_tests() {
 
   {
     const fs::path temp_root =
-      fs::temp_directory_path() / "naim-hostd-bootstrap-model-artifact-support-tests";
+      fs::temp_directory_path() /
+      ("naim-hostd-bootstrap-model-artifact-support-tests-" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::error_code cleanup_error;
     fs::remove_all(temp_root, cleanup_error);
     fs::create_directories(temp_root / "hf-model");

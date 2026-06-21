@@ -1,3 +1,4 @@
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <optional>
@@ -169,7 +170,9 @@ naim::controller::PlaneService BuildPlaneService(
 }  // namespace
 
 int plane_deletion_support_tests() {
-  const fs::path db_path = fs::temp_directory_path() / "naim-plane-deletion-tests.sqlite";
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path db_path =
+    fs::temp_directory_path() / ("naim-plane-deletion-tests-" + std::to_string(suffix) + ".sqlite");
   std::error_code error;
   fs::remove(db_path, error);
 

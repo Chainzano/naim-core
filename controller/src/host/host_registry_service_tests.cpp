@@ -1,3 +1,4 @@
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -25,7 +26,9 @@ void Expect(bool condition, const std::string& message) {
 }
 
 std::string MakeTempDbPath(const std::string& test_name) {
-  const fs::path root = fs::temp_directory_path() / "naim-host-registry-tests" / test_name;
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root =
+    fs::temp_directory_path() / ("naim-host-registry-tests-" + std::to_string(suffix)) / test_name;
   std::error_code error;
   fs::remove_all(root, error);
   fs::create_directories(root);
@@ -447,7 +450,10 @@ void TestResetOnboardingRejectsActiveAssignments() {
 void TestStartManagedReleaseRollout() {
   const std::string db_path = MakeTempDbPath("start-managed-release-rollout");
   const fs::path manifest_path =
-      fs::temp_directory_path() / "naim-host-registry-tests" / "notify-release-manifest.json";
+      fs::temp_directory_path() /
+      ("naim-host-registry-tests-" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())) /
+      "notify-release-manifest.json";
   fs::create_directories(manifest_path.parent_path());
   {
     std::ofstream out(manifest_path);

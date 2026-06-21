@@ -1,3 +1,4 @@
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -61,7 +62,10 @@ int hostd_post_deploy_support_tests() {
 
     {
       namespace fs = std::filesystem;
-      const fs::path temp_root = fs::temp_directory_path() / "naim-hostd-post-deploy-tests";
+      const fs::path temp_root =
+        fs::temp_directory_path() /
+        ("naim-hostd-post-deploy-tests-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
       std::error_code cleanup_error;
       fs::remove_all(temp_root, cleanup_error);
       const fs::path artifacts_root = temp_root / "artifacts";

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -306,7 +307,9 @@ naim::controller::DashboardService MakeDashboardService() {
 }
 
 std::string MakeTempDbPath(const std::string& test_name) {
-  const fs::path root = fs::temp_directory_path() / "naim-dashboard-service-tests" / test_name;
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root =
+    fs::temp_directory_path() / ("naim-dashboard-service-tests-" + std::to_string(suffix)) / test_name;
   std::error_code error;
   fs::remove_all(root, error);
   fs::create_directories(root);
@@ -407,7 +410,10 @@ void TestHealthySelfServicesPayload() {
   HealthProbeTestServer web_ui_server(
     json{{"service", "naim-controller"}, {"status", "ok"}});
   const fs::path web_ui_root =
-    fs::temp_directory_path() / "naim-dashboard-service-tests" / "healthy-web-ui";
+    fs::temp_directory_path() /
+    ("naim-dashboard-service-tests-" +
+     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())) /
+    "healthy-web-ui";
   WriteWebUiState(web_ui_root, ParseControllerEndpointTarget(web_ui_server.url()).port, true, true, "running");
 
   ScopedEnvVar admin_upstream("NAIM_CONTROLLER_ADMIN_UPSTREAM", std::nullopt);
@@ -476,7 +482,10 @@ void TestWebUiMissingStateCritical() {
   SeedHostRecord(store, "local-hostd", "registered", "connected", now, now);
 
   const fs::path missing_root =
-    fs::temp_directory_path() / "naim-dashboard-service-tests" / "missing-web-ui";
+    fs::temp_directory_path() /
+    ("naim-dashboard-service-tests-" +
+     std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())) /
+    "missing-web-ui";
   std::error_code error;
   fs::remove_all(missing_root, error);
 
