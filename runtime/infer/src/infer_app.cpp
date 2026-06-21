@@ -94,6 +94,11 @@ std::string Lowercase(std::string value);
 
 void SendResponse(int client_fd, const SimpleResponse& response);
 
+bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
+  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
+         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
+}
+
 [[noreturn]] void Throw(const std::string& message) {
   throw std::runtime_error(message);
 }
@@ -599,6 +604,11 @@ naim::RuntimeStatus BuildRuntimeStatus(
       active_model.value("active_cache_type_k", std::string{});
   status.active_cache_type_v =
       active_model.value("active_cache_type_v", std::string{});
+  if (config.runtime_engine == "vllm" && status.turboquant_enabled &&
+      IsVllmTurboQuantKvCacheDtype(config.kv_cache_dtype)) {
+    status.active_cache_type_k = config.kv_cache_dtype;
+    status.active_cache_type_v = config.kv_cache_dtype;
+  }
   status.cached_local_model_path =
       active_model.value(
           "cached_runtime_model_path",

@@ -18,6 +18,7 @@ bool FieldEnabledByDefault(const nlohmann::json& service_json, bool default_valu
 
 constexpr std::string_view kTurboQuantDefaultCacheTypeK = "turbo4";
 constexpr std::string_view kTurboQuantDefaultCacheTypeV = "turbo4";
+constexpr std::string_view kVllmTurboQuantDefaultKvCacheDtype = "turboquant_k8v4";
 
 bool IsSupportedTurboQuantCacheType(const std::string& value) {
   static const std::set<std::string> kSupportedTypes = {
@@ -51,8 +52,17 @@ bool IsSupportedVllmKvCacheDtype(const std::string& value) {
       "fp8",
       "fp8_e4m3",
       "fp8_e5m2",
+      "turboquant_3bit_nc",
+      "turboquant_4bit_nc",
+      "turboquant_k3v4_nc",
+      "turboquant_k8v4",
   };
   return kSupportedTypes.find(value) != kSupportedTypes.end();
+}
+
+bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
+  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
+         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
 }
 
 bool IsSupportedVllmQuantization(const std::string& value) {
@@ -815,7 +825,8 @@ void DesiredStateV2Validator::ValidateRuntime() const {
     }
     if (!IsSupportedVllmKvCacheDtype(runtime.at("kv_cache_dtype").get<std::string>())) {
       throw std::runtime_error(
-          "desired-state v2 runtime.kv_cache_dtype must be auto, fp8, fp8_e4m3, or fp8_e5m2");
+          "desired-state v2 runtime.kv_cache_dtype must be auto, fp8, fp8_e4m3, fp8_e5m2, "
+          "turboquant_3bit_nc, turboquant_4bit_nc, turboquant_k3v4_nc, or turboquant_k8v4");
     }
   }
   if (runtime.contains("calculate_kv_scales")) {
@@ -859,7 +870,23 @@ void DesiredStateV2Validator::ValidateRuntime() const {
         runtime.contains("vllm_fp8_scale_artifact") &&
         runtime.at("vllm_fp8_scale_artifact").is_string() &&
         !runtime.at("vllm_fp8_scale_artifact").get<std::string>().empty();
-    if (policy == "required" && !has_artifact) {
+    const bool explicit_turboquant_kv =
+        runtime.contains("kv_cache_dtype") &&
+        runtime.at("kv_cache_dtype").is_string() &&
+        IsVllmTurboQuantKvCacheDtype(runtime.at("kv_cache_dtype").get<std::string>());
+    const bool implicit_vllm_turboquant_kv =
+        engine == "vllm" &&
+        value_.contains("features") &&
+        value_.at("features").is_object() &&
+        value_.at("features").contains("turboquant") &&
+        value_.at("features").at("turboquant").is_object() &&
+        value_.at("features").at("turboquant").value("enabled", false) &&
+        (!runtime.contains("kv_cache_dtype") ||
+         runtime.at("kv_cache_dtype").get<std::string>() == "auto" ||
+         runtime.at("kv_cache_dtype").get<std::string>() ==
+             std::string(kVllmTurboQuantDefaultKvCacheDtype));
+    if (policy == "required" && !has_artifact &&
+        !explicit_turboquant_kv && !implicit_vllm_turboquant_kv) {
       throw std::runtime_error(
           "desired-state v2 runtime.vllm_fp8_scale_policy=required needs vllm_fp8_scale_artifact");
     }

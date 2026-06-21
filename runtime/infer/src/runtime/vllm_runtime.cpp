@@ -108,6 +108,11 @@ std::string ShellJoin(const std::vector<std::string>& args) {
   return command;
 }
 
+bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
+  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
+         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
+}
+
 }  // namespace
 
 VllmRuntime::VllmRuntime(
@@ -129,7 +134,9 @@ int VllmRuntime::Run() {
   const std::string model_ref = ResolveModelRef();
   std::filesystem::create_directories(cache_root);
 
+  const bool use_turboquant_kv_cache = IsVllmTurboQuantKvCacheDtype(config_.kv_cache_dtype);
   const bool use_fp8_scale_artifact =
+      !use_turboquant_kv_cache &&
       config_.vllm_fp8_scale_policy != "disabled" &&
       !config_.vllm_fp8_scale_artifact.empty();
   std::vector<std::string> args = {"python3"};
@@ -172,7 +179,10 @@ int VllmRuntime::Run() {
   if (config_.kv_cache_dtype != "auto") {
     AppendArg(&args, "--kv-cache-dtype", config_.kv_cache_dtype);
   }
-  AppendFlag(&args, "--calculate-kv-scales", config_.calculate_kv_scales && !use_fp8_scale_artifact);
+  AppendFlag(
+      &args,
+      "--calculate-kv-scales",
+      config_.calculate_kv_scales && !use_fp8_scale_artifact && !use_turboquant_kv_cache);
   if (config_.moe_backend != "auto") {
     AppendArg(&args, "--moe-backend", config_.moe_backend);
   }

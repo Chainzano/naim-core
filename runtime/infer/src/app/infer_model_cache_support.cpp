@@ -219,7 +219,8 @@ void SwitchModel(
       args.served_model_name.empty() ? SafeServedModelName(args.model_id) : args.served_model_name;
   const json current_active_model = LoadActiveModel(config);
   std::vector<std::string> llama_args = profile.llama_args;
-  if (current_active_model.value("turboquant_enabled", false)) {
+  if (config.runtime_engine == "llama.cpp" &&
+      current_active_model.value("turboquant_enabled", false)) {
     const std::string cache_type_k =
         current_active_model.value("active_cache_type_k", std::string{});
     const std::string cache_type_v =

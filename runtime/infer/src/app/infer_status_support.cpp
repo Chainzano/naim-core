@@ -132,9 +132,30 @@ std::optional<std::string> CaptureCommandOutput(const std::string& command) {
   return output;
 }
 
+bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
+  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
+         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
+}
+
 std::optional<std::string> ValidateTurboQuantSupport(const RuntimeConfig& config) {
   const json active_model = LoadActiveModel(config);
   if (!active_model.value("turboquant_enabled", false)) {
+    return std::nullopt;
+  }
+  if (config.runtime_engine == "vllm") {
+    if (!IsVllmTurboQuantKvCacheDtype(config.kv_cache_dtype)) {
+      return "vLLM TurboQuant requires runtime.kv_cache_dtype=turboquant_*; got '" +
+             config.kv_cache_dtype + "'";
+    }
+    const auto help_output =
+        CaptureCommandOutput("python3 -m vllm.entrypoints.openai.api_server --help 2>&1");
+    if (!help_output.has_value()) {
+      return "failed to inspect vLLM api_server help";
+    }
+    if (!StringContains(*help_output, config.kv_cache_dtype)) {
+      return "vLLM help does not mention requested KV cache dtype '" +
+             config.kv_cache_dtype + "'";
+    }
     return std::nullopt;
   }
   if (config.runtime_engine != "llama.cpp") {
@@ -253,6 +274,11 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.turboquant_enabled = active_model.value("turboquant_enabled", false);
   status.active_cache_type_k = active_model.value("active_cache_type_k", std::string{});
   status.active_cache_type_v = active_model.value("active_cache_type_v", std::string{});
+  if (config.runtime_engine == "vllm" && status.turboquant_enabled &&
+      IsVllmTurboQuantKvCacheDtype(config.kv_cache_dtype)) {
+    status.active_cache_type_k = config.kv_cache_dtype;
+    status.active_cache_type_v = config.kv_cache_dtype;
+  }
   status.cached_local_model_path = active_model.value(
       "cached_runtime_model_path",
       active_model.value("cached_local_model_path", std::string{}));
@@ -637,9 +663,14 @@ int RunDoctor(const RuntimeConfig& config, const std::string& checks) {
     } else {
       const json active_model = LoadActiveModel(config);
       if (active_model.value("turboquant_enabled", false)) {
-        std::cout << "  turboquant: OK ("
-                  << active_model.value("active_cache_type_k", std::string{"(empty)"}) << "/"
-                  << active_model.value("active_cache_type_v", std::string{"(empty)"}) << ")\n";
+        if (config.runtime_engine == "vllm" &&
+            IsVllmTurboQuantKvCacheDtype(config.kv_cache_dtype)) {
+          std::cout << "  turboquant: OK (" << config.kv_cache_dtype << ")\n";
+        } else {
+          std::cout << "  turboquant: OK ("
+                    << active_model.value("active_cache_type_k", std::string{"(empty)"}) << "/"
+                    << active_model.value("active_cache_type_v", std::string{"(empty)"}) << ")\n";
+        }
       }
     }
   }
