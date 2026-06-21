@@ -297,7 +297,7 @@ int desired_state_v2_validator_tests() {
             {"workers", 2},
             {"tensor_parallel_size", 2},
             {"moe_backend", "triton"},
-            {"attention_backend", "TRITON_ATTN"},
+            {"attention_backend", "auto"},
             {"gdn_prefill_backend", "triton"},
             {"flashinfer_sampler", "disabled"},
             {"flashinfer_autotune", false},
@@ -358,8 +358,8 @@ int desired_state_v2_validator_tests() {
       Expect(runtime_config.at("inference").at("moe_backend").get<std::string>() == "triton",
              "vllm-turboquant: runtime config should keep MoE backend");
       Expect(runtime_config.at("inference").at("attention_backend").get<std::string>() ==
-                 "TRITON_ATTN",
-             "vllm-turboquant: runtime config should keep attention backend");
+                 "auto",
+             "vllm-turboquant: runtime config should keep auto attention backend");
       Expect(runtime_config.at("inference").at("gdn_prefill_backend").get<std::string>() ==
                  "triton",
              "vllm-turboquant: runtime config should keep GDN prefill backend");
