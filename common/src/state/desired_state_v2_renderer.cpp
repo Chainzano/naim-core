@@ -710,6 +710,10 @@ void DesiredStateV2Renderer::RenderRuntime() {
       runtime_json.value("kv_cache_dtype", state_.inference.kv_cache_dtype);
   state_.inference.calculate_kv_scales =
       runtime_json.value("calculate_kv_scales", state_.inference.calculate_kv_scales);
+  state_.inference.vllm_fp8_scale_artifact =
+      runtime_json.value("vllm_fp8_scale_artifact", state_.inference.vllm_fp8_scale_artifact);
+  state_.inference.vllm_fp8_scale_policy =
+      runtime_json.value("vllm_fp8_scale_policy", state_.inference.vllm_fp8_scale_policy);
   state_.inference.vllm_tuned_config_folder =
       runtime_json.value("vllm_tuned_config_folder", state_.inference.vllm_tuned_config_folder);
   state_.inference.moe_backend =
@@ -2326,6 +2330,9 @@ void DesiredStateV2Renderer::NormalizeInferenceSettings() {
   }
   if (settings.quantization == "auto") {
     settings.quantization.clear();
+  }
+  if (settings.vllm_fp8_scale_policy.empty()) {
+    settings.vllm_fp8_scale_policy = "disabled";
   }
   if (settings.data_parallel_mode.empty()) {
     settings.data_parallel_mode = kDataParallelModeOff;

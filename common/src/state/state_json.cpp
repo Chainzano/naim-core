@@ -72,6 +72,9 @@ void NormalizeInferenceSettings(InferenceRuntimeSettings* settings) {
   if (settings->llama_ctx_size <= 0) {
     settings->llama_ctx_size = settings->max_model_len;
   }
+  if (settings->vllm_fp8_scale_policy.empty()) {
+    settings->vllm_fp8_scale_policy = "disabled";
+  }
 }
 
 std::string ResolvePlacementTargetAliasValue(
@@ -262,6 +265,8 @@ json DesiredStateToJson(const DesiredState& state) {
            {"quantization_config", state.inference.quantization_config},
            {"kv_cache_dtype", state.inference.kv_cache_dtype},
            {"calculate_kv_scales", state.inference.calculate_kv_scales},
+           {"vllm_fp8_scale_artifact", state.inference.vllm_fp8_scale_artifact},
+           {"vllm_fp8_scale_policy", state.inference.vllm_fp8_scale_policy},
            {"vllm_tuned_config_folder", state.inference.vllm_tuned_config_folder},
            {"moe_backend", state.inference.moe_backend},
            {"attention_backend", state.inference.attention_backend},
@@ -582,6 +587,10 @@ DesiredState DesiredStateFromJson(const json& value) {
         inference.value("kv_cache_dtype", state.inference.kv_cache_dtype);
     state.inference.calculate_kv_scales =
         inference.value("calculate_kv_scales", state.inference.calculate_kv_scales);
+    state.inference.vllm_fp8_scale_artifact =
+        inference.value("vllm_fp8_scale_artifact", state.inference.vllm_fp8_scale_artifact);
+    state.inference.vllm_fp8_scale_policy =
+        inference.value("vllm_fp8_scale_policy", state.inference.vllm_fp8_scale_policy);
     state.inference.vllm_tuned_config_folder =
         inference.value("vllm_tuned_config_folder", state.inference.vllm_tuned_config_folder);
     state.inference.moe_backend =

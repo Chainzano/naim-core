@@ -17,8 +17,12 @@ struct InferCommandLineOptions {
   std::string model_id;
   std::string served_model_name;
   std::string backend = "auto";
+  std::string output_dir;
+  std::string batch_sizes;
   int tp = 1;
   int pp = 1;
+  int warmup = 0;
+  int iterations = 0;
   double gpu_memory_utilization = 0.9;
   bool apply = false;
   std::string probe_url;

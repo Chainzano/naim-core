@@ -40,6 +40,8 @@ std::string DesiredStateSqliteCodec::SerializeInferenceSettings(
       {"quantization_config", settings.quantization_config},
       {"kv_cache_dtype", settings.kv_cache_dtype},
       {"calculate_kv_scales", settings.calculate_kv_scales},
+      {"vllm_fp8_scale_artifact", settings.vllm_fp8_scale_artifact},
+      {"vllm_fp8_scale_policy", settings.vllm_fp8_scale_policy},
       {"vllm_tuned_config_folder", settings.vllm_tuned_config_folder},
       {"moe_backend", settings.moe_backend},
       {"attention_backend", settings.attention_backend},
@@ -325,6 +327,13 @@ InferenceRuntimeSettings DesiredStateSqliteCodec::DeserializeInferenceSettings(
   settings.kv_cache_dtype = value.value("kv_cache_dtype", settings.kv_cache_dtype);
   settings.calculate_kv_scales =
       value.value("calculate_kv_scales", settings.calculate_kv_scales);
+  settings.vllm_fp8_scale_artifact =
+      value.value("vllm_fp8_scale_artifact", settings.vllm_fp8_scale_artifact);
+  settings.vllm_fp8_scale_policy =
+      value.value("vllm_fp8_scale_policy", settings.vllm_fp8_scale_policy);
+  if (settings.vllm_fp8_scale_policy.empty()) {
+    settings.vllm_fp8_scale_policy = "disabled";
+  }
   settings.vllm_tuned_config_folder =
       value.value("vllm_tuned_config_folder", settings.vllm_tuned_config_folder);
   settings.moe_backend = value.value("moe_backend", settings.moe_backend);

@@ -377,6 +377,8 @@ std::string RenderInferRuntimeConfigJsonForInstance(
            {"quantization_config", state.inference.quantization_config},
            {"kv_cache_dtype", state.inference.kv_cache_dtype},
            {"calculate_kv_scales", state.inference.calculate_kv_scales},
+           {"vllm_fp8_scale_artifact", state.inference.vllm_fp8_scale_artifact},
+           {"vllm_fp8_scale_policy", state.inference.vllm_fp8_scale_policy},
            {"vllm_tuned_config_folder", state.inference.vllm_tuned_config_folder},
            {"moe_backend", state.inference.moe_backend},
            {"attention_backend", state.inference.attention_backend},

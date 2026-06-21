@@ -52,6 +52,7 @@ void InferCommandLine::PrintUsage() const {
       << "  naim-inferctl preload-model [--config <path>] --alias <name> --source-model-id <id> --local-model-path <path> [--runtime-model-path <path>] [--apply]\n"
       << "  naim-inferctl cache-status [--config <path>] --alias <name> --local-model-path <path>\n"
       << "  naim-inferctl switch-model [--config <path>] --model-id <id> [--served-model-name <name>] [--tp <n>] [--pp <n>] [--gpu-memory-utilization <0-1>] [--runtime-profile <name>] [--apply]\n"
+      << "  naim-inferctl tune-vllm-moe-config [--config <path>] [--output-dir <path>] [--local-model-path <path>] [--batch-sizes <csv>] [--warmup <n>] [--iterations <n>]\n"
       << "  naim-inferctl gateway-plan [--config <path>] [--apply]\n"
       << "  naim-inferctl gateway-status [--config <path>]\n"
       << "  naim-inferctl status [--config <path>] [--apply]\n"
@@ -74,6 +75,10 @@ InferCommandLineOptions InferCommandLine::Parse(int argc, char** argv) const {
 
   InferCommandLineOptions options;
   options.command = argv[1];
+  if (options.command == "-h" || options.command == "--help") {
+    PrintUsage();
+    std::exit(0);
+  }
   options.config_path = DefaultConfigPath();
   options.profiles_path = DefaultProfilesPath();
   if (const char* backend = std::getenv("NAIM_INFER_RUNTIME_BACKEND")) {
@@ -129,6 +134,14 @@ InferCommandLineOptions InferCommandLine::Parse(int argc, char** argv) const {
       options.gpu_memory_utilization = std::stod(need_value("--gpu-memory-utilization"));
     } else if (option == "--backend") {
       options.backend = need_value("--backend");
+    } else if (option == "--output-dir") {
+      options.output_dir = need_value("--output-dir");
+    } else if (option == "--batch-sizes") {
+      options.batch_sizes = need_value("--batch-sizes");
+    } else if (option == "--warmup") {
+      options.warmup = std::stoi(need_value("--warmup"));
+    } else if (option == "--iterations") {
+      options.iterations = std::stoi(need_value("--iterations"));
     } else if (option == "--apply") {
       options.apply = true;
     } else if (option == "-h" || option == "--help") {

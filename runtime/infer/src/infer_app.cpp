@@ -325,6 +325,10 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
       inference.value("kv_cache_dtype", config.kv_cache_dtype);
   config.calculate_kv_scales =
       inference.value("calculate_kv_scales", config.calculate_kv_scales);
+  config.vllm_fp8_scale_artifact =
+      ExpandUserPath(inference.value("vllm_fp8_scale_artifact", config.vllm_fp8_scale_artifact));
+  config.vllm_fp8_scale_policy =
+      inference.value("vllm_fp8_scale_policy", config.vllm_fp8_scale_policy);
   config.vllm_tuned_config_folder =
       ExpandUserPath(inference.value("vllm_tuned_config_folder", config.vllm_tuned_config_folder));
   config.moe_backend =
@@ -396,6 +400,115 @@ json LoadWorkerGroupStatus(const RuntimeConfig& config) {
 
 json LoadActiveModel(const RuntimeConfig& config) {
   return naim::infer::control_support::LoadActiveModel(config);
+}
+
+std::string ResolveVllmMoeTunerScript() {
+  const std::array<std::string, 2> candidates{
+      "/runtime/infer/vllm/naim_vllm_moe_config_tuner.py",
+      "runtime/infer/vllm/naim_vllm_moe_config_tuner.py",
+  };
+  for (const auto& candidate : candidates) {
+    if (fs::exists(candidate)) {
+      return candidate;
+    }
+  }
+  return candidates.front();
+}
+
+std::string ResolveModelPathForVllmMoeTuner(
+    const RuntimeConfig& config,
+    const InferCommandLineOptions& args) {
+  if (!args.local_model_path.empty()) {
+    return ExpandUserPath(args.local_model_path);
+  }
+  const json active_model = LoadActiveModel(config);
+  const std::array<std::string, 4> candidate_keys{
+      "cached_runtime_model_path",
+      "runtime_model_path",
+      "cached_local_model_path",
+      "model_path",
+  };
+  for (const auto& key : candidate_keys) {
+    const std::string value = active_model.value(key, std::string{});
+    if (!value.empty()) {
+      return ExpandUserPath(value);
+    }
+  }
+  Throw("tune-vllm-moe-config requires an active model or --local-model-path");
+}
+
+int RunProcess(const std::vector<std::string>& command) {
+  if (command.empty()) {
+    Throw("cannot run empty command");
+  }
+  const pid_t pid = fork();
+  if (pid < 0) {
+    Throw(std::string("fork failed: ") + std::strerror(errno));
+  }
+  if (pid == 0) {
+    std::vector<char*> argv;
+    argv.reserve(command.size() + 1);
+    for (const auto& item : command) {
+      argv.push_back(const_cast<char*>(item.c_str()));
+    }
+    argv.push_back(nullptr);
+    execvp(argv.front(), argv.data());
+    std::cerr << "exec failed for " << command.front() << ": " << std::strerror(errno) << "\n";
+    _exit(127);
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno == EINTR) {
+      continue;
+    }
+    Throw(std::string("waitpid failed: ") + std::strerror(errno));
+  }
+  if (WIFEXITED(status)) {
+    return WEXITSTATUS(status);
+  }
+  if (WIFSIGNALED(status)) {
+    return 128 + WTERMSIG(status);
+  }
+  return 1;
+}
+
+int TuneVllmMoeConfig(const RuntimeConfig& config, const InferCommandLineOptions& args) {
+  if (config.runtime_engine != "vllm") {
+    Throw("tune-vllm-moe-config is supported only for runtime_engine=vllm");
+  }
+  const std::string output_dir =
+      args.output_dir.empty() ? config.vllm_tuned_config_folder : ExpandUserPath(args.output_dir);
+  if (output_dir.empty()) {
+    Throw("tune-vllm-moe-config requires runtime.vllm_tuned_config_folder or --output-dir");
+  }
+  const std::string model_path = ResolveModelPathForVllmMoeTuner(config, args);
+  std::vector<std::string> command{
+      "/usr/bin/env",
+      "python3",
+      ResolveVllmMoeTunerScript(),
+      "--output-dir",
+      output_dir,
+      "--model-path",
+      model_path,
+      "--dtype",
+      "fp8_w8a8",
+  };
+  if (!args.batch_sizes.empty()) {
+    command.push_back("--batch-sizes");
+    command.push_back(args.batch_sizes);
+  }
+  if (args.warmup > 0) {
+    command.push_back("--warmup");
+    command.push_back(std::to_string(args.warmup));
+  }
+  if (args.iterations > 0) {
+    command.push_back("--iterations");
+    command.push_back(std::to_string(args.iterations));
+  }
+  std::cout << "tune-vllm-moe-config:\n"
+            << "  output_dir=" << output_dir << "\n"
+            << "  model_path=" << model_path << "\n";
+  return RunProcess(command);
 }
 
 json LoadGatewayPlan(const RuntimeConfig& config) {
@@ -478,6 +591,8 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.runtime_quantization_config = config.quantization_config;
   status.kv_cache_dtype = config.kv_cache_dtype;
   status.calculate_kv_scales = config.calculate_kv_scales;
+  status.vllm_fp8_scale_artifact = config.vllm_fp8_scale_artifact;
+  status.vllm_fp8_scale_policy = config.vllm_fp8_scale_policy;
   status.vllm_tuned_config_folder = config.vllm_tuned_config_folder;
   status.turboquant_enabled = active_model.value("turboquant_enabled", false);
   status.active_cache_type_k =
@@ -1722,6 +1837,9 @@ int InferApp::Run() {
           args,
           args.apply);
       return 0;
+    }
+    if (args.command == "tune-vllm-moe-config") {
+      return TuneVllmMoeConfig(config, args);
     }
     if (args.command == "gateway-plan") {
       status_support::PrintGatewayPlan(config, args.apply);

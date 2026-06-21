@@ -40,7 +40,9 @@
     "flashinfer_autotune": false,
     "quantization": "fp8",
     "kv_cache_dtype": "fp8",
-    "calculate_kv_scales": true,
+    "calculate_kv_scales": false,
+    "vllm_fp8_scale_artifact": "/naim/shared/control/maglev-service/vllm-fp8-scales",
+    "vllm_fp8_scale_policy": "required",
     "vllm_tuned_config_folder": "/naim/shared/control/maglev-service/vllm-tuned-configs"
   },
   "topology": {
