@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -83,8 +84,9 @@ naim::DesiredState BuildPartialLlmStateWithoutInfer(
 
 int hostd_local_state_support_tests() {
   namespace fs = std::filesystem;
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
   const fs::path temp_root =
-    fs::temp_directory_path() / "naim-hostd-local-state-tests";
+    fs::temp_directory_path() / ("naim-hostd-local-state-tests-" + std::to_string(suffix));
   std::error_code cleanup_error;
   fs::remove_all(temp_root, cleanup_error);
   fs::create_directories(temp_root);

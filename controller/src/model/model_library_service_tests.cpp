@@ -102,7 +102,10 @@ void UpsertHost(
 }  // namespace
 
 int model_library_service_tests() {
-    const fs::path temp_root = fs::temp_directory_path() / "naim-model-library-tests";
+    const fs::path temp_root =
+        fs::temp_directory_path() /
+        ("naim-model-library-tests-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     const fs::path db_path = temp_root / "controller.sqlite";
     const fs::path src_root = temp_root / "src";
     const fs::path dst_root = temp_root / "dst";

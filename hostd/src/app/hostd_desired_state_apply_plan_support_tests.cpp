@@ -1,3 +1,4 @@
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -71,7 +72,9 @@ int hostd_desired_state_apply_plan_support_tests() {
   {
     namespace fs = std::filesystem;
     const fs::path temp_root =
-      fs::temp_directory_path() / "naim-hostd-desired-state-apply-plan-support-tests";
+      fs::temp_directory_path() /
+      ("naim-hostd-desired-state-apply-plan-support-tests-" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::error_code cleanup_error;
     fs::remove_all(temp_root, cleanup_error);
     fs::create_directories(temp_root);

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -534,7 +535,9 @@ int desired_state_v2_validator_tests() {
           {"app", {{"enabled", false}}},
       };
       const auto temp_path =
-          std::filesystem::temp_directory_path() / "naim-state-v2-thinking-flag.json";
+          std::filesystem::temp_directory_path() /
+          ("naim-state-v2-thinking-flag-" +
+           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
       {
         std::ofstream output(temp_path);
         output << state_file_v2.dump(2) << '\n';
@@ -577,7 +580,9 @@ int desired_state_v2_validator_tests() {
           {"plane_mode", "llm"},
       };
       const auto temp_path =
-          std::filesystem::temp_directory_path() / "naim-state-legacy.json";
+          std::filesystem::temp_directory_path() /
+          ("naim-state-legacy-" +
+           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
       {
         std::ofstream output(temp_path);
         output << legacy_state_file.dump(2) << '\n';

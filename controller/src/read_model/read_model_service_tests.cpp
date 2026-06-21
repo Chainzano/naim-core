@@ -1,3 +1,4 @@
+#include <chrono>
 #include <filesystem>
 #include <iostream>
 #include <stdexcept>
@@ -23,7 +24,9 @@ void Expect(bool condition, const std::string& message) {
 }
 
 std::string MakeTempDbPath(const std::string& test_name) {
-  const fs::path root = fs::temp_directory_path() / "naim-read-model-tests" / test_name;
+  const auto suffix = std::chrono::steady_clock::now().time_since_epoch().count();
+  const fs::path root =
+    fs::temp_directory_path() / ("naim-read-model-tests-" + std::to_string(suffix)) / test_name;
   std::error_code error;
   fs::remove_all(root, error);
   fs::create_directories(root);
