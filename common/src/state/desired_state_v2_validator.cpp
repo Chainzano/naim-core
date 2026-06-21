@@ -913,8 +913,30 @@ void DesiredStateV2Validator::ValidateRuntime() const {
           "desired-state v2 runtime.moe_backend must be a supported vLLM MoE backend");
     }
   }
-  if (runtime.contains("attention_backend") && !runtime.at("attention_backend").is_string()) {
-    throw std::runtime_error("desired-state v2 runtime.attention_backend must be a string");
+  if (runtime.contains("attention_backend")) {
+    if (!runtime.at("attention_backend").is_string()) {
+      throw std::runtime_error("desired-state v2 runtime.attention_backend must be a string");
+    }
+    const bool runtime_turboquant_enabled =
+        value_.contains("features") &&
+        value_.at("features").is_object() &&
+        value_.at("features").contains("turboquant") &&
+        value_.at("features").at("turboquant").is_object() &&
+        value_.at("features").at("turboquant").value("enabled", false);
+    const bool turboquant_vllm_kv =
+        engine == "vllm" &&
+        ((runtime.contains("kv_cache_dtype") &&
+          runtime.at("kv_cache_dtype").is_string() &&
+          IsVllmTurboQuantKvCacheDtype(runtime.at("kv_cache_dtype").get<std::string>())) ||
+         (runtime_turboquant_enabled &&
+          (!runtime.contains("kv_cache_dtype") ||
+           !runtime.at("kv_cache_dtype").is_string() ||
+           runtime.at("kv_cache_dtype").get<std::string>() == "auto")));
+    if (turboquant_vllm_kv &&
+        runtime.at("attention_backend").get<std::string>() == "TRITON_ATTN") {
+      throw std::runtime_error(
+          "desired-state v2 runtime.attention_backend=TRITON_ATTN is not compatible with vLLM TurboQuant KV cache; use auto");
+    }
   }
   if (runtime.contains("gdn_prefill_backend")) {
     if (!runtime.at("gdn_prefill_backend").is_string()) {

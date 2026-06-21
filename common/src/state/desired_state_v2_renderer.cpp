@@ -2339,6 +2339,9 @@ void DesiredStateV2Renderer::NormalizeInferenceSettings() {
     settings.calculate_kv_scales = false;
     settings.vllm_fp8_scale_artifact.clear();
     settings.vllm_fp8_scale_policy = "disabled";
+    if (settings.attention_backend == "TRITON_ATTN") {
+      settings.attention_backend = "auto";
+    }
   }
   if (settings.quantization == "auto") {
     settings.quantization.clear();
