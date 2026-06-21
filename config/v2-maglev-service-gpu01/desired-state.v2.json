@@ -31,7 +31,7 @@
     "pipeline_parallel_size": 1,
     "max_model_len": 32768,
     "max_num_seqs": 16,
-    "gpu_memory_utilization": 0.62,
+    "gpu_memory_utilization": 0.45,
     "dtype": "auto",
     "moe_backend": "triton",
     "attention_backend": "TRITON_ATTN",
@@ -39,10 +39,9 @@
     "flashinfer_sampler": "disabled",
     "flashinfer_autotune": false,
     "quantization": "fp8",
-    "kv_cache_dtype": "fp8",
+    "kv_cache_dtype": "turboquant_k8v4",
     "calculate_kv_scales": false,
-    "vllm_fp8_scale_artifact": "/naim/shared/control/maglev-service/vllm-fp8-scales",
-    "vllm_fp8_scale_policy": "required",
+    "vllm_fp8_scale_policy": "disabled",
     "vllm_tuned_config_folder": "/naim/shared/control/maglev-service/vllm-tuned-configs"
   },
   "topology": {

@@ -17,6 +17,11 @@ namespace {
 constexpr std::string_view kTurboQuantDefaultCacheTypeK = "turbo4";
 constexpr std::string_view kTurboQuantDefaultCacheTypeV = "turbo4";
 
+bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
+  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
+         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
+}
+
 }  // namespace
 
 HostdBootstrapActiveModelSupport::HostdBootstrapActiveModelSupport(
@@ -85,6 +90,11 @@ void HostdBootstrapActiveModelSupport::WriteBootstrapActiveModel(
         "--cache-type-v",
         *active_cache_type_v,
     });
+  } else if (state.inference.runtime_engine == "vllm" &&
+             state.turboquant.has_value() && state.turboquant->enabled &&
+             IsVllmTurboQuantKvCacheDtype(state.inference.kv_cache_dtype)) {
+    active_cache_type_k = state.inference.kv_cache_dtype;
+    active_cache_type_v = state.inference.kv_cache_dtype;
   }
   if (state.interaction.has_value() && !state.interaction->thinking_enabled) {
     llama_args.insert(llama_args.end(), {"--reasoning", "off"});

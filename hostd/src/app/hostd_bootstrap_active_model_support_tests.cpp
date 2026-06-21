@@ -100,10 +100,30 @@ int hostd_bootstrap_active_model_support_tests() {
     support.ActiveModelPathForNode(state, "node-a") == active_model_path.string(),
     "ActiveModelPathForNode should resolve control file location");
 
+  auto vllm_state = BuildState((temp_root / "shared").string());
+  vllm_state.inference.runtime_engine = "vllm";
+  vllm_state.inference.kv_cache_dtype = "turboquant_k8v4";
+  naim::TurboQuantFeatureSpec turboquant;
+  turboquant.enabled = true;
+  vllm_state.turboquant = turboquant;
+  support.WriteBootstrapActiveModel(
+    vllm_state,
+    "node-a",
+    (temp_root / "shared" / "models" / "vllm" / "model").string());
+  const auto vllm_contents = ReadFile(active_model_path);
+  Expect(
+    vllm_contents.find("\"turboquant_enabled\": true") != std::string::npos,
+    "WriteBootstrapActiveModel should mark vLLM TurboQuant active");
+  Expect(
+    vllm_contents.find("\"active_cache_type_k\": \"turboquant_k8v4\"") != std::string::npos &&
+      vllm_contents.find("\"active_cache_type_v\": \"turboquant_k8v4\"") != std::string::npos,
+    "WriteBootstrapActiveModel should store vLLM TurboQuant KV preset");
+
   fs::remove_all(temp_root, cleanup_error);
 
   std::cout << "ok: hostd-bootstrap-active-model-support-write-active-model\n";
   std::cout << "ok: hostd-bootstrap-active-model-support-active-model-path\n";
+  std::cout << "ok: hostd-bootstrap-active-model-support-vllm-turboquant\n";
   return 0;
 
 }

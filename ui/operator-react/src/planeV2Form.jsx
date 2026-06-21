@@ -16,7 +16,16 @@ const DEFAULT_SUPPORTED_RESPONSE_LANGUAGES = ["en", "de", "uk", "ru"];
 const TURBOQUANT_DEFAULT_CACHE_TYPE_K = "turbo4";
 const TURBOQUANT_DEFAULT_CACHE_TYPE_V = "turbo4";
 const TURBOQUANT_CACHE_TYPES = ["f16", "turbo3", "turbo4"];
-const VLLM_KV_CACHE_DTYPES = ["auto", "fp8", "fp8_e4m3", "fp8_e5m2"];
+const VLLM_KV_CACHE_DTYPES = [
+  "auto",
+  "fp8",
+  "fp8_e4m3",
+  "fp8_e5m2",
+  "turboquant_k8v4",
+  "turboquant_4bit_nc",
+  "turboquant_k3v4_nc",
+  "turboquant_3bit_nc",
+];
 const CONTEXT_COMPRESSION_DEFAULT_MODE = "auto";
 const CONTEXT_COMPRESSION_DEFAULT_TARGET = "dialog_and_knowledge";
 const CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY = "balanced";
@@ -107,7 +116,7 @@ const FIELD_INFO = {
   browsingMaxSearchResults: "Maximum number of web search results returned by one WebGateway search request.",
   browsingMaxFetchBytes: "Maximum sanitized fetch response size returned by WebGateway.",
   webgatewayImage: "Optional WebGateway runtime image override. Leave blank to use the controller default.",
-  turboquantEnabled: "Enable KV-cache quantization. For llama.cpp this selects TurboQuant cache types; for vLLM this maps to FP8 KV cache unless a KV cache dtype is set explicitly.",
+  turboquantEnabled: "Enable KV-cache quantization. For llama.cpp this selects TurboQuant cache types; for vLLM this maps to the safest vLLM TurboQuant KV preset unless a KV cache dtype is set explicitly.",
   turboquantCacheTypeK: "KV cache type used for K cache pages. Defaults to turbo4 when TurboQuant is enabled.",
   turboquantCacheTypeV: "KV cache type used for V cache pages. Defaults to turbo4 when TurboQuant is enabled.",
   planeMode: "Choose llm for model serving planes or compute for custom GPU workloads without chat interaction.",
@@ -119,7 +128,7 @@ const FIELD_INFO = {
   pipelineParallelSize: "Number of pipeline stages used by vLLM pipeline parallelism.",
   vllmDtype: "vLLM model dtype. auto lets vLLM choose the model default.",
   vllmQuantization: "Optional vLLM weight quantization backend. Leave blank unless the selected model requires one.",
-  vllmKvCacheDtype: "vLLM KV cache dtype. TurboQuant sets this to fp8 by default.",
+  vllmKvCacheDtype: "vLLM KV cache dtype. TurboQuant sets this to turboquant_k8v4 by default.",
   vllmTrustRemoteCode: "Allow vLLM to execute model repository custom code. Enable only for trusted model sources.",
   vllmTunedConfigEnabled: "Enable a plane-managed vLLM MoE tuned config folder. Use this for hardware-specific fused-MoE JSON configs generated on the target GPU.",
   vllmTunedConfigFolder: "Folder mounted into the vLLM runtime as VLLM_TUNED_CONFIG_FOLDER. The tuner writes device-specific JSON files here.",
@@ -1334,7 +1343,7 @@ export function buildDesiredStateV2FromForm(form) {
       desiredState.runtime.dtype = String(form.vllmDtype || "auto").trim() || "auto";
       desiredState.runtime.kv_cache_dtype =
         form.turboquantEnabled && String(form.vllmKvCacheDtype || "auto") === "auto"
-          ? "fp8"
+          ? "turboquant_k8v4"
           : String(form.vllmKvCacheDtype || "auto").trim() || "auto";
       if (String(form.vllmQuantization || "").trim()) {
         desiredState.runtime.quantization = String(form.vllmQuantization || "").trim();

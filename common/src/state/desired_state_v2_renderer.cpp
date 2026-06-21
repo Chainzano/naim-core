@@ -56,6 +56,7 @@ constexpr double kVllmSharedGpuSafetyFraction = 0.05;
 constexpr double kMinimumWorkerGpuFraction = 0.01;
 constexpr std::string_view kTurboQuantDefaultCacheTypeK = "turbo4";
 constexpr std::string_view kTurboQuantDefaultCacheTypeV = "turbo4";
+constexpr std::string_view kVllmTurboQuantDefaultKvCacheDtype = "turboquant_k8v4";
 
 bool HasExplicitPrivateStorage(
     const nlohmann::json& service_json,
@@ -70,6 +71,11 @@ std::string LlamaRuntimeFlavor(const DesiredState& state) {
       state.inference.runtime_engine == "llama.cpp" && state.turboquant.has_value() &&
       state.turboquant->enabled;
   return llama_turboquant ? "turboquant" : "default";
+}
+
+bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
+  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
+         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
 }
 
 std::string InteractionDirectProxyToken(const DesiredState& state) {
@@ -2326,7 +2332,13 @@ void DesiredStateV2Renderer::NormalizeInferenceSettings() {
   }
   if (settings.runtime_engine == "vllm" && settings.kv_cache_dtype == "auto" &&
       state_.turboquant.has_value() && state_.turboquant->enabled) {
-    settings.kv_cache_dtype = "fp8";
+    settings.kv_cache_dtype = std::string(kVllmTurboQuantDefaultKvCacheDtype);
+  }
+  if (settings.runtime_engine == "vllm" &&
+      IsVllmTurboQuantKvCacheDtype(settings.kv_cache_dtype)) {
+    settings.calculate_kv_scales = false;
+    settings.vllm_fp8_scale_artifact.clear();
+    settings.vllm_fp8_scale_policy = "disabled";
   }
   if (settings.quantization == "auto") {
     settings.quantization.clear();

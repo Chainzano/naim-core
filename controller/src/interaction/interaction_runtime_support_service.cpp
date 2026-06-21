@@ -4,6 +4,15 @@
 
 namespace naim::controller {
 
+namespace {
+
+bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
+  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
+         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
+}
+
+}  // namespace
+
 std::string InteractionRuntimeSupportService::NormalizeInteractionHost(
     const std::string& host) const {
   if (host == "0.0.0.0" || host == "::" || host.empty()) {
@@ -192,6 +201,10 @@ InteractionRuntimeSupportService::BuildPlaneScopedRuntimeStatus(
           desired_state.turboquant->cache_type_k.value_or("turbo4");
       runtime.active_cache_type_v =
           desired_state.turboquant->cache_type_v.value_or("turbo4");
+    } else if (desired_state.inference.runtime_engine == "vllm" &&
+               IsVllmTurboQuantKvCacheDtype(desired_state.inference.kv_cache_dtype)) {
+      runtime.active_cache_type_k = desired_state.inference.kv_cache_dtype;
+      runtime.active_cache_type_v = desired_state.inference.kv_cache_dtype;
     }
   }
   if (desired_state.bootstrap_model.has_value()) {
