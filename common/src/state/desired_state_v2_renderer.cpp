@@ -696,6 +696,8 @@ void DesiredStateV2Renderer::RenderRuntime() {
       runtime_json.value("max_num_seqs", state_.inference.max_num_seqs);
   state_.inference.gpu_memory_utilization =
       runtime_json.value("gpu_memory_utilization", state_.inference.gpu_memory_utilization);
+  state_.inference.kv_cache_memory_bytes =
+      runtime_json.value("kv_cache_memory_bytes", state_.inference.kv_cache_memory_bytes);
   state_.inference.tensor_parallel_size =
       runtime_json.value("tensor_parallel_size", state_.inference.tensor_parallel_size);
   state_.inference.pipeline_parallel_size =

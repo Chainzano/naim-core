@@ -129,6 +129,7 @@ const FIELD_INFO = {
   vllmDtype: "vLLM model dtype. auto lets vLLM choose the model default.",
   vllmQuantization: "Optional vLLM weight quantization backend. Leave blank unless the selected model requires one.",
   vllmKvCacheDtype: "vLLM KV cache dtype. TurboQuant sets this to turboquant_k8v4 by default.",
+  vllmKvCacheMemoryBytes: "Optional explicit vLLM KV cache pool size in bytes. Use it to cap preallocated KV memory when TurboQuant otherwise converts savings into excessive token capacity.",
   vllmTrustRemoteCode: "Allow vLLM to execute model repository custom code. Enable only for trusted model sources.",
   vllmTunedConfigEnabled: "Enable a plane-managed vLLM MoE tuned config folder. Use this for hardware-specific fused-MoE JSON configs generated on the target GPU.",
   vllmTunedConfigFolder: "Folder mounted into the vLLM runtime as VLLM_TUNED_CONFIG_FOLDER. The tuner writes device-specific JSON files here.",
@@ -630,6 +631,7 @@ function applyLtCypherPresetToForm(form, modelLibraryItems, hostdHosts = []) {
     maxModelLen: 8192,
     maxNumSeqs: 4,
     gpuMemoryUtilization: 0.85,
+    vllmKvCacheMemoryBytes: 0,
     executionNode,
     topologyEnabled: false,
     topologyNodes: [],
@@ -897,6 +899,7 @@ export function buildNewPlaneFormState() {
     maxModelLen: 8192,
     maxNumSeqs: 8,
     gpuMemoryUtilization: 0.85,
+    vllmKvCacheMemoryBytes: 0,
     gatewayPort: 18084,
     inferencePort: 18094,
     serverName: "",
@@ -1147,6 +1150,9 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     gpuMemoryUtilization: Number(
       runtime.gpu_memory_utilization ?? defaults.gpuMemoryUtilization,
     ),
+    vllmKvCacheMemoryBytes: Number(
+      runtime.kv_cache_memory_bytes ?? defaults.vllmKvCacheMemoryBytes,
+    ),
     gatewayPort: Number(network.gateway_port ?? defaults.gatewayPort),
     inferencePort: Number(network.inference_port ?? defaults.inferencePort),
     serverName,
@@ -1277,6 +1283,9 @@ export function buildDesiredStateV2FromForm(form) {
       max_model_len: parseNumber(form.maxModelLen, 8192),
       max_num_seqs: parseNumber(form.maxNumSeqs, 8),
       gpu_memory_utilization: Number(form.gpuMemoryUtilization) || 0.85,
+      ...(Number(form.vllmKvCacheMemoryBytes) > 0
+        ? { kv_cache_memory_bytes: Math.trunc(Number(form.vllmKvCacheMemoryBytes)) }
+        : {}),
     },
     network: {
       gateway_port: parseNumber(form.gatewayPort, 18084),
@@ -4134,6 +4143,19 @@ export function PlaneV2FormBuilder({
                   onChange={bindNumber("gpuMemoryUtilization")}
                 />
               </label>
+              {form.runtimeEngine === "vllm" ? (
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.vllmKvCacheMemoryBytes}>KV cache memory bytes</InfoLabel>
+                  <input
+                    className="text-input"
+                    type="number"
+                    min="0"
+                    step="1073741824"
+                    value={form.vllmKvCacheMemoryBytes}
+                    onChange={bindNumber("vllmKvCacheMemoryBytes")}
+                  />
+                </label>
+              ) : null}
             </div>
             {form.modelSourceType !== "local" ? (
               <>

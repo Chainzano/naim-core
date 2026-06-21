@@ -371,6 +371,7 @@ std::string RenderInferRuntimeConfigJsonForInstance(
            {"pipeline_parallel_size", state.inference.pipeline_parallel_size},
            {"max_num_seqs", state.inference.max_num_seqs},
            {"gpu_memory_utilization", state.inference.gpu_memory_utilization},
+           {"kv_cache_memory_bytes", state.inference.kv_cache_memory_bytes},
            {"enforce_eager", state.inference.enforce_eager},
            {"dtype", state.inference.dtype},
            {"quantization", state.inference.quantization},

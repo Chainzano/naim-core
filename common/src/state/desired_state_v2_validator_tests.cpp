@@ -307,7 +307,8 @@ int desired_state_v2_validator_tests() {
             {"vllm_fp8_scale_artifact", "/naim/shared/control/vllm/fp8-scales"},
             {"vllm_fp8_scale_policy", "required"},
             {"vllm_tuned_config_folder", "/naim/shared/control/vllm-tuned-configs"},
-            {"max_model_len", 8192}}},
+            {"max_model_len", 8192},
+            {"kv_cache_memory_bytes", 6442450944LL}}},
           {"app", {{"enabled", false}}},
       };
       const auto state = RenderValid(vllm_turboquant, "vllm-turboquant");
@@ -340,6 +341,9 @@ int desired_state_v2_validator_tests() {
       Expect(runtime_config.at("inference").at("kv_cache_dtype").get<std::string>() ==
                  "turboquant_k8v4",
              "vllm-turboquant: runtime config should keep vLLM TurboQuant KV cache dtype");
+      Expect(runtime_config.at("inference").at("kv_cache_memory_bytes").get<long long>() ==
+                 6442450944LL,
+             "vllm-turboquant: runtime config should keep explicit KV cache memory cap");
       Expect(runtime_config.at("inference").at("quantization").get<std::string>() == "fp8",
              "vllm-turboquant: runtime config should keep fp8 weight quantization");
       Expect(runtime_config.at("inference").at("quantization_config").get<std::string>() ==

@@ -318,6 +318,8 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
   config.max_num_seqs = inference.value("max_num_seqs", config.max_num_seqs);
   config.gpu_memory_utilization =
       inference.value("gpu_memory_utilization", config.gpu_memory_utilization);
+  config.kv_cache_memory_bytes =
+      inference.value("kv_cache_memory_bytes", config.kv_cache_memory_bytes);
   config.enforce_eager = inference.value("enforce_eager", config.enforce_eager);
   config.dtype = inference.value("dtype", config.dtype);
   config.quantization = inference.value("quantization", config.quantization);

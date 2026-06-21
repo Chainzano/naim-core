@@ -360,6 +360,9 @@ void DesiredStateV2Projector::ProjectRuntime() {
       {"max_num_seqs", state_.inference.max_num_seqs},
       {"gpu_memory_utilization", state_.inference.gpu_memory_utilization},
   };
+  if (state_.inference.kv_cache_memory_bytes > 0) {
+    runtime["kv_cache_memory_bytes"] = state_.inference.kv_cache_memory_bytes;
+  }
   if (state_.inference.pipeline_parallel_size != 1) {
     runtime["pipeline_parallel_size"] = state_.inference.pipeline_parallel_size;
   }

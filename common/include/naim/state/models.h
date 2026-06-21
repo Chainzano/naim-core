@@ -203,6 +203,7 @@ struct InferenceRuntimeSettings {
   int pipeline_parallel_size = 1;
   int max_num_seqs = 16;
   double gpu_memory_utilization = 0.9;
+  long long kv_cache_memory_bytes = 0;
   bool enforce_eager = false;
   std::string dtype = "auto";
   std::string quantization;

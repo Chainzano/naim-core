@@ -786,6 +786,16 @@ void DesiredStateV2Validator::ValidateRuntime() const {
           "desired-state v2 runtime.gpu_memory_utilization must be in (0, 1]");
     }
   }
+  if (runtime.contains("kv_cache_memory_bytes")) {
+    if (!runtime.at("kv_cache_memory_bytes").is_number_integer()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.kv_cache_memory_bytes must be an integer");
+    }
+    if (runtime.at("kv_cache_memory_bytes").get<long long>() < 0) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.kv_cache_memory_bytes must be non-negative");
+    }
+  }
   if (runtime.contains("dtype") && !runtime.at("dtype").is_string()) {
     throw std::runtime_error("desired-state v2 runtime.dtype must be a string");
   }

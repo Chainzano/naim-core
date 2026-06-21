@@ -164,6 +164,9 @@ int VllmRuntime::Run() {
       "--gpu-memory-utilization",
       std::to_string(config_.gpu_memory_utilization),
   });
+  if (config_.kv_cache_memory_bytes > 0) {
+    AppendArg(&args, "--kv-cache-memory-bytes", std::to_string(config_.kv_cache_memory_bytes));
+  }
   if (config_.distributed_backend == "mp" || config_.distributed_backend == "ray") {
     AppendArg(&args, "--distributed-executor-backend", config_.distributed_backend);
   }

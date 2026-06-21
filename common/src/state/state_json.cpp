@@ -259,6 +259,7 @@ json DesiredStateToJson(const DesiredState& state) {
            {"pipeline_parallel_size", state.inference.pipeline_parallel_size},
            {"max_num_seqs", state.inference.max_num_seqs},
            {"gpu_memory_utilization", state.inference.gpu_memory_utilization},
+           {"kv_cache_memory_bytes", state.inference.kv_cache_memory_bytes},
            {"enforce_eager", state.inference.enforce_eager},
            {"dtype", state.inference.dtype},
            {"quantization", state.inference.quantization},
@@ -575,6 +576,8 @@ DesiredState DesiredStateFromJson(const json& value) {
         inference.value(
             "gpu_memory_utilization",
             state.inference.gpu_memory_utilization);
+    state.inference.kv_cache_memory_bytes =
+        inference.value("kv_cache_memory_bytes", state.inference.kv_cache_memory_bytes);
     state.inference.enforce_eager =
         inference.value("enforce_eager", state.inference.enforce_eager);
     state.inference.dtype =
