@@ -29,6 +29,22 @@ class ModelConversionService {
     bool replace_existing = true;
   };
 
+  struct VllmFp8ScaleRequest {
+    std::string job_id;
+    std::filesystem::path model_path;
+    std::filesystem::path staging_directory;
+    std::filesystem::path retained_output_directory;
+    std::filesystem::path prompts_file;
+    int max_tokens = 16;
+    int max_model_len = 8192;
+    double gpu_memory_utilization = 0.62;
+    int tensor_parallel_size = 1;
+    int pipeline_parallel_size = 1;
+    std::string dtype = "auto";
+    std::string served_model_name;
+    bool replace_existing = true;
+  };
+
   struct Plan {
     std::filesystem::path destination_root;
     std::filesystem::path staging_directory;
@@ -45,6 +61,15 @@ class ModelConversionService {
     std::string quantization;
     std::filesystem::path staged_output_path;
     std::filesystem::path retained_output_path;
+  };
+
+  struct VllmFp8ScalePlan {
+    std::filesystem::path model_path;
+    std::filesystem::path staging_directory;
+    std::filesystem::path staged_output_directory;
+    std::filesystem::path staged_artifact_path;
+    std::filesystem::path retained_output_directory;
+    std::filesystem::path retained_artifact_path;
   };
 
   struct JobHooks {
@@ -76,12 +101,18 @@ class ModelConversionService {
       const QuantizationRequest& request,
       const QuantizationPlan& plan,
       const JobHooks& hooks) const;
+  VllmFp8ScalePlan BuildVllmFp8ScalePlan(const VllmFp8ScaleRequest& request) const;
+  void ExecuteVllmFp8ScaleCalibration(
+      const VllmFp8ScaleRequest& request,
+      const VllmFp8ScalePlan& plan,
+      const JobHooks& hooks) const;
 
  private:
   struct ToolPaths {
     std::string python_executable;
     std::filesystem::path convert_script_path;
     std::filesystem::path quantize_executable_path;
+    std::filesystem::path vllm_fp8_calibrator_path;
   };
 
   class LlamaCppToolLocator {
@@ -126,6 +157,7 @@ class ModelConversionService {
   static std::uintmax_t FileSizeOrZero(const std::filesystem::path& path);
   static void EnsureDirectory(const std::filesystem::path& path);
   static void RemovePathIfExists(const std::filesystem::path& path);
+  static bool LooksLikeVllmModelDirectory(const std::filesystem::path& path);
   static std::filesystem::path DetectRepoRoot();
   static void RunCommand(
       const std::vector<std::string>& argv,

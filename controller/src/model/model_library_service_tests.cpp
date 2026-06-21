@@ -124,6 +124,7 @@ int model_library_service_tests() {
     const fs::path fake_convert = tools_root / "fake-convert.sh";
     const fs::path fake_quantize = tools_root / "fake-quantize.sh";
     const fs::path fake_quantize_fail = tools_root / "fake-quantize-fail.sh";
+    const fs::path fake_vllm_fp8_calibrator = tools_root / "fake-vllm-fp8-calibrator.sh";
     WriteExecutableScript(
         fake_convert,
         "#!/bin/sh\n"
@@ -151,9 +152,27 @@ int model_library_service_tests() {
         fake_quantize_fail,
         "#!/bin/sh\n"
         "exit 17\n");
+    WriteExecutableScript(
+        fake_vllm_fp8_calibrator,
+        "#!/bin/sh\n"
+        "model=\"\"\n"
+        "out=\"\"\n"
+        "while [ $# -gt 0 ]; do\n"
+        "  case \"$1\" in\n"
+        "    --model) model=\"$2\"; shift 2 ;;\n"
+        "    --output-dir) out=\"$2\"; shift 2 ;;\n"
+        "    *) shift ;;\n"
+        "  esac\n"
+        "done\n"
+        "test -n \"$model\"\n"
+        "test -n \"$out\"\n"
+        "mkdir -p \"$out\"\n"
+        "printf 'fp8-scales:%s' \"$model\" > \"$out/model.safetensors\"\n"
+        "printf '{\"artifact\":\"%s/model.safetensors\"}\\n' \"$out\" > \"$out/manifest.json\"\n");
     setenv("NAIM_MODEL_LIBRARY_PYTHON", "/bin/sh", 1);
     setenv("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT", fake_convert.string().c_str(), 1);
     setenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN", fake_quantize.string().c_str(), 1);
+    setenv("NAIM_MODEL_LIBRARY_VLLM_FP8_CALIBRATOR", fake_vllm_fp8_calibrator.string().c_str(), 1);
 
     naim::ControllerStore store(db_path.string());
     store.Initialize();
@@ -1075,6 +1094,58 @@ int model_library_service_tests() {
         storage_quantization_response.status_code == 409,
         "quantization should reject base GGUF files that live on storage nodes");
 
+    const fs::path vllm_model_dir = dst_root / "qwen-vllm-model";
+    fs::create_directories(vllm_model_dir);
+    {
+      std::ofstream out(vllm_model_dir / "config.json");
+      out << "{\"architectures\":[\"FakeVllmModel\"]}";
+    }
+    {
+      std::ofstream out(vllm_model_dir / "model-00001-of-00001.safetensors");
+      out << "fake-vllm-weights";
+    }
+    const fs::path vllm_scales_dir = dst_root / "qwen-vllm-fp8-scales";
+    const auto vllm_fp8_response = service.EnqueueQuantization(
+        db_path.string(),
+        JsonRequest(
+            "POST",
+            "/api/v1/model-library/quantize",
+            nlohmann::json{
+                {"source_path", vllm_model_dir.string()},
+                {"quantization", "vllm_fp8_scales"},
+                {"output_dir", vllm_scales_dir.string()},
+                {"replace_existing", true},
+            }));
+    Expect(
+        vllm_fp8_response.status_code == 202,
+        "vLLM FP8 scale calibration job should be accepted");
+    const auto vllm_fp8_job_id =
+        nlohmann::json::parse(vllm_fp8_response.body).at("job").at("id").get<std::string>();
+    const auto completed_vllm_fp8_job = WaitForJobStatus(store, vllm_fp8_job_id, "completed");
+    Expect(
+        completed_vllm_fp8_job.job_kind == "quantization",
+        "vLLM FP8 scale calibration should persist as a quantization job");
+    Expect(
+        completed_vllm_fp8_job.desired_output_format == "vllm/fp8-scales",
+        "vLLM FP8 scale calibration should persist its output format");
+    Expect(
+        completed_vllm_fp8_job.quantizations == std::vector<std::string>{"VLLM_FP8_SCALES"},
+        "vLLM FP8 scale calibration should persist canonical quantization name");
+    Expect(
+        completed_vllm_fp8_job.retained_output_paths ==
+            std::vector<std::string>{vllm_scales_dir.string()},
+        "vLLM FP8 scale calibration should expose retained artifact directory");
+    Expect(
+        fs::exists(vllm_scales_dir / "model.safetensors"),
+        "vLLM FP8 scale calibration should retain model.safetensors");
+    Expect(
+        fs::exists(vllm_scales_dir / "manifest.json"),
+        "vLLM FP8 scale calibration should retain manifest.json");
+    Expect(
+        ReadFile(vllm_scales_dir / "model.safetensors") ==
+            "fp8-scales:" + vllm_model_dir.string(),
+        "vLLM FP8 scale calibration should run the calibrator command");
+
     const fs::path mixed_config_path = src_root / "config.json";
     const fs::path mixed_tokenizer_path = src_root / "tokenizer.json";
     {
@@ -1145,6 +1216,7 @@ int model_library_service_tests() {
     unsetenv("NAIM_MODEL_LIBRARY_PYTHON");
     unsetenv("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT");
     unsetenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN");
+    unsetenv("NAIM_MODEL_LIBRARY_VLLM_FP8_CALIBRATOR");
 
     fs::remove_all(temp_root, error);
     std::cout << "model library service tests passed\n";
