@@ -328,6 +328,25 @@ if [[ "${needs_clean_reconfigure}" == "1" ]]; then
   "${cmake_exe}" -E remove_directory "${BUILD_DIR}/CMakeFiles"
 fi
 
+voice_module_cache_path="${BUILD_DIR}/runtime/voice-module-build/CMakeCache.txt"
+if [[ "${NAIM_ENABLE_CUDA}" == "ON" && -f "${voice_module_cache_path}" ]]; then
+  if ! grep -Fq "NAIM_CUDA_ARCHITECTURES:STRING=${NAIM_CUDA_ARCHITECTURES}" "${voice_module_cache_path}" \
+    && ! grep -Fq "NAIM_CUDA_ARCHITECTURES:UNINITIALIZED=${NAIM_CUDA_ARCHITECTURES}" "${voice_module_cache_path}" \
+    && ! grep -Fq "CMAKE_CUDA_ARCHITECTURES:STRING=${NAIM_CUDA_ARCHITECTURES}" "${voice_module_cache_path}"; then
+    echo "[cmake] voice-module CUDA architecture cache changed; recreating nested voice-module configure state" >&2
+    "${cmake_exe}" -E rm -f "${voice_module_cache_path}"
+    "${cmake_exe}" -E remove_directory "${BUILD_DIR}/runtime/voice-module-build/CMakeFiles"
+    find "${BUILD_DIR}/runtime" -path '*voice-module-runtime*stamp*' -type f -name '*configure*' -delete 2>/dev/null || true
+  fi
+elif [[ "${NAIM_ENABLE_CUDA}" != "ON" && -f "${voice_module_cache_path}" ]]; then
+  if grep -Fq 'GGML_CUDA:BOOL=ON' "${voice_module_cache_path}"; then
+    echo "[cmake] voice-module CUDA cache found for non-CUDA build; recreating nested voice-module configure state" >&2
+    "${cmake_exe}" -E rm -f "${voice_module_cache_path}"
+    "${cmake_exe}" -E remove_directory "${BUILD_DIR}/runtime/voice-module-build/CMakeFiles"
+    find "${BUILD_DIR}/runtime" -path '*voice-module-runtime*stamp*' -type f -name '*configure*' -delete 2>/dev/null || true
+  fi
+fi
+
 cmake_args=(
   -S "${REPO_DIR}"
   -B "${BUILD_DIR}"

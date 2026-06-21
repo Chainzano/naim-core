@@ -356,10 +356,16 @@ naim_resolve_build_context() {
 
   export NAIM_ENABLE_CUDA="${enable_cuda}"
   export NAIM_BACKEND_AUTO_DETECT="$(naim_normalize_on_off "${backend_auto_detect}")"
-  if [[ "${enable_cuda}" == "ON" && -z "${NAIM_CUDA_ARCHITECTURES:-}" ]]; then
+  if [[ "${enable_cuda}" == "ON" ]]; then
+    detected_cuda_architectures=""
     if detected_cuda_architectures="$(naim_detect_cuda_architectures)"; then
-      export NAIM_CUDA_ARCHITECTURES="${detected_cuda_architectures}"
-      echo "[build] CUDA architectures auto-detected: ${NAIM_CUDA_ARCHITECTURES}" >&2
+      if [[ -z "${NAIM_CUDA_ARCHITECTURES:-}" ]]; then
+        export NAIM_CUDA_ARCHITECTURES="${detected_cuda_architectures}"
+        echo "[build] CUDA architectures auto-detected: ${NAIM_CUDA_ARCHITECTURES}" >&2
+      elif [[ "${detected_cuda_architectures}" == "121a-real" && "${NAIM_CUDA_ARCHITECTURES}" == "120a-real" ]]; then
+        export NAIM_CUDA_ARCHITECTURES="${detected_cuda_architectures}"
+        echo "[build] CUDA architectures adjusted for GB10: ${NAIM_CUDA_ARCHITECTURES}" >&2
+      fi
     fi
   fi
   if [[ "${cuda_from_auto}" == "1" && "${NAIM_CUDA_ARCHITECTURES:-}" == "121a-real" && -z "${NAIM_CUDA_NVCC_JOBS:-}" ]]; then

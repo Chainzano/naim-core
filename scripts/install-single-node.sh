@@ -308,10 +308,15 @@ else
   echo "[install-single-node] skipping CUDA toolkit install because --no-cuda was requested"
 fi
 
-if [[ "${NAIM_ENABLE_CUDA}" == "ON" && -z "${NAIM_CUDA_NATIVE:-}" && -z "${NAIM_CUDA_ARCHITECTURES:-}" ]]; then
+if [[ "${NAIM_ENABLE_CUDA}" == "ON" ]]; then
+  detected_cuda_architectures=""
   if detected_cuda_architectures="$(naim_detect_cuda_architectures)"; then
-    export NAIM_CUDA_ARCHITECTURES="${detected_cuda_architectures}"
-  else
+    if [[ -z "${NAIM_CUDA_NATIVE:-}" && -z "${NAIM_CUDA_ARCHITECTURES:-}" ]]; then
+      export NAIM_CUDA_ARCHITECTURES="${detected_cuda_architectures}"
+    elif [[ "${detected_cuda_architectures}" == "121a-real" && "${NAIM_CUDA_ARCHITECTURES:-}" == "120a-real" ]]; then
+      export NAIM_CUDA_ARCHITECTURES="${detected_cuda_architectures}"
+    fi
+  elif [[ -z "${NAIM_CUDA_NATIVE:-}" && -z "${NAIM_CUDA_ARCHITECTURES:-}" ]]; then
     export NAIM_CUDA_NATIVE=ON
   fi
 fi
