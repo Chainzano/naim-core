@@ -29,6 +29,7 @@ import {
   MODEL_LIBRARY_FORMAT_OPTIONS,
   MODEL_LIBRARY_GGUF_QUANTIZATIONS,
   MODEL_LIBRARY_QUANTIZATION_FILTERS,
+  MODEL_LIBRARY_VLLM_FP8_SCALE_QUANTIZATION,
   formatModelLibraryDisplayName,
   modelLibraryJobProgress,
   normalizeModelDownloadSourceUrls,
@@ -899,6 +900,25 @@ function modelLibraryItemSummary(item) {
   const size = compactBytes(item.size_bytes);
   const parts = item.part_count > 1 ? ` / ${item.part_count} parts` : "";
   return `${kind} / ${size}${parts}`;
+}
+
+function isModelLibraryBaseGguf(item) {
+  return (
+    item?.format === "gguf" &&
+    item?.kind === "file" &&
+    normalizeModelLibraryItemQuantization(item?.quantization) === "base"
+  );
+}
+
+function isModelLibraryVllmModelDirectory(item) {
+  return item?.format === "model-directory" && item?.kind === "directory";
+}
+
+function modelLibraryQuantizationOptionsForItem(item) {
+  if (isModelLibraryVllmModelDirectory(item)) {
+    return [MODEL_LIBRARY_VLLM_FP8_SCALE_QUANTIZATION];
+  }
+  return MODEL_LIBRARY_GGUF_QUANTIZATIONS;
 }
 
 function interactionReasonMessage(status) {
@@ -3320,10 +3340,11 @@ function App() {
   }
 
   function openQuantizationDialog(item) {
+    const options = modelLibraryQuantizationOptionsForItem(item);
     setQuantizationDialog({
       open: true,
       item,
-      quantization: MODEL_LIBRARY_GGUF_QUANTIZATIONS[0],
+      quantization: options[0] || MODEL_LIBRARY_GGUF_QUANTIZATIONS[0],
     });
   }
 
@@ -4550,7 +4571,7 @@ function App() {
         : "is-booting";
   const modelsNavLabel = `${usedModelCount} used`;
   const quantizationItems = (modelLibrary.items || [])
-    .filter((item) => item?.format === "gguf" && item?.kind === "file")
+    .filter((item) => isModelLibraryBaseGguf(item) || isModelLibraryVllmModelDirectory(item))
     .filter((item) => {
       if (!quantizationSearch.trim()) {
         return true;
@@ -4567,7 +4588,13 @@ function App() {
     })
     .filter((item) => {
       const normalized = normalizeModelLibraryItemQuantization(item?.quantization);
-      return quantizationFilter === "all" ? true : normalized === quantizationFilter;
+      if (quantizationFilter === "all") {
+        return true;
+      }
+      if (quantizationFilter === "VLLM_FP8_SCALES") {
+        return isModelLibraryVllmModelDirectory(item) || normalized === "VLLM_FP8_SCALES";
+      }
+      return normalized === quantizationFilter;
     });
   const activeQuantizationJobs = quantizationModelJobs.filter((job) => {
     const status = String(job?.status || "").toLowerCase();
@@ -7050,7 +7077,7 @@ function App() {
           <div className="subpanel-header">
             <div>
               <div className="section-label">Quantization</div>
-              <h3>GGUF variants</h3>
+              <h3>Model artifacts</h3>
             </div>
           </div>
           <div className="models-quantization-toolbar">
@@ -7059,7 +7086,7 @@ function App() {
               type="text"
               value={quantizationSearch}
               onChange={(event) => setQuantizationSearch(event.target.value)}
-              placeholder="Search GGUF models"
+              placeholder="Search quantizable models"
               spellCheck="false"
             />
             <div className="models-quantization-filters" role="toolbar" aria-label="Quantization filters">
@@ -7121,13 +7148,16 @@ function App() {
           }`}>
             {quantizationItems.length === 0 ? (
               <EmptyState
-                title="No GGUF models match"
-                detail="Download or convert a base GGUF model first, then launch quantization from this tab."
+                title="No quantizable models match"
+                detail="Download or convert a base GGUF model, or register a vLLM model directory, then launch quantization from this tab."
               />
             ) : (
               quantizationItems.map((item) => {
                 const itemQuantization = normalizeModelLibraryItemQuantization(item.quantization);
-                const canQuantize = itemQuantization === "base";
+                const canQuantize = isModelLibraryBaseGguf(item) || isModelLibraryVllmModelDirectory(item);
+                const quantizationActionLabel = isModelLibraryVllmModelDirectory(item)
+                  ? "Create FP8 scales"
+                  : "Quantize";
                 return (
                   <article className="list-card" key={item.path}>
                     <div className="card-row">
@@ -7153,12 +7183,14 @@ function App() {
                         disabled={modelLibraryBusy !== "" || !canQuantize}
                         onClick={() => openQuantizationDialog(item)}
                         title={
-                          canQuantize
-                            ? "Create a new GGUF quantization variant"
-                            : "Only base GGUF models can be quantized"
+                          isModelLibraryVllmModelDirectory(item)
+                            ? "Generate vLLM FP8 scale artifact through the NAIM quantization queue"
+                            : canQuantize
+                              ? "Create a new GGUF quantization variant"
+                              : "Only base GGUF models and vLLM model directories can be quantized"
                         }
                       >
-                        {canQuantize ? "Quantize" : "Base only"}
+                        {canQuantize ? quantizationActionLabel : "Base only"}
                       </button>
                     </div>
                   </article>
@@ -7191,12 +7223,12 @@ function App() {
           </div>
           <div className="page-copy">
             Manage discovered model artifacts, queue downloads, and create GGUF
-            quantization variants.
+            quantization variants or vLLM FP8 scale artifacts.
           </div>
           <div className="tab-strip" role="tablist" aria-label="Models tabs">
             {[
               ["library", "Library", "Catalog and model actions"],
-              ["quantization", "Quantization", "GGUF post-processing workflow"],
+              ["quantization", "Quantization", "GGUF and vLLM post-processing"],
               ["downloads", "Downloads", "Queue and Add Model"],
             ].map(([value, title, meta]) => (
               <button
@@ -7251,7 +7283,11 @@ function App() {
               </div>
               <div className="list-detail">
                 <div>{quantizationDialog.item?.path}</div>
-                <div>Select the GGUF quantization type to generate.</div>
+                <div>
+                  {isModelLibraryVllmModelDirectory(quantizationDialog.item)
+                    ? "Generate a vLLM FP8 scale artifact through the NAIM quantization queue."
+                    : "Select the GGUF quantization type to generate."}
+                </div>
               </div>
               <label className="field-label" htmlFor="quantization-type-select">
                 Quantization type
@@ -7267,7 +7303,7 @@ function App() {
                   }))
                 }
               >
-                {MODEL_LIBRARY_GGUF_QUANTIZATIONS.map((quantization) => (
+                {modelLibraryQuantizationOptionsForItem(quantizationDialog.item).map((quantization) => (
                   <option key={quantization} value={quantization}>
                     {quantization}
                   </option>

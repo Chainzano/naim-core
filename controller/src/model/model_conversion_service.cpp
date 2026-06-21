@@ -25,6 +25,7 @@ constexpr std::string_view kFormatGguf = "gguf";
 constexpr std::string_view kFormatSafetensors = "safetensors";
 constexpr std::string_view kFormatTtsOmniVoice = "tts/omnivoice";
 constexpr std::string_view kFormatWhisperCpp = "whisper.cpp";
+constexpr std::string_view kFormatVllmFp8Scales = "vllm/fp8-scales";
 constexpr std::string_view kFormatUnknown = "unknown";
 constexpr std::array<std::string_view, 5> kKnownQuantizations = {
     "FP16",
@@ -150,6 +151,12 @@ std::string ModelConversionService::NormalizeOutputFormat(const std::string& val
       normalized == "whisper.cpp-bin") {
     return std::string(kFormatWhisperCpp);
   }
+  if (normalized == kFormatVllmFp8Scales || normalized == "vllm_fp8_scales" ||
+      normalized == "vllm-fp8-scales" || normalized == "fp8_scales" ||
+      normalized == "fp8-scales" || normalized == "fp8_scale_artifact" ||
+      normalized == "fp8-scale-artifact") {
+    return std::string(kFormatVllmFp8Scales);
+  }
   return normalized.empty() ? std::string(kFormatUnknown) : normalized;
 }
 
@@ -248,6 +255,24 @@ ModelConversionService::QuantizationPlan ModelConversionService::BuildQuantizati
   return plan;
 }
 
+ModelConversionService::VllmFp8ScalePlan ModelConversionService::BuildVllmFp8ScalePlan(
+    const VllmFp8ScaleRequest& request) const {
+  if (!LooksLikeVllmModelDirectory(request.model_path)) {
+    throw std::runtime_error("vLLM FP8 scale source must be a model directory with config.json");
+  }
+  if (request.retained_output_directory.empty()) {
+    throw std::runtime_error("vLLM FP8 scale output directory is required");
+  }
+  VllmFp8ScalePlan plan;
+  plan.model_path = request.model_path.lexically_normal();
+  plan.staging_directory = request.staging_directory.lexically_normal();
+  plan.staged_output_directory = JoinNormalized(plan.staging_directory, "vllm-fp8-scales");
+  plan.staged_artifact_path = JoinNormalized(plan.staged_output_directory, "model.safetensors");
+  plan.retained_output_directory = request.retained_output_directory.lexically_normal();
+  plan.retained_artifact_path = JoinNormalized(plan.retained_output_directory, "model.safetensors");
+  return plan;
+}
+
 void ModelConversionService::Execute(
     const Request& request,
     const Plan& plan,
@@ -327,6 +352,74 @@ void ModelConversionService::ExecuteQuantization(
   std::filesystem::remove_all(plan.staging_directory, cleanup_error);
 }
 
+void ModelConversionService::ExecuteVllmFp8ScaleCalibration(
+    const VllmFp8ScaleRequest& request,
+    const VllmFp8ScalePlan& plan,
+    const JobHooks& hooks) const {
+  EnsureDirectory(plan.staging_directory);
+  EnsureDirectory(plan.staged_output_directory);
+  auto tool_paths = tool_locator_.Resolve();
+  if (tool_paths.vllm_fp8_calibrator_path.empty()) {
+    throw std::runtime_error(
+        "failed to locate naim_vllm_fp8_scale_calibrator.py; set NAIM_MODEL_LIBRARY_VLLM_FP8_CALIBRATOR");
+  }
+
+  std::vector<std::string> argv{
+      tool_paths.python_executable,
+      tool_paths.vllm_fp8_calibrator_path.string(),
+      "--model",
+      plan.model_path.string(),
+      "--output-dir",
+      plan.staged_output_directory.string(),
+      "--max-tokens",
+      std::to_string(request.max_tokens),
+      "--max-model-len",
+      std::to_string(request.max_model_len),
+      "--gpu-memory-utilization",
+      std::to_string(request.gpu_memory_utilization),
+      "--tensor-parallel-size",
+      std::to_string(request.tensor_parallel_size),
+      "--pipeline-parallel-size",
+      std::to_string(request.pipeline_parallel_size),
+      "--dtype",
+      request.dtype.empty() ? std::string("auto") : request.dtype,
+  };
+  if (!request.prompts_file.empty()) {
+    argv.push_back("--prompts-file");
+    argv.push_back(request.prompts_file.string());
+  }
+  if (!request.served_model_name.empty()) {
+    argv.push_back("--served-model-name");
+    argv.push_back(request.served_model_name);
+  }
+
+  RunCommand(
+      argv,
+      plan.staging_directory,
+      hooks,
+      "calibrating",
+      plan.model_path.filename().string(),
+      plan.staged_artifact_path,
+      FileSizeOrZero(plan.model_path));
+
+  if (!FileExistsAndNonEmpty(plan.staged_artifact_path)) {
+    throw std::runtime_error("vLLM FP8 calibration did not produce model.safetensors");
+  }
+  if (!FileExistsAndNonEmpty(plan.staged_output_directory / "manifest.json")) {
+    throw std::runtime_error("vLLM FP8 calibration did not produce manifest.json");
+  }
+  if (hooks.update_job) {
+    hooks.update_job("cleaning", "retaining vLLM FP8 scale artifact", std::nullopt, 0);
+  }
+  EnsureDirectory(plan.retained_output_directory.parent_path());
+  if (request.replace_existing) {
+    RemovePathIfExists(plan.retained_output_directory);
+  }
+  std::filesystem::rename(plan.staged_output_directory, plan.retained_output_directory);
+  std::error_code cleanup_error;
+  std::filesystem::remove_all(plan.staging_directory, cleanup_error);
+}
+
 ModelConversionService::LlamaCppToolLocator::LlamaCppToolLocator(
     std::filesystem::path repo_root)
     : repo_root_(repo_root.empty() ? DetectRepoRoot() : std::move(repo_root)) {}
@@ -397,8 +490,24 @@ ModelConversionService::LlamaCppToolLocator::Resolve() const {
   }
 
   if (paths.convert_script_path.empty()) {
-    throw std::runtime_error(
-        "failed to locate convert_hf_to_gguf.py; set NAIM_MODEL_LIBRARY_CONVERT_SCRIPT");
+    const auto runtime_candidate =
+        std::filesystem::path("/runtime/infer/vllm/naim_vllm_fp8_scale_calibrator.py");
+    if (std::filesystem::exists(runtime_candidate)) {
+      paths.vllm_fp8_calibrator_path = runtime_candidate;
+    }
+  }
+  if (const char* value = std::getenv("NAIM_MODEL_LIBRARY_VLLM_FP8_CALIBRATOR");
+      value != nullptr && *value != '\0') {
+    paths.vllm_fp8_calibrator_path = value;
+  } else if (const char* value = std::getenv("NAIM_VLLM_FP8_SCALE_CALIBRATOR");
+             value != nullptr && *value != '\0') {
+    paths.vllm_fp8_calibrator_path = value;
+  } else if (paths.vllm_fp8_calibrator_path.empty()) {
+    const auto repo_candidate =
+        repo_root_ / "runtime" / "infer" / "vllm" / "naim_vllm_fp8_scale_calibrator.py";
+    if (std::filesystem::exists(repo_candidate)) {
+      paths.vllm_fp8_calibrator_path = repo_candidate;
+    }
   }
   return paths;
 }
@@ -410,6 +519,10 @@ ModelConversionService::HfToGgufPythonConverter::HfToGgufPythonConverter(
 void ModelConversionService::HfToGgufPythonConverter::Convert(
     const Plan& plan,
     const JobHooks& hooks) const {
+  if (tool_paths_.convert_script_path.empty()) {
+    throw std::runtime_error(
+        "failed to locate convert_hf_to_gguf.py; set NAIM_MODEL_LIBRARY_CONVERT_SCRIPT");
+  }
   if (FileExistsAndNonEmpty(plan.staged_base_output_path)) {
     if (hooks.update_job) {
       hooks.update_job("converting", plan.staged_base_output_path.filename().string(), std::nullopt, 0);
@@ -572,6 +685,15 @@ void ModelConversionService::RemovePathIfExists(const std::filesystem::path& pat
   if (error) {
     throw std::runtime_error("failed to remove path " + path.string() + ": " + error.message());
   }
+}
+
+bool ModelConversionService::LooksLikeVllmModelDirectory(const std::filesystem::path& path) {
+  std::error_code error;
+  if (!std::filesystem::exists(path, error) || error ||
+      !std::filesystem::is_directory(path, error) || error) {
+    return false;
+  }
+  return std::filesystem::exists(path / "config.json", error) && !error;
 }
 
 std::filesystem::path ModelConversionService::DetectRepoRoot() {

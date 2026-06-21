@@ -37,6 +37,8 @@ constexpr std::array<std::string_view, 5> kKnownGgufQuantizations = {
     "IQ4_NL",
 };
 constexpr std::string_view kDefaultGgufQuantization = "Q8_0";
+constexpr std::string_view kVllmFp8ScaleQuantization = "VLLM_FP8_SCALES";
+constexpr std::string_view kVllmFp8ScaleFormat = "vllm/fp8-scales";
 
 struct MultipartGroup {
   std::string root;
@@ -690,12 +692,17 @@ HttpResponse ModelLibraryService::EnqueueQuantization(
              {"message", "quantization must not be empty"}},
         {});
   }
-  const auto normalized_quantizations = NormalizeQuantizationValues({quantization});
+  const bool vllm_fp8_scale_quantization = IsVllmFp8ScaleQuantization(quantization);
+  const auto normalized_quantizations =
+      vllm_fp8_scale_quantization
+          ? std::vector<std::string>{std::string(kVllmFp8ScaleQuantization)}
+          : NormalizeQuantizationValues({quantization});
   if (normalized_quantizations.size() != 1 ||
-      std::none_of(
-          kKnownGgufQuantizations.begin(),
-          kKnownGgufQuantizations.end(),
-          [&](std::string_view value) { return value == normalized_quantizations.front(); })) {
+      (!vllm_fp8_scale_quantization &&
+       std::none_of(
+           kKnownGgufQuantizations.begin(),
+           kKnownGgufQuantizations.end(),
+           [&](std::string_view value) { return value == normalized_quantizations.front(); }))) {
     return support_.build_json_response(
         400,
         json{{"status", "bad_request"},
@@ -705,13 +712,28 @@ HttpResponse ModelLibraryService::EnqueueQuantization(
 
   const std::filesystem::path source_path(source_path_value);
   std::error_code error;
-  if (!std::filesystem::exists(source_path, error) || error ||
-      !std::filesystem::is_regular_file(source_path, error) || error ||
-      !EndsWithIgnoreCase(source_path.filename().string(), ".gguf")) {
+  const bool source_is_existing_file =
+      std::filesystem::exists(source_path, error) && !error &&
+      std::filesystem::is_regular_file(source_path, error) && !error;
+  error.clear();
+  const bool source_is_existing_directory =
+      std::filesystem::exists(source_path, error) && !error &&
+      std::filesystem::is_directory(source_path, error) && !error;
+  if (!vllm_fp8_scale_quantization &&
+      (!source_is_existing_file ||
+       !EndsWithIgnoreCase(source_path.filename().string(), ".gguf"))) {
     return support_.build_json_response(
         404,
         json{{"status", "not_found"},
              {"message", "source GGUF model not found"}},
+        {});
+  }
+  if (vllm_fp8_scale_quantization &&
+      (!source_is_existing_directory || !LooksLikeRecognizedModelDirectory(source_path))) {
+    return support_.build_json_response(
+        404,
+        json{{"status", "not_found"},
+             {"message", "source vLLM model directory not found"}},
         {});
   }
 
@@ -721,18 +743,24 @@ HttpResponse ModelLibraryService::EnqueueQuantization(
       entries.begin(),
       entries.end(),
       [&](const ModelLibraryEntry& entry) {
-        return entry.kind == "file" && entry.format == "gguf" &&
-               entry.path == normalized_source_path;
+        if (vllm_fp8_scale_quantization) {
+          return entry.kind == "directory" && entry.format == "model-directory" &&
+                 entry.path == normalized_source_path;
+        }
+        return entry.kind == "file" && entry.format == "gguf" && entry.path == normalized_source_path;
       });
   if (entry_it == entries.end()) {
     return support_.build_json_response(
         404,
         json{{"status", "not_found"},
-             {"message", "source GGUF entry not found in model library"}},
+             {"message",
+              vllm_fp8_scale_quantization
+                  ? "source vLLM model directory entry not found in model library"
+                  : "source GGUF entry not found in model library"}},
         {});
   }
   const auto source_quantization = entry_it->quantization.empty() ? "base" : entry_it->quantization;
-  if (source_quantization != "base") {
+  if (!vllm_fp8_scale_quantization && source_quantization != "base") {
     return support_.build_json_response(
         400,
         json{{"status", "bad_request"},
@@ -781,6 +809,77 @@ HttpResponse ModelLibraryService::EnqueueQuantization(
           409,
           json{{"status", "conflict"},
                {"message", "quantization requires source_path to live on a worker node"}},
+          {});
+    }
+  }
+
+  if (vllm_fp8_scale_quantization) {
+    std::string output_dir_value = body.value("output_dir", std::string{});
+    if (output_dir_value.empty()) {
+      output_dir_value = body.value("artifact_path", std::string{});
+    }
+    if (output_dir_value.empty()) {
+      output_dir_value = body.value("target_path", std::string{});
+    }
+    std::filesystem::path retained_output_directory =
+        output_dir_value.empty()
+            ? source_path.parent_path() /
+                  (source_path.filename().string() + "-vllm-fp8-scales")
+            : std::filesystem::path(output_dir_value);
+    if (!retained_output_directory.is_absolute() ||
+        !IsUsableAbsoluteHostPath(retained_output_directory.string())) {
+      return support_.build_json_response(
+          400,
+          json{{"status", "bad_request"},
+               {"message", "output_dir must be an absolute host path"}},
+          {});
+    }
+    const std::string job_id = GenerateJobId();
+    const auto staging_directory =
+        retained_output_directory.parent_path() /
+        (std::string(kJobMetadataPrefix) + job_id + "-staging");
+    try {
+      const auto plan = conversion_service_->BuildVllmFp8ScalePlan(
+          ModelConversionService::VllmFp8ScaleRequest{
+              .job_id = job_id,
+              .model_path = source_path,
+              .staging_directory = staging_directory,
+              .retained_output_directory = retained_output_directory,
+              .replace_existing = replace_existing,
+          });
+      ModelLibraryDownloadJob job;
+      job.id = job_id;
+      job.job_kind = "quantization";
+      job.model_id = entry_it->name + " - vLLM FP8 scales";
+      job.node_name = source_node_summary.has_value() ? source_node_summary->node_name
+                                                      : target_node_name;
+      job.target_root = NormalizePathString(plan.retained_output_directory.parent_path());
+      job.target_subdir = plan.retained_output_directory.filename().string();
+      job.detected_source_format = "model-directory";
+      job.desired_output_format = std::string(kVllmFp8ScaleFormat);
+      job.source_urls = {normalized_source_path};
+      job.target_paths = {NormalizePathString(plan.retained_artifact_path)};
+      job.quantizations = {std::string(kVllmFp8ScaleQuantization)};
+      job.retained_output_paths = {NormalizePathString(plan.retained_output_directory)};
+      job.current_item = source_path.filename().string();
+      job.staging_directory = NormalizePathString(plan.staging_directory);
+      job.bytes_total = FileSizeIfExists(source_path);
+      job.bytes_done = 0;
+      job.part_count = 1;
+      job.keep_base_gguf = false;
+      job.created_at = support_.utc_now_sql_timestamp();
+      job.updated_at = job.created_at;
+      store.UpsertModelLibraryDownloadJob(job);
+      PersistDownloadJobMetadata(job);
+      StartDownloadJob(db_path, job_id);
+      return support_.build_json_response(
+          202,
+          json{{"status", "accepted"}, {"job", BuildJobPayload(job)}},
+          {});
+    } catch (const std::exception& calibration_error) {
+      return support_.build_json_response(
+          400,
+          json{{"status", "bad_request"}, {"message", calibration_error.what()}},
           {});
     }
   }
@@ -1355,6 +1454,24 @@ std::string ModelLibraryService::NormalizeJobKind(const std::string& value) {
 
 bool ModelLibraryService::IsQuantizationJob(const ModelLibraryDownloadJob& job) {
   return NormalizeJobKind(job.job_kind) == "quantization";
+}
+
+bool ModelLibraryService::IsVllmFp8ScaleQuantization(const std::string& quantization) {
+  const auto normalized = Lowercase(Trim(quantization));
+  return normalized == "vllm_fp8_scales" || normalized == "vllm-fp8-scales" ||
+         normalized == "vllm/fp8-scales" || normalized == "fp8_scales" ||
+         normalized == "fp8-scales" || normalized == "fp8_scale_artifact" ||
+         normalized == "fp8-scale-artifact";
+}
+
+bool ModelLibraryService::IsVllmFp8ScaleJob(const ModelLibraryDownloadJob& job) {
+  if (NormalizeJobKind(job.job_kind) != "quantization") {
+    return false;
+  }
+  if (NormalizeModelOutputFormat(job.desired_output_format) == kVllmFp8ScaleFormat) {
+    return true;
+  }
+  return !job.quantizations.empty() && IsVllmFp8ScaleQuantization(job.quantizations.front());
 }
 
 std::string ModelLibraryService::DetectEntryQuantization(const std::string& stem_or_prefix) {
@@ -2417,6 +2534,9 @@ void ModelLibraryService::StartDownloadJob(
           [&](ModelLibraryDownloadJob& job) {
             job.status = "running";
             job.phase = is_quantization_job ? "quantizing" : "running";
+            if (IsVllmFp8ScaleJob(job)) {
+              job.phase = "calibrating";
+            }
             if (!is_quantization_job) {
               job.bytes_total = aggregate_total;
             }
@@ -2426,7 +2546,64 @@ void ModelLibraryService::StartDownloadJob(
           });
       std::uintmax_t aggregate_prefix = 0;
       std::vector<std::filesystem::path> download_targets;
-      if (is_quantization_job) {
+      if (IsVllmFp8ScaleJob(*snapshot)) {
+        if (snapshot->target_paths.empty() || snapshot->source_urls.empty()) {
+          throw std::runtime_error("vLLM FP8 scale job is missing source_urls or target_paths");
+        }
+        const std::filesystem::path model_path(snapshot->source_urls.front());
+        const std::filesystem::path retained_output_directory =
+            snapshot->retained_output_paths.empty()
+                ? std::filesystem::path(snapshot->target_paths.front()).parent_path()
+                : std::filesystem::path(snapshot->retained_output_paths.front());
+        const auto plan = service.conversion_service_->BuildVllmFp8ScalePlan(
+            ModelConversionService::VllmFp8ScaleRequest{
+                .job_id = snapshot->id,
+                .model_path = model_path,
+                .staging_directory = snapshot->staging_directory.empty()
+                    ? retained_output_directory.parent_path() /
+                          (std::string(kJobMetadataPrefix) + snapshot->id + "-staging")
+                    : std::filesystem::path(snapshot->staging_directory),
+                .retained_output_directory = retained_output_directory,
+                .replace_existing = true,
+            });
+        service.conversion_service_->ExecuteVllmFp8ScaleCalibration(
+            ModelConversionService::VllmFp8ScaleRequest{
+                .job_id = snapshot->id,
+                .model_path = model_path,
+                .staging_directory = plan.staging_directory,
+                .retained_output_directory = plan.retained_output_directory,
+                .replace_existing = true,
+            },
+            plan,
+            ModelConversionService::JobHooks{
+                .stop_requested =
+                    [&service, &job_id]() { return service.IsStopRequested(job_id); },
+                .register_pid =
+                    [&service, &job_id](int pid) {
+                      service.RegisterActiveJobProcess(job_id, pid);
+                    },
+                .clear_pid =
+                    [&service, &job_id]() { service.ClearActiveJobProcess(job_id); },
+                .update_job =
+                    [&service, &db_path, &job_id](
+                        const std::string& phase,
+                        const std::string& current_item,
+                        const std::optional<std::uintmax_t>& bytes_total,
+                        std::uintmax_t bytes_done) {
+                      service.UpdateJob(
+                          db_path,
+                          job_id,
+                          [&](ModelLibraryDownloadJob& job) {
+                            job.status = "running";
+                            job.phase = phase;
+                            job.current_item = current_item;
+                            job.bytes_total = bytes_total;
+                            job.bytes_done = bytes_done;
+                          });
+                    },
+            });
+        aggregate_prefix = FileSizeIfExists(plan.retained_artifact_path).value_or(0);
+      } else if (is_quantization_job) {
         if (snapshot->target_paths.empty() || snapshot->quantizations.empty()) {
           throw std::runtime_error("quantization job is missing target_paths or quantizations");
         }

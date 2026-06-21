@@ -110,6 +110,8 @@ class ModelLibraryService {
       int* part_total);
   static std::string NormalizeJobKind(const std::string& value);
   static bool IsQuantizationJob(const ModelLibraryDownloadJob& job);
+  static bool IsVllmFp8ScaleQuantization(const std::string& quantization);
+  static bool IsVllmFp8ScaleJob(const ModelLibraryDownloadJob& job);
   static std::string DetectEntryQuantization(const std::string& stem_or_prefix);
   static std::string StripKnownQuantizationSuffix(const std::string& stem);
   static std::string BuildQuantizedDisplayName(

@@ -12,9 +12,12 @@ export const MODEL_LIBRARY_GGUF_QUANTIZATIONS = [
   "IQ4_NL",
 ];
 
+export const MODEL_LIBRARY_VLLM_FP8_SCALE_QUANTIZATION = "vllm_fp8_scales";
+
 export const MODEL_LIBRARY_QUANTIZATION_FILTERS = [
   "base",
   ...MODEL_LIBRARY_GGUF_QUANTIZATIONS,
+  "VLLM_FP8_SCALES",
 ];
 
 export function normalizeModelDownloadSourceUrls(value) {
@@ -128,6 +131,17 @@ export function normalizeModelLibraryJobKind(value) {
 
 export function normalizeModelLibraryItemQuantization(value) {
   const normalized = String(value || "").trim();
+  if (
+    normalized.toLowerCase() === MODEL_LIBRARY_VLLM_FP8_SCALE_QUANTIZATION ||
+    normalized.toLowerCase() === "vllm-fp8-scales" ||
+    normalized.toLowerCase() === "vllm/fp8-scales" ||
+    normalized.toLowerCase() === "fp8_scales" ||
+    normalized.toLowerCase() === "fp8-scales" ||
+    normalized.toLowerCase() === "fp8_scale_artifact" ||
+    normalized.toLowerCase() === "fp8-scale-artifact"
+  ) {
+    return "VLLM_FP8_SCALES";
+  }
   return MODEL_LIBRARY_QUANTIZATION_FILTERS.includes(normalized) ? normalized : "base";
 }
 

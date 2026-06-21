@@ -6,6 +6,7 @@ import {
   eligibleModelStorageNodes,
   modelLibraryJobProgress,
   normalizeModelDownloadSourceUrls,
+  normalizeModelLibraryItemQuantization,
   shouldShowGgufConversionOptions,
 } from "./modelLibrary.js";
 
@@ -106,5 +107,14 @@ describe("model library uploader helpers", () => {
         bytes_total: null,
       }),
     ).toBe(null);
+  });
+
+  it("normalizes vLLM FP8 scale artifacts as a quantization type", () => {
+    expect(normalizeModelLibraryItemQuantization("vllm_fp8_scales")).toBe(
+      "VLLM_FP8_SCALES",
+    );
+    expect(normalizeModelLibraryItemQuantization("vllm/fp8-scales")).toBe(
+      "VLLM_FP8_SCALES",
+    );
   });
 });
