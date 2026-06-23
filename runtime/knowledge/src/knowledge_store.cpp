@@ -12,6 +12,7 @@
 #include <utility>
 #include <thread>
 #include <rocksdb/write_batch.h>
+#include <knowledge/knowledge_server.h>
 
 #include "knowledge/knowledge_store_keys.h"
 #include "knowledge/knowledge_text_processor.h"
@@ -255,7 +256,7 @@ nlohmann::json KnowledgeStore::UpdateHead(
                              (old_header.has_value() && !force_update_usage_time)?
                                old_header->value("expires_at_utc", 0):
                                payload.value("expires_at_utc", 0),
-                              payload.value("prune_flag", false),
+                             payload.value("prune_flag", false),
                              payload.value("obsolescence_index", 0.0));
 
   const int sequence = AppendEvent(
@@ -2066,7 +2067,7 @@ KnowledgeStore::RecalculationUsageIndexImpl(const nlohmann::json& blockHead,
     std::string type = repository_->GetJson("blocks:" + blockHead.value("head_block_id", std::string{}))->value("type", "");
 
     if (type.size()) {
-      base_weight += getExtraWightByType(type);
+      base_weight += getExtraWeightByType(type);
     }
   }
 
@@ -2087,8 +2088,8 @@ nlohmann::json KnowledgeStore::RecalculationUsageIndexs() {
   const unsigned long long available_size = GetAvailableSpace();
 
   bool extra_weigth = false;
-  for ( const auto &[key, weight] :repository_->ScanJson("weights_of_block_types")) {
-    if (weight > 0) {
+  for ( const auto &[key, data] :repository_->ScanJson("weights_of_block_types")) {
+    if (data.value("weight", 0) > 0) {
       extra_weigth = true;
       break;
     }
@@ -2200,6 +2201,32 @@ nlohmann::json KnowledgeStore::CleanUnusageData(const nlohmann::json &payload) {
 
 }
 
+nlohmann::json KnowledgeStore::SetRecomendetStorageSize(const nlohmann::json &payload) {
+  if (payload.empty()) {
+    throw std::runtime_error("body request is required");
+  }
+
+  if (!payload.is_object()) {
+    throw std::runtime_error("The request body must be a JSON object");
+  }
+
+  if (!payload.contains("recommended_size_reserve")) {
+    throw std::runtime_error("The request body must contain 'recommended_size_reserve'");
+  }
+
+  auto size_value = payload["recommended_size_reserve"];
+  if (!size_value.is_number_integer() && !size_value.is_number_unsigned()) {
+    throw std::runtime_error("The 'recommended_size_reserve' must be an unsigned integer");
+  }
+
+  unsigned long long sizeInBytes = size_value.get<unsigned long long>();
+  SetRecomendetStorageSize(sizeInBytes);
+
+  return nlohmann::json{
+    {"status", "successful"}
+  };
+}
+
 nlohmann::json KnowledgeStore::SetRecomendetStorageSize(const unsigned long long sizeInBytes) {
   nlohmann::json result;
   if (repository_) {
@@ -2213,15 +2240,61 @@ nlohmann::json KnowledgeStore::SetRecomendetStorageSize(const unsigned long long
   return result;
 }
 
-double KnowledgeStore::getExtraWightByType(const std::string& type) const {
+nlohmann::json KnowledgeStore::SetExtraWeightByType(const nlohmann::json &payload) {
+  if (payload.empty()) {
+    throw std::runtime_error("body request is required");
+  }
 
-  for (const auto& [key, value] : repository_->ScanJson("weights_of_block_types") ) {
-    if (key == type) {
-      return value;
+  auto data = payload.value("data", nlohmann::json::array());
+  if (data.empty()) {
+    throw std::runtime_error("The request body must contain an array containing the block types and their weights.");
+  }
+
+  if (!data.is_array()) {
+    throw std::runtime_error("The data is not array");
+  }
+
+  for (const auto& pair : data) {
+    if (pair.is_object()) {
+      int type = pair.value("type", -1);
+      if (type < 0) {
+        continue;
+      }
+      double weight = pair.value("weight", 0);
+
+      // the weight value must be in 0 - 1 range
+      weight = std::clamp(weight, 0.0, 1.0);
+
+      auto new_weight = nlohmann::json{
+        {"type", type},
+        {"weight", weight}
+
+      };
+
+      repository_->PutJson("weights_of_block_types:" + std::to_string(type), new_weight);
+
+
+    } else {
+      throw std::runtime_error("The data array has bud pairs");
+
     }
   }
 
-  return 0;
+  return nlohmann::json{
+    {"status", "successful"}
+  };
+
+}
+
+double KnowledgeStore::getExtraWeightByType(const std::string& type) const {
+
+  for (const auto& [key, value] : repository_->ScanJson("weights_of_block_types") ) {
+    if (key == type) {
+      return value.value("weight", 0.0);
+    }
+  }
+
+  return 0.0;
 }
 
 std::string KnowledgeStore::UtcNow() const {

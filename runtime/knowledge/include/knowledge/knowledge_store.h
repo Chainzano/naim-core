@@ -61,7 +61,10 @@ public:
   nlohmann::json ClientSyncPush(const nlohmann::json& payload);
   nlohmann::json RecalculationUsageIndexs();
   nlohmann::json CleanUnusageData(const nlohmann::json& payload);
+  nlohmann::json SetRecomendetStorageSize(const nlohmann::json& payload);
   nlohmann::json SetRecomendetStorageSize(const unsigned long long sizeInBytes);
+  nlohmann::json SetExtraWeightByType(const nlohmann::json& payload);
+
   unsigned long long GetAvailableSpace() const;
 
 private:
@@ -105,7 +108,7 @@ private:
                               unsigned long long recomendet_size = 1 * 1024 * 1024 * 1024,
                               bool use_extra_weight_by_type = false) const;
 
-  double getExtraWightByType(const std::string &type) const;
+  double getExtraWeightByType(const std::string &type) const;
 
   std::string UtcNow() const;
   std::string NewId(const std::string& prefix) const;

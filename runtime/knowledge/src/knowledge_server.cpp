@@ -282,6 +282,14 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
     return BuildJsonResponse(200, store_.CleanUnusageData(ParseJsonBody(request)));
   }
 
+  if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "setExtraWeightByType") {
+    return BuildJsonResponse(200, store_.SetExtraWeightByType(ParseJsonBody(request)));
+  }
+
+  if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "setRecomendetStorageSize") {
+    return BuildJsonResponse(200, store_.SetRecomendetStorageSize(ParseJsonBody(request)));
+  }
+
   throw ApiError(404, "not_found", "route not found");
 }
 
