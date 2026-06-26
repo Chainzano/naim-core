@@ -38,6 +38,30 @@ _model_lock = threading.RLock()
 _generation_lock = threading.Lock()
 
 
+def _readiness_probe(load_model=False):
+    ready = False
+    detail = ""
+    device = _model_device
+    if FAKE_MODE:
+        return True, detail, device
+    if not MODEL_PATH or not os.path.exists(MODEL_PATH):
+        return False, "OMNIVOICE_MODEL_PATH does not exist: " + MODEL_PATH, device
+    if _model_error is not None:
+        return False, _model_error, device
+    if load_model:
+        try:
+            _load_model()
+            return True, "", _model_device
+        except Exception as error:
+            return False, str(error), _model_device
+    try:
+        device = _probe_required_device()
+        ready = True
+    except Exception as error:
+        detail = str(error)
+    return ready, detail, device
+
+
 def _json_line(payload):
     return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
 
@@ -628,21 +652,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.split("?", 1)[0] == "/health":
-            ready = False
-            detail = ""
-            device = _model_device
-            if FAKE_MODE:
-                ready = True
-            elif not os.path.exists(MODEL_PATH):
-                detail = "OMNIVOICE_MODEL_PATH does not exist: " + MODEL_PATH
-            elif _model_error is not None:
-                detail = _model_error
-            else:
-                try:
-                    device = _probe_required_device()
-                    ready = True
-                except Exception as error:
-                    detail = str(error)
+            ready, detail, device = _readiness_probe(load_model=False)
             _json_response(
                 self,
                 200,
@@ -660,6 +670,7 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         if self.path.split("?", 1)[0] == "/v1/status":
+            ready, detail, device = _readiness_probe(load_model=False)
             _json_response(
                 self,
                 200,
@@ -668,12 +679,14 @@ class Handler(BaseHTTPRequestHandler):
                     "engine": "omnivoice",
                     "model_path": MODEL_PATH,
                     "required_device": REQUIRED_DEVICE,
-                    "device": _model_device,
+                    "device": device,
                     "dtype": _model_dtype,
                     "dtype_policy": TORCH_DTYPE,
+                    "ready": ready,
                     "loaded": _model is not None,
                     "fake": FAKE_MODE,
-                    "error": _model_error,
+                    "detail": detail,
+                    "error": _model_error or (detail if not ready else None),
                     "language": DEFAULT_LANGUAGE,
                     "voice_mode": DEFAULT_VOICE_MODE,
                     "format": DEFAULT_FORMAT,
