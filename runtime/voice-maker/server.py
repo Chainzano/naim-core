@@ -38,6 +38,13 @@ _model_lock = threading.RLock()
 _generation_lock = threading.Lock()
 
 
+def _model_artifact_present(model_path):
+    if not model_path or not os.path.isdir(model_path):
+        return False
+    required = ("model.safetensors", "pytorch_model.bin")
+    return any(os.path.isfile(os.path.join(model_path, name)) for name in required)
+
+
 def _readiness_probe(load_model=False):
     ready = False
     detail = ""
@@ -46,6 +53,12 @@ def _readiness_probe(load_model=False):
         return True, detail, device
     if not MODEL_PATH or not os.path.exists(MODEL_PATH):
         return False, "OMNIVOICE_MODEL_PATH does not exist: " + MODEL_PATH, device
+    if not _model_artifact_present(MODEL_PATH):
+        return (
+            False,
+            "Error no file named model.safetensors, or pytorch_model.bin, found in directory " + MODEL_PATH + ".",
+            device,
+        )
     if _model_error is not None:
         return False, _model_error, device
     if load_model:
@@ -655,9 +668,9 @@ class Handler(BaseHTTPRequestHandler):
             ready, detail, device = _readiness_probe(load_model=False)
             _json_response(
                 self,
-                200,
+                200 if ready else 503,
                 {
-                    "status": "ok",
+                    "status": "ok" if ready else "degraded",
                     "engine": "omnivoice",
                     "model_path": MODEL_PATH,
                     "required_device": REQUIRED_DEVICE,
@@ -675,7 +688,7 @@ class Handler(BaseHTTPRequestHandler):
                 self,
                 200,
                 {
-                    "status": "ok",
+                    "status": "ok" if ready else "degraded",
                     "engine": "omnivoice",
                     "model_path": MODEL_PATH,
                     "required_device": REQUIRED_DEVICE,
