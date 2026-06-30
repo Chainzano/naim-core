@@ -197,6 +197,21 @@ const skillsFactoryPayload = {
   ],
 };
 
+const knowledgeGraphNodes = [
+  { knowledge_id: "kv:alpha", title: "Architecture Alpha", type: "architecture" },
+  { knowledge_id: "kv:beta", title: "Controller Beta", type: "controller" },
+  { knowledge_id: "kv:gamma", title: "Worker Gamma", type: "worker" },
+  { knowledge_id: "kv:delta", title: "Inference Delta", type: "infer" },
+  { knowledge_id: "kv:epsilon", title: "Web UI Epsilon", type: "webui" },
+];
+
+const knowledgeGraphEdges = [
+  { from_knowledge_id: "kv:alpha", to_knowledge_id: "kv:beta", relation: "describes" },
+  { from_knowledge_id: "kv:beta", to_knowledge_id: "kv:gamma", relation: "controls" },
+  { from_knowledge_id: "kv:gamma", to_knowledge_id: "kv:delta", relation: "runs" },
+  { from_knowledge_id: "kv:delta", to_knowledge_id: "kv:epsilon", relation: "reports" },
+];
+
 async function mockApi(page, overrides = {}) {
   const modelLibraryPayload = overrides.modelLibrary || {
     items: [modelLibraryItem],
@@ -333,6 +348,16 @@ async function mockApi(page, overrides = {}) {
     if (path === "/api/v1/skills-factory") {
       return json(skillsFactoryPayload);
     }
+    if (path === "/api/v1/knowledge-vault/search") {
+      return json({ results: overrides.knowledgeGraphNodes || knowledgeGraphNodes });
+    }
+    if (path === "/api/v1/knowledge-vault/graph-neighborhood") {
+      return json({
+        nodes: overrides.knowledgeGraphNodes || knowledgeGraphNodes,
+        edges: overrides.knowledgeGraphEdges || knowledgeGraphEdges,
+        warnings: [],
+      });
+    }
     if (
       path === "/api/v1/telemetry/snapshot" ||
       path === "/api/v1/knowledge-vault/status" ||
@@ -430,6 +455,44 @@ async function expectNoCollapsedModelLibraryControls(page) {
   expect(collapsed).toEqual([]);
 }
 
+async function expectKnowledgeGraphCanvasVisible(page, screenshotPath) {
+  const canvas = page.locator(".knowledge-vault-graph-panel canvas").first();
+  await expect(canvas).toBeVisible();
+  await page.waitForTimeout(500);
+  if (screenshotPath) {
+    await canvas.screenshot({ path: screenshotPath });
+  }
+  const stats = await canvas.evaluate((element) => {
+    const gl = element.getContext("webgl2") || element.getContext("webgl");
+    if (!gl) {
+      return { width: element.width, height: element.height, litPixels: 0, uniqueColors: 0 };
+    }
+    const width = element.width;
+    const height = element.height;
+    const pixels = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    let litPixels = 0;
+    const colors = new Set();
+    for (let index = 0; index < pixels.length; index += 4) {
+      const red = pixels[index];
+      const green = pixels[index + 1];
+      const blue = pixels[index + 2];
+      if (red + green + blue > 80) {
+        litPixels += 1;
+        if (colors.size < 256) {
+          colors.add(`${red}:${green}:${blue}`);
+        }
+      }
+    }
+    return { width, height, litPixels, uniqueColors: colors.size };
+  });
+
+  expect(stats.width).toBeGreaterThan(100);
+  expect(stats.height).toBeGreaterThan(100);
+  expect(stats.litPixels).toBeGreaterThan(200);
+  expect(stats.uniqueColors).toBeGreaterThan(3);
+}
+
 const viewports = [
   { width: 1440, height: 900 },
   { width: 1280, height: 800 },
@@ -525,6 +588,31 @@ for (const viewport of viewports) {
     }
     await expect(page.getByRole("button", { name: "Create plane" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+  });
+}
+
+for (const viewport of [
+  { width: 1440, height: 900 },
+  { width: 390, height: 844 },
+]) {
+  test(`knowledge vault lattice renders visible 3D blocks at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize(viewport);
+    await mockApi(page);
+    await page.goto("/?page=knowledge-vault");
+
+    await expect(page.getByRole("heading", { name: "Canonical Knowledge Vault" })).toBeVisible();
+    const activeBlocksCard = page.locator(".knowledge-vault-overview-grid .summary-card").filter({
+      hasText: "Active blocks",
+    });
+    await expect(activeBlocksCard).toBeVisible();
+    await expect(activeBlocksCard.locator("strong")).toHaveText("5");
+    await expectKnowledgeGraphCanvasVisible(
+      page,
+      testInfo.outputPath(`knowledge-vault-lattice-${viewport.width}x${viewport.height}.png`),
+    );
+    await expectNoPageHorizontalOverflow(page);
   });
 }
 

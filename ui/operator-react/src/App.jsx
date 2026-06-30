@@ -6687,7 +6687,7 @@ function App() {
 
         <div className="knowledge-vault-overview-grid">
           <article className="summary-card">
-            <span>Active molecules</span>
+            <span>Active blocks</span>
             <strong>{knowledgeGraphSummary.nodeCount}</strong>
           </article>
           <article className="summary-card">

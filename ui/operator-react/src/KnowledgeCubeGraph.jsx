@@ -60,32 +60,110 @@ export function buildLatticePositions(pointCount) {
   return positions;
 }
 
-export function selectLatticeNodePositions(latticePositions, nodeCount) {
+function vectorDistanceSquared(left, right) {
+  return (
+    (left.x - right.x) ** 2 +
+    (left.y - right.y) ** 2 +
+    (left.z - right.z) ** 2
+  );
+}
+
+function nearestPositionIndex(latticePositions, target) {
+  let bestIndex = 0;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  latticePositions.forEach((position, index) => {
+    const distance = vectorDistanceSquared(position, target);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestIndex = index;
+    }
+  });
+  return bestIndex;
+}
+
+export function selectSpatialLatticePositions(latticePositions, nodeCount) {
   if (!Array.isArray(latticePositions) || nodeCount <= 0) {
     return [];
   }
   if (nodeCount >= latticePositions.length) {
     return latticePositions.slice(0, nodeCount);
   }
+
+  const center = new THREE.Vector3();
+  latticePositions.forEach((position) => center.add(position));
+  center.divideScalar(latticePositions.length);
+
   if (nodeCount === 1) {
-    return [latticePositions[Math.floor(latticePositions.length / 2)]];
+    return [latticePositions[nearestPositionIndex(latticePositions, center)]];
   }
 
-  const selected = [];
   const used = new Set();
-  const step = (latticePositions.length - 1) / (nodeCount - 1);
-  for (let index = 0; index < nodeCount; index += 1) {
-    let latticeIndex = Math.round(index * step);
-    while (used.has(latticeIndex) && latticeIndex < latticePositions.length - 1) {
-      latticeIndex += 1;
+  const selectedIndexes = [];
+  while (selectedIndexes.length < nodeCount) {
+    let bestIndex = -1;
+    let bestDistance = -1;
+    latticePositions.forEach((position, index) => {
+      if (used.has(index)) {
+        return;
+      }
+      const distance = selectedIndexes.length === 0
+        ? vectorDistanceSquared(position, center)
+        : Math.min(
+            ...selectedIndexes.map((selectedIndex) =>
+              vectorDistanceSquared(position, latticePositions[selectedIndex]),
+            ),
+          );
+      if (distance > bestDistance) {
+        bestDistance = distance;
+        bestIndex = index;
+      }
+    });
+    if (bestIndex < 0) {
+      break;
     }
-    while (used.has(latticeIndex) && latticeIndex > 0) {
-      latticeIndex -= 1;
-    }
-    used.add(latticeIndex);
-    selected.push(latticePositions[latticeIndex]);
+    used.add(bestIndex);
+    selectedIndexes.push(bestIndex);
   }
-  return selected;
+  return selectedIndexes.map((index) => latticePositions[index]);
+}
+
+function sortKeyForNode(node) {
+  return String(knowledgeId(node) || nodeId(node) || knowledgeTitleFromItem(node) || "");
+}
+
+export function normalizeGraphNodes(nodes) {
+  if (!Array.isArray(nodes)) {
+    return [];
+  }
+  const seen = new Set();
+  const normalized = [];
+  nodes.forEach((node, index) => {
+    const key = sortKeyForNode(node) || `node:${index}`;
+    if (seen.has(key)) {
+      return;
+    }
+    seen.add(key);
+    normalized.push(node);
+  });
+  return normalized;
+}
+
+export function selectLatticeNodePositions(latticePositions, nodesOrCount) {
+  const nodes = Array.isArray(nodesOrCount) ? nodesOrCount : null;
+  const nodeCount = nodes ? nodes.length : nodesOrCount;
+  const selectedPositions = selectSpatialLatticePositions(latticePositions, nodeCount);
+  if (!nodes || selectedPositions.length <= 1) {
+    return selectedPositions;
+  }
+
+  const sortedNodes = [...nodes].sort((left, right) =>
+    sortKeyForNode(left).localeCompare(sortKeyForNode(right)),
+  );
+  const positionByKey = new Map();
+  sortedNodes.forEach((node, index) => {
+    positionByKey.set(sortKeyForNode(node), selectedPositions[index]);
+  });
+  return nodes.map((node) => positionByKey.get(sortKeyForNode(node)));
 }
 
 function createLine(from, to, material) {
@@ -127,14 +205,29 @@ function resolveEndpointPosition(edge, side, positions) {
   return null;
 }
 
-function addLatticeGraph(contentGroup, nodes, edges, pickables) {
+function addLatticeFrame(contentGroup, latticePositions) {
+  const maxAbs = latticePositions.reduce(
+    (current, position) => Math.max(current, Math.abs(position.x), Math.abs(position.y), Math.abs(position.z)),
+    0,
+  );
+  const size = maxAbs * 2 + 0.42;
+  const frame = new THREE.LineSegments(
+    new THREE.EdgesGeometry(new THREE.BoxGeometry(size, size, size)),
+    new THREE.LineBasicMaterial({ color: 0x5f7d92, transparent: true, opacity: 0.42 }),
+  );
+  contentGroup.add(frame);
+}
+
+function addLatticeGraph(contentGroup, rawNodes, edges, pickables) {
+  const nodes = normalizeGraphNodes(rawNodes);
   const latticePositions = buildLatticePositions(Math.max(LATTICE_VISIBLE_POINT_COUNT, nodes.length));
+  addLatticeFrame(contentGroup, latticePositions);
   const inactiveMaterial = new THREE.MeshBasicMaterial({
     color: 0x27445b,
     transparent: true,
-    opacity: 0.28,
+    opacity: 0.2,
   });
-  const inactiveGeometry = new THREE.BoxGeometry(0.075, 0.075, 0.075);
+  const inactiveGeometry = new THREE.BoxGeometry(0.06, 0.06, 0.06);
 
   latticePositions.forEach((position) => {
     const mesh = new THREE.Mesh(inactiveGeometry, inactiveMaterial);
@@ -148,7 +241,7 @@ function addLatticeGraph(contentGroup, nodes, edges, pickables) {
     transparent: true,
     opacity: 0.9,
   });
-  const activeGeometry = new THREE.BoxGeometry(0.24, 0.24, 0.24);
+  const activeGeometry = new THREE.BoxGeometry(0.26, 0.26, 0.26);
   const activeMaterial = new THREE.MeshStandardMaterial({
     color: 0x7ae6ff,
     emissive: 0x39c8ff,
@@ -156,7 +249,12 @@ function addLatticeGraph(contentGroup, nodes, edges, pickables) {
     roughness: 0.25,
     metalness: 0.18,
   });
-  const activePositions = selectLatticeNodePositions(latticePositions, nodes.length);
+  const activeOutlineMaterial = new THREE.LineBasicMaterial({
+    color: 0xd8f8ff,
+    transparent: true,
+    opacity: 0.72,
+  });
+  const activePositions = selectLatticeNodePositions(latticePositions, nodes);
 
   nodes.forEach((node, index) => {
     const id = nodeId(node);
@@ -168,6 +266,9 @@ function addLatticeGraph(contentGroup, nodes, edges, pickables) {
     mesh.position.copy(position);
     mesh.userData = { node, active: true };
     contentGroup.add(mesh);
+    const outline = new THREE.LineSegments(new THREE.EdgesGeometry(activeGeometry), activeOutlineMaterial);
+    outline.position.copy(position);
+    contentGroup.add(outline);
     pickables.push(mesh);
   });
 
@@ -319,14 +420,25 @@ export function KnowledgeCubeGraph({
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
 
-    const resize = () => {
+    let resizeFrame = 0;
+    const resizeNow = () => {
       const width = Math.max(1, mount.clientWidth || 640);
       const height = Math.max(1, mount.clientHeight || 360);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height, false);
     };
-    resize();
+    const scheduleResize = () => {
+      if (resizeFrame) {
+        cancelAnimationFrame(resizeFrame);
+      }
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = 0;
+        resizeNow();
+      });
+    };
+    resizeNow();
+    const resize = window.ResizeObserver ? scheduleResize : resizeNow;
     const observer = window.ResizeObserver ? new ResizeObserver(resize) : null;
     observer?.observe(mount);
 
@@ -413,6 +525,9 @@ export function KnowledgeCubeGraph({
 
     return () => {
       cancelAnimationFrame(frame);
+      if (resizeFrame) {
+        cancelAnimationFrame(resizeFrame);
+      }
       observer?.disconnect();
       renderer.domElement.removeEventListener("pointerdown", onPointerDown);
       renderer.domElement.removeEventListener("pointermove", onPointerMove);
