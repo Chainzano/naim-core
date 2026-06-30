@@ -827,7 +827,7 @@ HttpResponse AuthHttpService::HandleInvites(
       for (const auto& invite : store.LoadActiveRegistrationInvites()) {
         json item = support_.build_invite_payload(invite);
         item["registration_url"] =
-            support_.resolve_webauthn_origin(request) + "/register/" + invite.token;
+            support_.build_registration_url(request, invite.token);
         items.push_back(std::move(item));
       }
       return support_.build_json_response(200, json{{"items", items}}, {});
@@ -841,7 +841,7 @@ HttpResponse AuthHttpService::HandleInvites(
           support_.sql_timestamp_after_seconds(InviteLifetimeSeconds()));
       json item = support_.build_invite_payload(invite);
       item["registration_url"] =
-          support_.resolve_webauthn_origin(request) + "/register/" + invite.token;
+          support_.build_registration_url(request, invite.token);
       return support_.build_json_response(200, json{{"invite", item}}, {});
     }
     return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});

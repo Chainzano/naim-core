@@ -36,6 +36,11 @@ class AuthHttpSupport final {
   std::string ResolveWebAuthnRpId(const HttpRequest& request) const;
   std::string ResolveWebAuthnOrigin(const HttpRequest& request) const;
   std::string ResolveWebAuthnRpName() const;
+  std::string ResolvePublicBasePath() const;
+  std::string BuildPublicPath(const std::string& path) const;
+  std::string BuildRegistrationUrl(
+      const HttpRequest& request,
+      const std::string& token) const;
   nlohmann::json RunWebAuthnHelper(
       const std::string& action,
       const nlohmann::json& payload) const;
@@ -108,6 +113,17 @@ class AuthHttpSupport final {
   }
   std::string resolve_webauthn_rp_name() const {
     return ResolveWebAuthnRpName();
+  }
+  std::string resolve_public_base_path() const {
+    return ResolvePublicBasePath();
+  }
+  std::string build_public_path(const std::string& path) const {
+    return BuildPublicPath(path);
+  }
+  std::string build_registration_url(
+      const HttpRequest& request,
+      const std::string& token) const {
+    return BuildRegistrationUrl(request, token);
   }
   nlohmann::json run_webauthn_helper(
       const std::string& action,

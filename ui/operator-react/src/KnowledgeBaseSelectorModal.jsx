@@ -6,6 +6,7 @@ import {
   knowledgeIdFromItem,
   normalizeKnowledgeResults,
 } from "./knowledgeVault.js";
+import { publicPath } from "./publicPath.js";
 
 function InlineHint({ message, severity = "warning" }) {
   if (!message) {
@@ -38,7 +39,7 @@ export function KnowledgeBaseSelectorModal({
       setBusy(true);
       setError("");
       try {
-        const response = await fetch("/api/v1/knowledge-vault/search", {
+        const response = await fetch(publicPath("/api/v1/knowledge-vault/search"), {
           method: "POST",
           headers: {
             Accept: "application/json",
@@ -84,7 +85,7 @@ export function KnowledgeBaseSelectorModal({
     const controller = new AbortController();
     async function loadGraph() {
       try {
-        const response = await fetch("/api/v1/knowledge-vault/graph-neighborhood", {
+        const response = await fetch(publicPath("/api/v1/knowledge-vault/graph-neighborhood"), {
           method: "POST",
           headers: {
             Accept: "application/json",

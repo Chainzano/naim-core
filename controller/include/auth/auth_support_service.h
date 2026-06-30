@@ -30,6 +30,11 @@ class AuthSupportService {
   std::string ResolveWebAuthnRpId(const HttpRequest& request) const;
   std::string ResolveWebAuthnOrigin(const HttpRequest& request) const;
   std::string ResolveWebAuthnRpName() const;
+  std::string ResolvePublicBasePath() const;
+  std::string BuildPublicPath(const std::string& path) const;
+  std::string BuildRegistrationUrl(
+      const HttpRequest& request,
+      const std::string& token) const;
   nlohmann::json RunWebAuthnHelper(
       const std::string& action,
       const nlohmann::json& payload) const;

@@ -268,6 +268,39 @@ std::string AuthSupportService::ResolveWebAuthnRpName() const {
   return GetEnvString("NAIM_WEBAUTHN_RP_NAME").value_or("naim-node");
 }
 
+std::string AuthSupportService::ResolvePublicBasePath() const {
+  const std::string raw = TrimCopy(GetEnvString("NAIM_PUBLIC_BASE_PATH").value_or("/"));
+  if (raw.empty() || raw == "/") {
+    return "";
+  }
+  std::string normalized = raw.front() == '/' ? raw : "/" + raw;
+  while (normalized.size() > 1 && normalized.back() == '/') {
+    normalized.pop_back();
+  }
+  return normalized == "/" ? "" : normalized;
+}
+
+std::string AuthSupportService::BuildPublicPath(const std::string& path) const {
+  const std::string base = ResolvePublicBasePath();
+  std::string normalized = path.empty() ? "/" : path;
+  if (normalized.front() != '/') {
+    normalized.insert(normalized.begin(), '/');
+  }
+  if (base.empty()) {
+    return normalized;
+  }
+  if (normalized == base || normalized.rfind(base + "/", 0) == 0) {
+    return normalized;
+  }
+  return base + normalized;
+}
+
+std::string AuthSupportService::BuildRegistrationUrl(
+    const HttpRequest& request,
+    const std::string& token) const {
+  return ResolveWebAuthnOrigin(request) + BuildPublicPath("/register/" + token);
+}
+
 json AuthSupportService::RunWebAuthnHelper(
     const std::string& action,
     const json& payload) const {
@@ -277,7 +310,9 @@ json AuthSupportService::RunWebAuthnHelper(
 std::string AuthSupportService::SessionCookieHeader(
     const std::string& token,
     const HttpRequest& request) const {
-  std::string value = "naim.sid=" + token + "; Path=/; HttpOnly; SameSite=Strict";
+  std::string value = "naim.sid=" + token + "; Path=" +
+                      (ResolvePublicBasePath().empty() ? "/" : ResolvePublicBasePath()) +
+                      "; HttpOnly; SameSite=Strict";
   if (RequestScheme(request) == "https") {
     value += "; Secure";
   }
@@ -285,8 +320,9 @@ std::string AuthSupportService::SessionCookieHeader(
 }
 
 std::string AuthSupportService::ClearSessionCookieHeader(const HttpRequest& request) const {
-  std::string value =
-      "naim.sid=; Path=/; HttpOnly; SameSite=Strict; Expires=Thu, 01 Jan 1970 00:00:00 GMT";
+  std::string value = "naim.sid=; Path=" +
+                      (ResolvePublicBasePath().empty() ? "/" : ResolvePublicBasePath()) +
+                      "; HttpOnly; SameSite=Strict; Expires=Thu, 01 Jan 1970 00:00:00 GMT";
   if (RequestScheme(request) == "https") {
     value += "; Secure";
   }
