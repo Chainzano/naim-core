@@ -1,0 +1,225 @@
+{
+  "version": 2,
+  "plane_name": "maglev-service",
+  "plane_mode": "llm",
+  "protected": true,
+  "model": {
+    "source": {
+      "type": "library",
+      "ref": "Qwen/Qwen3.6-35B-A3B",
+      "path": "/mnt/demo-volume/naim/storage/safetensors/Qwen/Qwen3.6-35B-A3B"
+    },
+    "materialization": {
+      "mode": "copy",
+      "local_path": "/mnt/demo-volume/naim/storage/safetensors/Qwen/Qwen3.6-35B-A3B",
+      "source_node_name": "buildhost",
+      "source_paths": [
+        "/mnt/demo-volume/naim/storage/safetensors/Qwen/Qwen3.6-35B-A3B"
+      ],
+      "source_format": "safetensors",
+      "desired_output_format": "safetensors",
+      "keep_source": true
+    },
+    "target_filename": "Qwen3.6-35B-A3B",
+    "served_model_name": "Qwen/Qwen3.6-35B-A3B"
+  },
+  "runtime": {
+    "engine": "vllm",
+    "distributed_backend": "mp",
+    "workers": 2,
+    "tensor_parallel_size": 2,
+    "pipeline_parallel_size": 1,
+    "max_model_len": 32768,
+    "max_num_seqs": 16,
+    "gpu_memory_utilization": 0.45,
+    "kv_cache_memory_bytes": 6442450944,
+    "dtype": "auto",
+    "moe_backend": "triton",
+    "attention_backend": "auto",
+    "gdn_prefill_backend": "triton",
+    "flashinfer_sampler": "disabled",
+    "flashinfer_autotune": false,
+    "quantization": "fp8",
+    "kv_cache_dtype": "turboquant_k8v4",
+    "calculate_kv_scales": false,
+    "vllm_fp8_scale_policy": "disabled",
+    "vllm_tuned_config_folder": "/naim/shared/control/maglev-service/vllm-tuned-configs"
+  },
+  "topology": {
+    "nodes": [
+      {
+        "name": "buildhost",
+        "execution_mode": "mixed",
+        "platform": "linux",
+        "gpu_memory_mb": {
+          "2": 97887,
+          "3": 97887
+        }
+      }
+    ]
+  },
+  "worker": {
+    "assignments": [
+      {
+        "node": "buildhost",
+        "gpu_device": "2"
+      },
+      {
+        "node": "buildhost",
+        "gpu_device": "3"
+      }
+    ]
+  },
+  "network": {
+    "gateway_port": 18284,
+    "inference_port": 18294,
+    "rendezvous_port": 29700,
+    "server_name": "maglev-service.local"
+  },
+  "interaction": {
+    "system_prompt": "You are Maglev Service, a coding and operations assistant running inside a NAIM plane. Answer directly, keep technical details accurate, use available skills and Knowledge Vault context when relevant, and avoid exposing internal service details unless the user explicitly asks for implementation details.",
+    "default_response_language": "en",
+    "follow_user_language": true,
+    "supported_response_languages": [
+      "en",
+      "de",
+      "uk",
+      "ru"
+    ],
+    "completion_policy": {
+      "max_continuations": 0,
+      "max_elapsed_time_ms": 90000,
+      "max_tokens": 2048,
+      "max_total_completion_tokens": 2048,
+      "response_mode": "normal"
+    },
+    "long_completion_policy": {
+      "max_continuations": 6,
+      "max_elapsed_time_ms": 180000,
+      "max_tokens": 2048,
+      "max_total_completion_tokens": 12288,
+      "response_mode": "very_long",
+      "semantic_goal": "complete the requested artifact fully before emitting [[TASK_COMPLETE]]"
+    },
+    "intermediate_output_enabled": false,
+    "thinking_enabled": false
+  },
+  "knowledge": {
+    "enabled": true,
+    "service_id": "kv_default",
+    "selection_mode": "latest",
+    "selected_knowledge_ids": [],
+    "context_policy": {
+      "include_graph": true,
+      "max_graph_depth": 1,
+      "token_budget": 12000
+    }
+  },
+  "skills": {
+    "enabled": true,
+    "factory_skill_ids": [
+      "code-agent-api-contract-guard",
+      "code-agent-deploy-path-check",
+      "code-agent-issue-closeout",
+      "code-agent-plane-lifecycle-check",
+      "code-agent-refactor-rules-enforcer",
+      "code-agent-root-cause-debug",
+      "code-agent-repo-map",
+      "code-agent-safe-change",
+      "code-agent-skill-authoring",
+      "code-agent-state-schema-guard",
+      "code-agent-test-first-fix",
+      "code-agent-ui-runtime-parity",
+      "maglev-client-workflow",
+      "maglev-client-knowledge-vault-local-first",
+      "maglev-client-skills-factory-workflow",
+      "maglev-client-sync-and-conflicts"
+    ]
+  },
+  "features": {
+    "turboquant": {
+      "enabled": true,
+      "cache_type_k": "turbo4",
+      "cache_type_v": "turbo4"
+    },
+    "maglev_service": {
+      "enabled": true,
+      "ttl_seconds": 120
+    },
+    "voice_listener": {
+      "enabled": true,
+      "wake_phrase": "Hey Maglev",
+      "language": "auto",
+      "model": {
+        "name": "whisper",
+        "source": {
+          "type": "library",
+          "path": "/mnt/sample-pool/naim/storage/whisper.cpp/ggerganov/large-v3-turbo-q5_0/ggml-large-v3-turbo-q5_0.bin",
+          "paths": [
+            "/mnt/sample-pool/naim/storage/whisper.cpp/ggerganov/large-v3-turbo-q5_0/ggml-large-v3-turbo-q5_0.bin"
+          ],
+          "node": "store01"
+        },
+        "mount_path": "/models/whisper/ggml-large-v3-turbo-q5_0.bin",
+        "env": "WHISPER_MODEL_PATH",
+        "required": true
+      }
+    },
+    "voice_maker": {
+      "enabled": true,
+      "language": "auto",
+      "voice_mode": "design",
+      "instruct": "female, moderate pitch",
+      "format": "wav",
+      "model": {
+        "name": "omnivoice-neutral",
+        "source": {
+          "type": "library",
+          "path": "/mnt/sample-pool/naim/storage/tts/k2-fsa/OmniVoice",
+          "paths": [
+            "/mnt/sample-pool/naim/storage/tts/k2-fsa/OmniVoice"
+          ],
+          "node": "store01"
+        },
+        "mount_path": "/models/omnivoice",
+        "env": "OMNIVOICE_MODEL_PATH",
+        "required": true
+      }
+    }
+  },
+  "browsing": {
+    "enabled": true,
+    "policy": {
+      "browser_session_enabled": true,
+      "rendered_browser_enabled": true,
+      "blocked_domains": [
+        "localhost",
+        "127.0.0.1",
+        "internal"
+      ],
+      "max_search_results": 6,
+      "max_fetch_bytes": 65536
+    }
+  },
+  "resources": {
+    "worker": {
+      "placement_mode": "manual",
+      "share_mode": "shared",
+      "gpu_fraction": 0.35,
+      "memory_cap_mb": 49152
+    },
+    "voice_module": {
+      "gpu_enabled": true,
+      "share_mode": "shared",
+      "gpu_fraction": 0.1,
+      "memory_cap_mb": 8192
+    },
+    "voice_maker": {
+      "gpu_enabled": true,
+      "share_mode": "shared",
+      "gpu_fraction": 0.23,
+      "memory_cap_mb": 24576
+    },
+    "shared_disk_gb": 160
+  }
+}
