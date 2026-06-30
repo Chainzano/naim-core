@@ -15,6 +15,109 @@ const modelLibraryItem = {
   status: "completed",
 };
 
+const modelLibraryStressItems = [
+  {
+    name: "Qwen3.6-35B-A3B base GGUF with extremely long operator-facing display name",
+    model_id: "Qwen/Qwen3.6-35B-A3B",
+    node_name: "store01",
+    root: "/mnt/sample-pool/naim/storage/gguf",
+    path: "/mnt/sample-pool/naim/storage/gguf/Qwen/Qwen3.6-35B-A3B/base/Qwen3.6-35B-A3B-base-00001-of-00001.gguf",
+    paths: [
+      "/mnt/sample-pool/naim/storage/gguf/Qwen/Qwen3.6-35B-A3B/base/Qwen3.6-35B-A3B-base-00001-of-00001.gguf",
+    ],
+    format: "gguf",
+    kind: "file",
+    quantization: "base",
+    size_bytes: 72_400_000_000,
+    status: "completed",
+    referenced_by: ["maglev-service-buildhost", "maglev-service-gpu01"],
+  },
+  {
+    name: "Qwen3.6-35B-A3B Q8_0",
+    model_id: "Qwen/Qwen3.6-35B-A3B",
+    node_name: "store01",
+    root: "/mnt/sample-pool/naim/storage/gguf",
+    path: LONG_SOURCE_PATH,
+    paths: [LONG_SOURCE_PATH],
+    format: "gguf",
+    kind: "file",
+    quantization: "Q8_0",
+    quantized_from_path:
+      "/mnt/sample-pool/naim/storage/gguf/Qwen/Qwen3.6-35B-A3B/base/Qwen3.6-35B-A3B-base-00001-of-00001.gguf",
+    size_bytes: 36_903_140_320,
+    status: "completed",
+  },
+  {
+    name: "Qwen3.6-35B-A3B vLLM FP8 runtime directory",
+    model_id: "Qwen/Qwen3.6-35B-A3B",
+    node_name: "buildhost",
+    root: "/mnt/demo-volume/naim/models/vllm",
+    path: "/mnt/demo-volume/naim/models/vllm/Qwen/Qwen3.6-35B-A3B-fp8-runtime-directory-with-long-name",
+    paths: [
+      "/mnt/demo-volume/naim/models/vllm/Qwen/Qwen3.6-35B-A3B-fp8-runtime-directory-with-long-name",
+    ],
+    format: "model-directory",
+    kind: "directory",
+    quantization: "base",
+    size_bytes: 58_500_000_000,
+    status: "completed",
+  },
+  {
+    name: "OmniVoice Russian Female Production Voice",
+    model_id: "voice/omnivoice/ru-female-production",
+    node_name: "store01",
+    root: "/mnt/sample-pool/naim/storage/voice",
+    path: "/mnt/sample-pool/naim/storage/voice/omnivoice/ru/female-production-model-with-long-path",
+    format: "tts/omnivoice",
+    kind: "directory",
+    quantization: "base",
+    size_bytes: 2_400_000_000,
+    status: "completed",
+    deletable: false,
+  },
+];
+
+const modelLibraryStressJobs = [
+  {
+    id: "download-qwen3-long-safetensors-bundle",
+    job_kind: "download",
+    model_id: "Qwen/Qwen3.6-235B-A22B-extremely-long-source-bundle",
+    status: "running",
+    phase: "acquiring-model",
+    target_root: "/mnt/sample-pool/naim/storage/safetensors",
+    target_subdir: "Qwen/Qwen3.6-235B-A22B/revision/main/with/a/very/deep/subdirectory",
+    detected_source_format: "safetensors",
+    desired_output_format: "source",
+    bytes_done: 42_000_000_000,
+    bytes_total: 168_000_000_000,
+    current_item:
+      "model-00021-of-00096.safetensors?download=true&etag=long-cache-key-used-by-huggingface",
+    can_stop: true,
+  },
+  {
+    id: "quantize-qwen-base-q4",
+    job_kind: "quantization",
+    model_id: "Qwen/Qwen3.6-35B-A3B",
+    status: "running",
+    phase: "quantizing",
+    current_item:
+      "/mnt/sample-pool/naim/storage/gguf/Qwen/Qwen3.6-35B-A3B/base/Qwen3.6-35B-A3B-base-00001-of-00001.gguf",
+    bytes_done: 12_000_000_000,
+    bytes_total: 72_400_000_000,
+  },
+  {
+    id: "failed-download-with-long-error-message",
+    job_kind: "download",
+    model_id: "Broken/Model-With-Long-Error",
+    status: "failed",
+    phase: "failed",
+    target_root: "/mnt/sample-pool/naim/storage/safetensors",
+    error_message:
+      "HTTP 403 while fetching shard with a long signed URL. Check token permissions and retry from the storage node.",
+    can_delete: true,
+  },
+];
+
 const hostdHosts = [
   {
     node_name: "buildhost",
@@ -94,7 +197,13 @@ const skillsFactoryPayload = {
   ],
 };
 
-async function mockApi(page) {
+async function mockApi(page, overrides = {}) {
+  const modelLibraryPayload = overrides.modelLibrary || {
+    items: [modelLibraryItem],
+    roots: [],
+    nodes: ["store01"],
+    jobs: [],
+  };
   await page.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -219,12 +328,7 @@ async function mockApi(page) {
       });
     }
     if (path === "/api/v1/model-library" || path === "/api/v1/model-library/jobs") {
-      return json({
-        items: [modelLibraryItem],
-        roots: [],
-        nodes: ["store01"],
-        jobs: [],
-      });
+      return json(modelLibraryPayload);
     }
     if (path === "/api/v1/skills-factory") {
       return json(skillsFactoryPayload);
@@ -263,6 +367,19 @@ async function expectNoHorizontalOverflow(page) {
   expect(overflow.modalOverflow).toBeLessThanOrEqual(1);
 }
 
+async function expectNoPageHorizontalOverflow(page) {
+  const overflow = await page.evaluate(() => {
+    const doc = document.documentElement;
+    const body = document.body;
+    return {
+      documentOverflow: doc.scrollWidth - window.innerWidth,
+      bodyOverflow: body.scrollWidth - window.innerWidth,
+    };
+  });
+  expect(overflow.documentOverflow).toBeLessThanOrEqual(1);
+  expect(overflow.bodyOverflow).toBeLessThanOrEqual(1);
+}
+
 async function expectNoCollapsedPlaneFields(page) {
   const collapsed = await page.evaluate(() => {
     const selectors = [
@@ -287,12 +404,49 @@ async function expectNoCollapsedPlaneFields(page) {
   expect(collapsed).toEqual([]);
 }
 
+async function expectNoCollapsedModelLibraryControls(page) {
+  const collapsed = await page.evaluate(() => {
+    const selectors = [
+      ".models-page-panel .tab-button",
+      ".models-page-panel .ghost-button",
+      ".models-page-panel .text-input",
+      ".models-page-panel .list-card",
+      ".models-page-panel .tag",
+    ];
+    return selectors.flatMap((selector) =>
+      [...document.querySelectorAll(selector)]
+        .filter((element) => {
+          const rect = element.getBoundingClientRect();
+          const text = element.textContent.trim();
+          return text && rect.width > 0 && rect.width < 42;
+        })
+        .map((element) => ({
+          selector,
+          text: element.textContent.trim().slice(0, 80),
+          width: element.getBoundingClientRect().width,
+        })),
+    );
+  });
+  expect(collapsed).toEqual([]);
+}
+
 const viewports = [
   { width: 1440, height: 900 },
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
   { width: 768, height: 900 },
   { width: 390, height: 844 },
+];
+
+const mainPageSmokeCases = [
+  ["dashboard", "Fleet overview"],
+  ["planes", "Plane registry"],
+  ["models", "Model Library"],
+  ["knowledge-vault", "Canonical Knowledge Vault"],
+  ["protocols", "Protocol Registry"],
+  ["skills-factory", "Global skill catalog"],
+  ["access", "User profile"],
+  ["user-storage", "SSH identities"],
 ];
 
 test("dashboard renders host roles, capacity, LAN peers, and node overview", async ({ page }) => {
@@ -371,5 +525,71 @@ for (const viewport of viewports) {
     }
     await expect(page.getByRole("button", { name: "Create plane" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+  });
+}
+
+for (const viewport of [
+  { width: 1024, height: 768 },
+  { width: 390, height: 844 },
+]) {
+  test(`main operator sections avoid horizontal overflow at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await mockApi(page, {
+      modelLibrary: {
+        items: modelLibraryStressItems,
+        roots: ["/mnt/sample-pool/naim/storage/gguf"],
+        nodes: hostdHosts,
+        jobs: modelLibraryStressJobs,
+      },
+    });
+
+    for (const [pageName, heading] of mainPageSmokeCases) {
+      await page.goto(`/?page=${pageName}`);
+      await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+      await expectNoPageHorizontalOverflow(page);
+    }
+  });
+}
+
+for (const viewport of viewports) {
+  test(`model library remains usable at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await mockApi(page, {
+      modelLibrary: {
+        items: modelLibraryStressItems,
+        roots: ["/mnt/sample-pool/naim/storage/gguf"],
+        nodes: hostdHosts,
+        jobs: modelLibraryStressJobs,
+      },
+    });
+    await page.goto("/?page=models");
+
+    await expect(page.getByRole("heading", { name: "Model Library" })).toBeVisible();
+    await expect(page.getByText("Loaded 4 of 4")).toBeVisible();
+    await expect(page.getByText("Qwen3.6-35B-A3B base GGUF")).toBeVisible();
+    await expect(page.getByText("OmniVoice Russian Female Production Voice")).toBeVisible();
+    await expectNoPageHorizontalOverflow(page);
+    await expectNoCollapsedModelLibraryControls(page);
+
+    await page.getByRole("tab", { name: /Quantization/i }).click();
+    await expect(page.getByRole("heading", { name: "Model artifacts" })).toBeVisible();
+    await expect(page.getByText("Create FP8 scales")).toBeVisible();
+    await expect(page.getByText("quantizing")).toBeVisible();
+    await page.getByRole("button", { name: "Quantize" }).first().click();
+    await expect(page.getByRole("dialog", { name: /Qwen3.6-35B-A3B/ })).toBeVisible();
+    await expectNoPageHorizontalOverflow(page);
+    await page.getByRole("button", { name: "Cancel" }).click();
+
+    await page.getByRole("tab", { name: /Downloads/i }).click();
+    await expect(page.getByRole("heading", { name: "Download jobs" })).toBeVisible();
+    await expect(page.getByText(/39 GB \/ 156 GB/)).toBeVisible();
+    await expect(page.getByText("HTTP 403 while fetching shard")).toBeVisible();
+    await expect(page.getByLabel("Storage node")).toBeVisible();
+    await expectNoPageHorizontalOverflow(page);
+    await expectNoCollapsedModelLibraryControls(page);
   });
 }

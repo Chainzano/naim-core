@@ -262,11 +262,13 @@ body {
   display: grid;
   grid-template-columns: 328px minmax(0, 1fr);
   gap: 18px;
+  min-width: 0;
 }
 
 .panel {
   border-radius: var(--radius-xl);
   padding: 20px;
+  min-width: 0;
 }
 
 .plane-sidebar,
@@ -370,6 +372,7 @@ body {
 
 .toolbar {
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .ghost-button,
@@ -384,6 +387,9 @@ body {
   color: var(--text);
   padding: 10px 14px;
   cursor: pointer;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .ghost-button:hover:not(:disabled) {
@@ -499,6 +505,7 @@ body {
 .model-library-jobs {
   max-height: 280px;
   overflow: auto;
+  min-width: 0;
 }
 
 .model-library-list-expanded,
@@ -511,6 +518,7 @@ body {
   flex-direction: column;
   gap: 16px;
   min-height: 0;
+  min-width: 0;
   flex: 1 1 auto;
 }
 
@@ -519,12 +527,14 @@ body {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
   align-items: stretch;
+  min-width: 0;
 }
 
 .models-page-panel {
   display: flex;
   flex-direction: column;
   min-height: calc(100vh - 240px);
+  min-width: 0;
 }
 
 .models-catalog-panel {
@@ -677,6 +687,7 @@ body {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
+  min-width: 0;
 }
 
 .models-quantization-progress {
@@ -1580,6 +1591,7 @@ body {
   border: 1px solid rgba(120, 190, 255, 0.18);
   background: linear-gradient(180deg, rgba(9, 23, 46, 0.96), rgba(6, 16, 31, 0.9));
   box-shadow: inset 0 0 0 1px rgba(255, 213, 94, 0.05);
+  min-width: 0;
 }
 
 .tab-button {
@@ -1595,6 +1607,7 @@ body {
   border-radius: 16px;
   cursor: pointer;
   font: inherit;
+  min-width: 0;
   transition: border-color 160ms ease, background 160ms ease, transform 160ms ease, box-shadow 160ms ease;
 }
 
@@ -1617,12 +1630,16 @@ body {
   color: var(--text);
   font-weight: 700;
   font-size: 1rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .tab-button-meta {
   color: var(--text-muted);
   font-size: 0.86rem;
   line-height: 1.4;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .summary-grid,
@@ -2058,6 +2075,34 @@ body {
   font-size: 0.92rem;
 }
 
+.list-detail > *,
+.models-page-panel .card-row > strong,
+.models-page-panel .card-row > span,
+.models-page-panel .card-row .tag,
+.models-page-panel .list-card strong,
+.models-page-panel .list-card span,
+.models-page-panel .model-job-progress-meta > *,
+.models-page-panel .plane-form-section-meta {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.models-page-panel .card-row {
+  min-width: 0;
+}
+
+.models-page-panel .list-card {
+  min-width: 0;
+}
+
+.models-page-panel .tag {
+  max-width: 100%;
+}
+
+.models-page-panel .toolbar {
+  justify-content: flex-start;
+}
+
 .event-meta {
   display: flex;
   flex-wrap: wrap;
@@ -2175,17 +2220,27 @@ body {
   display: grid;
   place-items: center;
   padding: 24px;
+  overflow-x: hidden;
 }
 
 .modal-card {
   width: min(1100px, calc(100vw - 48px));
+  max-width: calc(100vw - 48px);
   max-height: calc(100vh - 48px);
+  min-width: 0;
   overflow: auto;
   border-radius: var(--radius-xl);
   border: 1px solid var(--panel-border);
   background: rgba(6, 18, 39, 0.96);
   box-shadow: var(--panel-glow);
   padding: 20px;
+}
+
+.modal-card h2,
+.modal-card .panel-header,
+.modal-card .list-detail > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .knowledge-modal-card {
@@ -2452,6 +2507,7 @@ body {
 
 .quantization-modal {
   width: min(720px, calc(100vw - 48px));
+  max-width: calc(100vw - 48px);
   display: grid;
   gap: 16px;
 }
@@ -2608,7 +2664,8 @@ body {
   }
 
   .modal-card {
-    width: calc(100vw - 28px);
+    width: 100%;
+    max-width: calc(100vw - 28px);
     max-height: calc(100vh - 28px);
     padding: 16px;
   }
@@ -2645,5 +2702,19 @@ body {
 
   .model-library-list {
     min-height: clamp(240px, 44vh, 520px);
+  }
+
+  .tab-strip {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 10px;
+  }
+
+  .tab-button {
+    min-height: 0;
+    padding: 12px;
+  }
+
+  .models-quantization-badges {
+    justify-content: flex-start;
   }
 }
