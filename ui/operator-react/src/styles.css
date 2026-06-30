@@ -2298,7 +2298,7 @@ body {
 }
 
 .knowledge-cube-graph.is-lattice {
-  min-height: clamp(520px, calc(100vh - 340px), 820px);
+  min-height: 0;
 }
 
 .knowledge-cube-graph canvas {
@@ -2385,11 +2385,18 @@ body {
 
 .knowledge-vault-graph-panel {
   position: relative;
-  min-height: clamp(520px, calc(100vh - 340px), 820px);
+  width: 100%;
+  height: clamp(340px, 46vh, 520px);
+  min-height: 0;
   border: 1px solid rgba(120, 190, 255, 0.16);
   border-radius: 8px;
   background: rgba(4, 15, 31, 0.58);
   overflow: hidden;
+}
+
+.knowledge-vault-page-panel > .knowledge-vault-graph-panel {
+  max-width: 780px;
+  margin-inline: auto;
 }
 
 .plane-knowledge-grid {
@@ -2398,7 +2405,7 @@ body {
 }
 
 .plane-knowledge-grid .knowledge-vault-graph-panel {
-  min-height: 460px;
+  height: clamp(340px, 44vh, 460px);
 }
 
 .plane-editor-modal {
@@ -2572,7 +2579,8 @@ body {
 
   .knowledge-cube-graph.is-lattice,
   .knowledge-vault-graph-panel {
-    min-height: 420px;
+    height: clamp(320px, 44vh, 420px);
+    min-height: 0;
   }
 
   .knowledge-vault-overview-grid {

@@ -4,7 +4,7 @@ import { knowledgeTitleFromItem } from "./knowledgeVault.js";
 
 const LATTICE_MIN_SIZE = 3;
 const LATTICE_MAX_SIZE = 7;
-const LATTICE_VISIBLE_POINT_COUNT = 200;
+const LATTICE_VISIBLE_POINT_COUNT = 125;
 const EMPTY_SELECTED_KNOWLEDGE_IDS = [];
 
 function clamp(value, min, max) {
@@ -374,7 +374,11 @@ export function KnowledgeCubeGraph({
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x071018);
     const camera = new THREE.PerspectiveCamera(48, 1, 0.1, 100);
-    camera.position.set(4.8, 4.2, 7.2);
+    if (variant === "lattice") {
+      camera.position.set(3.8, 3.4, 5.8);
+    } else {
+      camera.position.set(4.8, 4.2, 7.2);
+    }
     camera.lookAt(0, 0, 0);
 
     let renderer;
@@ -494,7 +498,7 @@ export function KnowledgeCubeGraph({
     };
     const onWheel = (event) => {
       event.preventDefault();
-      const distance = clamp(camera.position.length() + event.deltaY * 0.008, 3, 13);
+      const distance = clamp(camera.position.length() + event.deltaY * 0.008, variant === "lattice" ? 3.6 : 3, 13);
       camera.position.setLength(distance);
       camera.lookAt(0, 0, 0);
     };

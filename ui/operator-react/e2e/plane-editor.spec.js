@@ -484,11 +484,26 @@ async function expectKnowledgeGraphCanvasVisible(page, screenshotPath) {
         }
       }
     }
-    return { width, height, litPixels, uniqueColors: colors.size };
+    const panel = element.closest(".knowledge-vault-graph-panel");
+    const canvasRect = element.getBoundingClientRect();
+    const panelRect = panel?.getBoundingClientRect();
+    return {
+      width,
+      height,
+      litPixels,
+      uniqueColors: colors.size,
+      cssWidth: canvasRect.width,
+      cssHeight: canvasRect.height,
+      panelHeight: panelRect?.height || 0,
+    };
   });
 
   expect(stats.width).toBeGreaterThan(100);
   expect(stats.height).toBeGreaterThan(100);
+  expect(stats.cssWidth).toBeLessThanOrEqual(800);
+  expect(stats.panelHeight).toBeGreaterThanOrEqual(320);
+  expect(stats.panelHeight).toBeLessThanOrEqual(540);
+  expect(stats.cssHeight).toBeLessThanOrEqual(540);
   expect(stats.litPixels).toBeGreaterThan(200);
   expect(stats.uniqueColors).toBeGreaterThan(3);
 }
