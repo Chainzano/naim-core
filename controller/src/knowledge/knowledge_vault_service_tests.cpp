@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "app/controller_time_support.h"
 #include "knowledge/knowledge_vault_http_service.h"
 #include "knowledge/knowledge_vault_service.h"
 #include "knowledge/knowledge_vault_service_repository.h"
@@ -90,7 +91,8 @@ void SeedStorageHost(
     const std::string& db_path,
     const std::string& node_name,
     const std::string& advertised_address,
-    const std::string& storage_root) {
+    const std::string& storage_root,
+    bool fresh_session = true) {
   naim::ControllerStore store(db_path);
   store.Initialize();
 
@@ -104,8 +106,37 @@ void SeedStorageHost(
   host.execution_mode = "mixed";
   host.derived_role = "storage";
   host.storage_role_enabled = true;
+  host.session_expires_at =
+      fresh_session
+          ? naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600)
+          : naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(-600);
+  host.last_heartbeat_at =
+      fresh_session
+          ? naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp()
+          : naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(-600);
   host.capabilities_json = nlohmann::json{{"storage_root", storage_root}}.dump();
   store.UpsertRegisteredHost(host);
+}
+
+void SeedProxyAssignment(const std::string& db_path, const std::string& plane_name) {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  naim::HostAssignment assignment;
+  assignment.node_name = "store01";
+  assignment.plane_name = plane_name;
+  assignment.assignment_type = "runtime-http-proxy";
+  assignment.desired_state_json = "{}";
+  assignment.status = naim::HostAssignmentStatus::Pending;
+  assignment.status_message = "test pending proxy";
+  store.EnqueueHostAssignments({assignment}, "test");
+}
+
+std::size_t CountAssignmentsWithStatus(
+    const std::string& db_path,
+    naim::HostAssignmentStatus status) {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  return store.LoadHostAssignments(std::nullopt, status, std::nullopt).size();
 }
 
 void TestApplyUsesLoopbackEndpointByDefault() {
@@ -196,8 +227,33 @@ void TestEnsureServiceReportsMissingStorageWithoutThrowing() {
   Expect(CountAssignments(db_path) == 0, "unavailable ensure should not enqueue assignments");
 }
 
+void TestEnsureServiceIgnoresExpiredStorageHost() {
+  const std::string db_path = MakeTempDbPath("ensure-expired-storage");
+  SeedStorageHost(
+      db_path,
+      "store01",
+      "192.0.2.81",
+      "/srv/naim-storage",
+      false);
+
+  const auto result =
+      naim::controller::KnowledgeVaultService{}.EnsureServiceForDesiredState(
+          db_path,
+          BuildKnowledgePlaneState(),
+          "test");
+  Expect(
+      result.value("status", std::string{}) == "unavailable",
+      "ensure should ignore storage hosts with stale hostd sessions");
+  Expect(CountAssignments(db_path) == 0, "expired storage host should not receive assignments");
+}
+
 void TestStatusUsesApplyStateWhileApplyIsPending() {
   const std::string db_path = MakeTempDbPath("pending");
+  SeedStorageHost(
+      db_path,
+      "store01",
+      "192.0.2.81",
+      "/srv/naim-storage");
   naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
       db_path,
       BuildServiceRecord());
@@ -211,6 +267,11 @@ void TestStatusUsesApplyStateWhileApplyIsPending() {
 
 void TestStatusReportsApplyFailureWithoutExtraRequests() {
   const std::string db_path = MakeTempDbPath("failed");
+  SeedStorageHost(
+      db_path,
+      "store01",
+      "192.0.2.81",
+      "/srv/naim-storage");
   naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
       db_path,
       BuildServiceRecord());
@@ -229,6 +290,11 @@ void TestStatusReportsApplyFailureWithoutExtraRequests() {
 
 void TestReadyStatusUsesCacheWithoutExtraRequests() {
   const std::string db_path = MakeTempDbPath("ready");
+  SeedStorageHost(
+      db_path,
+      "store01",
+      "192.0.2.81",
+      "/srv/naim-storage");
   naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
       db_path,
       BuildReadyServiceRecord());
@@ -242,6 +308,65 @@ void TestReadyStatusUsesCacheWithoutExtraRequests() {
       status.value("transport", std::string{}) == "hostd-runtime-proxy",
       "loopback knowledge vault endpoint should expose hostd proxy transport");
   Expect(CountAssignments(db_path) == 0, "ready status should not enqueue requests");
+}
+
+void TestStatusReportsUnavailableWhenHostdIsStale() {
+  const std::string db_path = MakeTempDbPath("stale-status");
+  SeedStorageHost(
+      db_path,
+      "store01",
+      "192.0.2.81",
+      "/srv/naim-storage",
+      false);
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
+      db_path,
+      BuildReadyServiceRecord());
+  SeedProxyAssignment(
+      db_path,
+      "runtime-http-proxy:knowledge-vault:kv_default:old-request");
+
+  const auto status = naim::controller::KnowledgeVaultService{}.BuildStatus(db_path);
+  Expect(
+      status.value("status", std::string{}) == "unavailable",
+      "stale hostd should surface unavailable status instead of cached ready");
+  Expect(
+      status.value("superseded_proxy_assignments", 0) == 1,
+      "stale status should supersede old knowledge vault proxy assignments");
+  Expect(
+      CountAssignmentsWithStatus(db_path, naim::HostAssignmentStatus::Pending) == 0,
+      "stale status should leave no pending proxy assignments");
+}
+
+void TestProxyFailsFastWhenHostdIsStale() {
+  const std::string db_path = MakeTempDbPath("stale-proxy");
+  SeedStorageHost(
+      db_path,
+      "store01",
+      "192.0.2.81",
+      "/srv/naim-storage",
+      false);
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
+      db_path,
+      BuildReadyServiceRecord());
+
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/search";
+  request.headers["Content-Type"] = "application/json";
+  request.body = R"({"query":"alpha"})";
+
+  const auto response =
+      naim::controller::KnowledgeVaultService{}.ProxyServiceRequest(
+          db_path,
+          request,
+          "/v1/search",
+          1);
+  const auto payload = nlohmann::json::parse(response.body);
+  Expect(response.status_code == 503, "stale hostd proxy should fail fast with 503");
+  Expect(
+      payload.value("code", std::string{}) == "knowledge_vault_hostd_unavailable",
+      "stale hostd proxy should return actionable diagnostic code");
+  Expect(CountAssignments(db_path) == 0, "stale hostd proxy should not enqueue assignments");
 }
 
 naim::DesiredState BuildKnowledgePlaneState() {
@@ -491,9 +616,12 @@ int knowledge_vault_service_tests() {
   TestApplyUsesLoopbackEndpointByDefault();
   TestEnsureServiceForKnowledgeDesiredState();
   TestEnsureServiceReportsMissingStorageWithoutThrowing();
+  TestEnsureServiceIgnoresExpiredStorageHost();
   TestStatusUsesApplyStateWhileApplyIsPending();
   TestStatusReportsApplyFailureWithoutExtraRequests();
   TestReadyStatusUsesCacheWithoutExtraRequests();
+  TestStatusReportsUnavailableWhenHostdIsStale();
+  TestProxyFailsFastWhenHostdIsStale();
   TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge();
   TestPlaneScopedGraphRequestDefaultsToSelectedKnowledge();
   TestPlaneScopedSearchRequestKeepsExplicitBody();

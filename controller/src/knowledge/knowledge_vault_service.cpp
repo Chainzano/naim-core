@@ -6,6 +6,7 @@
 #include <thread>
 #include <vector>
 
+#include "app/controller_time_support.h"
 #include "http/controller_http_server_support.h"
 #include "knowledge/knowledge_vault_service_repository.h"
 #include "model/model_library_node_placement.h"
@@ -15,10 +16,32 @@ namespace naim::controller {
 namespace {
 
 constexpr int kHostdRuntimeProxyTimeoutMs = 120000;
+constexpr int kKnowledgeVaultHostdFreshHeartbeatSeconds = 180;
 
-bool IsSelectedStorageNode(const ModelLibraryNodeSummary& summary) {
-  return summary.registration_state == "registered" &&
-         summary.session_state == "connected" &&
+struct HostdRouteStatus {
+  bool available = false;
+  nlohmann::json diagnostic = nlohmann::json::object();
+};
+
+bool HostSessionIsFresh(const naim::RegisteredHostRecord& host) {
+  if (host.registration_state != "registered" || host.session_state != "connected") {
+    return false;
+  }
+  const std::string now = ControllerTimeSupport::UtcNowSqlTimestamp();
+  if (host.session_expires_at.empty() || host.session_expires_at < now) {
+    return false;
+  }
+  const auto heartbeat_age =
+      ControllerTimeSupport::HeartbeatAgeSeconds(host.last_heartbeat_at);
+  return heartbeat_age.has_value() &&
+         *heartbeat_age >= 0 &&
+         *heartbeat_age <= kKnowledgeVaultHostdFreshHeartbeatSeconds;
+}
+
+bool IsSelectedStorageNode(
+    const naim::RegisteredHostRecord& host,
+    const ModelLibraryNodeSummary& summary) {
+  return HostSessionIsFresh(host) &&
          !summary.storage_root.empty() &&
          (summary.derived_role == "storage" || summary.storage_role_enabled);
 }
@@ -70,6 +93,83 @@ bool RuntimeProbeShouldWaitForApply(
     status["runtime_error"] = apply_assignment->status_message;
   }
   return true;
+}
+
+int SupersedePendingKnowledgeVaultProxyAssignments(
+    naim::ControllerStore& store,
+    const KnowledgeVaultServiceRecord& record,
+    const std::string& reason) {
+  const std::string plane_prefix =
+      "runtime-http-proxy:knowledge-vault:" + record.service_id + ":";
+  int updated = 0;
+  for (const auto& assignment :
+       store.LoadHostAssignments(record.node_name, std::nullopt, std::nullopt)) {
+    if (assignment.assignment_type != "runtime-http-proxy" ||
+        assignment.plane_name.rfind(plane_prefix, 0) != 0 ||
+        (assignment.status != naim::HostAssignmentStatus::Pending &&
+         assignment.status != naim::HostAssignmentStatus::Claimed)) {
+      continue;
+    }
+    store.UpdateHostAssignmentStatus(
+        assignment.id,
+        naim::HostAssignmentStatus::Superseded,
+        reason);
+    ++updated;
+  }
+  return updated;
+}
+
+HostdRouteStatus EvaluateHostdRoute(
+    naim::ControllerStore& store,
+    const KnowledgeVaultServiceRecord& record) {
+  HostdRouteStatus result;
+  result.diagnostic = nlohmann::json{
+      {"status", "error"},
+      {"code", "knowledge_vault_hostd_unavailable"},
+      {"message", "knowledge vault storage hostd is unavailable or stale"},
+      {"service_id", record.service_id},
+      {"node_name", record.node_name},
+      {"fresh_heartbeat_seconds", kKnowledgeVaultHostdFreshHeartbeatSeconds},
+  };
+
+  if (record.node_name.empty()) {
+    result.diagnostic["code"] = "knowledge_vault_proxy_route_missing";
+    result.diagnostic["message"] = "knowledge vault loopback endpoint has no node binding";
+    return result;
+  }
+
+  const auto host = store.LoadRegisteredHost(record.node_name);
+  if (!host.has_value()) {
+    result.diagnostic["reason"] = "registered host record is missing";
+    return result;
+  }
+
+  const auto heartbeat_age =
+      ControllerTimeSupport::HeartbeatAgeSeconds(host->last_heartbeat_at);
+  result.diagnostic["registration_state"] = host->registration_state;
+  result.diagnostic["session_state"] = host->session_state;
+  result.diagnostic["session_expires_at"] =
+      host->session_expires_at.empty() ? nlohmann::json(nullptr)
+                                       : nlohmann::json(host->session_expires_at);
+  result.diagnostic["last_heartbeat_at"] =
+      host->last_heartbeat_at.empty() ? nlohmann::json(nullptr)
+                                      : nlohmann::json(host->last_heartbeat_at);
+  result.diagnostic["heartbeat_age_seconds"] =
+      heartbeat_age.has_value() ? nlohmann::json(*heartbeat_age) : nlohmann::json(nullptr);
+
+  if (!HostSessionIsFresh(*host)) {
+    return result;
+  }
+
+  result.available = true;
+  result.diagnostic = nlohmann::json{
+      {"status", "ok"},
+      {"node_name", record.node_name},
+      {"last_heartbeat_at", host->last_heartbeat_at},
+      {"session_expires_at", host->session_expires_at},
+      {"heartbeat_age_seconds", heartbeat_age.value_or(0)},
+  };
+  return result;
 }
 
 bool CachedStatusIsUsable(const KnowledgeVaultServiceRecord& record) {
@@ -197,6 +297,23 @@ nlohmann::json KnowledgeVaultService::BuildStatus(const std::string& db_path) co
       {"managed_by", "naim-controller"},
       {"runtime_entity", "separate-container"},
   };
+
+  if (IsLoopbackEndpointHost(record->endpoint_host)) {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto route = EvaluateHostdRoute(store, *record);
+    status["hostd_route"] = route.diagnostic;
+    if (!route.available) {
+      const int superseded = SupersedePendingKnowledgeVaultProxyAssignments(
+          store,
+          *record,
+          "superseded because knowledge vault hostd route is unavailable");
+      status["status"] = "unavailable";
+      status["runtime_error"] = route.diagnostic.value("message", std::string{});
+      status["superseded_proxy_assignments"] = superseded;
+      return status;
+    }
+  }
 
   if (RuntimeProbeShouldWaitForApply(db_path, *record, status)) {
     return status;
@@ -458,7 +575,7 @@ std::string KnowledgeVaultService::SelectStorageNode(
   std::string first_manual_storage;
   for (const auto& host : store.LoadRegisteredHosts()) {
     const auto summary = ModelLibraryNodePlacement::BuildSummary(host);
-    if (!IsSelectedStorageNode(summary)) {
+    if (!IsSelectedStorageNode(host, summary)) {
       continue;
     }
     if (summary.derived_role == "storage" && first_auto_storage.empty()) {
@@ -541,6 +658,17 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
 
   naim::ControllerStore store(db_path);
   store.Initialize();
+  const auto route = EvaluateHostdRoute(store, record);
+  if (!route.available) {
+    const int superseded = SupersedePendingKnowledgeVaultProxyAssignments(
+        store,
+        record,
+        "superseded because knowledge vault hostd route is unavailable");
+    auto payload = route.diagnostic;
+    payload["superseded_proxy_assignments"] = superseded;
+    return BuildJsonResponse(503, payload);
+  }
+
   naim::HostAssignment assignment;
   assignment.node_name = record.node_name;
   assignment.plane_name = proxy_plane_name;

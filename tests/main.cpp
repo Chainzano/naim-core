@@ -1,5 +1,7 @@
 #include <exception>
 #include <iostream>
+#include <map>
+#include <string>
 
 
 int interaction_completion_policy_support_tests();
@@ -75,6 +77,18 @@ int main(int argc, char** argv) {
 
 
   try {
+    const std::map<std::string, int (*)()> named_tests = {
+        {"knowledge_vault_service_tests", knowledge_vault_service_tests},
+    };
+    if (argc > 1) {
+      const auto test = named_tests.find(argv[1]);
+      if (test == named_tests.end()) {
+        std::cerr << "UNKNOWN TEST: " << argv[1] << std::endl;
+        return 2;
+      }
+      return test->second();
+    }
+
     knowledge_store_tests();
 
     interaction_completion_policy_support_tests();
