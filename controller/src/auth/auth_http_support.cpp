@@ -56,6 +56,20 @@ std::string AuthHttpSupport::ResolveWebAuthnRpName() const {
   return auth_support_.ResolveWebAuthnRpName();
 }
 
+std::string AuthHttpSupport::ResolvePublicBasePath() const {
+  return auth_support_.ResolvePublicBasePath();
+}
+
+std::string AuthHttpSupport::BuildPublicPath(const std::string& path) const {
+  return auth_support_.BuildPublicPath(path);
+}
+
+std::string AuthHttpSupport::BuildRegistrationUrl(
+    const HttpRequest& request,
+    const std::string& token) const {
+  return auth_support_.BuildRegistrationUrl(request, token);
+}
+
 nlohmann::json AuthHttpSupport::RunWebAuthnHelper(
     const std::string& action,
     const nlohmann::json& payload) const {

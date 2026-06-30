@@ -72,6 +72,7 @@ import {
   parseTelemetryEventPayload,
   telemetryFramesFromSnapshot,
 } from "./telemetryStreamClient.js";
+import { publicPath, stripPublicBasePath } from "./publicPath.js";
 
 const REFRESH_DEBOUNCE_MS = 350;
 const AUTO_REFRESH_MS = 5000;
@@ -112,7 +113,7 @@ class HttpError extends Error {
 }
 
 function fetchJson(path, init = {}) {
-  return fetch(path, {
+  return fetch(publicPath(path), {
     ...init,
     headers: {
       Accept: "application/json",
@@ -140,21 +141,24 @@ function delay(ms) {
 
 function planePath(planeName, suffix = "") {
   const encoded = encodeURIComponent(planeName);
-  return suffix
+  const path = suffix
     ? `/api/v1/planes/${encoded}/${suffix}`
     : `/api/v1/planes/${encoded}`;
+  return publicPath(path);
 }
 
 function modelLibraryPath(suffix = "") {
-  return suffix ? `/api/v1/model-library/${suffix}` : "/api/v1/model-library";
+  return publicPath(suffix ? `/api/v1/model-library/${suffix}` : "/api/v1/model-library");
 }
 
 function modelLibraryJobsPath() {
-  return "/api/v1/model-library/jobs";
+  return publicPath("/api/v1/model-library/jobs");
 }
 
 function knowledgeVaultPath(suffix = "") {
-  return suffix ? `/api/v1/knowledge-vault/${suffix}` : "/api/v1/knowledge-vault/status";
+  return publicPath(
+    suffix ? `/api/v1/knowledge-vault/${suffix}` : "/api/v1/knowledge-vault/status",
+  );
 }
 
 function planeKnowledgeVaultPath(planeName, suffix = "") {
@@ -166,15 +170,15 @@ function hostdHostsPath(nodeName = "") {
 }
 
 function skillsFactoryPath(suffix = "") {
-  return suffix ? `/api/v1/skills-factory/${suffix}` : "/api/v1/skills-factory";
+  return publicPath(suffix ? `/api/v1/skills-factory/${suffix}` : "/api/v1/skills-factory");
 }
 
 function userStoragePath(suffix = "") {
-  return suffix ? `/api/v1/user-storage/${suffix}` : "/api/v1/user-storage";
+  return publicPath(suffix ? `/api/v1/user-storage/${suffix}` : "/api/v1/user-storage");
 }
 
 function protocolsPath(suffix = "") {
-  return suffix ? `/api/v1/protocols/${suffix}` : "/api/v1/protocols";
+  return publicPath(suffix ? `/api/v1/protocols/${suffix}` : "/api/v1/protocols");
 }
 
 function interactionPath(planeName, suffix) {
@@ -193,7 +197,8 @@ function queryPath(path, query) {
     }
   }
   const rendered = params.toString();
-  return rendered ? `${path}?${rendered}` : path;
+  const renderedPath = publicPath(path);
+  return rendered ? `${renderedPath}?${rendered}` : renderedPath;
 }
 
 function parseEventStreamChunk(chunk) {
@@ -2075,10 +2080,11 @@ function buildPeerLinksFromHostRegistry(hosts) {
 }
 
 function App() {
+  const appPathname = stripPublicBasePath(window.location.pathname);
   const initialPlane = new URLSearchParams(window.location.search).get("plane") || "";
   const initialPage = new URLSearchParams(window.location.search).get("page") || "dashboard";
-  const initialInviteToken = window.location.pathname.startsWith("/register/")
-    ? decodeURIComponent(window.location.pathname.slice("/register/".length))
+  const initialInviteToken = appPathname.startsWith("/register/")
+    ? decodeURIComponent(appPathname.slice("/register/".length))
     : "";
   const [planes, setPlanes] = useState([]);
   const [selectedPlane, setSelectedPlane] = useState(initialPlane);
@@ -2986,8 +2992,8 @@ function App() {
           response,
         }),
       });
-      if (method === "register" && window.location.pathname.startsWith("/register/")) {
-        window.history.replaceState({}, "", "/");
+      if (method === "register" && stripPublicBasePath(window.location.pathname).startsWith("/register/")) {
+        window.history.replaceState({}, "", publicPath("/"));
       }
       const nextAuth = await refreshAuthState();
       if (nextAuth.authenticated) {
