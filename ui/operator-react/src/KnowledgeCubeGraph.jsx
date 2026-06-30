@@ -41,7 +41,7 @@ function stablePosition(index, total) {
   );
 }
 
-function buildLatticePositions(pointCount) {
+export function buildLatticePositions(pointCount) {
   const requestedPoints = Math.max(pointCount, LATTICE_MIN_SIZE ** 3);
   const dimension = clamp(Math.ceil(Math.cbrt(requestedPoints)), LATTICE_MIN_SIZE, LATTICE_MAX_SIZE);
   const spacing = 0.78;
@@ -58,6 +58,34 @@ function buildLatticePositions(pointCount) {
     }
   }
   return positions;
+}
+
+export function selectLatticeNodePositions(latticePositions, nodeCount) {
+  if (!Array.isArray(latticePositions) || nodeCount <= 0) {
+    return [];
+  }
+  if (nodeCount >= latticePositions.length) {
+    return latticePositions.slice(0, nodeCount);
+  }
+  if (nodeCount === 1) {
+    return [latticePositions[Math.floor(latticePositions.length / 2)]];
+  }
+
+  const selected = [];
+  const used = new Set();
+  const step = (latticePositions.length - 1) / (nodeCount - 1);
+  for (let index = 0; index < nodeCount; index += 1) {
+    let latticeIndex = Math.round(index * step);
+    while (used.has(latticeIndex) && latticeIndex < latticePositions.length - 1) {
+      latticeIndex += 1;
+    }
+    while (used.has(latticeIndex) && latticeIndex > 0) {
+      latticeIndex -= 1;
+    }
+    used.add(latticeIndex);
+    selected.push(latticePositions[latticeIndex]);
+  }
+  return selected;
 }
 
 function createLine(from, to, material) {
@@ -104,9 +132,9 @@ function addLatticeGraph(contentGroup, nodes, edges, pickables) {
   const inactiveMaterial = new THREE.MeshBasicMaterial({
     color: 0x27445b,
     transparent: true,
-    opacity: 0.35,
+    opacity: 0.28,
   });
-  const inactiveGeometry = new THREE.SphereGeometry(0.045, 12, 8);
+  const inactiveGeometry = new THREE.BoxGeometry(0.075, 0.075, 0.075);
 
   latticePositions.forEach((position) => {
     const mesh = new THREE.Mesh(inactiveGeometry, inactiveMaterial);
@@ -120,7 +148,7 @@ function addLatticeGraph(contentGroup, nodes, edges, pickables) {
     transparent: true,
     opacity: 0.9,
   });
-  const activeGeometry = new THREE.SphereGeometry(0.13, 24, 16);
+  const activeGeometry = new THREE.BoxGeometry(0.24, 0.24, 0.24);
   const activeMaterial = new THREE.MeshStandardMaterial({
     color: 0x7ae6ff,
     emissive: 0x39c8ff,
@@ -128,11 +156,12 @@ function addLatticeGraph(contentGroup, nodes, edges, pickables) {
     roughness: 0.25,
     metalness: 0.18,
   });
+  const activePositions = selectLatticeNodePositions(latticePositions, nodes.length);
 
   nodes.forEach((node, index) => {
     const id = nodeId(node);
     const idKnowledge = knowledgeId(node);
-    const position = latticePositions[index] || stablePosition(index, nodes.length);
+    const position = activePositions[index] || stablePosition(index, nodes.length);
     positions.set(id, position);
     positions.set(idKnowledge, position);
     const mesh = new THREE.Mesh(activeGeometry, activeMaterial);
@@ -223,8 +252,13 @@ export function KnowledgeCubeGraph({
   const mountRef = useRef(null);
   const sceneStateRef = useRef(null);
   const onSelectRef = useRef(onSelect);
+  const latestGraphRef = useRef(graph);
+  const latestSelectedKnowledgeIdsRef = useRef(selectedKnowledgeIds);
   const [renderError, setRenderError] = useState("");
   const [hoveredNode, setHoveredNode] = useState(null);
+
+  latestGraphRef.current = graph;
+  latestSelectedKnowledgeIdsRef.current = selectedKnowledgeIds;
 
   useEffect(() => {
     onSelectRef.current = onSelect;
@@ -276,6 +310,7 @@ export function KnowledgeCubeGraph({
       scene,
     };
     sceneStateRef.current = sceneState;
+    populateGraphContent(sceneState, latestGraphRef.current, latestSelectedKnowledgeIdsRef.current, variant);
 
     let dragging = false;
     let previousX = 0;
