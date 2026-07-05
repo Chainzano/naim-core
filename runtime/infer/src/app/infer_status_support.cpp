@@ -271,6 +271,10 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.vllm_fp8_scale_artifact = config.vllm_fp8_scale_artifact;
   status.vllm_fp8_scale_policy = config.vllm_fp8_scale_policy;
   status.vllm_tuned_config_folder = config.vllm_tuned_config_folder;
+  status.reasoning_parser = config.reasoning_parser;
+  status.tool_call_parser = config.tool_call_parser;
+  status.enable_auto_tool_choice = config.enable_auto_tool_choice;
+  status.language_model_only = config.language_model_only;
   status.turboquant_enabled = active_model.value("turboquant_enabled", false);
   status.active_cache_type_k = active_model.value("active_cache_type_k", std::string{});
   status.active_cache_type_v = active_model.value("active_cache_type_v", std::string{});

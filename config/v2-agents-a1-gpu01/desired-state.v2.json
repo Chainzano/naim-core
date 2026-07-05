@@ -1,0 +1,159 @@
+{
+  "version": 2,
+  "plane_name": "maglev-service-agents-a1",
+  "plane_mode": "llm",
+  "protected": true,
+  "model": {
+    "source": {
+      "type": "library",
+      "ref": "InternScience/Agents-A1",
+      "path": "/var/lib/naim/storage/model-directory/InternScience/Agents-A1"
+    },
+    "materialization": {
+      "mode": "copy",
+      "local_path": "/var/lib/naim/storage/model-directory/InternScience/Agents-A1",
+      "source_node_name": "gpu01-bcc9",
+      "source_paths": [
+        "/var/lib/naim/storage/model-directory/InternScience/Agents-A1"
+      ],
+      "source_format": "model-directory",
+      "desired_output_format": "model-directory",
+      "keep_source": true
+    },
+    "target_filename": "Agents-A1",
+    "served_model_name": "InternScience/Agents-A1"
+  },
+  "runtime": {
+    "engine": "vllm",
+    "distributed_backend": "mp",
+    "workers": 2,
+    "tensor_parallel_size": 2,
+    "pipeline_parallel_size": 1,
+    "max_model_len": 32768,
+    "max_num_seqs": 8,
+    "gpu_memory_utilization": 0.42,
+    "kv_cache_memory_bytes": 5368709120,
+    "dtype": "auto",
+    "moe_backend": "triton",
+    "attention_backend": "auto",
+    "gdn_prefill_backend": "triton",
+    "flashinfer_sampler": "disabled",
+    "flashinfer_autotune": false,
+    "quantization": "fp8",
+    "kv_cache_dtype": "turboquant_k8v4",
+    "calculate_kv_scales": false,
+    "vllm_fp8_scale_policy": "disabled",
+    "vllm_tuned_config_folder": "/naim/shared/control/maglev-service-agents-a1/vllm-tuned-configs",
+    "trust_remote_code": true,
+    "language_model_only": true
+  },
+  "topology": {
+    "nodes": [
+      {
+        "name": "gpu01-bcc9",
+        "execution_mode": "mixed",
+        "platform": "linux",
+        "gpu_memory_mb": {
+          "0": 124546
+        }
+      }
+    ]
+  },
+  "worker": {
+    "assignments": [
+      {
+        "node": "gpu01-bcc9",
+        "gpu_device": "0"
+      },
+      {
+        "node": "gpu01-bcc9",
+        "gpu_device": "0"
+      }
+    ]
+  },
+  "network": {
+    "gateway_port": 18384,
+    "inference_port": 18394,
+    "rendezvous_port": 29800,
+    "server_name": "maglev-service-agents-a1.local"
+  },
+  "interaction": {
+    "system_prompt": "You are Maglev Service running InternScience Agents-A1 inside a NAIM plane. Use tool and research context when available, keep reasoning concise, and return user-facing answers without exposing internal routing details.",
+    "default_response_language": "en",
+    "follow_user_language": true,
+    "supported_response_languages": [
+      "en",
+      "de",
+      "uk",
+      "ru"
+    ],
+    "completion_policy": {
+      "max_continuations": 0,
+      "max_elapsed_time_ms": 90000,
+      "max_tokens": 2048,
+      "max_total_completion_tokens": 2048,
+      "response_mode": "normal"
+    },
+    "long_completion_policy": {
+      "max_continuations": 6,
+      "max_elapsed_time_ms": 180000,
+      "max_tokens": 2048,
+      "max_total_completion_tokens": 12288,
+      "response_mode": "very_long",
+      "semantic_goal": "complete the requested artifact fully before emitting [[TASK_COMPLETE]]"
+    },
+    "intermediate_output_enabled": false,
+    "thinking_enabled": false
+  },
+  "knowledge": {
+    "enabled": true,
+    "service_id": "kv_default",
+    "selection_mode": "latest",
+    "selected_knowledge_ids": [],
+    "context_policy": {
+      "include_graph": true,
+      "max_graph_depth": 1,
+      "token_budget": 12000
+    }
+  },
+  "skills": {
+    "enabled": true,
+    "factory_skill_ids": [
+      "code-agent-api-contract-guard",
+      "code-agent-deploy-path-check",
+      "code-agent-issue-closeout",
+      "code-agent-plane-lifecycle-check",
+      "code-agent-refactor-rules-enforcer",
+      "code-agent-root-cause-debug",
+      "code-agent-repo-map",
+      "code-agent-safe-change",
+      "code-agent-skill-authoring",
+      "code-agent-state-schema-guard",
+      "code-agent-test-first-fix",
+      "code-agent-ui-runtime-parity",
+      "maglev-client-workflow",
+      "maglev-client-knowledge-vault-local-first",
+      "maglev-client-skills-factory-workflow",
+      "maglev-client-sync-and-conflicts"
+    ]
+  },
+  "features": {
+    "turboquant": {
+      "enabled": true,
+      "cache_type_k": "turbo4",
+      "cache_type_v": "turbo4"
+    },
+    "maglev_service": {
+      "enabled": true,
+      "ttl_seconds": 120,
+      "model_family": "agents-a1",
+      "modalities": "text,image,video",
+      "active_modalities": "text",
+      "vision_available": true,
+      "vision_enabled": false,
+      "image_payload_limit_bytes": 0,
+      "video_payload_limit_bytes": 0,
+      "visual_context_window": 0
+    }
+  }
+}

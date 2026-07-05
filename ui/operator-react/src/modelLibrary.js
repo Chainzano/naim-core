@@ -2,6 +2,7 @@ export const MODEL_LIBRARY_FORMAT_OPTIONS = [
   { value: "source", label: "Source files" },
   { value: "gguf", label: "GGUF" },
   { value: "safetensors", label: "safetensors" },
+  { value: "model-directory", label: "Model directory" },
   { value: "tts/omnivoice", label: "OmniVoice TTS" },
 ];
 

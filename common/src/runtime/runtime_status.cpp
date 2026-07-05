@@ -554,6 +554,10 @@ json ToJson(const RuntimeStatus& status) {
       {"vllm_fp8_scale_artifact", status.vllm_fp8_scale_artifact},
       {"vllm_fp8_scale_policy", status.vllm_fp8_scale_policy},
       {"vllm_tuned_config_folder", status.vllm_tuned_config_folder},
+      {"reasoning_parser", status.reasoning_parser},
+      {"tool_call_parser", status.tool_call_parser},
+      {"enable_auto_tool_choice", status.enable_auto_tool_choice},
+      {"language_model_only", status.language_model_only},
       {"turboquant_enabled", status.turboquant_enabled},
       {"active_cache_type_k", status.active_cache_type_k},
       {"active_cache_type_v", status.active_cache_type_v},
@@ -621,6 +625,10 @@ RuntimeStatus RuntimeStatusFromJson(const json& value) {
       value.value("vllm_fp8_scale_policy", std::string{"disabled"});
   status.vllm_tuned_config_folder =
       value.value("vllm_tuned_config_folder", std::string{});
+  status.reasoning_parser = value.value("reasoning_parser", std::string{});
+  status.tool_call_parser = value.value("tool_call_parser", std::string{});
+  status.enable_auto_tool_choice = value.value("enable_auto_tool_choice", false);
+  status.language_model_only = value.value("language_model_only", false);
   status.turboquant_enabled = value.value("turboquant_enabled", false);
   status.active_cache_type_k = value.value("active_cache_type_k", std::string{});
   status.active_cache_type_v = value.value("active_cache_type_v", std::string{});

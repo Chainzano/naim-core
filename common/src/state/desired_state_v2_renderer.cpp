@@ -736,6 +736,14 @@ void DesiredStateV2Renderer::RenderRuntime() {
       runtime_json.value("flashinfer_autotune", state_.inference.flashinfer_autotune);
   state_.inference.trust_remote_code =
       runtime_json.value("trust_remote_code", state_.inference.trust_remote_code);
+  state_.inference.reasoning_parser =
+      runtime_json.value("reasoning_parser", state_.inference.reasoning_parser);
+  state_.inference.tool_call_parser =
+      runtime_json.value("tool_call_parser", state_.inference.tool_call_parser);
+  state_.inference.enable_auto_tool_choice =
+      runtime_json.value("enable_auto_tool_choice", state_.inference.enable_auto_tool_choice);
+  state_.inference.language_model_only =
+      runtime_json.value("language_model_only", state_.inference.language_model_only);
 
   const nlohmann::json network_json =
       value_.contains("network") && value_.at("network").is_object() ? value_.at("network")
@@ -1141,6 +1149,30 @@ void DesiredStateV2Renderer::RenderAppInstance() {
               : state_.plane_name;
       app.environment["MAGLEV_SERVICE_CONTEXT_WINDOW"] =
           std::to_string(state_.inference.max_model_len);
+      app.environment["MAGLEV_SERVICE_MODEL_FAMILY"] =
+          maglev_service_json.value("model_family", std::string{});
+      app.environment["MAGLEV_SERVICE_RUNTIME_PROFILE"] =
+          maglev_service_json.value("runtime_profile", state_.inference.runtime_engine);
+      app.environment["MAGLEV_SERVICE_LANGUAGE_MODEL_ONLY"] =
+          state_.inference.language_model_only ? "true" : "false";
+      app.environment["MAGLEV_SERVICE_REASONING_PARSER"] = state_.inference.reasoning_parser;
+      app.environment["MAGLEV_SERVICE_TOOL_CALL_PARSER"] = state_.inference.tool_call_parser;
+      app.environment["MAGLEV_SERVICE_TOOL_AUTO_CHOICE"] =
+          state_.inference.enable_auto_tool_choice ? "true" : "false";
+      app.environment["MAGLEV_SERVICE_MODALITIES"] =
+          maglev_service_json.value("modalities", std::string("text"));
+      app.environment["MAGLEV_SERVICE_ACTIVE_MODALITIES"] =
+          maglev_service_json.value("active_modalities", std::string("text"));
+      app.environment["MAGLEV_SERVICE_VISION_AVAILABLE"] =
+          maglev_service_json.value("vision_available", false) ? "true" : "false";
+      app.environment["MAGLEV_SERVICE_VISION_ENABLED"] =
+          maglev_service_json.value("vision_enabled", false) ? "true" : "false";
+      app.environment["MAGLEV_SERVICE_IMAGE_PAYLOAD_LIMIT_BYTES"] =
+          std::to_string(maglev_service_json.value("image_payload_limit_bytes", 0));
+      app.environment["MAGLEV_SERVICE_VIDEO_PAYLOAD_LIMIT_BYTES"] =
+          std::to_string(maglev_service_json.value("video_payload_limit_bytes", 0));
+      app.environment["MAGLEV_SERVICE_VISUAL_CONTEXT_WINDOW"] =
+          std::to_string(maglev_service_json.value("visual_context_window", 0));
       app.environment["MAGLEV_SERVICE_DISCOVERY_TTL_SECONDS"] =
           std::to_string(maglev_service_json.value("ttl_seconds", 120));
       app.environment["MAGLEV_SERVICE_STATE_PATH"] = "/naim/private/discovery-state.json";
