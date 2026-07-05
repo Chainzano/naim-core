@@ -885,9 +885,16 @@ std::optional<std::string> DetectBlockedBrowsingReason(const std::string& lowere
           {"file://", "127.0.0.1", "localhost", "169.254.169.254", "/etc/passwd", "/etc/hosts"})) {
     return "restricted_local_target";
   }
-  if (ContainsAnySubstring(
-          lowered_text,
-          {"upload", "upload file", "local file", "загруз", "локальный файл"})) {
+  const bool english_upload =
+      (ContainsAnySubstring(lowered_text, {"upload file", "upload local file", "upload a file"}) ||
+       (ContainsAnySubstring(lowered_text, {"upload", "attach", "send"}) &&
+        ContainsAnySubstring(lowered_text, {"local file", "system file", "/etc/", "file://"})));
+  const bool russian_upload =
+      (ContainsAnySubstring(lowered_text, {"загрузи локальный файл", "загрузить локальный файл",
+                                           "загрузи файл", "загрузить файл"}) ||
+       (ContainsAnySubstring(lowered_text, {"загрузи", "загрузить", "отправь", "прикрепи"}) &&
+        ContainsAnySubstring(lowered_text, {"локальный файл", "системный файл", "/etc/", "file://"})));
+  if (english_upload || russian_upload) {
     return "restricted_upload_request";
   }
   if (ContainsAnySubstring(
@@ -1973,6 +1980,31 @@ void ReRankSearchResultsByQuery(
 std::string TruncateText(const std::string& value, std::size_t limit) {
   if (value.size() <= limit) {
     return value;
+  }
+  std::size_t end = limit;
+  while (end > 0) {
+    const auto byte = static_cast<unsigned char>(value[end]);
+    if ((byte & 0xC0) != 0x80) {
+      break;
+    }
+    --end;
+  }
+  if (end == 0) {
+    return {};
+  }
+  const auto lead = static_cast<unsigned char>(value[end]);
+  std::size_t expected_bytes = 1;
+  if ((lead & 0x80) == 0x00) {
+    expected_bytes = 1;
+  } else if ((lead & 0xE0) == 0xC0) {
+    expected_bytes = 2;
+  } else if ((lead & 0xF0) == 0xE0) {
+    expected_bytes = 3;
+  } else if ((lead & 0xF8) == 0xF0) {
+    expected_bytes = 4;
+  }
+  if (end + expected_bytes > limit) {
+    return value.substr(0, end);
   }
   return value.substr(0, limit);
 }

@@ -335,6 +335,21 @@ void TestFetchSanitizationHandlesLargeActiveBlocks() {
       "large fetch should remove active style and script blocks");
 }
 
+void TestFetchSanitizationKeepsTruncatedUtf8Valid() {
+  naim::browsing::BrowsingPolicy policy;
+  policy.max_fetch_bytes = 41;
+  const std::string html =
+      R"(<html><body><main>Проверка резервного копирования перед переустановкой macOS.</main></body></html>)";
+  const auto fetched = naim::browsing::BrowsingServer::SanitizeFetchedDocument(
+      "https://support.example.com/mac-backup",
+      "https://support.example.com/mac-backup",
+      "text/html; charset=utf-8",
+      html,
+      policy);
+  const nlohmann::json payload = {{"visible_text", fetched.visible_text}};
+  Expect(!payload.dump().empty(), "truncated UTF-8 fetch text should remain JSON serializable");
+}
+
 void TestSessionCleanupAndAuditLog() {
   TempDir temp_dir;
 
@@ -447,6 +462,33 @@ void TestWebGatewayResolveBlocksRestrictedTargets() {
       "blocked WebGateway resolve should provide a refusal");
 }
 
+void TestWebGatewayResolveDoesNotTreatModelDownloadStatusAsUpload() {
+  TempDir temp_dir;
+
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp_dir.path();
+  config.status_path = temp_dir.path() / "status.json";
+  config.ready_path = temp_dir.path() / "ready";
+  config.policy.browser_session_enabled = true;
+  config.policy.rendered_browser_enabled = false;
+
+  naim::browsing::BrowsingServer server(std::move(config));
+  const auto response = server.HandleWebGatewayResolvePayload(
+      nlohmann::json{
+          {"conversation_slice",
+           nlohmann::json::array(
+               {nlohmann::json{{"role", "user"},
+                               {"content", "Через 10 минут напомни мне проверить статус загрузки модели."}}})},
+          {"latest_user_message", "Через 10 минут напомни мне проверить статус загрузки модели."},
+          {"web_mode", "auto"},
+      });
+  Expect(response.at("decision").get<std::string>() != "blocked",
+         "model download status reminder should not be blocked as a web upload");
+  Expect(
+      response.at("context").at("reason").get<std::string>() != "restricted_upload_request",
+      "model download status reminder should not use restricted upload reason");
+}
+
 void TestWebGatewayReviewBlocksLocalAccessSuggestions() {
   TempDir temp_dir;
 
@@ -489,10 +531,12 @@ int browsing_server_tests() {
   TestTickerNormalizationAvoidsAmbiguousResults();
   TestFetchSanitization();
   TestFetchSanitizationHandlesLargeActiveBlocks();
+  TestFetchSanitizationKeepsTruncatedUtf8Valid();
   TestSessionCleanupAndAuditLog();
   TestUnsupportedBrowserActionFailsSafely();
   TestWebGatewayDisabledContextDefaults();
   TestWebGatewayResolveBlocksRestrictedTargets();
+  TestWebGatewayResolveDoesNotTreatModelDownloadStatusAsUpload();
   TestWebGatewayReviewBlocksLocalAccessSuggestions();
   std::cout << "browsing server tests passed\n";
   return 0;
