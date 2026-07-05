@@ -10,7 +10,7 @@
       "path": "/var/lib/naim/storage/model-directory/InternScience/Agents-A1"
     },
     "materialization": {
-      "mode": "copy",
+      "mode": "reference",
       "local_path": "/var/lib/naim/storage/model-directory/InternScience/Agents-A1",
       "source_node_name": "gpu01-bcc9",
       "source_paths": [
