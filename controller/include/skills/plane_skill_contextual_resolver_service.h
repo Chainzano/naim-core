@@ -25,6 +25,10 @@ class PlaneSkillContextualResolverService final {
       const PlaneInteractionResolution& resolution,
       const nlohmann::json& payload) const;
 
+  ContextualSkillSelection ResolveFromSkillCatalog(
+      const nlohmann::json& skills_payload,
+      const nlohmann::json& payload) const;
+
   nlohmann::json BuildDebugPayload(
       const std::string& db_path,
       const PlaneInteractionResolution& resolution,

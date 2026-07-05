@@ -155,8 +155,6 @@ if (NAIM_ENABLE_TESTS)
     controller/src/interaction/interaction_service.cpp
     controller/src/interaction/interaction_stream_http_request_preparation_service.cpp
     controller/src/interaction/interaction_stream_http_request_preparation_service_tests.cpp
-    controller/src/skills/plane_skill_contextual_resolver_service.cpp
-    controller/src/skills/plane_skills_target_resolver.cpp
     controller/src/skills/plane_skills_service.cpp
     controller/src/interaction/interaction_continuation_payload_builder.cpp
     controller/src/interaction/interaction_continuation_payload_builder_tests.cpp

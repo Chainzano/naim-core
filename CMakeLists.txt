@@ -956,6 +956,8 @@ if(NOT WIN32)
     controller/src/interaction/interaction_runtime_request_codec.cpp
     controller/src/interaction/interaction_text_post_processor.cpp
     controller/src/interaction/interaction_utf8_payload_sanitizer.cpp
+    controller/src/skills/plane_skill_contextual_resolver_service.cpp
+    controller/src/skills/plane_skills_target_resolver.cpp
     runtime/interaction/src/interaction_runtime_server.cpp
     runtime/interaction/src/main.cpp
   )

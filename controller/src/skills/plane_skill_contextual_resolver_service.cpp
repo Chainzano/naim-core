@@ -451,6 +451,53 @@ std::vector<std::string> ParseStringArray(const nlohmann::json& value) {
   return result;
 }
 
+std::vector<ContextualSkillCandidate> LoadCandidatesFromSkillArray(
+    const nlohmann::json& skills,
+    bool include_internal) {
+  std::vector<ContextualSkillCandidate> candidates;
+  if (!skills.is_array()) {
+    return candidates;
+  }
+  for (const auto& item : skills) {
+    if (!item.is_object()) {
+      continue;
+    }
+    if (item.contains("enabled") && item.at("enabled").is_boolean() &&
+        !item.at("enabled").get<bool>()) {
+      continue;
+    }
+    const bool internal =
+        item.contains("internal") && item.at("internal").is_boolean() &&
+        item.at("internal").get<bool>();
+    if (internal && !include_internal) {
+      continue;
+    }
+    candidates.push_back(ContextualSkillCandidate{
+        item.value("id", std::string{}),
+        item.value("name", std::string{}),
+        item.value("description", std::string{}),
+        item.value("content", std::string{}),
+        ParseStringArray(item.value("match_terms", nlohmann::json::array())),
+        internal,
+    });
+  }
+  return candidates;
+}
+
+std::vector<ContextualSkillCandidate> LoadCandidatesFromSkillCatalog(
+    const nlohmann::json& skills_payload,
+    bool include_internal) {
+  if (skills_payload.is_array()) {
+    return LoadCandidatesFromSkillArray(skills_payload, include_internal);
+  }
+  if (!skills_payload.is_object() || !skills_payload.contains("skills")) {
+    return {};
+  }
+  return LoadCandidatesFromSkillArray(
+      skills_payload.at("skills"),
+      include_internal);
+}
+
 std::vector<ContextualSkillCandidate> LoadPlaneLocalCandidatesFromRuntime(
     const std::string& db_path,
     const DesiredState& desired_state,
@@ -487,31 +534,7 @@ std::vector<ContextualSkillCandidate> LoadPlaneLocalCandidatesFromRuntime(
     return {};
   }
 
-  std::vector<ContextualSkillCandidate> candidates;
-  for (const auto& item : payload.at("skills")) {
-    if (!item.is_object()) {
-      continue;
-    }
-    if (item.contains("enabled") && item.at("enabled").is_boolean() &&
-        !item.at("enabled").get<bool>()) {
-      continue;
-    }
-    const bool internal =
-        item.contains("internal") && item.at("internal").is_boolean() &&
-        item.at("internal").get<bool>();
-    if (internal && !include_internal) {
-      continue;
-    }
-    candidates.push_back(ContextualSkillCandidate{
-        item.value("id", std::string{}),
-        item.value("name", std::string{}),
-        item.value("description", std::string{}),
-        item.value("content", std::string{}),
-        ParseStringArray(item.value("match_terms", nlohmann::json::array())),
-        internal,
-    });
-  }
-  return candidates;
+  return LoadCandidatesFromSkillCatalog(payload, include_internal);
 }
 
 std::vector<ContextualSkillCandidate> LoadPlaneLocalCandidates(
@@ -630,64 +653,10 @@ int ScoreCandidate(
   return score;
 }
 
-}  // namespace
-
-std::string PlaneSkillContextualResolverService::ExtractPromptText(
-    const nlohmann::json& payload) const {
-  if (payload.contains("prompt") && !payload.at("prompt").is_null()) {
-    if (!payload.at("prompt").is_string()) {
-      throw std::invalid_argument("prompt must be a string when provided");
-    }
-    return payload.at("prompt").get<std::string>();
-  }
-  if (!payload.contains("messages") || !payload.at("messages").is_array()) {
-    throw std::invalid_argument(
-        "contextual skill resolution requires either messages or prompt");
-  }
-
-  std::string text;
-  for (const auto& message : payload.at("messages")) {
-    if (!message.is_object() ||
-        message.value("role", std::string{}) != "user" ||
-        !message.contains("content") ||
-        !message.at("content").is_string()) {
-      continue;
-    }
-    if (!text.empty()) {
-      text += "\n";
-    }
-    text += message.at("content").get<std::string>();
-  }
-  return text;
-}
-
-bool ExtractIncludeInternal(const nlohmann::json& payload) {
-  if (!payload.contains("include_internal")) {
-    return false;
-  }
-  if (!payload.at("include_internal").is_boolean()) {
-    throw std::invalid_argument("include_internal must be a boolean when provided");
-  }
-  return payload.at("include_internal").get<bool>();
-}
-
-ContextualSkillSelection PlaneSkillContextualResolverService::Resolve(
-    const std::string& db_path,
-    const PlaneInteractionResolution& resolution,
-    const nlohmann::json& payload) const {
-  (void)db_path;
+ContextualSkillSelection ResolveCandidatesForPrompt(
+    const std::string& prompt_text,
+    const std::vector<ContextualSkillCandidate>& candidates) {
   ContextualSkillSelection selection;
-  if (!resolution.desired_state.skills.has_value() ||
-      !resolution.desired_state.skills->enabled) {
-    return selection;
-  }
-
-  const auto prompt_text = ExtractPromptText(payload);
-  const bool include_internal = ExtractIncludeInternal(payload);
-  const auto candidates = LoadPlaneLocalCandidates(
-      db_path,
-      resolution.desired_state,
-      include_internal);
   selection.candidate_count = static_cast<int>(candidates.size());
   if (prompt_text.empty() || candidates.empty()) {
     return selection;
@@ -751,6 +720,77 @@ ContextualSkillSelection PlaneSkillContextualResolverService::Resolve(
     selection.mode = "contextual";
   }
   return selection;
+}
+
+}  // namespace
+
+std::string PlaneSkillContextualResolverService::ExtractPromptText(
+    const nlohmann::json& payload) const {
+  if (payload.contains("prompt") && !payload.at("prompt").is_null()) {
+    if (!payload.at("prompt").is_string()) {
+      throw std::invalid_argument("prompt must be a string when provided");
+    }
+    return payload.at("prompt").get<std::string>();
+  }
+  if (!payload.contains("messages") || !payload.at("messages").is_array()) {
+    throw std::invalid_argument(
+        "contextual skill resolution requires either messages or prompt");
+  }
+
+  std::string text;
+  for (const auto& message : payload.at("messages")) {
+    if (!message.is_object() ||
+        message.value("role", std::string{}) != "user" ||
+        !message.contains("content") ||
+        !message.at("content").is_string()) {
+      continue;
+    }
+    if (!text.empty()) {
+      text += "\n";
+    }
+    text += message.at("content").get<std::string>();
+  }
+  return text;
+}
+
+bool ExtractIncludeInternal(const nlohmann::json& payload) {
+  if (!payload.contains("include_internal")) {
+    return false;
+  }
+  if (!payload.at("include_internal").is_boolean()) {
+    throw std::invalid_argument("include_internal must be a boolean when provided");
+  }
+  return payload.at("include_internal").get<bool>();
+}
+
+ContextualSkillSelection PlaneSkillContextualResolverService::Resolve(
+    const std::string& db_path,
+    const PlaneInteractionResolution& resolution,
+    const nlohmann::json& payload) const {
+  (void)db_path;
+  ContextualSkillSelection selection;
+  if (!resolution.desired_state.skills.has_value() ||
+      !resolution.desired_state.skills->enabled) {
+    return selection;
+  }
+
+  const auto prompt_text = ExtractPromptText(payload);
+  const bool include_internal = ExtractIncludeInternal(payload);
+  const auto candidates = LoadPlaneLocalCandidates(
+      db_path,
+      resolution.desired_state,
+      include_internal);
+  return ResolveCandidatesForPrompt(prompt_text, candidates);
+}
+
+ContextualSkillSelection PlaneSkillContextualResolverService::ResolveFromSkillCatalog(
+    const nlohmann::json& skills_payload,
+    const nlohmann::json& payload) const {
+  const auto prompt_text = ExtractPromptText(payload);
+  const bool include_internal = ExtractIncludeInternal(payload);
+  return ResolveCandidatesForPrompt(
+      prompt_text,
+      LoadCandidatesFromSkillCatalog(skills_payload, include_internal));
 }
 
 nlohmann::json PlaneSkillContextualResolverService::BuildDebugPayload(

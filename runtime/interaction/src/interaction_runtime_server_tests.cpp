@@ -181,6 +181,179 @@ class SsePathCaptureServer final {
   std::string request_line_;
 };
 
+class SkillsRuntimeMockServer final {
+ public:
+  SkillsRuntimeMockServer() {
+    naim::platform::EnsureSocketsInitialized();
+    listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
+    if (!naim::platform::IsSocketValid(listen_fd_)) {
+      throw std::runtime_error("failed to create skills mock server socket");
+    }
+
+    int yes = 1;
+#if defined(_WIN32)
+    setsockopt(
+        listen_fd_,
+        SOL_SOCKET,
+        SO_REUSEADDR,
+        reinterpret_cast<const char*>(&yes),
+        sizeof(yes));
+#else
+    setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
+#endif
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(0);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+      const auto error = naim::platform::LastSocketErrorMessage();
+      naim::platform::CloseSocket(listen_fd_);
+      throw std::runtime_error("failed to bind skills mock server: " + error);
+    }
+    if (listen(listen_fd_, 2) != 0) {
+      const auto error = naim::platform::LastSocketErrorMessage();
+      naim::platform::CloseSocket(listen_fd_);
+      throw std::runtime_error("failed to listen skills mock server: " + error);
+    }
+    sockaddr_in bound_addr{};
+    socklen_t bound_size = sizeof(bound_addr);
+    if (getsockname(
+            listen_fd_,
+            reinterpret_cast<sockaddr*>(&bound_addr),
+            &bound_size) != 0) {
+      const auto error = naim::platform::LastSocketErrorMessage();
+      naim::platform::CloseSocket(listen_fd_);
+      throw std::runtime_error("failed to inspect skills mock server: " + error);
+    }
+    port_ = ntohs(bound_addr.sin_port);
+    thread_ = std::thread([this]() { Serve(); });
+  }
+
+  ~SkillsRuntimeMockServer() {
+    stop_requested_.store(true);
+    Wake();
+    if (naim::platform::IsSocketValid(listen_fd_)) {
+      naim::platform::CloseSocket(listen_fd_);
+    }
+    Wait();
+  }
+
+  int port() const { return port_; }
+
+  void Wait() {
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+
+ private:
+  void Wake() {
+    if (port_ <= 0) {
+      return;
+    }
+    const auto wake_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (!naim::platform::IsSocketValid(wake_fd)) {
+      return;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<uint16_t>(port_));
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    (void)connect(wake_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    naim::platform::CloseSocket(wake_fd);
+  }
+
+  void SendJson(naim::platform::SocketHandle client_fd, const nlohmann::json& payload) {
+    const std::string body = payload.dump();
+    std::ostringstream response;
+    response << "HTTP/1.1 200 OK\r\n";
+    response << "Content-Type: application/json\r\n";
+    response << "Content-Length: " << body.size() << "\r\n";
+    response << "Connection: close\r\n\r\n";
+    response << body;
+    const std::string serialized = response.str();
+    const char* data = serialized.c_str();
+    std::size_t remaining = serialized.size();
+    while (remaining > 0) {
+      const auto written = send(client_fd, data, remaining, 0);
+      if (written <= 0) {
+        break;
+      }
+      data += written;
+      remaining -= static_cast<std::size_t>(written);
+    }
+  }
+
+  void HandleOne() {
+    sockaddr_in client_addr{};
+    socklen_t client_size = sizeof(client_addr);
+    const auto client_fd =
+        accept(listen_fd_, reinterpret_cast<sockaddr*>(&client_addr), &client_size);
+    if (!naim::platform::IsSocketValid(client_fd)) {
+      return;
+    }
+    if (stop_requested_.load()) {
+      naim::platform::CloseSocket(client_fd);
+      return;
+    }
+
+    char buffer[4096];
+    const auto read_count = recv(client_fd, buffer, sizeof(buffer), 0);
+    const std::string request =
+        read_count > 0 ? std::string(buffer, static_cast<std::size_t>(read_count)) : "";
+    if (request.rfind("GET /v1/skills ", 0) == 0) {
+      ++catalog_requests_;
+      SendJson(
+          client_fd,
+          nlohmann::json{
+              {"skills",
+               nlohmann::json::array(
+                   {nlohmann::json{
+                       {"id", "reminder-complex-action"},
+                       {"name", "Reminder ComplexAction"},
+                       {"description", "Use for reminders and delayed scheduled actions."},
+                       {"content", "Convert reminder requests into ComplexAction plans."},
+                       {"match_terms",
+                        nlohmann::json::array({"напомни", "remind", "через"})},
+                       {"enabled", true},
+                       {"internal", false},
+                   }})}});
+    } else if (request.rfind("POST /v1/skills/resolve ", 0) == 0) {
+      ++resolve_requests_;
+      SendJson(
+          client_fd,
+          nlohmann::json{
+              {"skills",
+               nlohmann::json::array(
+                   {nlohmann::json{
+                       {"id", "reminder-complex-action"},
+                       {"name", "Reminder ComplexAction"},
+                       {"description", "Use for reminders and delayed scheduled actions."},
+                       {"content", "Convert reminder requests into ComplexAction plans."},
+                       {"source", "contextual"},
+                   }})},
+              {"skills_session_id", nullptr}});
+    } else {
+      SendJson(client_fd, nlohmann::json{{"skills", nlohmann::json::array()}});
+    }
+    naim::platform::CloseSocket(client_fd);
+  }
+
+  void Serve() {
+    while (!stop_requested_.load() && resolve_requests_.load() == 0) {
+      HandleOne();
+    }
+  }
+
+  naim::platform::SocketHandle listen_fd_ = naim::platform::kInvalidSocket;
+  int port_ = 0;
+  std::atomic<bool> stop_requested_{false};
+  std::atomic<int> catalog_requests_{0};
+  std::atomic<int> resolve_requests_{0};
+  std::thread thread_;
+};
+
 naim::DesiredState BuildDesiredState() {
   naim::DesiredState state;
   state.plane_name = "test-plane";
@@ -247,18 +420,52 @@ void TestRawRequestUsesLocalSnapshot() {
   WriteSnapshot(temp.path(), BuildDesiredState());
   auto server = BuildServer(temp.path());
   const HttpRequest request = RawChatRequest(
-      R"({"messages":[{"role":"user","content":"Answer OK"}],"auto_skills":true})");
+      R"({"messages":[{"role":"user","content":"Answer OK"}],"auto_skills":false})");
 
   Expect(!server.ShouldProxyRawRequestThroughController(request),
          "raw request with local snapshot should not proxy through controller");
   const auto execution = server.BuildDirectRuntimeExecution(request);
   Expect(execution.local_raw_execution, "direct execution should mark local raw path");
   Expect(execution.skills_resolve_ms == 0,
-         "default auto_skills without skill_ids should not resolve skills");
+         "disabled auto_skills without skill_ids should not resolve skills");
   Expect(
       execution.request_context.payload.value(
           "_naim_skill_resolution_mode", std::string{}) == "none",
-      "default auto_skills should be marked as no resolved skills");
+      "disabled auto_skills should be marked as no resolved skills");
+}
+
+void TestRawRequestAutoSkillsUsesContextualResolver() {
+  TempDir temp;
+  SkillsRuntimeMockServer skills_runtime;
+  auto state = BuildDesiredState();
+  state.instances.front().name = "127.0.0.1";
+  state.instances.front().environment["NAIM_SKILLS_PORT"] =
+      std::to_string(skills_runtime.port());
+  state.instances.front().published_ports.clear();
+  WriteSnapshot(temp.path(), state);
+  auto server = BuildServer(temp.path());
+  const HttpRequest request = RawChatRequest(
+      R"({"messages":[{"role":"user","content":"Через 10 минут напомни мне проверить статус."}],"auto_skills":true})");
+
+  const auto execution = server.BuildDirectRuntimeExecution(request);
+  skills_runtime.Wait();
+  Expect(execution.skills_resolve_ms >= 0,
+         "contextual auto skills should complete resolution");
+  Expect(
+      execution.request_context.payload.value(
+          "_naim_skill_resolution_mode", std::string{}) == "contextual",
+      "direct auto_skills should use contextual resolution");
+  const auto applied =
+      execution.request_context.payload.at("_naim_applied_skills");
+  Expect(applied.is_array() && applied.size() == 1,
+         "contextual auto skills should apply the selected skill");
+  Expect(
+      applied.at(0).value("id", std::string{}) == "reminder-complex-action",
+      "contextual auto skills should resolve reminder skill");
+  const auto auto_applied =
+      execution.request_context.payload.at("_naim_auto_applied_skills");
+  Expect(auto_applied.is_array() && auto_applied.size() == 1,
+         "contextual selection should be reported as auto-applied");
 }
 
 void TestRawRequestFallsBackWithoutSnapshot() {
@@ -357,6 +564,7 @@ void TestStreamRequestRespectsTargetBasePath() {
 
 int interaction_runtime_server_tests() {
   TestRawRequestUsesLocalSnapshot();
+  TestRawRequestAutoSkillsUsesContextualResolver();
   TestRawRequestFallsBackWithoutSnapshot();
   TestWrappedRequestNeverUsesRawProxy();
   TestPlaneNetworkSkillsTargetUsesContainerPort();
