@@ -855,9 +855,11 @@ bool ContainsExplicitWebIntent(const std::string& lowered_text) {
   static const std::vector<std::string> markers = {
       "search the web", "browse the web", "look it up online", "look this up online",
       "find it online", "check online", "search online", "verify online", "use web",
-      "use the web", "поищи в интернете", "найди в интернете",
+      "use the web", "web browsing", "secure browsing", "browser search",
+      "поищи в интернете", "найди в интернете",
       "посмотри в интернете", "проверь в интернете", "проверь онлайн",
       "найди онлайн", "используй веб", "используй интернет",
+      "веб поиск", "веб-поиск", "безопасный браузинг", "доступный поиск", "через поиск",
   };
   return ContainsAnySubstring(lowered_text, markers);
 }

@@ -489,6 +489,33 @@ void TestWebGatewayResolveDoesNotTreatModelDownloadStatusAsUpload() {
       "model download status reminder should not use restricted upload reason");
 }
 
+void TestWebGatewayResolveTreatsSecureBrowsingAsExplicitWebIntent() {
+  TempDir temp_dir;
+
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp_dir.path();
+  config.status_path = temp_dir.path() / "status.json";
+  config.ready_path = temp_dir.path() / "ready";
+  config.policy.browser_session_enabled = true;
+  config.policy.rendered_browser_enabled = false;
+
+  naim::browsing::BrowsingServer server(std::move(config));
+  const auto response = server.HandleWebGatewayResolvePayload(
+      nlohmann::json{
+          {"conversation_slice",
+           nlohmann::json::array(
+               {nlohmann::json{{"role", "user"},
+                               {"content", "Найди через secure browsing свежую информацию о backup macOS."}}})},
+          {"latest_user_message", "Найди через secure browsing свежую информацию о backup macOS."},
+          {"web_mode", "auto"},
+      });
+  Expect(response.at("decision").get<std::string>() == "search_and_fetch",
+         "secure browsing wording should enable one-off WebGateway search");
+  Expect(
+      response.at("context").at("lookup_state").get<std::string>() != "disabled",
+      "secure browsing wording should not leave WebGateway disabled");
+}
+
 void TestWebGatewayReviewBlocksLocalAccessSuggestions() {
   TempDir temp_dir;
 
@@ -537,6 +564,7 @@ int browsing_server_tests() {
   TestWebGatewayDisabledContextDefaults();
   TestWebGatewayResolveBlocksRestrictedTargets();
   TestWebGatewayResolveDoesNotTreatModelDownloadStatusAsUpload();
+  TestWebGatewayResolveTreatsSecureBrowsingAsExplicitWebIntent();
   TestWebGatewayReviewBlocksLocalAccessSuggestions();
   std::cout << "browsing server tests passed\n";
   return 0;
