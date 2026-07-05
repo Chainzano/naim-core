@@ -20,6 +20,7 @@
 #include "interaction/interaction_text_post_processor.h"
 #include "naim/state/state_json.h"
 #include "naim/runtime/runtime_status.h"
+#include "skills/plane_skill_contextual_resolver_service.h"
 
 namespace naim::interaction_runtime {
 
@@ -93,6 +94,16 @@ std::optional<std::string> FindRequestHeader(
 bool HasExplicitSkillIds(const nlohmann::json& payload) {
   return payload.contains("skill_ids") && payload.at("skill_ids").is_array() &&
          !payload.at("skill_ids").empty();
+}
+
+bool AutoSkillsEnabled(const nlohmann::json& payload) {
+  if (!payload.contains("auto_skills") || payload.at("auto_skills").is_null()) {
+    return true;
+  }
+  if (!payload.at("auto_skills").is_boolean()) {
+    throw std::runtime_error("auto_skills must be a boolean");
+  }
+  return payload.at("auto_skills").get<bool>();
 }
 
 int ParsePositiveIntOr(const std::string& value, int fallback) {
@@ -869,21 +880,74 @@ int InteractionRuntimeServer::ResolveExplicitSkillsForDirectExecution(
   if (request_context == nullptr) {
     throw std::invalid_argument("interaction request context is required");
   }
-  if (!HasExplicitSkillIds(request_context->payload)) {
+  const bool has_explicit_skills = HasExplicitSkillIds(request_context->payload);
+  if (!has_explicit_skills && !AutoSkillsEnabled(request_context->payload)) {
     SetNoResolvedSkills(request_context);
     return 0;
   }
   if (!resolution.desired_state.skills.has_value() ||
       !resolution.desired_state.skills->enabled) {
+    if (!has_explicit_skills) {
+      SetNoResolvedSkills(request_context);
+      return 0;
+    }
     throw std::runtime_error("skills are not enabled for this plane");
   }
   const auto target = ResolvePlaneNetworkSkillsTarget(resolution.desired_state);
   if (!target.has_value()) {
+    if (!has_explicit_skills) {
+      SetNoResolvedSkills(request_context);
+      return 0;
+    }
     throw std::runtime_error("skills service is not ready for this plane");
   }
 
   nlohmann::json resolve_payload = nlohmann::json::object();
-  resolve_payload["skill_ids"] = request_context->payload.at("skill_ids");
+  std::string resolution_mode = "explicit";
+  if (has_explicit_skills) {
+    resolve_payload["skill_ids"] = request_context->payload.at("skill_ids");
+  } else {
+    HttpResponse catalog_response;
+    try {
+      catalog_response = SendControllerHttpRequest(
+          *target,
+          "GET",
+          "/v1/skills",
+          "",
+          JsonHeaders());
+    } catch (const std::exception&) {
+      SetNoResolvedSkills(request_context);
+      return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now() - started_at)
+                                  .count());
+    }
+    if (catalog_response.status_code != 200 || catalog_response.body.empty()) {
+      SetNoResolvedSkills(request_context);
+      return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now() - started_at)
+                                  .count());
+    }
+    const nlohmann::json catalog_payload =
+        nlohmann::json::parse(catalog_response.body, nullptr, false);
+    if (catalog_payload.is_discarded()) {
+      SetNoResolvedSkills(request_context);
+      return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now() - started_at)
+                                  .count());
+    }
+    const auto contextual_selection =
+        naim::controller::PlaneSkillContextualResolverService()
+            .ResolveFromSkillCatalog(catalog_payload, request_context->payload);
+    if (contextual_selection.mode != "contextual" ||
+        contextual_selection.selected_skill_ids.empty()) {
+      SetNoResolvedSkills(request_context);
+      return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now() - started_at)
+                                  .count());
+    }
+    resolve_payload["skill_ids"] = contextual_selection.selected_skill_ids;
+    resolution_mode = "contextual";
+  }
   if (request_context->payload.contains("session_id") &&
       request_context->payload.at("session_id").is_string()) {
     resolve_payload["session_id"] = request_context->payload.at("session_id");
@@ -922,8 +986,9 @@ int InteractionRuntimeServer::ResolveExplicitSkillsForDirectExecution(
         BuildSkillsSystemInstruction(resolved_skills);
   }
   request_context->payload[kAppliedSkillsPayloadKey] = applied_skills;
-  request_context->payload[kAutoAppliedSkillsPayloadKey] = nlohmann::json::array();
-  request_context->payload[kSkillResolutionModePayloadKey] = "explicit";
+  request_context->payload[kAutoAppliedSkillsPayloadKey] =
+      resolution_mode == "contextual" ? applied_skills : nlohmann::json::array();
+  request_context->payload[kSkillResolutionModePayloadKey] = resolution_mode;
   if (response_payload.contains("skills_session_id") &&
       !response_payload.at("skills_session_id").is_null()) {
     request_context->payload[kSkillsSessionIdPayloadKey] =
