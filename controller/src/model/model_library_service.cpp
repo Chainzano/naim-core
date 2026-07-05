@@ -8,6 +8,7 @@
 #include <ctime>
 #include <fstream>
 #include <future>
+#include <iterator>
 #include <set>
 #include <stdexcept>
 #include <thread>
@@ -116,6 +117,159 @@ std::uintmax_t ExistingDownloadBytesForJob(
     total += ExistingDownloadBytesForTarget(std::filesystem::path(target_path_text));
   }
   return total;
+}
+
+struct HuggingFaceRepoFile {
+  std::string path;
+  std::uintmax_t size_bytes = 0;
+};
+
+bool IsSafeRelativePath(const std::string& value) {
+  if (value.empty()) {
+    return false;
+  }
+  const std::filesystem::path relative(value);
+  if (relative.is_absolute()) {
+    return false;
+  }
+  for (const auto& part : relative) {
+    if (part == "." || part == "..") {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string LowercaseAscii(std::string value) {
+  std::transform(
+      value.begin(),
+      value.end(),
+      value.begin(),
+      [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+  return value;
+}
+
+std::string FetchUrlTextWithCurl(const std::string& url) {
+  const std::filesystem::path temp_path =
+      std::filesystem::temp_directory_path() /
+      ("naim-hf-tree-" + std::to_string(naim::platform::CurrentProcessId()) +
+       "-" + std::to_string(std::time(nullptr)) + ".json");
+#if defined(_WIN32)
+  const std::string command =
+      "/usr/bin/curl -fsSL --connect-timeout 10 --max-time 60 --output '" +
+      temp_path.string() + "' '" + url + "'";
+  if (std::system(command.c_str()) != 0) {
+    throw std::runtime_error("failed to fetch Hugging Face repository metadata");
+  }
+#else
+  const pid_t pid = fork();
+  if (pid < 0) {
+    throw std::runtime_error("fork failed while fetching Hugging Face repository metadata");
+  }
+  if (pid == 0) {
+    const std::string curl_path = "/usr/bin/curl";
+    const std::string flag_fail = "-fsSL";
+    const std::string flag_connect_timeout = "--connect-timeout";
+    const std::string connect_timeout_value = "10";
+    const std::string flag_max_time = "--max-time";
+    const std::string max_time_value = "60";
+    const std::string flag_output = "--output";
+    std::vector<char*> argv;
+    argv.push_back(const_cast<char*>(curl_path.c_str()));
+    argv.push_back(const_cast<char*>(flag_fail.c_str()));
+    argv.push_back(const_cast<char*>(flag_connect_timeout.c_str()));
+    argv.push_back(const_cast<char*>(connect_timeout_value.c_str()));
+    argv.push_back(const_cast<char*>(flag_max_time.c_str()));
+    argv.push_back(const_cast<char*>(max_time_value.c_str()));
+    argv.push_back(const_cast<char*>(flag_output.c_str()));
+    argv.push_back(const_cast<char*>(temp_path.c_str()));
+    argv.push_back(const_cast<char*>(url.c_str()));
+    argv.push_back(nullptr);
+    execv(curl_path.c_str(), argv.data());
+    std::perror("execv curl");
+    _exit(127);
+  }
+  int wait_status = 0;
+  if (waitpid(pid, &wait_status, 0) < 0 || !WIFEXITED(wait_status) ||
+      WEXITSTATUS(wait_status) != 0) {
+    std::error_code cleanup_error;
+    std::filesystem::remove(temp_path, cleanup_error);
+    throw std::runtime_error("failed to fetch Hugging Face repository metadata");
+  }
+#endif
+  std::ifstream input(temp_path);
+  if (!input) {
+    throw std::runtime_error("failed to read Hugging Face repository metadata");
+  }
+  const std::string text((std::istreambuf_iterator<char>(input)),
+                         std::istreambuf_iterator<char>());
+  std::error_code cleanup_error;
+  std::filesystem::remove(temp_path, cleanup_error);
+  return text;
+}
+
+bool IsHuggingFaceRuntimeFile(const std::string& path) {
+  const std::string lower = LowercaseAscii(path);
+  const std::filesystem::path parsed(path);
+  const std::string filename = LowercaseAscii(parsed.filename().string());
+  if (!IsSafeRelativePath(path)) {
+    return false;
+  }
+  if (lower.ends_with(".safetensors") || lower.ends_with(".safetensors.index.json")) {
+    return true;
+  }
+  if (filename == "config.json" || filename == "generation_config.json" ||
+      filename == "tokenizer.json" || filename == "tokenizer_config.json" ||
+      filename == "special_tokens_map.json" || filename == "chat_template.jinja" ||
+      filename == "preprocessor_config.json" || filename == "processor_config.json" ||
+      filename == "video_preprocessor_config.json" || filename == "vocab.json" ||
+      filename == "merges.txt" || filename == "sentencepiece.bpe.model" ||
+      filename == "spiece.model") {
+    return true;
+  }
+  return filename.ends_with(".py");
+}
+
+std::vector<HuggingFaceRepoFile> ResolveHuggingFaceRepoFiles(
+    const std::string& repo,
+    const std::string& revision) {
+  const std::string tree_url =
+      "https://huggingface.co/api/models/" + repo + "/tree/" + revision + "?recursive=1";
+  const auto payload = json::parse(FetchUrlTextWithCurl(tree_url));
+  if (!payload.is_array()) {
+    throw std::runtime_error("Hugging Face repository metadata must be an array");
+  }
+  std::vector<HuggingFaceRepoFile> files;
+  bool has_config = false;
+  bool has_weight = false;
+  for (const auto& item : payload) {
+    if (!item.is_object() || item.value("type", std::string{}) != "file") {
+      continue;
+    }
+    const std::string path = item.value("path", std::string{});
+    if (!IsHuggingFaceRuntimeFile(path)) {
+      continue;
+    }
+    HuggingFaceRepoFile file;
+    file.path = path;
+    if (item.contains("size") && item.at("size").is_number_unsigned()) {
+      file.size_bytes = item.at("size").get<std::uintmax_t>();
+    }
+    has_config = has_config || path == "config.json";
+    has_weight = has_weight || LowercaseAscii(path).ends_with(".safetensors");
+    files.push_back(std::move(file));
+  }
+  if (!has_config || !has_weight) {
+    throw std::runtime_error(
+        "Hugging Face repository must expose config.json and safetensors weights");
+  }
+  std::sort(
+      files.begin(),
+      files.end(),
+      [](const HuggingFaceRepoFile& left, const HuggingFaceRepoFile& right) {
+        return left.path < right.path;
+      });
+  return files;
 }
 
 }  // namespace
@@ -337,16 +491,54 @@ HttpResponse ModelLibraryService::EnqueueDownload(
   const json body = support_.parse_json_request_body(request);
   std::string target_root = body.value("target_root", std::string{});
   std::string target_node_name = body.value("target_node_name", std::string{});
-  const std::string target_subdir = body.value("target_subdir", std::string{});
+  std::string target_subdir = body.value("target_subdir", std::string{});
   const std::string model_id = body.value("model_id", std::string{});
+  const std::string source_type = body.value("source_type", std::string{});
+  const std::string source_repo = body.value("source_repo", std::string{});
+  const std::string source_revision = body.value("source_revision", std::string("main"));
   const std::string source_url = body.value("source_url", std::string{});
   std::vector<std::string> source_urls;
+  std::vector<std::string> source_relative_paths;
   if (body.contains("source_urls") && body.at("source_urls").is_array()) {
     source_urls = body.at("source_urls").get<std::vector<std::string>>();
   } else if (!source_url.empty()) {
     source_urls.push_back(source_url);
   }
-  const std::string detected_source_format = DetectModelSourceFormat(source_urls);
+  std::string detected_source_format;
+  if (source_type == "huggingface_repo" || source_type == "huggingface-repo" ||
+      source_type == "hf_repo" || source_type == "hf-repo") {
+    if (source_repo.empty()) {
+      return support_.build_json_response(
+          400,
+          json{{"status", "bad_request"},
+               {"message", "source_repo is required for huggingface_repo downloads"}},
+          {});
+    }
+    try {
+      const auto repo_files = ResolveHuggingFaceRepoFiles(source_repo, source_revision);
+      source_urls.clear();
+      source_relative_paths.clear();
+      source_urls.reserve(repo_files.size());
+      source_relative_paths.reserve(repo_files.size());
+      for (const auto& file : repo_files) {
+        source_urls.push_back(
+            "https://huggingface.co/" + source_repo + "/resolve/" + source_revision + "/" +
+            file.path);
+        source_relative_paths.push_back(file.path);
+      }
+      detected_source_format = "model-directory";
+      if (target_subdir.empty()) {
+        target_subdir = source_repo;
+      }
+    } catch (const std::exception& error) {
+      return support_.build_json_response(
+          400,
+          json{{"status", "bad_request"}, {"message", error.what()}},
+          {});
+    }
+  } else {
+    detected_source_format = DetectModelSourceFormat(source_urls);
+  }
   std::string requested_output_format = body.value("format", detected_source_format);
   {
     std::string normalized_request = requested_output_format;
@@ -508,11 +700,12 @@ HttpResponse ModelLibraryService::EnqueueDownload(
         {});
   }
   if (desired_output_format != "gguf" && desired_output_format != "safetensors" &&
+      desired_output_format != "model-directory" &&
       desired_output_format != "whisper.cpp" && desired_output_format != "tts/omnivoice") {
     return support_.build_json_response(
         400,
         json{{"status", "bad_request"},
-             {"message", "format must be gguf, safetensors, whisper.cpp, tts/omnivoice, or source"}},
+             {"message", "format must be gguf, safetensors, model-directory, whisper.cpp, tts/omnivoice, or source"}},
         {});
   }
   if (detected_source_format == "gguf" && desired_output_format != "gguf" &&
@@ -595,11 +788,17 @@ HttpResponse ModelLibraryService::EnqueueDownload(
     target_paths.reserve(source_urls.size());
     for (std::size_t index = 0; index < source_urls.size(); ++index) {
       const auto filename =
+          index < source_relative_paths.size()
+              ? source_relative_paths.at(index)
+              :
           source_urls.size() == 1 && body.contains("target_filename") &&
                   body.at("target_filename").is_string() &&
                   !body.at("target_filename").get<std::string>().empty()
               ? body.at("target_filename").get<std::string>()
               : TargetFilenameFromUrl(source_urls.at(index), desired_output_format);
+      if (!IsSafeRelativePath(filename)) {
+        throw std::runtime_error("download target filename must be a safe relative path");
+      }
       target_paths.push_back(NormalizePathString(destination_root / filename));
     }
   } catch (const std::exception& error) {

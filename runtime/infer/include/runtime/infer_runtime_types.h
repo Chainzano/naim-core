@@ -49,6 +49,10 @@ struct RuntimeConfig {
   std::string flashinfer_sampler = "auto";
   bool flashinfer_autotune = true;
   bool trust_remote_code = false;
+  std::string reasoning_parser;
+  std::string tool_call_parser;
+  bool enable_auto_tool_choice = false;
+  bool language_model_only = false;
   int llama_ctx_size = 8192;
   int llama_threads = 8;
   int llama_gpu_layers = 99;

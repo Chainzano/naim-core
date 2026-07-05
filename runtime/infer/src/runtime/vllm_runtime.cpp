@@ -200,6 +200,14 @@ int VllmRuntime::Run() {
   }
   AppendFlag(&args, "--trust-remote-code", config_.trust_remote_code);
   AppendFlag(&args, "--enforce-eager", config_.enforce_eager);
+  if (!config_.reasoning_parser.empty()) {
+    AppendArg(&args, "--reasoning-parser", config_.reasoning_parser);
+  }
+  if (!config_.tool_call_parser.empty()) {
+    AppendArg(&args, "--tool-call-parser", config_.tool_call_parser);
+  }
+  AppendFlag(&args, "--enable-auto-tool-choice", config_.enable_auto_tool_choice);
+  AppendFlag(&args, "--language-model-only", config_.language_model_only);
   if (const auto served_model_name = OptionalString(active_model, "served_model_name");
       served_model_name.has_value()) {
     AppendArg(&args, "--served-model-name", *served_model_name);

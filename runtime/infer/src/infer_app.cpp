@@ -350,6 +350,14 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
       inference.value("flashinfer_autotune", config.flashinfer_autotune);
   config.trust_remote_code =
       inference.value("trust_remote_code", config.trust_remote_code);
+  config.reasoning_parser =
+      inference.value("reasoning_parser", config.reasoning_parser);
+  config.tool_call_parser =
+      inference.value("tool_call_parser", config.tool_call_parser);
+  config.enable_auto_tool_choice =
+      inference.value("enable_auto_tool_choice", config.enable_auto_tool_choice);
+  config.language_model_only =
+      inference.value("language_model_only", config.language_model_only);
   config.llama_ctx_size = inference.value("llama_ctx_size", config.llama_ctx_size);
   config.llama_threads = inference.value("llama_threads", config.llama_threads);
   config.llama_gpu_layers = inference.value("llama_gpu_layers", config.llama_gpu_layers);
@@ -601,6 +609,10 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.vllm_fp8_scale_artifact = config.vllm_fp8_scale_artifact;
   status.vllm_fp8_scale_policy = config.vllm_fp8_scale_policy;
   status.vllm_tuned_config_folder = config.vllm_tuned_config_folder;
+  status.reasoning_parser = config.reasoning_parser;
+  status.tool_call_parser = config.tool_call_parser;
+  status.enable_auto_tool_choice = config.enable_auto_tool_choice;
+  status.language_model_only = config.language_model_only;
   status.turboquant_enabled = active_model.value("turboquant_enabled", false);
   status.active_cache_type_k =
       active_model.value("active_cache_type_k", std::string{});

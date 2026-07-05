@@ -975,6 +975,57 @@ void DesiredStateV2Validator::ValidateRuntime() const {
   if (runtime.contains("trust_remote_code") && !runtime.at("trust_remote_code").is_boolean()) {
     throw std::runtime_error("desired-state v2 runtime.trust_remote_code must be a boolean");
   }
+  if (runtime.contains("reasoning_parser")) {
+    if (!runtime.at("reasoning_parser").is_string() &&
+        !runtime.at("reasoning_parser").is_null()) {
+      throw std::runtime_error("desired-state v2 runtime.reasoning_parser must be a string");
+    }
+    if (engine != "vllm" &&
+        runtime.at("reasoning_parser").is_string() &&
+        !runtime.at("reasoning_parser").get<std::string>().empty()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.reasoning_parser is currently supported only for vLLM");
+    }
+  }
+  if (runtime.contains("tool_call_parser")) {
+    if (!runtime.at("tool_call_parser").is_string() &&
+        !runtime.at("tool_call_parser").is_null()) {
+      throw std::runtime_error("desired-state v2 runtime.tool_call_parser must be a string");
+    }
+    if (engine != "vllm" &&
+        runtime.at("tool_call_parser").is_string() &&
+        !runtime.at("tool_call_parser").get<std::string>().empty()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.tool_call_parser is currently supported only for vLLM");
+    }
+  }
+  if (runtime.contains("enable_auto_tool_choice")) {
+    if (!runtime.at("enable_auto_tool_choice").is_boolean()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.enable_auto_tool_choice must be a boolean");
+    }
+    if (engine != "vllm" && runtime.at("enable_auto_tool_choice").get<bool>()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.enable_auto_tool_choice is currently supported only for vLLM");
+    }
+    const bool has_tool_parser =
+        runtime.contains("tool_call_parser") &&
+        runtime.at("tool_call_parser").is_string() &&
+        !runtime.at("tool_call_parser").get<std::string>().empty();
+    if (runtime.at("enable_auto_tool_choice").get<bool>() && !has_tool_parser) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.enable_auto_tool_choice requires runtime.tool_call_parser");
+    }
+  }
+  if (runtime.contains("language_model_only")) {
+    if (!runtime.at("language_model_only").is_boolean()) {
+      throw std::runtime_error("desired-state v2 runtime.language_model_only must be a boolean");
+    }
+    if (engine != "vllm" && runtime.at("language_model_only").get<bool>()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.language_model_only is currently supported only for vLLM");
+    }
+  }
 }
 
 void DesiredStateV2Validator::ValidatePlacement() const {

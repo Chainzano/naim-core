@@ -275,6 +275,10 @@ json DesiredStateToJson(const DesiredState& state) {
            {"flashinfer_sampler", state.inference.flashinfer_sampler},
            {"flashinfer_autotune", state.inference.flashinfer_autotune},
            {"trust_remote_code", state.inference.trust_remote_code},
+           {"reasoning_parser", state.inference.reasoning_parser},
+           {"tool_call_parser", state.inference.tool_call_parser},
+           {"enable_auto_tool_choice", state.inference.enable_auto_tool_choice},
+           {"language_model_only", state.inference.language_model_only},
            {"gguf_cache_dir", state.inference.gguf_cache_dir},
            {"infer_log_dir", state.inference.infer_log_dir},
            {"llama_port", state.inference.llama_port},
@@ -608,6 +612,14 @@ DesiredState DesiredStateFromJson(const json& value) {
         inference.value("flashinfer_autotune", state.inference.flashinfer_autotune);
     state.inference.trust_remote_code =
         inference.value("trust_remote_code", state.inference.trust_remote_code);
+    state.inference.reasoning_parser =
+        inference.value("reasoning_parser", state.inference.reasoning_parser);
+    state.inference.tool_call_parser =
+        inference.value("tool_call_parser", state.inference.tool_call_parser);
+    state.inference.enable_auto_tool_choice =
+        inference.value("enable_auto_tool_choice", state.inference.enable_auto_tool_choice);
+    state.inference.language_model_only =
+        inference.value("language_model_only", state.inference.language_model_only);
     state.inference.gguf_cache_dir =
         inference.value(
             "gguf_cache_dir",

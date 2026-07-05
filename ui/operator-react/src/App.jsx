@@ -2204,6 +2204,8 @@ function App() {
     targetRoot: "",
     targetNodeName: "",
     targetSubdir: "",
+    sourceRepo: "",
+    sourceRevision: "main",
     sourceUrls: "",
     format: "unknown",
     formatLocked: false,
@@ -3195,9 +3197,10 @@ function App() {
 
   async function enqueueModelLibraryDownload() {
     const sourceUrls = normalizeModelDownloadSourceUrls(modelDownloadForm.sourceUrls);
+    const sourceRepo = modelDownloadForm.sourceRepo.trim();
     if (
       (!modelDownloadForm.targetRoot.trim() && !modelDownloadForm.targetNodeName.trim()) ||
-      sourceUrls.length === 0
+      (sourceUrls.length === 0 && !sourceRepo)
     ) {
       return;
     }
@@ -3213,12 +3216,16 @@ function App() {
           target_root: modelDownloadForm.targetRoot.trim() || undefined,
           target_node_name: modelDownloadForm.targetNodeName.trim() || undefined,
           target_subdir: modelDownloadForm.targetSubdir.trim() || undefined,
-          source_urls: sourceUrls,
+          source_type: sourceRepo ? "huggingface_repo" : undefined,
+          source_repo: sourceRepo || undefined,
+          source_revision: sourceRepo ? modelDownloadForm.sourceRevision.trim() || "main" : undefined,
+          source_urls: sourceRepo ? undefined : sourceUrls,
           format: modelDownloadForm.format,
         }),
       });
       setModelDownloadForm((current) => ({
         ...current,
+        sourceRepo: "",
         sourceUrls: "",
         format: "unknown",
         formatLocked: false,
@@ -6712,7 +6719,9 @@ function App() {
   }
 
   function renderModelsLibrary() {
-    const detectedSourceFormat = detectModelSourceFormat(modelDownloadForm.sourceUrls);
+    const detectedSourceFormat = modelDownloadForm.sourceRepo.trim()
+      ? "model-directory"
+      : detectModelSourceFormat(modelDownloadForm.sourceUrls);
     const renderLibraryCatalog = () => (
       <div className="subpanel models-catalog-panel">
         <div className="subpanel-header">
@@ -7026,7 +7035,39 @@ function App() {
           onChange={(event) =>
             setModelDownloadForm((current) => ({ ...current, sourceUrls: event.target.value }))
           }
-          placeholder="One URL per line. Multipart models are supported."
+          placeholder="One URL per line. Leave empty when using Hugging Face repo."
+        />
+        <label className="field-label" htmlFor="model-source-repo">
+          Hugging Face repo
+        </label>
+        <input
+          id="model-source-repo"
+          className="text-input"
+          type="text"
+          value={modelDownloadForm.sourceRepo}
+          onChange={(event) =>
+            setModelDownloadForm((current) => ({
+              ...current,
+              sourceRepo: event.target.value,
+              format: current.formatLocked ? current.format : "model-directory",
+            }))
+          }
+          placeholder="InternScience/Agents-A1"
+          spellCheck="false"
+        />
+        <label className="field-label" htmlFor="model-source-revision">
+          Hugging Face revision
+        </label>
+        <input
+          id="model-source-revision"
+          className="text-input"
+          type="text"
+          value={modelDownloadForm.sourceRevision}
+          onChange={(event) =>
+            setModelDownloadForm((current) => ({ ...current, sourceRevision: event.target.value }))
+          }
+          placeholder="main"
+          spellCheck="false"
         />
         <div className="plane-form-section-meta">
           Detected source format: {detectedSourceFormat}
@@ -7067,7 +7108,7 @@ function App() {
               modelLibraryBusy !== "" ||
               (!modelDownloadForm.targetRoot.trim() &&
                 !modelDownloadForm.targetNodeName.trim()) ||
-              !modelDownloadForm.sourceUrls.trim()
+              (!modelDownloadForm.sourceUrls.trim() && !modelDownloadForm.sourceRepo.trim())
             }
             onClick={enqueueModelLibraryDownload}
           >
@@ -8288,7 +8329,9 @@ function App() {
   ]);
 
   useEffect(() => {
-    const detectedSourceFormat = detectModelSourceFormat(modelDownloadForm.sourceUrls);
+    const detectedSourceFormat = modelDownloadForm.sourceRepo.trim()
+      ? "model-directory"
+      : detectModelSourceFormat(modelDownloadForm.sourceUrls);
     if (modelDownloadForm.formatLocked) {
       return;
     }
@@ -8299,7 +8342,12 @@ function App() {
       ...current,
       format: detectedSourceFormat,
     }));
-  }, [modelDownloadForm.sourceUrls, modelDownloadForm.format, modelDownloadForm.formatLocked]);
+  }, [
+    modelDownloadForm.sourceRepo,
+    modelDownloadForm.sourceUrls,
+    modelDownloadForm.format,
+    modelDownloadForm.formatLocked,
+  ]);
 
   useEffect(() => {
     if (!authState.authenticated) {

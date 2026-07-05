@@ -18,6 +18,20 @@ def int_env(name, default):
         return default
 
 
+def bool_env(name, default=False):
+    value = env(name)
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def csv_env(name, default):
+    value = env(name)
+    if value is None or value.strip() == "":
+        return list(default)
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
 STATE_PATH = Path(env("MAGLEV_SERVICE_STATE_PATH", "/naim/private/discovery-state.json"))
 TTL_SECONDS = int_env("MAGLEV_SERVICE_DISCOVERY_TTL_SECONDS", 120)
 
@@ -73,6 +87,19 @@ def discovery_payload():
             "openaiBaseUrl": env("MAGLEV_SERVICE_MODEL_BASE_URL"),
             "servedModelName": env("MAGLEV_SERVICE_SERVED_MODEL_NAME"),
             "contextWindow": int_env("MAGLEV_SERVICE_CONTEXT_WINDOW", 0),
+            "modelFamily": env("MAGLEV_SERVICE_MODEL_FAMILY"),
+            "runtimeProfile": env("MAGLEV_SERVICE_RUNTIME_PROFILE"),
+            "languageModelOnly": bool_env("MAGLEV_SERVICE_LANGUAGE_MODEL_ONLY", False),
+            "reasoningParser": env("MAGLEV_SERVICE_REASONING_PARSER"),
+            "toolCallParser": env("MAGLEV_SERVICE_TOOL_CALL_PARSER"),
+            "toolAutoChoice": bool_env("MAGLEV_SERVICE_TOOL_AUTO_CHOICE", False),
+            "modalities": csv_env("MAGLEV_SERVICE_MODALITIES", ["text"]),
+            "activeModalities": csv_env("MAGLEV_SERVICE_ACTIVE_MODALITIES", ["text"]),
+            "visionAvailable": bool_env("MAGLEV_SERVICE_VISION_AVAILABLE", False),
+            "visionEnabled": bool_env("MAGLEV_SERVICE_VISION_ENABLED", False),
+            "imagePayloadLimitBytes": int_env("MAGLEV_SERVICE_IMAGE_PAYLOAD_LIMIT_BYTES", 0),
+            "videoPayloadLimitBytes": int_env("MAGLEV_SERVICE_VIDEO_PAYLOAD_LIMIT_BYTES", 0),
+            "visualContextWindow": int_env("MAGLEV_SERVICE_VISUAL_CONTEXT_WINDOW", 0),
         },
         "capabilities": {
             "voiceListenerUrl": env("NAIM_VOICE_LISTENER_BASE"),

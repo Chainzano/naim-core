@@ -131,6 +131,10 @@ const FIELD_INFO = {
   vllmKvCacheDtype: "vLLM KV cache dtype. TurboQuant sets this to turboquant_k8v4 by default.",
   vllmKvCacheMemoryBytes: "Optional explicit vLLM KV cache pool size in bytes. Use it to cap preallocated KV memory when TurboQuant otherwise converts savings into excessive token capacity.",
   vllmTrustRemoteCode: "Allow vLLM to execute model repository custom code. Enable only for trusted model sources.",
+  vllmReasoningParser: "Optional vLLM reasoning parser passed to the OpenAI-compatible server.",
+  vllmToolCallParser: "Optional vLLM tool-call parser used with automatic tool choice.",
+  vllmEnableAutoToolChoice: "Enable vLLM automatic tool selection. Requires a tool-call parser.",
+  vllmLanguageModelOnly: "Start multimodal-capable models in language-model-only mode for text-first deployments.",
   vllmTunedConfigEnabled: "Enable a plane-managed vLLM MoE tuned config folder. Use this for hardware-specific fused-MoE JSON configs generated on the target GPU.",
   vllmTunedConfigFolder: "Folder mounted into the vLLM runtime as VLLM_TUNED_CONFIG_FOLDER. The tuner writes device-specific JSON files here.",
   workers: "How many worker instances should be created for this plane.",
@@ -626,6 +630,10 @@ function applyLtCypherPresetToForm(form, modelLibraryItems, hostdHosts = []) {
     vllmQuantization: "",
     vllmKvCacheDtype: "auto",
     vllmTrustRemoteCode: false,
+    vllmReasoningParser: "",
+    vllmToolCallParser: "",
+    vllmEnableAutoToolChoice: false,
+    vllmLanguageModelOnly: false,
     workers: 1,
     inferReplicas: 1,
     maxModelLen: 8192,
@@ -892,6 +900,10 @@ export function buildNewPlaneFormState() {
     vllmQuantization: "",
     vllmKvCacheDtype: "auto",
     vllmTrustRemoteCode: false,
+    vllmReasoningParser: "",
+    vllmToolCallParser: "",
+    vllmEnableAutoToolChoice: false,
+    vllmLanguageModelOnly: false,
     vllmTunedConfigEnabled: false,
     vllmTunedConfigFolder: "",
     workers: 1,
@@ -1141,6 +1153,10 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
       ? runtime.kv_cache_dtype
       : defaults.vllmKvCacheDtype,
     vllmTrustRemoteCode: Boolean(runtime.trust_remote_code),
+    vllmReasoningParser: runtime.reasoning_parser || defaults.vllmReasoningParser,
+    vllmToolCallParser: runtime.tool_call_parser || defaults.vllmToolCallParser,
+    vllmEnableAutoToolChoice: Boolean(runtime.enable_auto_tool_choice),
+    vllmLanguageModelOnly: Boolean(runtime.language_model_only),
     vllmTunedConfigEnabled: Boolean(runtime.vllm_tuned_config_folder),
     vllmTunedConfigFolder: runtime.vllm_tuned_config_folder || "",
     workers: Number(runtime.workers ?? defaults.workers),
@@ -1359,6 +1375,18 @@ export function buildDesiredStateV2FromForm(form) {
       }
       if (form.vllmTrustRemoteCode) {
         desiredState.runtime.trust_remote_code = true;
+      }
+      if (String(form.vllmReasoningParser || "").trim()) {
+        desiredState.runtime.reasoning_parser = String(form.vllmReasoningParser || "").trim();
+      }
+      if (String(form.vllmToolCallParser || "").trim()) {
+        desiredState.runtime.tool_call_parser = String(form.vllmToolCallParser || "").trim();
+      }
+      if (form.vllmEnableAutoToolChoice) {
+        desiredState.runtime.enable_auto_tool_choice = true;
+      }
+      if (form.vllmLanguageModelOnly) {
+        desiredState.runtime.language_model_only = true;
       }
       if (
         form.vllmTunedConfigEnabled &&
@@ -1911,6 +1939,13 @@ export function validatePlaneV2Form(form) {
     }
     if (form?.runtimeEngine === "vllm" && Number(form?.pipelineParallelSize || 0) <= 0) {
       errors.push("Pipeline parallel size must be a positive integer.");
+    }
+    if (
+      form?.runtimeEngine === "vllm" &&
+      form?.vllmEnableAutoToolChoice &&
+      !String(form?.vllmToolCallParser || "").trim()
+    ) {
+      errors.push("vLLM auto tool choice requires a tool-call parser.");
     }
     if (
       form?.runtimeEngine === "vllm" &&
@@ -4086,6 +4121,45 @@ export function PlaneV2FormBuilder({
                   />
                   <InfoLabel info={FIELD_INFO.vllmTrustRemoteCode} className="field-label-inline">
                     Trust remote code
+                  </InfoLabel>
+                </label>
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.vllmReasoningParser}>Reasoning parser</InfoLabel>
+                  <input
+                    className="text-input"
+                    value={form.vllmReasoningParser}
+                    onChange={bindText("vllmReasoningParser")}
+                    placeholder="deepseek_r1, ..."
+                  />
+                </label>
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.vllmToolCallParser}>Tool-call parser</InfoLabel>
+                  <input
+                    className={inputClassName(Boolean(fieldError("vLLM auto tool choice requires a tool-call parser")))}
+                    value={form.vllmToolCallParser}
+                    onChange={bindText("vllmToolCallParser")}
+                    placeholder="qwen3_coder, hermes, ..."
+                  />
+                  <FieldHint message={fieldError("vLLM auto tool choice requires a tool-call parser")} />
+                </label>
+                <label className="field-label plane-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={form.vllmEnableAutoToolChoice}
+                    onChange={bindCheck("vllmEnableAutoToolChoice")}
+                  />
+                  <InfoLabel info={FIELD_INFO.vllmEnableAutoToolChoice} className="field-label-inline">
+                    Auto tool choice
+                  </InfoLabel>
+                </label>
+                <label className="field-label plane-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={form.vllmLanguageModelOnly}
+                    onChange={bindCheck("vllmLanguageModelOnly")}
+                  />
+                  <InfoLabel info={FIELD_INFO.vllmLanguageModelOnly} className="field-label-inline">
+                    Language-model-only
                   </InfoLabel>
                 </label>
                 <label className="field-label plane-checkbox">

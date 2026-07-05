@@ -49,6 +49,10 @@ std::string DesiredStateSqliteCodec::SerializeInferenceSettings(
       {"flashinfer_sampler", settings.flashinfer_sampler},
       {"flashinfer_autotune", settings.flashinfer_autotune},
       {"trust_remote_code", settings.trust_remote_code},
+      {"reasoning_parser", settings.reasoning_parser},
+      {"tool_call_parser", settings.tool_call_parser},
+      {"enable_auto_tool_choice", settings.enable_auto_tool_choice},
+      {"language_model_only", settings.language_model_only},
       {"gguf_cache_dir", settings.gguf_cache_dir},
       {"infer_log_dir", settings.infer_log_dir},
       {"llama_port", settings.llama_port},
@@ -343,6 +347,14 @@ InferenceRuntimeSettings DesiredStateSqliteCodec::DeserializeInferenceSettings(
   settings.flashinfer_autotune = value.value("flashinfer_autotune", settings.flashinfer_autotune);
   settings.trust_remote_code =
       value.value("trust_remote_code", settings.trust_remote_code);
+  settings.reasoning_parser =
+      value.value("reasoning_parser", settings.reasoning_parser);
+  settings.tool_call_parser =
+      value.value("tool_call_parser", settings.tool_call_parser);
+  settings.enable_auto_tool_choice =
+      value.value("enable_auto_tool_choice", settings.enable_auto_tool_choice);
+  settings.language_model_only =
+      value.value("language_model_only", settings.language_model_only);
   settings.gguf_cache_dir =
       value.value("gguf_cache_dir", value.value("model_cache_dir", settings.gguf_cache_dir));
   settings.infer_log_dir =

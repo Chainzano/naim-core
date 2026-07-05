@@ -26,6 +26,7 @@ constexpr std::string_view kFormatSafetensors = "safetensors";
 constexpr std::string_view kFormatTtsOmniVoice = "tts/omnivoice";
 constexpr std::string_view kFormatWhisperCpp = "whisper.cpp";
 constexpr std::string_view kFormatVllmFp8Scales = "vllm/fp8-scales";
+constexpr std::string_view kFormatModelDirectory = "model-directory";
 constexpr std::string_view kFormatUnknown = "unknown";
 constexpr std::array<std::string_view, 5> kKnownQuantizations = {
     "FP16",
@@ -156,6 +157,11 @@ std::string ModelConversionService::NormalizeOutputFormat(const std::string& val
       normalized == "fp8-scales" || normalized == "fp8_scale_artifact" ||
       normalized == "fp8-scale-artifact") {
     return std::string(kFormatVllmFp8Scales);
+  }
+  if (normalized == kFormatModelDirectory || normalized == "model_directory" ||
+      normalized == "hf-repo" || normalized == "huggingface-repo" ||
+      normalized == "huggingface_repo") {
+    return std::string(kFormatModelDirectory);
   }
   return normalized.empty() ? std::string(kFormatUnknown) : normalized;
 }
