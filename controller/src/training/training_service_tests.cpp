@@ -1,0 +1,360 @@
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "infra/controller_request_support.h"
+#include "naim/state/sqlite_store.h"
+#include "training/training_progress_store.h"
+#include "training/training_service.h"
+
+namespace fs = std::filesystem;
+using nlohmann::json;
+
+namespace {
+
+void Expect(bool condition, const std::string& message) {
+  if (!condition) {
+    throw std::runtime_error(message);
+  }
+}
+
+fs::path MakeTempRoot(const std::string& name) {
+  const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+  auto path = fs::temp_directory_path() / (name + "-" + std::to_string(now));
+  fs::remove_all(path);
+  fs::create_directories(path);
+  return path;
+}
+
+HttpRequest JsonRequest(
+    const std::string& method,
+    const std::string& path,
+    const json& body) {
+  HttpRequest request;
+  request.method = method;
+  request.path = path;
+  request.body = body.dump();
+  request.headers["Content-Type"] = "application/json";
+  return request;
+}
+
+HttpRequest GetRequest(
+    const std::string& path,
+    const std::map<std::string, std::string>& query_params = {}) {
+  HttpRequest request;
+  request.method = "GET";
+  request.path = path;
+  request.query_params = query_params;
+  return request;
+}
+
+json Body(const HttpResponse& response) {
+  return json::parse(response.body);
+}
+
+}  // namespace
+
+int training_service_tests() {
+  const fs::path root = MakeTempRoot("naim-training-service-tests");
+  const fs::path db_path = root / "controller.sqlite";
+  const fs::path artifacts_root = root / "artifacts";
+  const fs::path model_root = root / "models" / "base-model";
+  const fs::path dataset_path = root / "datasets" / "train.jsonl";
+  const fs::path chat_dataset_path = root / "datasets" / "chat.jsonl";
+  const fs::path docs_dataset_path = root / "datasets" / "docs.md";
+  fs::create_directories(model_root);
+  fs::create_directories(dataset_path.parent_path());
+  {
+    std::ofstream out(dataset_path);
+    out << "{\"text\":\"hello\"}\n";
+  }
+  {
+    std::ofstream out(chat_dataset_path);
+    out << "{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"},{\"role\":\"assistant\",\"content\":\"hi\"}]}\n";
+  }
+  {
+    std::ofstream out(docs_dataset_path);
+    out << "# Operator note\n\nNAIM training datasets can be prepared from markdown files.\n";
+  }
+
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  naim::controller::ControllerRequestSupport request_support;
+  naim::controller::TrainingService service(request_support);
+
+  const auto presets_response =
+      service.HandleRequest(db_path.string(), artifacts_root.string(), GetRequest("/api/v1/training/presets"));
+  Expect(
+      presets_response.has_value() && presets_response->status_code == 200,
+      "training presets should be readable");
+  Expect(
+      Body(*presets_response).at("presets").size() >= 4,
+      "training presets should expose operator choices");
+
+  const auto dataset_inspection_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      JsonRequest(
+          "POST",
+          "/api/v1/training/datasets/inspect",
+          json{{"dataset_source", chat_dataset_path.string()}, {"dataset_format", "auto"}}));
+  Expect(
+      dataset_inspection_response.has_value() && dataset_inspection_response->status_code == 200,
+      "training dataset inspection should be readable");
+  const json dataset_inspection = Body(*dataset_inspection_response).at("inspection");
+  Expect(dataset_inspection.at("ok").get<bool>() == true, "training dataset inspection should pass");
+  Expect(
+      dataset_inspection.at("recommended_dataset_format").get<std::string>() == "chat_messages",
+      "training dataset inspection should infer chat_messages format");
+  Expect(
+      !dataset_inspection.at("dataset_summary").at("preview_rows").empty(),
+      "training dataset inspection should expose safe preview rows");
+  Expect(
+      dataset_inspection.at("dataset_summary").at("quality").contains("short_rows_in_sample"),
+      "training dataset inspection should expose dataset quality counters");
+
+  const auto dataset_prepare_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      JsonRequest(
+          "POST",
+          "/api/v1/training/datasets/prepare",
+          json{{"dataset_source", docs_dataset_path.string()}, {"output_name", "docs-prepared"}}));
+  Expect(
+      dataset_prepare_response.has_value() && dataset_prepare_response->status_code == 200,
+      "training dataset preparation should be handled");
+  const json dataset_preparation = Body(*dataset_prepare_response).at("preparation");
+  Expect(dataset_preparation.at("ok").get<bool>() == true, "training dataset preparation should pass");
+  const fs::path prepared_path =
+      dataset_preparation.at("prepared_dataset").at("path").get<std::string>();
+  Expect(fs::exists(prepared_path), "training dataset preparation should write normalized JSONL");
+  Expect(
+      dataset_preparation.at("prepared_dataset").at("format").get<std::string>() == "json",
+      "training dataset preparation should produce json dataset format");
+
+  const auto missing_preflight_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      JsonRequest("POST", "/api/v1/training/preflight", json::object()));
+  Expect(
+      missing_preflight_response.has_value() && missing_preflight_response->status_code == 200,
+      "training preflight should return validation payload");
+  Expect(
+      Body(*missing_preflight_response).at("preflight").at("ok").get<bool>() == false,
+      "training preflight should reject missing required fields");
+
+  const auto valid_preflight_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      JsonRequest(
+          "POST",
+          "/api/v1/training/preflight",
+          json{{"method", "sft_lora"},
+               {"runner_profile", "hf-trl-sft"},
+               {"base_model_path", model_root.string()},
+               {"dataset_source", dataset_path.string()},
+               {"dataset_format", "json"},
+               {"node_profile", json{{"node_name", "train-node-a"}, {"total_gpu_vram_mb", 12000}, {"free_gpu_vram_mb", 9000}}},
+               {"training_config", json{{"dataset_text_field", "text"}, {"max_seq_length", 64}}}}));
+  Expect(
+      valid_preflight_response.has_value() && valid_preflight_response->status_code == 200,
+      "valid training preflight should work");
+  const json valid_preflight = Body(*valid_preflight_response).at("preflight");
+  Expect(valid_preflight.at("ok").get<bool>() == true, "valid training preflight should pass");
+  Expect(
+      valid_preflight.at("dataset_summary").at("total_rows").get<std::uint64_t>() == 1,
+      "valid training preflight should summarize local dataset rows");
+  Expect(
+      valid_preflight.at("recommended_training_config").at("max_seq_length").get<int>() == 64,
+      "valid training preflight should preserve explicit max_seq_length");
+  Expect(
+      valid_preflight.at("recommended_training_config").contains("gradient_accumulation_steps"),
+      "valid training preflight should recommend missing runtime parameters");
+  Expect(
+      valid_preflight.at("fit_profile").at("memory_class").get<std::string>() == "low",
+      "valid training preflight should classify node fit from node_profile");
+  Expect(
+      valid_preflight.at("fit_profile").at("recommended_method").get<std::string>() == "sft_qlora",
+      "valid training preflight should recommend qlora for constrained vram");
+  Expect(
+      !valid_preflight.at("recommendation_notes").empty(),
+      "valid training preflight should explain recommendations");
+  Expect(
+      std::any_of(
+          valid_preflight.at("checks").begin(),
+          valid_preflight.at("checks").end(),
+          [](const json& check) {
+            return check.value("code", std::string{}) == "node_name" &&
+                   check.value("severity", std::string{}) == "warning";
+          }),
+      "valid preflight without node should warn that assignment will not run automatically");
+
+  const auto missing_model_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      JsonRequest(
+          "POST",
+          "/api/v1/training/jobs",
+          json{{"dataset_source", dataset_path.string()}, {"node_name", "train-node-a"}}));
+  Expect(
+      missing_model_response.has_value() && missing_model_response->status_code == 422,
+      "training create should reject missing base model");
+
+  const auto invalid_runner_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      JsonRequest(
+          "POST",
+          "/api/v1/training/jobs",
+          json{{"runner_profile", "unknown-runner"},
+               {"base_model_path", model_root.string()},
+               {"dataset_source", dataset_path.string()}}));
+  Expect(
+      invalid_runner_response.has_value() && invalid_runner_response->status_code == 422,
+      "training create should reject unsupported runner");
+
+  const auto invalid_method_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      JsonRequest(
+          "POST",
+          "/api/v1/training/jobs",
+          json{{"method", "full_finetune"},
+               {"base_model_path", model_root.string()},
+               {"dataset_source", dataset_path.string()}}));
+  Expect(
+      invalid_method_response.has_value() && invalid_method_response->status_code == 422,
+      "training create should reject unsupported method");
+
+  const auto create_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      JsonRequest(
+          "POST",
+          "/api/v1/training/jobs",
+          json{
+              {"method", "sft_lora"},
+              {"runner_profile", "hf-trl-sft"},
+              {"model_id", "local-test-model"},
+              {"base_model_path", model_root.string()},
+              {"dataset_source", dataset_path.string()},
+              {"dataset_format", "json"},
+              {"node_name", "train-node-a"},
+              {"training_config", json{{"dry_run", true}, {"max_seq_length", 256}}},
+          }));
+  Expect(create_response.has_value(), "create training response should be handled");
+  Expect(create_response->status_code == 202, "training job create should be accepted");
+  const json create_body = Body(*create_response);
+  const std::string job_id = create_body.at("job").at("id").get<std::string>();
+  const auto stored_job = store.LoadModelTrainingJob(job_id);
+  Expect(stored_job.has_value(), "training job should be persisted");
+  Expect(stored_job->status == "queued", "training job should start queued");
+  Expect(fs::exists(stored_job->progress_store_path), "training progress RocksDB should exist");
+
+  const auto assignments = store.LoadHostAssignments(
+      std::make_optional<std::string>("train-node-a"),
+      naim::HostAssignmentStatus::Pending);
+  Expect(
+      std::any_of(
+          assignments.begin(),
+          assignments.end(),
+          [&](const naim::HostAssignment& assignment) {
+            return assignment.assignment_type == "model-training-run" &&
+                   assignment.desired_state_json.find(job_id) != std::string::npos;
+          }),
+      "training job should enqueue model-training-run assignment");
+
+  {
+    naim::controller::TrainingProgressStore progress_store(stored_job->progress_store_path);
+    progress_store.Open();
+    progress_store.Append("metric", json{{"step", 1}, {"loss", 0.25}, {"progress_percent", 25}});
+    progress_store.Append("metric", json{{"step", 2}, {"loss", 0.12}, {"progress_percent", 50}});
+    progress_store.Append("log", json{{"level", "info"}, {"message", "started"}});
+  }
+
+  const auto list_response =
+      service.HandleRequest(db_path.string(), artifacts_root.string(), GetRequest("/api/v1/training/jobs"));
+  Expect(list_response.has_value() && list_response->status_code == 200,
+         "training job list should work");
+  Expect(Body(*list_response).at("jobs").size() == 1, "training job list should include one job");
+
+  const auto metrics_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      GetRequest("/api/v1/training/jobs/" + job_id + "/metrics"));
+  Expect(metrics_response.has_value() && metrics_response->status_code == 200,
+         "training metrics should be readable");
+  Expect(Body(*metrics_response).at("events").size() == 2,
+         "training metrics should include appended metrics");
+
+  const auto paged_metrics_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      GetRequest(
+          "/api/v1/training/jobs/" + job_id + "/metrics",
+          {{"after", "1"}, {"limit", "1"}}));
+  Expect(
+      paged_metrics_response.has_value() && paged_metrics_response->status_code == 200,
+      "training metrics cursor read should work");
+  Expect(
+      Body(*paged_metrics_response).at("events").size() == 1,
+      "training metrics cursor read should respect limit");
+
+  const auto stop_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      JsonRequest("POST", "/api/v1/training/jobs/" + job_id + "/stop", json::object()));
+  Expect(stop_response.has_value() && stop_response->status_code == 200,
+         "training stop should update status");
+  Expect(Body(*stop_response).at("job").at("status").get<std::string>() == "stopping",
+         "training stop should set stopping status");
+
+  const auto resume_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      JsonRequest("POST", "/api/v1/training/jobs/" + job_id + "/resume", json::object()));
+  Expect(resume_response.has_value() && resume_response->status_code == 200,
+         "training resume should update status");
+  Expect(Body(*resume_response).at("job").at("status").get<std::string>() == "queued",
+         "training resume should set queued status");
+
+  const auto hide_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      JsonRequest("POST", "/api/v1/training/jobs/" + job_id + "/hide", json::object()));
+  Expect(
+      hide_response.has_value() && hide_response->status_code == 200,
+      "training hide should work");
+  const auto hidden_list_response =
+      service.HandleRequest(db_path.string(), artifacts_root.string(), GetRequest("/api/v1/training/jobs"));
+  Expect(
+      hidden_list_response.has_value() && hidden_list_response->status_code == 200,
+      "training list after hide should work");
+  Expect(
+      Body(*hidden_list_response).at("jobs").empty(),
+      "hidden training jobs should be excluded from list");
+  const auto hidden_get_response = service.HandleRequest(
+      db_path.string(), artifacts_root.string(), GetRequest("/api/v1/training/jobs/" + job_id));
+  Expect(
+      hidden_get_response.has_value() && hidden_get_response->status_code == 200,
+      "hidden training job should remain readable by id");
+
+  const auto delete_response = service.HandleRequest(
+      db_path.string(),
+      artifacts_root.string(),
+      JsonRequest("DELETE", "/api/v1/training/jobs/" + job_id, json::object()));
+  Expect(delete_response.has_value() && delete_response->status_code == 200,
+         "training delete should remove metadata");
+
+  fs::remove_all(root);
+  std::cout << "ok: training-service\n";
+  return 0;
+}

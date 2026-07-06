@@ -226,6 +226,27 @@ void InitializeSchema(
       "model_library_download_jobs",
       "node_name",
       "node_name TEXT NOT NULL DEFAULT ''");
+  EnsureColumn(db, "model_training_jobs", "phase", "phase TEXT NOT NULL DEFAULT 'queued'");
+  EnsureColumn(
+      db,
+      "model_training_jobs",
+      "runner_profile",
+      "runner_profile TEXT NOT NULL DEFAULT 'hf-trl-sft'");
+  EnsureColumn(
+      db,
+      "model_training_jobs",
+      "training_config_json",
+      "training_config_json TEXT NOT NULL DEFAULT '{}'");
+  EnsureColumn(
+      db,
+      "model_training_jobs",
+      "progress_store_path",
+      "progress_store_path TEXT NOT NULL DEFAULT ''");
+  EnsureColumn(
+      db,
+      "model_training_jobs",
+      "adapter_artifact_path",
+      "adapter_artifact_path TEXT NOT NULL DEFAULT ''");
   EnsureColumn(db, "planes", "control_root", "control_root TEXT NOT NULL DEFAULT ''");
   EnsureColumn(db, "planes", "artifacts_root", "artifacts_root TEXT NOT NULL DEFAULT ''");
   EnsureColumn(db, "planes", "plane_mode", "plane_mode TEXT NOT NULL DEFAULT 'compute'");

@@ -449,6 +449,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/vllm-deps/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/vllm/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/worker/Dockerfile")
+  configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/training-deps/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/maglev-service/Dockerfile")
 
   if(NAIM_LLAMA_CPP_SOURCE_DIR AND EXISTS "${NAIM_LLAMA_CPP_SOURCE_DIR}/CMakeLists.txt")
@@ -550,6 +551,7 @@ add_library(
   common/src/state/event_repository.cpp
   common/src/state/interaction_repository.cpp
   common/src/state/model_library_repository.cpp
+  common/src/state/model_training_repository.cpp
   common/src/state/node_availability_repository.cpp
   common/src/state/observation_repository.cpp
   common/src/state/plane_repository.cpp
@@ -723,6 +725,8 @@ add_executable(
   controller/src/model/model_library_node_placement.cpp
   controller/src/model/model_library_service.cpp
   controller/src/model/model_library_support.cpp
+  controller/src/training/training_progress_store.cpp
+  controller/src/training/training_service.cpp
   controller/src/plane/plane_http_service.cpp
   controller/src/plane/plane_http_support.cpp
   controller/src/plane/plane_dashboard_skills_summary_service.cpp
@@ -762,7 +766,7 @@ add_executable(
   controller/src/main.cpp
 )
 target_include_directories(naim-controller PRIVATE controller/include)
-target_link_libraries(naim-controller PRIVATE naim-common OpenSSL::Crypto)
+target_link_libraries(naim-controller PRIVATE naim-common OpenSSL::Crypto RocksDB::rocksdb)
 if(TARGET zstd::libzstd_shared)
   target_link_libraries(naim-controller PRIVATE zstd::libzstd_shared)
 elseif(TARGET zstd::libzstd_static)
@@ -815,6 +819,7 @@ add_executable(
   hostd/src/app/hostd_reporting_support.cpp
   hostd/src/app/hostd_repo_root_support.cpp
   hostd/src/app/hostd_runtime_http_proxy.cpp
+  hostd/src/app/hostd_training_runtime_command_support.cpp
   hostd/src/app/hostd_self_update_support.cpp
   hostd/src/app/hostd_runtime_telemetry_support.cpp
   hostd/src/app/hostd_system_telemetry_collector.cpp

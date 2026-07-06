@@ -20,6 +20,7 @@ HostdHttpService CreateHostdHttpService();
 ModelLibraryService CreateModelLibraryService();
 ModelLibraryHttpService CreateModelLibraryHttpService(
     const ModelLibraryService& model_library_service);
+TrainingService CreateTrainingService();
 PlaneHttpService CreatePlaneHttpService();
 SkillsFactoryHttpService CreateSkillsFactoryHttpService(
     const std::optional<std::string>& upstream_target = std::nullopt);

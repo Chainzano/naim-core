@@ -1,0 +1,1294 @@
+#include "training/training_service.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cctype>
+#include <cstdint>
+#include <fstream>
+#include <filesystem>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include "app/controller_composition_support.h"
+#include "app/controller_time_support.h"
+#include "naim/state/sqlite_store.h"
+
+using nlohmann::json;
+
+namespace naim::controller {
+namespace {
+
+std::string Trim(std::string value) {
+  while (!value.empty() && std::isspace(static_cast<unsigned char>(value.front()))) {
+    value.erase(value.begin());
+  }
+  while (!value.empty() && std::isspace(static_cast<unsigned char>(value.back()))) {
+    value.pop_back();
+  }
+  return value;
+}
+
+std::string ReadString(const json& value, const std::string& key) {
+  if (!value.contains(key) || !value.at(key).is_string()) {
+    return {};
+  }
+  return Trim(value.at(key).get<std::string>());
+}
+
+std::string GenerateTrainingJobId() {
+  const auto now = std::chrono::system_clock::now().time_since_epoch();
+  const auto micros =
+      std::chrono::duration_cast<std::chrono::microseconds>(now).count();
+  return "train-" + std::to_string(micros);
+}
+
+bool IsAllowedMethod(const std::string& method) {
+  return method == "sft_lora" || method == "sft_qlora";
+}
+
+bool IsSupportedDatasetFormat(const std::string& format) {
+  return format == "json" || format == "chat_messages";
+}
+
+std::string ShortPreview(const std::string& value) {
+  constexpr std::size_t max_chars = 160;
+  if (value.size() <= max_chars) {
+    return value;
+  }
+  return value.substr(0, max_chars) + "...";
+}
+
+std::string LowerAscii(std::string value) {
+  std::transform(value.begin(), value.end(), value.begin(), [](unsigned char ch) {
+    return static_cast<char>(std::tolower(ch));
+  });
+  return value;
+}
+
+bool LooksLikeEmail(const std::string& value) {
+  const auto at = value.find('@');
+  if (at == std::string::npos || at == 0 || at + 1 >= value.size()) {
+    return false;
+  }
+  return value.find('.', at + 1) != std::string::npos;
+}
+
+bool LooksLikeSecret(const std::string& value) {
+  const std::string lower = LowerAscii(value);
+  return lower.find("api_key") != std::string::npos ||
+         lower.find("apikey") != std::string::npos ||
+         lower.find("secret") != std::string::npos ||
+         lower.find("password") != std::string::npos ||
+         lower.find("authorization: bearer") != std::string::npos ||
+         lower.find("-----begin ") != std::string::npos ||
+         value.find("sk-") != std::string::npos ||
+         value.find("ghp_") != std::string::npos ||
+         value.find("xoxb-") != std::string::npos;
+}
+
+void AddCheck(
+    json& checks,
+    const std::string& severity,
+    const std::string& code,
+    const std::string& message);
+
+void AddDatasetQualityChecks(
+    json& checks,
+    json& summary,
+    const std::vector<std::string>& sample_texts) {
+  std::set<std::string> unique_texts;
+  std::size_t duplicate_rows = 0;
+  std::size_t short_rows = 0;
+  std::size_t long_rows = 0;
+  std::size_t secret_like_rows = 0;
+  std::size_t email_like_rows = 0;
+  for (const auto& text : sample_texts) {
+    const std::string trimmed = Trim(text);
+    if (trimmed.empty()) {
+      continue;
+    }
+    if (!unique_texts.insert(trimmed).second) {
+      ++duplicate_rows;
+    }
+    if (trimmed.size() < 8) {
+      ++short_rows;
+    }
+    if (trimmed.size() > 8000) {
+      ++long_rows;
+    }
+    if (LooksLikeSecret(trimmed)) {
+      ++secret_like_rows;
+    }
+    if (LooksLikeEmail(trimmed)) {
+      ++email_like_rows;
+    }
+  }
+  summary["quality"] = json{
+      {"duplicate_rows_in_sample", duplicate_rows},
+      {"short_rows_in_sample", short_rows},
+      {"long_rows_in_sample", long_rows},
+      {"secret_like_rows_in_sample", secret_like_rows},
+      {"email_like_rows_in_sample", email_like_rows}};
+  if (duplicate_rows > 0) {
+    AddCheck(checks, "warning", "dataset_duplicates", "sample contains duplicate text rows.");
+  }
+  if (short_rows > 0) {
+    AddCheck(checks, "warning", "dataset_short_rows", "sample contains very short rows; check dataset quality.");
+  }
+  if (long_rows > 0) {
+    AddCheck(checks, "warning", "dataset_long_rows", "sample contains very long rows; consider chunking before training.");
+  }
+  if (secret_like_rows > 0) {
+    AddCheck(checks, "warning", "dataset_secret_like", "sample contains secret-like strings; review before training.");
+  }
+  if (email_like_rows > 0) {
+    AddCheck(checks, "warning", "dataset_email_like", "sample contains email-like strings; review privacy before training.");
+  }
+}
+
+bool IsTerminalStatus(const std::string& status) {
+  return status == "completed" || status == "failed" || status == "stopped";
+}
+
+std::optional<std::string> ExtractJobSubpath(
+    const std::string& path,
+    std::string* job_id) {
+  constexpr std::string_view prefix = "/api/v1/training/jobs/";
+  if (path.rfind(prefix.data(), 0) != 0 || path.size() <= prefix.size()) {
+    return std::nullopt;
+  }
+  const std::string remainder = path.substr(prefix.size());
+  const auto slash = remainder.find('/');
+  if (slash == std::string::npos) {
+    *job_id = remainder;
+    return std::string{};
+  }
+  *job_id = remainder.substr(0, slash);
+  return remainder.substr(slash + 1);
+}
+
+std::uint64_t QueryUint64(
+    const HttpRequest& request,
+    const std::string& key,
+    std::uint64_t fallback) {
+  const auto it = request.query_params.find(key);
+  if (it == request.query_params.end() || it->second.empty()) {
+    return fallback;
+  }
+  return static_cast<std::uint64_t>(std::stoull(it->second));
+}
+
+std::size_t QuerySize(
+    const HttpRequest& request,
+    const std::string& key,
+    std::size_t fallback) {
+  const auto it = request.query_params.find(key);
+  if (it == request.query_params.end() || it->second.empty()) {
+    return fallback;
+  }
+  return static_cast<std::size_t>(std::stoull(it->second));
+}
+
+json BuildTrainingPresets() {
+  return json::array(
+      {json{{"id", "lora_quick_smoke"},
+            {"label", "LoRA quick smoke"},
+            {"description", "Fast validation run for model, dataset, runtime image, and output path."},
+            {"method", "sft_lora"},
+            {"runner_profile", "hf-trl-sft"},
+            {"dataset_format", "json"},
+            {"training_config",
+             json{{"dry_run", false},
+                  {"dataset_text_field", "text"},
+                  {"max_seq_length", 64},
+                  {"per_device_train_batch_size", 1},
+                  {"gradient_accumulation_steps", 1},
+                  {"num_train_epochs", 1},
+                  {"learning_rate", 0.0001},
+                  {"logging_steps", 1},
+                  {"save_steps", 5},
+                  {"save_total_limit", 1},
+                  {"device_map", "auto"}}}},
+       json{{"id", "lora_small_dataset"},
+            {"label", "LoRA small dataset"},
+            {"description", "Conservative default for small SFT datasets."},
+            {"method", "sft_lora"},
+            {"runner_profile", "hf-trl-sft"},
+            {"dataset_format", "json"},
+            {"training_config",
+             json{{"dry_run", false},
+                  {"dataset_text_field", "text"},
+                  {"max_seq_length", 2048},
+                  {"per_device_train_batch_size", 1},
+                  {"gradient_accumulation_steps", 8},
+                  {"num_train_epochs", 1},
+                  {"learning_rate", 0.0002},
+                  {"logging_steps", 1},
+                  {"save_steps", 100},
+                  {"save_total_limit", 2},
+                  {"device_map", "auto"}}}},
+       json{{"id", "chat_messages_sft"},
+            {"label", "Chat messages SFT"},
+            {"description", "Conversational JSONL with messages arrays normalized by NAIM before TRL."},
+            {"method", "sft_lora"},
+            {"runner_profile", "hf-trl-sft"},
+            {"dataset_format", "chat_messages"},
+            {"training_config",
+             json{{"dry_run", false},
+                  {"messages_field", "messages"},
+                  {"dataset_text_field", "text"},
+                  {"max_seq_length", 2048},
+                  {"per_device_train_batch_size", 1},
+                  {"gradient_accumulation_steps", 8},
+                  {"num_train_epochs", 1},
+                  {"learning_rate", 0.0002},
+                  {"logging_steps", 1},
+                  {"save_steps", 100},
+                  {"save_total_limit", 2},
+                  {"device_map", "auto"}}}},
+       json{{"id", "qlora_memory_saver"},
+            {"label", "QLoRA memory saver"},
+            {"description", "4-bit loading path for tighter GPU memory budgets."},
+            {"method", "sft_qlora"},
+            {"runner_profile", "hf-trl-sft"},
+            {"dataset_format", "json"},
+            {"training_config",
+             json{{"dry_run", false},
+                  {"dataset_text_field", "text"},
+                  {"max_seq_length", 2048},
+                  {"per_device_train_batch_size", 1},
+                  {"gradient_accumulation_steps", 16},
+                  {"num_train_epochs", 1},
+                  {"learning_rate", 0.0002},
+                  {"logging_steps", 1},
+                  {"save_steps", 100},
+                  {"save_total_limit", 2},
+                  {"device_map", "auto"}}}},
+       json{{"id", "dry_run_contract"},
+            {"label", "Dry-run contract"},
+            {"description", "No real training; validates controller, hostd, mounts, and artifact writing."},
+            {"method", "sft_lora"},
+            {"runner_profile", "hf-trl-sft"},
+            {"dataset_format", "json"},
+            {"training_config",
+             json{{"dry_run", true},
+                  {"dataset_text_field", "text"},
+                  {"max_seq_length", 64},
+                  {"per_device_train_batch_size", 1},
+                  {"gradient_accumulation_steps", 1},
+                  {"num_train_epochs", 1},
+                  {"learning_rate", 0.0001},
+                  {"logging_steps", 1},
+                  {"save_steps", 5},
+                  {"save_total_limit", 1},
+                  {"device_map", "auto"}}}}});
+}
+
+void AddCheck(json& checks, const std::string& severity, const std::string& code, const std::string& message) {
+  checks.push_back(json{{"severity", severity}, {"code", code}, {"message", message}});
+}
+
+json InspectDatasetSample(
+    json& checks,
+    const std::string& dataset_source,
+    const std::string& dataset_format,
+    const json& training_config) {
+  json summary = json{{"source", dataset_source}, {"format", dataset_format}};
+  if (dataset_source.empty()) {
+    summary["available"] = false;
+    return summary;
+  }
+  std::filesystem::path dataset_path(dataset_source);
+  std::error_code error;
+  if (!dataset_path.is_absolute()) {
+    AddCheck(checks, "warning", "dataset_relative_path", "dataset_source is not absolute; hostd may resolve it differently.");
+    summary["available"] = false;
+    summary["reason"] = "relative_path";
+    return summary;
+  }
+  if (!std::filesystem::exists(dataset_path, error) || error) {
+    AddCheck(checks, "info", "dataset_not_local", "dataset_source is not readable by the controller; hostd will validate it on the target node.");
+    summary["available"] = false;
+    summary["reason"] = "not_local";
+    return summary;
+  }
+  if (std::filesystem::is_directory(dataset_path, error) && !error) {
+    AddCheck(checks, "info", "dataset_directory", "dataset_source is a directory; runtime loader must support the selected format.");
+    summary["available"] = true;
+    summary["kind"] = "directory";
+    return summary;
+  }
+  summary["available"] = true;
+  summary["kind"] = "file";
+  if (const auto bytes = std::filesystem::file_size(dataset_path, error); !error) {
+    summary["bytes"] = bytes;
+  }
+  std::ifstream input(dataset_path);
+  if (!input) {
+    AddCheck(checks, "warning", "dataset_unreadable", "dataset_source exists but could not be opened by the controller.");
+    summary["available"] = false;
+    summary["reason"] = "unreadable";
+    return summary;
+  }
+  const std::string text_field = training_config.value("dataset_text_field", std::string{"text"});
+  const std::string messages_field = training_config.value("messages_field", std::string{"messages"});
+  const bool auto_format = dataset_format.empty() || dataset_format == "auto";
+  summary["text_field"] = text_field;
+  summary["messages_field"] = messages_field;
+  std::string line;
+  std::size_t rows = 0;
+  std::size_t valid_rows = 0;
+  std::size_t total_rows = 0;
+  std::size_t invalid_rows = 0;
+  std::size_t text_rows = 0;
+  std::size_t messages_rows = 0;
+  json preview_rows = json::array();
+  std::vector<std::string> sample_texts;
+  while (std::getline(input, line)) {
+    if (Trim(line).empty()) {
+      continue;
+    }
+    ++total_rows;
+    if (rows >= 20) {
+      continue;
+    }
+    ++rows;
+    const json row = json::parse(line, nullptr, false);
+    if (row.is_discarded() || !row.is_object()) {
+      ++invalid_rows;
+      continue;
+    }
+    const bool has_text = row.contains(text_field) && row.at(text_field).is_string();
+    const bool has_messages = row.contains(messages_field) && row.at(messages_field).is_array();
+    if (has_text) {
+      ++text_rows;
+      sample_texts.push_back(row.at(text_field).get<std::string>());
+    }
+    if (has_messages) {
+      ++messages_rows;
+      for (const auto& message : row.at(messages_field)) {
+        if (message.is_object() &&
+            message.contains("content") &&
+            message.at("content").is_string()) {
+          sample_texts.push_back(message.at("content").get<std::string>());
+        }
+      }
+    }
+    if (preview_rows.size() < 3) {
+      json preview{{"line", total_rows}};
+      if (has_text) {
+        preview["shape"] = "text";
+        preview["text"] = ShortPreview(row.at(text_field).get<std::string>());
+      } else if (has_messages) {
+        preview["shape"] = "chat_messages";
+        preview["messages"] = row.at(messages_field).size();
+        if (!row.at(messages_field).empty() && row.at(messages_field).front().is_object()) {
+          const json& message = row.at(messages_field).front();
+          if (message.contains("content") && message.at("content").is_string()) {
+            preview["text"] = ShortPreview(message.at("content").get<std::string>());
+          }
+        }
+      } else {
+        preview["shape"] = "unknown";
+      }
+      preview_rows.push_back(std::move(preview));
+    }
+    if (auto_format) {
+      if (has_text || has_messages) {
+        ++valid_rows;
+      } else {
+        ++invalid_rows;
+      }
+    } else if (dataset_format == "chat_messages") {
+      if (has_messages) {
+        ++valid_rows;
+      } else {
+        ++invalid_rows;
+      }
+    } else if (has_text) {
+      ++valid_rows;
+    } else {
+      ++invalid_rows;
+    }
+  }
+  summary["total_rows"] = total_rows;
+  summary["sampled_rows"] = rows;
+  summary["valid_sampled_rows"] = valid_rows;
+  summary["invalid_sampled_rows"] = invalid_rows;
+  summary["text_rows_in_sample"] = text_rows;
+  summary["message_rows_in_sample"] = messages_rows;
+  summary["detected_format"] =
+      messages_rows > text_rows ? "chat_messages" : (text_rows > 0 ? "json" : "unknown");
+  summary["preview_rows"] = std::move(preview_rows);
+  if (rows == 0) {
+    AddCheck(checks, "error", "dataset_empty", "dataset_source contains no sample rows.");
+  } else if (valid_rows == 0) {
+    AddCheck(checks, "error", "dataset_shape", "sample rows do not match dataset_format and training_config fields.");
+  } else if (valid_rows < rows) {
+    AddCheck(checks, "warning", "dataset_partial_shape", "some sampled rows do not match dataset_format and training_config fields.");
+  } else {
+    AddCheck(checks, "ok", "dataset_sample", "sampled dataset rows match the selected format.");
+  }
+  if (total_rows > 0 && total_rows < 10) {
+    AddCheck(checks, "warning", "dataset_tiny", "dataset has fewer than 10 rows; use dry-run or add more examples before real training.");
+  }
+  AddDatasetQualityChecks(checks, summary, sample_texts);
+  return summary;
+}
+
+json BuildRecommendedTrainingConfig(
+    const std::string& method,
+    const std::string& dataset_format,
+    const json& dataset_summary,
+    const json& training_config,
+    const json& node_profile) {
+  json recommended = training_config.is_object() ? training_config : json::object();
+  const std::uint64_t row_count = dataset_summary.value("total_rows", std::uint64_t{0});
+  const int total_vram_mb = node_profile.value("total_gpu_vram_mb", 0);
+  const bool low_vram = total_vram_mb > 0 && total_vram_mb < 16000;
+  const bool medium_vram = total_vram_mb >= 16000 && total_vram_mb < 32000;
+  const bool memory_saver = method == "sft_qlora";
+  if (!recommended.contains("dataset_text_field")) {
+    recommended["dataset_text_field"] = "text";
+  }
+  if (dataset_format == "chat_messages" && !recommended.contains("messages_field")) {
+    recommended["messages_field"] = "messages";
+  }
+  if (!recommended.contains("dry_run")) {
+    recommended["dry_run"] = false;
+  }
+  if (!recommended.contains("device_map")) {
+    recommended["device_map"] = "auto";
+  }
+  if (!recommended.contains("per_device_train_batch_size")) {
+    recommended["per_device_train_batch_size"] = 1;
+  }
+  if (!recommended.contains("gradient_accumulation_steps")) {
+    recommended["gradient_accumulation_steps"] =
+        memory_saver || low_vram ? 16 : (medium_vram ? 8 : (row_count > 0 && row_count < 500 ? 4 : 8));
+  }
+  if (!recommended.contains("max_seq_length")) {
+    recommended["max_seq_length"] = low_vram ? 512 : (row_count > 0 && row_count < 50 ? 512 : 2048);
+  }
+  if (!recommended.contains("num_train_epochs")) {
+    recommended["num_train_epochs"] = row_count > 0 && row_count < 200 ? 2 : 1;
+  }
+  if (!recommended.contains("learning_rate")) {
+    recommended["learning_rate"] = 0.0002;
+  }
+  if (!recommended.contains("logging_steps")) {
+    recommended["logging_steps"] = 1;
+  }
+  if (!recommended.contains("save_steps")) {
+    recommended["save_steps"] = row_count > 0 && row_count < 500 ? 25 : 100;
+  }
+  if (!recommended.contains("save_total_limit")) {
+    recommended["save_total_limit"] = 2;
+  }
+  recommended["naim_recommended"] = true;
+  return recommended;
+}
+
+json BuildRecommendationNotes(
+    const std::string& method,
+    const json& dataset_summary,
+    const json& node_profile) {
+  json notes = json::array();
+  const std::uint64_t row_count = dataset_summary.value("total_rows", std::uint64_t{0});
+  const int total_vram_mb = node_profile.value("total_gpu_vram_mb", 0);
+  if (method == "sft_qlora") {
+    notes.push_back("QLoRA keeps GPU memory lower, but requires BitsAndBytes support in the training image.");
+  } else if (total_vram_mb > 0 && total_vram_mb < 16000) {
+    notes.push_back("Selected node appears VRAM-constrained; prefer QLoRA or keep the recommended shorter sequence length.");
+  }
+  if (!dataset_summary.value("available", false)) {
+    notes.push_back("Dataset is not locally readable by the controller; final validation will happen on the selected hostd node.");
+  } else if (row_count < 10) {
+    notes.push_back("Dataset is tiny; use dry-run first and avoid drawing quality conclusions from the result.");
+  } else if (row_count < 500) {
+    notes.push_back("Small dataset detected; conservative sequence length and accumulation are recommended.");
+  } else {
+    notes.push_back("Dataset has enough rows for the default small SFT recipe.");
+  }
+  return notes;
+}
+
+json BuildFitProfile(
+    const std::string& method,
+    const json& node_profile,
+    const json& recommended_config) {
+  const int total_vram_mb = node_profile.value("total_gpu_vram_mb", 0);
+  const int free_vram_mb = node_profile.value("free_gpu_vram_mb", 0);
+  const int max_seq_length = recommended_config.value("max_seq_length", 0);
+  std::string memory_class = "unknown";
+  if (total_vram_mb > 0 && total_vram_mb < 16000) {
+    memory_class = "low";
+  } else if (total_vram_mb >= 16000 && total_vram_mb < 32000) {
+    memory_class = "medium";
+  } else if (total_vram_mb >= 32000) {
+    memory_class = "high";
+  }
+  std::string risk = "unknown";
+  if (total_vram_mb > 0) {
+    risk = "normal";
+    if (method == "sft_lora" && total_vram_mb < 16000) {
+      risk = "high";
+    } else if (free_vram_mb > 0 && free_vram_mb < 8000) {
+      risk = "elevated";
+    }
+  }
+  return json{
+      {"node_name", node_profile.value("node_name", std::string{})},
+      {"memory_class", memory_class},
+      {"fit_risk", risk},
+      {"total_gpu_vram_mb", total_vram_mb},
+      {"free_gpu_vram_mb", free_vram_mb},
+      {"recommended_method", total_vram_mb > 0 && total_vram_mb < 16000 ? "sft_qlora" : method},
+      {"recommended_max_seq_length", max_seq_length}};
+}
+
+json BuildTrainingPreflight(
+    const std::string& artifacts_root,
+    const json& body) {
+  json checks = json::array();
+  const std::string method = ReadString(body, "method").empty() ? "sft_lora" : ReadString(body, "method");
+  const std::string runner_profile =
+      ReadString(body, "runner_profile").empty() ? "hf-trl-sft" : ReadString(body, "runner_profile");
+  const std::string base_model_path = ReadString(body, "base_model_path");
+  const std::string dataset_source = ReadString(body, "dataset_source");
+  const std::string dataset_format =
+      ReadString(body, "dataset_format").empty() ? "json" : ReadString(body, "dataset_format");
+  const std::string node_name = ReadString(body, "node_name");
+  const std::string output_root = ReadString(body, "output_root");
+  const json training_config =
+      body.contains("training_config") && body.at("training_config").is_object()
+          ? body.at("training_config")
+          : json::object();
+  const json node_profile =
+      body.contains("node_profile") && body.at("node_profile").is_object()
+          ? body.at("node_profile")
+          : json::object();
+  json dataset_summary = json{
+      {"source", dataset_source},
+      {"format", dataset_format},
+      {"available", false},
+      {"reason", dataset_source.empty() ? "missing" : "not_checked"}};
+
+  if (IsAllowedMethod(method)) {
+    AddCheck(checks, "ok", "method", "training method is supported.");
+  } else {
+    AddCheck(checks, "error", "method", "training method must be sft_lora or sft_qlora.");
+  }
+  if (runner_profile == "hf-trl-sft") {
+    AddCheck(checks, "ok", "runner_profile", "runner_profile is supported.");
+  } else {
+    AddCheck(checks, "error", "runner_profile", "v1 supports runner_profile=hf-trl-sft.");
+  }
+  if (base_model_path.empty()) {
+    AddCheck(checks, "error", "base_model_path", "base_model_path is required.");
+  } else {
+    std::filesystem::path model_path(base_model_path);
+    if (!model_path.is_absolute()) {
+      AddCheck(checks, "warning", "base_model_relative_path", "base_model_path is not absolute; hostd may resolve it differently.");
+    } else {
+      std::error_code error;
+      if (std::filesystem::exists(model_path, error) && !error) {
+        AddCheck(checks, "ok", "base_model_local", "base_model_path is visible to the controller.");
+      } else {
+        AddCheck(checks, "info", "base_model_not_local", "base_model_path is not visible to the controller; hostd will validate it on the target node.");
+      }
+    }
+  }
+  if (dataset_source.empty()) {
+    AddCheck(checks, "error", "dataset_source", "dataset_source is required.");
+  } else {
+    dataset_summary = InspectDatasetSample(checks, dataset_source, dataset_format, training_config);
+  }
+  if (IsSupportedDatasetFormat(dataset_format)) {
+    AddCheck(checks, "ok", "dataset_format", "dataset_format is directly supported by NAIM runner.");
+  } else {
+    AddCheck(checks, "warning", "dataset_format", "dataset_format will be passed to datasets.load_dataset without NAIM shape normalization.");
+  }
+  if (node_name.empty()) {
+    AddCheck(checks, "warning", "node_name", "node_name is empty; the job will be stored but not assigned to hostd automatically.");
+  } else {
+    AddCheck(checks, "ok", "node_name", "job will be assigned to the selected node.");
+  }
+  if (output_root.empty()) {
+    AddCheck(
+        checks,
+        "info",
+        "output_root",
+        "output_root is empty; NAIM will use " +
+            (std::filesystem::path(artifacts_root) / "training-runs" / "<job-id>").string() + ".");
+  } else {
+    std::filesystem::path output_path(output_root);
+    if (!output_path.is_absolute()) {
+      AddCheck(checks, "warning", "output_relative_path", "output_root is not absolute.");
+    } else {
+      AddCheck(checks, "ok", "output_root", "output_root is set explicitly.");
+    }
+  }
+  const int max_seq_length = training_config.value("max_seq_length", 0);
+  if (max_seq_length < 0) {
+    AddCheck(checks, "error", "max_seq_length", "max_seq_length must not be negative.");
+  }
+  const bool ok = std::none_of(checks.begin(), checks.end(), [](const json& check) {
+    return check.value("severity", std::string{}) == "error";
+  });
+  const json recommended_config =
+      BuildRecommendedTrainingConfig(method, dataset_format, dataset_summary, training_config, node_profile);
+  return json{
+      {"ok", ok},
+      {"checks", checks},
+      {"dataset_summary", dataset_summary},
+      {"fit_profile", BuildFitProfile(method, node_profile, recommended_config)},
+      {"recommended_training_config", recommended_config},
+      {"recommendation_notes", BuildRecommendationNotes(method, dataset_summary, node_profile)},
+      {"presets", BuildTrainingPresets()}};
+}
+
+json BuildDatasetInspection(const json& body) {
+  json checks = json::array();
+  const std::string dataset_source = ReadString(body, "dataset_source");
+  const std::string requested_format = ReadString(body, "dataset_format");
+  const std::string dataset_format =
+      requested_format.empty() ? "auto" : requested_format;
+  const json training_config =
+      body.contains("training_config") && body.at("training_config").is_object()
+          ? body.at("training_config")
+          : json::object();
+  json dataset_summary = json{
+      {"source", dataset_source},
+      {"format", dataset_format},
+      {"available", false},
+      {"reason", dataset_source.empty() ? "missing" : "not_checked"}};
+
+  if (dataset_source.empty()) {
+    AddCheck(checks, "error", "dataset_source", "dataset_source is required.");
+  } else {
+    dataset_summary = InspectDatasetSample(checks, dataset_source, dataset_format, training_config);
+  }
+  const std::string detected_format =
+      dataset_summary.value("detected_format", std::string{"unknown"});
+  if (dataset_format != "auto" && IsSupportedDatasetFormat(dataset_format)) {
+    AddCheck(checks, "ok", "dataset_format", "dataset_format was selected explicitly.");
+  } else if (detected_format == "json" || detected_format == "chat_messages") {
+    AddCheck(checks, "ok", "dataset_format_detected", "NAIM detected dataset_format=" + detected_format + ".");
+  } else {
+    AddCheck(checks, "warning", "dataset_format_unknown", "NAIM could not infer dataset_format from the sample.");
+  }
+  const bool ok = std::none_of(checks.begin(), checks.end(), [](const json& check) {
+    return check.value("severity", std::string{}) == "error";
+  });
+  return json{
+      {"ok", ok},
+      {"checks", checks},
+      {"dataset_summary", dataset_summary},
+      {"recommended_dataset_format", detected_format}};
+}
+
+bool IsTrainingTextExtension(const std::filesystem::path& path) {
+  const std::string ext = LowerAscii(path.extension().string());
+  return ext == ".txt" || ext == ".md" || ext == ".markdown";
+}
+
+bool IsTrainingJsonExtension(const std::filesystem::path& path) {
+  const std::string ext = LowerAscii(path.extension().string());
+  return ext == ".json" || ext == ".jsonl";
+}
+
+std::vector<std::filesystem::path> CollectDatasetSourceFiles(
+    const std::filesystem::path& source_path) {
+  std::vector<std::filesystem::path> files;
+  std::error_code error;
+  if (std::filesystem::is_regular_file(source_path, error) && !error) {
+    files.push_back(source_path);
+    return files;
+  }
+  if (!std::filesystem::is_directory(source_path, error) || error) {
+    return files;
+  }
+  for (const auto& entry : std::filesystem::recursive_directory_iterator(source_path, error)) {
+    if (error) {
+      break;
+    }
+    if (!entry.is_regular_file(error) || error) {
+      continue;
+    }
+    const auto path = entry.path();
+    if (IsTrainingTextExtension(path) || IsTrainingJsonExtension(path)) {
+      files.push_back(path);
+    }
+  }
+  std::sort(files.begin(), files.end());
+  return files;
+}
+
+std::string ReadWholeTextFile(const std::filesystem::path& path) {
+  std::ifstream input(path);
+  if (!input) {
+    throw std::runtime_error("failed to open dataset source file: " + path.string());
+  }
+  std::ostringstream buffer;
+  buffer << input.rdbuf();
+  return buffer.str();
+}
+
+std::vector<std::string> SplitTextIntoParagraphs(const std::string& text) {
+  std::vector<std::string> paragraphs;
+  std::istringstream input(text);
+  std::ostringstream current;
+  std::string line;
+  while (std::getline(input, line)) {
+    const std::string trimmed = Trim(line);
+    if (trimmed.empty()) {
+      const std::string paragraph = Trim(current.str());
+      if (!paragraph.empty()) {
+        paragraphs.push_back(paragraph);
+      }
+      current.str(std::string{});
+      current.clear();
+      continue;
+    }
+    if (current.tellp() > 0) {
+      current << "\n";
+    }
+    current << trimmed;
+  }
+  const std::string paragraph = Trim(current.str());
+  if (!paragraph.empty()) {
+    paragraphs.push_back(paragraph);
+  }
+  return paragraphs;
+}
+
+std::string RowTextForNormalization(
+    const json& row,
+    const std::string& dataset_format,
+    const json& training_config) {
+  const std::string text_field = training_config.value("dataset_text_field", std::string{"text"});
+  const std::string messages_field = training_config.value("messages_field", std::string{"messages"});
+  if (row.contains(text_field) && row.at(text_field).is_string()) {
+    return row.at(text_field).get<std::string>();
+  }
+  if ((dataset_format == "chat_messages" || dataset_format == "auto") &&
+      row.contains(messages_field) &&
+      row.at(messages_field).is_array()) {
+    std::ostringstream text;
+    for (const auto& message : row.at(messages_field)) {
+      if (!message.is_object() ||
+          !message.contains("content") ||
+          !message.at("content").is_string()) {
+        continue;
+      }
+      const std::string role =
+          message.contains("role") && message.at("role").is_string()
+              ? message.at("role").get<std::string>()
+              : "user";
+      if (text.tellp() > 0) {
+        text << "\n";
+      }
+      text << role << ": " << message.at("content").get<std::string>();
+    }
+    return text.str();
+  }
+  return {};
+}
+
+json PrepareDataset(
+    const std::string& artifacts_root,
+    const json& body) {
+  json checks = json::array();
+  const std::string dataset_source = ReadString(body, "dataset_source");
+  const std::string requested_format = ReadString(body, "dataset_format");
+  const std::string dataset_format = requested_format.empty() ? "auto" : requested_format;
+  const std::string output_name =
+      ReadString(body, "output_name").empty() ? GenerateTrainingJobId() : ReadString(body, "output_name");
+  const json training_config =
+      body.contains("training_config") && body.at("training_config").is_object()
+          ? body.at("training_config")
+          : json::object();
+  if (dataset_source.empty()) {
+    AddCheck(checks, "error", "dataset_source", "dataset_source is required.");
+    return json{{"ok", false}, {"checks", checks}};
+  }
+  const std::filesystem::path source_path(dataset_source);
+  if (!source_path.is_absolute()) {
+    AddCheck(checks, "error", "dataset_relative_path", "dataset_source must be an absolute local path for dataset preparation.");
+    return json{{"ok", false}, {"checks", checks}};
+  }
+  std::error_code error;
+  if (!std::filesystem::exists(source_path, error) || error) {
+    AddCheck(checks, "error", "dataset_not_found", "dataset_source is not readable by the controller.");
+    return json{{"ok", false}, {"checks", checks}};
+  }
+
+  const auto files = CollectDatasetSourceFiles(source_path);
+  if (files.empty()) {
+    AddCheck(checks, "error", "dataset_no_files", "dataset_source has no supported .json/.jsonl/.txt/.md files.");
+    return json{{"ok", false}, {"checks", checks}};
+  }
+
+  const std::filesystem::path output_dir =
+      std::filesystem::path(artifacts_root) / "training-datasets" / output_name;
+  std::filesystem::create_directories(output_dir);
+  const std::filesystem::path output_path = output_dir / "train.jsonl";
+  std::ofstream output(output_path);
+  if (!output) {
+    throw std::runtime_error("failed to create prepared dataset: " + output_path.string());
+  }
+
+  std::size_t input_files = 0;
+  std::size_t output_rows = 0;
+  std::size_t skipped_rows = 0;
+  for (const auto& file : files) {
+    ++input_files;
+    if (IsTrainingTextExtension(file)) {
+      for (const auto& paragraph : SplitTextIntoParagraphs(ReadWholeTextFile(file))) {
+        if (Trim(paragraph).empty()) {
+          ++skipped_rows;
+          continue;
+        }
+        output << json{{"text", paragraph}, {"source", file.string()}}.dump() << "\n";
+        ++output_rows;
+      }
+      continue;
+    }
+    std::ifstream input(file);
+    if (!input) {
+      ++skipped_rows;
+      continue;
+    }
+    std::string line;
+    while (std::getline(input, line)) {
+      if (Trim(line).empty()) {
+        continue;
+      }
+      const json row = json::parse(line, nullptr, false);
+      if (row.is_discarded() || !row.is_object()) {
+        ++skipped_rows;
+        continue;
+      }
+      const std::string text = RowTextForNormalization(row, dataset_format, training_config);
+      if (Trim(text).empty()) {
+        ++skipped_rows;
+        continue;
+      }
+      output << json{{"text", text}, {"source", file.string()}}.dump() << "\n";
+      ++output_rows;
+    }
+  }
+  if (output_rows == 0) {
+    AddCheck(checks, "error", "dataset_prepare_empty", "dataset preparation produced no training rows.");
+  } else {
+    AddCheck(checks, "ok", "dataset_prepared", "dataset was normalized into JSONL text rows.");
+  }
+  if (skipped_rows > 0) {
+    AddCheck(checks, "warning", "dataset_prepare_skipped", "some source rows could not be normalized.");
+  }
+  return json{
+      {"ok", output_rows > 0},
+      {"checks", checks},
+      {"prepared_dataset",
+       json{{"path", output_path.string()},
+            {"format", "json"},
+            {"input_files", input_files},
+            {"rows", output_rows},
+            {"skipped_rows", skipped_rows}}}};
+}
+
+}  // namespace
+
+TrainingService::TrainingService(const ControllerRequestSupport& request_support)
+    : request_support_(request_support) {}
+
+std::optional<HttpResponse> TrainingService::HandleRequest(
+    const std::string& db_path,
+    const std::string& artifacts_root,
+    const HttpRequest& request) const {
+  if (request.path == "/api/v1/training/presets") {
+    if (request.method == "GET") {
+      return ListPresets();
+    }
+    return BuildJson(405, json{{"status", "method_not_allowed"}});
+  }
+  if (request.path == "/api/v1/training/preflight") {
+    if (request.method == "POST") {
+      return PreflightJob(artifacts_root, request);
+    }
+    return BuildJson(405, json{{"status", "method_not_allowed"}});
+  }
+  if (request.path == "/api/v1/training/datasets/inspect") {
+    if (request.method == "POST") {
+      return InspectDataset(request);
+    }
+    return BuildJson(405, json{{"status", "method_not_allowed"}});
+  }
+  if (request.path == "/api/v1/training/datasets/prepare") {
+    if (request.method == "POST") {
+      return PrepareDatasetRequest(artifacts_root, request);
+    }
+    return BuildJson(405, json{{"status", "method_not_allowed"}});
+  }
+  if (request.path == "/api/v1/training/jobs") {
+    if (request.method == "GET") {
+      return ListJobs(db_path, request);
+    }
+    if (request.method == "POST") {
+      return CreateJob(db_path, artifacts_root, request);
+    }
+    if (request.method == "DELETE") {
+      return BuildJson(405, json{{"status", "method_not_allowed"}});
+    }
+    return BuildJson(405, json{{"status", "method_not_allowed"}});
+  }
+
+  std::string job_id;
+  const auto subpath = ExtractJobSubpath(request.path, &job_id);
+  if (!subpath.has_value()) {
+    return std::nullopt;
+  }
+  if (subpath->empty()) {
+    if (request.method == "GET") {
+      return GetJob(db_path, job_id);
+    }
+    if (request.method == "DELETE") {
+      return DeleteJob(db_path, job_id);
+    }
+    return BuildJson(405, json{{"status", "method_not_allowed"}});
+  }
+  if (request.method == "POST" && *subpath == "stop") {
+    return UpdateJobStatus(db_path, job_id, "stopping", "stopping");
+  }
+  if (request.method == "POST" && *subpath == "resume") {
+    return UpdateJobStatus(db_path, job_id, "queued", "queued");
+  }
+  if (request.method == "POST" && *subpath == "hide") {
+    return HideJob(db_path, job_id);
+  }
+  if (request.method == "GET" && *subpath == "metrics") {
+    return ReadProgress(db_path, job_id, "metric", request);
+  }
+  if (request.method == "GET" && *subpath == "logs") {
+    return ReadProgress(db_path, job_id, "log", request);
+  }
+  if (request.method == "GET" && *subpath == "events") {
+    return ReadProgress(db_path, job_id, "event", request);
+  }
+  return BuildJson(404, json{{"status", "not_found"}, {"path", request.path}});
+}
+
+HttpResponse TrainingService::BuildJson(
+    int status_code,
+    const json& payload,
+    const std::map<std::string, std::string>& headers) const {
+  return composition_support::BuildJsonResponse(status_code, payload, headers);
+}
+
+json TrainingService::BuildJobPayload(const ModelTrainingJobRecord& job) const {
+  json config = json::parse(job.training_config_json, nullptr, false);
+  if (config.is_discarded()) {
+    config = json::object();
+  }
+  return json{
+      {"id", job.id},
+      {"status", job.status},
+      {"phase", job.phase},
+      {"method", job.method},
+      {"runner_profile", job.runner_profile},
+      {"model_id", job.model_id},
+      {"base_model_path", job.base_model_path},
+      {"dataset_source", job.dataset_source},
+      {"dataset_format", job.dataset_format},
+      {"node_name", job.node_name},
+      {"output_root", job.output_root},
+      {"output_name", job.output_name},
+      {"adapter_artifact_path", job.adapter_artifact_path},
+      {"progress_store_path", job.progress_store_path},
+      {"training_config", config},
+      {"error_message", job.error_message},
+      {"hidden", job.hidden},
+      {"created_at", job.created_at},
+      {"updated_at", job.updated_at},
+  };
+}
+
+HttpResponse TrainingService::ListPresets() const {
+  return BuildJson(200, json{{"status", "ok"}, {"presets", BuildTrainingPresets()}});
+}
+
+HttpResponse TrainingService::PreflightJob(
+    const std::string& artifacts_root,
+    const HttpRequest& request) const {
+  try {
+    const json body = request_support_.ParseJsonRequestBody(request);
+    const json preflight = BuildTrainingPreflight(artifacts_root, body);
+    return BuildJson(200, json{{"status", "ok"}, {"preflight", preflight}});
+  } catch (const std::exception& error) {
+    return BuildJson(400, json{{"status", "bad_request"}, {"message", error.what()}});
+  }
+}
+
+HttpResponse TrainingService::InspectDataset(const HttpRequest& request) const {
+  try {
+    const json body = request_support_.ParseJsonRequestBody(request);
+    const json inspection = BuildDatasetInspection(body);
+    return BuildJson(200, json{{"status", "ok"}, {"inspection", inspection}});
+  } catch (const std::exception& error) {
+    return BuildJson(400, json{{"status", "bad_request"}, {"message", error.what()}});
+  }
+}
+
+HttpResponse TrainingService::PrepareDatasetRequest(
+    const std::string& artifacts_root,
+    const HttpRequest& request) const {
+  try {
+    const json body = request_support_.ParseJsonRequestBody(request);
+    const json prepared = PrepareDataset(artifacts_root, body);
+    return BuildJson(200, json{{"status", "ok"}, {"preparation", prepared}});
+  } catch (const std::exception& error) {
+    return BuildJson(400, json{{"status", "bad_request"}, {"message", error.what()}});
+  }
+}
+
+HttpResponse TrainingService::CreateJob(
+    const std::string& db_path,
+    const std::string& artifacts_root,
+    const HttpRequest& request) const {
+  try {
+    const json body = request_support_.ParseJsonRequestBody(request);
+    ModelTrainingJobRecord job;
+    job.id = ReadString(body, "id");
+    if (job.id.empty()) {
+      job.id = GenerateTrainingJobId();
+    }
+    job.method = ReadString(body, "method");
+    if (job.method.empty()) {
+      job.method = "sft_lora";
+    }
+    job.runner_profile = ReadString(body, "runner_profile");
+    if (job.runner_profile.empty()) {
+      job.runner_profile = "hf-trl-sft";
+    }
+    job.model_id = ReadString(body, "model_id");
+    job.base_model_path = ReadString(body, "base_model_path");
+    job.dataset_source = ReadString(body, "dataset_source");
+    job.dataset_format = ReadString(body, "dataset_format");
+    if (job.dataset_format.empty()) {
+      job.dataset_format = "chat_messages";
+    }
+    job.node_name = ReadString(body, "node_name");
+    job.output_name = ReadString(body, "output_name");
+    if (job.output_name.empty()) {
+      job.output_name = job.id;
+    }
+    job.output_root = ReadString(body, "output_root");
+    if (job.output_root.empty()) {
+      job.output_root = (std::filesystem::path(artifacts_root) / "training-runs" / job.id).string();
+    }
+    job.adapter_artifact_path =
+        (std::filesystem::path(job.output_root) / "adapter").string();
+    job.progress_store_path =
+        (std::filesystem::path(job.output_root) / "progress.rocksdb").string();
+    job.training_config_json =
+        body.contains("training_config") && body.at("training_config").is_object()
+            ? body.at("training_config").dump()
+            : json::object().dump();
+    job.created_at = ControllerTimeSupport::UtcNowSqlTimestamp();
+    job.updated_at = job.created_at;
+
+    if (!IsAllowedMethod(job.method)) {
+      return BuildJson(
+          422,
+          json{{"status", "validation_error"},
+               {"message", "training method must be sft_lora or sft_qlora"}});
+    }
+    if (job.runner_profile != "hf-trl-sft") {
+      return BuildJson(
+          422,
+          json{{"status", "validation_error"},
+               {"message", "v1 supports runner_profile=hf-trl-sft"}});
+    }
+    if (job.base_model_path.empty()) {
+      return BuildJson(
+          422,
+          json{{"status", "validation_error"}, {"message", "base_model_path is required"}});
+    }
+    if (job.dataset_source.empty()) {
+      return BuildJson(
+          422,
+          json{{"status", "validation_error"}, {"message", "dataset_source is required"}});
+    }
+
+    std::filesystem::create_directories(job.output_root);
+    TrainingProgressStore progress_store(job.progress_store_path);
+    progress_store.Open();
+    progress_store.Append(
+        "event",
+        json{{"phase", "queued"}, {"message", "Training job was queued."}});
+
+    ControllerStore store(db_path);
+    store.Initialize();
+    store.UpsertModelTrainingJob(job);
+    if (!job.node_name.empty()) {
+      HostAssignment assignment;
+      assignment.node_name = job.node_name;
+      assignment.plane_name = "training:" + job.id;
+      assignment.desired_generation = 1;
+      assignment.assignment_type = "model-training-run";
+      assignment.desired_state_json =
+          json{{"job_id", job.id},
+               {"method", job.method},
+               {"runner_profile", job.runner_profile},
+               {"base_model_path", job.base_model_path},
+               {"dataset_source", job.dataset_source},
+               {"dataset_format", job.dataset_format},
+               {"output_root", job.output_root},
+               {"adapter_artifact_path", job.adapter_artifact_path},
+               {"progress_store_path", job.progress_store_path},
+               {"training_config", json::parse(job.training_config_json)}}.dump();
+      assignment.artifacts_root = artifacts_root;
+      store.EnqueueHostAssignments({assignment}, "queue training job");
+    }
+    return BuildJson(202, json{{"status", "queued"}, {"job", BuildJobPayload(job)}});
+  } catch (const std::exception& error) {
+    return BuildJson(
+        500,
+        json{{"status", "internal_error"}, {"message", error.what()}, {"path", request.path}});
+  }
+}
+
+HttpResponse TrainingService::ListJobs(
+    const std::string& db_path,
+    const HttpRequest& request) const {
+  try {
+    std::optional<std::string> status;
+    const auto status_it = request.query_params.find("status");
+    if (status_it != request.query_params.end() && !status_it->second.empty()) {
+      status = status_it->second;
+    }
+    ControllerStore store(db_path);
+    store.Initialize();
+    json jobs = json::array();
+    for (const auto& job : store.LoadModelTrainingJobs(status)) {
+      if (!job.hidden) {
+        jobs.push_back(BuildJobPayload(job));
+      }
+    }
+    return BuildJson(200, json{{"status", "ok"}, {"jobs", std::move(jobs)}});
+  } catch (const std::exception& error) {
+    return BuildJson(500, json{{"status", "internal_error"}, {"message", error.what()}});
+  }
+}
+
+HttpResponse TrainingService::GetJob(
+    const std::string& db_path,
+    const std::string& job_id) const {
+  ControllerStore store(db_path);
+  store.Initialize();
+  const auto job = store.LoadModelTrainingJob(job_id);
+  if (!job.has_value()) {
+    return BuildJson(404, json{{"status", "not_found"}, {"job_id", job_id}});
+  }
+  json payload = BuildJobPayload(*job);
+  try {
+    TrainingProgressStore progress_store(job->progress_store_path);
+    progress_store.Open();
+    if (const auto heartbeat = progress_store.LatestHeartbeat(); heartbeat.has_value()) {
+      payload["latest_heartbeat"] = *heartbeat;
+    }
+  } catch (const std::exception& error) {
+    payload["progress_store_error"] = error.what();
+  }
+  return BuildJson(200, json{{"status", "ok"}, {"job", std::move(payload)}});
+}
+
+HttpResponse TrainingService::UpdateJobStatus(
+    const std::string& db_path,
+    const std::string& job_id,
+    const std::string& status,
+    const std::string& phase) const {
+  ControllerStore store(db_path);
+  store.Initialize();
+  auto job = store.LoadModelTrainingJob(job_id);
+  if (!job.has_value()) {
+    return BuildJson(404, json{{"status", "not_found"}, {"job_id", job_id}});
+  }
+  if (IsTerminalStatus(job->status) && status != "queued") {
+    return BuildJson(
+        409,
+        json{{"status", "conflict"}, {"message", "terminal training job cannot be updated"}});
+  }
+  job->status = status;
+  job->phase = phase;
+  job->updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
+  store.UpsertModelTrainingJob(*job);
+  try {
+    TrainingProgressStore progress_store(job->progress_store_path);
+    progress_store.Open();
+    progress_store.Append(
+        "event",
+        json{{"phase", phase}, {"message", "Training job status changed."}});
+  } catch (...) {
+  }
+  return BuildJson(200, json{{"status", "ok"}, {"job", BuildJobPayload(*job)}});
+}
+
+HttpResponse TrainingService::HideJob(
+    const std::string& db_path,
+    const std::string& job_id) const {
+  ControllerStore store(db_path);
+  store.Initialize();
+  auto job = store.LoadModelTrainingJob(job_id);
+  if (!job.has_value()) {
+    return BuildJson(404, json{{"status", "not_found"}, {"job_id", job_id}});
+  }
+  job->hidden = true;
+  job->updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
+  store.UpsertModelTrainingJob(*job);
+  return BuildJson(200, json{{"status", "ok"}, {"job", BuildJobPayload(*job)}});
+}
+
+HttpResponse TrainingService::DeleteJob(
+    const std::string& db_path,
+    const std::string& job_id) const {
+  ControllerStore store(db_path);
+  store.Initialize();
+  const bool deleted = store.DeleteModelTrainingJob(job_id);
+  return BuildJson(deleted ? 200 : 404, json{{"status", deleted ? "deleted" : "not_found"}});
+}
+
+HttpResponse TrainingService::ReadProgress(
+    const std::string& db_path,
+    const std::string& job_id,
+    const std::string& kind,
+    const HttpRequest& request) const {
+  ControllerStore store(db_path);
+  store.Initialize();
+  const auto job = store.LoadModelTrainingJob(job_id);
+  if (!job.has_value()) {
+    return BuildJson(404, json{{"status", "not_found"}, {"job_id", job_id}});
+  }
+  try {
+    TrainingProgressStore progress_store(job->progress_store_path);
+    progress_store.Open();
+    const auto after = QueryUint64(request, "after", 0);
+    const auto limit = QuerySize(request, "limit", 200);
+    json events = json::array();
+    for (const auto& event : progress_store.Read(kind, after, limit)) {
+      events.push_back(
+          json{{"sequence", event.sequence}, {"kind", event.kind}, {"payload", event.payload}});
+    }
+    return BuildJson(200, json{{"status", "ok"}, {"events", std::move(events)}});
+  } catch (const std::exception& error) {
+    return BuildJson(
+        503,
+        json{{"status", "progress_store_unavailable"}, {"message", error.what()}});
+  }
+}
+
+}  // namespace naim::controller

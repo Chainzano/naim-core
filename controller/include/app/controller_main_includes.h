@@ -88,6 +88,7 @@
 #include "skills/plane_skill_catalog_service.h"
 #include "skills/skills_factory_http_service.h"
 #include "skills/skills_factory_service.h"
+#include "training/training_service.h"
 #include "read_model/state_aggregate_loader.h"
 #include "host/host_registry_service.h"
 #include "interaction/interaction_service.h"

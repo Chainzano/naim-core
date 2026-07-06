@@ -24,6 +24,7 @@ int ServeControllerHttp(
     HostdHttpService& hostd_http_service,
     BundleHttpService& bundle_http_service,
     ModelLibraryHttpService& model_library_http_service,
+    TrainingService& training_service,
     KnowledgeVaultHttpService& knowledge_vault_http_service,
     PlaneHttpService& plane_http_service,
     SkillsFactoryHttpService& skills_factory_http_service,
@@ -44,6 +45,7 @@ int ServeControllerHttp(
   post_auth_handlers.push_back(std::make_unique<BundleHttpRouteHandler>(bundle_http_service));
   post_auth_handlers.push_back(
       std::make_unique<ModelLibraryHttpRouteHandler>(model_library_http_service));
+  post_auth_handlers.push_back(std::make_unique<TrainingHttpRouteHandler>(training_service));
   post_auth_handlers.push_back(
       std::make_unique<KnowledgeVaultHttpRouteHandler>(knowledge_vault_http_service));
   post_auth_handlers.push_back(std::make_unique<PlaneHttpRouteHandler>(plane_http_service));

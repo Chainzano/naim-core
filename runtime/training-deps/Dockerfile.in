@@ -1,0 +1,47 @@
+# syntax=docker/dockerfile:1.7
+FROM @DOCKER_BASE_IMAGE@
+
+ARG TRAINING_PIP_PACKAGES="torch transformers datasets accelerate peft trl bitsandbytes safetensors"
+ARG TRAINING_PIP_EXTRA_ARGS=
+ARG TRAINING_PIP_RETRIES=20
+ARG TRAINING_PIP_TIMEOUT=180
+ARG TRAINING_PIP_FIND_LINKS=/runtime/training-deps/wheelhouse
+ARG TRAINING_PIP_NO_INDEX=0
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+COPY runtime/training-deps/wheelhouse/ /runtime/training-deps/wheelhouse/
+
+RUN --mount=type=cache,id=naim-training-pip-cache,target=/root/.cache/pip \
+    apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
+      bash \
+      ca-certificates \
+      curl \
+      git \
+      libgomp1 \
+      python3 \
+      python3-pip \
+      python3-venv \
+      tini \
+      @BACK_END_DEPENDS_LIST@ \
+    && pip_args=( \
+      --break-system-packages \
+      --prefer-binary \
+      --retries "${TRAINING_PIP_RETRIES}" \
+      --timeout "${TRAINING_PIP_TIMEOUT}" \
+    ) \
+    && if [[ -d "${TRAINING_PIP_FIND_LINKS}" ]] && compgen -G "${TRAINING_PIP_FIND_LINKS}/*.whl" >/dev/null; then \
+      pip_args+=(--find-links "${TRAINING_PIP_FIND_LINKS}"); \
+      if [[ "${TRAINING_PIP_NO_INDEX}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then \
+        pip_args+=(--no-index); \
+        TRAINING_PIP_EXTRA_ARGS=; \
+      fi; \
+    fi \
+    && python3 -m pip install "${pip_args[@]}" ${TRAINING_PIP_EXTRA_ARGS} ${TRAINING_PIP_PACKAGES} \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
+
+ENTRYPOINT ["/usr/bin/tini", "--"]

@@ -39,6 +39,16 @@ std::optional<HttpResponse> ModelLibraryHttpRouteHandler::TryHandle(
   return service_.HandleRequest(db_path, request);
 }
 
+TrainingHttpRouteHandler::TrainingHttpRouteHandler(TrainingService& service)
+    : service_(service) {}
+
+std::optional<HttpResponse> TrainingHttpRouteHandler::TryHandle(
+    const std::string& db_path,
+    const std::string& default_artifacts_root,
+    const HttpRequest& request) const {
+  return service_.HandleRequest(db_path, default_artifacts_root, request);
+}
+
 KnowledgeVaultHttpRouteHandler::KnowledgeVaultHttpRouteHandler(
     KnowledgeVaultHttpService& service)
     : service_(service) {}

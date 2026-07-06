@@ -7,6 +7,7 @@
 #include "naim/state/event_repository.h"
 #include "naim/state/interaction_repository.h"
 #include "naim/state/model_library_repository.h"
+#include "naim/state/model_training_repository.h"
 #include "naim/state/node_availability_repository.h"
 #include "naim/state/observation_repository.h"
 #include "naim/state/plane_repository.h"
@@ -316,6 +317,28 @@ CREATE TABLE IF NOT EXISTS model_library_download_jobs (
     bytes_done INTEGER NOT NULL DEFAULT 0,
     part_count INTEGER NOT NULL DEFAULT 0,
     keep_base_gguf INTEGER NOT NULL DEFAULT 1,
+    error_message TEXT NOT NULL DEFAULT '',
+    hidden INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS model_training_jobs (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL DEFAULT 'queued',
+    phase TEXT NOT NULL DEFAULT 'queued',
+    method TEXT NOT NULL DEFAULT 'sft_lora',
+    runner_profile TEXT NOT NULL DEFAULT 'hf-trl-sft',
+    model_id TEXT NOT NULL DEFAULT '',
+    base_model_path TEXT NOT NULL DEFAULT '',
+    dataset_source TEXT NOT NULL DEFAULT '',
+    dataset_format TEXT NOT NULL DEFAULT '',
+    node_name TEXT NOT NULL DEFAULT '',
+    output_root TEXT NOT NULL DEFAULT '',
+    output_name TEXT NOT NULL DEFAULT '',
+    adapter_artifact_path TEXT NOT NULL DEFAULT '',
+    progress_store_path TEXT NOT NULL DEFAULT '',
+    training_config_json TEXT NOT NULL DEFAULT '{}',
     error_message TEXT NOT NULL DEFAULT '',
     hidden INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1228,6 +1251,20 @@ std::vector<ModelLibraryDownloadJobRecord> ControllerStore::LoadModelLibraryDown
       .LoadModelLibraryDownloadJobs(status);
 }
 
+void ControllerStore::UpsertModelTrainingJob(const ModelTrainingJobRecord& job) {
+  ModelTrainingRepository(AsSqlite(db_)).UpsertModelTrainingJob(job);
+}
+
+std::optional<ModelTrainingJobRecord> ControllerStore::LoadModelTrainingJob(
+    const std::string& job_id) const {
+  return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingJob(job_id);
+}
+
+std::vector<ModelTrainingJobRecord> ControllerStore::LoadModelTrainingJobs(
+    const std::optional<std::string>& status) const {
+  return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingJobs(status);
+}
+
 void ControllerStore::UpsertSkillsFactorySkill(const SkillsFactorySkillRecord& skill) {
   SkillsFactoryRepository(AsSqlite(db_)).UpsertSkillsFactorySkill(skill);
 }
@@ -1389,6 +1426,10 @@ bool ControllerStore::DeleteControllerSetting(const std::string& setting_key) {
 bool ControllerStore::DeleteModelLibraryDownloadJob(const std::string& job_id) {
   return ModelLibraryRepository(AsSqlite(db_))
       .DeleteModelLibraryDownloadJob(job_id);
+}
+
+bool ControllerStore::DeleteModelTrainingJob(const std::string& job_id) {
+  return ModelTrainingRepository(AsSqlite(db_)).DeleteModelTrainingJob(job_id);
 }
 
 bool ControllerStore::UpdatePlaneState(

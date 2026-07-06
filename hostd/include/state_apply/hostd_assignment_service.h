@@ -71,6 +71,11 @@ class IHostdAssignmentSupport {
       const std::string& node_name,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const = 0;
+  virtual void RunModelTrainingJob(
+      const nlohmann::json& payload,
+      const std::string& node_name,
+      HostdBackend* backend,
+      const std::optional<int>& assignment_id) const = 0;
   virtual void ReadModelArtifactChunk(
       const nlohmann::json& payload,
       const std::string& node_name,

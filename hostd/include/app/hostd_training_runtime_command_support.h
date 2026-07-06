@@ -1,0 +1,23 @@
+#pragma once
+
+#include <filesystem>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "app/hostd_command_support.h"
+
+namespace naim::hostd {
+
+class HostdTrainingRuntimeCommandSupport final {
+ public:
+  static void ValidatePayload(const nlohmann::json& payload);
+  static std::string ResolveTrainingImage(const nlohmann::json& payload);
+  static std::string BuildDockerRunCommand(
+      const HostdCommandSupport& command_support,
+      const nlohmann::json& payload,
+      const std::filesystem::path& job_file,
+      const std::string& image);
+};
+
+}  // namespace naim::hostd

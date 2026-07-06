@@ -47,6 +47,7 @@ int runtime_status_tests();
 int plane_skills_service_tests();
 int skills_factory_service_tests();
 int telemetry_live_store_tests();
+int training_service_tests();
 int hostd_bootstrap_active_model_support_tests();
 int hostd_bootstrap_model_artifact_support_tests();
 int hostd_bootstrap_model_support_factory_tests();
@@ -62,6 +63,7 @@ int hostd_local_state_support_tests();
 int hostd_post_deploy_support_tests();
 int hostd_reporting_support_tests();
 int hostd_runtime_http_proxy_tests();
+int hostd_training_runtime_command_support_tests();
 int hostd_self_update_support_tests();
 int http_hostd_backend_tests();
 int hostd_cli_request_resolution_support_tests();
@@ -80,6 +82,8 @@ int main(int argc, char** argv) {
   try {
     const std::map<std::string, int (*)()> named_tests = {
         {"knowledge_vault_service_tests", knowledge_vault_service_tests},
+        {"training_service_tests", training_service_tests},
+        {"hostd_training_runtime_command_support_tests", hostd_training_runtime_command_support_tests},
     };
     if (argc > 1) {
       const auto test = named_tests.find(argv[1]);
@@ -135,6 +139,7 @@ int main(int argc, char** argv) {
     plane_skills_service_tests();
     skills_factory_service_tests();
     telemetry_live_store_tests();
+    training_service_tests();
     hostd_bootstrap_active_model_support_tests();
     hostd_bootstrap_model_artifact_support_tests();
     hostd_bootstrap_model_support_factory_tests();
@@ -150,6 +155,7 @@ int main(int argc, char** argv) {
     hostd_post_deploy_support_tests();
     hostd_reporting_support_tests();
     hostd_runtime_http_proxy_tests();
+    hostd_training_runtime_command_support_tests();
     hostd_self_update_support_tests();
     http_hostd_backend_tests();
     hostd_cli_request_resolution_support_tests();

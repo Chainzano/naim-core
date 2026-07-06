@@ -90,6 +90,10 @@ ModelLibraryHttpService CreateModelLibraryHttpService(
       model_library_service);
 }
 
+TrainingService CreateTrainingService() {
+  return ControllerHttpComponentFactory().CreateTrainingService();
+}
+
 PlaneHttpService CreatePlaneHttpService() {
   return ControllerPlaneComponentFactory().CreatePlaneHttpService();
 }
