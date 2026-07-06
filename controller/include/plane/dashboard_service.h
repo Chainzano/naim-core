@@ -95,6 +95,9 @@ class DashboardService {
     std::function<std::string(const std::optional<long long>&, int)> health_from_age;
     std::function<std::optional<naim::RuntimeStatus>(const naim::HostObservation&)>
         parse_runtime_status;
+    std::function<std::vector<naim::RuntimeProcessStatus>(
+        const naim::HostObservation&)>
+        parse_instance_runtime_statuses;
     std::function<std::optional<naim::GpuTelemetrySnapshot>(const naim::HostObservation&)>
         parse_gpu_telemetry;
   };
@@ -184,6 +187,8 @@ class DashboardService {
           const std::string&)>& resolve_node_availability,
       const std::function<std::optional<naim::RuntimeStatus>(
           const naim::HostObservation&)>& parse_runtime_status,
+      const std::function<std::vector<naim::RuntimeProcessStatus>(
+          const naim::HostObservation&)>& parse_instance_runtime_statuses,
       const std::function<std::optional<naim::GpuTelemetrySnapshot>(
           const naim::HostObservation&)>& parse_gpu_telemetry);
 

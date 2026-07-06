@@ -280,6 +280,9 @@ const DashboardService& ControllerPlaneComponentFactory::DashboardServiceInstanc
             return runtime_support_service->ParseRuntimeStatus(observation);
           },
           [runtime_support_service](const naim::HostObservation& observation) {
+            return runtime_support_service->ParseInstanceRuntimeStatuses(observation);
+          },
+          [runtime_support_service](const naim::HostObservation& observation) {
             return runtime_support_service->ParseGpuTelemetry(observation);
           },
       });

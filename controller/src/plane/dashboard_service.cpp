@@ -4,6 +4,7 @@
 #include "app/controller_time_support.h"
 #include "http/controller_http_transport.h"
 #include "infra/controller_runtime_support_service.h"
+#include "interaction/interaction_runtime_support_service.h"
 #include "plane/plane_dashboard_skills_summary_service.h"
 #include "plane/plane_placement_payload_builder.h"
 #include "read_model/state_aggregate_loader.h"
@@ -366,6 +367,28 @@ std::optional<naim::RuntimeStatus> SelectPlaneRuntimeStatus(
   return runtime_status;
 }
 
+std::optional<naim::RuntimeStatus> ResolveDashboardRuntimeStatus(
+    const naim::DesiredState& desired_state,
+    const naim::HostObservation& observation,
+    const std::optional<std::string>& plane_name,
+    const std::function<std::optional<naim::RuntimeStatus>(
+        const naim::HostObservation&)>& parse_runtime_status,
+    const std::function<std::vector<naim::RuntimeProcessStatus>(
+        const naim::HostObservation&)>& parse_instance_runtime_statuses) {
+  const auto node_runtime =
+      SelectPlaneRuntimeStatus(parse_runtime_status(observation), plane_name);
+  if (node_runtime.has_value()) {
+    return node_runtime;
+  }
+  if (!plane_name.has_value() || desired_state.plane_name != *plane_name) {
+    return std::nullopt;
+  }
+  return InteractionRuntimeSupportService().BuildPlaneScopedRuntimeStatus(
+      desired_state,
+      observation,
+      parse_instance_runtime_statuses);
+}
+
 json BuildControllerSelfServicePayload() {
   const ControllerRuntimeSupportService runtime_support_service;
   const std::string checked_at = runtime_support_service.UtcNowSqlTimestamp();
@@ -716,6 +739,7 @@ nlohmann::json DashboardService::BuildPayload(
       !deps_.heartbeat_age_seconds ||
       !deps_.health_from_age ||
       !deps_.parse_runtime_status ||
+      !deps_.parse_instance_runtime_statuses ||
       !deps_.parse_gpu_telemetry) {
     throw std::runtime_error("dashboard service dependencies are not configured");
   }
@@ -848,6 +872,7 @@ nlohmann::json DashboardService::BuildPayload(
       deps_.health_from_age,
       deps_.resolve_node_availability,
       deps_.parse_runtime_status,
+      deps_.parse_instance_runtime_statuses,
       deps_.parse_gpu_telemetry);
   payload["nodes"] = nodes_payload.items;
   payload["runtime"] = BuildRuntimePayload(
@@ -1245,6 +1270,8 @@ DashboardService::NodesPayload DashboardService::BuildNodesPayload(
         const std::string&)>& resolve_node_availability,
     const std::function<std::optional<naim::RuntimeStatus>(
         const naim::HostObservation&)>& parse_runtime_status,
+    const std::function<std::vector<naim::RuntimeProcessStatus>(
+        const naim::HostObservation&)>& parse_instance_runtime_statuses,
     const std::function<std::optional<naim::GpuTelemetrySnapshot>(
         const naim::HostObservation&)>& parse_gpu_telemetry) {
   NodesPayload payload;
@@ -1283,8 +1310,12 @@ DashboardService::NodesPayload DashboardService::BuildNodesPayload(
         observation_it->second.applied_generation.has_value()
             ? json(*observation_it->second.applied_generation)
             : json(nullptr);
-    if (const auto runtime_status = SelectPlaneRuntimeStatus(
-            parse_runtime_status(observation_it->second), plane_name);
+    if (const auto runtime_status = ResolveDashboardRuntimeStatus(
+            desired_state,
+            observation_it->second,
+            plane_name,
+            parse_runtime_status,
+            parse_instance_runtime_statuses);
         runtime_status.has_value()) {
       item["runtime_launch_ready"] = runtime_status->launch_ready;
       item["runtime_phase"] =

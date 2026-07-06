@@ -300,6 +300,9 @@ naim::controller::DashboardService MakeDashboardService() {
         return runtime_support_service.ParseRuntimeStatus(observation);
       },
       [&](const naim::HostObservation& observation) {
+        return runtime_support_service.ParseInstanceRuntimeStatuses(observation);
+      },
+      [&](const naim::HostObservation& observation) {
         return runtime_support_service.ParseGpuTelemetry(observation);
       },
     });
@@ -738,6 +741,9 @@ void TestRuntimePayloadIncludesKvCacheBytes() {
     [&](const naim::HostObservation& value) {
       return runtime_support_service.ParseRuntimeStatus(value);
     },
+    [&](const naim::HostObservation& value) {
+      return runtime_support_service.ParseInstanceRuntimeStatuses(value);
+    },
     [](const naim::HostObservation&) -> std::optional<naim::GpuTelemetrySnapshot> {
       return std::nullopt;
     });
@@ -829,6 +835,9 @@ void TestPlaneScopedNodesIgnoreForeignRuntimeStatus() {
     [&](const naim::HostObservation& value) {
       return runtime_support_service.ParseRuntimeStatus(value);
     },
+    [&](const naim::HostObservation& value) {
+      return runtime_support_service.ParseInstanceRuntimeStatuses(value);
+    },
     [](const naim::HostObservation&) -> std::optional<naim::GpuTelemetrySnapshot> {
       return std::nullopt;
     });
@@ -842,6 +851,120 @@ void TestPlaneScopedNodesIgnoreForeignRuntimeStatus() {
     "foreign runtime status must not be exposed in plane-scoped node payload");
 
   std::cout << "ok: plane-scoped-nodes-ignore-foreign-runtime-status" << '\n';
+}
+
+void TestPlaneScopedNodesBuildRuntimeFromInstanceStatuses() {
+  const naim::controller::ControllerRuntimeSupportService runtime_support_service;
+  const std::string now = runtime_support_service.UtcNowSqlTimestamp();
+
+  naim::NodeInventory node;
+  node.name = "node-a";
+  node.gpu_devices = {"0"};
+
+  naim::DesiredState desired_state;
+  desired_state.plane_name = "maglev";
+  desired_state.nodes.push_back(node);
+  desired_state.gateway.listen_port = 8010;
+  desired_state.inference.runtime_engine = "llama.cpp";
+  desired_state.inference.distributed_backend = "llama_rpc";
+  desired_state.turboquant = naim::TurboQuantFeatureSpec{
+    true,
+    std::string("turbo4"),
+    std::string("turbo4"),
+  };
+  naim::InstanceSpec infer_instance;
+  infer_instance.name = "infer-maglev";
+  infer_instance.role = naim::InstanceRole::Infer;
+  infer_instance.plane_name = desired_state.plane_name;
+  infer_instance.node_name = node.name;
+  desired_state.instances.push_back(infer_instance);
+
+  naim::HostObservation observation;
+  observation.node_name = node.name;
+  observation.status = naim::HostObservationStatus::Applied;
+  observation.heartbeat_at = now;
+
+  naim::RuntimeStatus foreign_runtime_status;
+  foreign_runtime_status.plane_name = "lt-cypher-ai";
+  foreign_runtime_status.instance_name = "infer-lt-cypher-ai";
+  foreign_runtime_status.runtime_backend = "llama-rpc-head";
+  foreign_runtime_status.runtime_phase = "running";
+  foreign_runtime_status.launch_ready = true;
+  foreign_runtime_status.turboquant_enabled = false;
+  observation.runtime_status_json =
+    naim::SerializeRuntimeStatusJson(foreign_runtime_status);
+
+  naim::RuntimeProcessStatus infer_status;
+  infer_status.instance_name = infer_instance.name;
+  infer_status.instance_role = "infer";
+  infer_status.node_name = node.name;
+  infer_status.model_path = "/models/qwen";
+  infer_status.gpu_device = "0";
+  infer_status.runtime_phase = "running";
+  infer_status.started_at = now;
+  infer_status.last_activity_at = now;
+  infer_status.runtime_pid = 101;
+  infer_status.engine_pid = 202;
+  infer_status.ready = true;
+  infer_status.plane_name = desired_state.plane_name;
+  observation.instance_runtime_json =
+    naim::SerializeRuntimeStatusListJson({infer_status});
+
+  std::map<std::string, naim::NodeInventory> dashboard_nodes;
+  dashboard_nodes.emplace(node.name, node);
+  std::map<std::string, naim::HostObservation> observation_by_node;
+  observation_by_node.emplace(observation.node_name, observation);
+  const std::map<std::string, naim::NodeAvailabilityOverride> availability_override_map;
+
+  const auto nodes_payload = naim::controller::DashboardService::BuildNodesPayload(
+    dashboard_nodes,
+    observation_by_node,
+    availability_override_map,
+    desired_state,
+    {},
+    desired_state.plane_name,
+    std::string("running"),
+    1,
+    300,
+    [&](const std::string& heartbeat_at) {
+      return runtime_support_service.HeartbeatAgeSeconds(heartbeat_at);
+    },
+    [&](const std::optional<long long>& age_seconds, int stale_after_seconds) {
+      return runtime_support_service.HealthFromAge(age_seconds, stale_after_seconds);
+    },
+    [&](const std::map<std::string, naim::NodeAvailabilityOverride>& overrides,
+        const std::string& node_name) {
+      return runtime_support_service.ResolveNodeAvailability(overrides, node_name);
+    },
+    [&](const naim::HostObservation& value) {
+      return runtime_support_service.ParseRuntimeStatus(value);
+    },
+    [&](const naim::HostObservation& value) {
+      return runtime_support_service.ParseInstanceRuntimeStatuses(value);
+    },
+    [](const naim::HostObservation&) -> std::optional<naim::GpuTelemetrySnapshot> {
+      return std::nullopt;
+    });
+
+  Expect(nodes_payload.items.size() == 1, "expected a single node payload item");
+  Expect(nodes_payload.ready_nodes == 1,
+         "selected plane instance runtime should mark node ready");
+  Expect(nodes_payload.items.at(0).at("runtime_launch_ready").get<bool>(),
+         "selected plane runtime_launch_ready should come from instance runtime");
+  Expect(nodes_payload.items.at(0).at("turboquant_enabled").get<bool>(),
+         "selected plane turboquant flag should come from desired runtime status");
+  Expect(nodes_payload.items.at(0).at("active_cache_type_k").get<std::string>() == "turbo4",
+         "selected plane cache type K should come from desired runtime status");
+  Expect(nodes_payload.items.at(0).at("active_cache_type_v").get<std::string>() == "turbo4",
+         "selected plane cache type V should come from desired runtime status");
+  Expect(nodes_payload.turboquant_enabled,
+         "nodes payload should aggregate selected plane turboquant flag");
+  Expect(nodes_payload.active_cache_type_k == "turbo4",
+         "nodes payload should aggregate selected plane cache type K");
+  Expect(nodes_payload.active_cache_type_v == "turbo4",
+         "nodes payload should aggregate selected plane cache type V");
+
+  std::cout << "ok: plane-scoped-nodes-build-runtime-from-instance-statuses" << '\n';
 }
 
 void TestPlanePayloadExposesExecutionNodeTargets() {
@@ -1084,6 +1207,7 @@ int dashboard_service_tests() {
   TestDashboardPrunesExpiredPeerLinks();
   TestRuntimePayloadIncludesKvCacheBytes();
   TestPlaneScopedNodesIgnoreForeignRuntimeStatus();
+  TestPlaneScopedNodesBuildRuntimeFromInstanceStatuses();
   TestPlanePayloadExposesExecutionNodeTargets();
   TestPlanePayloadExposesLegacyCompatibilityMode();
   TestDashboardDoesNotApplyGenerationFromForeignObservation();
