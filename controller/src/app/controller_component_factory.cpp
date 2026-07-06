@@ -61,6 +61,10 @@ ModelLibraryHttpService ControllerComponentFactory::CreateModelLibraryHttpServic
   return component_factory_support::CreateModelLibraryHttpService(model_library_service);
 }
 
+TrainingService ControllerComponentFactory::CreateTrainingService() const {
+  return component_factory_support::CreateTrainingService();
+}
+
 PlaneHttpService ControllerComponentFactory::CreatePlaneHttpService() const {
   return component_factory_support::CreatePlaneHttpService();
 }

@@ -15,6 +15,7 @@
 #include "read_model/read_model_http_service.h"
 #include "scheduler/scheduler_http_service.h"
 #include "skills/skills_factory_http_service.h"
+#include "training/training_service.h"
 
 namespace naim::controller {
 
@@ -64,6 +65,18 @@ class ModelLibraryHttpRouteHandler final : public IControllerHttpRouteHandler {
 
  private:
   ModelLibraryHttpService& service_;
+};
+
+class TrainingHttpRouteHandler final : public IControllerHttpRouteHandler {
+ public:
+  explicit TrainingHttpRouteHandler(TrainingService& service);
+  std::optional<HttpResponse> TryHandle(
+      const std::string& db_path,
+      const std::string& default_artifacts_root,
+      const HttpRequest& request) const override;
+
+ private:
+  TrainingService& service_;
 };
 
 class KnowledgeVaultHttpRouteHandler final : public IControllerHttpRouteHandler {

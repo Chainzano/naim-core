@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+import argparse
+import inspect
+import json
+import os
+import time
+from pathlib import Path
+
+
+def load_job(path: Path) -> dict:
+    with path.open("r", encoding="utf-8") as handle:
+        payload = json.load(handle)
+    if not isinstance(payload, dict):
+        raise ValueError("training job file must contain a JSON object")
+    return payload
+
+
+def write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+        handle.write("\n")
+
+
+def append_jsonl(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+def is_dry_run(job: dict) -> bool:
+    config = job.get("training_config") if isinstance(job.get("training_config"), dict) else {}
+    value = os.environ.get("NAIM_TRAINING_DRY_RUN", "")
+    if value.lower() in {"1", "true", "yes", "on"}:
+        return True
+    return bool(config.get("dry_run", False))
+
+
+def job_output_root(job: dict) -> Path:
+    value = job.get("output_root") or os.environ.get("NAIM_TRAINING_OUTPUT_ROOT")
+    if not value:
+        raise ValueError("training job is missing output_root")
+    return Path(value)
+
+
+def build_model_load_kwargs(job: dict, config: dict, quantization_config_factory=None) -> dict:
+    kwargs = {
+        "trust_remote_code": True,
+        "device_map": config.get("device_map", "auto"),
+    }
+    if job.get("method") != "sft_qlora":
+        return kwargs
+    if quantization_config_factory is None:
+        raise RuntimeError("sft_qlora requires transformers BitsAndBytesConfig")
+    kwargs["quantization_config"] = quantization_config_factory(load_in_4bit=True)
+    return kwargs
+
+
+def resolve_dataset_format(dataset_format: str) -> str:
+    if dataset_format == "chat_messages":
+        return "json"
+    return dataset_format or "json"
+
+
+def format_chat_messages(messages, tokenizer=None) -> str:
+    if not isinstance(messages, list):
+        raise ValueError("chat_messages dataset row must contain a messages list")
+    normalized = []
+    for item in messages:
+        if not isinstance(item, dict):
+            raise ValueError("chat_messages entries must be objects")
+        role = str(item.get("role") or "user").strip() or "user"
+        content = str(item.get("content") or "").strip()
+        if content:
+            normalized.append({"role": role, "content": content})
+    if not normalized:
+        raise ValueError("chat_messages dataset row has no non-empty message content")
+    if tokenizer is not None and hasattr(tokenizer, "apply_chat_template"):
+        try:
+            rendered = tokenizer.apply_chat_template(
+                normalized,
+                tokenize=False,
+                add_generation_prompt=False,
+            )
+            if isinstance(rendered, str) and rendered.strip():
+                return rendered
+        except Exception:
+            pass
+    return "\n".join(f"{entry['role'].title()}: {entry['content']}" for entry in normalized)
+
+
+def normalize_chat_dataset_if_needed(dataset, job: dict, config: dict, tokenizer):
+    if (job.get("dataset_format") or config.get("dataset_format")) != "chat_messages":
+        return dataset, config.get("dataset_text_field", "text")
+    messages_field = config.get("messages_field", "messages")
+    dataset_text_field = config.get("dataset_text_field", "text")
+    if dataset_text_field == messages_field:
+        dataset_text_field = "_naim_training_text"
+
+    def render_row(row):
+        return {
+            dataset_text_field: format_chat_messages(row.get(messages_field), tokenizer),
+        }
+
+    remove_columns = [messages_field] if messages_field in dataset.column_names else None
+    return dataset.map(render_row, remove_columns=remove_columns), dataset_text_field
+
+
+def run_dry_job(job: dict) -> None:
+    output_root = job_output_root(job)
+    adapter_root = Path(job.get("adapter_artifact_path") or output_root / "adapter")
+    metrics_path = output_root / "metrics.jsonl"
+    logs_path = output_root / "logs.jsonl"
+    adapter_root.mkdir(parents=True, exist_ok=True)
+    for step in range(1, 4):
+        append_jsonl(
+            metrics_path,
+            {
+                "step": step,
+                "loss": round(1.0 / step, 4),
+                "progress_percent": step * 30,
+                "ts": int(time.time()),
+            },
+        )
+        append_jsonl(
+            logs_path,
+            {
+                "level": "info",
+                "message": f"dry-run training step {step}/3",
+                "ts": int(time.time()),
+            },
+        )
+        time.sleep(0.05)
+    write_json(
+        adapter_root / "adapter_config.json",
+        {
+            "job_id": job.get("job_id"),
+            "base_model_path": job.get("base_model_path"),
+            "method": job.get("method", "sft_lora"),
+            "dry_run": True,
+        },
+    )
+    write_json(
+        output_root / "training-report.json",
+        {
+            "status": "completed",
+            "job_id": job.get("job_id"),
+            "adapter_artifact_path": str(adapter_root),
+            "dry_run": True,
+        },
+    )
+
+
+def run_trl_sft(job: dict) -> None:
+    try:
+        from datasets import load_dataset
+        from peft import LoraConfig
+        from transformers import AutoModelForCausalLM, AutoTokenizer, TrainingArguments
+        try:
+            from transformers import BitsAndBytesConfig
+        except Exception:
+            BitsAndBytesConfig = None
+        from trl import SFTTrainer
+        try:
+            from trl import SFTConfig
+        except Exception:
+            SFTConfig = None
+    except Exception as error:
+        raise RuntimeError(
+            "training runtime dependencies are unavailable; rebuild naim/training-python-deps"
+        ) from error
+
+    output_root = job_output_root(job)
+    adapter_root = Path(job.get("adapter_artifact_path") or output_root / "adapter")
+    config = job.get("training_config") if isinstance(job.get("training_config"), dict) else {}
+    base_model_path = job.get("base_model_path")
+    dataset_source = job.get("dataset_source")
+    if not base_model_path:
+        raise ValueError("training job is missing base_model_path")
+    if not dataset_source:
+        raise ValueError("training job is missing dataset_source")
+
+    dataset_format = resolve_dataset_format(
+        job.get("dataset_format") or config.get("dataset_format") or "json"
+    )
+    dataset_split = config.get("dataset_split", "train")
+    dataset = load_dataset(dataset_format, data_files=dataset_source, split=dataset_split)
+
+    tokenizer = AutoTokenizer.from_pretrained(base_model_path, trust_remote_code=True)
+    if tokenizer.pad_token is None:
+        tokenizer.pad_token = tokenizer.eos_token
+    dataset, dataset_text_field = normalize_chat_dataset_if_needed(dataset, job, config, tokenizer)
+    model = AutoModelForCausalLM.from_pretrained(
+        base_model_path,
+        **build_model_load_kwargs(job, config, BitsAndBytesConfig),
+    )
+    peft_config = LoraConfig(
+        r=int(config.get("lora_r", 16)),
+        lora_alpha=int(config.get("lora_alpha", 32)),
+        lora_dropout=float(config.get("lora_dropout", 0.05)),
+        bias="none",
+        task_type="CAUSAL_LM",
+    )
+    training_arg_values = {
+        "output_dir": str(output_root),
+        "per_device_train_batch_size": int(config.get("per_device_train_batch_size", 1)),
+        "gradient_accumulation_steps": int(config.get("gradient_accumulation_steps", 8)),
+        "learning_rate": float(config.get("learning_rate", 2e-4)),
+        "num_train_epochs": float(config.get("num_train_epochs", 1)),
+        "logging_steps": int(config.get("logging_steps", 1)),
+        "save_steps": int(config.get("save_steps", 100)),
+        "save_total_limit": int(config.get("save_total_limit", 2)),
+        "report_to": [],
+    }
+    max_seq_length = int(config.get("max_seq_length", 2048))
+    if SFTConfig is not None:
+        sft_config_params = inspect.signature(SFTConfig.__init__).parameters
+        if "dataset_text_field" in sft_config_params:
+            training_arg_values["dataset_text_field"] = dataset_text_field
+        if "max_seq_length" in sft_config_params:
+            training_arg_values["max_seq_length"] = max_seq_length
+        elif "max_length" in sft_config_params:
+            training_arg_values["max_length"] = max_seq_length
+        training_args = SFTConfig(
+            **{
+                key: value
+                for key, value in training_arg_values.items()
+                if key in sft_config_params
+            }
+        )
+    else:
+        training_args = TrainingArguments(**training_arg_values)
+
+    trainer_params = inspect.signature(SFTTrainer.__init__).parameters
+    trainer_args = {
+        "model": model,
+        "args": training_args,
+        "train_dataset": dataset,
+        "peft_config": peft_config,
+    }
+    if "tokenizer" in trainer_params:
+        trainer_args["tokenizer"] = tokenizer
+    elif "processing_class" in trainer_params:
+        trainer_args["processing_class"] = tokenizer
+    if "dataset_text_field" in trainer_params:
+        trainer_args["dataset_text_field"] = dataset_text_field
+    if "max_seq_length" in trainer_params:
+        trainer_args["max_seq_length"] = max_seq_length
+    trainer = SFTTrainer(**trainer_args)
+    trainer.train(resume_from_checkpoint=config.get("resume_from_checkpoint"))
+    trainer.model.save_pretrained(adapter_root)
+    tokenizer.save_pretrained(adapter_root)
+    write_json(
+        output_root / "training-report.json",
+        {
+            "status": "completed",
+            "job_id": job.get("job_id"),
+            "adapter_artifact_path": str(adapter_root),
+            "dry_run": False,
+        },
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run a NAIM model training job")
+    parser.add_argument("--job-file", required=True)
+    args = parser.parse_args()
+
+    job = load_job(Path(args.job_file))
+    output_root = job_output_root(job)
+    append_jsonl(
+        output_root / "logs.jsonl",
+        {
+            "level": "info",
+            "message": "training runner started",
+            "job_id": job.get("job_id"),
+            "ts": int(time.time()),
+        },
+    )
+    if is_dry_run(job):
+        run_dry_job(job)
+    else:
+        run_trl_sft(job)
+    append_jsonl(
+        output_root / "logs.jsonl",
+        {
+            "level": "info",
+            "message": "training runner completed",
+            "job_id": job.get("job_id"),
+            "ts": int(time.time()),
+        },
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

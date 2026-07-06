@@ -123,6 +123,8 @@ maglev_service_tag="${13:-naim/maglev-service:dev}"
 vllm_tag="${14:-naim/vllm-runtime:dev}"
 vllm_deps_tag="${15:-naim/vllm-python-deps:dev}"
 voice_maker_deps_tag="${16:-naim/voice-maker-python-deps:dev}"
+training_tag="${17:-naim/training-runtime:dev}"
+training_deps_tag="${18:-naim/training-python-deps:dev}"
 
 "${script_dir}/build-target.sh" "${runtime_target_os}" "${runtime_target_arch}" "${runtime_build_type}"
 
@@ -253,6 +255,36 @@ prepare_voice_maker_wheelhouse_context() {
   fi
   voice_maker_wheelhouse_context_ready="yes"
   echo "Voice Maker wheelhouse context=${target_dir}"
+}
+
+training_wheelhouse_context_ready="no"
+prepare_training_wheelhouse_context() {
+  local source_dir="${NAIM_TRAINING_WHEELHOUSE:-}"
+  local target_dir="${image_context}/runtime/training-deps/wheelhouse"
+
+  training_wheelhouse_context_ready="no"
+  rm -rf "${target_dir}"
+  mkdir -p "${target_dir}"
+
+  if [[ -z "${source_dir}" ]]; then
+    return 0
+  fi
+  if [[ ! -d "${source_dir}" ]]; then
+    echo "warning: Training wheelhouse directory does not exist, falling back to pip index: ${source_dir}" >&2
+    return 0
+  fi
+  if ! find "${source_dir}" -maxdepth 1 -name '*.whl' -print -quit | grep -q .; then
+    echo "warning: Training wheelhouse has no wheels, falling back to pip index: ${source_dir}" >&2
+    return 0
+  fi
+
+  if cp -al "${source_dir}/." "${target_dir}/" 2>/dev/null; then
+    :
+  else
+    cp -a "${source_dir}/." "${target_dir}/"
+  fi
+  training_wheelhouse_context_ready="yes"
+  echo "Training wheelhouse context=${target_dir}"
 }
 
 image_ref_looks_remote() {
@@ -431,6 +463,68 @@ build_voice_maker_deps_image() {
     "${image_context}"
 }
 
+try_pull_existing_training_deps_image() {
+  local ref="$1"
+  local source_ref=""
+
+  if [[ "${NAIM_TRAINING_DEPS_REFRESH:-0}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
+    return 1
+  fi
+  if "${docker_cmd[@]}" image inspect "${ref}" >/dev/null 2>&1; then
+    echo "using local Training dependency image ${ref}"
+    return 0
+  fi
+  source_ref="${NAIM_TRAINING_DEPS_SOURCE_IMAGE:-}"
+  if [[ -z "${source_ref}" ]]; then
+    source_ref="$(manifest_dependency_image_ref "training-python-deps" || true)"
+  fi
+  if try_use_dependency_source_image "${ref}" "${source_ref}" "Training"; then
+    return 0
+  fi
+  if ! image_ref_looks_remote "${ref}"; then
+    return 1
+  fi
+  if ! "${docker_cmd[@]}" manifest inspect "${ref}" >/dev/null 2>&1; then
+    return 1
+  fi
+
+  echo "using existing Training dependency image ${ref}"
+  "${docker_cmd[@]}" pull "${ref}"
+}
+
+build_training_deps_image() {
+  local -a training_deps_build_args=()
+
+  if [ ! -f "${image_context}/runtime/training-deps/Dockerfile" ]; then
+    return 1
+  fi
+
+  if try_pull_existing_training_deps_image "${training_deps_tag}"; then
+    return 0
+  fi
+  prepare_training_wheelhouse_context
+
+  if [[ -n "${NAIM_TRAINING_PIP_PACKAGES:-}" ]]; then
+    training_deps_build_args+=(--build-arg "TRAINING_PIP_PACKAGES=${NAIM_TRAINING_PIP_PACKAGES}")
+  fi
+  if [[ "${training_wheelhouse_context_ready}" == "yes" ]]; then
+    training_deps_build_args+=(--build-arg "TRAINING_PIP_FIND_LINKS=/runtime/training-deps/wheelhouse")
+    if [[ "${NAIM_TRAINING_PIP_NO_INDEX:-1}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then
+      training_deps_build_args+=(--build-arg "TRAINING_PIP_NO_INDEX=1")
+    fi
+  fi
+  if [[ -n "${NAIM_TRAINING_PIP_EXTRA_ARGS:-}" ]]; then
+    training_deps_build_args+=(--build-arg "TRAINING_PIP_EXTRA_ARGS=${NAIM_TRAINING_PIP_EXTRA_ARGS}")
+  fi
+
+  echo "building ${training_deps_tag}"
+  "${docker_cmd[@]}" build \
+    -f "${image_context}/runtime/training-deps/Dockerfile" \
+    "${training_deps_build_args[@]}" \
+    -t "${training_deps_tag}" \
+    "${image_context}"
+}
+
 artifact_build_args=(
   --build-arg "NAIM_ARTIFACT_OS=${runtime_target_os}"
   --build-arg "NAIM_ARTIFACT_ARCH=${runtime_target_arch}"
@@ -596,6 +690,21 @@ else
     echo "Skipping ${voice_maker_tag}: Dockerfile not found"
 fi
 
+if [ -f "${image_context}/runtime/training/Dockerfile" ]; then
+    training_build_args=()
+    if build_training_deps_image; then
+      training_build_args+=(--build-arg "TRAINING_DEPS_IMAGE=${training_deps_tag}")
+    fi
+    echo "building ${training_tag}"
+    "${docker_cmd[@]}" build \
+      -f "${image_context}/runtime/training/Dockerfile" \
+      "${training_build_args[@]}" \
+      -t "${training_tag}" \
+      "${image_context}"
+else
+    echo "Skipping ${training_tag}: Dockerfile not found"
+fi
+
 if [ -f "${image_context}/runtime/maglev-service/Dockerfile" ]; then
     echo "building ${maglev_service_tag}"
     "${docker_cmd[@]}" build \
@@ -627,6 +736,8 @@ echo "  interaction=${interaction_tag}"
 echo "  voice_module=${voice_module_tag}"
 echo "  voice_maker=${voice_maker_tag}"
 echo "  voice_maker_deps=${voice_maker_deps_tag}"
+echo "  training=${training_tag}"
+echo "  training_deps=${training_deps_tag}"
 echo "  maglev_service=${maglev_service_tag}"
 if [[ "${skip_web_ui}" != "yes" ]]; then
   echo "  web_ui=${web_ui_tag}"

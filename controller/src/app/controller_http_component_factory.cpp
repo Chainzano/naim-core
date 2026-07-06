@@ -29,6 +29,10 @@ ModelLibraryHttpService ControllerHttpComponentFactory::CreateModelLibraryHttpSe
   return http_service_support::CreateModelLibraryHttpService(model_library_service);
 }
 
+TrainingService ControllerHttpComponentFactory::CreateTrainingService() const {
+  return TrainingService(RequestSupport());
+}
+
 const ControllerRuntimeSupportService&
 ControllerHttpComponentFactory::RuntimeSupportService() const {
   static const ControllerRuntimeSupportService runtime_support_service;

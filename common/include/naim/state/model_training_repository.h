@@ -1,0 +1,30 @@
+#pragma once
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <sqlite3.h>
+
+#include "naim/state/sqlite_store.h"
+
+namespace naim {
+
+class ModelTrainingRepository final {
+ public:
+  explicit ModelTrainingRepository(sqlite3* db);
+
+  void UpsertModelTrainingJob(const ModelTrainingJobRecord& job);
+  std::optional<ModelTrainingJobRecord> LoadModelTrainingJob(
+      const std::string& job_id) const;
+  std::vector<ModelTrainingJobRecord> LoadModelTrainingJobs(
+      const std::optional<std::string>& status = std::nullopt) const;
+  bool DeleteModelTrainingJob(const std::string& job_id);
+
+ private:
+  static ModelTrainingJobRecord ReadModelTrainingJob(sqlite3_stmt* statement);
+
+  sqlite3* db_ = nullptr;
+};
+
+}  // namespace naim

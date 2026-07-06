@@ -21,6 +21,7 @@
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
+#include "training/training_progress_store.h"
 
 using nlohmann::json;
 
@@ -30,6 +31,74 @@ constexpr std::uintmax_t kMaxModelArtifactChunkBytes = 4ULL * 1024ULL * 1024ULL;
 constexpr std::uintmax_t kMaxPeerTransferChunkBytes = 64ULL * 1024ULL * 1024ULL;
 constexpr int kPeerLinkFreshSeconds = 120;
 constexpr int kTransferTicketTtlSeconds = 7200;
+
+std::string AssignmentJobId(const naim::HostAssignment& assignment) {
+  const json payload = json::parse(assignment.desired_state_json, nullptr, false);
+  return payload.is_object() ? payload.value("job_id", std::string{}) : std::string{};
+}
+
+void AppendTrainingProgressIfPossible(
+    const naim::ModelTrainingJobRecord& job,
+    const std::string& kind,
+    const json& payload) {
+  if (job.progress_store_path.empty()) {
+    return;
+  }
+  try {
+    naim::controller::TrainingProgressStore store(job.progress_store_path);
+    store.Open();
+    store.Append(kind, payload);
+  } catch (...) {
+  }
+}
+
+void UpdateTrainingJobFromAssignmentProgress(
+    naim::ControllerStore& store,
+    const naim::HostAssignment& assignment,
+    const json& body) {
+  const std::string job_id = AssignmentJobId(assignment);
+  if (job_id.empty()) {
+    return;
+  }
+  auto job = store.LoadModelTrainingJob(job_id);
+  if (!job.has_value()) {
+    return;
+  }
+  job->status = "running";
+  job->phase = body.value("phase", std::string("running"));
+  job->error_message.clear();
+  job->updated_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+  store.UpsertModelTrainingJob(*job);
+  AppendTrainingProgressIfPossible(
+      *job,
+      body.value("event_kind", std::string("event")),
+      body);
+}
+
+void CompleteTrainingJobFromAssignment(
+    naim::ControllerStore& store,
+    const naim::HostAssignment& assignment,
+    const std::string& status,
+    const std::string& phase,
+    const std::string& error_message) {
+  const std::string job_id = AssignmentJobId(assignment);
+  if (job_id.empty()) {
+    return;
+  }
+  auto job = store.LoadModelTrainingJob(job_id);
+  if (!job.has_value()) {
+    return;
+  }
+  job->status = status;
+  job->phase = phase;
+  job->error_message = error_message;
+  job->updated_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+  store.UpsertModelTrainingJob(*job);
+  AppendTrainingProgressIfPossible(
+      *job,
+      "event",
+      json{{"phase", phase}, {"status", status}, {"message", error_message}});
+}
 
 bool StartsWithPathPrefix(const std::string& path, const std::string& prefix) {
   return path.rfind(prefix, 0) == 0;
@@ -1702,6 +1771,9 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
           }
         }
       }
+      if (assignment->assignment_type == "model-training-run") {
+        UpdateTrainingJobFromAssignmentProgress(context.store(), *assignment, body);
+      }
       return context.EncryptedResponse(
           &host,
           "assignments/" + std::to_string(assignment_id) + "/progress",
@@ -1733,6 +1805,14 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
             context.store().UpsertModelLibraryDownloadJob(*job);
           }
         }
+      }
+      if (updated && assignment->assignment_type == "model-training-run") {
+        CompleteTrainingJobFromAssignment(
+            context.store(),
+            *assignment,
+            "completed",
+            "completed",
+            status_message.empty() ? "training job completed" : status_message);
       }
       if (updated && assignment->assignment_type == "apply-node-state") {
         const auto plane_assignments = context.store().LoadHostAssignments(
@@ -1791,6 +1871,14 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
             context.store().UpsertModelLibraryDownloadJob(*job);
           }
         }
+      }
+      if (updated && assignment->assignment_type == "model-training-run" && !retry) {
+        CompleteTrainingJobFromAssignment(
+            context.store(),
+            *assignment,
+            "failed",
+            "failed",
+            status_message.empty() ? "training job failed" : status_message);
       }
       return context.EncryptedResponse(
           &host,

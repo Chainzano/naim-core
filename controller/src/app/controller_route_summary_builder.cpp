@@ -30,6 +30,20 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
       "/api/v1/model-library/skills-factory-worker",
   });
   AppendRoutes(routes, {
+      "/api/v1/training/presets",
+      "/api/v1/training/preflight",
+      "/api/v1/training/datasets/inspect",
+      "/api/v1/training/datasets/prepare",
+      "/api/v1/training/jobs",
+      "/api/v1/training/jobs/<job_id>",
+      "/api/v1/training/jobs/<job_id>/stop",
+      "/api/v1/training/jobs/<job_id>/resume",
+      "/api/v1/training/jobs/<job_id>/hide",
+      "/api/v1/training/jobs/<job_id>/metrics",
+      "/api/v1/training/jobs/<job_id>/logs",
+      "/api/v1/training/jobs/<job_id>/events",
+  });
+  AppendRoutes(routes, {
       "/api/v1/knowledge-vault/status",
       "/api/v1/knowledge-vault/apply",
       "/api/v1/knowledge-vault/stop",

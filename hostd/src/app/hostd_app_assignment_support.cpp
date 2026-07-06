@@ -9,6 +9,7 @@
 #include <thread>
 #include <vector>
 
+#include "app/hostd_training_runtime_command_support.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::hostd {
@@ -262,6 +263,72 @@ void HostdAppAssignmentSupport::DownloadModelLibraryArtifacts(
       aggregate_prefix += *size;
     }
   }
+}
+
+void HostdAppAssignmentSupport::RunModelTrainingJob(
+    const nlohmann::json& payload,
+    const std::string& node_name,
+    HostdBackend* backend,
+    const std::optional<int>& assignment_id) const {
+  if (backend == nullptr || !assignment_id.has_value()) {
+    throw std::runtime_error("model-training-run requires a controller assignment");
+  }
+  HostdTrainingRuntimeCommandSupport::ValidatePayload(payload);
+  const std::string job_id = payload.value("job_id", std::string{});
+  const std::string output_root = payload.value("output_root", std::string{});
+
+  const std::filesystem::path output_path(output_root);
+  std::filesystem::create_directories(output_path);
+  const std::filesystem::path job_file = output_path / "training-job.json";
+  {
+    std::ofstream out(job_file, std::ios::binary | std::ios::trunc);
+    if (!out.is_open()) {
+      throw std::runtime_error("failed to write training job file: " + job_file.string());
+    }
+    out << payload.dump(2) << "\n";
+  }
+
+  backend->UpdateHostAssignmentProgress(
+      *assignment_id,
+      nlohmann::json{
+          {"phase", "starting"},
+          {"title", "Starting model training"},
+          {"detail", "Hostd is preparing the model training runtime."},
+          {"percent", 5},
+          {"job_id", job_id},
+          {"node_name", node_name},
+          {"output_root", output_root}});
+
+  const std::string image = HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(payload);
+  const std::string command = HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support_, payload, job_file, image);
+
+  backend->UpdateHostAssignmentProgress(
+      *assignment_id,
+      nlohmann::json{
+          {"phase", "running"},
+          {"title", "Training runtime started"},
+          {"detail", "The model training container is running."},
+          {"percent", 20},
+          {"job_id", job_id},
+          {"node_name", node_name},
+          {"image", image}});
+
+  if (!command_support_.RunCommandOk(command)) {
+    throw std::runtime_error("model training runtime failed for job " + job_id);
+  }
+
+  backend->UpdateHostAssignmentProgress(
+      *assignment_id,
+      nlohmann::json{
+          {"phase", "completed"},
+          {"title", "Training completed"},
+          {"detail", "The model training container completed successfully."},
+          {"percent", 100},
+          {"job_id", job_id},
+          {"node_name", node_name},
+          {"output_root", output_root},
+          {"adapter_artifact_path", payload.value("adapter_artifact_path", std::string{})}});
 }
 
 void HostdAppAssignmentSupport::ReadModelArtifactChunk(

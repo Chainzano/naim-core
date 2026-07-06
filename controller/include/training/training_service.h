@@ -1,0 +1,71 @@
+#pragma once
+
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+#include "http/controller_http_types.h"
+#include "http/controller_http_transport.h"
+#include "infra/controller_request_support.h"
+#include "naim/state/sqlite_store.h"
+#include "training/training_progress_store.h"
+
+namespace naim::controller {
+
+class TrainingService final {
+ public:
+  explicit TrainingService(const ControllerRequestSupport& request_support);
+
+  std::optional<HttpResponse> HandleRequest(
+      const std::string& db_path,
+      const std::string& artifacts_root,
+      const HttpRequest& request) const;
+
+ private:
+  HttpResponse BuildJson(
+      int status_code,
+      const nlohmann::json& payload,
+      const std::map<std::string, std::string>& headers = {}) const;
+  nlohmann::json BuildJobPayload(const naim::ModelTrainingJobRecord& job) const;
+  HttpResponse ListPresets() const;
+  HttpResponse PreflightJob(
+      const std::string& artifacts_root,
+      const HttpRequest& request) const;
+  HttpResponse InspectDataset(const HttpRequest& request) const;
+  HttpResponse PrepareDatasetRequest(
+      const std::string& artifacts_root,
+      const HttpRequest& request) const;
+  HttpResponse CreateJob(
+      const std::string& db_path,
+      const std::string& artifacts_root,
+      const HttpRequest& request) const;
+  HttpResponse ListJobs(
+      const std::string& db_path,
+      const HttpRequest& request) const;
+  HttpResponse GetJob(
+      const std::string& db_path,
+      const std::string& job_id) const;
+  HttpResponse UpdateJobStatus(
+      const std::string& db_path,
+      const std::string& job_id,
+      const std::string& status,
+      const std::string& phase) const;
+  HttpResponse HideJob(
+      const std::string& db_path,
+      const std::string& job_id) const;
+  HttpResponse DeleteJob(
+      const std::string& db_path,
+      const std::string& job_id) const;
+  HttpResponse ReadProgress(
+      const std::string& db_path,
+      const std::string& job_id,
+      const std::string& kind,
+      const HttpRequest& request) const;
+
+  const ControllerRequestSupport& request_support_;
+};
+
+}  // namespace naim::controller

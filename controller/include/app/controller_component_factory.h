@@ -23,6 +23,7 @@ class ControllerComponentFactory final {
   ModelLibraryService CreateModelLibraryService() const;
   ModelLibraryHttpService CreateModelLibraryHttpService(
       const ModelLibraryService& model_library_service) const;
+  TrainingService CreateTrainingService() const;
   PlaneHttpService CreatePlaneHttpService() const;
   SkillsFactoryHttpService CreateSkillsFactoryHttpService(
       const std::optional<std::string>& upstream_target = std::nullopt) const;

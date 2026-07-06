@@ -282,6 +282,46 @@ void HostdAssignmentService::ApplyNextAssignment(
           "info");
       return;
     }
+    if (assignment->assignment_type == "model-training-run") {
+      support_.PublishAssignmentProgress(
+          backend.get(),
+          assignment->id,
+          support_.BuildAssignmentProgressPayload(
+              "starting",
+              "Starting model training",
+              "Training node accepted the model training assignment.",
+              5,
+              assignment->plane_name,
+              node_name));
+      support_.RunModelTrainingJob(
+          nlohmann::json::parse(assignment->desired_state_json),
+          node_name,
+          backend.get(),
+          assignment->id);
+      backend->TransitionClaimedHostAssignment(
+          assignment->id,
+          naim::HostAssignmentStatus::Applied,
+          "completed model training job on attempt " +
+              std::to_string(assignment->attempt_count) + "/" +
+              std::to_string(assignment->max_attempts));
+      support_.AppendHostdEvent(
+          *backend,
+          "model-training",
+          "completed",
+          "completed model training job on node " + node_name,
+          nlohmann::json{
+              {"assignment_type", assignment->assignment_type},
+              {"attempt_count", assignment->attempt_count},
+              {"max_attempts", assignment->max_attempts},
+          },
+          assignment->plane_name,
+          node_name,
+          "",
+          assignment->id,
+          std::nullopt,
+          "info");
+      return;
+    }
     if (assignment->assignment_type == "model-artifact-read-chunk") {
       support_.ReadModelArtifactChunk(
           nlohmann::json::parse(assignment->desired_state_json),

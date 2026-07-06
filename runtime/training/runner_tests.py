@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+import importlib.util
+import json
+import os
+import tempfile
+from pathlib import Path
+
+
+def load_runner():
+    runner_path = Path(__file__).with_name("runner.py")
+    spec = importlib.util.spec_from_file_location("naim_training_runner", runner_path)
+    module = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(module)
+    return module
+
+
+def write_json(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_dry_run_contract(runner) -> None:
+    with tempfile.TemporaryDirectory(prefix="naim-training-runner-dry-") as temp:
+        root = Path(temp)
+        output_root = root / "out"
+        job = {
+            "job_id": "runner-dry",
+            "base_model_path": str(root / "model"),
+            "dataset_source": str(root / "train.jsonl"),
+            "output_root": str(output_root),
+            "adapter_artifact_path": str(output_root / "adapter"),
+            "training_config": {"dry_run": True},
+        }
+        write_json(root / "job.json", job)
+        loaded = runner.load_job(root / "job.json")
+        assert runner.is_dry_run(loaded)
+        runner.run_dry_job(loaded)
+        assert (output_root / "adapter" / "adapter_config.json").exists()
+        assert (output_root / "metrics.jsonl").exists()
+        assert (output_root / "logs.jsonl").exists()
+        report = json.loads((output_root / "training-report.json").read_text(encoding="utf-8"))
+        assert report["status"] == "completed"
+        assert report["dry_run"] is True
+
+
+def test_validation_contract(runner) -> None:
+    try:
+        runner.job_output_root({"job_id": "missing-output"})
+    except ValueError as error:
+        assert "output_root" in str(error)
+    else:
+        raise AssertionError("job_output_root should reject jobs without output_root")
+
+
+def test_model_load_kwargs_contract(runner) -> None:
+    lora_kwargs = runner.build_model_load_kwargs(
+        {"method": "sft_lora"},
+        {"device_map": "cpu"},
+    )
+    assert lora_kwargs["trust_remote_code"] is True
+    assert lora_kwargs["device_map"] == "cpu"
+    assert "load_in_4bit" not in lora_kwargs
+    assert "quantization_config" not in lora_kwargs
+
+    qlora_kwargs = runner.build_model_load_kwargs(
+        {"method": "sft_qlora"},
+        {},
+        lambda **kwargs: {"bitsandbytes": kwargs},
+    )
+    assert qlora_kwargs["device_map"] == "auto"
+    assert qlora_kwargs["quantization_config"] == {"bitsandbytes": {"load_in_4bit": True}}
+    assert "load_in_4bit" not in qlora_kwargs
+
+    try:
+        runner.build_model_load_kwargs({"method": "sft_qlora"}, {})
+    except RuntimeError as error:
+        assert "BitsAndBytesConfig" in str(error)
+    else:
+        raise AssertionError("sft_qlora should require BitsAndBytesConfig")
+
+
+def test_dataset_format_contract(runner) -> None:
+    assert runner.resolve_dataset_format("json") == "json"
+    assert runner.resolve_dataset_format("chat_messages") == "json"
+    assert runner.resolve_dataset_format("") == "json"
+
+
+def test_chat_messages_format_contract(runner) -> None:
+    text = runner.format_chat_messages(
+        [
+            {"role": "system", "content": "Answer briefly."},
+            {"role": "user", "content": "What is NAIM?"},
+            {"role": "assistant", "content": "A local AI infrastructure manager."},
+        ]
+    )
+    assert "System: Answer briefly." in text
+    assert "User: What is NAIM?" in text
+    assert "Assistant: A local AI infrastructure manager." in text
+
+    class TemplateTokenizer:
+        def apply_chat_template(self, messages, tokenize=False, add_generation_prompt=False):
+            assert tokenize is False
+            assert add_generation_prompt is False
+            return "<chat>" + "|".join(item["content"] for item in messages)
+
+    templated = runner.format_chat_messages(
+        [{"role": "user", "content": "hello"}],
+        TemplateTokenizer(),
+    )
+    assert templated == "<chat>hello"
+
+    for invalid in (None, [], [{"role": "user", "content": ""}], ["bad"]):
+        try:
+            runner.format_chat_messages(invalid)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid chat_messages row should fail validation")
+
+
+def test_chat_messages_dataset_normalization_contract(runner) -> None:
+    class FakeDataset:
+        column_names = ["messages", "metadata"]
+
+        def __init__(self):
+            self.remove_columns = None
+
+        def map(self, callback, remove_columns=None):
+            self.remove_columns = remove_columns
+            rendered = callback(
+                {
+                    "messages": [
+                        {"role": "user", "content": "hello"},
+                        {"role": "assistant", "content": "hi"},
+                    ],
+                    "metadata": "kept",
+                }
+            )
+            assert rendered["text"] == "User: hello\nAssistant: hi"
+            return self
+
+    dataset = FakeDataset()
+    normalized, text_field = runner.normalize_chat_dataset_if_needed(
+        dataset,
+        {"dataset_format": "chat_messages"},
+        {"messages_field": "messages", "dataset_text_field": "text"},
+        None,
+    )
+    assert normalized is dataset
+    assert text_field == "text"
+    assert dataset.remove_columns == ["messages"]
+
+
+def test_real_sft_contract_if_enabled(runner) -> None:
+    if os.environ.get("NAIM_TRAINING_RUN_REAL_SFT") not in {"1", "true", "TRUE", "yes", "YES"}:
+        return
+    model_path = os.environ.get("NAIM_TRAINING_TEST_MODEL", "sshleifer/tiny-gpt2")
+    dataset_format = os.environ.get("NAIM_TRAINING_TEST_DATASET_FORMAT", "json")
+    with tempfile.TemporaryDirectory(prefix="naim-training-runner-real-") as temp:
+        root = Path(temp)
+        dataset_path = root / "train.jsonl"
+        if dataset_format == "chat_messages":
+            rows = [
+                {
+                    "messages": [
+                        {"role": "system", "content": "You are a concise NAIM training smoke assistant."},
+                        {"role": "user", "content": "Name one NAIM capability."},
+                        {"role": "assistant", "content": "NAIM can manage local inference planes."},
+                    ]
+                },
+                {
+                    "messages": [
+                        {"role": "user", "content": "What stores training progress?"},
+                        {"role": "assistant", "content": "Training progress is stored in RocksDB."},
+                    ]
+                },
+                {
+                    "messages": [
+                        {"role": "user", "content": "What does the runner save?"},
+                        {"role": "assistant", "content": "It saves a LoRA adapter and a training report."},
+                    ]
+                },
+            ]
+        else:
+            rows = [
+                {"text": "NAIM training smoke sample one."},
+                {"text": "NAIM training smoke sample two."},
+                {"text": "NAIM training smoke sample three."},
+            ]
+        dataset_path.write_text(
+            "\n".join(json.dumps(row) for row in rows) + "\n",
+            encoding="utf-8",
+        )
+        output_root = root / "out"
+        runner.run_trl_sft(
+            {
+                "job_id": "runner-real",
+                "method": "sft_lora",
+                "base_model_path": model_path,
+                "dataset_source": str(dataset_path),
+                "dataset_format": dataset_format,
+                "output_root": str(output_root),
+                "adapter_artifact_path": str(output_root / "adapter"),
+                "training_config": {
+                    "dataset_text_field": "text",
+                    "max_seq_length": 64,
+                    "per_device_train_batch_size": 1,
+                    "gradient_accumulation_steps": 1,
+                    "num_train_epochs": 1,
+                    "logging_steps": 1,
+                    "save_steps": 5,
+                    "save_total_limit": 1,
+                },
+            }
+        )
+        assert (output_root / "adapter" / "adapter_config.json").exists()
+        assert (output_root / "training-report.json").exists()
+
+
+def main() -> int:
+    runner = load_runner()
+    test_dry_run_contract(runner)
+    test_validation_contract(runner)
+    test_model_load_kwargs_contract(runner)
+    test_dataset_format_contract(runner)
+    test_chat_messages_format_contract(runner)
+    test_chat_messages_dataset_normalization_contract(runner)
+    test_real_sft_contract_if_enabled(runner)
+    print("ok: training-runner")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

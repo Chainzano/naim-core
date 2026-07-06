@@ -357,6 +357,28 @@ struct ModelLibraryDownloadJobRecord {
   std::string updated_at;
 };
 
+struct ModelTrainingJobRecord {
+  std::string id;
+  std::string status = "queued";
+  std::string phase = "queued";
+  std::string method = "sft_lora";
+  std::string runner_profile = "hf-trl-sft";
+  std::string model_id;
+  std::string base_model_path;
+  std::string dataset_source;
+  std::string dataset_format;
+  std::string node_name;
+  std::string output_root;
+  std::string output_name;
+  std::string adapter_artifact_path;
+  std::string progress_store_path;
+  std::string training_config_json = "{}";
+  std::string error_message;
+  bool hidden = false;
+  std::string created_at;
+  std::string updated_at;
+};
+
 struct SkillsFactorySkillRecord {
   std::string id;
   std::string name;
@@ -576,6 +598,11 @@ class ControllerStore {
       const std::string& job_id) const;
   std::vector<ModelLibraryDownloadJobRecord> LoadModelLibraryDownloadJobs(
       const std::optional<std::string>& status = std::nullopt) const;
+  void UpsertModelTrainingJob(const ModelTrainingJobRecord& job);
+  std::optional<ModelTrainingJobRecord> LoadModelTrainingJob(
+      const std::string& job_id) const;
+  std::vector<ModelTrainingJobRecord> LoadModelTrainingJobs(
+      const std::optional<std::string>& status = std::nullopt) const;
   void UpsertSkillsFactorySkill(const SkillsFactorySkillRecord& skill);
   std::optional<SkillsFactorySkillRecord> LoadSkillsFactorySkill(
       const std::string& skill_id) const;
@@ -641,6 +668,7 @@ class ControllerStore {
       const std::string& setting_value);
   bool DeleteControllerSetting(const std::string& setting_key);
   bool DeleteModelLibraryDownloadJob(const std::string& job_id);
+  bool DeleteModelTrainingJob(const std::string& job_id);
   bool UpdatePlaneState(
       const std::string& plane_name,
       const std::string& state);

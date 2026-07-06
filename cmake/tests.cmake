@@ -42,6 +42,9 @@ if (NAIM_ENABLE_TESTS)
     controller/src/model/model_library_service.cpp
     controller/src/model/model_library_service_tests.cpp
     controller/src/model/model_library_support.cpp
+    controller/src/training/training_progress_store.cpp
+    controller/src/training/training_service.cpp
+    controller/src/training/training_service_tests.cpp
     controller/src/observation/plane_observation_matcher.cpp
     controller/src/bundle/bundle_cli_service.cpp
     controller/src/skills/maglev_workflow_skill_catalog.cpp
@@ -204,6 +207,8 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/app/hostd_install_layout_support_tests.cpp
     hostd/src/app/hostd_runtime_http_proxy.cpp
     hostd/src/app/hostd_runtime_http_proxy_tests.cpp
+    hostd/src/app/hostd_training_runtime_command_support.cpp
+    hostd/src/app/hostd_training_runtime_command_support_tests.cpp
     hostd/src/app/hostd_post_deploy_support.cpp
     hostd/src/app/hostd_repo_root_support.cpp
     hostd/src/app/hostd_post_deploy_support_tests.cpp
