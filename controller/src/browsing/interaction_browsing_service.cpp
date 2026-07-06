@@ -1,7 +1,6 @@
 #include "browsing/interaction_browsing_service.h"
 
 #include <algorithm>
-#include <cctype>
 #include <stdexcept>
 #include <string_view>
 
@@ -31,15 +30,6 @@ nlohmann::json ParseJsonBodyOrObject(const std::string& body) {
   return parsed.is_discarded() ? nlohmann::json::object() : parsed;
 }
 
-std::string LowercaseAscii(std::string value) {
-  std::transform(
-      value.begin(),
-      value.end(),
-      value.begin(),
-      [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-  return value;
-}
-
 bool ContainsAnyLiteral(
     const std::string& haystack,
     const std::initializer_list<std::string_view>& needles) {
@@ -51,16 +41,23 @@ bool ContainsAnyLiteral(
       });
 }
 
-bool ContainsAnyAscii(
-    const std::string& haystack,
-    const std::initializer_list<std::string_view>& needles) {
-  const std::string lowered = LowercaseAscii(haystack);
-  return std::any_of(
-      needles.begin(),
-      needles.end(),
-      [&](const std::string_view needle) {
-        return lowered.find(LowercaseAscii(std::string(needle))) != std::string::npos;
-      });
+bool PayloadRequestsBrowsingLookup(const InteractionRequestContext& context) {
+  if (context.payload.contains("web_lookup_required") &&
+      context.payload.at("web_lookup_required").is_boolean() &&
+      context.payload.at("web_lookup_required").get<bool>()) {
+    return true;
+  }
+  if (context.payload.contains("search_query") &&
+      context.payload.at("search_query").is_string() &&
+      !context.payload.at("search_query").get<std::string>().empty()) {
+    return true;
+  }
+  if (context.payload.contains("requested_urls") &&
+      context.payload.at("requested_urls").is_array() &&
+      !context.payload.at("requested_urls").empty()) {
+    return true;
+  }
+  return false;
 }
 
 nlohmann::json BuildDisabledWebGatewayContext() {
@@ -188,6 +185,15 @@ InteractionBrowsingService::ResolveInteractionBrowsing(
            : nlohmann::json::array()},
       {"latest_user_message", LastUserMessageContent(*context)},
       {"web_mode", ReadPersistedBrowsingMode(*context)},
+      {"web_lookup_required",
+       context->payload.value("web_lookup_required", false)},
+      {"search_query",
+       ReadJsonStringOrDefault(context->payload, "search_query")},
+      {"requested_urls",
+       context->payload.contains("requested_urls") &&
+               context->payload.at("requested_urls").is_array()
+           ? context->payload.at("requested_urls")
+           : nlohmann::json::array()},
       {"plane_policy",
        nlohmann::json{
            {"enabled", true},
@@ -336,44 +342,14 @@ std::string InteractionBrowsingService::LastUserMessageContent(
 
 bool InteractionBrowsingService::LatestMessageRequestsLookup(
     const InteractionRequestContext& context) const {
+  if (PayloadRequestsBrowsingLookup(context)) {
+    return true;
+  }
   const std::string latest = LastUserMessageContent(context);
   if (latest.empty()) {
     return false;
   }
   if (ContainsAnyLiteral(latest, {"http://", "https://"})) {
-    return true;
-  }
-  if (ContainsAnyAscii(
-          latest,
-          {"enable web",
-           "disable web",
-           "web for this chat",
-           "search online",
-           "search the web",
-           "use the web",
-           "latest",
-           "current",
-           "recent",
-           "today",
-           "news",
-           "source",
-           "sources",
-           "citation",
-           "citations",
-           "online",
-           "fresh",
-           "включи веб",
-           "выключи веб",
-           "используй веб",
-           "используй интернет",
-           "найди в интернете",
-           "поиск в интернете",
-           "последн",
-           "сегодня",
-           "источник",
-           "источники",
-           "ссылка",
-           "ссылки"})) {
     return true;
   }
   return false;

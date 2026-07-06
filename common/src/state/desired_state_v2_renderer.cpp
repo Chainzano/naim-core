@@ -718,6 +718,14 @@ void DesiredStateV2Renderer::RenderRuntime() {
       runtime_json.value("kv_cache_dtype", state_.inference.kv_cache_dtype);
   state_.inference.calculate_kv_scales =
       runtime_json.value("calculate_kv_scales", state_.inference.calculate_kv_scales);
+  state_.inference.reasoning_parser =
+      runtime_json.value("reasoning_parser", state_.inference.reasoning_parser);
+  state_.inference.tool_call_parser =
+      runtime_json.value("tool_call_parser", state_.inference.tool_call_parser);
+  state_.inference.enable_auto_tool_choice =
+      runtime_json.value("enable_auto_tool_choice", state_.inference.enable_auto_tool_choice);
+  state_.inference.language_model_only =
+      runtime_json.value("language_model_only", state_.inference.language_model_only);
   state_.inference.vllm_fp8_scale_artifact =
       runtime_json.value("vllm_fp8_scale_artifact", state_.inference.vllm_fp8_scale_artifact);
   state_.inference.vllm_fp8_scale_policy =

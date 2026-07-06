@@ -551,6 +551,10 @@ json ToJson(const RuntimeStatus& status) {
       {"runtime_quantization_config", status.runtime_quantization_config},
       {"kv_cache_dtype", status.kv_cache_dtype},
       {"calculate_kv_scales", status.calculate_kv_scales},
+      {"reasoning_parser", status.reasoning_parser},
+      {"tool_call_parser", status.tool_call_parser},
+      {"enable_auto_tool_choice", status.enable_auto_tool_choice},
+      {"language_model_only", status.language_model_only},
       {"vllm_fp8_scale_artifact", status.vllm_fp8_scale_artifact},
       {"vllm_fp8_scale_policy", status.vllm_fp8_scale_policy},
       {"vllm_tuned_config_folder", status.vllm_tuned_config_folder},
@@ -619,6 +623,10 @@ RuntimeStatus RuntimeStatusFromJson(const json& value) {
       value.value("runtime_quantization_config", std::string{});
   status.kv_cache_dtype = value.value("kv_cache_dtype", std::string{"auto"});
   status.calculate_kv_scales = value.value("calculate_kv_scales", false);
+  status.reasoning_parser = value.value("reasoning_parser", std::string{});
+  status.tool_call_parser = value.value("tool_call_parser", std::string{});
+  status.enable_auto_tool_choice = value.value("enable_auto_tool_choice", false);
+  status.language_model_only = value.value("language_model_only", false);
   status.vllm_fp8_scale_artifact =
       value.value("vllm_fp8_scale_artifact", std::string{});
   status.vllm_fp8_scale_policy =

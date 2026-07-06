@@ -849,6 +849,31 @@ void DesiredStateV2Validator::ValidateRuntime() const {
           "desired-state v2 runtime.calculate_kv_scales is currently supported only for vLLM");
     }
   }
+  for (const auto* field : {"reasoning_parser", "tool_call_parser"}) {
+    if (runtime.contains(field)) {
+      if (!runtime.at(field).is_string() && !runtime.at(field).is_null()) {
+        throw std::runtime_error(
+            std::string("desired-state v2 runtime.") + field + " must be a string");
+      }
+      if (engine != "vllm" && runtime.at(field).is_string() &&
+          !runtime.at(field).get<std::string>().empty()) {
+        throw std::runtime_error(
+            std::string("desired-state v2 runtime.") + field + " is currently supported only for vLLM");
+      }
+    }
+  }
+  for (const auto* field : {"enable_auto_tool_choice", "language_model_only"}) {
+    if (runtime.contains(field)) {
+      if (!runtime.at(field).is_boolean()) {
+        throw std::runtime_error(
+            std::string("desired-state v2 runtime.") + field + " must be a boolean");
+      }
+      if (engine != "vllm" && runtime.at(field).get<bool>()) {
+        throw std::runtime_error(
+            std::string("desired-state v2 runtime.") + field + " is currently supported only for vLLM");
+      }
+    }
+  }
   if (runtime.contains("vllm_fp8_scale_artifact")) {
     if (!runtime.at("vllm_fp8_scale_artifact").is_string() &&
         !runtime.at("vllm_fp8_scale_artifact").is_null()) {

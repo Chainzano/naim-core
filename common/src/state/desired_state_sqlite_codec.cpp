@@ -40,6 +40,10 @@ std::string DesiredStateSqliteCodec::SerializeInferenceSettings(
       {"quantization_config", settings.quantization_config},
       {"kv_cache_dtype", settings.kv_cache_dtype},
       {"calculate_kv_scales", settings.calculate_kv_scales},
+      {"reasoning_parser", settings.reasoning_parser},
+      {"tool_call_parser", settings.tool_call_parser},
+      {"enable_auto_tool_choice", settings.enable_auto_tool_choice},
+      {"language_model_only", settings.language_model_only},
       {"vllm_fp8_scale_artifact", settings.vllm_fp8_scale_artifact},
       {"vllm_fp8_scale_policy", settings.vllm_fp8_scale_policy},
       {"vllm_tuned_config_folder", settings.vllm_tuned_config_folder},
@@ -331,6 +335,12 @@ InferenceRuntimeSettings DesiredStateSqliteCodec::DeserializeInferenceSettings(
   settings.kv_cache_dtype = value.value("kv_cache_dtype", settings.kv_cache_dtype);
   settings.calculate_kv_scales =
       value.value("calculate_kv_scales", settings.calculate_kv_scales);
+  settings.reasoning_parser = value.value("reasoning_parser", settings.reasoning_parser);
+  settings.tool_call_parser = value.value("tool_call_parser", settings.tool_call_parser);
+  settings.enable_auto_tool_choice =
+      value.value("enable_auto_tool_choice", settings.enable_auto_tool_choice);
+  settings.language_model_only =
+      value.value("language_model_only", settings.language_model_only);
   settings.vllm_fp8_scale_artifact =
       value.value("vllm_fp8_scale_artifact", settings.vllm_fp8_scale_artifact);
   settings.vllm_fp8_scale_policy =

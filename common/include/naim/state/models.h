@@ -210,6 +210,10 @@ struct InferenceRuntimeSettings {
   std::string quantization_config;
   std::string kv_cache_dtype = "auto";
   bool calculate_kv_scales = false;
+  std::string reasoning_parser;
+  std::string tool_call_parser;
+  bool enable_auto_tool_choice = false;
+  bool language_model_only = false;
   std::string vllm_fp8_scale_artifact;
   std::string vllm_fp8_scale_policy = "disabled";
   std::string vllm_tuned_config_folder;
@@ -219,10 +223,6 @@ struct InferenceRuntimeSettings {
   std::string flashinfer_sampler = "auto";
   bool flashinfer_autotune = true;
   bool trust_remote_code = false;
-  std::string reasoning_parser;
-  std::string tool_call_parser;
-  bool enable_auto_tool_choice = false;
-  bool language_model_only = false;
   std::string gguf_cache_dir = "/naim/shared/models/gguf";
   std::string infer_log_dir = "/naim/shared/logs/infer";
   int llama_port = 8000;

@@ -2,9 +2,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <optional>
 #include <sstream>
 
-#include "interaction/interaction_request_heuristics.h"
+#include "interaction/interaction_request_payload_support.h"
 
 namespace naim::controller {
 
@@ -28,14 +29,36 @@ std::string TrimCopy(const std::string& value) {
   return value.substr(start, end - start);
 }
 
+bool JsonBoolOr(const nlohmann::json& payload, const std::string& key, bool fallback) {
+  return payload.contains(key) && payload.at(key).is_boolean()
+             ? payload.at(key).get<bool>()
+             : fallback;
+}
+
+std::optional<std::string> JsonString(const nlohmann::json& payload, const std::string& key) {
+  if (!payload.contains(key) || !payload.at(key).is_string()) {
+    return std::nullopt;
+  }
+  const auto value = TrimCopy(payload.at(key).get<std::string>());
+  return value.empty() ? std::optional<std::string>{} : value;
+}
+
+std::optional<int> JsonPositiveInt(const nlohmann::json& payload, const std::string& key) {
+  if (!payload.contains(key) || !payload.at(key).is_number_integer()) {
+    return std::nullopt;
+  }
+  const int value = payload.at(key).get<int>();
+  return value > 0 ? std::optional<int>{value} : std::nullopt;
+}
+
 }  // namespace
 
 InteractionCompletionPolicy InteractionCompletionPolicySupport::NormalizeConfiguredPolicy(
     const naim::InteractionSettings::CompletionPolicy& configured_policy) const {
   InteractionCompletionPolicy policy;
-  const InteractionRequestHeuristics heuristics;
+  const InteractionRequestPayloadSupport payload_support;
   const std::string normalized_mode =
-      heuristics.CanonicalResponseMode(configured_policy.response_mode);
+      payload_support.CanonicalResponseMode(configured_policy.response_mode);
   if (!normalized_mode.empty()) {
     policy.response_mode = normalized_mode;
   }
@@ -79,19 +102,95 @@ InteractionCompletionPolicy InteractionCompletionPolicySupport::DefaultChatPolic
   return NormalizeConfiguredPolicy(configured_policy);
 }
 
+InteractionCompletionPolicy InteractionCompletionPolicySupport::ApplyRequestOverrides(
+    InteractionCompletionPolicy policy,
+    const nlohmann::json& payload) const {
+  const InteractionRequestPayloadSupport payload_support;
+  if (const auto response_mode = JsonString(payload, "response_mode");
+      response_mode.has_value()) {
+    policy.response_mode = payload_support.CanonicalResponseMode(*response_mode);
+  }
+  if (const auto max_tokens = JsonPositiveInt(payload, "max_tokens");
+      max_tokens.has_value()) {
+    policy.max_tokens = ClampInteractionPolicyValue(*max_tokens, 1, 2048);
+  }
+  if (const auto max_completion_tokens =
+          JsonPositiveInt(payload, "max_completion_tokens");
+      max_completion_tokens.has_value()) {
+    policy.max_tokens = ClampInteractionPolicyValue(*max_completion_tokens, 1, 2048);
+  }
+  if (const auto target_completion_tokens =
+          JsonPositiveInt(payload, "target_completion_tokens");
+      target_completion_tokens.has_value()) {
+    policy.target_completion_tokens =
+        ClampInteractionPolicyValue(*target_completion_tokens, 1, 16384);
+  }
+  if (const auto max_continuations =
+          JsonPositiveInt(payload, "max_continuations");
+      max_continuations.has_value()) {
+    policy.max_continuations =
+        ClampInteractionPolicyValue(*max_continuations, 0, 8);
+  }
+  if (const auto max_total_completion_tokens =
+          JsonPositiveInt(payload, "max_total_completion_tokens");
+      max_total_completion_tokens.has_value()) {
+    policy.max_total_completion_tokens = ClampInteractionPolicyValue(
+        *max_total_completion_tokens,
+        policy.max_tokens,
+        16384);
+  }
+  if (const auto max_elapsed_time_ms =
+          JsonPositiveInt(payload, "max_elapsed_time_ms");
+      max_elapsed_time_ms.has_value()) {
+    policy.max_elapsed_time_ms =
+        ClampInteractionPolicyValue(*max_elapsed_time_ms, 1000, 600000);
+  }
+  if (const auto semantic_goal = JsonString(payload, "semantic_goal");
+      semantic_goal.has_value()) {
+    policy.semantic_goal = *semantic_goal;
+  }
+  if (policy.target_completion_tokens.has_value()) {
+    policy.max_total_completion_tokens = std::max(
+        policy.max_total_completion_tokens,
+        *policy.target_completion_tokens);
+  }
+  policy.require_completion_marker =
+      !policy.semantic_goal.empty() ||
+      policy.target_completion_tokens.has_value() ||
+      policy.response_mode == "long" ||
+      policy.response_mode == "very_long";
+  return policy;
+}
+
 ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
     const naim::DesiredState& desired_state,
     const nlohmann::json& payload) const {
   ResolvedInteractionPolicy resolved;
-  const InteractionRequestHeuristics heuristics;
-  const std::string last_user_message = heuristics.LastUserMessageContent(payload);
-  const bool long_form_task =
-      heuristics.LooksLikeLongFormTaskRequest(last_user_message);
-  const bool repository_analysis =
-      heuristics.LooksLikeRepositoryAnalysisRequest(last_user_message);
-  resolved.repository_analysis = repository_analysis;
-  resolved.long_form = long_form_task;
+  const InteractionRequestPayloadSupport payload_support;
+  const auto requested_mode = JsonString(payload, "response_mode");
+  const std::string normalized_requested_mode =
+      requested_mode.has_value()
+          ? payload_support.CanonicalResponseMode(*requested_mode)
+          : std::string{};
+  const bool explicit_long_form =
+      normalized_requested_mode == "long" ||
+      normalized_requested_mode == "very_long" ||
+      payload.contains("target_completion_tokens") ||
+      payload.contains("max_continuations") ||
+      payload.contains("max_total_completion_tokens") ||
+      payload.contains("semantic_goal");
+  const bool explicit_repository_analysis =
+      JsonBoolOr(payload, "repository_analysis", false);
+  resolved.repository_analysis = explicit_repository_analysis;
+  resolved.long_form = explicit_long_form;
   const auto finalize_resolved = [&](ResolvedInteractionPolicy current) {
+    current.policy = ApplyRequestOverrides(std::move(current.policy), payload);
+    current.long_form =
+        current.long_form ||
+        current.policy.response_mode == "long" ||
+        current.policy.response_mode == "very_long" ||
+        current.policy.target_completion_tokens.has_value() ||
+        !current.policy.semantic_goal.empty();
     if (desired_state.interaction.has_value()) {
       current.policy.thinking_enabled =
           desired_state.interaction->thinking_enabled;
@@ -111,30 +210,30 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
     const auto& interaction = *desired_state.interaction;
     const std::string normalized_completion_mode =
         interaction.completion_policy.has_value()
-            ? heuristics.CanonicalResponseMode(
+            ? payload_support.CanonicalResponseMode(
                   interaction.completion_policy->response_mode)
             : std::string{};
-    if (repository_analysis && long_form_task &&
+    if (explicit_repository_analysis && explicit_long_form &&
         interaction.analysis_long_completion_policy.has_value()) {
       resolved.policy = NormalizeConfiguredPolicy(
           *interaction.analysis_long_completion_policy);
       resolved.mode = "analysis-long";
       return finalize_resolved(std::move(resolved));
     }
-    if (repository_analysis && !long_form_task &&
+    if (explicit_repository_analysis && !explicit_long_form &&
         interaction.analysis_completion_policy.has_value()) {
       resolved.policy = NormalizeConfiguredPolicy(
           *interaction.analysis_completion_policy);
       resolved.mode = "analysis-default";
       return finalize_resolved(std::move(resolved));
     }
-    if (long_form_task && interaction.long_completion_policy.has_value()) {
+    if (explicit_long_form && interaction.long_completion_policy.has_value()) {
       resolved.policy = NormalizeConfiguredPolicy(
           *interaction.long_completion_policy);
       resolved.mode = "long";
       return finalize_resolved(std::move(resolved));
     }
-    if (!long_form_task &&
+    if (!explicit_long_form &&
         interaction.completion_policy.has_value() &&
         normalized_completion_mode != "long" &&
         normalized_completion_mode != "very_long") {
@@ -143,7 +242,7 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
       resolved.mode = "default";
       return finalize_resolved(std::move(resolved));
     }
-    if (long_form_task &&
+    if (explicit_long_form &&
         interaction.completion_policy.has_value() &&
         (normalized_completion_mode == "long" ||
          normalized_completion_mode == "very_long")) {
@@ -154,21 +253,12 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
     }
   }
   resolved.policy = DefaultChatPolicy();
-  resolved.mode = repository_analysis
-                      ? (long_form_task ? "analysis-long-fallback"
-                                        : "analysis-default-fallback")
-                      : (long_form_task ? "long-fallback"
-                                        : "default-fallback");
+  resolved.mode = explicit_repository_analysis
+                      ? (explicit_long_form ? "analysis-long-fallback"
+                                            : "analysis-default-fallback")
+                      : (explicit_long_form ? "long-fallback"
+                                            : "default-fallback");
   return finalize_resolved(std::move(resolved));
-}
-
-std::string InteractionCompletionPolicySupport::BuildRepositoryAnalysisInstruction() const {
-  return "Repository analysis requirement: answer only from the repository or "
-         "codebase evidence provided in the request. "
-         "Cite concrete file paths for repo-specific claims. If evidence is "
-         "insufficient, say exactly what is unknown. "
-         "Do not claim lack of filesystem access when repository context is "
-         "already present.";
 }
 
 std::string InteractionCompletionPolicySupport::BuildSemanticCompletionInstruction(

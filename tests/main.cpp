@@ -22,7 +22,7 @@ int interaction_model_identity_builder_tests();
 int interaction_plane_resolver_tests();
 int interaction_replica_group_summary_builder_tests();
 int interaction_request_contract_support_tests();
-int interaction_request_heuristics_tests();
+int interaction_request_payload_support_tests();
 int interaction_request_identity_support_tests();
 int interaction_runtime_text_support_tests();
 
@@ -43,6 +43,7 @@ int plane_desired_state_request_parser_tests();
 int desired_state_v2_validator_tests();
 int plane_registry_service_tests();
 int read_model_service_tests();
+int runtime_status_tests();
 int plane_skills_service_tests();
 int skills_factory_service_tests();
 int telemetry_live_store_tests();
@@ -109,7 +110,7 @@ int main(int argc, char** argv) {
     interaction_plane_resolver_tests();
     interaction_replica_group_summary_builder_tests();
     interaction_request_contract_support_tests();
-    interaction_request_heuristics_tests();
+    interaction_request_payload_support_tests();
     interaction_request_identity_support_tests();
     interaction_runtime_text_support_tests();
 
@@ -130,6 +131,7 @@ int main(int argc, char** argv) {
     desired_state_v2_validator_tests();
     plane_registry_service_tests();
     read_model_service_tests();
+    runtime_status_tests();
     plane_skills_service_tests();
     skills_factory_service_tests();
     telemetry_live_store_tests();

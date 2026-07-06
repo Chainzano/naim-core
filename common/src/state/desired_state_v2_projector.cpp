@@ -387,6 +387,18 @@ void DesiredStateV2Projector::ProjectRuntime() {
   if (state_.inference.calculate_kv_scales) {
     runtime["calculate_kv_scales"] = true;
   }
+  if (!state_.inference.reasoning_parser.empty()) {
+    runtime["reasoning_parser"] = state_.inference.reasoning_parser;
+  }
+  if (!state_.inference.tool_call_parser.empty()) {
+    runtime["tool_call_parser"] = state_.inference.tool_call_parser;
+  }
+  if (state_.inference.enable_auto_tool_choice) {
+    runtime["enable_auto_tool_choice"] = true;
+  }
+  if (state_.inference.language_model_only) {
+    runtime["language_model_only"] = true;
+  }
   if (!state_.inference.vllm_fp8_scale_artifact.empty()) {
     runtime["vllm_fp8_scale_artifact"] = state_.inference.vllm_fp8_scale_artifact;
   }

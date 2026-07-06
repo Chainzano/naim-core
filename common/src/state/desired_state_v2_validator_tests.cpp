@@ -304,6 +304,10 @@ int desired_state_v2_validator_tests() {
             {"quantization", "fp8"},
             {"quantization_config", "/naim/shared/control/vllm/fp8-config.json"},
             {"calculate_kv_scales", true},
+            {"reasoning_parser", "qwen3"},
+            {"tool_call_parser", "qwen3_coder"},
+            {"enable_auto_tool_choice", true},
+            {"language_model_only", true},
             {"vllm_fp8_scale_artifact", "/naim/shared/control/vllm/fp8-scales"},
             {"vllm_fp8_scale_policy", "required"},
             {"vllm_tuned_config_folder", "/naim/shared/control/vllm-tuned-configs"},
@@ -351,6 +355,14 @@ int desired_state_v2_validator_tests() {
              "vllm-turboquant: runtime config should keep quantization config");
       Expect(!runtime_config.at("inference").at("calculate_kv_scales").get<bool>(),
              "vllm-turboquant: runtime config should disable calculate_kv_scales");
+      Expect(runtime_config.at("inference").at("reasoning_parser").get<std::string>() == "qwen3",
+             "vllm-turboquant: runtime config should keep reasoning parser");
+      Expect(runtime_config.at("inference").at("tool_call_parser").get<std::string>() == "qwen3_coder",
+             "vllm-turboquant: runtime config should keep tool call parser");
+      Expect(runtime_config.at("inference").at("enable_auto_tool_choice").get<bool>(),
+             "vllm-turboquant: runtime config should keep auto tool choice");
+      Expect(runtime_config.at("inference").at("language_model_only").get<bool>(),
+             "vllm-turboquant: runtime config should keep language-model-only");
       Expect(runtime_config.at("inference").at("vllm_fp8_scale_artifact").get<std::string>().empty(),
              "vllm-turboquant: runtime config should clear FP8 scale artifact path");
       Expect(runtime_config.at("inference").at("vllm_fp8_scale_policy").get<std::string>() ==

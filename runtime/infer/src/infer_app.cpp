@@ -332,6 +332,14 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
       inference.value("kv_cache_dtype", config.kv_cache_dtype);
   config.calculate_kv_scales =
       inference.value("calculate_kv_scales", config.calculate_kv_scales);
+  config.reasoning_parser =
+      inference.value("reasoning_parser", config.reasoning_parser);
+  config.tool_call_parser =
+      inference.value("tool_call_parser", config.tool_call_parser);
+  config.enable_auto_tool_choice =
+      inference.value("enable_auto_tool_choice", config.enable_auto_tool_choice);
+  config.language_model_only =
+      inference.value("language_model_only", config.language_model_only);
   config.vllm_fp8_scale_artifact =
       ExpandUserPath(inference.value("vllm_fp8_scale_artifact", config.vllm_fp8_scale_artifact));
   config.vllm_fp8_scale_policy =
@@ -606,6 +614,10 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.runtime_quantization_config = config.quantization_config;
   status.kv_cache_dtype = config.kv_cache_dtype;
   status.calculate_kv_scales = config.calculate_kv_scales;
+  status.reasoning_parser = config.reasoning_parser;
+  status.tool_call_parser = config.tool_call_parser;
+  status.enable_auto_tool_choice = config.enable_auto_tool_choice;
+  status.language_model_only = config.language_model_only;
   status.vllm_fp8_scale_artifact = config.vllm_fp8_scale_artifact;
   status.vllm_fp8_scale_policy = config.vllm_fp8_scale_policy;
   status.vllm_tuned_config_folder = config.vllm_tuned_config_folder;
