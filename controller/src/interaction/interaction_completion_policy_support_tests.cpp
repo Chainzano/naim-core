@@ -36,7 +36,7 @@ void TestNormalizesConfiguredPolicy() {
   std::cout << "ok: interaction-completion-policy-normalizes-config" << '\n';
 }
 
-void TestResolvesAnalysisLongPolicy() {
+void TestResolvesExplicitAnalysisLongPolicy() {
   const naim::controller::InteractionCompletionPolicySupport support;
   naim::DesiredState desired_state;
   desired_state.interaction = naim::InteractionSettings{};
@@ -47,22 +47,24 @@ void TestResolvesAnalysisLongPolicy() {
   desired_state.interaction->analysis_long_completion_policy = analysis_long;
 
   const nlohmann::json payload = {
+      {"repository_analysis", true},
+      {"response_mode", "long"},
       {"messages",
        nlohmann::json::array(
            {nlohmann::json{{"role", "user"},
-                           {"content", "Please write a detailed analysis of the entire repository architecture."}}})},
+                           {"content", "Please inspect the supplied repository context."}}})},
   };
   const auto resolved = support.ResolvePolicy(desired_state, payload);
   Expect(resolved.mode == "analysis-long", "support should select analysis-long mode");
-  Expect(resolved.repository_analysis, "support should mark repository analysis");
-  Expect(resolved.long_form, "support should detect long-form request");
+  Expect(resolved.repository_analysis, "support should preserve explicit repository analysis");
+  Expect(resolved.long_form, "support should preserve explicit long-form mode");
   Expect(resolved.policy.thinking_enabled, "support should propagate thinking_enabled");
   Expect(resolved.policy.max_continuations >= 6,
          "thinking mode should raise continuation budget");
-  std::cout << "ok: interaction-completion-policy-resolves-analysis-long" << '\n';
+  std::cout << "ok: interaction-completion-policy-resolves-explicit-analysis-long" << '\n';
 }
 
-void TestResolvesEnumerativeMarketOverviewAsLongPolicy() {
+void TestDoesNotInferLongPolicyFromPromptText() {
   const naim::controller::InteractionCompletionPolicySupport support;
   naim::DesiredState desired_state;
   desired_state.interaction = naim::InteractionSettings{};
@@ -84,11 +86,35 @@ void TestResolvesEnumerativeMarketOverviewAsLongPolicy() {
                            {"content", "Опиши, какие виды мороженого Magnum существуют на рынке."}}})},
   };
   const auto resolved = support.ResolvePolicy(desired_state, payload);
-  Expect(resolved.mode == "long", "enumerative market overview should use long policy");
-  Expect(resolved.long_form, "enumerative market overview should be long-form");
-  Expect(resolved.policy.response_mode == "very_long", "long policy should be selected");
+  Expect(resolved.mode == "default", "prompt text alone should not select long policy");
+  Expect(!resolved.long_form, "prompt text alone should not mark long-form");
+  Expect(resolved.policy.response_mode == "normal", "default policy should be selected");
+  std::cout << "ok: interaction-completion-policy-does-not-infer-long-from-prompt" << '\n';
+}
+
+void TestResolvesExplicitLongPolicy() {
+  const naim::controller::InteractionCompletionPolicySupport support;
+  naim::DesiredState desired_state;
+  desired_state.interaction = naim::InteractionSettings{};
+  naim::InteractionSettings::CompletionPolicy long_policy;
+  long_policy.response_mode = "very_long";
+  long_policy.max_tokens = 1500;
+  long_policy.max_continuations = 4;
+  long_policy.max_total_completion_tokens = 6000;
+  desired_state.interaction->long_completion_policy = long_policy;
+
+  const nlohmann::json payload = {
+      {"response_mode", "long"},
+      {"messages",
+       nlohmann::json::array(
+           {nlohmann::json{{"role", "user"}, {"content", "continue with a long answer"}}})},
+  };
+  const auto resolved = support.ResolvePolicy(desired_state, payload);
+  Expect(resolved.mode == "long", "explicit response_mode should select long policy");
+  Expect(resolved.long_form, "explicit response_mode should mark long-form");
+  Expect(resolved.policy.response_mode == "long", "request override should preserve requested response mode");
   Expect(resolved.policy.max_continuations == 4, "long policy continuation budget should be preserved");
-  std::cout << "ok: interaction-completion-policy-resolves-enumerative-market-overview-long" << '\n';
+  std::cout << "ok: interaction-completion-policy-resolves-explicit-long" << '\n';
 }
 
 void TestBuildsSemanticAndContinuationPrompts() {
@@ -161,8 +187,9 @@ void TestNaturalStopRules() {
 
 int interaction_completion_policy_support_tests() {
   TestNormalizesConfiguredPolicy();
-  TestResolvesAnalysisLongPolicy();
-  TestResolvesEnumerativeMarketOverviewAsLongPolicy();
+  TestResolvesExplicitAnalysisLongPolicy();
+  TestDoesNotInferLongPolicyFromPromptText();
+  TestResolvesExplicitLongPolicy();
   TestBuildsSemanticAndContinuationPrompts();
   TestNaturalStopRules();
   return 0;

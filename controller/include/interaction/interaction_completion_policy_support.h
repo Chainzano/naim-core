@@ -19,7 +19,9 @@ class InteractionCompletionPolicySupport final {
       const naim::DesiredState& desired_state,
       const nlohmann::json& payload) const;
 
-  std::string BuildRepositoryAnalysisInstruction() const;
+  InteractionCompletionPolicy ApplyRequestOverrides(
+      InteractionCompletionPolicy policy,
+      const nlohmann::json& payload) const;
 
   std::string BuildSemanticCompletionInstruction(
       const InteractionCompletionPolicy& policy) const;

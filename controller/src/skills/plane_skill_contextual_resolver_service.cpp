@@ -6,8 +6,6 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 
 #include "http/controller_http_transport.h"
@@ -159,208 +157,13 @@ std::string NormalizeSkillText(const std::string& value) {
 }
 
 std::vector<std::string> TokenizeRelevantTerms(const std::string& value) {
-  static const std::unordered_set<std::string> kIgnoredTokens = {
-      "about",      "after",      "agent",      "apply",     "available",
-      "before",     "build",      "check",      "catalog",   "change",
-      "code",       "context",    "controller", "cypher",    "debug",
-      "default",
-      "enabled",    "explain",    "field",      "from",      "have",
-      "the",        "and",        "for",        "are",       "this",
-      "interaction","into",       "local",      "mode",      "must",
-      "demoexchange",
-      "plane",      "please",     "request",    "response",  "runtime",
-      "service",    "should",     "skill",      "skills",    "source",
-      "that",       "their",                     "through",   "when",
-      "with",       "without",    "пожалуйста", "нужно",     "просто",
-      "обычной",    "человеческой","речи",      "сделай",    "сделать",
-      "надо",       "через",      "перед",      "тем",       "как",
-      "объясни",    "cookie",     "что",        "это",       "эта",
-      "этот",       "эти",        "мой",        "мои",       "моя",
-      "мою",        "твой",       "твои",       "твоя",      "по",
-      "на",         "из",         "под",        "над",       "от",
-      "для",        "или",        "ли",         "уже",       "где",
-      "когда",      "какой",      "какая",      "какие",     "какое",
-      "как",        "мне",        "меня",       "нам",       "нас",
-      "тебе",       "тебя",       "его",        "ее",        "её",
-      "их",         "так",        "же",         "вот",       "там",
-      "тут",        "про",        "без",        "кто",       "ты",
-  };
-
-  static const std::unordered_map<std::string, std::string> kCanonicalAliases = {
-      {"repo", "repository"},
-      {"repositories", "repository"},
-      {"репо", "repository"},
-      {"репозиторий", "repository"},
-      {"репозитория", "repository"},
-      {"репозитории", "repository"},
-      {"карта", "map"},
-      {"карту", "map"},
-      {"картой", "map"},
-      {"auth", "session"},
-      {"authorization", "session"},
-      {"authorize", "session"},
-      {"login", "session"},
-      {"logout", "session"},
-      {"acces", "session"},
-      {"cookie", "session"},
-      {"session", "session"},
-      {"sessions", "session"},
-      {"авторизация", "session"},
-      {"авторизоваться", "session"},
-      {"авторизуйся", "session"},
-      {"логин", "session"},
-      {"логина", "session"},
-      {"выйди", "session"},
-      {"выйти", "session"},
-      {"сессия", "session"},
-      {"сессии", "session"},
-      {"сессию", "session"},
-      {"куки", "session"},
-      {"причина", "cause"},
-      {"корень", "cause"},
-      {"регрессия", "regression"},
-      {"регрессии", "regression"},
-      {"отладить", "debug"},
-      {"отладка", "debug"},
-      {"разобрать", "debug"},
-      {"безопасный", "safe"},
-      {"безопасно", "safe"},
-      {"минимальный", "minimal"},
-      {"минимально", "minimal"},
-      {"патч", "patch"},
-      {"исправление", "fix"},
-      {"тест", "test"},
-      {"тесты", "test"},
-      {"деплой", "deploy"},
-      {"выкатка", "deploy"},
-      {"релиз", "deploy"},
-      {"контракт", "contract"},
-      {"эндпоинт", "endpoint"},
-      {"интерфейс", "ui"},
-      {"бандл", "bundle"},
-      {"сборка", "build"},
-      {"схема", "schema"},
-      {"balanc", "balance"},
-      {"balance", "balance"},
-      {"balances", "balance"},
-      {"баланс", "balance"},
-      {"балансы", "balance"},
-      {"баланса", "balance"},
-      {"балансов", "balance"},
-      {"остаток", "balance"},
-      {"остатки", "balance"},
-      {"доступные", "available"},
-      {"доступный", "available"},
-      {"доступно", "available"},
-      {"публичный", "public"},
-      {"публичные", "public"},
-      {"публичная", "public"},
-      {"публичное", "public"},
-      {"стакан", "orderbook"},
-      {"график", "chart"},
-      {"графики", "chart"},
-      {"пары", "pairs"},
-      {"пара", "pairs"},
-      {"котировки", "market"},
-      {"маркет", "market"},
-      {"рынок", "market"},
-      {"рыночные", "market"},
-      {"данные", "market"},
-      {"аккаунта", "account"},
-      {"аккаунт", "account"},
-      {"ордера", "order"},
-      {"ордер", "order"},
-      {"ордерами", "order"},
-      {"ордеров", "order"},
-      {"лимитный", "limit"},
-      {"лимитная", "limit"},
-      {"лимитныйй", "limit"},
-      {"рыночный", "market"},
-      {"покупка", "buy"},
-      {"купить", "buy"},
-      {"покупку", "buy"},
-      {"продажа", "sell"},
-      {"продать", "sell"},
-      {"подтверждение", "confirm"},
-      {"подтвердить", "confirm"},
-      {"подтверди", "confirm"},
-      {"confirmation", "confirm"},
-      {"подписаться", "subscribe"},
-      {"подписать", "subscribe"},
-      {"подпиши", "subscribe"},
-      {"подписки", "subscribe"},
-      {"подписка", "subscribe"},
-      {"сравни", "compare"},
-      {"сравнить", "compare"},
-      {"сравнение", "compare"},
-      {"найди", "discover"},
-      {"найти", "discover"},
-      {"подбери", "discover"},
-      {"лучших", "discover"},
-      {"сильных", "discover"},
-      {"subscribing", "subscribe"},
-      {"subscribe", "subscribe"},
-      {"following", "follow"},
-      {"unfollowing", "unfollow"},
-      {"трейдер", "trader"},
-      {"трейдера", "trader"},
-      {"трейдеров", "trader"},
-      {"копитрейдинг", "copytrading"},
-      {"копи", "copytrading"},
-      {"копи-трейдинг", "copytrading"},
-      {"копитрейдинга", "copytrading"},
-      {"просадка", "drawdown"},
-      {"просадке", "drawdown"},
-      {"комнаты", "room"},
-      {"комната", "room"},
-      {"канал", "stream"},
-      {"каналы", "stream"},
-      {"каналов", "stream"},
-      {"пользовательские", "user"},
-      {"пользовательских", "user"},
-      {"приватные", "protected"},
-      {"приватных", "protected"},
-      {"защищенные", "protected"},
-      {"защищённых", "protected"},
-      {"поток", "stream"},
-      {"потоки", "stream"},
-      {"streams", "stream"},
-      {"socket", "socketio"},
-      {"socketio", "socketio"},
-      {"валидатор", "validator"},
-      {"валидаторы", "validator"},
-      {"проектор", "projector"},
-      {"проекторы", "projector"},
-      {"рендерер", "renderer"},
-      {"рендереры", "renderer"},
-      {"хранилище", "store"},
-      {"жизненный", "lifecycle"},
-      {"цикл", "lifecycle"},
-      {"закрытие", "closeout"},
-      {"тикет", "issue"},
-      {"рефакторинг", "refactor"},
-      {"правила", "rules"},
-      {"скилл", "skill"},
-      {"скиллы", "skill"},
-      {"навык", "skill"},
-      {"навыки", "skill"},
-      {"триггер", "trigger"},
-      {"триггеры", "trigger"},
-      {"авторинг", "authoring"},
-  };
-
-  auto canonicalize = [&](std::string token) {
+  auto canonicalize = [](std::string token) {
     if (token.size() > 5 && token.ends_with("ies")) {
       token = token.substr(0, token.size() - 3) + "y";
     } else if (token.size() > 5 && token.ends_with("es")) {
       token = token.substr(0, token.size() - 2);
     } else if (token.size() > 4 && token.ends_with('s')) {
       token.pop_back();
-    }
-
-    const auto alias = kCanonicalAliases.find(token);
-    if (alias != kCanonicalAliases.end()) {
-      return alias->second;
     }
     return token;
   };
@@ -372,8 +175,7 @@ std::vector<std::string> TokenizeRelevantTerms(const std::string& value) {
   while (stream >> token) {
     token = canonicalize(token);
     const bool important_short_token = token == "api" || token == "ui";
-    if ((!important_short_token && token.size() < 3) ||
-        kIgnoredTokens.count(token) > 0) {
+    if (!important_short_token && token.size() < 3) {
       continue;
     }
     if (seen.insert(token).second) {
@@ -408,26 +210,6 @@ std::vector<std::string> TokenizeTermList(const std::vector<std::string>& values
     }
   }
   return tokens;
-}
-
-bool IsAssistantIdentityPrompt(const std::string& prompt) {
-  const std::string normalized = NormalizeSkillText(prompt);
-  static const std::array<std::string_view, 8> kIdentityPhrases = {
-      "кто ты",
-      "кто вы",
-      "что ты",
-      "что вы",
-      "who are you",
-      "what are you",
-      "tell me about yourself",
-      "представься",
-  };
-  return std::any_of(
-      kIdentityPhrases.begin(),
-      kIdentityPhrases.end(),
-      [&normalized](std::string_view phrase) {
-        return normalized.find(phrase) != std::string::npos;
-      });
 }
 
 std::vector<std::string> ParseStringArray(const nlohmann::json& value) {
@@ -525,7 +307,8 @@ std::vector<ContextualSkillCandidate> LoadPlaneLocalCandidates(
 int ScoreCandidate(
     const std::string& prompt_text,
     const ContextualSkillCandidate& candidate,
-    std::string* rationale) {
+    std::string* rationale,
+    int* exact_match_phrase_count) {
   const std::string prompt_normalized = NormalizeSkillText(prompt_text);
   const auto prompt_terms = TokenizeRelevantTerms(prompt_text);
   const auto match_term_tokens = TokenizeTermList(candidate.match_terms);
@@ -557,6 +340,9 @@ int ScoreCandidate(
       matched_match_phrases.push_back(phrase);
       score += 10;
     }
+  }
+  if (exact_match_phrase_count != nullptr) {
+    *exact_match_phrase_count = static_cast<int>(matched_match_phrases.size());
   }
 
   for (const auto& term : prompt_terms) {
@@ -692,14 +478,15 @@ ContextualSkillSelection PlaneSkillContextualResolverService::Resolve(
   if (prompt_text.empty() || candidates.empty()) {
     return selection;
   }
-  if (IsAssistantIdentityPrompt(prompt_text)) {
-    return selection;
-  }
-
   std::vector<std::pair<int, nlohmann::json>> scored;
   for (const auto& candidate : candidates) {
     std::string rationale;
-    const int score = ScoreCandidate(prompt_text, candidate, &rationale);
+    int exact_match_phrase_count = 0;
+    const int score = ScoreCandidate(
+        prompt_text,
+        candidate,
+        &rationale,
+        &exact_match_phrase_count);
     if (score < kMinimumContextualScore) {
       continue;
     }
@@ -711,6 +498,7 @@ ContextualSkillSelection PlaneSkillContextualResolverService::Resolve(
             {"source", "contextual"},
             {"score", score},
             {"rationale", rationale},
+            {"exact_match_phrase_count", exact_match_phrase_count},
         },
     });
   }
@@ -731,10 +519,16 @@ ContextualSkillSelection PlaneSkillContextualResolverService::Resolve(
   }
 
   const int top_score = scored.front().first;
+  const int top_exact_match_phrase_count =
+      scored.front().second.value("exact_match_phrase_count", 0);
   for (std::size_t index = 0;
        index < scored.size() && index < kMaximumSelectedSkills;
        ++index) {
     if (index > 0) {
+      if (top_exact_match_phrase_count > 0 &&
+          scored[index].second.value("exact_match_phrase_count", 0) == 0) {
+        continue;
+      }
       const int score = scored[index].first;
       const bool close_gap = (top_score - score) <= kSecondaryScoreGapLimit;
       const bool close_percent =

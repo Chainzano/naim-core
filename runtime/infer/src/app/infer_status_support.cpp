@@ -268,6 +268,10 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.runtime_quantization_config = config.quantization_config;
   status.kv_cache_dtype = config.kv_cache_dtype;
   status.calculate_kv_scales = config.calculate_kv_scales;
+  status.reasoning_parser = config.reasoning_parser;
+  status.tool_call_parser = config.tool_call_parser;
+  status.enable_auto_tool_choice = config.enable_auto_tool_choice;
+  status.language_model_only = config.language_model_only;
   status.vllm_fp8_scale_artifact = config.vllm_fp8_scale_artifact;
   status.vllm_fp8_scale_policy = config.vllm_fp8_scale_policy;
   status.vllm_tuned_config_folder = config.vllm_tuned_config_folder;
@@ -340,6 +344,15 @@ naim::RuntimeStatus MergeWithObservedRuntimeStatus(
     status.kv_cache_dtype = observed->kv_cache_dtype;
   }
   status.calculate_kv_scales = observed->calculate_kv_scales || status.calculate_kv_scales;
+  if (!observed->reasoning_parser.empty()) {
+    status.reasoning_parser = observed->reasoning_parser;
+  }
+  if (!observed->tool_call_parser.empty()) {
+    status.tool_call_parser = observed->tool_call_parser;
+  }
+  status.enable_auto_tool_choice =
+      observed->enable_auto_tool_choice || status.enable_auto_tool_choice;
+  status.language_model_only = observed->language_model_only || status.language_model_only;
   if (!observed->vllm_fp8_scale_artifact.empty()) {
     status.vllm_fp8_scale_artifact = observed->vllm_fp8_scale_artifact;
   }

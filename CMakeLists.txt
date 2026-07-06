@@ -702,7 +702,7 @@ add_executable(
   controller/src/interaction/interaction_payload_builder.cpp
   controller/src/interaction/interaction_request_contract_support.cpp
   controller/src/interaction/interaction_request_identity_support.cpp
-  controller/src/interaction/interaction_request_heuristics.cpp
+  controller/src/interaction/interaction_request_payload_support.cpp
   controller/src/interaction/interaction_replica_group_summary_builder.cpp
   controller/src/interaction/interaction_runtime_text_support.cpp
   controller/src/interaction/interaction_sse_frame_builder.cpp
@@ -951,7 +951,7 @@ if(NOT WIN32)
     controller/src/interaction/interaction_conversation_payload_builder.cpp
     controller/src/interaction/interaction_model_identity_builder.cpp
     controller/src/interaction/interaction_payload_builder.cpp
-    controller/src/interaction/interaction_request_heuristics.cpp
+    controller/src/interaction/interaction_request_payload_support.cpp
     controller/src/interaction/interaction_request_contract_support.cpp
     controller/src/interaction/interaction_runtime_request_codec.cpp
     controller/src/interaction/interaction_text_post_processor.cpp

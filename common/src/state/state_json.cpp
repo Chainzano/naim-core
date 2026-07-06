@@ -266,6 +266,10 @@ json DesiredStateToJson(const DesiredState& state) {
            {"quantization_config", state.inference.quantization_config},
            {"kv_cache_dtype", state.inference.kv_cache_dtype},
            {"calculate_kv_scales", state.inference.calculate_kv_scales},
+           {"reasoning_parser", state.inference.reasoning_parser},
+           {"tool_call_parser", state.inference.tool_call_parser},
+           {"enable_auto_tool_choice", state.inference.enable_auto_tool_choice},
+           {"language_model_only", state.inference.language_model_only},
            {"vllm_fp8_scale_artifact", state.inference.vllm_fp8_scale_artifact},
            {"vllm_fp8_scale_policy", state.inference.vllm_fp8_scale_policy},
            {"vllm_tuned_config_folder", state.inference.vllm_tuned_config_folder},
@@ -590,6 +594,14 @@ DesiredState DesiredStateFromJson(const json& value) {
         inference.value("kv_cache_dtype", state.inference.kv_cache_dtype);
     state.inference.calculate_kv_scales =
         inference.value("calculate_kv_scales", state.inference.calculate_kv_scales);
+    state.inference.reasoning_parser =
+        inference.value("reasoning_parser", state.inference.reasoning_parser);
+    state.inference.tool_call_parser =
+        inference.value("tool_call_parser", state.inference.tool_call_parser);
+    state.inference.enable_auto_tool_choice =
+        inference.value("enable_auto_tool_choice", state.inference.enable_auto_tool_choice);
+    state.inference.language_model_only =
+        inference.value("language_model_only", state.inference.language_model_only);
     state.inference.vllm_fp8_scale_artifact =
         inference.value("vllm_fp8_scale_artifact", state.inference.vllm_fp8_scale_artifact);
     state.inference.vllm_fp8_scale_policy =

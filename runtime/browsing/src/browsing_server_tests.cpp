@@ -172,19 +172,19 @@ void TestSearchRelevanceFiltering() {
   const std::string rss_xml =
       R"(<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel>
       <item><title>ChatGPT Israel Packages</title><link>https://chatgpt.co.il/packages</link><description>Hebrew ChatGPT packages and plans.</description></item>
-      <item><title>Bitcoin Price Trend This Week</title><link>https://www.coindesk.com/markets/bitcoin-price-weekly-trend</link><description>Bitcoin market trend and seven day price move.</description></item>
+      <item><title>CMake Presets Build Guide</title><link>https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html</link><description>CMake configure and build preset reference with workflow examples.</description></item>
       <item><title>AI Pedia Chat Tools</title><link>https://aipedia.co.il/chat-tools</link><description>Chat assistant catalog.</description></item>
       </channel></rss>)";
   const auto results = naim::browsing::BrowsingServer::ParseBingRssResults(
       rss_xml,
-      "bitcoin price trend last 7 days",
+      "cmake build presets guide",
       policy,
       {},
       5);
-  Expect(results.size() == 1, "relevance filter should keep only finance-relevant result");
+  Expect(results.size() == 1, "relevance filter should keep only query-relevant result");
   Expect(
-      results[0].url == "https://www.coindesk.com/markets/bitcoin-price-weekly-trend",
-      "relevance filter should prefer the bitcoin result");
+      results[0].url == "https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html",
+      "relevance filter should prefer the CMake result");
   Expect(results[0].score >= 0.55, "relevance filter should boost matched result score");
 }
 
@@ -197,98 +197,20 @@ void TestRenderedSearchRelevanceFiltering() {
         <div class="b_caption"><p>Plans for AI chat products.</p></div>
       </li>
       <li class="b_algo">
-        <h2><a href="https://www.coingecko.com/en/coins/bitcoin">Bitcoin Price Chart</a></h2>
-        <div class="b_caption"><p>Bitcoin price, market cap, and 7 day performance.</p></div>
+        <h2><a href="https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API">Fetch API - MDN</a></h2>
+        <div class="b_caption"><p>Browser Fetch API reference, request options, and examples.</p></div>
       </li>
       </ol></body></html>)";
   const auto results = naim::browsing::BrowsingServer::ParseBingHtmlResults(
       html,
-      "bitcoin price trend 7 day",
+      "browser fetch api request options",
       policy,
       {},
       5);
   Expect(results.size() == 1, "rendered search relevance filter should drop unrelated chat pages");
   Expect(
-      results[0].url == "https://www.coingecko.com/en/coins/bitcoin",
-      "rendered search relevance filter should keep the bitcoin chart result");
-}
-
-void TestCanonicalCryptoMarketDiscoveryResults() {
-  const auto results = naim::browsing::BrowsingServer::BuildCanonicalSearchResults(
-      "bitcoin price last 7 days momentum",
-      {"coingecko.com", "coinmarketcap.com", "tradingview.com", "finance.yahoo.com"},
-      4);
-  Expect(results.size() == 4, "canonical crypto discovery should synthesize four market results");
-  Expect(
-      results[0].url == "https://www.coingecko.com/en/coins/bitcoin",
-      "canonical crypto discovery should prefer CoinGecko first");
-  Expect(
-      results[1].url == "https://coinmarketcap.com/currencies/bitcoin/",
-      "canonical crypto discovery should include CoinMarketCap");
-  Expect(
-      results[2].url == "https://www.tradingview.com/symbols/BTCUSD/",
-      "canonical crypto discovery should include TradingView");
-  Expect(
-      results[3].url == "https://finance.yahoo.com/quote/BTC-USD/history/",
-      "canonical crypto discovery should include Yahoo history");
-  Expect(
-      std::all_of(
-          results.begin(),
-          results.end(),
-          [](const naim::browsing::SearchResult& result) {
-            return result.backend == "broker_search" && !result.rendered && result.score >= 0.8;
-          }),
-      "canonical crypto discovery should return broker search metadata");
-}
-
-void TestCanonicalCryptoComparisonQueryPrefersLeadAsset() {
-  const auto results = naim::browsing::BrowsingServer::BuildCanonicalSearchResults(
-      "проверь текущую цену eth и коротко сравни изменение eth и btc за последние 24 часа",
-      {"coingecko.com", "coinmarketcap.com", "tradingview.com", "finance.yahoo.com"},
-      4);
-  Expect(results.size() == 4, "ticker comparison prompt should synthesize canonical market results");
-  Expect(
-      results[0].url == "https://www.coingecko.com/en/coins/ethereum",
-      "comparison prompt should prefer the lead ETH asset from the user query");
-  Expect(
-      results[1].url == "https://coinmarketcap.com/currencies/ethereum/",
-      "comparison prompt should include CoinMarketCap for Ethereum");
-  Expect(
-      results[2].url == "https://www.tradingview.com/symbols/ETHUSD/",
-      "comparison prompt should include TradingView for Ethereum");
-  Expect(
-      results[3].url == "https://finance.yahoo.com/quote/ETH-USD/history/",
-      "comparison prompt should include Yahoo history for Ethereum");
-}
-
-void TestCanonicalFearGreedDiscoveryResult() {
-  const auto results = naim::browsing::BrowsingServer::BuildCanonicalSearchResults(
-      "fear and greed index crypto today",
-      {"alternative.me", "coingecko.com"},
-      3);
-  Expect(results.size() == 1, "fear and greed discovery should collapse to Alternative.me");
-  Expect(
-      results[0].url == "https://alternative.me/crypto/fear-and-greed-index/",
-      "fear and greed discovery should point to Alternative.me");
-}
-
-void TestTickerNormalizationAvoidsAmbiguousResults() {
-  naim::browsing::BrowsingPolicy policy;
-  const std::string rss_xml =
-      R"(<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel>
-      <item><title>BTC Trauma Centre</title><link>https://example.com/btc-trauma</link><description>Brain trauma rehabilitation clinic.</description></item>
-      <item><title>Bitcoin Price Trend</title><link>https://www.coingecko.com/en/coins/bitcoin</link><description>Bitcoin market price and trend.</description></item>
-      </channel></rss>)";
-  const auto results = naim::browsing::BrowsingServer::ParseBingRssResults(
-      rss_xml,
-      "btc price today",
-      policy,
-      {},
-      5);
-  Expect(results.size() == 1, "ticker normalization should drop ambiguous BTC non-crypto results");
-  Expect(
-      results[0].url == "https://www.coingecko.com/en/coins/bitcoin",
-      "ticker normalization should prefer the canonical bitcoin result");
+      results[0].url == "https://developer.mozilla.org/en-US/docs/Web/API/Fetch_API",
+      "rendered search relevance filter should keep the Fetch API result");
 }
 
 void TestFetchSanitization() {
@@ -483,10 +405,6 @@ int browsing_server_tests() {
   TestRenderedSearchParsing();
   TestSearchRelevanceFiltering();
   TestRenderedSearchRelevanceFiltering();
-  TestCanonicalCryptoMarketDiscoveryResults();
-  TestCanonicalCryptoComparisonQueryPrefersLeadAsset();
-  TestCanonicalFearGreedDiscoveryResult();
-  TestTickerNormalizationAvoidsAmbiguousResults();
   TestFetchSanitization();
   TestFetchSanitizationHandlesLargeActiveBlocks();
   TestSessionCleanupAndAuditLog();

@@ -67,7 +67,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/interaction/interaction_payload_builder.cpp
     controller/src/interaction/interaction_request_contract_support.cpp
     controller/src/interaction/interaction_request_identity_support.cpp
-    controller/src/interaction/interaction_request_heuristics.cpp
+    controller/src/interaction/interaction_request_payload_support.cpp
     controller/src/interaction/interaction_replica_group_summary_builder.cpp
     controller/src/interaction/interaction_runtime_text_support.cpp
     controller/src/interaction/interaction_text_post_processor.cpp
@@ -109,7 +109,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/host/hostd_http_service_tests.cpp
     controller/src/host/hostd_http_support.cpp
     controller/src/browsing/interaction_browsing_service_tests.cpp
-    controller/src/interaction/interaction_request_heuristics_tests.cpp
+    controller/src/interaction/interaction_request_payload_support_tests.cpp
     controller/src/interaction/interaction_completion_policy_support_tests.cpp
     controller/src/interaction/interaction_request_contract_support_tests.cpp
     controller/src/interaction/interaction_request_identity_support_tests.cpp
@@ -135,7 +135,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/interaction/interaction_completion_policy_support.cpp
     controller/src/interaction/interaction_contract_responder.cpp
     controller/src/interaction/interaction_request_identity_support.cpp
-    controller/src/interaction/interaction_request_heuristics.cpp
+    controller/src/interaction/interaction_request_payload_support.cpp
     controller/src/interaction/interaction_stream_http_error_response_builder.cpp
     controller/src/interaction/interaction_stream_http_error_response_builder_tests.cpp
     controller/src/interaction/interaction_request_contract_support.cpp

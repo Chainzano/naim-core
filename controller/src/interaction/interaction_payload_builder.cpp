@@ -90,10 +90,6 @@ std::string BuildInteractionUpstreamBodyPayload(
     system_instruction_parts.push_back(
         *resolution.desired_state.interaction->analysis_system_prompt);
   }
-  if (resolved_policy.repository_analysis) {
-    system_instruction_parts.push_back(
-        completion_policy_support.BuildRepositoryAnalysisInstruction());
-  }
   system_instruction_parts.push_back(
       ControllerLanguageSupport::BuildLanguageInstruction(
           resolution.desired_state,

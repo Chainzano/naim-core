@@ -21,15 +21,28 @@ void TestParsesTrimmedPublicSessionId() {
   std::cout << "ok: interaction-request-contract-parses-session-id" << '\n';
 }
 
-void TestDetectsUnsupportedField() {
+void TestAllowsOpenAiToolFields() {
   const naim::controller::InteractionRequestContractSupport support;
-  const nlohmann::json payload{{"messages", nlohmann::json::array()}, {"tools", nlohmann::json::array()}};
+  const nlohmann::json payload{
+      {"messages", nlohmann::json::array()},
+      {"tools", nlohmann::json::array()},
+      {"tool_choice", "auto"}};
+  std::string field_name;
+  Expect(
+      !support.PayloadContainsUnsupportedInteractionField(payload, &field_name),
+      "support should allow OpenAI-compatible tool fields");
+  std::cout << "ok: interaction-request-contract-allows-openai-tools" << '\n';
+}
+
+void TestDetectsUnsupportedLegacyFunctionField() {
+  const naim::controller::InteractionRequestContractSupport support;
+  const nlohmann::json payload{{"messages", nlohmann::json::array()}, {"functions", nlohmann::json::array()}};
   std::string field_name;
   Expect(
       support.PayloadContainsUnsupportedInteractionField(payload, &field_name),
-      "support should detect unsupported tool fields");
-  Expect(field_name == "tools", "support should report offending field name");
-  std::cout << "ok: interaction-request-contract-detects-unsupported-field" << '\n';
+      "support should detect unsupported legacy function fields");
+  Expect(field_name == "functions", "support should report offending field name");
+  std::cout << "ok: interaction-request-contract-detects-unsupported-legacy-function-field" << '\n';
 }
 
 void TestBuildsDefaultBrowsingSummary() {
@@ -138,7 +151,8 @@ void TestBuildsHostdProxyTransportMetadata() {
 
 int interaction_request_contract_support_tests() {
   TestParsesTrimmedPublicSessionId();
-  TestDetectsUnsupportedField();
+  TestAllowsOpenAiToolFields();
+  TestDetectsUnsupportedLegacyFunctionField();
   TestBuildsDefaultBrowsingSummary();
   TestParsesStreamPlaneNameAndHeaders();
   TestBuildsContractMetadataPreferringRuntimeIdentity();

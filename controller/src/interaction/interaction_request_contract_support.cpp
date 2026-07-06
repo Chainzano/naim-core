@@ -12,8 +12,6 @@ bool InteractionRequestContractSupport::PayloadContainsUnsupportedInteractionFie
     const nlohmann::json& payload,
     std::string* field_name) const {
   static const std::vector<std::string> unsupported_fields = {
-      "tools",
-      "tool_choice",
       "functions",
       "function_call",
   };

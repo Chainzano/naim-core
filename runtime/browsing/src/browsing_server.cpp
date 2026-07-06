@@ -669,23 +669,6 @@ std::vector<std::string> ExtractUrls(const std::string& text) {
   return urls;
 }
 
-std::size_t LastMatchPosition(
-    const std::string& haystack,
-    const std::vector<std::string>& needles) {
-  std::size_t last = std::string::npos;
-  for (const auto& needle : needles) {
-    if (needle.empty()) {
-      continue;
-    }
-    const std::size_t pos = haystack.rfind(needle);
-    if (pos != std::string::npos &&
-        (last == std::string::npos || pos > last)) {
-      last = pos;
-    }
-  }
-  return last;
-}
-
 std::string SanitizeForSearchQuery(std::string text) {
   const auto trim_metadata_suffix = [&text]() {
     std::size_t cutoff = std::string::npos;
@@ -750,34 +733,6 @@ std::string SanitizeForSearchQuery(std::string text) {
       "respond directly to the user message.",
       "answer the user in chat mode.",
       "reply in chat mode.",
-      "enable web",
-      "turn on web",
-      "turn web on",
-      "use web",
-      "use the web",
-      "disable web",
-      "turn off web",
-      "turn web off",
-      "do not use the web",
-      "don't use the web",
-      "look it up online",
-      "search the web",
-      "browse the web",
-      "find it online",
-      "check online",
-      "включи веб",
-      "включи интернет",
-      "используй веб",
-      "используй интернет",
-      "отключи веб",
-      "отключи интернет",
-      "не используй веб",
-      "не используй интернет",
-      "поищи в интернете",
-      "поищи в вебе",
-      "найди в интернете",
-      "посмотри в интернете",
-      "проверь в интернете",
   };
   for (const auto& phrase : removable_phrases) {
     std::size_t pos = 0;
@@ -825,60 +780,6 @@ std::string SanitizeForSearchQuery(std::string text) {
   return TrimCopy(normalized);
 }
 
-WebDirective DetectDirective(const std::string& lowered_text) {
-  static const std::vector<std::string> enable_markers = {
-      "enable web", "turn on web", "turn web on", "enable browsing",
-      "turn on browsing", "use web", "use the web", "use internet",
-      "включи веб", "включи интернет", "включи работу с вебом",
-      "используй веб", "используй интернет", "разреши веб", "разреши интернет",
-  };
-  static const std::vector<std::string> disable_markers = {
-      "disable web", "turn off web", "turn web off", "disable browsing",
-      "turn off browsing", "do not use web", "do not use the web",
-      "don't use web", "don't use the web", "without web", "без веба",
-      "без интернета", "отключи веб", "отключи интернет", "не используй веб",
-      "не используй интернет",
-  };
-  const std::size_t enable_pos = LastMatchPosition(lowered_text, enable_markers);
-  const std::size_t disable_pos = LastMatchPosition(lowered_text, disable_markers);
-  if (enable_pos == std::string::npos && disable_pos == std::string::npos) {
-    return WebDirective::None;
-  }
-  if (enable_pos != std::string::npos &&
-      (disable_pos == std::string::npos || enable_pos > disable_pos)) {
-    return WebDirective::Enable;
-  }
-  return WebDirective::Disable;
-}
-
-bool ContainsExplicitWebIntent(const std::string& lowered_text) {
-  static const std::vector<std::string> markers = {
-      "search the web", "browse the web", "look it up online", "look this up online",
-      "find it online", "check online", "search online", "verify online", "use web",
-      "use the web", "поищи в интернете", "найди в интернете",
-      "посмотри в интернете", "проверь в интернете", "проверь онлайн",
-      "найди онлайн", "используй веб", "используй интернет",
-  };
-  return ContainsAnySubstring(lowered_text, markers);
-}
-
-bool ContainsRecencyIntent(const std::string& lowered_text) {
-  static const std::vector<std::string> markers = {
-      "latest", "most recent", "today", "current", "currently", "recent",
-      "as of now", "news", "status now", "right now", "сегодня", "сейчас",
-      "актуаль", "последн", "новост", "на данный момент", "прямо сейчас",
-  };
-  return ContainsAnySubstring(lowered_text, markers);
-}
-
-bool ContainsSourceIntent(const std::string& lowered_text) {
-  static const std::vector<std::string> markers = {
-      "source", "sources", "citation", "citations", "quote", "link", "links",
-      "url", "urls", "ссылк", "источник", "источники", "цитат",
-  };
-  return ContainsAnySubstring(lowered_text, markers);
-}
-
 std::optional<std::string> DetectBlockedBrowsingReason(const std::string& lowered_text) {
   if (ContainsAnySubstring(
           lowered_text,
@@ -922,37 +823,6 @@ std::optional<std::string> DetectBlockedUrlReason(
     }
   }
   return std::nullopt;
-}
-
-int CountWords(const std::string& text) {
-  int words = 0;
-  bool in_word = false;
-  for (unsigned char ch : text) {
-    const bool separator =
-        std::isspace(ch) != 0 || ch == '.' || ch == ',' || ch == ';' || ch == ':' ||
-        ch == '!' || ch == '?' || ch == '(' || ch == ')' || ch == '[' || ch == ']' ||
-        ch == '{' || ch == '}' || ch == '"' || ch == '\'';
-    if (!separator && !in_word) {
-      ++words;
-    }
-    in_word = !separator;
-  }
-  return words;
-}
-
-bool LooksLikeToggleOnlyMessage(const std::string& lowered_text, WebDirective directive) {
-  if (directive == WebDirective::None) {
-    return false;
-  }
-  if (ContainsRecencyIntent(lowered_text) ||
-      ContainsSourceIntent(lowered_text) ||
-      ContainsExplicitWebIntent(lowered_text)) {
-    return false;
-  }
-  if (!ExtractUrls(lowered_text).empty()) {
-    return false;
-  }
-  return CountWords(lowered_text) <= 10;
 }
 
 std::string RefusalTextForReason(const std::string& reason) {
@@ -999,17 +869,11 @@ WebGatewayDecision AnalyzeWebGatewayResolveRequest(
     decision.mode_source = "explicit_mode";
   }
 
-  for (const auto& message : messages) {
-    const std::string lowered = LowercaseCopy(message.content);
-    const WebDirective directive = DetectDirective(lowered);
-    if (directive != WebDirective::None) {
-      persisted_directive = directive;
-      decision.mode_source = "toggle";
-    }
-  }
-
   const std::string lowered_latest = LowercaseCopy(decision.latest_user_message);
-  const WebDirective latest_message_directive = DetectDirective(lowered_latest);
+  const std::string explicit_search_query =
+      TrimCopy(ReadJsonStringOrDefault(payload, "search_query"));
+  const bool explicit_lookup_required =
+      payload.value("web_lookup_required", false);
   if (persisted_directive == WebDirective::Enable) {
     decision.mode_enabled = true;
     if (decision.mode_source != "explicit_mode") {
@@ -1020,13 +884,6 @@ WebGatewayDecision AnalyzeWebGatewayResolveRequest(
     if (decision.mode_source != "explicit_mode") {
       decision.mode_source = "toggle";
     }
-  }
-
-  if (!decision.mode_enabled &&
-      persisted_directive != WebDirective::Disable &&
-      ContainsExplicitWebIntent(lowered_latest)) {
-    decision.mode_enabled = true;
-    decision.mode_source = "one_off_request";
   }
 
   const auto blocked_reason = DetectBlockedBrowsingReason(lowered_latest);
@@ -1045,12 +902,11 @@ WebGatewayDecision AnalyzeWebGatewayResolveRequest(
   decision.urls.erase(std::unique(decision.urls.begin(), decision.urls.end()), decision.urls.end());
   const auto blocked_url_reason = DetectBlockedUrlReason(decision.urls, policy);
 
-  decision.toggle_only = LooksLikeToggleOnlyMessage(lowered_latest, latest_message_directive);
+  decision.toggle_only = false;
   decision.needs_web =
       !decision.toggle_only &&
-      (decision.mode_source == "one_off_request" || !decision.urls.empty() ||
-       ContainsExplicitWebIntent(lowered_latest) || ContainsRecencyIntent(lowered_latest) ||
-       ContainsSourceIntent(lowered_latest));
+      (explicit_lookup_required || !explicit_search_query.empty() ||
+       !decision.urls.empty());
   decision.direct_fetch = !decision.urls.empty();
   decision.search_required = decision.needs_web && !decision.direct_fetch;
 
@@ -1536,142 +1392,6 @@ bool ContainsAnySubstring(
       });
 }
 
-std::vector<std::string> SuggestedDiscoveryDomains(const std::string& query) {
-  const std::string lowered = LowercaseCopy(query);
-  const bool crypto_query = ContainsAnySubstring(
-      lowered,
-      {"bitcoin", "btc", "ethereum", "eth", "solana", "sol", "xrp", "crypto",
-       "cryptocurrency", "биткоин", "эфириум", "эфир", "солана", "крипт"});
-  const bool finance_query = ContainsAnySubstring(
-      lowered,
-      {"price", "market", "trend", "momentum", "forecast", "etf", "fear",
-       "greed", "flows", "yield", "treasury", "dxy", "gold", "nasdaq",
-       "s&p", "change", "compare", "24h", "24 hour", "24 hours", "цена", "цен",
-       "рын", "тренд", "импульс", "прогноз", "поток", "измен", "сравн",
-       "24 час", "доходност", "индекс", "золото"});
-  if (!(crypto_query || finance_query)) {
-    return {};
-  }
-
-  std::vector<std::string> domains = {
-      "coingecko.com",
-      "coinmarketcap.com",
-      "coindesk.com",
-      "cointelegraph.com",
-      "tradingview.com",
-      "finance.yahoo.com",
-      "reuters.com",
-  };
-  if (ContainsAnySubstring(lowered, {"fear", "greed", "страх", "жадн"})) {
-    domains.insert(domains.begin(), "alternative.me");
-  }
-  if (ContainsAnySubstring(lowered, {"etf"})) {
-    domains.insert(domains.begin(), "farside.co.uk");
-  }
-  if (ContainsAnySubstring(lowered, {"dxy", "yield", "treasury", "gold", "nasdaq", "s&p"})) {
-    domains.insert(domains.begin(), "tradingeconomics.com");
-    domains.push_back("marketwatch.com");
-  }
-
-  std::vector<std::string> unique_domains;
-  std::unordered_set<std::string> seen;
-  for (const auto& domain : domains) {
-    if (!domain.empty() && seen.insert(domain).second) {
-      unique_domains.push_back(domain);
-    }
-    if (unique_domains.size() >= 6) {
-      break;
-    }
-  }
-  return unique_domains;
-}
-
-std::string AugmentSearchQuery(std::string query) {
-  const std::string lowered = LowercaseCopy(query);
-  std::vector<std::string> hints;
-
-  const bool crypto_query = ContainsAnySubstring(
-      lowered,
-      {"bitcoin", "btc", "ethereum", "eth", "solana", "sol", "xrp", "crypto",
-       "cryptocurrency", "крипт", "биткоин", "эфир", "эфириум", "солана"});
-  const bool market_query = ContainsAnySubstring(
-      lowered,
-      {"price", "current", "today", "market", "trend", "momentum", "forecast",
-       "change", "compare", "цена", "цен", "текущ", "сегодня", "рын", "динам",
-       "тренд", "импульс", "прогноз", "поведен", "измен", "сравн", "24h",
-       "24 hour", "24 hours", "24 часа", "7 day", "7 дней"});
-  const bool macro_query = ContainsAnySubstring(
-      lowered,
-      {"dxy", "dollar index", "treasury", "yield", "10-year", "10 year", "gold",
-       "s&p", "nasdaq", "etf", "fear", "greed", "индекс", "доходност", "золото"});
-
-  if (crypto_query || market_query || macro_query) {
-    if (ContainsAnySubstring(lowered, {"bitcoin", "btc", "биткоин"})) {
-      hints.push_back("bitcoin");
-    }
-    if (ContainsAnySubstring(lowered, {"ethereum", "eth", "эфир", "эфириум"})) {
-      hints.push_back("ethereum");
-    }
-    if (ContainsAnySubstring(lowered, {"solana", "sol", "солана"})) {
-      hints.push_back("solana");
-    }
-    if (ContainsAnySubstring(lowered, {"xrp"})) {
-      hints.push_back("xrp ripple");
-    }
-    if (ContainsAnySubstring(lowered, {"fear", "greed", "страх", "жадн"})) {
-      hints.push_back("crypto fear greed index");
-    }
-    if (ContainsAnySubstring(lowered, {"etf"})) {
-      hints.push_back("etf inflows outflows");
-    }
-    if (ContainsAnySubstring(lowered, {"dxy", "dollar index"})) {
-      hints.push_back("dxy us dollar index");
-    }
-    if (ContainsAnySubstring(lowered, {"treasury", "yield", "10-year", "10 year", "доходност"})) {
-      hints.push_back("10 year treasury yield");
-    }
-    if (ContainsAnySubstring(lowered, {"gold", "золото"})) {
-      hints.push_back("gold price macro");
-    }
-    if (market_query || crypto_query) {
-      hints.push_back("price market trend");
-    }
-    if (ContainsAnySubstring(lowered, {"7 day", "7 days", "7 дней", "недел"})) {
-      hints.push_back("7 day");
-    }
-    if (ContainsAnySubstring(lowered, {"24h", "24 hour", "24 часа", "сутк"})) {
-      hints.push_back("24 hour");
-    }
-    if (ContainsAnySubstring(lowered, {"current", "today", "текущ", "сегодня", "сейчас"})) {
-      hints.push_back("current");
-    }
-  }
-
-  for (const auto& hint : hints) {
-    if (lowered.find(hint) == std::string::npos) {
-      query += " " + hint;
-    }
-  }
-  return TrimCopy(query);
-}
-
-std::optional<std::string> BuildSiteDiscoveryUrl(
-    const std::string& domain,
-    const std::string& query) {
-  const std::string lowered_query = LowercaseCopy(query);
-  if (EndsWithDomain(domain, "reddit.com") || EndsWithDomain(domain, "old.reddit.com")) {
-    return "https://www.reddit.com/search/?q=" + UrlEncode(query) + "&sort=relevance&t=all";
-  }
-  if (EndsWithDomain(domain, "x.com") || EndsWithDomain(domain, "twitter.com")) {
-    return "https://x.com/search?q=" + UrlEncode(query) + "&src=typed_query&f=live";
-  }
-  if (EndsWithDomain(domain, "alternative.me") &&
-      ContainsAnySubstring(lowered_query, {"fear", "greed", "страх", "жадн"})) {
-    return "https://alternative.me/crypto/fear-and-greed-index/";
-  }
-  return std::nullopt;
-}
-
 std::string SearchSnippetFromHtml(const std::string& item_html) {
   static const std::regex kParagraphPattern(R"(<p[^>]*>([\s\S]*?)</p>)", std::regex::icase);
   std::smatch paragraph_match;
@@ -1688,127 +1408,6 @@ std::string SearchSnippetFromHtml(const std::string& item_html) {
       std::regex(R"(<h2[^>]*>[\s\S]*?</h2>)", std::regex::icase),
       " ");
   return NormalizeWhitespace(HtmlEntityDecode(StripHtmlTags(flattened)));
-}
-
-struct CanonicalCryptoAsset {
-  std::string name;
-  std::string coingecko_slug;
-  std::string coinmarketcap_slug;
-  std::string yahoo_symbol;
-  std::string tradingview_symbol;
-};
-
-std::size_t FirstAliasPosition(
-    const std::string& lowered,
-    const std::vector<std::string>& aliases) {
-  std::size_t best = std::string::npos;
-  for (const auto& alias : aliases) {
-    if (alias.empty()) {
-      continue;
-    }
-    const std::size_t pos = lowered.find(alias);
-    if (pos != std::string::npos &&
-        (best == std::string::npos || pos < best)) {
-      best = pos;
-    }
-  }
-  return best;
-}
-
-std::optional<CanonicalCryptoAsset> DetectCanonicalCryptoAsset(const std::string& query) {
-  const std::string lowered = LowercaseCopy(query);
-  struct AssetCandidate {
-    CanonicalCryptoAsset asset;
-    std::vector<std::string> aliases;
-  };
-
-  static const std::vector<AssetCandidate> candidates = {
-      {CanonicalCryptoAsset{
-           .name = "Bitcoin",
-           .coingecko_slug = "bitcoin",
-           .coinmarketcap_slug = "bitcoin",
-           .yahoo_symbol = "BTC-USD",
-           .tradingview_symbol = "BTCUSD",
-       },
-       {"bitcoin", "btc", "биткоин"}},
-      {CanonicalCryptoAsset{
-           .name = "Ethereum",
-           .coingecko_slug = "ethereum",
-           .coinmarketcap_slug = "ethereum",
-           .yahoo_symbol = "ETH-USD",
-           .tradingview_symbol = "ETHUSD",
-       },
-       {"ethereum", "eth", "эфир", "эфириум"}},
-      {CanonicalCryptoAsset{
-           .name = "Solana",
-           .coingecko_slug = "solana",
-           .coinmarketcap_slug = "solana",
-           .yahoo_symbol = "SOL-USD",
-           .tradingview_symbol = "SOLUSD",
-       },
-       {"solana", "sol", "солана"}},
-      {CanonicalCryptoAsset{
-           .name = "XRP",
-           .coingecko_slug = "ripple",
-           .coinmarketcap_slug = "xrp",
-           .yahoo_symbol = "XRP-USD",
-           .tradingview_symbol = "XRPUSD",
-       },
-       {"xrp"}},
-  };
-
-  const AssetCandidate* best = nullptr;
-  std::size_t best_pos = std::string::npos;
-  for (const auto& candidate : candidates) {
-    const std::size_t pos = FirstAliasPosition(lowered, candidate.aliases);
-    if (pos != std::string::npos &&
-        (best == nullptr || pos < best_pos)) {
-      best = &candidate;
-      best_pos = pos;
-    }
-  }
-
-  if (best == nullptr) {
-    return std::nullopt;
-  }
-  return best->asset;
-}
-
-bool IsCryptoMarketDiscoveryQuery(const std::string& query) {
-  const std::string lowered = LowercaseCopy(query);
-  const bool asset_query = DetectCanonicalCryptoAsset(lowered).has_value() ||
-                           ContainsAnySubstring(lowered, {"crypto", "cryptocurrency", "крипт"});
-  const bool market_query = ContainsAnySubstring(
-      lowered,
-      {"price", "chart", "market", "trend", "momentum", "history", "forecast",
-       "performance", "change", "compare", "24h", "24 hour", "24 hours", "7 day",
-       "7 days", "week", "volatility", "price action", "цена", "цен", "график",
-       "рын", "тренд", "импульс", "истор", "прогноз", "динам", "измен",
-       "сравн", "24 час", "недел", "сутк", "волатиль"});
-  return asset_query && market_query;
-}
-
-std::string CanonicalMarketSnippet(
-    const CanonicalCryptoAsset& asset,
-    const std::string& domain,
-    const std::string& query) {
-  const std::string lowered = LowercaseCopy(query);
-  if (EndsWithDomain(domain, "finance.yahoo.com")) {
-    if (ContainsAnySubstring(lowered, {"7 day", "7 days", "7 дней", "week", "history", "истор"})) {
-      return asset.name + " historical market data page with recent price candles and date-based comparisons.";
-    }
-    return asset.name + " market data page with recent price performance and range history.";
-  }
-  if (EndsWithDomain(domain, "tradingview.com")) {
-    return asset.name + " live trading chart with price action, momentum context, and technical view.";
-  }
-  if (EndsWithDomain(domain, "coinmarketcap.com")) {
-    return asset.name + " market page with price, market cap, volume, and performance overview.";
-  }
-  if (EndsWithDomain(domain, "coingecko.com")) {
-    return asset.name + " market page with live price, 24h move, and multi-day performance chart.";
-  }
-  return asset.name + " market data page.";
 }
 
 bool SearchResultsLookThin(
@@ -1875,8 +1474,8 @@ bool IsSearchStopword(const std::string& token) {
       "last",  "short",  "brief",    "give",    "используй","веб",
       "интернет", "посмотри", "проверь", "найди", "поищи", "дай",
       "какая", "какой",  "какие",    "сейчас",  "сегодня",  "последние",
-      "последний", "короткий", "вывод", "рынка", "рынок", "цена",
-      "текущая", "текущий", "посмотри", "через", "про", "для",
+      "последний", "короткий", "вывод", "текущая", "текущий",
+      "посмотри", "через", "про", "для",
       "как",   "что",    "это",      "или",     "при",      "над",
   };
   return stopwords.contains(token);
@@ -1887,20 +1486,10 @@ std::vector<std::string> SignificantQueryTerms(const std::string& query) {
   std::unordered_set<std::string> seen;
   for (const auto& token : TokenizeSearchTerms(query)) {
     std::string normalized = token;
-    if (normalized == "btc") {
-      normalized = "bitcoin";
-    } else if (normalized == "eth") {
-      normalized = "ethereum";
-    } else if (normalized == "sol") {
-      normalized = "solana";
-    }
     if (normalized.empty() || IsSearchStopword(normalized)) {
       continue;
     }
-    if (normalized.size() < 3 &&
-        normalized != "xrp" &&
-        normalized != "dxy" &&
-        normalized != "etf") {
+    if (normalized.size() < 3) {
       continue;
     }
     if (seen.insert(normalized).second) {
@@ -2047,79 +1636,6 @@ FetchResult BuildRenderedFetchResult(
 }
 
 }  // namespace
-
-std::vector<SearchResult> BrowsingServer::BuildCanonicalSearchResults(
-    const std::string& query,
-    const std::vector<std::string>& requested_domains,
-    int limit) {
-  std::vector<SearchResult> results;
-  if (limit <= 0) {
-    return results;
-  }
-
-  const std::string lowered = LowercaseCopy(query);
-  auto asset = DetectCanonicalCryptoAsset(lowered);
-  const bool market_query = IsCryptoMarketDiscoveryQuery(lowered);
-  const bool fear_greed_query =
-      ContainsAnySubstring(lowered, {"fear", "greed", "страх", "жадн"});
-  if (!market_query && !fear_greed_query) {
-    return results;
-  }
-
-  std::unordered_set<std::string> seen_urls;
-  int index = 0;
-  for (const auto& domain : requested_domains) {
-    SearchResult item;
-    bool matched = false;
-    if (EndsWithDomain(domain, "alternative.me") && fear_greed_query) {
-      item.url = "https://alternative.me/crypto/fear-and-greed-index/";
-      item.domain = "alternative.me";
-      item.title = "Crypto Fear & Greed Index - Bitcoin Sentiment - Alternative.me";
-      item.snippet =
-          "Current crypto market sentiment index published by Alternative.me with fear/greed score history.";
-      matched = true;
-    } else if (asset.has_value()) {
-      if (EndsWithDomain(domain, "coingecko.com")) {
-        item.url = "https://www.coingecko.com/en/coins/" + asset->coingecko_slug;
-        item.domain = "www.coingecko.com";
-        item.title = asset->name + " price, market cap and chart - CoinGecko";
-        item.snippet = CanonicalMarketSnippet(*asset, domain, lowered);
-        matched = true;
-      } else if (EndsWithDomain(domain, "coinmarketcap.com")) {
-        item.url = "https://coinmarketcap.com/currencies/" + asset->coinmarketcap_slug + "/";
-        item.domain = "coinmarketcap.com";
-        item.title = asset->name + " price today, chart and market cap - CoinMarketCap";
-        item.snippet = CanonicalMarketSnippet(*asset, domain, lowered);
-        matched = true;
-      } else if (EndsWithDomain(domain, "finance.yahoo.com")) {
-        item.url = "https://finance.yahoo.com/quote/" + asset->yahoo_symbol + "/history/";
-        item.domain = "finance.yahoo.com";
-        item.title = asset->name + " historical data - " + asset->yahoo_symbol + " - Yahoo Finance";
-        item.snippet = CanonicalMarketSnippet(*asset, domain, lowered);
-        matched = true;
-      } else if (EndsWithDomain(domain, "tradingview.com")) {
-        item.url = "https://www.tradingview.com/symbols/" + asset->tradingview_symbol + "/";
-        item.domain = "www.tradingview.com";
-        item.title = asset->name + " chart and price action - TradingView";
-        item.snippet = CanonicalMarketSnippet(*asset, domain, lowered);
-        matched = true;
-      }
-    }
-
-    if (!matched || !seen_urls.insert(item.url).second) {
-      continue;
-    }
-    item.backend = "broker_search";
-    item.rendered = false;
-    item.score = std::max(0.0, 0.97 - static_cast<double>(index) * 0.04);
-    results.push_back(std::move(item));
-    ++index;
-    if (static_cast<int>(results.size()) >= limit) {
-      break;
-    }
-  }
-  return results;
-}
 
 BrowsingServer::BrowsingServer(BrowsingRuntimeConfig config) : config_(std::move(config)) {
   if (CefRuntimeEnabled()) {
@@ -3140,22 +2656,8 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
   }
   const int requested_limit = payload.value("limit", config_.policy.max_search_results);
   const int limit = std::max(1, std::min(config_.policy.max_search_results, requested_limit));
-  const auto explicit_requested_domains = ExpandDiscoveryDomains(RequestedDomainsFromPayload(payload));
-  auto requested_domains = explicit_requested_domains;
-  const std::string query_with_hints = AugmentSearchQuery(query);
-  if (requested_domains.empty()) {
-    requested_domains = SuggestedDiscoveryDomains(query_with_hints);
-  }
-  const bool suggested_domains_only =
-      explicit_requested_domains.empty() && !requested_domains.empty();
-  const bool prefer_alternative_me_special_case =
-      suggested_domains_only &&
-      std::any_of(
-          requested_domains.begin(),
-          requested_domains.end(),
-          [](const std::string& domain) { return EndsWithDomain(domain, "alternative.me"); }) &&
-      ContainsAnySubstring(LowercaseCopy(query), {"fear", "greed", "страх", "жадн"});
-  const std::string effective_query = ComposeSearchQuery(query_with_hints, requested_domains);
+  const auto requested_domains = ExpandDiscoveryDomains(RequestedDomainsFromPayload(payload));
+  const std::string effective_query = ComposeSearchQuery(query, requested_domains);
   const bool rendered_browser_ready =
       config_.policy.rendered_browser_enabled && cef_backend_ != nullptr && cef_backend_->IsAvailable();
 
@@ -3186,7 +2688,7 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
   }
 
   std::vector<SearchResult> results =
-      ParseBingRssResults(command.output, query_with_hints, config_.policy, requested_domains, limit);
+      ParseBingRssResults(command.output, query, config_.policy, requested_domains, limit);
   bool rendered_discovery_used = false;
   const std::string broker_html_search_url =
       "https://www.bing.com/search?q=" + UrlEncode(effective_query);
@@ -3214,7 +2716,7 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
     if (broker_html_command.exit_code == 0) {
       auto broker_html_results = ParseBingHtmlResults(
           broker_html_command.output,
-          query_with_hints,
+          query,
           config_.policy,
           requested_domains,
           limit);
@@ -3260,7 +2762,7 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
       if (ddg_html_command.exit_code == 0) {
         auto ddg_html_results = ParseDuckDuckGoHtmlResults(
             ddg_html_command.output,
-            query_with_hints,
+            query,
             config_.policy,
             requested_domains,
             limit);
@@ -3277,167 +2779,34 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
       }
     }
 
-    if (SearchResultsLookThin(results, limit)) {
-      auto canonical_results = BuildCanonicalSearchResults(query, requested_domains, limit);
-      if (!canonical_results.empty()) {
-        results = std::move(canonical_results);
-      }
-    }
-
-    if (SearchResultsLookThin(results, limit) &&
-        suggested_domains_only &&
-        !prefer_alternative_me_special_case) {
-      const std::string unconstrained_bing_html_search_url =
-          "https://www.bing.com/search?q=" + UrlEncode(query_with_hints);
-      const auto unconstrained_bing_html_command = RunCommandCapture(CommandRequest{
-          .args =
-              {"/usr/bin/curl",
-               "-A",
-               "Mozilla/5.0",
-               "-fsSL",
-               "--proto",
-               "=https,http",
-               "--connect-timeout",
-               "5",
-               "--max-time",
-               "20",
-               "--max-redirs",
-               "5",
-               unconstrained_bing_html_search_url},
-          .environment = {},
-          .working_directory = std::nullopt,
-          .clear_environment = false,
-          .merge_stderr_into_stdout = true,
-      });
-      if (unconstrained_bing_html_command.exit_code == 0) {
-        auto unconstrained_bing_results = ParseBingHtmlResults(
-            unconstrained_bing_html_command.output,
-            query_with_hints,
-            config_.policy,
-            {},
-            limit);
-        if (!unconstrained_bing_results.empty()) {
-          for (auto& result : unconstrained_bing_results) {
-            result.backend = "broker_search";
-            result.rendered = false;
-          }
-          results = std::move(unconstrained_bing_results);
-        }
-      } else {
-        AppendAuditLog(
-            nlohmann::json{{"ts", UtcNow()},
-                           {"kind", "search_broker_html_unconstrained_failed"},
-                           {"query", query},
-                           {"message", TrimCopy(unconstrained_bing_html_command.output)}});
-      }
-    }
   }
   if (SearchResultsLookThin(results, limit) && rendered_browser_ready) {
-    std::unordered_set<std::string> seen_urls;
     std::vector<SearchResult> rendered_results;
-    std::vector<SearchResult> fallback_rendered_results;
-    int discovery_index = 0;
-    for (const auto& domain : requested_domains) {
-      if (EndsWithDomain(domain, "alternative.me") &&
-          ContainsAnySubstring(LowercaseCopy(query), {"fear", "greed", "страх", "жадн"})) {
-        SearchResult item;
-        item.url = "https://alternative.me/crypto/fear-and-greed-index/";
-        item.domain = "alternative.me";
-        item.title = "Crypto Fear & Greed Index - Bitcoin Sentiment - Alternative.me";
-        item.snippet =
-            "Current crypto market sentiment index published by Alternative.me with fear/greed score history.";
-        item.backend = "broker_search";
-        item.rendered = false;
-        item.score = std::max(0.0, 0.95 - static_cast<double>(discovery_index) * 0.1);
-        if (seen_urls.insert(item.url).second) {
-          rendered_results.push_back(std::move(item));
-          ++discovery_index;
-        }
-        if (static_cast<int>(rendered_results.size()) >= limit) {
-          break;
-        }
-        continue;
-      }
-      const auto discovery_url = BuildSiteDiscoveryUrl(domain, query);
-      if (!discovery_url.has_value()) {
-        continue;
-      }
-      std::string discovery_error_code;
-      std::string discovery_error_message;
-      const auto fetched = FetchUrl(*discovery_url, &discovery_error_code, &discovery_error_message);
-      if (!fetched.has_value()) {
-        if (!discovery_error_message.empty()) {
-          AppendAuditLog(
-              nlohmann::json{{"ts", UtcNow()},
-                             {"kind", "search_discovery_fallback_failed"},
-                             {"query", query},
-                             {"requested_domain", domain},
-                             {"url", *discovery_url},
-                             {"message", discovery_error_message}});
-        }
-        continue;
-      }
-
-      SearchResult item;
-      item.url = fetched->final_url.empty() ? *discovery_url : fetched->final_url;
-      item.domain = ExtractHost(item.url).value_or(domain);
-      item.title = fetched->title.value_or("Rendered discovery for " + domain);
-      item.snippet = fetched->visible_text.empty()
-                         ? item.title
-                         : TruncateText(fetched->visible_text, static_cast<std::size_t>(640));
-      item.backend = fetched->backend;
-      item.rendered = fetched->rendered;
-      item.score = std::max(0.0, 0.9 - static_cast<double>(discovery_index) * 0.1);
-      if (seen_urls.insert(item.url).second) {
-        rendered_results.push_back(std::move(item));
-        ++discovery_index;
-      }
-      if (static_cast<int>(rendered_results.size()) >= limit) {
-        break;
-      }
-    }
-
-    if (!rendered_results.empty()) {
-      if (SearchResultsLookThin(rendered_results, limit)) {
-        fallback_rendered_results = rendered_results;
-      } else {
+    std::string rendered_error;
+    const auto rendered = cef_backend_->FetchPage(
+        broker_html_search_url,
+        config_.state_root / ("rendered-search-" + ShellSafeToken(naim::RandomTokenBase64(8))),
+        &rendered_error,
+        true);
+    if (rendered.has_value() && !rendered->html_source.empty()) {
+      rendered_results =
+          ParseBingHtmlResults(
+              rendered->html_source,
+              query,
+              config_.policy,
+              requested_domains,
+              limit);
+      if (!rendered_results.empty()) {
         results = std::move(rendered_results);
         rendered_discovery_used = true;
       }
-    }
-
-    if (!rendered_discovery_used) {
-      std::string rendered_error;
-      const auto rendered = cef_backend_->FetchPage(
-          broker_html_search_url,
-          config_.state_root / ("rendered-search-" + ShellSafeToken(naim::RandomTokenBase64(8))),
-          &rendered_error,
-          true);
-      if (rendered.has_value() && !rendered->html_source.empty()) {
-        rendered_results =
-            ParseBingHtmlResults(
-                rendered->html_source,
-                query_with_hints,
-                config_.policy,
-                requested_domains,
-                limit);
-        if (!rendered_results.empty()) {
-          results = std::move(rendered_results);
-          rendered_discovery_used = true;
-        }
-      } else if (!rendered_error.empty()) {
-        AppendAuditLog(
-            nlohmann::json{{"ts", UtcNow()},
-                           {"kind", "search_discovery_fallback_failed"},
-                           {"query", query},
-                           {"requested_domains", requested_domains},
-                           {"message", rendered_error}});
-      }
-
-      if (!rendered_discovery_used && !fallback_rendered_results.empty()) {
-        results = std::move(fallback_rendered_results);
-        rendered_discovery_used = true;
-      }
+    } else if (!rendered_error.empty()) {
+      AppendAuditLog(
+          nlohmann::json{{"ts", UtcNow()},
+                         {"kind", "search_rendered_fallback_failed"},
+                         {"query", query},
+                         {"requested_domains", requested_domains},
+                         {"message", rendered_error}});
     }
   }
   AppendAuditLog(

@@ -182,6 +182,14 @@ int VllmRuntime::Run() {
   if (config_.kv_cache_dtype != "auto") {
     AppendArg(&args, "--kv-cache-dtype", config_.kv_cache_dtype);
   }
+  if (!config_.reasoning_parser.empty()) {
+    AppendArg(&args, "--reasoning-parser", config_.reasoning_parser);
+  }
+  if (!config_.tool_call_parser.empty()) {
+    AppendArg(&args, "--tool-call-parser", config_.tool_call_parser);
+  }
+  AppendFlag(&args, "--enable-auto-tool-choice", config_.enable_auto_tool_choice);
+  AppendFlag(&args, "--language-model-only", config_.language_model_only);
   AppendFlag(
       &args,
       "--calculate-kv-scales",
