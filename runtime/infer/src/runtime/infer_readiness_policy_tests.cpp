@@ -47,11 +47,23 @@ void LocalRuntimeRequiresReplicaTopologyByDefault() {
   std::cout << "ok: infer-readiness-default\n";
 }
 
+void VllmMpRuntimeDoesNotRequireNaimReplicaTopology() {
+  naim::infer::RuntimeConfig config;
+  config.runtime_engine = "vllm";
+  config.distributed_backend = "mp";
+
+  Expect(
+      !naim::infer::RuntimeStatusRequiresReplicaTopologyReady(config, "vllm"),
+      "vLLM mp runtime should use gateway health rather than NAIM worker topology");
+  std::cout << "ok: infer-readiness-vllm-mp\n";
+}
+
 }  // namespace
 
 int infer_readiness_policy_tests() {
   LlamaRpcLeafDoesNotRequireReplicaTopology();
   LlamaRpcGatewayRequiresReplicaTopology();
   LocalRuntimeRequiresReplicaTopologyByDefault();
+  VllmMpRuntimeDoesNotRequireNaimReplicaTopology();
   return 0;
 }
