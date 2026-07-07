@@ -5,14 +5,13 @@ FROM ${VOICE_MAKER_DEPS_BASE_IMAGE}
 ENV PIP_DEFAULT_TIMEOUT=180 \
     PIP_RETRIES=20
 
-ARG VOICE_MAKER_PIP_FIND_LINKS=
-ARG VOICE_MAKER_PIP_NO_INDEX=
+ARG VOICE_MAKER_PIP_FIND_LINKS=/runtime/voice-maker-deps/wheelhouse
+ARG VOICE_MAKER_PIP_NO_INDEX=0
 
 RUN @NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND@
 
-COPY runtime/voice-maker-deps/wheelhouse/ /runtime/voice-maker-deps/wheelhouse/
-
 RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=bind,source=runtime/voice-maker-deps/wheelhouse,target=/runtime/voice-maker-deps/wheelhouse,ro \
     set -eu; \
     if [ -n "${VOICE_MAKER_PIP_FIND_LINKS}" ]; then export PIP_FIND_LINKS="${VOICE_MAKER_PIP_FIND_LINKS}"; fi; \
     if [ "${VOICE_MAKER_PIP_NO_INDEX}" = "1" ]; then export PIP_NO_INDEX=1; fi; \

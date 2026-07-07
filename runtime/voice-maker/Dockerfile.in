@@ -1,10 +1,6 @@
 # syntax=docker/dockerfile:1.7
-ARG BASE_IMAGE=naim/base-runtime:dev
 ARG VOICE_MAKER_DEPS_IMAGE=naim/voice-maker-python-deps:dev
-FROM ${VOICE_MAKER_DEPS_IMAGE} AS voice_maker_deps
-
-ARG BASE_IMAGE
-FROM ${BASE_IMAGE}
+FROM ${VOICE_MAKER_DEPS_IMAGE}
 
 ENV HOST=0.0.0.0 \
     PORT=18150 \
@@ -18,11 +14,9 @@ ENV HOST=0.0.0.0 \
     NAIM_VOICE_MAKER_REQUIRED_DEVICE=@NAIM_VOICE_MAKER_REQUIRED_DEVICE@
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates curl ffmpeg git libsndfile1 python3 @BACK_END_DEPENDS_LIST@ \
+  && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates curl ffmpeg libsndfile1 @BACK_END_DEPENDS_LIST@ \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /models /tmp/naim-voice-maker /runtime/voice-maker
-
-COPY --from=voice_maker_deps /usr/local /usr/local
 
 COPY runtime/voice-maker/server.py /runtime/voice-maker/server.py
 

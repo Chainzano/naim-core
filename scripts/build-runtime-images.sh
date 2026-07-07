@@ -125,6 +125,7 @@ vllm_deps_tag="${15:-naim/vllm-python-deps:dev}"
 voice_maker_deps_tag="${16:-naim/voice-maker-python-deps:dev}"
 training_tag="${17:-naim/training-runtime:dev}"
 training_deps_tag="${18:-naim/training-python-deps:dev}"
+gpu_base_tag="${19:-naim/gpu-base-runtime:dev}"
 
 "${script_dir}/build-target.sh" "${runtime_target_os}" "${runtime_target_arch}" "${runtime_build_type}"
 
@@ -379,6 +380,7 @@ build_vllm_deps_image() {
     return 0
   fi
   prepare_vllm_wheelhouse_context
+  vllm_deps_build_args+=(--build-arg "GPU_BASE_IMAGE=${gpu_base_tag}")
 
   if [[ -n "${NAIM_VLLM_PIP_PACKAGES:-}" ]]; then
     vllm_deps_build_args+=(--build-arg "VLLM_PIP_PACKAGES=${NAIM_VLLM_PIP_PACKAGES}")
@@ -503,6 +505,7 @@ build_training_deps_image() {
     return 0
   fi
   prepare_training_wheelhouse_context
+  training_deps_build_args+=(--build-arg "GPU_BASE_IMAGE=${gpu_base_tag}")
 
   if [[ -n "${NAIM_TRAINING_PIP_PACKAGES:-}" ]]; then
     training_deps_build_args+=(--build-arg "TRAINING_PIP_PACKAGES=${NAIM_TRAINING_PIP_PACKAGES}")
@@ -578,6 +581,12 @@ echo "building ${base_tag}"
   -t "${base_tag}" \
   "${image_context}"
 
+echo "building ${gpu_base_tag}"
+"${docker_cmd[@]}" build \
+  -f "${image_context}/runtime/gpu-base/Dockerfile" \
+  -t "${gpu_base_tag}" \
+  "${image_context}"
+
 echo "building ${controller_tag}"
 "${docker_cmd[@]}" build \
   -f "${image_context}/runtime/controller/Dockerfile" \
@@ -596,7 +605,7 @@ echo "building ${infer_tag}"
 "${docker_cmd[@]}" build \
   -f "${image_context}/runtime/infer/Dockerfile" \
   "${artifact_build_args[@]}" \
-  --build-arg "BASE_IMAGE=${base_tag}" \
+  --build-arg "BASE_IMAGE=${gpu_base_tag}" \
   -t "${infer_tag}" \
   "${image_context}"
 
@@ -604,7 +613,7 @@ echo "building ${worker_tag}"
 "${docker_cmd[@]}" build \
   -f "${image_context}/runtime/worker/Dockerfile" \
   "${artifact_build_args[@]}" \
-  --build-arg "BASE_IMAGE=${base_tag}" \
+  --build-arg "BASE_IMAGE=${gpu_base_tag}" \
   -t "${worker_tag}" \
   "${image_context}"
 
@@ -666,7 +675,7 @@ if [ -f "${image_context}/runtime/voice/Dockerfile" ]; then
     "${docker_cmd[@]}" build \
       -f "${image_context}/runtime/voice/Dockerfile" \
       "${artifact_build_args[@]}" \
-      --build-arg "BASE_IMAGE=${base_tag}" \
+      --build-arg "BASE_IMAGE=${gpu_base_tag}" \
       -t "${voice_module_tag}" \
       "${image_context}"
 else
@@ -674,9 +683,7 @@ else
 fi
 
 if [ -f "${image_context}/runtime/voice-maker/Dockerfile" ]; then
-    voice_maker_build_args=(
-      --build-arg "BASE_IMAGE=${base_tag}"
-    )
+    voice_maker_build_args=()
     if build_voice_maker_deps_image; then
       voice_maker_build_args+=(--build-arg "VOICE_MAKER_DEPS_IMAGE=${voice_maker_deps_tag}")
     fi
@@ -723,6 +730,7 @@ fi
 
 echo "runtime images ready"
 echo "  base=${base_tag}"
+echo "  gpu_base=${gpu_base_tag}"
 echo "  turboquant_build=${turboquant_build_dir}"
 echo "  controller=${controller_tag}"
 echo "  hostd=${hostd_tag}"

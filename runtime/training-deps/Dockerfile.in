@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1.7
-FROM @DOCKER_BASE_IMAGE@
+ARG GPU_BASE_IMAGE=naim/gpu-base-runtime:dev
+FROM ${GPU_BASE_IMAGE}
 
 ARG TRAINING_PIP_PACKAGES="torch transformers datasets accelerate peft trl bitsandbytes safetensors"
 ARG TRAINING_PIP_EXTRA_ARGS=
@@ -10,9 +11,8 @@ ARG TRAINING_PIP_NO_INDEX=0
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
-COPY runtime/training-deps/wheelhouse/ /runtime/training-deps/wheelhouse/
-
 RUN --mount=type=cache,id=naim-training-pip-cache,target=/root/.cache/pip \
+    --mount=type=bind,source=runtime/training-deps/wheelhouse,target=/runtime/training-deps/wheelhouse,ro \
     apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
       bash \
