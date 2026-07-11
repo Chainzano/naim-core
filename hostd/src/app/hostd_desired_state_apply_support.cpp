@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "app/hostd_file_support.h"
+#include "app/hostd_desired_state_display_support.h"
 #include "app/hostd_runtime_telemetry_support.h"
 #include "naim/core/platform_compat.h"
 #include "naim/planning/compose_renderer.h"
@@ -649,6 +650,77 @@ bool AppModelManifestAlreadyPresent(
   return !files.empty();
 }
 
+std::filesystem::path AppModelCacheManifestPath(const std::string& target_path) {
+  return std::filesystem::path(target_path + ".naim-model.json");
+}
+
+nlohmann::json AppModelCacheRequest(
+    const naim::AppModelMountSpec& mount,
+    const std::vector<std::string>& source_paths) {
+  return nlohmann::json{
+      {"source_node_name", mount.source_node_name},
+      {"source_paths", source_paths},
+  };
+}
+
+bool TryUseCachedAppModelManifest(
+    const naim::AppModelMountSpec& mount,
+    const std::vector<std::string>& source_paths) {
+  const auto cache_path = AppModelCacheManifestPath(mount.host_path);
+  std::ifstream input(cache_path, std::ios::binary);
+  if (!input.is_open()) {
+    return false;
+  }
+  const auto cache = nlohmann::json::parse(input, nullptr, false);
+  if (!cache.is_object() || cache.value("version", 0) != 1 ||
+      !cache.contains("request") ||
+      cache.at("request") != AppModelCacheRequest(mount, source_paths) ||
+      !cache.contains("files") || !cache.at("files").is_array()) {
+    return false;
+  }
+  return AppModelManifestAlreadyPresent(
+      mount.host_path,
+      cache.at("files").get<std::vector<nlohmann::json>>());
+}
+
+void WriteAppModelCacheManifest(
+    const naim::AppModelMountSpec& mount,
+    const std::vector<std::string>& source_paths,
+    const std::vector<nlohmann::json>& files) {
+  if (!AppModelManifestAlreadyPresent(mount.host_path, files)) {
+    throw std::runtime_error("refusing to cache an incomplete app model artifact");
+  }
+  const auto cache_path = AppModelCacheManifestPath(mount.host_path);
+  const auto temp_path = std::filesystem::path(cache_path.string() + ".part");
+  std::error_code error;
+  std::filesystem::create_directories(cache_path.parent_path(), error);
+  if (error) {
+    throw std::runtime_error("failed to create app model cache directory: " + error.message());
+  }
+  {
+    std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
+    if (!output.is_open()) {
+      throw std::runtime_error("failed to write app model cache manifest");
+    }
+    output << nlohmann::json{
+                  {"version", 1},
+                  {"request", AppModelCacheRequest(mount, source_paths)},
+                  {"files", files},
+              }.dump(2)
+           << '\n';
+    if (!output.good()) {
+      throw std::runtime_error("failed to flush app model cache manifest");
+    }
+  }
+  std::filesystem::remove(cache_path, error);
+  error.clear();
+  std::filesystem::rename(temp_path, cache_path, error);
+  if (error) {
+    std::filesystem::remove(temp_path);
+    throw std::runtime_error("failed to finalize app model cache manifest: " + error.message());
+  }
+}
+
 std::uintmax_t AppModelManifestTotalSize(const std::vector<nlohmann::json>& files) {
   std::uintmax_t total_size = 0;
   for (const auto& file : files) {
@@ -760,6 +832,7 @@ bool TryMaterializeAppModelMountDirectly(
   const auto files = manifest.at("files").get<std::vector<nlohmann::json>>();
   const std::uintmax_t total_size = AppModelManifestTotalSize(files);
   if (AppModelManifestAlreadyPresent(mount.host_path, files)) {
+    WriteAppModelCacheManifest(mount, source_paths, files);
     publish("app-model-ready", "Using cached app model artifact.", 72);
     return true;
   }
@@ -860,6 +933,7 @@ bool TryMaterializeAppModelMountDirectly(
           "failed to finalize app model direct directory: " + error.message());
     }
   }
+  WriteAppModelCacheManifest(mount, source_paths, files);
   publish("app-model-ready", "App model artifact is ready.", 72);
   return true;
 }
@@ -951,6 +1025,11 @@ void MaterializeAppModelMount(
     return;
   }
 
+  if (TryUseCachedAppModelManifest(mount, source_paths)) {
+    publish("app-model-ready", "Using verified cached app model artifact.", 72);
+    return;
+  }
+
   if (backend == nullptr) {
     if (mount.required) {
       throw std::runtime_error(
@@ -1023,6 +1102,7 @@ void MaterializeAppModelMount(
   const auto files = manifest.at("files").get<std::vector<nlohmann::json>>();
   const std::uintmax_t total_size = AppModelManifestTotalSize(files);
   if (AppModelManifestAlreadyPresent(mount.host_path, files)) {
+    WriteAppModelCacheManifest(mount, source_paths, files);
     publish("app-model-ready", "Using cached app model artifact.", 72);
     return;
   }
@@ -1170,6 +1250,8 @@ void MaterializeAppModelMount(
           "failed to finalize app model relay directory: " + error.message());
     }
   }
+
+  WriteAppModelCacheManifest(mount, source_paths, files);
   publish("app-model-ready", "App model artifact is ready.", 72);
 }
 
@@ -1198,7 +1280,6 @@ void MaterializeAppModelMounts(
 
 HostdDesiredStateApplySupport::HostdDesiredStateApplySupport(
     const HostdDesiredStatePathSupport& path_support,
-    const HostdDesiredStateDisplaySupport& display_support,
     const HostdDesiredStateApplyPlanSupport& apply_plan_support,
     const HostdDiskRuntimeSupport& disk_runtime_support,
     const HostdPostDeploySupport& post_deploy_support,
@@ -1206,7 +1287,6 @@ HostdDesiredStateApplySupport::HostdDesiredStateApplySupport(
     const HostdLocalRuntimeStateSupport& local_runtime_state_support,
     const HostdBootstrapModelSupport& bootstrap_model_support)
     : path_support_(path_support),
-      display_support_(display_support),
       apply_plan_support_(apply_plan_support),
       disk_runtime_support_(disk_runtime_support),
       post_deploy_support_(post_deploy_support),

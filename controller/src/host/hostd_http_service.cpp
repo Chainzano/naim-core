@@ -146,6 +146,14 @@ bool SqlTimestampIsFresh(const HostdHttpSupport& support, const std::string& tim
   return age.has_value() && *age >= 0 && *age <= seconds;
 }
 
+bool SqlTimestampIsFuture(const HostdHttpSupport& support, const std::string& timestamp) {
+  if (timestamp.empty()) {
+    return false;
+  }
+  const auto age = support.timestamp_age_seconds(timestamp);
+  return age.has_value() && *age <= 0;
+}
+
 std::string PeerLinkState(
     const HostdHttpSupport& support,
     const naim::HostPeerLinkRecord& link,
@@ -359,9 +367,12 @@ bool PathBelongsToRoot(
          relative_text.rfind("..\\", 0) != 0;
 }
 
-bool HostAllowsModelArtifactSource(const naim::RegisteredHostRecord& host) {
+bool HostAllowsModelArtifactSource(
+    const HostdHttpSupport& support,
+    const naim::RegisteredHostRecord& host) {
   return host.registration_state == "registered" &&
          host.session_state == "connected" &&
+         SqlTimestampIsFuture(support, host.session_expires_at) &&
          (host.storage_role_enabled || host.derived_role == "storage" ||
           host.derived_role == "worker");
 }
@@ -375,9 +386,11 @@ std::string HostStorageRoot(const naim::RegisteredHostRecord& host) {
 }
 
 bool HostCanServeModelArtifactPath(
+    const HostdHttpSupport& support,
     const naim::RegisteredHostRecord& host,
     const std::string& source_path) {
-  if (!HostAllowsModelArtifactSource(host) || !IsUsableAbsoluteHostPath(source_path)) {
+  if (!HostAllowsModelArtifactSource(support, host) ||
+      !IsUsableAbsoluteHostPath(source_path)) {
     return false;
   }
   const std::string storage_root = HostStorageRoot(host);
@@ -386,6 +399,7 @@ bool HostCanServeModelArtifactPath(
 }
 
 std::optional<std::string> ResolveModelArtifactSourceNode(
+    const HostdHttpSupport& support,
     naim::ControllerStore& store,
     const std::string& requested_source_node_name,
     const std::string& source_path) {
@@ -396,7 +410,8 @@ std::optional<std::string> ResolveModelArtifactSourceNode(
       NormalizePathString(std::filesystem::path(source_path));
   if (!requested_source_node_name.empty()) {
     const auto host = store.LoadRegisteredHost(requested_source_node_name);
-    if (host.has_value() && HostCanServeModelArtifactPath(*host, normalized_source)) {
+    if (host.has_value() &&
+        HostCanServeModelArtifactPath(support, *host, normalized_source)) {
       return host->node_name;
     }
     return std::nullopt;
@@ -411,7 +426,8 @@ std::optional<std::string> ResolveModelArtifactSourceNode(
     for (const auto& path : paths) {
       if (NormalizePathString(std::filesystem::path(path)) == normalized_source) {
         const auto host = store.LoadRegisteredHost(job.node_name);
-        if (host.has_value() && HostCanServeModelArtifactPath(*host, normalized_source)) {
+        if (host.has_value() &&
+            HostCanServeModelArtifactPath(support, *host, normalized_source)) {
           return host->node_name;
         }
       }
@@ -419,7 +435,7 @@ std::optional<std::string> ResolveModelArtifactSourceNode(
   }
 
   for (const auto& host : store.LoadRegisteredHosts()) {
-    if (HostCanServeModelArtifactPath(host, normalized_source)) {
+    if (HostCanServeModelArtifactPath(support, host, normalized_source)) {
       return host.node_name;
     }
   }
@@ -1982,6 +1998,7 @@ HttpResponse HostdHttpService::HandleModelArtifactChunkRequest(
     const std::string requested_source_node_name =
         body.value("source_node_name", std::string{});
     const auto source_node_name = ResolveModelArtifactSourceNode(
+        support_,
         context.store(),
         requested_source_node_name,
         source_path);
@@ -2186,6 +2203,7 @@ HttpResponse HostdHttpService::HandleModelArtifactManifestRequest(
     const std::string requested_source_node_name =
         body.value("source_node_name", std::string{});
     const auto source_node_name = ResolveModelArtifactSourceNode(
+        support_,
         context.store(),
         requested_source_node_name,
         source_paths.front());
@@ -2204,7 +2222,7 @@ HttpResponse HostdHttpService::HandleModelArtifactManifestRequest(
             source_paths.begin(),
             source_paths.end(),
             [&](const std::string& source_path) {
-              return HostCanServeModelArtifactPath(*source_host, source_path);
+              return HostCanServeModelArtifactPath(support_, *source_host, source_path);
             });
     if (!all_paths_allowed) {
       return context.EncryptedResponse(
