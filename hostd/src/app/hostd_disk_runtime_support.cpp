@@ -253,6 +253,10 @@ std::optional<std::string> HostdDiskRuntimeSupport::DetectExistingLoopDevice(
 std::string HostdDiskRuntimeSupport::RequireLoopDeviceForImage(
     const std::string& image_path) const {
   if (const auto existing = DetectExistingLoopDevice(image_path); existing.has_value()) {
+    // A privileged hostd container has a private /dev tmpfs. The host kernel
+    // can retain the loop attachment while the corresponding device node is
+    // absent inside the container (for example after dynamic loop allocation).
+    EnsureLoopDeviceNodeExists(*existing);
     return *existing;
   }
   const std::string attach_path = NormalizeLoopImagePath(image_path);
