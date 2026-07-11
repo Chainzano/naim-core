@@ -31,6 +31,22 @@ void MainStoreTest() {
     store.Status("kv-test").value("storage_engine", std::string{}) == "rocksdb",
     "canonical store should report rocksdb storage");
 
+  const auto log_ingest = store.WriteLogSegments(nlohmann::json{
+    {"scope_ids", nlohmann::json::array({"sentinel"})},
+    {"segments", nlohmann::json::array({nlohmann::json{
+      {"id", "seg-test-1"},
+      {"agent_id", "agent-test"},
+      {"source", "journald"},
+      {"content_hash", "segment-test-hash"},
+      {"events", nlohmann::json::array({nlohmann::json{{"body", "test event"}}})},
+    }})},
+  });
+  Expect(log_ingest.value("status", std::string{}) == "accepted", "log segment ingest should accept a valid batch");
+  Expect(log_ingest.value("accepted", nlohmann::json::array()).size() == 1, "log segment ingest should report accepted segment");
+  Expect(
+    store.ReadBlock("sentinel.log-segment.seg-test-1").contains("block"),
+    "log segment ingest should persist a searchable Knowledge Vault block");
+
   const auto ingest = store.IngestSource(nlohmann::json{
                                                         {"source_kind", "document"},
                                                         {"source_ref", "doc://store-test"},

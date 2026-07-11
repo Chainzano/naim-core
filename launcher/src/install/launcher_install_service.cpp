@@ -60,6 +60,23 @@ bool IsPrivateIpv4Address(const std::string& candidate) {
          (octets[0] == 192 && octets[1] == 168);
 }
 
+std::string ControllerHostFromUrl(const std::string& url) {
+	const auto scheme = url.find("://");
+	const auto authority_start = scheme == std::string::npos ? 0 : scheme + 3;
+	const auto authority_end = url.find('/', authority_start);
+	std::string authority = url.substr(
+		  authority_start,
+		  authority_end == std::string::npos ? std::string::npos : authority_end - authority_start);
+	if (authority.empty() || authority.front() == '[') {
+		return "";
+	}
+	const auto colon = authority.find(':');
+	if (colon != std::string::npos) {
+		authority.resize(colon);
+	}
+	return IsIpv4Address(authority) ? authority : "";
+}
+
 }  // namespace
 
 LauncherInstallService::LauncherInstallService(
@@ -135,6 +152,8 @@ void LauncherInstallService::InstallController(
         "",
         storage_root,
         options.compose_mode,
+        3600,
+        options.internal_listen_host,
     };
   }
 
@@ -189,6 +208,8 @@ void LauncherInstallService::InstallController(
                 "",
                 storage_root,
                 options.compose_mode,
+				3600,
+				options.internal_listen_host,
             },
             options.layout.config_path));
   }
@@ -222,6 +243,9 @@ void LauncherInstallService::InstallHostd(
   options.layout = ParseLayout(command_line);
   options.binary_path = self_path;
   options.controller_url = command_line.FindFlagValue("--controller").value_or("");
+	options.controller_internal_host = command_line
+		.FindFlagValue("--controller-internal-host")
+		.value_or(ControllerHostFromUrl(options.controller_url));
   options.controller_fingerprint =
       command_line.FindFlagValue("--controller-fingerprint").value_or("");
   options.onboarding_key = command_line.FindFlagValue("--onboarding-key").value_or("");
@@ -482,7 +506,12 @@ std::string LauncherInstallService::RenderHostdUnit(
   out << "Restart=always\n";
   out << "RestartSec=2\n";
   out << "Environment=NAIM_CONFIG=" << config_path.string() << "\n";
-  out << "Environment=NAIM_SERVICE_MODE=1\n\n";
+  out << "Environment=NAIM_SERVICE_MODE=1\n";
+  if (!options.controller_internal_host.empty()) {
+    out << "Environment=NAIM_CONTROLLER_INTERNAL_HOST="
+        << options.controller_internal_host << "\n";
+  }
+  out << "\n";
   out << "[Install]\n";
   out << "WantedBy=" << (user_service ? "default.target" : "multi-user.target") << "\n";
   return out.str();

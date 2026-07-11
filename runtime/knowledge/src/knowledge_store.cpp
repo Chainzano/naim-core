@@ -192,6 +192,57 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
                         };
 }
 
+nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
+  const auto segments = payload.value("segments", nlohmann::json::array());
+  if (!segments.is_array() || segments.empty()) {
+    throw std::runtime_error("log segment ingest requires a non-empty segments array");
+  }
+  if (segments.size() > 100) {
+    throw std::runtime_error("log segment ingest accepts at most 100 segments per request");
+  }
+
+  nlohmann::json accepted = nlohmann::json::array();
+  for (const auto& segment : segments) {
+    if (!segment.is_object()) {
+      throw std::runtime_error("every log segment must be an object");
+    }
+    const auto segment_id = segment.value("id", std::string{});
+    const auto agent_id = segment.value("agent_id", std::string{});
+    const auto source = segment.value("source", std::string{});
+    const auto events = segment.value("events", nlohmann::json::array());
+    if (segment_id.empty() || agent_id.empty() || source.empty() || !events.is_array()) {
+      throw std::runtime_error("log segment requires id, agent_id, source, and events");
+    }
+    if (events.empty() || events.size() > 10000) {
+      throw std::runtime_error("log segment events must contain between 1 and 10000 records");
+    }
+    if (segment.dump().size() > 4U * 1024U * 1024U) {
+      throw std::runtime_error("serialized log segment exceeds the 4 MiB ingest limit");
+    }
+
+    const auto block_id = "sentinel.log-segment." + segment_id;
+    const auto written = WriteBlock(nlohmann::json{
+      {"block_id", block_id},
+      {"knowledge_id", block_id},
+      {"version_id", "v1"},
+      {"type", "sentinel-log-segment"},
+      {"title", "Sentinel log segment " + segment_id},
+      {"body", "Sentinel log segment from " + agent_id + " source " + source},
+      {"payload", segment},
+      {"content_hash", segment.value("content_hash", std::string{})},
+      {"scope_ids", payload.value("scope_ids", nlohmann::json::array({"sentinel"}))},
+      {"source_ids", nlohmann::json::array({agent_id})},
+      {"created_by", "sentinel-orchestrator"},
+    });
+    accepted.push_back(nlohmann::json{
+      {"segment_id", segment_id},
+      {"block_id", block_id},
+      {"event_sequence", written.value("event_sequence", 0)},
+    });
+  }
+  return nlohmann::json{{"status", "accepted"}, {"accepted", accepted}};
+}
+
 nlohmann::json KnowledgeStore::ReadBlockForUsing(const std::string &block_id) {
   const auto responce = ReadBlock(block_id);
   if (responce.contains("block")) {

@@ -164,6 +164,25 @@ InteractionBrowsingService::ResolveInteractionBrowsing(
     return std::nullopt;
   }
 
+  // Machine-to-machine callers can explicitly state that an evidence payload
+  // must not be interpreted as a web-navigation request. This is a transport
+  // policy flag, not content classification: user-facing requests retain the
+  // normal WebGateway decision flow unless they opt out explicitly.
+  if (context->payload.value("web_lookup_disabled", false)) {
+    nlohmann::json disabled = BuildDisabledWebGatewayContext();
+    disabled["plane_enabled"] = true;
+    disabled["mode_source"] = "request_policy";
+    disabled["reason"] = "request_disabled";
+    ApplyWebGatewayPayload(
+        context,
+        disabled,
+        nlohmann::json::object(),
+        "",
+        std::nullopt,
+        "disabled");
+    return std::nullopt;
+  }
+
   if (const auto local_context = BuildLocalEnabledIdleContext(*context);
       local_context.has_value()) {
     ApplyWebGatewayPayload(

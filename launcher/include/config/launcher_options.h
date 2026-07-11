@@ -34,6 +34,7 @@ struct HostdInstallOptions {
   std::string storage_root = "/var/lib/naim/storage";
   std::string compose_mode = "exec";
   int inventory_scan_interval_sec = 3600;
+  std::string controller_internal_host;
 };
 
 struct ControllerRunOptions {

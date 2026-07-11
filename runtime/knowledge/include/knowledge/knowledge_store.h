@@ -23,6 +23,7 @@ public:
   void Open();
   nlohmann::json Status(const std::string& service_id) const;
   nlohmann::json WriteBlock(const nlohmann::json& payload);
+  nlohmann::json WriteLogSegments(const nlohmann::json& payload);
   nlohmann::json ReadBlock(const std::string& block_id) const;
   nlohmann::json ReadBlockForUsing(const std::string& block_id);
 

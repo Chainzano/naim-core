@@ -210,6 +210,9 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "blocks") {
     return BuildJsonResponse(201, store_.WriteBlock(ParseJsonBody(request)));
   }
+  if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "log-segments") {
+    return BuildJsonResponse(202, store_.WriteLogSegments(ParseJsonBody(request)));
+  }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "relations") {
     return BuildJsonResponse(201, store_.WriteRelation(ParseJsonBody(request)));
   }

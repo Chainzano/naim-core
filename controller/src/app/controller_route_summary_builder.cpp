@@ -89,6 +89,7 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
   AppendRoutes(routes, {
       "/api/v1/planes/<plane>/skills",
       "/api/v1/planes/<plane>/knowledge-vault/blocks",
+      "/api/v1/planes/<plane>/knowledge-vault/log-segments",
       "/api/v1/planes/<plane>/knowledge-vault/source-ingest",
       "/api/v1/planes/<plane>/knowledge-vault/jobs",
       "/api/v1/planes/<plane>/knowledge-vault/jobs/<job_id>",

@@ -1,0 +1,12 @@
+# Keep the minimal runtime ABI-compatible with the machine that produced the
+# release binary. ARM64 development builds use 24.04; current x64 release
+# builds use 26.04 and override this argument in the release script.
+ARG NAIM_RUNTIME_BASE=ubuntu:24.04
+FROM ${NAIM_RUNTIME_BASE}
+ARG NAIM_ARTIFACT_OS=linux
+ARG NAIM_ARTIFACT_ARCH=x64
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-knowledged /runtime/bin/naim-knowledged
+RUN chmod +x /runtime/bin/naim-knowledged && mkdir -p /naim/knowledge
+WORKDIR /runtime
+EXPOSE 18200
+ENTRYPOINT ["/runtime/bin/naim-knowledged"]
