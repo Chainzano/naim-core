@@ -6,6 +6,7 @@
 #include <string>
 
 #include "naim/state/desired_state_sqlite_codec.h"
+#include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/plane_repository.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
@@ -50,7 +51,10 @@ std::optional<DesiredState> LoadDesiredStateFromJson(
   if (desired_state_json.empty()) {
     return std::nullopt;
   }
-  auto state = DeserializeDesiredStateJson(desired_state_json);
+  const auto value = nlohmann::json::parse(desired_state_json);
+  auto state = value.is_object() && value.value("version", 0) == 2
+                   ? DesiredStateV2Renderer::Render(value)
+                   : DeserializeDesiredStateJson(desired_state_json);
   EnsureControlRoot(&state);
   return state;
 }

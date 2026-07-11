@@ -94,8 +94,6 @@ void DesiredStateV2Projector::ProjectPlacement() {
     if (state_.placement_target->rfind(kNodePrefix, 0) == 0) {
       placement["execution_node"] = state_.placement_target->substr(kNodePrefix.size());
     }
-  } else if (!state_.nodes.empty()) {
-    placement["execution_node"] = DefaultNodeName();
   }
   if (state_.app_host.has_value()) {
     nlohmann::json app_host = {

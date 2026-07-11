@@ -15,6 +15,7 @@
 #include "naim/planning/execution_plan.h"
 #include "naim/runtime/infer_runtime_config.h"
 #include "naim/state/state_json.h"
+#include "naim/state/sqlite_store.h"
 #include "naim/state/desired_state_v2_projector.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
@@ -104,6 +105,56 @@ const naim::DiskSpec& FindDiskOnNode(
 }  // namespace
 
 int desired_state_v2_validator_tests() {
+    {
+      const json topology_state{
+          {"version", 2},
+          {"plane_name", "v2-repository-round-trip"},
+          {"plane_mode", "llm"},
+          {"model",
+           {
+               {"source", {{"type", "local"}, {"path", "/models/a1"}}},
+               {"materialization", {{"mode", "reference"}, {"local_path", "/models/a1"}}},
+               {"served_model_name", "a1"},
+           }},
+          {"runtime",
+           {{"engine", "vllm"},
+            {"distributed_backend", "mp"},
+            {"workers", 2},
+            {"tensor_parallel_size", 2}}},
+          {"topology",
+           {{"nodes",
+             json::array({{{"name", "buildhost"},
+                           {"execution_mode", "mixed"},
+                           {"platform", "linux"}}})}}},
+          {"worker",
+           {{"assignments",
+             json::array({{{"node", "buildhost"}, {"gpu_device", "2"}},
+                          {{"node", "buildhost"}, {"gpu_device", "3"}}})}}},
+          {"app", {{"enabled", false}}},
+      };
+      auto state = RenderValid(topology_state, "v2-repository-round-trip");
+      const auto db_path =
+          std::filesystem::temp_directory_path() /
+          ("naim-v2-repository-round-trip-" +
+           std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+           ".sqlite");
+      {
+        naim::ControllerStore store(db_path.string());
+        store.Initialize();
+        store.ReplaceDesiredState(state, 1);
+        const auto loaded = store.LoadDesiredState("v2-repository-round-trip");
+        Expect(loaded.has_value(), "v2 repository round-trip: state should load");
+        const auto projected = json::parse(naim::SerializeDesiredStateV2Json(*loaded));
+        naim::DesiredStateV2Validator::ValidateOrThrow(projected);
+        Expect(projected.at("topology").at("nodes").size() == 1,
+               "v2 repository round-trip: topology nodes should survive");
+        Expect(projected.at("worker").at("assignments").size() == 2,
+               "v2 repository round-trip: worker assignments should survive");
+      }
+      std::filesystem::remove(db_path);
+      std::cout << "ok: v2-repository-round-trip" << '\n';
+    }
+
     {
       const json knowledge_enabled{
           {"version", 2},
