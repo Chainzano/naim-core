@@ -591,6 +591,19 @@ AuthSupportService::AuthenticateProtectedPlaneRequest(
   if (!token.has_value()) {
     return std::nullopt;
   }
+  if (const auto service_session =
+          store.LoadActiveAuthSession(
+              *token,
+              std::optional<std::string>("service"),
+              plane_name);
+      service_session.has_value()) {
+    const auto service_user = store.LoadUserById(service_session->user_id);
+    if (!service_user.has_value()) {
+      return std::nullopt;
+    }
+    store.TouchAuthSession(service_session->token, UtcNowSqlTimestamp());
+    return std::make_pair(*service_user, *service_session);
+  }
   const auto ssh_session =
       store.LoadActiveAuthSession(*token, std::optional<std::string>("ssh"), plane_name);
   if (!ssh_session.has_value()) {
