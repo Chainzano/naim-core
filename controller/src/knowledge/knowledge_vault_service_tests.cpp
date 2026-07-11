@@ -118,6 +118,34 @@ void SeedStorageHost(
   store.UpsertRegisteredHost(host);
 }
 
+void SeedWorkerHost(
+    const std::string& db_path,
+    const std::string& node_name,
+    const std::string& storage_root) {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+
+  naim::RegisteredHostRecord host;
+  host.node_name = node_name;
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.session_state = "connected";
+  host.transport_mode = "out";
+  host.execution_mode = "mixed";
+  host.derived_role = "worker";
+  host.storage_role_enabled = false;
+  host.session_expires_at =
+      naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600);
+  host.last_heartbeat_at =
+      naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+  host.capabilities_json = nlohmann::json{
+      {"storage_root", storage_root},
+      {"storage_total_bytes", 500ULL * 1024ULL * 1024ULL * 1024ULL},
+      {"storage_free_bytes", 400ULL * 1024ULL * 1024ULL * 1024ULL},
+  }.dump();
+  store.UpsertRegisteredHost(host);
+}
+
 void SeedProxyAssignment(const std::string& db_path, const std::string& plane_name) {
   naim::ControllerStore store(db_path);
   store.Initialize();
@@ -245,6 +273,82 @@ void TestEnsureServiceIgnoresExpiredStorageHost() {
       result.value("status", std::string{}) == "unavailable",
       "ensure should ignore storage hosts with stale hostd sessions");
   Expect(CountAssignments(db_path) == 0, "expired storage host should not receive assignments");
+}
+
+void TestEnsureServiceFallsBackToWorker() {
+  const std::string db_path = MakeTempDbPath("ensure-worker-failover");
+  SeedStorageHost(
+      db_path,
+      "store01",
+      "192.0.2.81",
+      "/srv/naim-storage",
+      false);
+  SeedWorkerHost(db_path, "worker1", "/srv/naim-worker");
+
+  const auto result =
+      naim::controller::KnowledgeVaultService{}.EnsureServiceForDesiredState(
+          db_path,
+          BuildKnowledgePlaneState(),
+          "test");
+  Expect(
+      result.value("status", std::string{}) == "queued",
+      "ensure should queue Knowledge Vault on Worker when Storage is unavailable");
+  Expect(
+      result.value("node_name", std::string{}) == "worker1",
+      "Worker should become the Knowledge Vault storage fallback");
+  Expect(
+      result.value("storage_fallback", false),
+      "ensure response should identify Worker fallback placement");
+}
+
+void TestEnsureServiceReassignsUnavailableStorageToWorker() {
+  const std::string db_path = MakeTempDbPath("reassign-worker-failover");
+  SeedStorageHost(
+      db_path,
+      "store01",
+      "192.0.2.81",
+      "/srv/naim-storage",
+      false);
+  SeedWorkerHost(db_path, "worker1", "/srv/naim-worker");
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
+      db_path,
+      BuildReadyServiceRecord());
+  SeedApplyAssignment(db_path, naim::HostAssignmentStatus::Pending);
+
+  const auto result =
+      naim::controller::KnowledgeVaultService{}.EnsureServiceForDesiredState(
+          db_path,
+          BuildKnowledgePlaneState(),
+          "test");
+  Expect(result.value("failover", false), "existing unavailable service should fail over");
+  Expect(
+      result.value("previous_node_name", std::string{}) == "store01" &&
+          result.value("node_name", std::string{}) == "worker1",
+      "failover should report the old and replacement nodes");
+  const auto record =
+      naim::controller::KnowledgeVaultServiceRepository{}.LoadService(
+          db_path,
+          "kv_default");
+  Expect(
+      record.has_value() && record->node_name == "worker1",
+      "Knowledge Vault routing should be rebound to Worker");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const auto old_pending = store.LoadHostAssignments(
+      std::make_optional<std::string>("store01"),
+      naim::HostAssignmentStatus::Pending,
+      std::make_optional<std::string>("knowledge-vault:kv_default"));
+  Expect(
+      old_pending.size() == 1 &&
+          old_pending.front().assignment_type == "knowledge-vault-stop",
+      "failover should replace old pending work with a deferred stop assignment");
+  const auto old_superseded = store.LoadHostAssignments(
+      std::make_optional<std::string>("store01"),
+      naim::HostAssignmentStatus::Superseded,
+      std::make_optional<std::string>("knowledge-vault:kv_default"));
+  Expect(
+      old_superseded.size() == 1,
+      "failover should supersede the previous Storage apply assignment");
 }
 
 void TestStatusUsesApplyStateWhileApplyIsPending() {
@@ -617,6 +721,8 @@ int knowledge_vault_service_tests() {
   TestEnsureServiceForKnowledgeDesiredState();
   TestEnsureServiceReportsMissingStorageWithoutThrowing();
   TestEnsureServiceIgnoresExpiredStorageHost();
+  TestEnsureServiceFallsBackToWorker();
+  TestEnsureServiceReassignsUnavailableStorageToWorker();
   TestStatusUsesApplyStateWhileApplyIsPending();
   TestStatusReportsApplyFailureWithoutExtraRequests();
   TestReadyStatusUsesCacheWithoutExtraRequests();

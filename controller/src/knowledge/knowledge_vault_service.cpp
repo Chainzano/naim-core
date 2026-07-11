@@ -24,26 +24,15 @@ struct HostdRouteStatus {
 };
 
 bool HostSessionIsFresh(const naim::RegisteredHostRecord& host) {
-  if (host.registration_state != "registered" || host.session_state != "connected") {
-    return false;
-  }
-  const std::string now = ControllerTimeSupport::UtcNowSqlTimestamp();
-  if (host.session_expires_at.empty() || host.session_expires_at < now) {
-    return false;
-  }
-  const auto heartbeat_age =
-      ControllerTimeSupport::HeartbeatAgeSeconds(host.last_heartbeat_at);
-  return heartbeat_age.has_value() &&
-         *heartbeat_age >= 0 &&
-         *heartbeat_age <= kKnowledgeVaultHostdFreshHeartbeatSeconds;
+  return ModelLibraryNodePlacement::HasFreshSession(
+      ModelLibraryNodePlacement::BuildSummary(host),
+      kKnowledgeVaultHostdFreshHeartbeatSeconds);
 }
 
-bool IsSelectedStorageNode(
-    const naim::RegisteredHostRecord& host,
-    const ModelLibraryNodeSummary& summary) {
-  return HostSessionIsFresh(host) &&
-         !summary.storage_root.empty() &&
-         (summary.derived_role == "storage" || summary.storage_role_enabled);
+bool IsSelectedStorageNode(const ModelLibraryNodeSummary& summary) {
+  return ModelLibraryNodePlacement::IsAvailableStorageCandidate(
+      summary,
+      kKnowledgeVaultHostdFreshHeartbeatSeconds);
 }
 
 std::string KnowledgeVaultPlaneName(const std::string& service_id) {
@@ -367,22 +356,32 @@ nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
   const auto existing =
       KnowledgeVaultServiceRepository{}.LoadService(db_path, service_id);
   if (existing.has_value()) {
-    return nlohmann::json{
-        {"status", "exists"},
-        {"service_id", service_id},
-        {"node_name", existing->node_name},
-        {"image", existing->image},
-        {"source", source_label},
-    };
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto host = store.LoadRegisteredHost(existing->node_name);
+    if (host.has_value() &&
+        IsSelectedStorageNode(ModelLibraryNodePlacement::BuildSummary(*host))) {
+      return nlohmann::json{
+          {"status", "exists"},
+          {"service_id", service_id},
+          {"node_name", existing->node_name},
+          {"image", existing->image},
+          {"source", source_label},
+      };
+    }
   }
 
   HttpRequest request;
   request.method = "POST";
   request.path = "/api/v1/knowledge-vault/apply";
   request.headers["Content-Type"] = "application/json";
-  request.body = nlohmann::json{
-      {"service_id", service_id},
-  }.dump();
+  nlohmann::json apply_body{{"service_id", service_id}};
+  if (existing.has_value()) {
+    apply_body["image"] = existing->image;
+    apply_body["endpoint_host"] = existing->endpoint_host;
+    apply_body["port"] = existing->endpoint_port;
+  }
+  request.body = apply_body.dump();
   HttpResponse response;
   try {
     response = ApplyService(db_path, request);
@@ -402,6 +401,11 @@ nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
   payload["source"] = source_label;
   payload["plane_name"] = desired_state.plane_name;
   payload["ensure_status_code"] = response.status_code;
+  if (existing.has_value() &&
+      payload.value("node_name", std::string{}) != existing->node_name) {
+    payload["failover"] = true;
+    payload["previous_node_name"] = existing->node_name;
+  }
   return payload;
 }
 
@@ -411,8 +415,17 @@ HttpResponse KnowledgeVaultService::ApplyService(
   const auto body = ParseJsonBody(request);
   KnowledgeVaultServiceRecord record;
   record.service_id = body.value("service_id", std::string("kv_default"));
+  KnowledgeVaultServiceRepository repository;
+  const auto previous = repository.LoadService(db_path, record.service_id);
   record.node_name = SelectStorageNode(db_path, body);
   const std::string storage_root = LoadStorageRoot(db_path, record.node_name);
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  const auto selected_host = store.LoadRegisteredHost(record.node_name);
+  const auto selected_summary =
+      selected_host.has_value()
+          ? ModelLibraryNodePlacement::BuildSummary(*selected_host)
+          : ModelLibraryNodeSummary{};
   record.image = body.value("image", DefaultKnowledgeImage());
   record.endpoint_host = body.value(
       "endpoint_host",
@@ -427,8 +440,12 @@ HttpResponse KnowledgeVaultService::ApplyService(
       {"endpoint_host", record.endpoint_host},
       {"endpoint_port", record.endpoint_port},
       {"storage_root", storage_root},
+      {"placement_role", selected_summary.derived_role},
+      {"storage_fallback",
+       selected_summary.derived_role == "worker" &&
+           !selected_summary.storage_role_enabled},
   }.dump();
-  KnowledgeVaultServiceRepository{}.UpsertService(db_path, record);
+  repository.UpsertService(db_path, record);
 
   naim::HostAssignment assignment;
   assignment.node_name = record.node_name;
@@ -441,9 +458,29 @@ HttpResponse KnowledgeVaultService::ApplyService(
   assignment.status = naim::HostAssignmentStatus::Pending;
   assignment.status_message = "apply knowledge vault service";
 
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  store.EnqueueHostAssignments({assignment}, "superseded by knowledge vault apply");
+  const std::string plane_name = KnowledgeVaultPlaneName(record.service_id);
+  store.SupersedeHostAssignmentsForPlane(
+      plane_name,
+      "superseded by knowledge vault placement update");
+  std::vector<naim::HostAssignment> assignments;
+  if (previous.has_value() && previous->node_name != record.node_name) {
+    naim::HostAssignment stop_previous;
+    stop_previous.node_name = previous->node_name;
+    stop_previous.plane_name = plane_name;
+    stop_previous.desired_generation = 0;
+    stop_previous.max_attempts = 3;
+    stop_previous.assignment_type = "knowledge-vault-stop";
+    stop_previous.desired_state_json = previous->desired_state_json;
+    stop_previous.artifacts_root = "";
+    stop_previous.status = naim::HostAssignmentStatus::Pending;
+    stop_previous.status_message =
+        "stop previous knowledge vault placement after storage failover";
+    assignments.push_back(std::move(stop_previous));
+  }
+  assignments.push_back(std::move(assignment));
+  store.EnqueueHostAssignments(
+      assignments,
+      "superseded by knowledge vault apply");
   return BuildJsonResponse(
       202,
       nlohmann::json{
@@ -451,6 +488,10 @@ HttpResponse KnowledgeVaultService::ApplyService(
           {"status", "queued"},
           {"node_name", record.node_name},
           {"image", record.image},
+          {"placement_role", selected_summary.derived_role},
+          {"storage_fallback",
+           selected_summary.derived_role == "worker" &&
+               !selected_summary.storage_role_enabled},
       });
 }
 
@@ -571,34 +612,29 @@ std::string KnowledgeVaultService::SelectStorageNode(
   const std::string requested = request.value("node_name", std::string{});
   naim::ControllerStore store(db_path);
   store.Initialize();
-  std::string first_auto_storage;
-  std::string first_manual_storage;
+  std::vector<ModelLibraryNodeSummary> candidates;
   for (const auto& host : store.LoadRegisteredHosts()) {
     const auto summary = ModelLibraryNodePlacement::BuildSummary(host);
-    if (!IsSelectedStorageNode(host, summary)) {
+    if (!IsSelectedStorageNode(summary)) {
       continue;
-    }
-    if (summary.derived_role == "storage" && first_auto_storage.empty()) {
-      first_auto_storage = summary.node_name;
-    }
-    if (summary.storage_role_enabled && first_manual_storage.empty()) {
-      first_manual_storage = summary.node_name;
     }
     if (!requested.empty() && requested == summary.node_name) {
       return requested;
     }
+    candidates.push_back(summary);
   }
   if (!requested.empty()) {
     throw std::runtime_error(
         "requested knowledge storage node is not connected or selected for storage");
   }
-  if (!first_auto_storage.empty()) {
-    return first_auto_storage;
+  const auto selected = ModelLibraryNodePlacement::SelectPreferredStorageNode(
+      std::move(candidates),
+      kKnowledgeVaultHostdFreshHeartbeatSeconds);
+  if (selected.has_value()) {
+    return selected->node_name;
   }
-  if (!first_manual_storage.empty()) {
-    return first_manual_storage;
-  }
-  throw std::runtime_error("no connected storage node is selected for Knowledge Vault");
+  throw std::runtime_error(
+      "no connected Storage or Worker node is available for Knowledge Vault");
 }
 
 std::string KnowledgeVaultService::LoadStorageRoot(
