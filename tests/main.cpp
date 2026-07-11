@@ -69,6 +69,16 @@ int http_hostd_backend_tests();
 int hostd_cli_request_resolution_support_tests();
 int hostd_assignment_lock_tests();
 int generated_config_loader_tests();
+int controller_http_server_support_tests();
+int controller_composition_support_tests();
+int web_ui_service_tests();
+int assignment_repository_tests();
+int compose_renderer_tests();
+int desired_state_v2_projector_tests();
+int event_repository_tests();
+int hostd_repo_root_support_tests();
+int knowledge_contract_tests();
+int model_adapter_tests();
 int browsing_server_tests();
 int interaction_runtime_server_tests();
 int hostd_disk_runtime_support_tests();
@@ -95,8 +105,17 @@ int main(int argc, char** argv) {
     }
 
     knowledge_store_tests();
+    knowledge_contract_tests();
+    compose_renderer_tests();
+    model_adapter_tests();
+    desired_state_v2_projector_tests();
+    assignment_repository_tests();
+    event_repository_tests();
 
     interaction_completion_policy_support_tests();
+    controller_http_server_support_tests();
+    controller_composition_support_tests();
+    web_ui_service_tests();
     auth_http_service_tests();
     webauthn_service_tests();
     interaction_browsing_service_tests();
@@ -160,6 +179,7 @@ int main(int argc, char** argv) {
     http_hostd_backend_tests();
     hostd_cli_request_resolution_support_tests();
     hostd_assignment_lock_tests();
+    hostd_repo_root_support_tests();
     generated_config_loader_tests();
     browsing_server_tests();
     interaction_runtime_server_tests();

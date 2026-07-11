@@ -98,7 +98,7 @@ enum class HostExecutionMode {
 
 struct DiskSpec {
   std::string name;
-  DiskKind kind;
+  DiskKind kind = DiskKind::PlaneShared;
   std::string plane_name;
   std::string owner_name;
   std::string node_name;
@@ -120,7 +120,7 @@ struct AppModelMountSpec {
 
 struct InstanceSpec {
   std::string name;
-  InstanceRole role;
+  InstanceRole role = InstanceRole::Infer;
   std::string plane_name;
   std::string node_name;
   std::string image;

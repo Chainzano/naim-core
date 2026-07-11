@@ -72,7 +72,8 @@ std::string OpenSession(
   const std::string& db_path,
   const std::string& node_name,
   const std::string& private_key_base64,
-  const std::string& status_message) {
+  const std::string& status_message,
+  const bool force_rekey = false) {
   const std::string nonce = naim::RandomTokenBase64(24);
   const std::string timestamp =
     std::to_string(std::chrono::system_clock::to_time_t(
@@ -88,6 +89,7 @@ std::string OpenSession(
          {"timestamp", timestamp},
          {"nonce", nonce},
          {"signature", naim::SignDetachedBase64(signed_message, private_key_base64)},
+         {"force_rekey", force_rekey},
          {"status_message", status_message},
          }.dump();
   const auto response = Send(service, db_path, request);
@@ -96,6 +98,25 @@ std::string OpenSession(
   const std::string token = payload.value("session_token", std::string{});
   Expect(!token.empty(), "session open should return token");
   return token;
+}
+
+HttpRequest SessionOpenRequest(
+  const std::string& node_name,
+  const std::string& private_key_base64,
+  const std::string& timestamp,
+  const std::string& nonce) {
+  const std::string signed_message =
+    "hostd-session-open\n" + node_name + "\n" + timestamp + "\n" + nonce;
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/hostd/session/open";
+  request.body = json{
+                   {"node_name", node_name},
+                   {"timestamp", timestamp},
+                   {"nonce", nonce},
+                   {"signature", naim::SignDetachedBase64(signed_message, private_key_base64)},
+                 }.dump();
+  return request;
 }
 
 HttpRequest EncryptedHostRequest(
@@ -167,8 +188,30 @@ void TestLongPollResponseUsesOriginalSessionToken() {
   }
 
   HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  const std::string stale_timestamp = std::to_string(
+    std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()) - 300);
+  const auto stale_response = Send(
+    service,
+    db_path,
+    SessionOpenRequest(
+      node_name, keypair.private_key_base64, stale_timestamp, naim::RandomTokenBase64(24)));
+  Expect(stale_response.status_code == 403, "stale signed session open must be rejected");
+
+  const std::string replay_timestamp = std::to_string(
+    std::chrono::system_clock::to_time_t(std::chrono::system_clock::now()));
+  const auto replay_request = SessionOpenRequest(
+    node_name, keypair.private_key_base64, replay_timestamp, naim::RandomTokenBase64(24));
+  Expect(
+    Send(service, db_path, replay_request).status_code == 200,
+    "fresh signed session open should succeed");
+  Expect(
+    Send(service, db_path, replay_request).status_code == 409,
+    "replayed host session nonce must be rejected");
   const std::string first_token =
     OpenSession(service, db_path, node_name, keypair.private_key_base64, "first");
+  const std::string resumed_token =
+    OpenSession(service, db_path, node_name, keypair.private_key_base64, "resume");
+  Expect(resumed_token == first_token, "active host session should be resumed without rotation");
   const auto long_poll_request = EncryptedHostRequest(
     "/api/v1/hostd/assignments/next",
     node_name,
@@ -189,7 +232,7 @@ void TestLongPollResponseUsesOriginalSessionToken() {
 
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
   const std::string second_token =
-    OpenSession(service, db_path, node_name, keypair.private_key_base64, "second");
+    OpenSession(service, db_path, node_name, keypair.private_key_base64, "second", true);
   Expect(second_token != first_token, "second session should rotate token");
 
   const auto response = response_future.get();

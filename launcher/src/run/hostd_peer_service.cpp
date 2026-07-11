@@ -616,7 +616,7 @@ void HostdPeerService::WritePeerState() {
   const std::filesystem::path target = options_.state_root / "peer-discovery.json";
   const std::filesystem::path temp = options_.state_root / "peer-discovery.json.tmp";
   std::ofstream output(temp, std::ios::trunc);
-  output << json{{"peers", std::move(peers)}, {"updated_at", CurrentTimestamp()}}.dump(2)
+  output << json{{"peers", peers}, {"updated_at", CurrentTimestamp()}}.dump(2)
          << "\n";
   output.close();
   std::filesystem::rename(temp, target);

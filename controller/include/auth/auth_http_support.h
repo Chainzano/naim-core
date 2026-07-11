@@ -48,6 +48,8 @@ class AuthHttpSupport final {
       const std::string& token,
       const HttpRequest& request) const;
   std::string ClearSessionCookieHeader(const HttpRequest& request) const;
+  bool IsSecureRequestTransport(const HttpRequest& request) const;
+  std::string ResolveRequestRemoteAddress(const HttpRequest& request) const;
   std::string CreateControllerSession(
       naim::ControllerStore& store,
       int user_id,

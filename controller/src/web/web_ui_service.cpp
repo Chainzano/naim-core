@@ -133,13 +133,13 @@ std::string RenderComposeYaml(
   std::ostringstream out;
   out << "services:\n";
   out << "  naim-web-ui:\n";
-  out << "    image: " << image << "\n";
+  out << "    image: " << json(image).dump() << "\n";
   out << "    container_name: naim-web-ui\n";
   out << "    restart: unless-stopped\n";
   out << "    environment:\n";
-  out << "      NAIM_CONTROLLER_UPSTREAM: " << controller_upstream << "\n";
+  out << "      NAIM_CONTROLLER_UPSTREAM: " << json(controller_upstream).dump() << "\n";
   out << "    security_opt:\n";
-  out << "      - apparmor=unconfined\n";
+  out << "      - no-new-privileges:true\n";
   out << "    ports:\n";
   out << "      - \"" << listen_port << ":8080\"\n";
   out << "    extra_hosts:\n";

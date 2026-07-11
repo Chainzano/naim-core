@@ -43,9 +43,16 @@ def job_output_root(job: dict) -> Path:
     return Path(value)
 
 
+def trust_remote_code_enabled(config: dict) -> bool:
+    value = config.get("trust_remote_code", False)
+    if not isinstance(value, bool):
+        raise ValueError("training_config.trust_remote_code must be a boolean")
+    return value
+
+
 def build_model_load_kwargs(job: dict, config: dict, quantization_config_factory=None) -> dict:
     kwargs = {
-        "trust_remote_code": True,
+        "trust_remote_code": trust_remote_code_enabled(config),
         "device_map": config.get("device_map", "auto"),
     }
     if job.get("method") != "sft_qlora":
@@ -186,7 +193,10 @@ def run_trl_sft(job: dict) -> None:
     dataset_split = config.get("dataset_split", "train")
     dataset = load_dataset(dataset_format, data_files=dataset_source, split=dataset_split)
 
-    tokenizer = AutoTokenizer.from_pretrained(base_model_path, trust_remote_code=True)
+    tokenizer = AutoTokenizer.from_pretrained(
+        base_model_path,
+        trust_remote_code=trust_remote_code_enabled(config),
+    )
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
     dataset, dataset_text_field = normalize_chat_dataset_if_needed(dataset, job, config, tokenizer)

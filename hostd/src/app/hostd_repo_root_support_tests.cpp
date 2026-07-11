@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -66,6 +67,7 @@ int hostd_repo_root_support_tests() {
   Touch(artifacts_root / "lt-cypher-ai" / "deploy" / "scripts" / "artifact-hook.sh",
         "#!/bin/sh\n");
   fs::create_directories(build_root);
+  setenv("NAIM_REPO_ROOT", repo_root.string().c_str(), 1);
 
   {
     CurrentPathGuard guard(build_root);
@@ -98,6 +100,7 @@ int hostd_repo_root_support_tests() {
   }
 
   fs::remove_all(temp_root, cleanup_error);
+  unsetenv("NAIM_REPO_ROOT");
   std::cout << "ok: detect-repo-root-from-split-build-layout\n";
   std::cout << "ok: resolve-plane-hook-from-sibling-repo\n";
   std::cout << "ok: resolve-plane-hook-from-artifacts\n";

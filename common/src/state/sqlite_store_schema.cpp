@@ -282,6 +282,19 @@ void InitializeSchema(
       "internal INTEGER NOT NULL DEFAULT 0");
   Exec(
       db,
+      "CREATE TABLE IF NOT EXISTS host_session_nonces("
+      "node_name TEXT NOT NULL,"
+      "nonce TEXT NOT NULL,"
+      "expires_at TEXT NOT NULL,"
+      "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+      "PRIMARY KEY(node_name, nonce)"
+      ");");
+  Exec(
+      db,
+      "CREATE INDEX IF NOT EXISTS idx_host_session_nonces_expiry "
+      "ON host_session_nonces(expires_at);");
+  Exec(
+      db,
       "CREATE TABLE IF NOT EXISTS skills_factory_groups("
       "path TEXT PRIMARY KEY,"
       "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"

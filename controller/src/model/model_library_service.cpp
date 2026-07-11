@@ -14,7 +14,9 @@
 #include <thread>
 #include <utility>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <process.h>
+#else
 #include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -58,6 +60,47 @@ class DownloadStoppedError : public std::runtime_error {
  public:
   DownloadStoppedError() : std::runtime_error("download stopped") {}
 };
+
+int RunProcess(const std::vector<std::string>& args) {
+  if (args.empty()) {
+    return 1;
+  }
+  std::vector<const char*> raw_args;
+  raw_args.reserve(args.size() + 1);
+  for (const auto& arg : args) {
+    raw_args.push_back(arg.c_str());
+  }
+  raw_args.push_back(nullptr);
+#if defined(_WIN32)
+  const intptr_t result = _spawnv(_P_WAIT, raw_args.front(), raw_args.data());
+  return result < 0 ? 127 : static_cast<int>(result);
+#else
+  const pid_t pid = fork();
+  if (pid < 0) {
+    return 127;
+  }
+  if (pid == 0) {
+    std::vector<char*> argv;
+    argv.reserve(raw_args.size());
+    for (const char* arg : raw_args) {
+      argv.push_back(const_cast<char*>(arg));
+    }
+    execv(argv.front(), argv.data());
+    _exit(127);
+  }
+  int status = 0;
+  if (waitpid(pid, &status, 0) < 0) {
+    return 127;
+  }
+  if (WIFEXITED(status)) {
+    return WEXITSTATUS(status);
+  }
+  if (WIFSIGNALED(status)) {
+    return 128 + WTERMSIG(status);
+  }
+  return 1;
+#endif
+}
 
 bool LooksLikeJobMetadataFilename(const std::string& filename) {
   return filename.size() >
@@ -154,49 +197,21 @@ std::string FetchUrlTextWithCurl(const std::string& url) {
       std::filesystem::temp_directory_path() /
       ("naim-hf-tree-" + std::to_string(naim::platform::CurrentProcessId()) +
        "-" + std::to_string(std::time(nullptr)) + ".json");
-#if defined(_WIN32)
-  const std::string command =
-      "/usr/bin/curl -fsSL --connect-timeout 10 --max-time 60 --output '" +
-      temp_path.string() + "' '" + url + "'";
-  if (std::system(command.c_str()) != 0) {
-    throw std::runtime_error("failed to fetch Hugging Face repository metadata");
-  }
-#else
-  const pid_t pid = fork();
-  if (pid < 0) {
-    throw std::runtime_error("fork failed while fetching Hugging Face repository metadata");
-  }
-  if (pid == 0) {
-    const std::string curl_path = "/usr/bin/curl";
-    const std::string flag_fail = "-fsSL";
-    const std::string flag_connect_timeout = "--connect-timeout";
-    const std::string connect_timeout_value = "10";
-    const std::string flag_max_time = "--max-time";
-    const std::string max_time_value = "60";
-    const std::string flag_output = "--output";
-    std::vector<char*> argv;
-    argv.push_back(const_cast<char*>(curl_path.c_str()));
-    argv.push_back(const_cast<char*>(flag_fail.c_str()));
-    argv.push_back(const_cast<char*>(flag_connect_timeout.c_str()));
-    argv.push_back(const_cast<char*>(connect_timeout_value.c_str()));
-    argv.push_back(const_cast<char*>(flag_max_time.c_str()));
-    argv.push_back(const_cast<char*>(max_time_value.c_str()));
-    argv.push_back(const_cast<char*>(flag_output.c_str()));
-    argv.push_back(const_cast<char*>(temp_path.c_str()));
-    argv.push_back(const_cast<char*>(url.c_str()));
-    argv.push_back(nullptr);
-    execv(curl_path.c_str(), argv.data());
-    std::perror("execv curl");
-    _exit(127);
-  }
-  int wait_status = 0;
-  if (waitpid(pid, &wait_status, 0) < 0 || !WIFEXITED(wait_status) ||
-      WEXITSTATUS(wait_status) != 0) {
+  if (RunProcess({
+          "/usr/bin/curl",
+          "-fsSL",
+          "--connect-timeout",
+          "10",
+          "--max-time",
+          "60",
+          "--output",
+          temp_path.string(),
+          url,
+      }) != 0) {
     std::error_code cleanup_error;
     std::filesystem::remove(temp_path, cleanup_error);
     throw std::runtime_error("failed to fetch Hugging Face repository metadata");
   }
-#endif
   std::ifstream input(temp_path);
   if (!input) {
     throw std::runtime_error("failed to read Hugging Face repository metadata");
@@ -1508,10 +1523,17 @@ std::optional<std::uintmax_t> ModelLibraryService::ProbeContentLength(
         std::to_string(naim::platform::CurrentProcessId()) + "-" +
         std::to_string(state_->job_counter.fetch_add(1)) + ".txt"))
           .string();
-  const std::string command =
-      "/usr/bin/curl --connect-timeout 5 --max-time 15 -fsSLI '" + source_url +
-      "' > '" + temp_headers + "' 2>/dev/null || true";
-  std::system(command.c_str());
+  RunProcess({
+      "/usr/bin/curl",
+      "--connect-timeout",
+      "5",
+      "--max-time",
+      "15",
+      "-fsSLI",
+      "--output",
+      temp_headers,
+      source_url,
+  });
   std::ifstream input(temp_headers);
   std::filesystem::remove(temp_headers);
   std::string line;
@@ -2561,10 +2583,17 @@ void ModelLibraryService::DownloadFile(
   auto future = std::async(
       std::launch::async,
       [temp_path_text = temp_path.string(), source_url]() {
-        const std::string command =
-            "/usr/bin/curl -fL -C - --silent --show-error --output '" +
-            temp_path_text + "' '" + source_url + "'";
-        return std::system(command.c_str());
+        return RunProcess({
+            "/usr/bin/curl",
+            "-fL",
+            "-C",
+            "-",
+            "--silent",
+            "--show-error",
+            "--output",
+            temp_path_text,
+            source_url,
+        });
       });
   while (future.wait_for(std::chrono::milliseconds(500)) !=
          std::future_status::ready) {

@@ -86,6 +86,15 @@ std::string AuthHttpSupport::ClearSessionCookieHeader(const HttpRequest& request
   return auth_support_.ClearSessionCookieHeader(request);
 }
 
+bool AuthHttpSupport::IsSecureRequestTransport(const HttpRequest& request) const {
+  return auth_support_.IsSecureRequestTransport(request);
+}
+
+std::string AuthHttpSupport::ResolveRequestRemoteAddress(
+    const HttpRequest& request) const {
+  return auth_support_.ResolveRequestRemoteAddress(request);
+}
+
 std::string AuthHttpSupport::CreateControllerSession(
     naim::ControllerStore& store,
     int user_id,

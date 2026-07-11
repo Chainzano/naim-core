@@ -9,4 +9,5 @@ struct HttpRequest {
   std::map<std::string, std::string> headers;
   std::map<std::string, std::string> query_params;
   std::string body;
+  std::string remote_address;
 };

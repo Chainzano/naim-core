@@ -17,6 +17,7 @@ if (NAIM_ENABLE_TESTS)
     common/src/state/desired_state_v2_validator_tests.cpp
     common/src/state/desired_state_v2_projector_tests.cpp
     common/src/state/assignment_repository_tests.cpp
+    common/src/state/event_repository_tests.cpp
     common/src/planning/compose_renderer_tests.cpp
     common/src/state/worker_group_topology_tests.cpp
     runtime/infer/src/runtime/infer_readiness_policy_tests.cpp
@@ -33,6 +34,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/plane/plane_desired_state_request_parser.cpp
     controller/src/plane/plane_desired_state_request_parser_tests.cpp
     controller/src/app/controller_composition_support.cpp
+    controller/src/app/controller_composition_support_tests.cpp
     controller/src/app/controller_request_context.cpp
     controller/src/app/controller_time_support.cpp
     controller/src/infra/controller_request_support.cpp
@@ -91,6 +93,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/scheduler/scheduler_domain_service.cpp
     controller/src/scheduler/scheduler_view_service.cpp
     controller/src/web/web_ui_service.cpp
+    controller/src/web/web_ui_service_tests.cpp
     controller/src/plane/plane_registry_query_support.cpp
     controller/src/plane/plane_registry_service.cpp
     controller/src/plane/plane_registry_service_tests.cpp
@@ -173,6 +176,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/interaction/interaction_replica_group_summary_builder_tests.cpp
     controller/src/interaction/interaction_utf8_payload_sanitizer_tests.cpp
     controller/src/http/controller_http_server_support.cpp
+    controller/src/http/controller_http_server_support_tests.cpp
     controller/src/knowledge/knowledge_vault_http_service.cpp
     controller/src/knowledge/knowledge_vault_service.cpp
     controller/src/knowledge/knowledge_vault_service_repository.cpp

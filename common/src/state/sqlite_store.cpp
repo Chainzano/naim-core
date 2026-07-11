@@ -802,6 +802,14 @@ void ControllerStore::UpsertRegisteredHost(const RegisteredHostRecord& host) {
   RegisteredHostRepository(AsSqlite(db_)).UpsertRegisteredHost(host);
 }
 
+bool ControllerStore::ConsumeHostSessionNonce(
+    const std::string& node_name,
+    const std::string& nonce,
+    const std::string& expires_at) {
+  return RegisteredHostRepository(AsSqlite(db_)).ConsumeHostSessionNonce(
+      node_name, nonce, expires_at);
+}
+
 std::optional<RegisteredHostRecord> ControllerStore::LoadRegisteredHost(
     const std::string& node_name) const {
   return RegisteredHostRepository(AsSqlite(db_)).LoadRegisteredHost(node_name);

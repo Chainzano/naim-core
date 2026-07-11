@@ -1,5 +1,8 @@
 #include "naim/state/event_repository.h"
 
+#include <algorithm>
+#include <cstdlib>
+
 #include "naim/state/sqlite_statement.h"
 
 namespace naim {
@@ -23,6 +26,22 @@ std::optional<int> ToOptionalColumnInt(sqlite3_stmt* statement, int column_index
   return sqlite3_column_int(statement, column_index);
 }
 
+std::int64_t EventRetentionCapacity() {
+  constexpr std::int64_t kDefaultCapacity = 250000;
+  constexpr std::int64_t kMinimumCapacity = 1000;
+  const char* raw = std::getenv("NAIM_EVENT_LOG_RETENTION_CAPACITY");
+  if (raw == nullptr || *raw == '\0') {
+    return kDefaultCapacity;
+  }
+  try {
+    return std::max(kMinimumCapacity, std::stoll(raw));
+  } catch (...) {
+    return kDefaultCapacity;
+  }
+}
+
+constexpr std::int64_t kEventPruneBatchSize = 10000;
+
 }  // namespace
 
 EventRepository::EventRepository(sqlite3* db) : db_(db) {}
@@ -45,6 +64,17 @@ void EventRepository::AppendEvent(const EventRecord& event) {
   statement.BindText(9, event.message);
   statement.BindText(10, event.payload_json);
   statement.StepDone();
+  const auto inserted_id = sqlite3_last_insert_rowid(db_);
+  if (inserted_id > 0 && inserted_id % 64 == 0) {
+    Statement prune(
+        db_,
+        "DELETE FROM event_log WHERE id IN ("
+        " SELECT id FROM event_log WHERE id <= ?1 ORDER BY id LIMIT ?2"
+        ");");
+    prune.BindInt64(1, inserted_id - EventRetentionCapacity());
+    prune.BindInt64(2, kEventPruneBatchSize);
+    prune.StepDone();
+  }
 }
 
 std::vector<EventRecord> EventRepository::LoadEvents(

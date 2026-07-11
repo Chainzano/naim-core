@@ -191,6 +191,7 @@ void TestSshVerifyCanIssueCookieOnlySession() {
   HttpRequest challenge_request;
   challenge_request.method = "POST";
   challenge_request.path = "/api/v1/auth/ssh/challenge";
+  challenge_request.remote_address = "127.0.0.1";
   challenge_request.body = json{
                                 {"username", user.username},
                                 {"plane_name", "maglev"},
@@ -224,6 +225,7 @@ void TestSshVerifyCanIssueCookieOnlySession() {
   verify_request.method = "POST";
   verify_request.path = "/api/v1/auth/ssh/verify";
   verify_request.headers["host"] = "127.0.0.1:18081";
+  verify_request.remote_address = "127.0.0.1";
   verify_request.body = json{
                              {"challenge_id", challenge_id},
                              {"signature", signature},
@@ -322,6 +324,7 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   insecure_challenge.method = "POST";
   insecure_challenge.path = "/api/v1/auth/ssh/challenge";
   insecure_challenge.headers["host"] = "public.example";
+  insecure_challenge.remote_address = "203.0.113.10";
   insecure_challenge.body = json{
                                  {"name", "terminal-a"},
                                  {"plane_name", "secured-plane"},
@@ -337,6 +340,14 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   store.ReplaceDesiredState(BuildSecuredDesiredState("secured-plane", "other-user"), 2);
   HttpRequest forbidden_challenge = insecure_challenge;
   forbidden_challenge.headers["x-forwarded-proto"] = "https";
+  const auto spoofed_forwarded_response =
+    service.HandleRequest(db_path.string(), forbidden_challenge);
+  Expect(spoofed_forwarded_response.has_value(), "spoofed proxy route should respond");
+  Expect(
+    spoofed_forwarded_response->status_code == 403,
+    "public peers must not bypass transport checks with forwarded headers");
+  forbidden_challenge.remote_address = "172.20.0.2";
+  setenv("NAIM_TRUST_PROXY_HEADERS", "true", 1);
   const auto forbidden_response =
     service.HandleRequest(db_path.string(), forbidden_challenge);
   Expect(forbidden_response.has_value(), "secured allowlist route should respond");
@@ -367,6 +378,7 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   Expect(
     fingerprint_only_response->status_code == 200,
     "secured challenge should accept fingerprint without username");
+  unsetenv("NAIM_TRUST_PROXY_HEADERS");
   Expect(
     store.LoadSecuredConnectionAuthLog("secured-plane", secured_user_id, 10).size() >= 2,
     "secured challenge attempts should be audit logged");
