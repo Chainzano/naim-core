@@ -4,6 +4,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "app/controller_time_support.h"
+
 namespace {
 
 using nlohmann::json;
@@ -43,6 +45,8 @@ ModelLibraryNodeSummary ModelLibraryNodePlacement::BuildSummary(
   summary.session_state = host.session_state;
   summary.derived_role = host.derived_role;
   summary.role_reason = host.role_reason;
+  summary.session_expires_at = host.session_expires_at;
+  summary.last_heartbeat_at = host.last_heartbeat_at;
   summary.storage_role_enabled = host.storage_role_enabled;
   const json capabilities = ParseCapabilitiesJson(host.capabilities_json);
   if (capabilities.contains("storage_root") &&
@@ -55,6 +59,86 @@ ModelLibraryNodeSummary ModelLibraryNodePlacement::BuildSummary(
       ReadNonNegativeCapacityBytes(capabilities, "storage_free_bytes");
   summary.has_storage_capacity = summary.storage_total_bytes > 0;
   return summary;
+}
+
+bool ModelLibraryNodePlacement::HasFreshSession(
+    const ModelLibraryNodeSummary& summary,
+    int maximum_heartbeat_age_seconds) {
+  if (summary.registration_state != "registered" ||
+      summary.session_state != "connected") {
+    return false;
+  }
+  const std::string now = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+  if (summary.session_expires_at.empty() || summary.session_expires_at < now) {
+    return false;
+  }
+  const auto heartbeat_age =
+      naim::controller::ControllerTimeSupport::HeartbeatAgeSeconds(
+          summary.last_heartbeat_at);
+  return heartbeat_age.has_value() && *heartbeat_age >= 0 &&
+         *heartbeat_age <= maximum_heartbeat_age_seconds;
+}
+
+bool ModelLibraryNodePlacement::IsAvailableStorageCandidate(
+    const ModelLibraryNodeSummary& summary,
+    int maximum_heartbeat_age_seconds) {
+  return HasFreshSession(summary, maximum_heartbeat_age_seconds) &&
+         !summary.storage_root.empty() &&
+         AllowsModelPlacementRole(
+             summary.derived_role,
+             summary.storage_role_enabled,
+             false);
+}
+
+int ModelLibraryNodePlacement::StoragePreference(
+    const ModelLibraryNodeSummary& summary) {
+  if (summary.derived_role == "storage") {
+    return 0;
+  }
+  if (summary.storage_role_enabled) {
+    return 1;
+  }
+  if (summary.derived_role == "worker") {
+    return 2;
+  }
+  return 3;
+}
+
+std::optional<ModelLibraryNodeSummary>
+ModelLibraryNodePlacement::SelectPreferredStorageNode(
+    std::vector<ModelLibraryNodeSummary> candidates,
+    int maximum_heartbeat_age_seconds) {
+  candidates.erase(
+      std::remove_if(
+          candidates.begin(),
+          candidates.end(),
+          [maximum_heartbeat_age_seconds](const auto& candidate) {
+            return !IsAvailableStorageCandidate(
+                candidate,
+                maximum_heartbeat_age_seconds);
+          }),
+      candidates.end());
+  if (candidates.empty()) {
+    return std::nullopt;
+  }
+  std::sort(
+      candidates.begin(),
+      candidates.end(),
+      [](const auto& left, const auto& right) {
+        const int left_preference = StoragePreference(left);
+        const int right_preference = StoragePreference(right);
+        if (left_preference != right_preference) {
+          return left_preference < right_preference;
+        }
+        if (left.has_storage_capacity != right.has_storage_capacity) {
+          return left.has_storage_capacity;
+        }
+        if (left.storage_free_bytes != right.storage_free_bytes) {
+          return left.storage_free_bytes > right.storage_free_bytes;
+        }
+        return left.node_name < right.node_name;
+      });
+  return candidates.front();
 }
 
 bool ModelLibraryNodePlacement::AllowsModelPlacementRole(

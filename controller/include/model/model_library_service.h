@@ -128,6 +128,7 @@ class ModelLibraryService {
   std::map<std::string, std::vector<std::string>> BuildReferenceMap(
       const std::string& db_path) const;
   nlohmann::json BuildJobPayload(const ModelLibraryDownloadJob& job) const;
+  void ReconcileRemoteDownloadStorageFailover(const std::string& db_path) const;
   void ResumePersistentJobs(const std::string& db_path) const;
   std::optional<std::string> ExtractJobId(const HttpRequest& request) const;
   std::optional<ModelLibraryDownloadJob> LoadDownloadJob(

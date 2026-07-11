@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/state/sqlite_store.h"
+#include "app/controller_time_support.h"
 #include "infra/controller_request_support.h"
 #include "model/model_library_service.h"
 
@@ -87,6 +88,10 @@ void UpsertHost(
   host.execution_mode = "mixed";
   host.derived_role = derived_role;
   host.role_reason = "test";
+  host.session_expires_at =
+      naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600);
+  host.last_heartbeat_at =
+      naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
   host.capabilities_json =
       nlohmann::json{
           {"storage_root", storage_root.string()},
@@ -412,19 +417,78 @@ int model_library_service_tests() {
             implicit_storage_root_job->node_name == "storage-node-a",
         "matching storage_root should resolve to the storage node assignment target");
 
-    const auto ambiguous_storage_response = service.EnqueueDownload(
+    const auto preferred_storage_response = service.EnqueueDownload(
         db_path.string(),
         JsonRequest(
             "POST",
             "/api/v1/model-library/download",
             nlohmann::json{
-                {"model_id", "model-ambiguous-storage"},
+                {"model_id", "model-preferred-storage"},
+                {"target_subdir", "preferred-storage"},
                 {"source_urls", nlohmann::json::array({FileUrlForPath(source_path)})},
                 {"format", "gguf"},
             }));
     Expect(
-        ambiguous_storage_response.status_code == 409,
-        "download without an explicit target should reject multiple storage-capable nodes");
+        preferred_storage_response.status_code == 202,
+        "download without an explicit target should prefer a dedicated storage node");
+    const auto preferred_storage_job = store.LoadModelLibraryDownloadJob(
+        nlohmann::json::parse(preferred_storage_response.body)
+            .at("job")
+            .at("id")
+            .get<std::string>());
+    Expect(
+        preferred_storage_job.has_value() &&
+            preferred_storage_job->node_name == "storage-node-a",
+        "dedicated Storage should win automatic placement while it is available");
+
+    auto unavailable_storage = *store.LoadRegisteredHost("storage-node-a");
+    unavailable_storage.session_state = "disconnected";
+    store.UpsertRegisteredHost(unavailable_storage);
+    service.BuildJobsPayload(db_path.string());
+    const auto reassigned_preferred_job =
+        store.LoadModelLibraryDownloadJob(preferred_storage_job->id);
+    Expect(
+        reassigned_preferred_job.has_value() &&
+            reassigned_preferred_job->node_name == "worker-node-a" &&
+            reassigned_preferred_job->target_root == dst_root.string(),
+        "an already queued Storage download should be reassigned to Worker");
+    const auto superseded_storage_assignments = store.LoadHostAssignments(
+        std::make_optional<std::string>("storage-node-a"),
+        naim::HostAssignmentStatus::Superseded,
+        std::make_optional<std::string>("model-library:" + preferred_storage_job->id));
+    Expect(
+        !superseded_storage_assignments.empty(),
+        "storage failover should supersede the old Storage assignment");
+    const auto worker_failover_response = service.EnqueueDownload(
+        db_path.string(),
+        JsonRequest(
+            "POST",
+            "/api/v1/model-library/download",
+            nlohmann::json{
+                {"model_id", "model-worker-failover"},
+                {"target_subdir", "worker-failover"},
+                {"source_urls", nlohmann::json::array({FileUrlForPath(source_path)})},
+                {"format", "gguf"},
+            }));
+    Expect(
+        worker_failover_response.status_code == 202,
+        "Worker should accept model downloads while Storage is unavailable: " +
+            worker_failover_response.body);
+    const auto worker_failover_job = store.LoadModelLibraryDownloadJob(
+        nlohmann::json::parse(worker_failover_response.body)
+            .at("job")
+            .at("id")
+            .get<std::string>());
+    Expect(
+        worker_failover_job.has_value() &&
+            worker_failover_job->node_name == "worker-node-a",
+        "automatic placement should fail over from Storage to Worker");
+    unavailable_storage.session_state = "connected";
+    unavailable_storage.session_expires_at =
+        naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600);
+    unavailable_storage.last_heartbeat_at =
+        naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+    store.UpsertRegisteredHost(unavailable_storage);
 
     const fs::path single_db_path = temp_root / "single-controller.sqlite";
     const fs::path single_storage_root = temp_root / "single-storage";
@@ -601,7 +665,8 @@ int model_library_service_tests() {
             nlohmann::json{{"path", target_path.string()}}));
     Expect(
         set_worker_response.status_code == 200,
-        "set skills factory worker should succeed for discovered model");
+        "set skills factory worker should succeed for discovered model: " +
+            set_worker_response.body);
     const auto worker_payload = service.BuildPayload(db_path.string());
     bool found_worker = false;
     for (const auto& item : worker_payload.at("items")) {

@@ -136,7 +136,10 @@ bool IsDownloadJobComplete(
 }
 
 bool AllowsModelLibraryStorageRoot(const ModelLibraryNodeSummary& summary) {
-  return summary.storage_role_enabled || summary.derived_role == "storage";
+  return ModelLibraryNodePlacement::AllowsModelPlacementRole(
+      summary.derived_role,
+      summary.storage_role_enabled,
+      false);
 }
 
 std::uintmax_t ExistingDownloadBytesForTarget(
@@ -295,6 +298,7 @@ ModelLibraryService::ModelLibraryService(ModelLibrarySupport support)
       conversion_service_(std::make_shared<ModelConversionService>()) {}
 
 json ModelLibraryService::BuildPayload(const std::string& db_path) const {
+  ReconcileRemoteDownloadStorageFailover(db_path);
   ResumePersistentJobs(db_path);
   const auto roots = DiscoverRoots(db_path);
   const auto entries = ScanEntries(db_path);
@@ -375,6 +379,7 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
 }
 
 nlohmann::json ModelLibraryService::BuildJobsPayload(const std::string& db_path) const {
+  ReconcileRemoteDownloadStorageFailover(db_path);
   ResumePersistentJobs(db_path);
   naim::ControllerStore store(db_path);
   store.Initialize();
@@ -575,6 +580,22 @@ HttpResponse ModelLibraryService::EnqueueDownload(
       detected_source_format == "safetensors" && desired_output_format == "gguf";
   naim::ControllerStore store(db_path);
   store.Initialize();
+  std::optional<std::uintmax_t> required_download_bytes;
+  if (!source_urls.empty()) {
+    std::uintmax_t total = 0;
+    bool complete = true;
+    for (const auto& candidate_url : source_urls) {
+      const auto content_length = ProbeContentLength(candidate_url);
+      if (!content_length.has_value()) {
+        complete = false;
+        break;
+      }
+      total += *content_length;
+    }
+    if (complete) {
+      required_download_bytes = total;
+    }
+  }
   auto apply_target_node =
       [&](const std::string& node_name) -> std::optional<HttpResponse> {
     const auto host = store.LoadRegisteredHost(node_name);
@@ -586,7 +607,7 @@ HttpResponse ModelLibraryService::EnqueueDownload(
           {});
     }
     const auto summary = ModelLibraryNodePlacement::BuildSummary(*host);
-    if (summary.registration_state != "registered" || summary.session_state != "connected") {
+    if (!ModelLibraryNodePlacement::HasFreshSession(summary)) {
       return support_.build_json_response(
           409,
           json{{"status", "conflict"},
@@ -612,23 +633,13 @@ HttpResponse ModelLibraryService::EnqueueDownload(
     }
     target_node_name = summary.node_name;
     target_root = summary.storage_root;
-    std::uintmax_t required_bytes = 0;
-    bool have_required_bytes = !source_urls.empty();
-    for (const auto& candidate_url : source_urls) {
-      const auto content_length = ProbeContentLength(candidate_url);
-      if (!content_length.has_value()) {
-        have_required_bytes = false;
-        break;
-      }
-      required_bytes += *content_length;
-    }
-    if (have_required_bytes && summary.has_storage_capacity &&
-        summary.storage_free_bytes < required_bytes) {
+    if (required_download_bytes.has_value() && summary.has_storage_capacity &&
+        summary.storage_free_bytes < *required_download_bytes) {
       return support_.build_json_response(
           409,
           json{{"status", "conflict"},
                {"message", "target_node_name does not have enough free storage capacity"},
-               {"required_bytes", required_bytes},
+               {"required_bytes", *required_download_bytes},
                {"available_bytes", summary.storage_free_bytes}},
           {});
     }
@@ -642,33 +653,26 @@ HttpResponse ModelLibraryService::EnqueueDownload(
     std::vector<ModelLibraryNodeSummary> eligible_nodes;
     for (const auto& host : store.LoadRegisteredHosts()) {
       const auto summary = ModelLibraryNodePlacement::BuildSummary(host);
-      if (summary.registration_state != "registered" ||
-          summary.session_state != "connected") {
-        continue;
-      }
-      if (!ModelLibraryNodePlacement::AllowsModelPlacementRole(
-              summary.derived_role,
-              summary.storage_role_enabled,
-              false)) {
+      if (!ModelLibraryNodePlacement::IsAvailableStorageCandidate(summary)) {
         continue;
       }
       if (summary.storage_root.empty() ||
           !IsUsableAbsoluteHostPath(summary.storage_root)) {
         continue;
       }
+      if (required_download_bytes.has_value() && summary.has_storage_capacity &&
+          summary.storage_free_bytes < *required_download_bytes) {
+        continue;
+      }
       eligible_nodes.push_back(summary);
     }
     if (target_root.empty()) {
-      if (eligible_nodes.size() == 1) {
-        if (auto error_response = apply_target_node(eligible_nodes.front().node_name)) {
+      const auto selected =
+          ModelLibraryNodePlacement::SelectPreferredStorageNode(eligible_nodes);
+      if (selected.has_value()) {
+        if (auto error_response = apply_target_node(selected->node_name)) {
           return *error_response;
         }
-      } else if (eligible_nodes.size() > 1) {
-        return support_.build_json_response(
-            409,
-            json{{"status", "conflict"},
-                 {"message", "target_node_name is required when multiple storage-capable nodes are available"}},
-            {});
       }
     } else if (IsUsableAbsoluteHostPath(target_root)) {
       std::vector<ModelLibraryNodeSummary> matching_nodes;
@@ -680,16 +684,12 @@ HttpResponse ModelLibraryService::EnqueueDownload(
           matching_nodes.push_back(summary);
         }
       }
-      if (matching_nodes.size() == 1) {
-        if (auto error_response = apply_target_node(matching_nodes.front().node_name)) {
+      const auto selected =
+          ModelLibraryNodePlacement::SelectPreferredStorageNode(matching_nodes);
+      if (selected.has_value()) {
+        if (auto error_response = apply_target_node(selected->node_name)) {
           return *error_response;
         }
-      } else if (matching_nodes.size() > 1) {
-        return support_.build_json_response(
-            409,
-            json{{"status", "conflict"},
-                 {"message", "target_node_name is required because target_root matches multiple nodes"}},
-            {});
       }
     }
   }
@@ -2110,6 +2110,143 @@ void ModelLibraryService::ResumePersistentJobs(const std::string& db_path) const
     if (job.status == "queued" || job.status == "running") {
       StartDownloadJob(db_path, job.id);
     }
+  }
+}
+
+void ModelLibraryService::ReconcileRemoteDownloadStorageFailover(
+    const std::string& db_path) const {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+
+  std::map<std::string, ModelLibraryNodeSummary> nodes;
+  std::vector<ModelLibraryNodeSummary> candidates;
+  for (const auto& host : store.LoadRegisteredHosts()) {
+    auto summary = ModelLibraryNodePlacement::BuildSummary(host);
+    if (summary.node_name.empty()) {
+      continue;
+    }
+    nodes.emplace(summary.node_name, summary);
+    if (ModelLibraryNodePlacement::IsAvailableStorageCandidate(summary)) {
+      candidates.push_back(std::move(summary));
+    }
+  }
+
+  for (auto job : store.LoadModelLibraryDownloadJobs()) {
+    if (job.node_name.empty() || IsQuantizationJob(job) ||
+        (job.status != "queued" && job.status != "running")) {
+      continue;
+    }
+    const auto current = nodes.find(job.node_name);
+    if (current != nodes.end() &&
+        ModelLibraryNodePlacement::IsAvailableStorageCandidate(current->second)) {
+      continue;
+    }
+    std::optional<std::uintmax_t> required_bytes = job.bytes_total;
+    if (!required_bytes.has_value() && !job.source_urls.empty()) {
+      std::uintmax_t total = 0;
+      bool complete = true;
+      for (const auto& source_url : job.source_urls) {
+        const auto content_length = ProbeContentLength(source_url);
+        if (!content_length.has_value()) {
+          complete = false;
+          break;
+        }
+        total += *content_length;
+      }
+      if (complete) {
+        required_bytes = total;
+      }
+    }
+    auto job_candidates = candidates;
+    if (required_bytes.has_value()) {
+      job_candidates.erase(
+          std::remove_if(
+              job_candidates.begin(),
+              job_candidates.end(),
+              [&](const auto& candidate) {
+                return candidate.has_storage_capacity &&
+                       candidate.storage_free_bytes < *required_bytes;
+              }),
+          job_candidates.end());
+    }
+    const auto fallback =
+        ModelLibraryNodePlacement::SelectPreferredStorageNode(
+            std::move(job_candidates));
+    if (!fallback.has_value() || fallback->node_name == job.node_name ||
+        !IsUsableAbsoluteHostPath(job.target_root) ||
+        !IsUsableAbsoluteHostPath(fallback->storage_root)) {
+      continue;
+    }
+
+    const std::filesystem::path old_root(job.target_root);
+    const std::filesystem::path new_root(fallback->storage_root);
+    std::vector<std::string> remapped_paths;
+    remapped_paths.reserve(job.target_paths.size());
+    bool remappable = !job.target_paths.empty();
+    for (const auto& target_path_text : job.target_paths) {
+      const std::filesystem::path target_path(target_path_text);
+      if (!ModelLibraryNodePlacement::PathBelongsToRoot(target_path, old_root)) {
+        remappable = false;
+        break;
+      }
+      const auto relative = target_path.lexically_relative(old_root);
+      if (relative.empty() || relative.is_absolute()) {
+        remappable = false;
+        break;
+      }
+      remapped_paths.push_back(NormalizePathString(new_root / relative));
+    }
+    if (!remappable) {
+      continue;
+    }
+
+    const std::string previous_node = job.node_name;
+    job.node_name = fallback->node_name;
+    job.target_root = NormalizePathString(new_root);
+    job.target_paths = std::move(remapped_paths);
+    job.retained_output_paths = job.target_paths;
+    job.status = "queued";
+    job.phase = "queued";
+    job.bytes_done = 0;
+    job.error_message.clear();
+    job.updated_at = support_.utc_now_sql_timestamp();
+    store.UpsertModelLibraryDownloadJob(job);
+
+    naim::HostAssignment assignment;
+    assignment.node_name = job.node_name;
+    assignment.plane_name = "model-library:" + job.id;
+    assignment.desired_generation = 0;
+    assignment.max_attempts = 3;
+    assignment.assignment_type = "model-library-download";
+    assignment.desired_state_json =
+        json{
+            {"job_id", job.id},
+            {"model_id", job.model_id},
+            {"source_urls", job.source_urls},
+            {"target_paths", job.target_paths},
+            {"target_root", job.target_root},
+            {"target_subdir", job.target_subdir},
+            {"storage_failover", true},
+            {"previous_node_name", previous_node},
+        }
+            .dump();
+    assignment.artifacts_root = job.target_root;
+    assignment.status_message =
+        "queued model library download after storage failover from " + previous_node;
+    assignment.progress_json =
+        json{{"phase", "queued"},
+             {"title", "Model download reassigned"},
+             {"detail", "Storage is unavailable; waiting for the fallback node."},
+             {"percent", 0},
+             {"previous_node_name", previous_node},
+             {"node_name", job.node_name}}
+            .dump();
+    store.SupersedeHostAssignmentsForPlane(
+        assignment.plane_name,
+        "superseded because storage became unavailable");
+    store.EnqueueHostAssignments(
+        {assignment},
+        "superseded by model library storage failover");
   }
 }
 
