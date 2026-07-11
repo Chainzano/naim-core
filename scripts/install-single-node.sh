@@ -116,6 +116,10 @@ run_as_invoking_user() {
   "$@"
 }
 
+install_gpu_apparmor_profile() {
+  "${script_dir}/security/install-gpu-apparmor-profile.sh"
+}
+
 docker_cli_available() {
   if command -v docker >/dev/null 2>&1; then
     return 0
@@ -304,6 +308,7 @@ export NAIM_BACKEND_AUTO_DETECT="$(naim_normalize_on_off "${backend_auto_detect}
 
 if [[ "${NAIM_ENABLE_CUDA}" == "ON" ]]; then
   install_cuda_toolkit_if_needed
+  install_gpu_apparmor_profile
 else
   echo "[install-single-node] skipping CUDA toolkit install because --no-cuda was requested"
 fi

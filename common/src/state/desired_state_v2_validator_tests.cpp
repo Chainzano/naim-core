@@ -2448,6 +2448,10 @@ int desired_state_v2_validator_tests() {
              "gpu-voice-listener-plane: compose voice gpu_device mismatch");
       Expect(service.environment.at("NVIDIA_VISIBLE_DEVICES") == "0",
              "gpu-voice-listener-plane: compose should expose selected voice GPU");
+      Expect(std::find(service.security_opts.begin(),
+                       service.security_opts.end(),
+                       "apparmor=naim-gpu-runtime") != service.security_opts.end(),
+             "gpu-voice-listener-plane: GPU services should use the constrained CUDA profile");
       const auto projected = naim::DesiredStateV2Projector::Project(state);
       Expect(projected.at("resources").at("voice_module").at("gpu_enabled") == true,
              "gpu-voice-listener-plane: projector should preserve voice GPU enablement");
