@@ -223,12 +223,40 @@ int model_library_service_tests() {
         .created_at = now,
         .updated_at = now,
     });
+    const fs::path injection_marker = temp_root / "probe-command-injection";
+    const fs::path injection_target = dst_root / "unsafe-source.gguf";
+    store.UpsertModelLibraryDownloadJob(naim::ModelLibraryDownloadJobRecord{
+        .id = "job-shell-injection",
+        .status = "queued",
+        .phase = "queued",
+        .model_id = "model-shell-injection",
+        .node_name = "",
+        .target_root = dst_root.string(),
+        .target_subdir = "",
+        .detected_source_format = "gguf",
+        .desired_output_format = "gguf",
+        .source_urls = {
+            "file:///definitely-missing'; touch '" + injection_marker.string() + "'; #"},
+        .target_paths = {injection_target.string()},
+        .quantizations = {},
+        .retained_output_paths = {injection_target.string()},
+        .current_item = "",
+        .staging_directory = "",
+        .bytes_total = std::nullopt,
+        .bytes_done = 0,
+        .part_count = 1,
+        .keep_base_gguf = true,
+        .error_message = "",
+        .hidden = false,
+        .created_at = now,
+        .updated_at = now,
+    });
 
     naim::controller::ControllerRequestSupport request_support;
     ModelLibraryService service{ModelLibrarySupport(request_support)};
     const auto payload = service.BuildPayload(db_path.string());
     Expect(payload.at("jobs").is_array(), "jobs payload should be an array");
-    Expect(payload.at("jobs").size() == 1, "jobs payload should contain persisted queued job");
+    Expect(payload.at("jobs").size() == 2, "jobs payload should contain persisted queued jobs");
     bool found_worker_node = false;
     bool found_storage_node = false;
     for (const auto& node : payload.at("nodes")) {
@@ -261,6 +289,10 @@ int model_library_service_tests() {
     Expect(
         ReadFile(target_path) == "persistent-model-library-job",
         "downloaded model payload should match source contents");
+    WaitForJobStatus(store, "job-shell-injection", "failed");
+    Expect(
+        !fs::exists(injection_marker),
+        "model source URL must never be interpreted by a command shell");
 
     const auto node_download_response = service.EnqueueDownload(
         db_path.string(),

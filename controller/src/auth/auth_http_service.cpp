@@ -40,105 +40,16 @@ std::string FormatAuthApiUtcTimestamp(const std::string& value) {
   return naim::controller::ControllerTimeSupport::FormatApiUtcTimestamp(value);
 }
 
-std::optional<std::string> FindHeaderString(
+bool IsSecuredRequestTransportAllowed(
     const HttpRequest& request,
-    const std::string& key) {
-  std::string lowered;
-  lowered.reserve(key.size());
-  for (unsigned char ch : key) {
-    lowered.push_back(static_cast<char>(std::tolower(ch)));
-  }
-  const auto it = request.headers.find(lowered);
-  if (it == request.headers.end()) {
-    return std::nullopt;
-  }
-  return it->second;
+    const AuthHttpSupport& support) {
+  return support.IsSecureRequestTransport(request);
 }
 
-std::string LowercaseCopy(const std::string& value) {
-  std::string lowered;
-  lowered.reserve(value.size());
-  for (unsigned char ch : value) {
-    lowered.push_back(static_cast<char>(std::tolower(ch)));
-  }
-  return lowered;
-}
-
-std::string TrimCopy(const std::string& value) {
-  const auto begin = std::find_if_not(
-      value.begin(),
-      value.end(),
-      [](unsigned char ch) { return std::isspace(ch) != 0; });
-  const auto end = std::find_if_not(
-                       value.rbegin(),
-                       value.rend(),
-                       [](unsigned char ch) { return std::isspace(ch) != 0; })
-                       .base();
-  if (begin >= end) {
-    return "";
-  }
-  return std::string(begin, end);
-}
-
-std::string FirstForwardedValue(const std::string& value) {
-  const auto comma = value.find(',');
-  return comma == std::string::npos ? value : value.substr(0, comma);
-}
-
-std::string RequestScheme(const HttpRequest& request) {
-  if (const auto forwarded = FindHeaderString(request, "x-forwarded-proto");
-      forwarded.has_value()) {
-    return LowercaseCopy(TrimCopy(FirstForwardedValue(*forwarded)));
-  }
-  if (const auto forwarded = FindHeaderString(request, "x-forwarded-ssl");
-      forwarded.has_value() && LowercaseCopy(*forwarded) == "on") {
-    return "https";
-  }
-  if (const auto forwarded = FindHeaderString(request, "x-forwarded-port");
-      forwarded.has_value() && *forwarded == "443") {
-    return "https";
-  }
-  return "http";
-}
-
-std::string HostWithoutPort(const std::string& host) {
-  if (host.empty()) {
-    return host;
-  }
-  if (host.front() == '[') {
-    const auto close = host.find(']');
-    return close == std::string::npos ? host : host.substr(1, close - 1);
-  }
-  const auto colon = host.find(':');
-  return colon == std::string::npos ? host : host.substr(0, colon);
-}
-
-bool IsLocalHostName(const std::string& host) {
-  const std::string lowered = LowercaseCopy(HostWithoutPort(host));
-  return lowered.empty() || lowered == "localhost" || lowered == "127.0.0.1" ||
-         lowered == "::1";
-}
-
-bool IsSecuredRequestTransportAllowed(const HttpRequest& request) {
-  if (RequestScheme(request) == "https") {
-    return true;
-  }
-  auto host = FindHeaderString(request, "x-forwarded-host");
-  if (!host.has_value()) {
-    host = FindHeaderString(request, "host");
-  }
-  return IsLocalHostName(host.value_or(""));
-}
-
-std::string RequestRemoteAddress(const HttpRequest& request) {
-  if (const auto forwarded = FindHeaderString(request, "x-forwarded-for");
-      forwarded.has_value()) {
-    return FirstForwardedValue(*forwarded);
-  }
-  if (const auto real_ip = FindHeaderString(request, "x-real-ip"); real_ip.has_value()) {
-    return *real_ip;
-  }
-  return "";
+std::string RequestRemoteAddress(
+    const HttpRequest& request,
+    const AuthHttpSupport& support) {
+  return support.ResolveRequestRemoteAddress(request);
 }
 
 std::string BuildSecuredUserSearchText(
@@ -1195,7 +1106,7 @@ HttpResponse AuthHttpService::HandleSshChallenge(
         desired_state->secured_connection.has_value() &&
         desired_state->secured_connection->enabled;
     if (secured_enabled) {
-      if (!IsSecuredRequestTransportAllowed(request)) {
+      if (!IsSecuredRequestTransportAllowed(request, support_)) {
         store.InsertSecuredConnectionAuthLog({
             0,
             plane_name,
@@ -1204,7 +1115,7 @@ HttpResponse AuthHttpService::HandleSshChallenge(
             fingerprint,
             "challenge",
             "rejected",
-            RequestRemoteAddress(request),
+            RequestRemoteAddress(request, support_),
             "HTTPS/TLS is required for secured connection authentication",
             "",
             "{}",
@@ -1226,7 +1137,7 @@ HttpResponse AuthHttpService::HandleSshChallenge(
             fingerprint,
             "challenge",
             "rejected",
-            RequestRemoteAddress(request),
+            RequestRemoteAddress(request, support_),
             "secured connection user or fingerprint not found",
             "",
             "{}",
@@ -1246,7 +1157,7 @@ HttpResponse AuthHttpService::HandleSshChallenge(
             fingerprint,
             "challenge",
             "rejected",
-            RequestRemoteAddress(request),
+            RequestRemoteAddress(request, support_),
             "user is not allowed for secured plane",
             "",
             "{}",
@@ -1281,7 +1192,7 @@ HttpResponse AuthHttpService::HandleSshChallenge(
           fingerprint,
           "challenge",
           "accepted",
-          RequestRemoteAddress(request),
+          RequestRemoteAddress(request, support_),
           "",
           "",
           "{}",
@@ -1374,7 +1285,7 @@ HttpResponse AuthHttpService::HandleSshVerify(
     naim::ControllerStore store(db_path);
     store.Initialize();
     if (challenge->secured_connection) {
-      if (!IsSecuredRequestTransportAllowed(request)) {
+      if (!IsSecuredRequestTransportAllowed(request, support_)) {
         store.InsertSecuredConnectionAuthLog({
             0,
             challenge->plane_name,
@@ -1383,7 +1294,7 @@ HttpResponse AuthHttpService::HandleSshVerify(
             challenge->fingerprint,
             "verify",
             "rejected",
-            RequestRemoteAddress(request),
+            RequestRemoteAddress(request, support_),
             "HTTPS/TLS is required for secured connection authentication",
             "",
             "{}",
@@ -1405,7 +1316,7 @@ HttpResponse AuthHttpService::HandleSshVerify(
             challenge->fingerprint,
             "verify",
             "rejected",
-            RequestRemoteAddress(request),
+            RequestRemoteAddress(request, support_),
             "secured connection user not found",
             "",
             "{}",
@@ -1429,7 +1340,7 @@ HttpResponse AuthHttpService::HandleSshVerify(
             challenge->fingerprint,
             "verify",
             "rejected",
-            RequestRemoteAddress(request),
+            RequestRemoteAddress(request, support_),
             "SSH signature verification failed",
             "",
             "{}",
@@ -1462,7 +1373,7 @@ HttpResponse AuthHttpService::HandleSshVerify(
           challenge->fingerprint,
           "verify",
           "accepted",
-          RequestRemoteAddress(request),
+          RequestRemoteAddress(request, support_),
           "",
           "",
           "{}",

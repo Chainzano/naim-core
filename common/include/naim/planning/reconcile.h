@@ -15,7 +15,7 @@ enum class ChangeAction {
 };
 
 struct ResourceChange {
-  ChangeAction action;
+  ChangeAction action = ChangeAction::Create;
   std::string resource_type;
   std::string resource_id;
   std::string details;

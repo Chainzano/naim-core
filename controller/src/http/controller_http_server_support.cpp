@@ -1,9 +1,12 @@
 #include "http/controller_http_server_support.h"
 
 #include <cctype>
+#include <charconv>
 #include <cstdlib>
 #include <iomanip>
+#include <limits>
 #include <sstream>
+#include <stdexcept>
 
 namespace naim::controller {
 
@@ -154,7 +157,7 @@ std::size_t ControllerHttpServerSupport::ExpectedRequestBytes(
   }
   const std::string header_text = request_text.substr(0, headers_end);
   std::size_t offset = 0;
-  std::size_t content_length = 0;
+  std::optional<std::size_t> content_length;
   while (offset < header_text.size()) {
     const std::size_t next = header_text.find("\r\n", offset);
     const std::string line = header_text.substr(
@@ -164,9 +167,21 @@ std::size_t ControllerHttpServerSupport::ExpectedRequestBytes(
     if (colon != std::string::npos) {
       const std::string key = LowercaseCopy(TrimCopy(line.substr(0, colon)));
       const std::string value = TrimCopy(line.substr(colon + 1));
+      if (key == "transfer-encoding") {
+        throw std::invalid_argument("Transfer-Encoding is not supported");
+      }
       if (key == "content-length") {
-        content_length = static_cast<std::size_t>(std::stoul(value));
-        break;
+        if (content_length.has_value()) {
+          throw std::invalid_argument("duplicate Content-Length header");
+        }
+        std::size_t parsed = 0;
+        const auto result = std::from_chars(
+            value.data(), value.data() + value.size(), parsed);
+        if (value.empty() || result.ec != std::errc{} ||
+            result.ptr != value.data() + value.size()) {
+          throw std::invalid_argument("invalid Content-Length header");
+        }
+        content_length = parsed;
       }
     }
     if (next == std::string::npos) {
@@ -174,7 +189,11 @@ std::size_t ControllerHttpServerSupport::ExpectedRequestBytes(
     }
     offset = next + 2;
   }
-  return headers_end + 4 + content_length;
+  const std::size_t body_size = content_length.value_or(0);
+  if (body_size > std::numeric_limits<std::size_t>::max() - headers_end - 4) {
+    throw std::invalid_argument("Content-Length overflows request size");
+  }
+  return headers_end + 4 + body_size;
 }
 
 std::optional<std::string> ControllerHttpServerSupport::FindHeaderString(

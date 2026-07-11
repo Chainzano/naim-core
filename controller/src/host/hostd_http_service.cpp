@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <ctime>
 #include <filesystem>
 #include <map>
 #include <stdexcept>
@@ -1505,6 +1506,22 @@ HttpResponse HostdHttpService::HandleSessionOpen(
           json{{"status", "forbidden"},
                {"message", "registered host is missing public key"}});
     }
+    try {
+      const auto request_time = static_cast<std::time_t>(std::stoll(timestamp));
+      const auto now = std::time(nullptr);
+      const auto age = now >= request_time ? now - request_time : request_time - now;
+      if (age > 60) {
+        return context.Json(
+            403,
+            json{{"status", "forbidden"},
+                 {"message", "host session timestamp is outside the allowed window"}});
+      }
+    } catch (const std::exception&) {
+      return context.Json(
+          400,
+          json{{"status", "bad_request"},
+               {"message", "host session timestamp must be Unix epoch seconds"}});
+    }
     const std::string signed_message =
         "hostd-session-open\n" + node_name + "\n" + timestamp + "\n" + nonce;
     if (!naim::VerifyDetachedBase64(
@@ -1514,21 +1531,45 @@ HttpResponse HostdHttpService::HandleSessionOpen(
           json{{"status", "forbidden"},
                {"message", "invalid host session signature"}});
     }
+    if (!context.store().ConsumeHostSessionNonce(
+            node_name, nonce, support_.sql_timestamp_after_seconds(120))) {
+      return context.Json(
+          409,
+          json{{"status", "conflict"},
+               {"message", "host session nonce was already used"}});
+    }
+    if (body.contains("force_rekey") && !body.at("force_rekey").is_boolean()) {
+      return context.Json(
+          400,
+          json{{"status", "bad_request"},
+               {"message", "force_rekey must be a boolean"}});
+    }
+    const bool force_rekey = body.value("force_rekey", false);
+    const auto expiry_age = current->session_expires_at.empty()
+                                ? std::optional<long long>{}
+                                : support_.timestamp_age_seconds(current->session_expires_at);
+    const bool active_session =
+        !current->session_token.empty() && expiry_age.has_value() && *expiry_age < 0;
+    const bool opened_new_session = force_rekey || !active_session;
     current->session_state = "connected";
     current->last_session_at = support_.utc_now_sql_timestamp();
-    current->session_token = naim::RandomTokenBase64(32);
+    if (opened_new_session) {
+      current->session_token = naim::RandomTokenBase64(32);
+      current->session_host_sequence = 0;
+      current->session_controller_sequence = 0;
+    }
     current->session_expires_at = support_.sql_timestamp_after_seconds(600);
-    current->session_host_sequence = 0;
-    current->session_controller_sequence = 0;
     current->status_message =
         body.value("status_message", std::string("session opened"));
     context.store().UpsertRegisteredHost(*current);
-    context.EmitHostRegistryEvent(
-        "session-opened",
-        "opened host-agent session",
-        json::object(),
-        node_name,
-        "info");
+    if (opened_new_session) {
+      context.EmitHostRegistryEvent(
+          "session-opened",
+          "opened host-agent session",
+          json::object(),
+          node_name,
+          "info");
+    }
     return context.Json(
         200,
         json{
@@ -1539,6 +1580,7 @@ HttpResponse HostdHttpService::HandleSessionOpen(
             {"session_token", current->session_token},
             {"controller_public_key_fingerprint",
              current->controller_public_key_fingerprint},
+            {"host_sequence", current->session_host_sequence},
             {"controller_sequence", current->session_controller_sequence},
         });
   } catch (const std::exception& error) {

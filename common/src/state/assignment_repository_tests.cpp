@@ -1,11 +1,13 @@
 #include "naim/state/sqlite_store.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <sqlite3.h>
 
@@ -209,6 +211,36 @@ void CompletedProxyAssignmentsCanReleasePayloads() {
   std::cout << "ok: completed-proxy-payload-compaction\n";
 }
 
+void TerminalProxyAssignmentsAreRetainedWithinBounds() {
+  const auto db_path = TempDbPath("naim-assignment-retention-test");
+  setenv("NAIM_PROXY_ASSIGNMENT_RETENTION_CAPACITY", "100", 1);
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  std::vector<naim::HostAssignment> assignments;
+  for (int index = 1; index <= 128; ++index) {
+    assignments.push_back(MakeAssignment(
+        "buildhost", "runtime-http-proxy:retention:" + std::to_string(index)));
+  }
+  store.EnqueueHostAssignments(assignments, "retention test");
+  ExecSql(
+      db_path,
+      "UPDATE host_assignments SET status='applied', "
+      "updated_at=datetime('now', '-2 days') WHERE id < 128;");
+  const auto claimed = store.ClaimNextHostAssignment("buildhost");
+  Expect(claimed.has_value() && claimed->id == 128, "expected retention trigger assignment");
+  Expect(
+      store.TransitionClaimedHostAssignment(
+          claimed->id, naim::HostAssignmentStatus::Applied, "done"),
+      "retention trigger assignment should complete");
+  const auto retained = store.LoadHostAssignments(
+      std::optional<std::string>("buildhost"),
+      std::optional<naim::HostAssignmentStatus>(naim::HostAssignmentStatus::Applied));
+  Expect(retained.size() == 101, "proxy retention should keep the newest history and fresh item");
+  unsetenv("NAIM_PROXY_ASSIGNMENT_RETENTION_CAPACITY");
+  std::filesystem::remove(db_path);
+  std::cout << "ok: terminal-proxy-assignment-retention\n";
+}
+
 }  // namespace
 
 int assignment_repository_tests() {
@@ -217,5 +249,6 @@ int assignment_repository_tests() {
   ExpiredClaimedAssignmentsAreRequeuedBeforeClaim();
   ExpiredClaimedAssignmentsFailAfterExhaustedAttempts();
   CompletedProxyAssignmentsCanReleasePayloads();
+  TerminalProxyAssignmentsAreRetainedWithinBounds();
   return 0;
 }

@@ -10,10 +10,10 @@
 namespace naim::controller {
 
 struct KnowledgeVaultCommonSkillDefinition {
-  const char* id;
-  const char* name;
-  const char* description;
-  const char* content;
+  const char* id = nullptr;
+  const char* name = nullptr;
+  const char* description = nullptr;
+  const char* content = nullptr;
   std::vector<std::string> match_terms;
 };
 

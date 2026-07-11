@@ -123,6 +123,25 @@ void RegisteredHostRepository::UpsertRegisteredHost(const RegisteredHostRecord& 
   statement.StepDone();
 }
 
+bool RegisteredHostRepository::ConsumeHostSessionNonce(
+    const std::string& node_name,
+    const std::string& nonce,
+    const std::string& expires_at) {
+  Statement cleanup(
+      db_,
+      "DELETE FROM host_session_nonces WHERE expires_at <= CURRENT_TIMESTAMP;");
+  cleanup.StepDone();
+  Statement insert(
+      db_,
+      "INSERT OR IGNORE INTO host_session_nonces(node_name, nonce, expires_at) "
+      "VALUES (?1, ?2, ?3);");
+  insert.BindText(1, node_name);
+  insert.BindText(2, nonce);
+  insert.BindText(3, expires_at);
+  insert.StepDone();
+  return sqlite3_changes(db_) > 0;
+}
+
 std::optional<RegisteredHostRecord> RegisteredHostRepository::LoadRegisteredHost(
     const std::string& node_name) const {
   Statement statement(

@@ -487,6 +487,10 @@ class ControllerStore {
   std::optional<PlaneRecord> LoadPlane(const std::string& plane_name) const;
   void DeletePlane(const std::string& plane_name);
   void UpsertRegisteredHost(const RegisteredHostRecord& host);
+  bool ConsumeHostSessionNonce(
+      const std::string& node_name,
+      const std::string& nonce,
+      const std::string& expires_at);
   std::optional<RegisteredHostRecord> LoadRegisteredHost(const std::string& node_name) const;
   std::vector<RegisteredHostRecord> LoadRegisteredHosts(
       const std::optional<std::string>& node_name = std::nullopt) const;

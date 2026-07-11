@@ -1,5 +1,6 @@
 #include "app/hostd_repo_root_support.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -62,6 +63,13 @@ std::string HostdRepoRootSupport::StripBundlePrefixIfPresent(const std::string& 
 }
 
 std::optional<std::filesystem::path> HostdRepoRootSupport::DetectNaimRepoRoot() const {
+  if (const char* configured = std::getenv("NAIM_REPO_ROOT");
+      configured != nullptr && *configured != '\0') {
+    const std::filesystem::path candidate(configured);
+    if (LooksLikeNaimRepoRoot(candidate)) {
+      return candidate.lexically_normal();
+    }
+  }
   try {
     if (const auto from_cwd = DetectNaimRepoRootNear(std::filesystem::current_path());
         from_cwd.has_value()) {

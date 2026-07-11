@@ -19,6 +19,33 @@ using nlohmann::json;
 namespace naim::controller {
 namespace {
 
+constexpr std::size_t kMaxConcurrentConnections = 256;
+constexpr std::size_t kMaxRequestHeaderBytes = 64 * 1024;
+constexpr std::size_t kMaxRequestBytes = 64 * 1024 * 1024;
+constexpr auto kRequestReadIdleTimeout = std::chrono::seconds(15);
+
+class ActiveConnectionGuard final {
+ public:
+  explicit ActiveConnectionGuard(std::atomic<std::size_t>* counter)
+      : counter_(counter) {}
+  ~ActiveConnectionGuard() { counter_->fetch_sub(1); }
+
+ private:
+  std::atomic<std::size_t>* counter_;
+};
+
+void SendJsonErrorAndClose(
+    const ControllerHttpServer::SocketHandle client_fd,
+    const int status_code,
+    const std::string& message) {
+  HttpResponse response;
+  response.status_code = status_code;
+  response.content_type = "application/json";
+  response.body = json{{"status", "error"}, {"message", message}}.dump();
+  ControllerNetworkManager::SendHttpResponse(client_fd, response);
+  ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+}
+
 std::atomic<bool>* g_controller_http_server_stop_requested = nullptr;
 
 void ControllerHttpServerSignalHandler(int) {
@@ -568,7 +595,12 @@ int ControllerHttpServer::Serve(const Config& config) {
       continue;
     }
 
-    const SocketHandle client_fd = accept(listen_fd, nullptr, nullptr);
+    sockaddr_in client_address{};
+    socklen_t client_address_size = sizeof(client_address);
+    const SocketHandle client_fd = accept(
+        listen_fd,
+        reinterpret_cast<sockaddr*>(&client_address),
+        &client_address_size);
     if (!naim::platform::IsSocketValid(client_fd)) {
       if (state->stop_requested.load() ||
           naim::platform::LastSocketErrorWasInterrupted()) {
@@ -578,107 +610,120 @@ int ControllerHttpServer::Serve(const Config& config) {
       ControllerNetworkManager::CloseSocket(listen_fd);
       throw std::runtime_error("accept failed: " + error);
     }
-
-    std::string request_data;
-    std::array<char, 8192> buffer{};
-    std::size_t expected_request_bytes = 0;
-    while (true) {
-      const ssize_t read_count = recv(client_fd, buffer.data(), buffer.size(), 0);
-      if (read_count <= 0) {
-        break;
-      }
-      request_data.append(buffer.data(), static_cast<std::size_t>(read_count));
-      if (expected_request_bytes == 0) {
-        expected_request_bytes =
-            ControllerHttpServerSupport::ExpectedRequestBytes(request_data);
-      }
-      if (expected_request_bytes != 0 &&
-          request_data.size() >= expected_request_bytes) {
-        break;
-      }
-    }
-
-    if (request_data.empty()) {
-      ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+    if (state->active_connections.fetch_add(1) >= kMaxConcurrentConnections) {
+      state->active_connections.fetch_sub(1);
+      SendJsonErrorAndClose(client_fd, 503, "too many concurrent connections");
       continue;
     }
 
-    const HttpRequest request =
-        ControllerHttpServerSupport::ParseHttpRequest(request_data);
-    if (request.method == "GET" && request.path == "/api/v1/telemetry/stream") {
-      std::thread(
-          [client_fd, request, state]() {
-            StreamTelemetrySse(client_fd, request, std::move(state));
-          })
-          .detach();
-      continue;
-    }
-    if (request.method == "GET" && request.path == "/api/v1/events/stream") {
-      std::thread(
-          [client_fd,
-           db_path = config.db_path,
-           request,
-           build_event_payload_item = deps_.build_event_payload_item,
-           state]() {
-            StreamEventsSse(
-                client_fd,
-                db_path,
-                request,
-                build_event_payload_item,
-                std::move(state));
-          })
-          .detach();
-      continue;
-    }
-    if (request.method == "GET" && request.path == "/api/v1/live/stream") {
-      std::thread(
-          [client_fd,
-           db_path = config.db_path,
-           request,
-           build_event_payload_item = deps_.build_event_payload_item,
-           state]() {
-            StreamLiveSse(
-                client_fd,
-                db_path,
-                request,
-                build_event_payload_item,
-                std::move(state));
-          })
-          .detach();
-      continue;
-    }
-    if (deps_.parse_interaction_stream_plane_name(request.method, request.path)
-            .has_value()) {
-      std::thread(
-          [client_fd,
-           db_path = config.db_path,
-           request,
-           stream_plane_interaction_sse = deps_.stream_plane_interaction_sse]() {
-            stream_plane_interaction_sse(client_fd, db_path, request);
-          })
-          .detach();
-      continue;
-    }
-    std::thread(
-        [client_fd,
-         request,
-         handle_request = deps_.handle_request]() {
-          try {
-            const HttpResponse response = handle_request(request);
-            ControllerNetworkManager::SendHttpResponse(client_fd, response);
-          } catch (const std::exception& error) {
-            try {
-              HttpResponse response;
-              response.status_code = 500;
-              response.body =
-                  json{{"status", "error"}, {"message", error.what()}}.dump();
-              ControllerNetworkManager::SendHttpResponse(client_fd, response);
-            } catch (const std::exception&) {
-            }
+    std::array<char, INET_ADDRSTRLEN> remote_address_buffer{};
+    const char* remote_address_text = inet_ntop(
+        AF_INET,
+        &client_address.sin_addr,
+        remote_address_buffer.data(),
+        remote_address_buffer.size());
+    const std::string remote_address =
+        remote_address_text == nullptr ? std::string{} : remote_address_text;
+    const auto deps = deps_;
+    const std::string db_path = config.db_path;
+    std::thread([client_fd, db_path, deps, state, remote_address]() {
+      ActiveConnectionGuard connection_guard(&state->active_connections);
+      std::string request_data;
+      std::array<char, 8192> buffer{};
+      std::size_t expected_request_bytes = 0;
+      auto last_progress = std::chrono::steady_clock::now();
+      while (true) {
+        naim::platform::PollFd client_state{};
+        client_state.fd = client_fd;
+        client_state.events = POLLIN | POLLERR | POLLHUP;
+        const int poll_result = naim::platform::Poll(&client_state, 1, 1000);
+        if (poll_result < 0) {
+          if (naim::platform::LastSocketErrorWasInterrupted()) {
+            continue;
           }
           ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
-        })
-        .detach();
+          return;
+        }
+        if (poll_result == 0) {
+          if (std::chrono::steady_clock::now() - last_progress >=
+              kRequestReadIdleTimeout) {
+            SendJsonErrorAndClose(client_fd, 408, "request read timed out");
+            return;
+          }
+          continue;
+        }
+        if ((client_state.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0 &&
+            (client_state.revents & POLLIN) == 0) {
+          ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+          return;
+        }
+        const ssize_t read_count = recv(client_fd, buffer.data(), buffer.size(), 0);
+        if (read_count <= 0) {
+          break;
+        }
+        last_progress = std::chrono::steady_clock::now();
+        request_data.append(buffer.data(), static_cast<std::size_t>(read_count));
+        if (expected_request_bytes == 0) {
+          if (request_data.find("\r\n\r\n") == std::string::npos &&
+              request_data.size() > kMaxRequestHeaderBytes) {
+            SendJsonErrorAndClose(client_fd, 431, "request headers are too large");
+            return;
+          }
+          try {
+            expected_request_bytes =
+                ControllerHttpServerSupport::ExpectedRequestBytes(request_data);
+          } catch (const std::exception& error) {
+            SendJsonErrorAndClose(client_fd, 400, error.what());
+            return;
+          }
+          if (expected_request_bytes > kMaxRequestBytes) {
+            SendJsonErrorAndClose(client_fd, 413, "request body is too large");
+            return;
+          }
+        }
+        if (expected_request_bytes != 0 &&
+            request_data.size() >= expected_request_bytes) {
+          request_data.resize(expected_request_bytes);
+          break;
+        }
+      }
+
+      if (request_data.empty() || expected_request_bytes == 0 ||
+          request_data.size() < expected_request_bytes) {
+        SendJsonErrorAndClose(client_fd, 400, "incomplete HTTP request");
+        return;
+      }
+
+      HttpRequest request = ControllerHttpServerSupport::ParseHttpRequest(request_data);
+      request.remote_address = remote_address;
+      if (request.method == "GET" && request.path == "/api/v1/telemetry/stream") {
+        StreamTelemetrySse(client_fd, request, state);
+        return;
+      }
+      if (request.method == "GET" && request.path == "/api/v1/events/stream") {
+        StreamEventsSse(
+            client_fd, db_path, request, deps.build_event_payload_item, state);
+        return;
+      }
+      if (request.method == "GET" && request.path == "/api/v1/live/stream") {
+        StreamLiveSse(
+            client_fd, db_path, request, deps.build_event_payload_item, state);
+        return;
+      }
+      if (deps.parse_interaction_stream_plane_name(request.method, request.path)
+              .has_value()) {
+        deps.stream_plane_interaction_sse(client_fd, db_path, request);
+        return;
+      }
+      try {
+        const HttpResponse response = deps.handle_request(request);
+        ControllerNetworkManager::SendHttpResponse(client_fd, response);
+      } catch (const std::exception&) {
+        SendJsonErrorAndClose(client_fd, 500, "internal server error");
+        return;
+      }
+      ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+    }).detach();
   }
 
   ControllerNetworkManager::CloseSocket(listen_fd);

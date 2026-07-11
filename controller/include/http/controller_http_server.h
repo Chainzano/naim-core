@@ -54,6 +54,7 @@ class ControllerHttpServer {
  private:
   struct SharedState {
     std::atomic<bool> stop_requested{false};
+    std::atomic<std::size_t> active_connections{0};
   };
 
   static void InstallSignalHandlers(std::atomic<bool>* stop_requested);

@@ -152,9 +152,44 @@ std::string EscapeShellArg(const std::string& value) {
   return escaped;
 }
 
+bool IsLoopbackAddress(const std::string& address) {
+  return address == "127.0.0.1" || address == "::1";
+}
+
+bool IsTrustedProxyAddress(const std::string& address) {
+  const char* trust_proxy_headers = std::getenv("NAIM_TRUST_PROXY_HEADERS");
+  if (trust_proxy_headers == nullptr ||
+      (std::string(trust_proxy_headers) != "1" &&
+       LowercaseCopy(trust_proxy_headers) != "true")) {
+    return false;
+  }
+  if (IsLoopbackAddress(address) || address.rfind("10.", 0) == 0 ||
+      address.rfind("192.168.", 0) == 0) {
+    return true;
+  }
+  if (address.rfind("172.", 0) != 0) {
+    return false;
+  }
+  const auto second_dot = address.find('.', 4);
+  if (second_dot == std::string::npos) {
+    return false;
+  }
+  try {
+    const int second_octet = std::stoi(address.substr(4, second_dot - 4));
+    return second_octet >= 16 && second_octet <= 31;
+  } catch (...) {
+    return false;
+  }
+}
+
+std::string RequestScheme(const HttpRequest& request);
+
 std::string RequestHostHeader(const HttpRequest& request) {
-  if (const auto forwarded = FindHeaderString(request, "x-forwarded-host"); forwarded.has_value()) {
-    return *forwarded;
+  if (IsTrustedProxyAddress(request.remote_address)) {
+    if (const auto forwarded = FindHeaderString(request, "x-forwarded-host");
+        forwarded.has_value()) {
+      return *forwarded;
+    }
   }
   if (const auto host = FindHeaderString(request, "host"); host.has_value()) {
     return *host;
@@ -163,13 +198,8 @@ std::string RequestHostHeader(const HttpRequest& request) {
 }
 
 std::string RequestOriginHeader(const HttpRequest& request) {
-    if (const auto forwarded = FindHeaderString(request, "origin"); forwarded.has_value()) {
-        return *forwarded;
-    }
-    if (const auto host = FindHeaderString(request, "host"); host.has_value()) {
-        return *host;
-    }
-    return "127.0.0.1:18081";
+  const std::string scheme = RequestScheme(request);
+  return scheme + "://" + RequestHostHeader(request);
 }
 
 std::string HostWithoutPort(const std::string& host_header) {
@@ -185,6 +215,9 @@ std::string HostWithoutPort(const std::string& host_header) {
 }
 
 std::string RequestScheme(const HttpRequest& request) {
+  if (!IsTrustedProxyAddress(request.remote_address)) {
+    return "http";
+  }
   if (const auto forwarded = FindHeaderString(request, "x-forwarded-proto"); forwarded.has_value()) {
     const auto first = TrimCopy(
         forwarded->substr(0, forwarded->find(',')));
@@ -327,6 +360,24 @@ std::string AuthSupportService::ClearSessionCookieHeader(const HttpRequest& requ
     value += "; Secure";
   }
   return value;
+}
+
+bool AuthSupportService::IsSecureRequestTransport(const HttpRequest& request) const {
+  return RequestScheme(request) == "https" || IsLoopbackAddress(request.remote_address);
+}
+
+std::string AuthSupportService::ResolveRequestRemoteAddress(
+    const HttpRequest& request) const {
+  if (IsTrustedProxyAddress(request.remote_address)) {
+    if (const auto forwarded = FindHeaderString(request, "x-forwarded-for");
+        forwarded.has_value()) {
+      return TrimCopy(forwarded->substr(0, forwarded->find(',')));
+    }
+    if (const auto real_ip = FindHeaderString(request, "x-real-ip"); real_ip.has_value()) {
+      return TrimCopy(*real_ip);
+    }
+  }
+  return request.remote_address;
 }
 
 std::string AuthSupportService::CreateControllerSession(

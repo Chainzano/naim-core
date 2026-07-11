@@ -2,6 +2,8 @@
 
 #include "naim/state/sqlite_statement.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <stdexcept>
 
 namespace naim {
@@ -27,6 +29,22 @@ void Exec(sqlite3* db, const std::string& sql) {
     throw std::runtime_error("sqlite exec failed: " + message);
   }
 }
+
+int ProxyAssignmentRetentionCapacity() {
+  constexpr int kDefaultCapacity = 10000;
+  constexpr int kMinimumCapacity = 100;
+  const char* raw = std::getenv("NAIM_PROXY_ASSIGNMENT_RETENTION_CAPACITY");
+  if (raw == nullptr || *raw == '\0') {
+    return kDefaultCapacity;
+  }
+  try {
+    return std::max(kMinimumCapacity, std::stoi(raw));
+  } catch (...) {
+    return kDefaultCapacity;
+  }
+}
+
+constexpr int kProxyAssignmentPruneBatchSize = 5000;
 
 }  // namespace
 
@@ -307,7 +325,22 @@ bool AssignmentRepository::TransitionClaimedHostAssignment(
   statement.BindText(2, ToString(status));
   statement.BindText(3, status_message);
   statement.StepDone();
-  return sqlite3_changes(db_) > 0;
+  const bool changed = sqlite3_changes(db_) > 0;
+  if (changed && assignment_id > 0 && assignment_id % 64 == 0) {
+    Statement prune(
+        db_,
+        "DELETE FROM host_assignments WHERE id IN ("
+        " SELECT id FROM host_assignments"
+        " WHERE assignment_type IN ('runtime-http-proxy', 'knowledge-vault-http-proxy')"
+        "   AND status IN ('applied', 'failed', 'superseded')"
+        "   AND updated_at < datetime('now', '-1 day')"
+        " ORDER BY id DESC LIMIT ?2 OFFSET ?1"
+        ");");
+    prune.BindInt(1, ProxyAssignmentRetentionCapacity());
+    prune.BindInt(2, kProxyAssignmentPruneBatchSize);
+    prune.StepDone();
+  }
+  return changed;
 }
 
 bool AssignmentRepository::CompactCompletedProxyAssignmentPayload(int assignment_id) {

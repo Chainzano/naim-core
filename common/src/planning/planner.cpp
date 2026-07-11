@@ -230,10 +230,7 @@ ComposeService BuildComposeService(
         PublishedPort{"0.0.0.0", rpc_port, rpc_port});
   }
   if (instance.role == InstanceRole::Browsing) {
-    service.privileged = true;
     service.security_opts.push_back("no-new-privileges:true");
-    service.security_opts.push_back("apparmor=unconfined");
-    service.security_opts.push_back("seccomp=unconfined");
   }
   service.labels = instance.labels;
   const auto* worker_group_member =
@@ -272,12 +269,10 @@ ComposeService BuildComposeService(
     service.environment["NVIDIA_VISIBLE_DEVICES"] =
         service.gpu_devices.empty() ? *service.gpu_device
                                     : JoinStrings(service.gpu_devices, ",");
-    service.security_opts.push_back("apparmor=unconfined");
   } else if ((use_llama_rpc || use_vllm) && instance.role == InstanceRole::Infer) {
     service.use_nvidia_runtime = true;
     service.environment["NVIDIA_VISIBLE_DEVICES"] = "none";
     service.environment["NVIDIA_DRIVER_CAPABILITIES"] = "compute,utility";
-    service.security_opts.push_back("apparmor=unconfined");
   }
   if (instance.role == InstanceRole::Infer) {
     service.healthcheck =

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <condition_variable>
 #include <cctype>
 #include <cstdint>
@@ -24,6 +25,7 @@
 #include <vector>
 
 #include <unistd.h>
+#include <sys/wait.h>
 
 namespace {
 
@@ -221,20 +223,6 @@ std::string request_id() {
     std::chrono::system_clock::now().time_since_epoch()
   ).count();
   return "asr_" + std::to_string(now) + "_" + std::to_string(++g_request_seq);
-}
-
-std::string shell_quote(const std::filesystem::path &path) {
-  std::string input = path.string();
-  std::string output = "'";
-  for (char c : input) {
-    if (c == '\'') {
-      output += "'\\''";
-    } else {
-      output += c;
-    }
-  }
-  output += "'";
-  return output;
 }
 
 std::optional<std::string> content_type_boundary(const std::string &content_type) {
@@ -537,13 +525,37 @@ AudioPcm decode_audio_to_pcm(const Config &config, const std::string &audio_byte
   auto output_path = std::filesystem::path(config.tmp_dir) / ("pcm-" + request_id() + ".wav");
   TempFile output_file(output_path);
 
-  const std::string command =
-    config.ffmpeg_bin +
-    " -hide_banner -loglevel error -y -i " + shell_quote(input_file.path()) +
-    " -ar 16000 -ac 1 -c:a pcm_s16le " + shell_quote(output_file.path());
-
-  const int rc = std::system(command.c_str());
-  if (rc != 0) {
+  const pid_t pid = fork();
+  if (pid < 0) {
+    throw std::runtime_error("failed to fork ffmpeg audio conversion");
+  }
+  if (pid == 0) {
+    execlp(
+      config.ffmpeg_bin.c_str(),
+      config.ffmpeg_bin.c_str(),
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-y",
+      "-i",
+      input_file.path().c_str(),
+      "-ar",
+      "16000",
+      "-ac",
+      "1",
+      "-c:a",
+      "pcm_s16le",
+      output_file.path().c_str(),
+      static_cast<char *>(nullptr));
+    _exit(127);
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) {
+      throw std::runtime_error("failed to wait for ffmpeg audio conversion");
+    }
+  }
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
     throw std::runtime_error("ffmpeg audio conversion failed");
   }
   return read_wav_pcm16_mono_16k(output_file.path());

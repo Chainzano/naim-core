@@ -192,6 +192,11 @@ HttpResponse BuildJsonResponse(
               ControllerNetworkManager::ReasonPhrase(status_code));
         }
       }
+      if (status_code >= 500) {
+        enriched["error"]["message"] =
+            ControllerNetworkManager::ReasonPhrase(status_code);
+        enriched["error"].erase("details");
+      }
       enriched["status"] = "error";
       enriched.erase("message");
       enriched.erase("details");

@@ -1687,14 +1687,17 @@ int desired_state_v2_validator_tests() {
           std::find(
               service_it->security_opts.begin(),
               service_it->security_opts.end(),
-              "apparmor=unconfined") != service_it->security_opts.end(),
-          "llm-with-browsing: compose service should relax apparmor for CEF");
+              "apparmor=unconfined") == service_it->security_opts.end(),
+          "llm-with-browsing: compose service must keep the default apparmor profile");
       Expect(
           std::find(
               service_it->security_opts.begin(),
               service_it->security_opts.end(),
-              "seccomp=unconfined") != service_it->security_opts.end(),
-          "llm-with-browsing: compose service should relax seccomp for CEF");
+              "seccomp=unconfined") == service_it->security_opts.end(),
+          "llm-with-browsing: compose service must keep the default seccomp profile");
+      Expect(
+          !service_it->privileged,
+          "llm-with-browsing: webgateway must not run as a privileged container");
       Expect(
           std::any_of(
               service_it->volumes.begin(),

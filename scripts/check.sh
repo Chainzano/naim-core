@@ -30,6 +30,7 @@ db_path="${work_root}/controller.sqlite"
 artifacts_root="${work_root}/artifacts"
 runtime_root="${work_root}/runtime"
 state_root="${work_root}/hostd-state"
+storage_root="${work_root}/storage"
 llm_model_path="${work_root}/models/check-model.gguf"
 http_server_pid=""
 
@@ -42,7 +43,8 @@ cleanup() {
 trap cleanup EXIT
 
 cmake -E remove_directory "${work_root}"
-mkdir -p "${work_root}" "${artifacts_root}" "${runtime_root}" "${state_root}" "$(dirname "${llm_model_path}")"
+mkdir -p "${work_root}" "${artifacts_root}" "${runtime_root}" "${state_root}" \
+  "${storage_root}" "$(dirname "${llm_model_path}")"
 : > "${llm_model_path}"
 
 "${script_dir}/build-target.sh" Debug
@@ -88,7 +90,7 @@ http_server_pid=""
 auth_token="check-v2-session"
 naim_live_seed_admin_session "${db_path}" "${auth_token}"
 auth_header=(-H "X-Naim-Session-Token: ${auth_token}")
-naim_live_seed_connected_hostd "${db_path}" local-hostd 4
+naim_live_seed_connected_hostd "${db_path}" check-hostd 4
 compute_state="${work_root}/gpu-worker.desired-state.v2.json"
 naim_live_write_compute_state "${compute_state}" check-gpu-worker 2
 python3 - "${compute_state}" <<'PYSTATE'
@@ -96,8 +98,8 @@ import json, sys
 path = sys.argv[1]
 with open(path, encoding='utf-8') as source:
     state = json.load(source)
-state['topology']['nodes'] = [{'name': 'local-hostd', 'execution_mode': 'mixed', 'gpu_memory_mb': {'0': 24576, '1': 24576, '2': 24576, '3': 24576}}]
-state['worker']['assignments'] = [{'node': 'local-hostd', 'gpu_device': '0'}, {'node': 'local-hostd', 'gpu_device': '1'}]
+state['topology']['nodes'] = [{'name': 'check-hostd', 'platform': 'linux', 'execution_mode': 'mixed', 'gpu_memory_mb': {'0': 24576, '1': 24576, '2': 24576, '3': 24576}}]
+state['worker']['assignments'] = [{'node': 'check-hostd', 'gpu_device': '0'}, {'node': 'check-hostd', 'gpu_device': '1'}]
 with open(path, 'w', encoding='utf-8') as output:
     json.dump(state, output, indent=2)
     output.write('\n')
@@ -105,20 +107,36 @@ PYSTATE
 naim_live_apply_v2_state "${build_dir}" "${db_path}" "${artifacts_root}" "${compute_state}"
 "${build_dir}/naim-hostd" apply-next-assignment \
   --db "${db_path}" \
-  --node local-hostd \
+  --node check-hostd \
+  --storage-root "${storage_root}" \
   --runtime-root "${runtime_root}" \
   --state-root "${state_root}" \
   --compose-mode skip >/dev/null
-"${build_dir}/naim-hostd" report-observed-state --db "${db_path}" --node local-hostd --state-root "${state_root}" >/dev/null
-"${build_dir}/naim-controller" show-host-observations --db "${db_path}" --node local-hostd | grep -F 'applied_generation=1' >/dev/null
-"${build_dir}/naim-hostd" show-local-state --node local-hostd --state-root "${state_root}" | grep -F 'instances=2' >/dev/null
+"${build_dir}/naim-hostd" report-observed-state --db "${db_path}" --node check-hostd --storage-root "${storage_root}" --state-root "${state_root}" >/dev/null
+"${build_dir}/naim-controller" show-host-observations --db "${db_path}" --node check-hostd | grep -F 'applied_generation=1' >/dev/null
+"${build_dir}/naim-hostd" show-local-state --node check-hostd --state-root "${state_root}" | grep -F 'instances=2' >/dev/null
 
 llm_state="${work_root}/llm.desired-state.v2.json"
 naim_live_write_llm_state "${llm_state}" check-llm "${llm_model_path}" "$("${script_dir}/naim-devtool.sh" free-port)" "$("${script_dir}/naim-devtool.sh" free-port)"
+python3 - "${llm_state}" <<'PYSTATE'
+import json, sys
+path = sys.argv[1]
+with open(path, encoding='utf-8') as source:
+    state = json.load(source)
+for node in state.get('topology', {}).get('nodes', []):
+    node['name'] = 'check-hostd'
+    node['platform'] = 'linux'
+for assignment in state.get('worker', {}).get('assignments', []):
+    assignment['node'] = 'check-hostd'
+with open(path, 'w', encoding='utf-8') as output:
+    json.dump(state, output, indent=2)
+    output.write('\n')
+PYSTATE
 naim_live_apply_v2_state "${build_dir}" "${db_path}" "${artifacts_root}" "${llm_state}"
 "${build_dir}/naim-hostd" apply-next-assignment \
   --db "${db_path}" \
-  --node local-hostd \
+  --node check-hostd \
+  --storage-root "${storage_root}" \
   --runtime-root "${runtime_root}" \
   --state-root "${state_root}" \
   --compose-mode skip >/dev/null
@@ -139,7 +157,7 @@ http_server_pid=""
 
 "${build_dir}/naim-controller" ensure-web-ui --db "${db_path}" --web-ui-root "${web_ui_runtime_root}" --listen-port 19081 --controller-upstream "http://host.docker.internal:18080" --compose-mode skip >/dev/null
 test -f "${web_ui_runtime_root}/docker-compose.yml"
-grep -F 'image: naim/web-ui:dev' "${web_ui_runtime_root}/docker-compose.yml" >/dev/null
+grep -F 'image: "naim/web-ui:dev"' "${web_ui_runtime_root}/docker-compose.yml" >/dev/null
 "${build_dir}/naim-controller" stop-web-ui --db "${db_path}" --web-ui-root "${web_ui_runtime_root}" --compose-mode skip >/dev/null
 
 echo "check: OK"

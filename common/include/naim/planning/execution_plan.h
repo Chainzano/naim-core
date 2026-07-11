@@ -22,7 +22,7 @@ enum class HostOperationKind {
 };
 
 struct HostOperation {
-  HostOperationKind kind;
+  HostOperationKind kind = HostOperationKind::EnsureDisk;
   std::string target;
   std::string details;
 };

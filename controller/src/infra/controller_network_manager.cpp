@@ -110,8 +110,22 @@ std::string ControllerNetworkManager::ReasonPhrase(const int status_code) {
   switch (status_code) {
     case 200:
       return "OK";
+    case 201:
+      return "Created";
+    case 202:
+      return "Accepted";
+    case 204:
+      return "No Content";
     case 400:
       return "Bad Request";
+    case 401:
+      return "Unauthorized";
+    case 403:
+      return "Forbidden";
+    case 408:
+      return "Request Timeout";
+    case 413:
+      return "Content Too Large";
     case 404:
       return "Not Found";
     case 405:
@@ -120,6 +134,8 @@ std::string ControllerNetworkManager::ReasonPhrase(const int status_code) {
       return "Conflict";
     case 422:
       return "Unprocessable Content";
+    case 431:
+      return "Request Header Fields Too Large";
     case 500:
       return "Internal Server Error";
     case 502:

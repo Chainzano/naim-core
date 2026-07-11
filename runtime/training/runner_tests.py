@@ -58,10 +58,26 @@ def test_model_load_kwargs_contract(runner) -> None:
         {"method": "sft_lora"},
         {"device_map": "cpu"},
     )
-    assert lora_kwargs["trust_remote_code"] is True
+    assert lora_kwargs["trust_remote_code"] is False
     assert lora_kwargs["device_map"] == "cpu"
     assert "load_in_4bit" not in lora_kwargs
     assert "quantization_config" not in lora_kwargs
+
+    trusted_kwargs = runner.build_model_load_kwargs(
+        {"method": "sft_lora"},
+        {"trust_remote_code": True},
+    )
+    assert trusted_kwargs["trust_remote_code"] is True
+
+    try:
+        runner.build_model_load_kwargs(
+            {"method": "sft_lora"},
+            {"trust_remote_code": "false"},
+        )
+    except ValueError as error:
+        assert "must be a boolean" in str(error)
+    else:
+        raise AssertionError("trust_remote_code must reject non-boolean values")
 
     qlora_kwargs = runner.build_model_load_kwargs(
         {"method": "sft_qlora"},

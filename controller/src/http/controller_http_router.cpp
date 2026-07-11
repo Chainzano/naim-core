@@ -797,8 +797,40 @@ HttpResponse ControllerHttpRouter::HandleRequest(
       !ControllerHttpServerSupport::StartsWithPath(
           request.path,
           "/api/v1/hostd/")) {
-    if (IsKnowledgeVaultRequest(request.path) ||
-        IsMaglevMeshRequest(request.path)) {
+    if (IsKnowledgeVaultRequest(request.path)) {
+      try {
+        naim::ControllerStore store(db_path_);
+        store.Initialize();
+        const auto plane_name =
+            ExtractPlaneFeatureRequestName(request.path, "/knowledge-vault");
+        const auto authenticated =
+            plane_name.has_value()
+                ? auth_support_.AuthenticateProtectedPlaneRequest(
+                      store, request, *plane_name)
+                : auth_support_.AuthenticateControllerUserSession(store, request);
+        if (!authenticated.has_value()) {
+          return deps_.build_json_response(
+              401,
+              json{{"status", "unauthorized"},
+                   {"message", "knowledge vault authentication required"}},
+              {});
+        }
+      } catch (const std::exception&) {
+        return deps_.build_json_response(
+            500,
+            json{{"status", "internal_error"},
+                 {"message", "knowledge vault authentication failed"}},
+            {});
+      }
+      for (const auto& handler : post_auth_handlers_) {
+        if (const auto response =
+                handler->TryHandle(db_path_, default_artifacts_root_, request);
+            response.has_value()) {
+          return *response;
+        }
+      }
+    }
+    if (IsMaglevMeshRequest(request.path)) {
       for (const auto& handler : post_auth_handlers_) {
         if (const auto response =
                 handler->TryHandle(db_path_, default_artifacts_root_, request);
@@ -826,15 +858,23 @@ HttpResponse ControllerHttpRouter::HandleRequest(
       try {
         naim::ControllerStore store(db_path_);
         store.Initialize();
-        if (!auth_support_
-                 .AuthenticateControllerUserSession(store, request)
-                 .has_value()) {
+        const auto authenticated =
+            auth_support_.AuthenticateControllerUserSession(store, request);
+        if (!authenticated.has_value()) {
           return deps_.build_json_response(
               401,
               json{{"status", "unauthorized"},
                    {"message", "authentication required"}},
               {{"Set-Cookie",
                 auth_support_.ClearSessionCookieHeader(request)}});
+        }
+        if (request.method != "GET" && request.method != "HEAD" &&
+            authenticated->first.role != "admin") {
+          return deps_.build_json_response(
+              403,
+              json{{"status", "forbidden"},
+                   {"message", "administrator role required for control-plane changes"}},
+              {});
         }
       } catch (const std::exception& error) {
         return deps_.build_json_response(

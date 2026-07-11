@@ -398,10 +398,12 @@ nlohmann::json HttpHostdBackend::SendEncryptedControllerJsonRequest(
 }
 
 void HttpHostdBackend::EnsureSession(const std::string& node_name, const std::string& status_message) {
+  bool force_rekey = false;
   if (!session_token_.empty() &&
       (host_sequence_ >= SessionRekeyMessageLimit() ||
        controller_sequence_ >= SessionRekeyMessageLimit())) {
     ResetSessionState();
+    force_rekey = true;
   }
   if (!session_token_.empty() && session_node_name_ == node_name) {
     try {
@@ -435,6 +437,7 @@ void HttpHostdBackend::EnsureSession(const std::string& node_name, const std::st
               {"timestamp", timestamp},
               {"nonce", nonce},
               {"signature", signature},
+              {"force_rekey", force_rekey},
               {"status_message", status_message},
           });
     } catch (const std::exception& error) {
@@ -452,6 +455,7 @@ void HttpHostdBackend::EnsureSession(const std::string& node_name, const std::st
               {"timestamp", timestamp},
               {"nonce", nonce},
               {"signature", signature},
+              {"force_rekey", force_rekey},
               {"status_message", status_message},
           });
     }
@@ -463,7 +467,8 @@ void HttpHostdBackend::EnsureSession(const std::string& node_name, const std::st
     }
     session_token_ = response.value("session_token", std::string{});
     session_node_name_ = node_name;
-    host_sequence_ = 0;
+    host_sequence_ =
+        response.value("host_sequence", static_cast<std::uint64_t>(0));
     controller_sequence_ =
         response.value("controller_sequence", static_cast<std::uint64_t>(0));
     try {
