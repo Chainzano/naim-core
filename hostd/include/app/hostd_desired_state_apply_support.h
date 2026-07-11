@@ -7,7 +7,6 @@
 
 #include "app/hostd_bootstrap_model_support.h"
 #include "app/hostd_desired_state_apply_plan_support.h"
-#include "app/hostd_desired_state_display_support.h"
 #include "app/hostd_desired_state_path_support.h"
 #include "app/hostd_disk_runtime_support.h"
 #include "app/hostd_local_runtime_state_support.h"
@@ -26,7 +25,6 @@ class HostdDesiredStateApplySupport final {
 
   HostdDesiredStateApplySupport(
       const HostdDesiredStatePathSupport& path_support,
-      const HostdDesiredStateDisplaySupport& display_support,
       const HostdDesiredStateApplyPlanSupport& apply_plan_support,
       const HostdDiskRuntimeSupport& disk_runtime_support,
       const HostdPostDeploySupport& post_deploy_support,
@@ -75,7 +73,6 @@ class HostdDesiredStateApplySupport final {
       ComposeMode compose_mode) const;
 
   const HostdDesiredStatePathSupport& path_support_;
-  const HostdDesiredStateDisplaySupport& display_support_;
   const HostdDesiredStateApplyPlanSupport& apply_plan_support_;
   const HostdDiskRuntimeSupport& disk_runtime_support_;
   const HostdPostDeploySupport& post_deploy_support_;

@@ -50,6 +50,7 @@ class AppModelRelayBackend final : public naim::hostd::HostdBackend {
       const std::string&,
       const std::string&,
       const std::vector<std::string>& source_paths) override {
+    ++manifest_request_count;
     requested_source_paths = source_paths;
     return nlohmann::json{{"status", "queued"}, {"assignment_id", 101}};
   }
@@ -139,6 +140,7 @@ class AppModelRelayBackend final : public naim::hostd::HostdBackend {
   }
 
   std::vector<std::string> requested_source_paths;
+  int manifest_request_count = 0;
   std::string config_bytes = "{\"model\":\"voice\"}";
   std::string tokenizer_bytes = "{\"audio\":true}";
 
@@ -195,7 +197,6 @@ int hostd_desired_state_apply_support_tests() {
   const auto bootstrap_support = bootstrap_support_factory.Create();
   const naim::hostd::HostdDesiredStateApplySupport support(
     path_support,
-    display_support,
     apply_plan_support,
     disk_support,
     post_deploy_support,
@@ -544,6 +545,25 @@ int hostd_desired_state_apply_support_tests() {
       contents == relay_backend.config_bytes,
       "remote app model materialization should write relayed root bytes");
   }
+  Expect(
+    relay_backend.manifest_request_count == 1,
+    "initial remote app model materialization should request one manifest");
+  remote_voice_maker_state.instances.front().image = "naim/voice-maker:v2";
+  support.ApplyDesiredNodeState(
+    remote_voice_maker_state,
+    artifacts_root,
+    storage_root,
+    runtime_root,
+    state_root,
+    naim::hostd::ComposeMode::Skip,
+    "test-remote-voice-maker-app-model-cache",
+    12,
+    47,
+    &relay_backend,
+    {});
+  Expect(
+    relay_backend.manifest_request_count == 1,
+    "verified remote app model cache should not contact an unavailable source node");
 
   fs::remove_all(temp_root, cleanup_error);
 

@@ -83,7 +83,6 @@ HostdAppAssignmentSupport::HostdAppAssignmentSupport()
       display_support_(path_support_),
       apply_support_(
           path_support_,
-          display_support_,
           apply_plan_support_,
           disk_runtime_support_,
           post_deploy_support_,
