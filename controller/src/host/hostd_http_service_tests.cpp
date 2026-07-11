@@ -73,7 +73,8 @@ std::string OpenSession(
   const std::string& node_name,
   const std::string& private_key_base64,
   const std::string& status_message,
-  const bool force_rekey = false) {
+  const bool force_rekey = false,
+  const bool supports_session_resume = true) {
   const std::string nonce = naim::RandomTokenBase64(24);
   const std::string timestamp =
     std::to_string(std::chrono::system_clock::to_time_t(
@@ -90,6 +91,7 @@ std::string OpenSession(
          {"nonce", nonce},
          {"signature", naim::SignDetachedBase64(signed_message, private_key_base64)},
          {"force_rekey", force_rekey},
+         {"supports_session_resume", supports_session_resume},
          {"status_message", status_message},
          }.dump();
   const auto response = Send(service, db_path, request);
@@ -250,6 +252,14 @@ void TestLongPollResponseUsesOriginalSessionToken() {
   Expect(host.has_value(), "host should remain registered");
   Expect(host->session_token == second_token,
          "late long-poll response must not restore the old session token");
+
+  const std::string legacy_token = OpenSession(
+    service, db_path, node_name, keypair.private_key_base64, "legacy", false, false);
+  const std::string next_legacy_token = OpenSession(
+    service, db_path, node_name, keypair.private_key_base64, "legacy-next", false, false);
+  Expect(
+    next_legacy_token != legacy_token,
+    "legacy hosts without session-resume capability must receive a fresh sequence space");
 }
 
 }  // namespace

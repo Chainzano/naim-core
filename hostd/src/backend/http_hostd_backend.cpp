@@ -438,6 +438,7 @@ void HttpHostdBackend::EnsureSession(const std::string& node_name, const std::st
               {"nonce", nonce},
               {"signature", signature},
               {"force_rekey", force_rekey},
+              {"supports_session_resume", true},
               {"status_message", status_message},
           });
     } catch (const std::exception& error) {
@@ -456,6 +457,7 @@ void HttpHostdBackend::EnsureSession(const std::string& node_name, const std::st
               {"nonce", nonce},
               {"signature", signature},
               {"force_rekey", force_rekey},
+              {"supports_session_resume", true},
               {"status_message", status_message},
           });
     }

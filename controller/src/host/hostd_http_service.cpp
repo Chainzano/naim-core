@@ -1544,13 +1544,23 @@ HttpResponse HostdHttpService::HandleSessionOpen(
           json{{"status", "bad_request"},
                {"message", "force_rekey must be a boolean"}});
     }
+    if (body.contains("supports_session_resume") &&
+        !body.at("supports_session_resume").is_boolean()) {
+      return context.Json(
+          400,
+          json{{"status", "bad_request"},
+               {"message", "supports_session_resume must be a boolean"}});
+    }
     const bool force_rekey = body.value("force_rekey", false);
+    const bool supports_session_resume =
+        body.value("supports_session_resume", false);
     const auto expiry_age = current->session_expires_at.empty()
                                 ? std::optional<long long>{}
                                 : support_.timestamp_age_seconds(current->session_expires_at);
     const bool active_session =
         !current->session_token.empty() && expiry_age.has_value() && *expiry_age < 0;
-    const bool opened_new_session = force_rekey || !active_session;
+    const bool opened_new_session =
+        force_rekey || !active_session || !supports_session_resume;
     current->session_state = "connected";
     current->last_session_at = support_.utc_now_sql_timestamp();
     if (opened_new_session) {
