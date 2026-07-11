@@ -386,11 +386,49 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   std::cout << "ok: user-storage-secured-challenge-guards" << '\n';
 }
 
+void TestPlaneServiceSessionIsScopedAndAccepted() {
+  auto temp = MakeTempDir("naim-plane-service-session-tests");
+  const auto db_path = temp.path / "controller.sqlite";
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  const auto admin =
+      store.CreateBootstrapAdmin("admin", naim::HashPassword("secret"));
+
+  naim::AuthSessionRecord service_session;
+  service_session.token = "plane-service-token";
+  service_session.user_id = admin.id;
+  service_session.session_kind = "service";
+  service_session.plane_name = "lt-cypher-ai";
+  service_session.expires_at = "2099-01-01 00:00:00";
+  service_session.last_used_at = "2026-07-11 00:00:00";
+  store.InsertAuthSession(service_session);
+
+  AuthSupportService auth_support;
+  HttpRequest request;
+  request.path = "/api/v1/planes/lt-cypher-ai/knowledge-vault/blocks";
+  request.headers["x-naim-session-token"] = service_session.token;
+  const auto authenticated = auth_support.AuthenticateProtectedPlaneRequest(
+      store,
+      request,
+      "lt-cypher-ai");
+  Expect(authenticated.has_value(), "plane service session should authenticate");
+  Expect(
+      authenticated->second.session_kind == "service" &&
+          authenticated->second.plane_name == "lt-cypher-ai",
+      "plane service session should preserve service scope");
+  Expect(
+      !auth_support
+           .AuthenticateProtectedPlaneRequest(store, request, "another-plane")
+           .has_value(),
+      "plane service session must not authenticate a different plane");
+}
+
 }  // namespace
 
 int auth_http_service_tests() {
   TestSshVerifyCanIssueCookieOnlySession();
   TestUserStorageAdminApiAndSecuredChallengeGuards();
+  TestPlaneServiceSessionIsScopedAndAccepted();
   std::cout << "auth_http_service_tests passed" << '\n';
   return 0;
 
