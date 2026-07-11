@@ -34,7 +34,9 @@ std::int64_t EventRetentionCapacity() {
     return kDefaultCapacity;
   }
   try {
-    return std::max(kMinimumCapacity, std::stoll(raw));
+    return std::max(
+        kMinimumCapacity,
+        static_cast<std::int64_t>(std::stoll(raw)));
   } catch (...) {
     return kDefaultCapacity;
   }
