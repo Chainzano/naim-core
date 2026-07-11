@@ -592,6 +592,31 @@ void TestPlaneScopedMutationRequestsCarryProtectedPlane() {
       block_body.value("block_id", std::string{}) == "blk-test",
       "block mutation body should be preserved");
 
+  HttpRequest log_segments_request;
+  log_segments_request.method = "POST";
+  log_segments_request.path =
+      "/api/v1/planes/knowledge-plane/knowledge-vault/log-segments";
+  log_segments_request.headers["Content-Type"] = "application/json";
+  log_segments_request.body =
+      R"({"segments":[{"id":"seg-test","agent_id":"agent-test","source":"journald","events":[]}]})";
+
+  const auto rewritten_log_segments =
+      naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
+          log_segments_request,
+          BuildProtectedKnowledgePlaneState(),
+          "knowledge-plane");
+  const auto log_segments_body = nlohmann::json::parse(rewritten_log_segments.body);
+
+  Expect(
+      rewritten_log_segments.path == "/api/v1/knowledge-vault/log-segments",
+      "plane log segment path should rewrite to canonical knowledge route");
+  Expect(
+      log_segments_body.value("plane_id", std::string{}) == "knowledge-plane",
+      "plane log segment mutation should include plane id");
+  Expect(
+      log_segments_body.value("protected_plane", false),
+      "protected plane log segment mutation should carry protected_plane flag");
+
   HttpRequest relation_request;
   relation_request.method = "POST";
   relation_request.path = "/api/v1/planes/knowledge-plane/knowledge-vault/relations";

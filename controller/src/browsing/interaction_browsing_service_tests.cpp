@@ -272,10 +272,37 @@ void TestResolvePayloadPersistsBrowsingModeFromUpstreamContext() {
   std::cout << "ok: interaction-browsing-persists-upstream-mode" << '\n';
 }
 
+void TestExplicitRequestPolicyDisablesBrowsingForEvidencePayload() {
+  naim::controller::InteractionBrowsingService service;
+  naim::controller::InteractionRequestContext context;
+  context.payload = json{
+      {"web_lookup_disabled", true},
+      {"messages",
+       json::array({json{{"role", "user"},
+                         {"content", "Analyze evidence containing http://127.0.0.1:8080"}}})},
+  };
+  naim::controller::PlaneInteractionResolution resolution;
+  resolution.desired_state = BuildDesiredStateWithBrowsingPort("127.0.0.1", 1);
+
+  const auto error = service.ResolveInteractionBrowsing(resolution, &context);
+  Expect(!error.has_value(), "explicit no-browsing policy should resolve locally");
+  const auto& summary =
+      context.payload.at(naim::controller::InteractionBrowsingService::kSummaryPayloadKey);
+  Expect(summary.at("mode").get<std::string>() == "disabled",
+         "request policy should disable browsing");
+  Expect(summary.at("reason").get<std::string>() == "request_disabled",
+         "request policy should expose a deterministic reason");
+  Expect(!context.payload.contains(
+             naim::controller::InteractionBrowsingService::kSystemInstructionPayloadKey),
+         "disabled evidence requests must not receive browsing instructions");
+  std::cout << "ok: interaction-browsing-request-policy-disabled" << '\n';
+}
+
 }  // namespace
 
 int interaction_browsing_service_tests() {
   TestPersistedEnabledModeBuildsIdleFallbackWithoutUpstream();
   TestResolvePayloadPersistsBrowsingModeFromUpstreamContext();
+  TestExplicitRequestPolicyDisablesBrowsingForEvidencePayload();
   return 0;
 }

@@ -16,6 +16,7 @@ bool IsPlaneScopedKnowledgeRoute(const std::string& path) {
          suffix == "context" ||
          suffix == "query-route" ||
          suffix == "source-ingest" ||
+         suffix == "log-segments" ||
          suffix == "cleanup" ||
          suffix == "graph-neighborhood" ||
          suffix == "overlays" ||
@@ -80,6 +81,7 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
         suffix.rfind("/context", 0) == 0 ||
         suffix.rfind("/query-route", 0) == 0 ||
         suffix.rfind("/source-ingest", 0) == 0 ||
+        suffix.rfind("/log-segments", 0) == 0 ||
         suffix.rfind("/capsules", 0) == 0 ||
         suffix.rfind("/overlays", 0) == 0 ||
         suffix.rfind("/replica-merges", 0) == 0 ||

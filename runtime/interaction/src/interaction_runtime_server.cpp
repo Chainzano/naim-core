@@ -1056,6 +1056,20 @@ int InteractionRuntimeServer::ResolvePlaneOwnedBrowsing(
         "disabled");
     return 0;
   }
+  if (request_context->payload.value("web_lookup_disabled", false)) {
+    nlohmann::json disabled = BuildDisabledWebGatewayContext();
+    disabled["plane_enabled"] = true;
+    disabled["mode_source"] = "request_policy";
+    disabled["reason"] = "request_disabled";
+    ApplyWebGatewayPayload(
+        request_context,
+        disabled,
+        nlohmann::json::object(),
+        "",
+        std::nullopt,
+        "disabled");
+    return 0;
+  }
 
   const auto target = ResolvePlaneNetworkWebGatewayTarget(resolution.desired_state);
   if (!target.has_value()) {

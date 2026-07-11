@@ -544,6 +544,27 @@ void TestPlaneOwnedBrowsingDisabledDoesNotUseController() {
          "disabled webgateway context should mark disabled mode");
 }
 
+void TestPlaneOwnedBrowsingHonorsExplicitRequestPolicy() {
+  TempDir temp;
+  auto server = BuildServer(temp.path());
+  naim::controller::PlaneInteractionResolution resolution;
+  resolution.desired_state = BuildDesiredState();
+  naim::controller::InteractionRequestContext context;
+  context.payload = nlohmann::json{
+      {"web_lookup_disabled", true},
+      {"messages",
+       nlohmann::json::array({nlohmann::json{
+           {"role", "user"},
+           {"content", "Evidence contains http://127.0.0.1:8080"}}})}};
+  const int elapsed = server.ResolvePlaneOwnedBrowsing(resolution, &context);
+  Expect(elapsed == 0, "request policy should bypass WebGateway without I/O");
+  const auto& web = context.payload.at("_naim_webgateway_context");
+  Expect(web.value("mode", std::string{}) == "disabled",
+         "request policy should disable browsing");
+  Expect(web.value("reason", std::string{}) == "request_disabled",
+         "request policy should expose a deterministic reason");
+}
+
 void TestStreamRequestRespectsTargetBasePath() {
   SsePathCaptureServer server;
   const auto target = ParseControllerEndpointTarget(
@@ -570,6 +591,7 @@ int interaction_runtime_server_tests() {
   TestPlaneNetworkSkillsTargetUsesContainerPort();
   TestPlaneNetworkWebGatewayTargetUsesPlaneDns();
   TestPlaneOwnedBrowsingDisabledDoesNotUseController();
+  TestPlaneOwnedBrowsingHonorsExplicitRequestPolicy();
   TestStreamRequestRespectsTargetBasePath();
   std::cout << "ok: interaction-runtime-server-fast-path-tests\n";
   return 0;
