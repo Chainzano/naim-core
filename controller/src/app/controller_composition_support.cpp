@@ -3,6 +3,8 @@
 #include "app/controller_request_context.h"
 #include "observation/plane_observation_matcher.h"
 
+#include <iostream>
+
 namespace naim::controller::composition_support {
 
 namespace {
@@ -193,6 +195,20 @@ HttpResponse BuildJsonResponse(
         }
       }
       if (status_code >= 500) {
+        std::string internal_message = enriched.value(
+            "message", ControllerNetworkManager::ReasonPhrase(status_code));
+        if (internal_message.size() > 512) {
+          internal_message.resize(512);
+          internal_message += "...";
+        }
+        const HttpRequest* failed_request =
+            naim::controller::ControllerRequestContext::Current();
+        std::cerr << "controller internal HTTP error status=" << status_code;
+        if (failed_request != nullptr) {
+          std::cerr << " method=" << failed_request->method
+                    << " path=" << failed_request->path;
+        }
+        std::cerr << " message=" << internal_message << '\n';
         enriched["error"]["message"] =
             ControllerNetworkManager::ReasonPhrase(status_code);
         enriched["error"].erase("details");
