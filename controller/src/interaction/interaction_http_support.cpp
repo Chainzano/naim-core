@@ -15,6 +15,7 @@
 using nlohmann::json;
 
 namespace {
+constexpr auto kHostdRuntimeProxyWait = std::chrono::seconds(95);
 
 bool IsLoopbackHost(const std::string& host) {
   return host == "127.0.0.1" || host == "localhost" || host == "::1";
@@ -404,9 +405,7 @@ HttpResponse InteractionHttpSupport::SendHostdRuntimeProxyRequest(
   }
   const int assignment_id = assignments.back().id;
   const auto started_at = std::chrono::steady_clock::now();
-  while (std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::steady_clock::now() - started_at)
-             .count() < 30000) {
+  while (std::chrono::steady_clock::now() - started_at < kHostdRuntimeProxyWait) {
     const auto current = store.LoadHostAssignment(assignment_id);
     if (!current.has_value()) {
       return BuildProxyErrorResponse(
