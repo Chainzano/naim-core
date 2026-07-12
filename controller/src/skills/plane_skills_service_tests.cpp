@@ -3984,7 +3984,14 @@ int plane_skills_service_tests() {
                  {"messages",
                   json::array(
                     {json{{"role", "user"}, {"content", std::string("return JSON")}}})},
-                 {"response_format", json{{"type", "json_object"}}},
+                 {"response_format",
+                  json{{"type", "json_schema"},
+                       {"json_schema",
+                        json{{"name", "result"},
+                             {"strict", true},
+                             {"schema",
+                              json{{"type", "object"},
+                                   {"properties", json::object()}}}}}}},
                  };
     const auto resolved_policy =
       naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(
@@ -3998,10 +4005,10 @@ int plane_skills_service_tests() {
         resolved_policy,
         true));
     Expect(
-      parsed.value("response_format", json::object()) ==
-        json{{"type", "json_object"}},
-      "payload builder should preserve validated JSON mode for guided decoding");
-    std::cout << "ok: interaction-payload-builder-preserves-json-mode" << '\n';
+      parsed.at("response_format").value("type", std::string{}) == "json_schema" &&
+        parsed.at("response_format").at("json_schema").value("strict", false),
+      "payload builder should preserve validated JSON Schema for guided decoding");
+    std::cout << "ok: interaction-payload-builder-preserves-json-schema" << '\n';
   }
 
   return 0;

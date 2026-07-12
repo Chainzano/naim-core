@@ -191,11 +191,24 @@ Terminal semantics:
 
 ## Structured Output
 
-Initial structured-output transport support is limited to:
+Structured-output transport supports JSON object mode and strict JSON Schema mode:
 
 ```json
 {
   "response_format": { "type": "json_object" }
+}
+```
+
+```json
+{
+  "response_format": {
+    "type": "json_schema",
+    "json_schema": {
+      "name": "result",
+      "strict": true,
+      "schema": { "type": "object", "properties": {} }
+    }
+  }
 }
 ```
 
@@ -204,8 +217,8 @@ Behavior:
 - `naim-node` shapes the request for JSON-only output
 - success is returned only when the final content parses as a JSON object
 - truncated structured output returns `422 structured_output_truncated`
-- validated `response_format: {"type":"json_object"}` is forwarded to compatible inference
-  runtimes so decoding is constrained to valid JSON; controller validation remains authoritative
+- validated `json_object` and `json_schema` formats are forwarded to compatible inference runtimes
+  so decoding can be constrained; controller validation remains authoritative
 - malformed structured output returns `422 structured_output_malformed`
 
 This phase does not provide:

@@ -214,13 +214,27 @@ InteractionRequestValidator::ValidateAndNormalizeRequest(
           payload.at("response_format").value("type", std::string{});
       if (response_format_type == "json_object") {
         context->structured_output_json = true;
+      } else if (response_format_type == "json_schema") {
+        const auto& response_format = payload.at("response_format");
+        if (!response_format.contains("json_schema") ||
+            !response_format.at("json_schema").is_object() ||
+            !response_format.at("json_schema").contains("schema") ||
+            !response_format.at("json_schema").at("schema").is_object()) {
+          return InteractionValidationError{
+              "malformed_request",
+              "response_format.type=json_schema requires json_schema.schema object",
+              false,
+              nlohmann::json{{"field", "response_format.json_schema.schema"}},
+          };
+        }
+        context->structured_output_json = true;
       } else {
         return InteractionValidationError{
             "unsupported_response_format",
-            "only response_format.type=json_object is supported",
+            "only response_format.type=json_object or json_schema is supported",
             false,
             nlohmann::json{{"field", "response_format"},
-                           {"supported_type", "json_object"},
+                           {"supported_types", {"json_object", "json_schema"}},
                            {"received_type", response_format_type}},
         };
       }

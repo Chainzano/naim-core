@@ -871,7 +871,7 @@ void CommandCheckExternalInferenceContract(const std::map<std::string, std::stri
       "POST",
       chat_url,
       json{{"messages", json::array({{{"role", "user"}, {"content", "Hi"}}})},
-           {"response_format", {{"type", "json_schema"}}}},
+           {"response_format", {{"type", "xml"}}}},
       60,
       &response);
   AssertTrue(response.status_code == 400, "unsupported response_format expected 400");
