@@ -83,6 +83,44 @@ void RuntimeProxyInteractionClaimsAheadOfWebGatewayStatus() {
   std::cout << "ok: runtime-proxy-interaction-priority\n";
 }
 
+void RuntimeProxyInteractionClaimsAheadOfFreshRollout() {
+  const auto db_path = TempDbPath("naim-assignment-interaction-deadline-test");
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  store.EnqueueHostAssignments(
+    {MakeAssignment("buildhost", "plane-rollout", "apply-node-state"),
+     MakeAssignment("buildhost", "runtime-http-proxy:plane:chat")},
+    "test deadline order");
+
+  const auto claimed = store.ClaimNextHostAssignment("buildhost");
+  Expect(
+    claimed.has_value() && claimed->assignment_type == "runtime-http-proxy",
+    "interactive runtime request should claim ahead of a fresh rollout");
+  std::filesystem::remove(db_path);
+  std::cout << "ok: runtime-proxy-ahead-of-fresh-rollout\n";
+}
+
+void AgedRolloutCannotBeStarvedByRuntimeProxy() {
+  const auto db_path = TempDbPath("naim-assignment-rollout-fairness-test");
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  store.EnqueueHostAssignments(
+    {MakeAssignment("buildhost", "plane-rollout", "apply-node-state"),
+     MakeAssignment("buildhost", "runtime-http-proxy:plane:chat")},
+    "test deadline fairness");
+  ExecSql(
+    db_path,
+    "UPDATE host_assignments SET updated_at=datetime('now', '-25 seconds') "
+    "WHERE assignment_type='apply-node-state';");
+
+  const auto claimed = store.ClaimNextHostAssignment("buildhost");
+  Expect(
+    claimed.has_value() && claimed->assignment_type == "apply-node-state",
+    "aged rollout should outrank a fresh runtime request");
+  std::filesystem::remove(db_path);
+  std::cout << "ok: aged-rollout-runtime-proxy-fairness\n";
+}
+
 void ExpiredRuntimeProxyPendingAssignmentsAreFailedBeforeClaim() {
   const auto db_path = TempDbPath("naim-assignment-expiry-test");
   naim::ControllerStore store(db_path.string());
@@ -245,6 +283,8 @@ void TerminalProxyAssignmentsAreRetainedWithinBounds() {
 
 int assignment_repository_tests() {
   RuntimeProxyInteractionClaimsAheadOfWebGatewayStatus();
+  RuntimeProxyInteractionClaimsAheadOfFreshRollout();
+  AgedRolloutCannotBeStarvedByRuntimeProxy();
   ExpiredRuntimeProxyPendingAssignmentsAreFailedBeforeClaim();
   ExpiredClaimedAssignmentsAreRequeuedBeforeClaim();
   ExpiredClaimedAssignmentsFailAfterExhaustedAttempts();

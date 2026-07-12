@@ -253,13 +253,13 @@ std::optional<HostAssignment> AssignmentRepository::ClaimNextHostAssignment(
           "FROM host_assignments "
           "WHERE node_name = ?1 AND status = 'pending' AND attempt_count < max_attempts "
           "ORDER BY "
-          "CASE "
-          "  WHEN assignment_type != 'runtime-http-proxy' THEN 0 "
-          "  WHEN plane_name LIKE 'runtime-http-proxy:webgateway:%' THEN 30 "
-          "  WHEN plane_name LIKE 'runtime-http-proxy:skills:%' THEN 20 "
-          "  WHEN plane_name LIKE 'runtime-http-proxy:knowledge-vault:%' THEN 20 "
-          "  ELSE 10 "
-          "END ASC, id ASC LIMIT 1;");
+          "datetime(updated_at, CASE "
+          "  WHEN assignment_type != 'runtime-http-proxy' THEN '+30 seconds' "
+          "  WHEN plane_name LIKE 'runtime-http-proxy:webgateway:%' THEN '+25 seconds' "
+          "  WHEN plane_name LIKE 'runtime-http-proxy:skills:%' THEN '+20 seconds' "
+          "  WHEN plane_name LIKE 'runtime-http-proxy:knowledge-vault:%' THEN '+20 seconds' "
+          "  ELSE '+10 seconds' "
+          "END) ASC, id ASC LIMIT 1;");
       statement.BindText(1, node_name);
       if (statement.StepRow()) {
         assignment = ReadHostAssignment(statement.raw());
