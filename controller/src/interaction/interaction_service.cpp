@@ -883,12 +883,15 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
         std::max(0, segment_total_ms - prompt_build_ms - upstream_request_ms);
     const nlohmann::json usage = extract_interaction_usage_(upstream_payload);
     bool marker_seen_in_segment = false;
-    const std::string clean_text = remove_completion_markers_(
-        naim::runtime::ModelAdapter::SanitizeVisibleText(
-            extract_interaction_text_(upstream_payload),
-            model_identity),
-        policy.completion_marker,
-        &marker_seen_in_segment);
+    const std::string clean_text = request_context.structured_output_json
+                                       ? InteractionTextPostProcessor{}
+                                             .ExtractMachineContractText(upstream_payload)
+                                       : remove_completion_markers_(
+                                             naim::runtime::ModelAdapter::SanitizeVisibleText(
+                                                 extract_interaction_text_(upstream_payload),
+                                                 model_identity),
+                                             policy.completion_marker,
+                                             &marker_seen_in_segment);
     InteractionSegmentSummary summary;
     summary.index = segment_index;
     summary.continuation_index = segment_index;
@@ -1664,12 +1667,15 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
       [&](const nlohmann::json& fallback_payload,
           bool assign_only = false) -> std::optional<StreamedInteractionSegmentResult> {
         bool marker_seen_in_fallback = false;
-        const std::string fallback_text = text_post_processor.RemoveCompletionMarkers(
-            naim::runtime::ModelAdapter::SanitizeVisibleText(
-                extract_interaction_text_(fallback_payload),
-                model_identity),
-            policy.completion_marker,
-            &marker_seen_in_fallback);
+        const std::string fallback_text = request_context.structured_output_json
+                                              ? text_post_processor.ExtractMachineContractText(
+                                                    fallback_payload)
+                                              : text_post_processor.RemoveCompletionMarkers(
+                                                    naim::runtime::ModelAdapter::SanitizeVisibleText(
+                                                        extract_interaction_text_(fallback_payload),
+                                                        model_identity),
+                                                    policy.completion_marker,
+                                                    &marker_seen_in_fallback);
         if (!fallback_text.empty()) {
           if (!assign_only) {
             if (!send_delta(
@@ -1875,15 +1881,17 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
               }
               visible_text = openai_stream_raw_text;
             }
-            bool marker_seen = false;
-            visible_text = text_post_processor.RemoveCompletionMarkers(
-                visible_text,
-                policy.completion_marker,
-                &marker_seen);
-            filter_state.marker_seen = filter_state.marker_seen || marker_seen;
-            visible_text = sanitize_interaction_text_(std::move(visible_text));
-            visible_text = naim::runtime::ModelAdapter::SanitizeVisibleText(
-                std::move(visible_text), model_identity);
+            if (!request_context.structured_output_json) {
+              bool marker_seen = false;
+              visible_text = text_post_processor.RemoveCompletionMarkers(
+                  visible_text,
+                  policy.completion_marker,
+                  &marker_seen);
+              filter_state.marker_seen = filter_state.marker_seen || marker_seen;
+              visible_text = sanitize_interaction_text_(std::move(visible_text));
+              visible_text = naim::runtime::ModelAdapter::SanitizeVisibleText(
+                  std::move(visible_text), model_identity);
+            }
             if (visible_text.empty()) {
               return;
             }
@@ -1981,12 +1989,13 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
           }
           const nlohmann::json delta_payload =
               nlohmann::json::parse(frame.data);
-          const std::string filtered =
-              text_post_processor.ConsumeCompletionMarkerFilteredChunk(
-              filter_state,
-              delta_payload.value("delta", std::string{}),
-              policy.completion_marker,
-              false);
+          const std::string filtered = request_context.structured_output_json
+                                           ? delta_payload.value("delta", std::string{})
+                                           : text_post_processor.ConsumeCompletionMarkerFilteredChunk(
+                                                 filter_state,
+                                                 delta_payload.value("delta", std::string{}),
+                                                 policy.completion_marker,
+                                                 false);
           if (!filtered.empty()) {
             result.cleaned_text += filtered;
             mark_first_delta();
@@ -2064,12 +2073,13 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
         }
       }
 
-      const std::string final_filtered =
-          text_post_processor.ConsumeCompletionMarkerFilteredChunk(
-          filter_state,
-          std::string{},
-          policy.completion_marker,
-          true);
+      const std::string final_filtered = request_context.structured_output_json
+                                             ? std::string{}
+                                             : text_post_processor.ConsumeCompletionMarkerFilteredChunk(
+                                                   filter_state,
+                                                   std::string{},
+                                                   policy.completion_marker,
+                                                   true);
       if (!final_filtered.empty()) {
         result.cleaned_text += final_filtered;
         mark_first_delta();

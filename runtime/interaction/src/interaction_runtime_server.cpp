@@ -365,7 +365,10 @@ void AddRuntimeTelemetryHeaders(
       std::to_string(local_runtime_ms);
 }
 
-HttpResponse SanitizeJsonChatResponse(HttpResponse response) {
+HttpResponse SanitizeJsonChatResponse(HttpResponse response, bool machine_contract) {
+  if (machine_contract) {
+    return response;
+  }
   if (response.status_code < 200 || response.status_code >= 300 || response.body.empty()) {
     return response;
   }
@@ -615,7 +618,7 @@ HttpResponse InteractionRuntimeServer::ExecuteNonStream(const HttpRequest& reque
       static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
                            prompt_finished_at - local_started_at)
                            .count()));
-  return SanitizeJsonChatResponse(std::move(response));
+  return SanitizeJsonChatResponse(std::move(response), execution.structured_output_json);
 }
 
 void InteractionRuntimeServer::ExecuteStream(

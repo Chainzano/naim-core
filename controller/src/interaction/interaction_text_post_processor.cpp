@@ -348,6 +348,11 @@ std::string InteractionTextPostProcessor::ConsumeCompletionMarkerFilteredChunk(
 
 std::string InteractionTextPostProcessor::ExtractInteractionText(
     const nlohmann::json& payload) const {
+  return SanitizeInteractionText(ExtractMachineContractText(payload));
+}
+
+std::string InteractionTextPostProcessor::ExtractMachineContractText(
+    const nlohmann::json& payload) const {
   if (!payload.contains("choices") || !payload.at("choices").is_array() ||
       payload.at("choices").empty()) {
     throw std::runtime_error(
@@ -355,10 +360,9 @@ std::string InteractionTextPostProcessor::ExtractInteractionText(
   }
   const auto& choice = payload.at("choices").at(0);
   if (choice.contains("message") && choice.at("message").is_object()) {
-    return SanitizeInteractionText(
-        choice.at("message").value("content", std::string{}));
+    return choice.at("message").value("content", std::string{});
   }
-  return SanitizeInteractionText(choice.value("text", std::string{}));
+  return choice.value("text", std::string{});
 }
 
 }  // namespace naim::controller

@@ -219,6 +219,8 @@ Behavior:
 - truncated structured output returns `422 structured_output_truncated`
 - validated `json_object` and `json_schema` formats are forwarded to compatible inference runtimes
   so decoding can be constrained; controller validation remains authoritative
+- structured output bypasses natural-language post-processing byte-for-byte, preventing text
+  formatting from corrupting JSON strings or decimal numbers before validation
 - malformed structured output returns `422 structured_output_malformed`
 
 This phase does not provide:

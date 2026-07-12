@@ -31,6 +31,7 @@ class InteractionTextPostProcessor {
       bool final_flush) const;
 
   std::string ExtractInteractionText(const nlohmann::json& payload) const;
+  std::string ExtractMachineContractText(const nlohmann::json& payload) const;
 
  private:
   bool IsUtf8ContinuationByte(unsigned char value) const;

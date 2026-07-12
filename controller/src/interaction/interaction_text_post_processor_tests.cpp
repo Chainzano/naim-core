@@ -93,6 +93,16 @@ void TestCollapsesAdjacentDuplicateSentences() {
   std::cout << "ok: interaction-text-collapses-duplicate-sentences" << '\n';
 }
 
+void TestMachineContractPreservesJsonBytes() {
+  const naim::controller::InteractionTextPostProcessor processor;
+  const std::string json_text = R"({"confidence":0.95,"title":"test"})";
+  const nlohmann::json payload =
+      {{"choices", {{{"message", {{"content", json_text}}}}}}};
+  Expect(processor.ExtractMachineContractText(payload) == json_text,
+         "machine contract extraction must preserve JSON bytes");
+  std::cout << "ok: interaction-text-preserves-machine-contract" << '\n';
+}
+
 }  // namespace
 
 int interaction_text_post_processor_tests() {
@@ -103,5 +113,6 @@ int interaction_text_post_processor_tests() {
   TestConsumesSplitCompletionMarker();
   TestUtf8SafeSuffixAvoidsBrokenPrefix();
   TestCollapsesAdjacentDuplicateSentences();
+  TestMachineContractPreservesJsonBytes();
   return 0;
 }
