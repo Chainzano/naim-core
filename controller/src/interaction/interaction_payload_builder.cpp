@@ -169,7 +169,9 @@ std::string BuildInteractionUpstreamBodyPayload(
   payload.erase("max_total_completion_tokens");
   payload.erase("max_elapsed_time_ms");
   payload.erase("semantic_goal");
-  payload.erase("response_format");
+  // Keep the validated OpenAI-compatible JSON mode in the upstream request. The
+  // inference engine can then constrain decoding to valid JSON; controller-side
+  // validation below remains the final contract boundary.
   payload.erase("session_id");
   payload.erase("skill_ids");
   payload.erase("__naim_policy_user_message");

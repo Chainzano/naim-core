@@ -204,6 +204,8 @@ Behavior:
 - `naim-node` shapes the request for JSON-only output
 - success is returned only when the final content parses as a JSON object
 - truncated structured output returns `422 structured_output_truncated`
+- validated `response_format: {"type":"json_object"}` is forwarded to compatible inference
+  runtimes so decoding is constrained to valid JSON; controller validation remains authoritative
 - malformed structured output returns `422 structured_output_malformed`
 
 This phase does not provide:

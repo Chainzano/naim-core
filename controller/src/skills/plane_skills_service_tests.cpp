@@ -3973,6 +3973,37 @@ int plane_skills_service_tests() {
     std::cout << "ok: interaction-payload-builder-forces-non-stream" << '\n';
   }
 
+  {
+    naim::controller::PlaneInteractionResolution resolution;
+    resolution.desired_state = BuildDesiredStateWithBrowsingPort("127.0.0.1", 28130);
+    resolution.desired_state.interaction = naim::InteractionSettings{};
+    resolution.status_payload =
+      json{{"active_model_id", "test-model"},
+           {"served_model_name", "test-model"}};
+    json payload{
+                 {"messages",
+                  json::array(
+                    {json{{"role", "user"}, {"content", std::string("return JSON")}}})},
+                 {"response_format", json{{"type", "json_object"}}},
+                 };
+    const auto resolved_policy =
+      naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(
+        resolution.desired_state,
+        payload);
+    const json parsed = json::parse(
+      naim::controller::BuildInteractionUpstreamBodyPayload(
+        resolution,
+        payload,
+        false,
+        resolved_policy,
+        true));
+    Expect(
+      parsed.value("response_format", json::object()) ==
+        json{{"type", "json_object"}},
+      "payload builder should preserve validated JSON mode for guided decoding");
+    std::cout << "ok: interaction-payload-builder-preserves-json-mode" << '\n';
+  }
+
   return 0;
 
 }
