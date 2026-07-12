@@ -293,27 +293,24 @@ std::vector<ContextualSkillCandidate> LoadPlaneLocalCandidatesFromRuntime(
     return {};
   }
 
-  HttpResponse response;
-  try {
-    response = PlaneSkillsTargetResolver::SendPlaneLocalRequest(
-        db_path,
-        desired_state.plane_name,
-        *target,
-        "GET",
-        "/v1/skills",
-        "",
-        PlaneSkillsTargetResolver::DefaultJsonHeaders());
-  } catch (const std::exception&) {
-    return {};
-  }
+  const auto response = PlaneSkillsTargetResolver::SendPlaneLocalRequest(
+      db_path,
+      desired_state.plane_name,
+      *target,
+      "GET",
+      "/v1/skills",
+      "",
+      PlaneSkillsTargetResolver::DefaultJsonHeaders());
   if (response.status_code != 200 || response.body.empty()) {
-    return {};
+    throw std::runtime_error(
+        "skills runtime catalog request failed with HTTP " +
+        std::to_string(response.status_code));
   }
 
   const auto payload = nlohmann::json::parse(response.body, nullptr, false);
   if (payload.is_discarded() || !payload.is_object() ||
       !payload.contains("skills") || !payload.at("skills").is_array()) {
-    return {};
+    throw std::runtime_error("skills runtime returned a malformed catalog");
   }
 
   return LoadCandidatesFromSkillCatalog(payload, include_internal);

@@ -91,12 +91,23 @@ bool PlaneSkillsService::ParseAutoSkills(const json& payload) {
   return payload.at("auto_skills").get<bool>();
 }
 
+bool PlaneSkillsService::ParseSkillsRequired(const json& payload) {
+  if (!payload.contains("skills_required") || payload.at("skills_required").is_null()) {
+    return false;
+  }
+  if (!payload.at("skills_required").is_boolean()) {
+    throw std::runtime_error("skills_required must be a boolean");
+  }
+  return payload.at("skills_required").get<bool>();
+}
+
 PlaneSkillsService::ParsedInteractionSkillRequest
 PlaneSkillsService::ParseInteractionSkillRequest(const json& payload) {
   ParsedInteractionSkillRequest request;
   request.session_id = ParseSessionId(payload);
   request.skill_ids = ParseSkillIds(payload);
   request.auto_skills = ParseAutoSkills(payload);
+  request.skills_required = ParseSkillsRequired(payload);
   return request;
 }
 
@@ -207,12 +218,16 @@ std::optional<InteractionValidationError> PlaneSkillsService::ResolveInteraction
       contextual_selection = PlaneSkillContextualResolverService().Resolve(
           resolution.db_path, resolution, context->payload);
     } catch (const std::exception& error) {
-      return InteractionValidationError{
-          "malformed_request",
-          error.what(),
-          false,
-          json::object(),
-      };
+      if (request.skills_required) {
+        return InteractionValidationError{
+            "skills_not_ready",
+            error.what(),
+            true,
+            json::object(),
+        };
+      }
+      SetNoResolvedSkills(context);
+      return std::nullopt;
     }
   }
 

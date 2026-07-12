@@ -2897,18 +2897,21 @@ int plane_skills_service_tests() {
       skills_service.ResolveInteractionSkills(resolution, &request_context);
     Expect(
       !error.has_value(),
-      "automatic contextual skills should degrade to no skills when the plane-local replica is unreachable");
-    const auto applied = request_context.payload.at(
-      naim::controller::PlaneSkillsService::kAppliedSkillsPayloadKey);
-    Expect(
-      applied.is_array() && applied.empty(),
-      "automatic contextual skills should not read attached controller skill records");
+      "ordinary automatic contextual skills may degrade when the plane-local replica is unreachable");
     Expect(
       request_context.payload.at(
-                               naim::controller::PlaneSkillsService::kSkillResolutionModePayloadKey)
-          .get<std::string>() == "none",
-      "automatic contextual skills should report none when runtime replica has no candidates");
+        naim::controller::PlaneSkillsService::kAppliedSkillsPayloadKey).empty(),
+      "ordinary automatic contextual skills should expose an empty degraded selection");
     std::cout << "ok: interaction-auto-skills-use-plane-owned-runtime-only" << '\n';
+
+    request_context.payload["skills_required"] = true;
+    const auto required_error =
+      skills_service.ResolveInteractionSkills(resolution, &request_context);
+    Expect(
+      required_error.has_value() && required_error->code == "skills_not_ready" &&
+        required_error->retryable,
+      "skills-required machine tasks should fail closed when the plane-local replica is unreachable");
+    std::cout << "ok: interaction-required-skills-fail-closed-on-runtime-loss" << '\n';
   }
 
   {

@@ -601,6 +601,7 @@ int LauncherRunService::RunHostdLoop(
   constexpr int kTelemetryIntervalMs = 2000;
   constexpr int kTelemetryTtlMs = 10000;
   constexpr std::chrono::milliseconds kApplySessionHandoffGap(1500);
+  constexpr std::chrono::milliseconds kSessionOwnerRetry(250);
   constexpr std::chrono::seconds kInventoryRetryWhenApplyActive(5);
   constexpr std::chrono::seconds kInventoryRetryAfterFailure(10);
   auto next_inventory_report_at = std::chrono::steady_clock::now();
@@ -734,6 +735,11 @@ int LauncherRunService::RunHostdLoop(
              std::chrono::steady_clock::now() < wait_until &&
              !signal_manager.stop_requested()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
+      }
+      if (telemetry_request_active.load()) {
+        apply_session_owner_active.store(false);
+        next_inventory_report_at = now + kInventoryRetryWhenApplyActive;
+        return;
       }
     }
     const int report_code = process_runner_.RunCommand(build_report_args());
@@ -969,10 +975,15 @@ int LauncherRunService::RunHostdLoop(
              !signal_manager.stop_requested()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
       }
-      apply_pid = static_cast<pid_t>(process_runner_.SpawnCommand(build_apply_args()));
-      if (apply_pid <= 0) {
+      if (telemetry_request_active.load()) {
         apply_session_owner_active.store(false);
-        next_apply_spawn_at = std::chrono::steady_clock::now() + kApplySessionHandoffGap;
+        next_apply_spawn_at = std::chrono::steady_clock::now() + kSessionOwnerRetry;
+      } else {
+        apply_pid = static_cast<pid_t>(process_runner_.SpawnCommand(build_apply_args()));
+        if (apply_pid <= 0) {
+          apply_session_owner_active.store(false);
+          next_apply_spawn_at = std::chrono::steady_clock::now() + kApplySessionHandoffGap;
+        }
       }
     }
 #endif

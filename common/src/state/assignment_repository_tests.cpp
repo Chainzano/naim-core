@@ -100,6 +100,28 @@ void RuntimeProxyInteractionClaimsAheadOfFreshRollout() {
   std::cout << "ok: runtime-proxy-ahead-of-fresh-rollout\n";
 }
 
+void RuntimeProxySkillsClaimsAheadOfBulkKnowledge() {
+  const auto db_path = TempDbPath("naim-assignment-skills-priority-test");
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  store.EnqueueHostAssignments(
+    {MakeAssignment("buildhost", "runtime-http-proxy:knowledge-vault:plane:bulk"),
+     MakeAssignment("buildhost", "runtime-http-proxy:skills:plane:resolve")},
+    "test skills priority");
+  ExecSql(
+    db_path,
+    "UPDATE host_assignments SET updated_at=datetime('now', '-10 seconds') "
+    "WHERE plane_name LIKE 'runtime-http-proxy:knowledge-vault:%';");
+
+  const auto claimed = store.ClaimNextHostAssignment("buildhost");
+  Expect(
+    claimed.has_value() &&
+      claimed->plane_name == "runtime-http-proxy:skills:plane:resolve",
+    "skill resolution should claim ahead of recent bulk knowledge projection");
+  std::filesystem::remove(db_path);
+  std::cout << "ok: runtime-proxy-skills-priority\n";
+}
+
 void AgedRolloutCannotBeStarvedByRuntimeProxy() {
   const auto db_path = TempDbPath("naim-assignment-rollout-fairness-test");
   naim::ControllerStore store(db_path.string());
@@ -284,6 +306,7 @@ void TerminalProxyAssignmentsAreRetainedWithinBounds() {
 int assignment_repository_tests() {
   RuntimeProxyInteractionClaimsAheadOfWebGatewayStatus();
   RuntimeProxyInteractionClaimsAheadOfFreshRollout();
+  RuntimeProxySkillsClaimsAheadOfBulkKnowledge();
   AgedRolloutCannotBeStarvedByRuntimeProxy();
   ExpiredRuntimeProxyPendingAssignmentsAreFailedBeforeClaim();
   ExpiredClaimedAssignmentsAreRequeuedBeforeClaim();

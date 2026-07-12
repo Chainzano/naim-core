@@ -55,6 +55,7 @@ class PlaneSkillsService final {
     std::optional<std::string> session_id;
     std::optional<std::vector<std::string>> skill_ids;
     bool auto_skills = true;
+    bool skills_required = false;
 
     bool HasExplicitSkillIds() const {
       return skill_ids.has_value() && !skill_ids->empty();
@@ -68,6 +69,7 @@ class PlaneSkillsService final {
   static std::optional<std::string> ParseSessionId(const nlohmann::json& payload);
   static std::optional<std::vector<std::string>> ParseSkillIds(const nlohmann::json& payload);
   static bool ParseAutoSkills(const nlohmann::json& payload);
+  static bool ParseSkillsRequired(const nlohmann::json& payload);
   static ParsedInteractionSkillRequest ParseInteractionSkillRequest(
       const nlohmann::json& payload);
   static void SetNoResolvedSkills(InteractionRequestContext* context);
