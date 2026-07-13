@@ -37,8 +37,9 @@ void KnowledgeTextProcessor::IndexTerms(
   if (block_id.empty()) {
     return;
   }
+  const auto reference = nlohmann::json{{"block_id", block_id}}.dump();
   for (const auto& term : TermsForBlock(block)) {
-    batch.Put("terms:" + term + ":" + block_id, block.dump());
+    batch.Put("terms:" + term + ":" + block_id, reference);
   }
 }
 

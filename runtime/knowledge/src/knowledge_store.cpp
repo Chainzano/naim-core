@@ -168,8 +168,9 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
   batch.Put("blocks:" + block.block_id, block_json.dump());
   batch.Put("heads:" + block.knowledge_id, head_json.dump());
   KnowledgeTextProcessor::IndexTerms(batch, block_json);
+  const auto block_reference = nlohmann::json{{"block_id", block.block_id}}.dump();
   for (const auto& scope_id : block.scope_ids) {
-    batch.Put("acl:" + scope_id + ":" + block.block_id, block_json.dump());
+    batch.Put("acl:" + scope_id + ":" + block.block_id, block_reference);
   }
   repository_->Write(batch, "write knowledge block");
 
@@ -1546,7 +1547,7 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
       if (!repository_->GetJson(acl_key).has_value()) {
         add_finding("error", "acl_index_missing", block_id, "", apply ? "applied" : "queued");
         if (apply) {
-          batch.Put(acl_key, block.dump());
+          batch.Put(acl_key, nlohmann::json{{"block_id", block_id}}.dump());
         }
       }
     }

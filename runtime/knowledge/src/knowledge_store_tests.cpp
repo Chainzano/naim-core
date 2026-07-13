@@ -1,5 +1,7 @@
 #include "knowledge/knowledge_store.h"
+#include "knowledge/rocksdb_json_repository.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -481,6 +483,34 @@ void MainStoreTest() {
 
 }
 
+void LightweightIndexTest() {
+  const auto store_path = TempStorePath();
+  {
+    naim::knowledge_runtime::KnowledgeStore store(store_path);
+    store.Open();
+    store.WriteBlock(nlohmann::json{
+      {"block_id", "large-index-test"},
+      {"knowledge_id", "knowledge.large-index-test"},
+      {"title", "Large searchable payload"},
+      {"body", "index marker"},
+      {"payload", std::string(1024U * 1024U, 'x')},
+      {"scope_ids", nlohmann::json::array({"scope.large"})},
+    });
+  }
+
+  naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+  repository.Open();
+  const auto terms = repository.ScanRaw("terms:");
+  const auto acl = repository.GetRaw("acl:scope.large:large-index-test");
+  Expect(!terms.empty() &&
+           std::all_of(terms.begin(), terms.end(), [](const auto& row) {
+             return row.second.size() < 256;
+           }),
+         "term indexes should store lightweight block references");
+  Expect(acl.has_value() && acl->size() < 256,
+         "ACL indexes should store a lightweight block reference");
+}
+
 void RecalculatingUsageIndicesTest() {
   // ==========================================================================
   // INTEGRATION TEST: Usage Indexing & Heavy Compaction Flow
@@ -500,11 +530,10 @@ void RecalculatingUsageIndicesTest() {
 
   auto get_dir_size = [](const std::filesystem::path& path) -> std::size_t {
     std::size_t total_size = 0;
-    // RocksDB stores files inside the parent directory of the store prefix
-    const auto target_dir = path.parent_path();
+    const auto target_dir = path;
     if (std::filesystem::exists(target_dir)) {
       for (const auto& entry : std::filesystem::recursive_directory_iterator(target_dir)) {
-        if (entry.is_regular_file() && entry.path().extension() == ".sst") {
+        if (entry.is_regular_file()) {
           total_size += entry.file_size();
         }
       }
@@ -515,7 +544,7 @@ void RecalculatingUsageIndicesTest() {
   const std::size_t baseline_size = get_dir_size(store_path);
 
   // Step 1: Bloat the database with heavy payload blocks
-  // Generating ~100MB of raw string data across 1,000 discrete blocks
+  // Generate about 50 MiB of incompressible data across 100 discrete blocks.
   const std::string oldBlockId = "heavy.load.block.0";
 
   {
@@ -524,7 +553,16 @@ void RecalculatingUsageIndicesTest() {
     std::cout << "[LOAD] Injecting " << total_heavy_blocks << " heavy knowledge blocks into RocksDB..." << std::endl;
 
     for (std::size_t i = 0; i < total_heavy_blocks; ++i) {
-      const std::string heavy_payload(i * 10 * 1024, 'W'); // dynamic size per block
+      std::string heavy_payload(i * 10 * 1024, '\0');
+      std::uint32_t state = static_cast<std::uint32_t>(i + 1U);
+      for (char& byte : heavy_payload) {
+        state ^= state << 13U;
+        state ^= state >> 17U;
+        state ^= state << 5U;
+        static constexpr char alphabet[] =
+          "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        byte = alphabet[state % (sizeof(alphabet) - 1U)];
+      }
 
 
       store.WriteBlock(nlohmann::json{
@@ -558,7 +596,8 @@ void RecalculatingUsageIndicesTest() {
     const std::size_t size_bloated = get_dir_size(store_path);
 
     std::cout << "[INFO] Storage size after bloating: " << (size_bloated / 1024 / 1024) << " MB" << std::endl;
-    Expect(size_bloated > baseline_size + (90 * 1024 * 1024), "RocksDB engine failed to accumulate heavy data payload");
+    Expect(size_bloated > baseline_size + (35 * 1024 * 1024),
+           "RocksDB engine failed to accumulate heavy data payload");
 
   }
 
@@ -623,6 +662,7 @@ void RecalculatingUsageIndicesTest() {
 
 int knowledge_store_tests() {
   MainStoreTest();
+  LightweightIndexTest();
   RecalculatingUsageIndicesTest();
 
   return 0;
