@@ -766,7 +766,7 @@ std::string SanitizeForSearchQuery(std::string text) {
   normalized = TrimCopy(normalized);
   while (!normalized.empty()) {
     const unsigned char ch = static_cast<unsigned char>(normalized.front());
-    if (std::isalnum(ch) != 0 || ch >= 0x80) {
+    if (std::isalnum(ch) != 0 || ch == '_' || ch >= 0x80) {
       break;
     }
     normalized.erase(normalized.begin());
@@ -1587,6 +1587,7 @@ bool IsSearchStopword(const std::string& token) {
       "mode",  "look",   "find",     "check",   "online",   "search",
       "what",  "which",  "how",      "why",     "today",    "current",
       "last",  "short",  "brief",    "give",    "используй","веб",
+      "official", "documentation", "document", "docs", "guide", "reference",
       "интернет", "посмотри", "проверь", "найди", "поищи", "дай",
       "какая", "какой",  "какие",    "сейчас",  "сегодня",  "последние",
       "последний", "короткий", "вывод", "текущая", "текущий",

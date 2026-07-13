@@ -171,7 +171,7 @@ void TestSearchRelevanceFiltering() {
   naim::browsing::BrowsingPolicy policy;
   const std::string rss_xml =
       R"(<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel>
-      <item><title>ChatGPT Israel Packages</title><link>https://chatgpt.co.il/packages</link><description>Hebrew ChatGPT packages and plans.</description></item>
+      <item><title>ChatGPT Israel Packages</title><link>https://chatgpt.co.il/packages</link><description>Official documentation and guide for Hebrew ChatGPT packages.</description></item>
       <item><title>CMake Presets Build Guide</title><link>https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html</link><description>CMake configure and build preset reference with workflow examples.</description></item>
       <item><title>AI Pedia Chat Tools</title><link>https://aipedia.co.il/chat-tools</link><description>Chat assistant catalog.</description></item>
       </channel></rss>)";
@@ -186,6 +186,25 @@ void TestSearchRelevanceFiltering() {
       results[0].url == "https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html",
       "relevance filter should prefer the CMake result");
   Expect(results[0].score >= 0.55, "relevance filter should boost matched result score");
+}
+
+void TestSearchRelevanceFilteringIgnoresGenericResearchWords() {
+  naim::browsing::BrowsingPolicy policy;
+  const std::string rss_xml =
+      R"(<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel>
+      <item><title>Service portal</title><link>https://unrelated.example/</link><description>Official documentation, guide, and reference.</description></item>
+      <item><title>pam_winbind manual</title><link>https://vendor.example/pam-winbind</link><description>Troubleshooting PAM_AUTHINFO_UNAVAIL in pam_winbind.</description></item>
+      </channel></rss>)";
+  const auto results = naim::browsing::BrowsingServer::ParseBingRssResults(
+      rss_xml,
+      "pam_winbind PAM_AUTHINFO_UNAVAIL official documentation",
+      policy,
+      {},
+      5);
+  Expect(results.size() == 1,
+         "generic research words must not admit an unrelated search result");
+  Expect(results[0].url == "https://vendor.example/pam-winbind",
+         "identifier-bearing result should survive generic-word filtering");
 }
 
 void TestRenderedSearchRelevanceFiltering() {
@@ -513,6 +532,7 @@ int browsing_server_tests() {
   TestSearchParsing();
   TestRenderedSearchParsing();
   TestSearchRelevanceFiltering();
+  TestSearchRelevanceFilteringIgnoresGenericResearchWords();
   TestRenderedSearchRelevanceFiltering();
   TestFetchSanitization();
   TestFetchSanitizationHandlesLargeActiveBlocks();
