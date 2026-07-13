@@ -543,12 +543,17 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
   }
   const std::string service_id = payload.value("service_id", std::string("kv_default"));
   const std::string image = payload.value("image", std::string{});
+  const std::string endpoint_host =
+      payload.value("endpoint_host", std::string("127.0.0.1"));
   const int port = payload.value("endpoint_port", 18200);
   if (image.empty()) {
     throw std::runtime_error("knowledge-vault-apply payload is missing image");
   }
   if (port <= 0) {
     throw std::runtime_error("knowledge-vault-apply endpoint port is invalid");
+  }
+  if (endpoint_host.empty()) {
+    throw std::runtime_error("knowledge-vault-apply endpoint host is empty");
   }
 
   const std::string container_name =
@@ -587,6 +592,7 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
       command_support_,
       docker,
       container_name,
+      endpoint_host,
       port,
       service_root.string(),
       service_id,

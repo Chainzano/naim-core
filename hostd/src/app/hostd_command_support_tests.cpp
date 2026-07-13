@@ -27,6 +27,7 @@ int hostd_command_support_tests() {
       support,
       "docker",
       "naim-knowledge-vault-kv_default",
+      "127.0.0.1",
       18200,
       "/mnt/storage/knowledge-vault/kv_default",
       "kv_default",
@@ -39,6 +40,10 @@ int hostd_command_support_tests() {
       kv_run_command.find("NAIM_KNOWLEDGE_ROCKSDB_MAX_OPEN_FILES=256") !=
           std::string::npos,
       "knowledge vault container should cap RocksDB open files");
+  Expect(
+      kv_run_command.find("127.0.0.1:18200:18200") != std::string::npos &&
+          kv_run_command.find("0.0.0.0:18200:18200") == std::string::npos,
+      "knowledge vault host publication should honor the canonical loopback endpoint");
   const auto compose_up =
       naim::hostd::HostdComposeRuntimeSupport::EffectiveComposeSubcommand("up -d");
   Expect(compose_up == "up -d --remove-orphans",

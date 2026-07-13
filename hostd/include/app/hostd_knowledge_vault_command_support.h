@@ -13,6 +13,7 @@ class HostdKnowledgeVaultCommandSupport final {
       const HostdCommandSupport& command_support,
       const std::string& docker,
       const std::string& container_name,
+      const std::string& endpoint_host,
       int port,
       const std::string& service_root,
       const std::string& service_id,
@@ -28,7 +29,8 @@ class HostdKnowledgeVaultCommandSupport final {
         << " --name " << quote(container_name)
         << " --restart unless-stopped"
         << " --ulimit nofile=65535:65535"
-        << " -p 0.0.0.0:" << port << ":" << port
+        << " -p " << quote(endpoint_host + ":" + std::to_string(port) + ":" +
+                            std::to_string(port))
         << " -v " << quote(service_root) << ":/naim/knowledge"
         << " -e " << quote("NAIM_KNOWLEDGE_SERVICE_ID=" + service_id)
         << " -e " << quote("NAIM_NODE_NAME=" + node_name)
