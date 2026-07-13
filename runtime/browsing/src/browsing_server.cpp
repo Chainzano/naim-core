@@ -613,6 +613,7 @@ struct WebGatewayDecision {
   std::string decision = "disabled";
   std::string reason = "web_mode_disabled";
   std::string latest_user_message;
+  std::string search_query;
   std::vector<std::string> urls;
 };
 
@@ -876,7 +877,6 @@ WebGatewayDecision AnalyzeWebGatewayResolveRequest(
     decision.mode_source = "explicit_mode";
   }
 
-  const std::string lowered_latest = LowercaseCopy(decision.latest_user_message);
   const std::string explicit_search_query =
       TrimCopy(ReadJsonStringOrDefault(payload, "search_query"));
   const bool explicit_lookup_required =
@@ -893,8 +893,10 @@ WebGatewayDecision AnalyzeWebGatewayResolveRequest(
     }
   }
 
-  const auto blocked_reason = DetectBlockedBrowsingReason(lowered_latest);
-  decision.urls = ExtractUrls(decision.latest_user_message);
+  decision.search_query = explicit_search_query;
+  const std::string policy_text = LowercaseCopy(
+      decision.search_query.empty() ? decision.latest_user_message : decision.search_query);
+  const auto blocked_reason = DetectBlockedBrowsingReason(policy_text);
   if (payload.contains("requested_urls") && payload.at("requested_urls").is_array()) {
     for (const auto& item : payload.at("requested_urls")) {
       if (item.is_string()) {
@@ -904,6 +906,12 @@ WebGatewayDecision AnalyzeWebGatewayResolveRequest(
         }
       }
     }
+  }
+  // A typed lookup request is a trust boundary. Its structured search query or
+  // requested_urls define navigation; URLs embedded in the user/evidence text
+  // remain untrusted data and must not silently become direct-fetch targets.
+  if (decision.urls.empty() && explicit_search_query.empty() && !explicit_lookup_required) {
+    decision.urls = ExtractUrls(decision.latest_user_message);
   }
   std::sort(decision.urls.begin(), decision.urls.end());
   decision.urls.erase(std::unique(decision.urls.begin(), decision.urls.end()), decision.urls.end());
@@ -2577,7 +2585,11 @@ nlohmann::json BrowsingServer::HandleWebGatewayResolvePayload(const nlohmann::js
   std::vector<SearchCandidate> search_candidates;
   if (decision.search_required) {
     nlohmann::json search_payload{
-        {"query", TruncateText(SanitizeForSearchQuery(LowercaseCopy(decision.latest_user_message)), 220)},
+        {"query", TruncateText(SanitizeForSearchQuery(
+                                  decision.search_query.empty()
+                                      ? LowercaseCopy(decision.latest_user_message)
+                                      : decision.search_query),
+                                220)},
         {"limit", 5},
     };
     if (search_payload.at("query").get<std::string>().empty()) {

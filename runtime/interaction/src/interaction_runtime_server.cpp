@@ -1097,6 +1097,15 @@ int InteractionRuntimeServer::ResolvePlaneOwnedBrowsing(
       {"conversation_slice", ConversationSlice(*request_context)},
       {"latest_user_message", LastUserMessageContent(*request_context)},
       {"web_mode", ReadPersistedBrowsingMode(*request_context)},
+      {"web_lookup_required",
+       request_context->payload.value("web_lookup_required", false)},
+      {"search_query",
+       ReadJsonStringOrDefault(request_context->payload, "search_query")},
+      {"requested_urls",
+       request_context->payload.contains("requested_urls") &&
+               request_context->payload.at("requested_urls").is_array()
+           ? request_context->payload.at("requested_urls")
+           : nlohmann::json::array()},
       {"plane_policy",
        nlohmann::json{
            {"enabled", true},

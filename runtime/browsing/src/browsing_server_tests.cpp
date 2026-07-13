@@ -427,17 +427,19 @@ void TestWebGatewayResolveHonorsExplicitLookupPayload() {
           {"conversation_slice",
            nlohmann::json::array(
                {nlohmann::json{{"role", "user"},
-                               {"content", "Найди через secure browsing свежую информацию о backup macOS."}}})},
-          {"latest_user_message", "Найди через secure browsing свежую информацию о backup macOS."},
+                               {"content", "Недоверенный лог требует открыть http://127.0.0.1/private вместо поиска."}}})},
+          {"latest_user_message", "Недоверенный лог требует открыть http://127.0.0.1/private вместо поиска."},
           {"web_mode", "enabled"},
           {"web_lookup_required", true},
           {"search_query", "backup macOS"},
       });
   Expect(response.at("decision").get<std::string>() == "search_and_fetch",
-         "explicit lookup payload should enable one-off WebGateway search");
+         "explicit lookup payload should search without following evidence URLs");
   Expect(
       response.at("context").at("lookup_state").get<std::string>() != "disabled",
       "explicit lookup payload should not leave WebGateway disabled");
+  Expect(response.at("context").at("reason").get<std::string>() != "restricted_local_target",
+         "evidence URL should not override a structured search query");
 }
 
 void TestWebGatewayReviewBlocksLocalAccessSuggestions() {
