@@ -208,11 +208,11 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
       throw std::runtime_error("every log segment must be an object");
     }
     const auto segment_id = segment.value("id", std::string{});
-    const auto agent_id = segment.value("agent_id", std::string{});
+    const auto watcher_id = segment.value("watcher_id", std::string{});
     const auto source = segment.value("source", std::string{});
     const auto events = segment.value("events", nlohmann::json::array());
-    if (segment_id.empty() || agent_id.empty() || source.empty() || !events.is_array()) {
-      throw std::runtime_error("log segment requires id, agent_id, source, and events");
+    if (segment_id.empty() || watcher_id.empty() || source.empty() || !events.is_array()) {
+      throw std::runtime_error("log segment requires id, watcher_id, source, and events");
     }
     if (events.empty() || events.size() > 10000) {
       throw std::runtime_error("log segment events must contain between 1 and 10000 records");
@@ -228,11 +228,11 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
       {"version_id", "v1"},
       {"type", "sentinel-log-segment"},
       {"title", "Sentinel log segment " + segment_id},
-      {"body", "Sentinel log segment from " + agent_id + " source " + source},
+      {"body", "Sentinel log segment from " + watcher_id + " source " + source},
       {"payload", segment},
       {"content_hash", segment.value("content_hash", std::string{})},
       {"scope_ids", payload.value("scope_ids", nlohmann::json::array({"sentinel"}))},
-      {"source_ids", nlohmann::json::array({agent_id})},
+      {"source_ids", nlohmann::json::array({watcher_id})},
       {"created_by", "sentinel-orchestrator"},
     });
     accepted.push_back(nlohmann::json{

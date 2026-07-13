@@ -37,7 +37,7 @@ void MainStoreTest() {
     {"scope_ids", nlohmann::json::array({"sentinel"})},
     {"segments", nlohmann::json::array({nlohmann::json{
       {"id", "seg-test-1"},
-      {"agent_id", "agent-test"},
+      {"watcher_id", "watcher-test"},
       {"source", "journald"},
       {"content_hash", "segment-test-hash"},
       {"events", nlohmann::json::array({nlohmann::json{{"body", "test event"}}})},
