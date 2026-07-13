@@ -766,14 +766,14 @@ std::string SanitizeForSearchQuery(std::string text) {
   normalized = TrimCopy(normalized);
   while (!normalized.empty()) {
     const unsigned char ch = static_cast<unsigned char>(normalized.front());
-    if (std::isalnum(ch) != 0 || ch == '_' || ch >= 0x80) {
+    if (std::isalnum(ch) != 0 || ch >= 0x80) {
       break;
     }
     normalized.erase(normalized.begin());
   }
   while (!normalized.empty()) {
     const unsigned char ch = static_cast<unsigned char>(normalized.back());
-    if (std::isalnum(ch) != 0 || ch >= 0x80) {
+    if (std::isalnum(ch) != 0 || ch == '_' || ch >= 0x80) {
       break;
     }
     normalized.pop_back();
@@ -1570,7 +1570,7 @@ std::vector<std::string> TokenizeSearchTerms(const std::string& value) {
     }
   };
   for (unsigned char ch : lowered) {
-    if (std::isalnum(ch) != 0 || ch >= 0x80) {
+    if (std::isalnum(ch) != 0 || ch == '_' || ch >= 0x80) {
       current.push_back(static_cast<char>(ch));
     } else {
       flush();

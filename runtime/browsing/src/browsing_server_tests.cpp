@@ -207,6 +207,25 @@ void TestSearchRelevanceFilteringIgnoresGenericResearchWords() {
          "identifier-bearing result should survive generic-word filtering");
 }
 
+void TestSearchRelevanceFilteringPreservesStructuredIdentifiers() {
+  naim::browsing::BrowsingPolicy policy;
+  const std::string rss_xml =
+      R"(<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel>
+      <item><title>Microsoft Sentinel documentation</title><link>https://learn.example/sentinel</link><description>Security monitoring reference.</description></item>
+      <item><title>ZYXQ_SENTINEL_IMPOSSIBLE_94721 diagnostic</title><link>https://vendor.example/exact</link><description>Exact identifier troubleshooting.</description></item>
+      </channel></rss>)";
+  const auto results = naim::browsing::BrowsingServer::ParseBingRssResults(
+      rss_xml,
+      "ZYXQ_SENTINEL_IMPOSSIBLE_94721 official documentation",
+      policy,
+      {},
+      5);
+  Expect(results.size() == 1,
+         "underscore-delimited identifiers must remain an atomic relevance term");
+  Expect(results[0].url == "https://vendor.example/exact",
+         "a partial identifier word must not admit an unrelated result");
+}
+
 void TestRenderedSearchRelevanceFiltering() {
   naim::browsing::BrowsingPolicy policy;
   const std::string html =
@@ -533,6 +552,7 @@ int browsing_server_tests() {
   TestRenderedSearchParsing();
   TestSearchRelevanceFiltering();
   TestSearchRelevanceFilteringIgnoresGenericResearchWords();
+  TestSearchRelevanceFilteringPreservesStructuredIdentifiers();
   TestRenderedSearchRelevanceFiltering();
   TestFetchSanitization();
   TestFetchSanitizationHandlesLargeActiveBlocks();
