@@ -136,6 +136,33 @@ void MainStoreTest() {
       "lt-cypher-ai.market.assets",
     "token search should rank the matching deterministic market block first");
 
+  store.WriteBlock(nlohmann::json{
+                                  {"block_id", "unicode-search-block"},
+                                  {"knowledge_id", "knowledge.unicode-search"},
+                                  {"title", "Температура кластера"},
+                                  {"body", "Обнаружен перегрев вычислительного узла."},
+                                  {"scope_ids", nlohmann::json::array({"scope.default"})},
+                                  });
+  const auto unicode_search = store.Search(nlohmann::json{
+                                                          {"query", "перегрев узла"},
+                                                          {"scope_id", "scope.default"},
+                                                          });
+  Expect(
+    unicode_search.dump().find("unicode-search-block") != std::string::npos,
+    "UTF-8 terms should be searchable through the inverted index");
+
+  const auto selected_search = store.Search(nlohmann::json{
+                                                           {"query", ""},
+                                                           {"scope_id", "scope.default"},
+                                                           {"selected_knowledge_ids", nlohmann::json::array({"knowledge.auto-head"})},
+                                                           });
+  Expect(
+    selected_search.dump().find("auto-head-block-v2") != std::string::npos,
+    "selected knowledge should resolve directly through its current head");
+  Expect(
+    selected_search.dump().find("auto-head-block-v1") == std::string::npos,
+    "selected knowledge should not scan and return superseded versions");
+
   for (int index = 0; index < 250; ++index) {
     store.WriteBlock(nlohmann::json{
                                     {"block_id", "noise-block-" + std::to_string(index)},
@@ -501,12 +528,15 @@ void LightweightIndexTest() {
   naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
   repository.Open();
   const auto terms = repository.ScanRaw("terms:");
+  const auto one_term_key = repository.ScanKeys("terms:", 1);
   const auto acl = repository.GetRaw("acl:scope.large:large-index-test");
   Expect(!terms.empty() &&
            std::all_of(terms.begin(), terms.end(), [](const auto& row) {
              return row.second.size() < 256;
            }),
          "term indexes should store lightweight block references");
+  Expect(one_term_key.size() == 1,
+         "bounded key scans should stop at the requested candidate limit");
   Expect(acl.has_value() && acl->size() < 256,
          "ACL indexes should store a lightweight block reference");
 }

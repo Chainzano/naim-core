@@ -49,7 +49,7 @@ std::vector<std::string> KnowledgeTextProcessor::TermsForBlock(
   auto add_terms = [&](const std::string& text) {
     std::string current;
     for (unsigned char ch : text) {
-      if (std::isalnum(ch)) {
+      if (std::isalnum(ch) || ch >= 0x80) {
         current.push_back(static_cast<char>(std::tolower(ch)));
       } else if (!current.empty()) {
         terms.insert(current);

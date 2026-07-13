@@ -75,7 +75,7 @@ std::vector<std::string> QueryTerms(const std::string& query) {
     current.clear();
   };
   for (unsigned char ch : query) {
-    if (std::isalnum(ch)) {
+    if (std::isalnum(ch) || ch >= 0x80) {
       current.push_back(static_cast<char>(std::tolower(ch)));
     } else {
       flush();
@@ -716,20 +716,51 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
   const int limit = std::max(1, std::min(100, payload.value("limit", 20)));
   const std::string lowered_query = KnowledgeTextProcessor::Lowercase(query);
   const auto query_terms = QueryTerms(query);
+  constexpr std::size_t kMaximumIndexedCandidates = 10000;
+  std::set<std::string> candidate_block_ids;
+  if (!list_all) {
+    for (const auto& knowledge_id : selected_filter) {
+      const auto head = repository_->GetJson("heads:" + knowledge_id);
+      if (!head.has_value()) {
+        continue;
+      }
+      const std::string block_id = head->value("head_block_id", std::string{});
+      if (!block_id.empty()) {
+        candidate_block_ids.insert(block_id);
+      }
+    }
+    for (const auto& term : query_terms) {
+      const std::string prefix = "terms:" + term + ":";
+      const std::size_t remaining =
+        kMaximumIndexedCandidates - candidate_block_ids.size();
+      if (remaining == 0) {
+        break;
+      }
+      for (const auto& key : repository_->ScanKeys(prefix, remaining)) {
+        if (key.size() > prefix.size()) {
+          candidate_block_ids.insert(key.substr(prefix.size()));
+        }
+      }
+    }
+  }
+
   std::vector<std::pair<int, nlohmann::json>> scored_results;
-  for (const auto& [key, block] : repository_->ScanJson("blocks:")) {
+  const auto score_block = [&](const nlohmann::json& block) {
     if (IsDeletedRecord(block)) {
-      continue;
+      return;
     }
     const std::string knowledge_id = block.value("knowledge_id", std::string{});
     if (!StringSetContains(selected_filter, knowledge_id)) {
-      continue;
+      return;
     }
-    const auto neighbors = Neighbors(block.value("block_id", std::string{}))
-                             .value("neighbors", nlohmann::json::array());
     int score = query.empty() || list_all
                   ? 1
                   : TokenSearchScore(lowered_query, query_terms, BlockSearchText(block), 10);
+    if (score <= 0) {
+      return;
+    }
+    const auto neighbors = Neighbors(block.value("block_id", std::string{}))
+                             .value("neighbors", nlohmann::json::array());
     for (const auto& relation : neighbors) {
       score += TokenSearchScore(lowered_query, query_terms, RelationSearchText(relation), 5);
       const std::string from = relation.value("from_block_id", std::string{});
@@ -740,9 +771,6 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
       if (neighbor.has_value() && !IsDeletedRecord(*neighbor)) {
         score += TokenSearchScore(lowered_query, query_terms, BlockSearchText(*neighbor), 3);
       }
-    }
-    if (score <= 0) {
-      continue;
     }
     const auto scope_ids = block.value("scope_ids", nlohmann::json::array());
     if (!ScopeAllowed(scope_ids, requested_scopes)) {
@@ -771,6 +799,19 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
                                                       {"content_hash", block.value("content_hash", std::string{})},
                                                       {"redaction", nullptr},
                                                       }});
+    }
+  };
+  if (list_all) {
+    for (const auto& [key, block] : repository_->ScanJson("blocks:")) {
+      (void)key;
+      score_block(block);
+    }
+  } else {
+    for (const auto& block_id : candidate_block_ids) {
+      const auto block = repository_->GetJson("blocks:" + block_id);
+      if (block.has_value()) {
+        score_block(*block);
+      }
     }
   }
   std::sort(

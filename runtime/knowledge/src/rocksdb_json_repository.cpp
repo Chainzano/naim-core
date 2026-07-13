@@ -1,5 +1,6 @@
 #include "knowledge/rocksdb_json_repository.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
@@ -77,6 +78,30 @@ void RocksDbJsonRepository::Write(
     rocksdb::WriteBatch& batch,
     const std::string& action) {
   CheckStatus(db_->Write(rocksdb::WriteOptions{}, &batch), action);
+}
+
+std::vector<std::string> RocksDbJsonRepository::ScanKeys(
+    const std::string& prefix,
+    std::size_t limit) const {
+  std::vector<std::string> keys;
+  if (limit == 0) {
+    return keys;
+  }
+  keys.reserve(std::min<std::size_t>(limit, 1024));
+  rocksdb::ReadOptions options;
+  options.fill_cache = false;
+  std::unique_ptr<rocksdb::Iterator> iterator(db_->NewIterator(options));
+  for (iterator->Seek(prefix);
+       iterator->Valid() && keys.size() < limit;
+       iterator->Next()) {
+    const std::string key = iterator->key().ToString();
+    if (!HasPrefix(key, prefix)) {
+      break;
+    }
+    keys.push_back(key);
+  }
+  CheckStatus(iterator->status(), "rocksdb key scan " + prefix);
+  return keys;
 }
 
 std::vector<std::pair<std::string, std::string>> RocksDbJsonRepository::ScanRaw(

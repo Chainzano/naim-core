@@ -32,6 +32,9 @@ class RocksDbJsonRepository final {
   void PutJson(const std::string& key, const nlohmann::json& value);
   void MergeJson(const std::string& key, const nlohmann::json& value);
   void Write(rocksdb::WriteBatch& batch, const std::string& action);
+  std::vector<std::string> ScanKeys(
+      const std::string& prefix,
+      std::size_t limit) const;
   std::vector<std::pair<std::string, std::string>> ScanRaw(const std::string& prefix) const;
   std::vector<std::pair<std::string, nlohmann::json>> ScanJson(const std::string& prefix) const;
 
