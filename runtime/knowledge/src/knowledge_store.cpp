@@ -1515,9 +1515,34 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
   };
 
   rocksdb::WriteBatch batch;
+  std::set<std::string> blocks_with_terms;
   if (full_rebuild) {
     for (const auto& [key, value] : repository_->ScanRaw("terms:")) {
       batch.Delete(key);
+    }
+  } else {
+    // Build the membership set once. Scanning the complete term index for every
+    // canonical block made repair quadratic and unusable on large vaults.
+    for (const auto& [key, value] : repository_->ScanRaw("terms:")) {
+      const auto separator = key.find(':', std::string("terms:").size());
+      if (separator != std::string::npos && separator + 1 < key.size()) {
+        blocks_with_terms.insert(key.substr(separator + 1));
+      }
+    }
+  }
+  if (apply || full_rebuild) {
+    // Older runtimes copied the complete canonical block into ACL values.
+    // Rewrite those values in-place so repair also migrates legacy indexes to
+    // the compact reference representation used by new writes.
+    for (const auto& [key, value] : repository_->ScanRaw("acl:")) {
+      const auto parsed = nlohmann::json::parse(value, nullptr, false);
+      if (!parsed.is_object()) {
+        continue;
+      }
+      const std::string block_id = parsed.value("block_id", std::string{});
+      if (!block_id.empty() && (parsed.size() != 1 || value.size() > 256)) {
+        batch.Put(key, nlohmann::json{{"block_id", block_id}}.dump());
+      }
     }
   }
   for (const auto& [key, block] : repository_->ScanJson("blocks:")) {
@@ -1528,11 +1553,7 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
     if (block_id.empty()) {
       continue;
     }
-    const auto term_hits = repository_->ScanRaw("terms:");
-    const bool has_any_term = std::any_of(term_hits.begin(), term_hits.end(), [&](const auto& row) {
-      return row.first.size() >= block_id.size() &&
-             row.first.compare(row.first.size() - block_id.size(), block_id.size(), block_id) == 0;
-    });
+    const bool has_any_term = blocks_with_terms.contains(block_id);
     if (full_rebuild || !has_any_term) {
       add_finding("warning", "stale_text_index", block_id, "", apply ? "applied" : "queued");
       if (apply || full_rebuild) {
