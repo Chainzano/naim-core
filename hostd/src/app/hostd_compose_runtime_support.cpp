@@ -10,6 +10,17 @@ HostdComposeRuntimeSupport::HostdComposeRuntimeSupport(
     const HostdCommandSupport& command_support)
     : command_support_(command_support) {}
 
+std::string HostdComposeRuntimeSupport::EffectiveComposeSubcommand(
+    const std::string& subcommand) {
+  if (subcommand == "up -d") {
+    // Compose already recreates services whose effective configuration or
+    // image changed. Forcing every service down on an unrelated plane update
+    // turns an app-only rollout into a full model/runtime outage.
+    return subcommand + " --remove-orphans";
+  }
+  return subcommand;
+}
+
 std::string HostdComposeRuntimeSupport::PlaneMeshNetworkName(
     const std::string& plane_name) const {
   return "naim-" + plane_name + "-mesh";
@@ -81,10 +92,7 @@ void HostdComposeRuntimeSupport::RunComposeCommand(
     return;
   }
 
-  std::string effective_subcommand = subcommand;
-  if (subcommand == "up -d") {
-    effective_subcommand += " --remove-orphans --force-recreate";
-  }
+  const std::string effective_subcommand = EffectiveComposeSubcommand(subcommand);
   const std::string command =
       command_support_.ResolvedDockerComposeCommand() + " -f " +
       command_support_.ShellQuote(compose_file_path) + " " + effective_subcommand;

@@ -3,6 +3,7 @@
 #include <string>
 
 #include "app/hostd_command_support.h"
+#include "app/hostd_compose_runtime_support.h"
 #include "app/hostd_knowledge_vault_command_support.h"
 
 namespace {
@@ -38,8 +39,15 @@ int hostd_command_support_tests() {
       kv_run_command.find("NAIM_KNOWLEDGE_ROCKSDB_MAX_OPEN_FILES=256") !=
           std::string::npos,
       "knowledge vault container should cap RocksDB open files");
+  const auto compose_up =
+      naim::hostd::HostdComposeRuntimeSupport::EffectiveComposeSubcommand("up -d");
+  Expect(compose_up == "up -d --remove-orphans",
+         "ordinary plane compose should preserve unchanged healthy services");
+  Expect(compose_up.find("--force-recreate") == std::string::npos,
+         "ordinary plane compose must not force-recreate every service");
   std::cout << "ok: hostd-command-support-trim\n";
   std::cout << "ok: hostd-command-support-shell-quote\n";
   std::cout << "ok: hostd-knowledge-vault-run-command-limits\n";
+  std::cout << "ok: hostd-compose-up-preserves-unchanged-services\n";
   return 0;
 }

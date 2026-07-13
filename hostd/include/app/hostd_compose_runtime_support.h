@@ -15,6 +15,7 @@ class HostdComposeRuntimeSupport final {
  public:
   explicit HostdComposeRuntimeSupport(const HostdCommandSupport& command_support);
 
+  static std::string EffectiveComposeSubcommand(const std::string& subcommand);
   std::string PlaneMeshNetworkName(const std::string& plane_name) const;
   void EnsureComposeMeshNetworkAvailable(
       const naim::NodeComposePlan& compose_plan,
