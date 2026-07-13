@@ -715,11 +715,25 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
   }
   const int limit = std::max(1, std::min(100, payload.value("limit", 20)));
   const std::string lowered_query = KnowledgeTextProcessor::Lowercase(query);
-  const auto query_terms = QueryTerms(query);
-  constexpr std::size_t kMaximumIndexedCandidates = 10000;
+  auto query_terms = QueryTerms(query);
+  constexpr std::size_t kMaximumIndexedTerms = 32;
+  constexpr std::size_t kMaximumIndexedCandidates = 512;
+  constexpr std::size_t kMaximumCandidatesPerTerm = 128;
+  std::stable_sort(
+    query_terms.begin(),
+    query_terms.end(),
+    [](const std::string& left, const std::string& right) {
+      return left.size() > right.size();
+    });
+  if (query_terms.size() > kMaximumIndexedTerms) {
+    query_terms.resize(kMaximumIndexedTerms);
+  }
   std::set<std::string> candidate_block_ids;
   if (!list_all) {
     for (const auto& knowledge_id : selected_filter) {
+      if (candidate_block_ids.size() >= kMaximumIndexedCandidates) {
+        break;
+      }
       const auto head = repository_->GetJson("heads:" + knowledge_id);
       if (!head.has_value()) {
         continue;
@@ -729,16 +743,20 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
         candidate_block_ids.insert(block_id);
       }
     }
-    for (const auto& term : query_terms) {
-      const std::string prefix = "terms:" + term + ":";
-      const std::size_t remaining =
-        kMaximumIndexedCandidates - candidate_block_ids.size();
-      if (remaining == 0) {
-        break;
-      }
-      for (const auto& key : repository_->ScanKeys(prefix, remaining)) {
-        if (key.size() > prefix.size()) {
-          candidate_block_ids.insert(key.substr(prefix.size()));
+    if (selected_filter.empty()) {
+      for (const auto& term : query_terms) {
+        const std::string prefix = "terms:" + term + ":";
+        const std::size_t remaining =
+          kMaximumIndexedCandidates - candidate_block_ids.size();
+        if (remaining == 0) {
+          break;
+        }
+        const std::size_t term_limit =
+          std::min(kMaximumCandidatesPerTerm, remaining);
+        for (const auto& key : repository_->ScanKeys(prefix, term_limit)) {
+          if (key.size() > prefix.size()) {
+            candidate_block_ids.insert(key.substr(prefix.size()));
+          }
         }
       }
     }
