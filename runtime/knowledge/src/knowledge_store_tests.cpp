@@ -582,7 +582,9 @@ void RecalculatingUsageIndicesTest() {
                                         {"knowledge_id", "knowledge.heavy.load." + std::to_string(i)},
                                         {"updated_at_utc", 1000},
                                         {"created_at_utc", 1000},
-                                        {"expires_at_utc", time(0)},
+                                        // Keep expiry deterministic even when the cached CI build
+                                        // reaches recalculation within the same wall-clock second.
+                                        {"expires_at_utc", 1000},
 
                                         },
                          true); // this is test only case
