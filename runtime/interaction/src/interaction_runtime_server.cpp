@@ -265,6 +265,8 @@ void ApplyWebGatewayPayload(
       nlohmann::json{
           {"decision", decision},
           {"response_policy", response_policy},
+          {"evidence_sources",
+           webgateway_context.value("sources", nlohmann::json::array())},
           {"refusal", refusal.has_value() ? nlohmann::json(*refusal) : nlohmann::json(nullptr)},
       };
 }

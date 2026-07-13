@@ -1258,6 +1258,106 @@ nlohmann::json BuildWebGatewayContext(
   return summary;
 }
 
+std::string NormalizeEvidenceUrl(std::string url) {
+  url = TrimCopy(url);
+  const auto fragment = url.find('#');
+  if (fragment != std::string::npos) {
+    url.resize(fragment);
+  }
+  while (url.size() > 8 && url.back() == '/') {
+    url.pop_back();
+  }
+  return url;
+}
+
+std::set<std::string> EvidenceUrlAllowlist(const nlohmann::json& sources) {
+  std::set<std::string> allowed;
+  if (!sources.is_array()) {
+    return allowed;
+  }
+  for (const auto& source : sources) {
+    if (!source.is_object()) {
+      continue;
+    }
+    const std::string url = NormalizeEvidenceUrl(ReadJsonStringOrDefault(source, "url"));
+    if (!url.empty()) {
+      allowed.insert(url);
+    }
+    const nlohmann::json citations = ReadJsonArrayOrDefault(source, "citations");
+    for (const auto& citation : citations) {
+      if (!citation.is_string()) {
+        continue;
+      }
+      const std::string citation_url = NormalizeEvidenceUrl(citation.get<std::string>());
+      if (!citation_url.empty()) {
+        allowed.insert(citation_url);
+      }
+    }
+  }
+  return allowed;
+}
+
+bool IsAllowedEvidenceUrl(const std::string& url, const std::set<std::string>& allowed) {
+  return allowed.contains(NormalizeEvidenceUrl(url));
+}
+
+bool RemoveUnverifiedStructuredSources(
+    nlohmann::json* value,
+    const std::set<std::string>& allowed,
+    std::vector<std::string>* removed) {
+  if (value == nullptr) {
+    return false;
+  }
+  bool changed = false;
+  if (value->is_array()) {
+    for (auto item = value->begin(); item != value->end();) {
+      if (item->is_object() && item->contains("url") && item->at("url").is_string() &&
+          !IsAllowedEvidenceUrl(item->at("url").get<std::string>(), allowed)) {
+        if (removed != nullptr) {
+          removed->push_back(item->at("url").get<std::string>());
+        }
+        item = value->erase(item);
+        changed = true;
+        continue;
+      }
+      changed = RemoveUnverifiedStructuredSources(&*item, allowed, removed) || changed;
+      ++item;
+    }
+  } else if (value->is_object()) {
+    for (auto& [_, child] : value->items()) {
+      changed = RemoveUnverifiedStructuredSources(&child, allowed, removed) || changed;
+    }
+  }
+  return changed;
+}
+
+std::string RemoveUnverifiedTextUrls(
+    std::string text,
+    const std::set<std::string>& allowed,
+    std::vector<std::string>* removed) {
+  static const std::regex url_pattern(R"(https?://[^\s\"'<>\]\[()]+)");
+  std::vector<std::pair<std::size_t, std::size_t>> replacements;
+  for (std::sregex_iterator match(text.begin(), text.end(), url_pattern), end;
+       match != end;
+       ++match) {
+    std::string url = match->str();
+    while (!url.empty() && (url.back() == '.' || url.back() == ',' || url.back() == ';' ||
+                            url.back() == ':' || url.back() == '!' || url.back() == '?')) {
+      url.pop_back();
+    }
+    if (!url.empty() && !IsAllowedEvidenceUrl(url, allowed)) {
+      if (removed != nullptr) {
+        removed->push_back(url);
+      }
+      replacements.push_back({static_cast<std::size_t>(match->position()), url.size()});
+    }
+  }
+  for (auto item = replacements.rbegin(); item != replacements.rend(); ++item) {
+    text.replace(item->first, item->second, "[unverified source removed]");
+  }
+  return text;
+}
+
 std::string BuildWebGatewayModelInstruction(const nlohmann::json& context) {
   const std::string mode = ReadJsonStringOrDefault(context, "mode", "disabled");
   const std::string decision = ReadJsonStringOrDefault(context, "decision", "disabled");
@@ -2618,6 +2718,34 @@ nlohmann::json BrowsingServer::HandleWebGatewayReviewPayload(const nlohmann::jso
           ? payload.at("response_policy")
           : nlohmann::json::object();
   const std::string lowered = LowercaseCopy(draft_model_answer);
+
+  if (response_policy.value("must_use_only_evidence", false) &&
+      !draft_model_answer.empty()) {
+    const auto allowed = EvidenceUrlAllowlist(
+        payload.value("evidence_sources", nlohmann::json::array()));
+    std::vector<std::string> removed;
+    const auto structured = nlohmann::json::parse(draft_model_answer, nullptr, false);
+    std::string corrected;
+    if (!structured.is_discarded()) {
+      auto sanitized = structured;
+      if (RemoveUnverifiedStructuredSources(&sanitized, allowed, &removed)) {
+        corrected = sanitized.dump();
+      }
+    } else {
+      corrected = RemoveUnverifiedTextUrls(draft_model_answer, allowed, &removed);
+      if (corrected == draft_model_answer) {
+        corrected.clear();
+      }
+    }
+    if (!removed.empty()) {
+      return nlohmann::json{
+          {"status", "rewrite_required"},
+          {"approved", false},
+          {"corrected_answer", corrected},
+          {"removed_unverified_sources", removed},
+      };
+    }
+  }
 
   if (decision == "blocked") {
     return nlohmann::json{

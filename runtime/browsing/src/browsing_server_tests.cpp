@@ -467,6 +467,42 @@ void TestWebGatewayReviewBlocksLocalAccessSuggestions() {
       "blocked WebGateway review should return the provided refusal");
 }
 
+void TestWebGatewayReviewRemovesUnverifiedStructuredSources() {
+  TempDir temp_dir;
+
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp_dir.path();
+  config.status_path = temp_dir.path() / "status.json";
+  config.ready_path = temp_dir.path() / "ready";
+
+  naim::browsing::BrowsingServer server(std::move(config));
+  const auto response = server.HandleWebGatewayReviewPayload(
+      nlohmann::json{
+          {"decision", "search_and_fetch"},
+          {"response_policy", nlohmann::json{{"must_use_only_evidence", true}}},
+          {"evidence_sources",
+           nlohmann::json::array(
+               {nlohmann::json{{"url", "https://vendor.example/docs/real"}}})},
+          {"draft_model_answer",
+           nlohmann::json{{"summary", "checked"},
+                          {"sources",
+                           nlohmann::json::array(
+                               {nlohmann::json{{"url", "https://vendor.example/docs/real"},
+                                               {"title", "Fetched"}},
+                                nlohmann::json{{"url", "https://invented.example/doc"},
+                                               {"title", "Invented"}}})}}
+               .dump()},
+      });
+  Expect(response.at("status").get<std::string>() == "rewrite_required",
+         "provenance review should reject unverified structured URLs");
+  const auto corrected =
+      nlohmann::json::parse(response.at("corrected_answer").get<std::string>());
+  Expect(corrected.at("sources").size() == 1 &&
+             corrected.at("sources").at(0).at("url").get<std::string>() ==
+                 "https://vendor.example/docs/real",
+         "provenance review should preserve fetched sources and remove invented ones");
+}
+
 }  // namespace
 
 int browsing_server_tests() {
@@ -486,6 +522,7 @@ int browsing_server_tests() {
   TestWebGatewayResolveDoesNotTreatModelDownloadStatusAsUpload();
   TestWebGatewayResolveHonorsExplicitLookupPayload();
   TestWebGatewayReviewBlocksLocalAccessSuggestions();
+  TestWebGatewayReviewRemovesUnverifiedStructuredSources();
   std::cout << "browsing server tests passed\n";
   return 0;
 }
