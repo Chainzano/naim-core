@@ -32,7 +32,12 @@ int hostd_command_support_tests() {
       "/mnt/storage/knowledge-vault/kv_default",
       "kv_default",
       "store01",
-      "registry.example.org/naim/knowledge-runtime:test");
+      "registry.example.org/naim/knowledge-runtime:test",
+      "256",
+      "local",
+      "20m",
+      "5",
+      "true");
   Expect(
       kv_run_command.find("--ulimit nofile=65535:65535") != std::string::npos,
       "knowledge vault container should raise the nofile limit");
@@ -40,6 +45,12 @@ int hostd_command_support_tests() {
       kv_run_command.find("NAIM_KNOWLEDGE_ROCKSDB_MAX_OPEN_FILES=256") !=
           std::string::npos,
       "knowledge vault container should cap RocksDB open files");
+  Expect(
+      kv_run_command.find("--log-driver 'local'") != std::string::npos &&
+          kv_run_command.find("--log-opt 'max-size=20m'") != std::string::npos &&
+          kv_run_command.find("--log-opt 'max-file=5'") != std::string::npos &&
+          kv_run_command.find("--log-opt 'compress=true'") != std::string::npos,
+      "knowledge vault container should apply configured bounded logging");
   Expect(
       kv_run_command.find("127.0.0.1:18200:18200") != std::string::npos &&
           kv_run_command.find("0.0.0.0:18200:18200") == std::string::npos,

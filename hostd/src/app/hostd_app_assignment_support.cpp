@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -15,6 +16,11 @@
 namespace naim::hostd {
 
 namespace {
+
+std::string EnvironmentValue(const char* name) {
+  const char* value = std::getenv(name);
+  return value == nullptr ? std::string{} : std::string(value);
+}
 
 std::filesystem::path ResolveHostdSelfUpdateComposeFile(
     const nlohmann::json& payload,
@@ -597,7 +603,12 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
       service_root.string(),
       service_id,
       node_name,
-      image);
+      image,
+      payload.value("rocksdb_max_open_files", std::string("256")),
+      EnvironmentValue("NAIM_CONTAINER_LOG_DRIVER"),
+      EnvironmentValue("NAIM_CONTAINER_LOG_MAX_SIZE"),
+      EnvironmentValue("NAIM_CONTAINER_LOG_MAX_FILE"),
+      EnvironmentValue("NAIM_CONTAINER_LOG_COMPRESS"));
   if (!command_support_.RunCommandOk(run_command)) {
     throw std::runtime_error("failed to start knowledge vault container: " + container_name);
   }

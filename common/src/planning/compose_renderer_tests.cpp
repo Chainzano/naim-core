@@ -33,6 +33,10 @@ int compose_renderer_tests() {
   service.healthcheck = "CMD-SHELL test -f /tmp/naim-ready";
   service.environment["NAIM_WEBGATEWAY_POLICY_JSON"] =
     R"({"blocked_domains":["localhost","127.0.0.1","internal"],"browser_session_enabled":true})";
+  service.environment["NAIM_CONTAINER_LOG_DRIVER"] = "local";
+  service.environment["NAIM_CONTAINER_LOG_MAX_SIZE"] = "20m";
+  service.environment["NAIM_CONTAINER_LOG_MAX_FILE"] = "5";
+  service.environment["NAIM_CONTAINER_LOG_COMPRESS"] = "true";
   plan.services.push_back(std::move(service));
 
   const std::string yaml = naim::RenderComposeYaml(plan);
@@ -50,6 +54,12 @@ int compose_renderer_tests() {
   Expect(
     yaml.find(R"(command: ["/runtime/bin/naim-workerd"])") != std::string::npos,
     "compose renderer should keep single-token commands as a single array element");
+  Expect(
+    yaml.find("logging:\n      driver: \"local\"\n") != std::string::npos &&
+      yaml.find("max-size: \"20m\"") != std::string::npos &&
+      yaml.find("max-file: \"5\"") != std::string::npos &&
+      yaml.find("compress: \"true\"") != std::string::npos,
+    "compose renderer should apply configurable bounded container logging");
   Expect(
     yaml.find("          - worker-short\n") != std::string::npos,
     "compose renderer should emit additional network aliases");

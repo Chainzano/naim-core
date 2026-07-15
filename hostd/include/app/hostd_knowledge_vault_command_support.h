@@ -19,7 +19,11 @@ class HostdKnowledgeVaultCommandSupport final {
       const std::string& service_id,
       const std::string& node_name,
       const std::string& image,
-      const std::string& rocksdb_max_open_files = "256") const {
+      const std::string& rocksdb_max_open_files = "256",
+      const std::string& log_driver = {},
+      const std::string& log_max_size = {},
+      const std::string& log_max_file = {},
+      const std::string& log_compress = {}) const {
     const auto quote = [&](const std::string& value) {
       return command_support.ShellQuote(value);
     };
@@ -28,7 +32,17 @@ class HostdKnowledgeVaultCommandSupport final {
         << docker << " run -d"
         << " --name " << quote(container_name)
         << " --restart unless-stopped"
-        << " --ulimit nofile=65535:65535"
+        << " --ulimit nofile=65535:65535";
+    if (!log_driver.empty()) {
+      run_command << " --log-driver " << quote(log_driver);
+      if (!log_max_size.empty())
+        run_command << " --log-opt " << quote("max-size=" + log_max_size);
+      if (!log_max_file.empty())
+        run_command << " --log-opt " << quote("max-file=" + log_max_file);
+      if (!log_compress.empty())
+        run_command << " --log-opt " << quote("compress=" + log_compress);
+    }
+    run_command
         << " -p " << quote(endpoint_host + ":" + std::to_string(port) + ":" +
                             std::to_string(port))
         << " -v " << quote(service_root) << ":/naim/knowledge"
