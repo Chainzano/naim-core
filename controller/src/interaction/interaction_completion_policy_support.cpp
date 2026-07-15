@@ -35,6 +35,19 @@ bool JsonBoolOr(const nlohmann::json& payload, const std::string& key, bool fall
              : fallback;
 }
 
+std::optional<bool> JsonNestedBool(const nlohmann::json& payload,
+                                   const std::string& object_key,
+                                   const std::string& value_key) {
+  if (!payload.contains(object_key) || !payload.at(object_key).is_object()) {
+    return std::nullopt;
+  }
+  const auto& object = payload.at(object_key);
+  if (!object.contains(value_key) || !object.at(value_key).is_boolean()) {
+    return std::nullopt;
+  }
+  return object.at(value_key).get<bool>();
+}
+
 std::optional<std::string> JsonString(const nlohmann::json& payload, const std::string& key) {
   if (!payload.contains(key) || !payload.at(key).is_string()) {
     return std::nullopt;
@@ -181,6 +194,12 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
       payload.contains("semantic_goal");
   const bool explicit_repository_analysis =
       JsonBoolOr(payload, "repository_analysis", false);
+  const bool structured_output =
+      payload.contains("response_format") && payload.at("response_format").is_object() &&
+      (payload.at("response_format").value("type", std::string{}) == "json_object" ||
+       payload.at("response_format").value("type", std::string{}) == "json_schema");
+  const auto request_thinking =
+      JsonNestedBool(payload, "chat_template_kwargs", "enable_thinking");
   resolved.repository_analysis = explicit_repository_analysis;
   resolved.long_form = explicit_long_form;
   const auto finalize_resolved = [&](ResolvedInteractionPolicy current) {
@@ -191,7 +210,9 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
         current.policy.response_mode == "very_long" ||
         current.policy.target_completion_tokens.has_value() ||
         !current.policy.semantic_goal.empty();
-    if (desired_state.interaction.has_value()) {
+    if (request_thinking.has_value()) {
+      current.policy.thinking_enabled = *request_thinking;
+    } else if (desired_state.interaction.has_value()) {
       current.policy.thinking_enabled =
           desired_state.interaction->thinking_enabled;
     }
@@ -203,6 +224,14 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
                    std::max(current.policy.max_tokens * 12, 8192));
       current.policy.max_elapsed_time_ms =
           std::max(current.policy.max_elapsed_time_ms, 300000);
+    }
+    // A strict JSON response is one atomic document. Concatenating separately
+    // schema-constrained continuation responses creates multiple JSON objects
+    // and can never satisfy the controller contract.
+    if (structured_output) {
+      current.policy.max_continuations = 0;
+      current.policy.max_total_completion_tokens = current.policy.max_tokens;
+      current.policy.require_completion_marker = false;
     }
     return current;
   };

@@ -94,7 +94,7 @@ std::string BuildInteractionUpstreamBodyPayload(
       ControllerLanguageSupport::BuildLanguageInstruction(
           resolution.desired_state,
           preferred_language));
-  if (policy.require_completion_marker || policy.max_continuations > 0) {
+  if (policy.require_completion_marker) {
     system_instruction_parts.push_back(
         completion_policy_support.BuildSemanticCompletionInstruction(policy));
   }
