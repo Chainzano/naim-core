@@ -533,11 +533,18 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequest(
     int timeout_ms) const {
   const int effective_timeout_ms =
       timeout_ms > 0 ? timeout_ms : kHostdRuntimeProxyTimeoutMs;
-  const auto record = KnowledgeVaultServiceRepository{}.LoadService(db_path, "kv_default");
+  auto service_id = std::string("kv_default");
+  if (const auto selected = request.query_params.find("service_id");
+      selected != request.query_params.end() && !selected->second.empty()) {
+    service_id = selected->second;
+  }
+  const auto record = KnowledgeVaultServiceRepository{}.LoadService(db_path, service_id);
   if (!record.has_value()) {
     return BuildJsonResponse(
         404,
-        nlohmann::json{{"status", "not_found"}, {"message", "knowledge vault service not configured"}});
+        nlohmann::json{{"status", "not_found"},
+                       {"service_id", service_id},
+                       {"message", "knowledge vault service not configured"}});
   }
   std::map<std::string, std::string> headers;
   const std::string content_type = HeaderValue(request, "Content-Type");
@@ -547,6 +554,9 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequest(
   std::string path = upstream_path;
   bool first_query_param = true;
   for (const auto& [key, value] : request.query_params) {
+    if (key == "service_id") {
+      continue;
+    }
     path += first_query_param ? "?" : "&";
     first_query_param = false;
     path += ControllerHttpServerSupport::UrlEncode(key);

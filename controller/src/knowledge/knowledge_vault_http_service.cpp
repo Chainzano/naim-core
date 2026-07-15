@@ -133,6 +133,11 @@ HttpRequest KnowledgeVaultHttpService::BuildPlaneScopedRequest(
   }
   const std::string suffix = remainder.substr(separator);
   rewritten.path = "/api/v1" + suffix;
+  if (desired_state.knowledge.has_value()) {
+    const auto& service_id = desired_state.knowledge->service_id;
+    rewritten.query_params["service_id"] =
+        service_id.empty() ? std::string("kv_default") : service_id;
+  }
 
   const bool scoped_method = request.method == "POST" || request.method == "DELETE";
   if (!scoped_method || !IsPlaneScopedKnowledgeRoute(rewritten.path)) {

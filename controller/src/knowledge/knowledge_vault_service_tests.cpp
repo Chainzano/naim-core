@@ -496,16 +496,21 @@ void TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge() {
   request.headers["Content-Type"] = "application/json";
   request.body = R"({"query":"what is known"})";
 
+  auto desired_state = BuildKnowledgePlaneState();
+  desired_state.knowledge->service_id = "kv_plane_test";
   const auto rewritten =
       naim::controller::KnowledgeVaultHttpService::BuildPlaneScopedRequest(
           request,
-          BuildKnowledgePlaneState(),
+          desired_state,
           "knowledge-plane");
   const auto body = nlohmann::json::parse(rewritten.body);
 
   Expect(
       rewritten.path == "/api/v1/knowledge-vault/context",
       "plane context path should rewrite to canonical knowledge route");
+  Expect(
+      rewritten.query_params.at("service_id") == "kv_plane_test",
+      "plane request must route through its configured knowledge service");
   Expect(
       body.value("plane_id", std::string{}) == "knowledge-plane",
       "plane context should include plane id");
@@ -739,6 +744,29 @@ void TestPlaneScopedClientSyncRequestAddsPlane() {
   Expect(body.value("include_blocks", false), "client sync request body should be preserved");
 }
 
+void TestProxyRejectsUnknownSelectedService() {
+  const std::string db_path = MakeTempDbPath("selected-service");
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
+      db_path,
+      BuildReadyServiceRecord());
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/search";
+  request.query_params["service_id"] = "kv_missing";
+  request.headers["Content-Type"] = "application/json";
+  request.body = R"({"query":"probe"})";
+  const auto response = naim::controller::KnowledgeVaultService{}.ProxyServiceRequest(
+      db_path,
+      request,
+      "/v1/search",
+      1);
+  const auto payload = nlohmann::json::parse(response.body);
+  Expect(response.status_code == 404, "unknown selected knowledge service must fail closed");
+  Expect(
+      payload.value("service_id", std::string{}) == "kv_missing",
+      "knowledge proxy must report the selected service instead of silently using kv_default");
+}
+
 }  // namespace
 
 int knowledge_vault_service_tests() {
@@ -759,5 +787,6 @@ int knowledge_vault_service_tests() {
   TestPlaneScopedMutationRequestsCarryProtectedPlane();
   TestPlaneScopedDeleteRequestsCarryProtectedPlane();
   TestPlaneScopedClientSyncRequestAddsPlane();
+  TestProxyRejectsUnknownSelectedService();
   return 0;
 }
