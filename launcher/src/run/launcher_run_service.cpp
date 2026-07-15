@@ -722,6 +722,7 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
 
   std::atomic_bool apply_session_owner_active{false};
   std::atomic_bool telemetry_request_active{false};
+  std::atomic_uint64_t remote_session_generation{0};
   std::mutex remote_session_owner_mutex;
 
 #if defined(_WIN32)
@@ -776,6 +777,7 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
       std::unique_lock session_owner_lock(remote_session_owner_mutex);
       apply_session_owner_active.store(true);
       const int report_code = process_runner_.RunCommand(build_report_args());
+      remote_session_generation.fetch_add(1);
       apply_session_owner_active.store(false);
       if (report_code != 0) {
         std::cerr << "naim-node: hostd report-observed-state exit="
@@ -908,24 +910,29 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
         try {
           LauncherTelemetryBackendSupport backend_support;
           naim::hostd::HostdBackendFactory backend_factory(backend_support);
-          auto backend = backend_factory.CreateBackend(
-              options.db_path.empty()
-                  ? std::nullopt
-                  : std::optional<std::string>(options.db_path.string()),
-              options.controller_url.empty()
-                  ? std::nullopt
-                  : std::optional<std::string>(options.controller_url),
-              options.host_private_key_path.empty()
-                  ? std::nullopt
-                  : std::optional<std::string>(
-                        options.host_private_key_path.string()),
-              options.controller_fingerprint.empty()
-                  ? std::nullopt
-                  : std::optional<std::string>(options.controller_fingerprint),
-              options.onboarding_key.empty()
-                  ? std::nullopt
-                  : std::optional<std::string>(options.onboarding_key),
-              options.node_name, options.storage_root);
+          const auto create_backend = [&]() {
+            return backend_factory.CreateBackend(
+                options.db_path.empty()
+                    ? std::nullopt
+                    : std::optional<std::string>(options.db_path.string()),
+                options.controller_url.empty()
+                    ? std::nullopt
+                    : std::optional<std::string>(options.controller_url),
+                options.host_private_key_path.empty()
+                    ? std::nullopt
+                    : std::optional<std::string>(
+                          options.host_private_key_path.string()),
+                options.controller_fingerprint.empty()
+                    ? std::nullopt
+                    : std::optional<std::string>(
+                          options.controller_fingerprint),
+                options.onboarding_key.empty()
+                    ? std::nullopt
+                    : std::optional<std::string>(options.onboarding_key),
+                options.node_name, options.storage_root);
+          };
+          auto backend = create_backend();
+          auto backend_generation = remote_session_generation.load();
           while (!telemetry_runtime_stop.load()) {
             if (!options.controller_url.empty() &&
                 apply_session_owner_active.load()) {
@@ -954,6 +961,11 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
                 LoadLastPublishError(telemetry_metrics);
             const auto publish_started_at = std::chrono::steady_clock::now();
             std::unique_lock session_owner_lock(remote_session_owner_mutex);
+            const auto current_generation = remote_session_generation.load();
+            if (current_generation != backend_generation) {
+              backend = create_backend();
+              backend_generation = current_generation;
+            }
             telemetry_request_active.store(true);
             backend->UpsertHostTelemetry(item->frame);
             telemetry_request_active.store(false);
@@ -1006,6 +1018,7 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
                 << "\n";
     }
     apply_pid = -1;
+    remote_session_generation.fetch_add(1);
     if (apply_session_owner_lock.owns_lock()) {
       apply_session_owner_lock.unlock();
     }

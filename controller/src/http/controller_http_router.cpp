@@ -596,18 +596,35 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
             validation_error->retryable, validation_error->details);
       }
       try {
-        const auto result =
-            interaction_service_.ExecuteSession(resolution, request_context);
-        if (const auto persist_error =
-                InteractionConversationService().PersistResponse(
-                    db_path_, resolution, &request_context, result)) {
+        naim::controller::InteractionSessionResult result;
+        try {
+          result =
+              interaction_service_.ExecuteSession(resolution, request_context);
+        } catch (const std::exception &error) {
+          throw std::runtime_error(std::string("execute_session: ") +
+                                   error.what());
+        }
+        if (const auto persist_error = [&]() {
+              try {
+                return InteractionConversationService().PersistResponse(
+                    db_path_, resolution, &request_context, result);
+              } catch (const std::exception &error) {
+                throw std::runtime_error(std::string("persist_response: ") +
+                                         error.what());
+              }
+            }()) {
           return build_plane_error(InteractionErrorStatusCode(*persist_error),
                                    persist_error->code, persist_error->message,
                                    persist_error->retryable,
                                    persist_error->details);
         }
-        return interaction_service_.BuildSessionResponse(
-            resolution, request_context, result);
+        try {
+          return interaction_service_.BuildSessionResponse(
+              resolution, request_context, result);
+        } catch (const std::exception &error) {
+          throw std::runtime_error(std::string("build_session_response: ") +
+                                   error.what());
+        }
       } catch (const std::exception &error) {
         const std::string lowered = LowercaseCopy(error.what());
         const bool timeout_like =
