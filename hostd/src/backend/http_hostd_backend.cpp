@@ -11,9 +11,8 @@ namespace naim::hostd {
 
 namespace {
 
-std::string JsonNullableStringOrEmpty(
-    const nlohmann::json& payload,
-    const char* key) {
+std::string JsonNullableStringOrEmpty(const nlohmann::json &payload,
+                                      const char *key) {
   const auto it = payload.find(key);
   if (it == payload.end() || it->is_null() || !it->is_string()) {
     return {};
@@ -21,26 +20,25 @@ std::string JsonNullableStringOrEmpty(
   return it->get<std::string>();
 }
 
-}  // namespace
+} // namespace
 
-HttpHostdBackend::HttpHostdBackend(
-    std::string controller_url,
-    std::string private_key_base64,
-    std::string trusted_controller_fingerprint,
-    std::string onboarding_key,
-    std::string node_name,
-    std::string storage_root,
-    const IHttpHostdBackendSupport& support)
+HttpHostdBackend::HttpHostdBackend(std::string controller_url,
+                                   std::string private_key_base64,
+                                   std::string trusted_controller_fingerprint,
+                                   std::string onboarding_key,
+                                   std::string node_name,
+                                   std::string storage_root,
+                                   const IHttpHostdBackendSupport &support)
     : controller_url_(std::move(controller_url)),
       private_key_base64_(std::move(private_key_base64)),
-      trusted_controller_fingerprint_(std::move(trusted_controller_fingerprint)),
+      trusted_controller_fingerprint_(
+          std::move(trusted_controller_fingerprint)),
       onboarding_key_(std::move(onboarding_key)),
       configured_node_name_(std::move(node_name)),
-      storage_root_(std::move(storage_root)),
-      support_(support) {}
+      storage_root_(std::move(storage_root)), support_(support) {}
 
-std::optional<naim::HostAssignment> HttpHostdBackend::ClaimNextHostAssignment(
-    const std::string& node_name) {
+std::optional<naim::HostAssignment>
+HttpHostdBackend::ClaimNextHostAssignment(const std::string &node_name) {
   EnsureSession(node_name, "claiming next assignment");
   const auto payload = SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/assignments/next",
@@ -57,13 +55,13 @@ std::optional<naim::HostAssignment> HttpHostdBackend::ClaimNextHostAssignment(
 }
 
 bool HttpHostdBackend::TransitionClaimedHostAssignment(
-    const int assignment_id,
-    const naim::HostAssignmentStatus status,
-    const std::string& status_message) {
+    const int assignment_id, const naim::HostAssignmentStatus status,
+    const std::string &status_message) {
   EnsureSession(configured_node_name_, "transitioning assignment status");
   if (status == naim::HostAssignmentStatus::Applied) {
     SendEncryptedControllerJsonRequest(
-        "/api/v1/hostd/assignments/" + std::to_string(assignment_id) + "/applied",
+        "/api/v1/hostd/assignments/" + std::to_string(assignment_id) +
+            "/applied",
         nlohmann::json{{"status_message", status_message}},
         "assignments/" + std::to_string(assignment_id) + "/applied");
     return true;
@@ -71,7 +69,8 @@ bool HttpHostdBackend::TransitionClaimedHostAssignment(
   if (status == naim::HostAssignmentStatus::Pending ||
       status == naim::HostAssignmentStatus::Failed) {
     SendEncryptedControllerJsonRequest(
-        "/api/v1/hostd/assignments/" + std::to_string(assignment_id) + "/failed",
+        "/api/v1/hostd/assignments/" + std::to_string(assignment_id) +
+            "/failed",
         nlohmann::json{
             {"status_message", status_message},
             {"retry", status == naim::HostAssignmentStatus::Pending},
@@ -83,21 +82,18 @@ bool HttpHostdBackend::TransitionClaimedHostAssignment(
 }
 
 bool HttpHostdBackend::UpdateHostAssignmentProgress(
-    const int assignment_id,
-    const nlohmann::json& progress) {
+    const int assignment_id, const nlohmann::json &progress) {
   EnsureSession(configured_node_name_, "updating assignment progress");
   SendEncryptedControllerJsonRequest(
-      "/api/v1/hostd/assignments/" + std::to_string(assignment_id) + "/progress",
-      progress,
-      "assignments/" + std::to_string(assignment_id) + "/progress");
+      "/api/v1/hostd/assignments/" + std::to_string(assignment_id) +
+          "/progress",
+      progress, "assignments/" + std::to_string(assignment_id) + "/progress");
   return true;
 }
 
 nlohmann::json HttpHostdBackend::RequestModelArtifactChunk(
-    const std::string& requester_node_name,
-    const std::string& source_node_name,
-    const std::string& source_path,
-    const std::uintmax_t offset,
+    const std::string &requester_node_name, const std::string &source_node_name,
+    const std::string &source_path, const std::uintmax_t offset,
     const std::uintmax_t max_bytes) {
   EnsureSession(requester_node_name, "requesting model artifact chunk");
   return SendEncryptedControllerJsonRequest(
@@ -112,9 +108,9 @@ nlohmann::json HttpHostdBackend::RequestModelArtifactChunk(
       "model-artifacts/chunks/request");
 }
 
-nlohmann::json HttpHostdBackend::LoadModelArtifactChunk(
-    const std::string& requester_node_name,
-    const int assignment_id) {
+nlohmann::json
+HttpHostdBackend::LoadModelArtifactChunk(const std::string &requester_node_name,
+                                         const int assignment_id) {
   EnsureSession(requester_node_name, "loading model artifact chunk");
   return SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/model-artifacts/chunks/poll",
@@ -126,9 +122,8 @@ nlohmann::json HttpHostdBackend::LoadModelArtifactChunk(
 }
 
 nlohmann::json HttpHostdBackend::RequestModelArtifactManifest(
-    const std::string& requester_node_name,
-    const std::string& source_node_name,
-    const std::vector<std::string>& source_paths) {
+    const std::string &requester_node_name, const std::string &source_node_name,
+    const std::vector<std::string> &source_paths) {
   EnsureSession(requester_node_name, "requesting model artifact manifest");
   return SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/model-artifacts/manifest/request",
@@ -141,8 +136,7 @@ nlohmann::json HttpHostdBackend::RequestModelArtifactManifest(
 }
 
 nlohmann::json HttpHostdBackend::LoadModelArtifactManifest(
-    const std::string& requester_node_name,
-    const int assignment_id) {
+    const std::string &requester_node_name, const int assignment_id) {
   EnsureSession(requester_node_name, "loading model artifact manifest");
   return SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/model-artifacts/manifest/poll",
@@ -154,9 +148,8 @@ nlohmann::json HttpHostdBackend::LoadModelArtifactManifest(
 }
 
 nlohmann::json HttpHostdBackend::RequestFileTransferTicket(
-    const std::string& requester_node_name,
-    const std::string& source_node_name,
-    const std::vector<std::string>& source_paths) {
+    const std::string &requester_node_name, const std::string &source_node_name,
+    const std::vector<std::string> &source_paths) {
   EnsureSession(requester_node_name, "requesting LAN file transfer ticket");
   return SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/file-transfer-tickets",
@@ -169,8 +162,7 @@ nlohmann::json HttpHostdBackend::RequestFileTransferTicket(
 }
 
 nlohmann::json HttpHostdBackend::ValidateFileTransferTicket(
-    const std::string& source_node_name,
-    const std::string& ticket_id) {
+    const std::string &source_node_name, const std::string &ticket_id) {
   EnsureSession(source_node_name, "validating LAN file transfer ticket");
   return SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/file-transfer-tickets/validate",
@@ -179,12 +171,9 @@ nlohmann::json HttpHostdBackend::ValidateFileTransferTicket(
 }
 
 nlohmann::json HttpHostdBackend::RequestFileUploadTicket(
-    const std::string& uploader_node_name,
-    const std::string& target_node_name,
-    const std::string& target_relative_path,
-    const std::string& sha256,
-    std::uintmax_t size_bytes,
-    bool if_missing) {
+    const std::string &uploader_node_name, const std::string &target_node_name,
+    const std::string &target_relative_path, const std::string &sha256,
+    std::uintmax_t size_bytes, bool if_missing) {
   EnsureSession(uploader_node_name, "requesting LAN file upload ticket");
   return SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/file-upload-tickets",
@@ -199,33 +188,32 @@ nlohmann::json HttpHostdBackend::RequestFileUploadTicket(
       "file-upload-tickets/create");
 }
 
-nlohmann::json HttpHostdBackend::ValidateFileUploadTicket(
-    const std::string& target_node_name,
-    const std::string& ticket_id) {
+nlohmann::json
+HttpHostdBackend::ValidateFileUploadTicket(const std::string &target_node_name,
+                                           const std::string &ticket_id) {
   EnsureSession(target_node_name, "validating LAN file upload ticket");
   return SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/file-upload-tickets/validate",
-      nlohmann::json{{"ticket_id", ticket_id}},
-      "file-upload-tickets/validate");
+      nlohmann::json{{"ticket_id", ticket_id}}, "file-upload-tickets/validate");
 }
 
-void HttpHostdBackend::UpsertHostObservation(const naim::HostObservation& observation) {
+void HttpHostdBackend::UpsertHostObservation(
+    const naim::HostObservation &observation) {
   EnsureSession(observation.node_name, "uploading observation");
   SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/observations",
-      support_.BuildHostObservationPayload(observation),
-      "observations/upsert");
+      support_.BuildHostObservationPayload(observation), "observations/upsert");
 }
 
-void HttpHostdBackend::UpsertHostTelemetry(const naim::HostTelemetryFrame& frame) {
+void HttpHostdBackend::UpsertHostTelemetry(
+    const naim::HostTelemetryFrame &frame) {
   EnsureSession(frame.node_name, "uploading telemetry");
-  SendEncryptedControllerJsonRequest(
-      "/api/v1/hostd/telemetry",
-      support_.BuildHostTelemetryPayload(frame),
-      "telemetry/upsert");
+  SendEncryptedControllerJsonRequest("/api/v1/hostd/telemetry",
+                                     support_.BuildHostTelemetryPayload(frame),
+                                     "telemetry/upsert");
 }
 
-void HttpHostdBackend::AppendEvent(const naim::EventRecord& event) {
+void HttpHostdBackend::AppendEvent(const naim::EventRecord &event) {
   if (!event.node_name.empty()) {
     EnsureSession(event.node_name, "appending event");
   }
@@ -235,11 +223,12 @@ void HttpHostdBackend::AppendEvent(const naim::EventRecord& event) {
           {"plane_name", event.plane_name},
           {"node_name", event.node_name},
           {"worker_name", event.worker_name},
-          {"assignment_id", event.assignment_id.has_value() ? nlohmann::json(*event.assignment_id)
-                                                            : nlohmann::json(nullptr)},
-          {"rollout_action_id",
-           event.rollout_action_id.has_value() ? nlohmann::json(*event.rollout_action_id)
-                                               : nlohmann::json(nullptr)},
+          {"assignment_id", event.assignment_id.has_value()
+                                ? nlohmann::json(*event.assignment_id)
+                                : nlohmann::json(nullptr)},
+          {"rollout_action_id", event.rollout_action_id.has_value()
+                                    ? nlohmann::json(*event.rollout_action_id)
+                                    : nlohmann::json(nullptr)},
           {"category", event.category},
           {"event_type", event.event_type},
           {"severity", event.severity},
@@ -249,7 +238,8 @@ void HttpHostdBackend::AppendEvent(const naim::EventRecord& event) {
       "events/append");
 }
 
-void HttpHostdBackend::UpsertDiskRuntimeState(const naim::DiskRuntimeState& state) {
+void HttpHostdBackend::UpsertDiskRuntimeState(
+    const naim::DiskRuntimeState &state) {
   EnsureSession(state.node_name, "upserting disk runtime state");
   SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/disk-runtime-state",
@@ -257,28 +247,32 @@ void HttpHostdBackend::UpsertDiskRuntimeState(const naim::DiskRuntimeState& stat
       "disk-runtime-state/upsert");
 }
 
-std::optional<naim::DiskRuntimeState> HttpHostdBackend::LoadDiskRuntimeState(
-    const std::string& disk_name,
-    const std::string& node_name) {
+std::optional<naim::DiskRuntimeState>
+HttpHostdBackend::LoadDiskRuntimeState(const std::string &disk_name,
+                                       const std::string &node_name) {
   EnsureSession(node_name, "loading disk runtime state");
   const auto payload = SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/disk-runtime-state/load",
       nlohmann::json{{"disk_name", disk_name}, {"node_name", node_name}},
       "disk-runtime-state/load");
-  if (!payload.contains("runtime_state") || payload["runtime_state"].is_null()) {
+  if (!payload.contains("runtime_state") ||
+      payload["runtime_state"].is_null()) {
     return std::nullopt;
   }
   return support_.ParseDiskRuntimeStatePayload(payload["runtime_state"]);
 }
 
-bool HttpHostdBackend::IsRecoverableSessionErrorMessage(const std::string& message) {
+bool HttpHostdBackend::IsRecoverableSessionErrorMessage(
+    const std::string &message) {
   return message.find("invalid or missing host session") != std::string::npos ||
-         message.find("stale or replayed host session request") != std::string::npos;
+         message.find("stale or replayed host session request") !=
+             std::string::npos;
 }
 
-bool IsOnboardingRegistrationNeededMessage(const std::string& message) {
+bool IsOnboardingRegistrationNeededMessage(const std::string &message) {
   return message.find("host node is not registered") != std::string::npos ||
-         message.find("registered host is missing public key") != std::string::npos;
+         message.find("registered host is missing public key") !=
+             std::string::npos;
 }
 
 void HttpHostdBackend::ResetSessionState() {
@@ -288,7 +282,7 @@ void HttpHostdBackend::ResetSessionState() {
   controller_sequence_ = 0;
 }
 
-void HttpHostdBackend::EnsureRegistered(const std::string& node_name) {
+void HttpHostdBackend::EnsureRegistered(const std::string &node_name) {
   if (registration_attempted_) {
     return;
   }
@@ -302,12 +296,11 @@ void HttpHostdBackend::EnsureRegistered(const std::string& node_name) {
         "' does not match requested node '" + node_name + "'");
   }
   const auto response = support_.SendControllerJsonRequest(
-      controller_url_,
-      "POST",
-      "/api/v1/hostd/register",
+      controller_url_, "POST", "/api/v1/hostd/register",
       nlohmann::json{
           {"node_name", node_name},
-          {"public_key_base64", naim::DerivePublicKeyBase64(private_key_base64_)},
+          {"public_key_base64",
+           naim::DerivePublicKeyBase64(private_key_base64_)},
           {"onboarding_key", onboarding_key_},
           {"transport_mode", "out"},
           {"execution_mode", "mixed"},
@@ -323,52 +316,50 @@ void HttpHostdBackend::EnsureRegistered(const std::string& node_name) {
                     {"supports_long_poll", true},
                     {"supports_resumable_transfer", true},
                 }},
-           }.dump()},
-          {"status_message", "registered via naim-node remote hostd onboarding"},
+           }
+               .dump()},
+          {"status_message",
+           "registered via naim-node remote hostd onboarding"},
       });
   const std::string controller_fingerprint =
       JsonNullableStringOrEmpty(response, "controller_public_key_fingerprint");
   if (!trusted_controller_fingerprint_.empty() &&
       !controller_fingerprint.empty() &&
       controller_fingerprint != trusted_controller_fingerprint_) {
-    throw std::runtime_error("controller fingerprint mismatch during host registration");
+    throw std::runtime_error(
+        "controller fingerprint mismatch during host registration");
   }
 }
 
-std::string HttpHostdBackend::BuildRequestAad(
-    const std::string& message_type,
-    const std::uint64_t sequence_number) const {
+std::string
+HttpHostdBackend::BuildRequestAad(const std::string &message_type,
+                                  const std::uint64_t sequence_number) const {
   return "request\n" + message_type + "\n" + session_node_name_ + "\n" +
          std::to_string(sequence_number);
 }
 
-std::string HttpHostdBackend::BuildResponseAad(
-    const std::string& message_type,
-    const std::uint64_t sequence_number) const {
+std::string
+HttpHostdBackend::BuildResponseAad(const std::string &message_type,
+                                   const std::uint64_t sequence_number) const {
   return "response\n" + message_type + "\n" + session_node_name_ + "\n" +
          std::to_string(sequence_number);
 }
 
 nlohmann::json HttpHostdBackend::SendEncryptedControllerJsonRequest(
-    const std::string& path,
-    const nlohmann::json& payload,
-    const std::string& message_type) {
+    const std::string &path, const nlohmann::json &payload,
+    const std::string &message_type) {
+  const std::lock_guard lock(session_mutex_);
   return RetryOnRecoverableSessionError(
-      message_type,
-      "recovering host session",
-      [&]() {
+      message_type, "recovering host session", [&]() {
         if (session_token_.empty()) {
           throw std::runtime_error("missing host session token");
         }
         host_sequence_ += 1;
         const naim::EncryptedEnvelope envelope = naim::EncryptEnvelopeBase64(
-            payload.dump(),
-            session_token_,
+            payload.dump(), session_token_,
             BuildRequestAad(message_type, host_sequence_));
         const auto response = support_.SendControllerJsonRequest(
-            controller_url_,
-            "POST",
-            path,
+            controller_url_, "POST", path,
             nlohmann::json{
                 {"encrypted", true},
                 {"sequence_number", host_sequence_},
@@ -382,22 +373,25 @@ nlohmann::json HttpHostdBackend::SendEncryptedControllerJsonRequest(
         const std::uint64_t controller_sequence =
             response.value("sequence_number", static_cast<std::uint64_t>(0));
         if (controller_sequence <= controller_sequence_) {
-          throw std::runtime_error("stale or replayed controller session response");
+          throw std::runtime_error(
+              "stale or replayed controller session response");
         }
         const naim::EncryptedEnvelope response_envelope{
             response.value("nonce", std::string{}),
             response.value("ciphertext", std::string{}),
         };
         const std::string decrypted = naim::DecryptEnvelopeBase64(
-            response_envelope,
-            session_token_,
+            response_envelope, session_token_,
             BuildResponseAad(message_type, controller_sequence));
         controller_sequence_ = controller_sequence;
-        return decrypted.empty() ? nlohmann::json::object() : nlohmann::json::parse(decrypted);
+        return decrypted.empty() ? nlohmann::json::object()
+                                 : nlohmann::json::parse(decrypted);
       });
 }
 
-void HttpHostdBackend::EnsureSession(const std::string& node_name, const std::string& status_message) {
+void HttpHostdBackend::EnsureSession(const std::string &node_name,
+                                     const std::string &status_message) {
+  const std::lock_guard lock(session_mutex_);
   bool force_rekey = false;
   if (!session_token_.empty() &&
       (host_sequence_ >= SessionRekeyMessageLimit() ||
@@ -409,13 +403,12 @@ void HttpHostdBackend::EnsureSession(const std::string& node_name, const std::st
     try {
       SendEncryptedControllerJsonRequest(
           "/api/v1/hostd/session/heartbeat",
-          nlohmann::json{
-              {"node_name", node_name},
-              {"session_state", "connected"},
-              {"status_message", status_message}},
+          nlohmann::json{{"node_name", node_name},
+                         {"session_state", "connected"},
+                         {"status_message", status_message}},
           "session/heartbeat");
       return;
-    } catch (const std::exception&) {
+    } catch (const std::exception &) {
       ResetSessionState();
     }
   }
@@ -425,13 +418,12 @@ void HttpHostdBackend::EnsureSession(const std::string& node_name, const std::st
     const std::string timestamp = std::to_string(std::time(nullptr));
     const std::string message =
         "hostd-session-open\n" + node_name + "\n" + timestamp + "\n" + nonce;
-    const std::string signature = naim::SignDetachedBase64(message, private_key_base64_);
+    const std::string signature =
+        naim::SignDetachedBase64(message, private_key_base64_);
     nlohmann::json response;
     try {
       response = support_.SendControllerJsonRequest(
-          controller_url_,
-          "POST",
-          "/api/v1/hostd/session/open",
+          controller_url_, "POST", "/api/v1/hostd/session/open",
           nlohmann::json{
               {"node_name", node_name},
               {"timestamp", timestamp},
@@ -441,16 +433,14 @@ void HttpHostdBackend::EnsureSession(const std::string& node_name, const std::st
               {"supports_session_resume", true},
               {"status_message", status_message},
           });
-    } catch (const std::exception& error) {
+    } catch (const std::exception &error) {
       if (onboarding_key_.empty() ||
           !IsOnboardingRegistrationNeededMessage(error.what())) {
         throw;
       }
       EnsureRegistered(node_name);
       response = support_.SendControllerJsonRequest(
-          controller_url_,
-          "POST",
-          "/api/v1/hostd/session/open",
+          controller_url_, "POST", "/api/v1/hostd/session/open",
           nlohmann::json{
               {"node_name", node_name},
               {"timestamp", timestamp},
@@ -461,11 +451,12 @@ void HttpHostdBackend::EnsureSession(const std::string& node_name, const std::st
               {"status_message", status_message},
           });
     }
-    const std::string controller_fingerprint =
-        JsonNullableStringOrEmpty(response, "controller_public_key_fingerprint");
+    const std::string controller_fingerprint = JsonNullableStringOrEmpty(
+        response, "controller_public_key_fingerprint");
     if (!trusted_controller_fingerprint_.empty() &&
         controller_fingerprint != trusted_controller_fingerprint_) {
-      throw std::runtime_error("controller fingerprint mismatch during host session open");
+      throw std::runtime_error(
+          "controller fingerprint mismatch during host session open");
     }
     session_token_ = response.value("session_token", std::string{});
     session_node_name_ = node_name;
@@ -476,19 +467,19 @@ void HttpHostdBackend::EnsureSession(const std::string& node_name, const std::st
     try {
       SendEncryptedControllerJsonRequest(
           "/api/v1/hostd/session/heartbeat",
-          nlohmann::json{
-              {"node_name", node_name},
-              {"session_state", "connected"},
-              {"status_message", status_message}},
+          nlohmann::json{{"node_name", node_name},
+                         {"session_state", "connected"},
+                         {"status_message", status_message}},
           "session/heartbeat");
       return;
-    } catch (const std::exception& error) {
+    } catch (const std::exception &error) {
       const bool recoverable = IsRecoverableSessionErrorMessage(error.what());
       ResetSessionState();
       if (!recoverable || attempt + 1 >= kSessionOpenAttempts) {
         throw;
       }
-      std::this_thread::sleep_for(std::chrono::milliseconds(25 * (attempt + 1)));
+      std::this_thread::sleep_for(
+          std::chrono::milliseconds(25 * (attempt + 1)));
     }
   }
 }
@@ -505,16 +496,14 @@ std::map<std::string, std::string> HttpHostdBackend::SessionHeaders() const {
 
 template <typename Fn>
 nlohmann::json HttpHostdBackend::RetryOnRecoverableSessionError(
-    const std::string& message_type,
-    const char* recovery_status_message,
-    Fn&& fn) {
+    const std::string &message_type, const char *recovery_status_message,
+    Fn &&fn) {
   constexpr int kMaxAttempts = 5;
   for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
     try {
       return fn();
-    } catch (const std::exception& error) {
-      if (session_node_name_.empty() ||
-          message_type == "session/heartbeat" ||
+    } catch (const std::exception &error) {
+      if (session_node_name_.empty() || message_type == "session/heartbeat" ||
           !IsRecoverableSessionErrorMessage(error.what()) ||
           attempt + 1 >= kMaxAttempts) {
         throw;
@@ -522,10 +511,11 @@ nlohmann::json HttpHostdBackend::RetryOnRecoverableSessionError(
       const std::string node_name = session_node_name_;
       ResetSessionState();
       EnsureSession(node_name, recovery_status_message);
-      std::this_thread::sleep_for(std::chrono::milliseconds(25 * (attempt + 1)));
+      std::this_thread::sleep_for(
+          std::chrono::milliseconds(25 * (attempt + 1)));
     }
   }
   throw std::runtime_error("unreachable host session retry state");
 }
 
-}  // namespace naim::hostd
+} // namespace naim::hostd

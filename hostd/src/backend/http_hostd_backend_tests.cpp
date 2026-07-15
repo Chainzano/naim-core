@@ -1,7 +1,12 @@
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <iostream>
 #include <map>
+#include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "backend/http_hostd_backend.h"
@@ -9,27 +14,42 @@
 
 namespace {
 
-void Expect(bool condition, const std::string& message) {
+void Expect(bool condition, const std::string &message) {
   if (!condition) {
     throw std::runtime_error(message);
   }
 }
 
-class FakeHttpHostdBackendSupport final : public naim::hostd::IHttpHostdBackendSupport {
- public:
+class FakeHttpHostdBackendSupport final
+    : public naim::hostd::IHttpHostdBackendSupport {
+public:
+  struct ActiveRequest {
+    explicit ActiveRequest(std::atomic_int &active) : active(active) {
+      active.fetch_add(1);
+    }
+    ~ActiveRequest() { active.fetch_sub(1); }
+    std::atomic_int &active;
+  };
+
   nlohmann::json SendControllerJsonRequest(
-      const std::string&,
-      const std::string& method,
-      const std::string& path,
-      const nlohmann::json&,
-      const std::map<std::string, std::string>& headers = {}) const override {
+      const std::string &, const std::string &method, const std::string &path,
+      const nlohmann::json &,
+      const std::map<std::string, std::string> &headers = {}) const override {
+    ActiveRequest active_guard(active_requests);
+    const int active = active_requests.load();
+    int observed = max_active_requests.load();
+    while (observed < active &&
+           !max_active_requests.compare_exchange_weak(observed, active)) {
+    }
+    if (request_delay.count() > 0) {
+      std::this_thread::sleep_for(request_delay);
+    }
+    const std::lock_guard lock(requests_mutex);
     requests.push_back(Request{method, path, headers});
     if (path == "/api/v1/hostd/session/open") {
       return nlohmann::json{
-          {"service", "naim-controller"},
-          {"node_name", "buildhost"},
-          {"session_state", "connected"},
-          {"session_token", session_token},
+          {"service", "naim-controller"}, {"node_name", "buildhost"},
+          {"session_state", "connected"}, {"session_token", session_token},
           {"controller_sequence", 0},
       };
     }
@@ -41,29 +61,32 @@ class FakeHttpHostdBackendSupport final : public naim::hostd::IHttpHostdBackendS
     return nlohmann::json{{"status", "ok"}};
   }
 
-  naim::HostAssignment ParseAssignmentPayload(const nlohmann::json&) const override {
+  naim::HostAssignment
+  ParseAssignmentPayload(const nlohmann::json &) const override {
     return {};
   }
 
-  nlohmann::json BuildHostObservationPayload(const naim::HostObservation&) const override {
+  nlohmann::json
+  BuildHostObservationPayload(const naim::HostObservation &) const override {
     return nlohmann::json::object();
   }
 
-  nlohmann::json BuildHostTelemetryPayload(const naim::HostTelemetryFrame&) const override {
+  nlohmann::json
+  BuildHostTelemetryPayload(const naim::HostTelemetryFrame &) const override {
     return nlohmann::json::object();
   }
 
-  nlohmann::json BuildDiskRuntimeStatePayload(const naim::DiskRuntimeState&) const override {
+  nlohmann::json
+  BuildDiskRuntimeStatePayload(const naim::DiskRuntimeState &) const override {
     return nlohmann::json::object();
   }
 
-  naim::DiskRuntimeState ParseDiskRuntimeStatePayload(const nlohmann::json&) const override {
+  naim::DiskRuntimeState
+  ParseDiskRuntimeStatePayload(const nlohmann::json &) const override {
     return {};
   }
 
-  std::string Trim(const std::string& value) const override {
-    return value;
-  }
+  std::string Trim(const std::string &value) const override { return value; }
 
   struct Request {
     std::string method;
@@ -73,87 +96,109 @@ class FakeHttpHostdBackendSupport final : public naim::hostd::IHttpHostdBackendS
 
   std::string session_token = naim::RandomTokenBase64(32);
   mutable int heartbeat_session_failures_remaining = 0;
+  std::chrono::milliseconds request_delay{0};
+  mutable std::atomic_int active_requests{0};
+  mutable std::atomic_int max_active_requests{0};
+  mutable std::mutex requests_mutex;
   mutable std::vector<Request> requests;
 };
 
 void TestTransitionOpensSessionWhenNeeded() {
   const auto keypair = naim::GenerateSigningKeypair();
   FakeHttpHostdBackendSupport support;
-  naim::hostd::HttpHostdBackend backend(
-      "http://controller",
-      keypair.private_key_base64,
-      "",
-      "",
-      "buildhost",
-      "/storage",
-      support);
+  naim::hostd::HttpHostdBackend backend("http://controller",
+                                        keypair.private_key_base64, "", "",
+                                        "buildhost", "/storage", support);
 
-  Expect(
-      backend.TransitionClaimedHostAssignment(
-          42,
-          naim::HostAssignmentStatus::Applied,
-          "applied"),
-      "transition should succeed");
+  Expect(backend.TransitionClaimedHostAssignment(
+             42, naim::HostAssignmentStatus::Applied, "applied"),
+         "transition should succeed");
 
-  Expect(support.requests.size() == 3, "transition should open session, heartbeat, and post status");
+  Expect(support.requests.size() == 3,
+         "transition should open session, heartbeat, and post status");
   Expect(
       support.requests[0].path == "/api/v1/hostd/session/open",
       "transition should open a host session before encrypted status update");
-  Expect(
-      support.requests[1].path == "/api/v1/hostd/session/heartbeat",
-      "transition should heartbeat the new host session");
-  Expect(
-      support.requests[2].path == "/api/v1/hostd/assignments/42/applied",
-      "transition should post the assignment status");
-  Expect(
-      support.requests[2].headers.count("X-Naim-Host-Session") == 1,
-      "assignment transition should include host session header");
+  Expect(support.requests[1].path == "/api/v1/hostd/session/heartbeat",
+         "transition should heartbeat the new host session");
+  Expect(support.requests[2].path == "/api/v1/hostd/assignments/42/applied",
+         "transition should post the assignment status");
+  Expect(support.requests[2].headers.count("X-Naim-Host-Session") == 1,
+         "assignment transition should include host session header");
 }
 
 void TestTransitionReopensSessionWhenPostOpenHeartbeatFails() {
   const auto keypair = naim::GenerateSigningKeypair();
   FakeHttpHostdBackendSupport support;
   support.heartbeat_session_failures_remaining = 1;
-  naim::hostd::HttpHostdBackend backend(
-      "http://controller",
-      keypair.private_key_base64,
-      "",
-      "",
-      "buildhost",
-      "/storage",
-      support);
+  naim::hostd::HttpHostdBackend backend("http://controller",
+                                        keypair.private_key_base64, "", "",
+                                        "buildhost", "/storage", support);
 
-  Expect(
-      backend.TransitionClaimedHostAssignment(
-          42,
-          naim::HostAssignmentStatus::Applied,
-          "applied"),
-      "transition should recover from a stale post-open session heartbeat");
+  Expect(backend.TransitionClaimedHostAssignment(
+             42, naim::HostAssignmentStatus::Applied, "applied"),
+         "transition should recover from a stale post-open session heartbeat");
 
-  Expect(support.requests.size() == 5, "transition should reopen session after heartbeat failure");
-  Expect(
-      support.requests[0].path == "/api/v1/hostd/session/open",
-      "first request should open a host session");
-  Expect(
-      support.requests[1].path == "/api/v1/hostd/session/heartbeat",
-      "second request should validate the opened session");
-  Expect(
-      support.requests[2].path == "/api/v1/hostd/session/open",
-      "backend should reopen after recoverable heartbeat failure");
-  Expect(
-      support.requests[3].path == "/api/v1/hostd/session/heartbeat",
-      "backend should heartbeat the reopened session");
-  Expect(
-      support.requests[4].path == "/api/v1/hostd/assignments/42/applied",
-      "transition should continue after session recovery");
+  Expect(support.requests.size() == 5,
+         "transition should reopen session after heartbeat failure");
+  Expect(support.requests[0].path == "/api/v1/hostd/session/open",
+         "first request should open a host session");
+  Expect(support.requests[1].path == "/api/v1/hostd/session/heartbeat",
+         "second request should validate the opened session");
+  Expect(support.requests[2].path == "/api/v1/hostd/session/open",
+         "backend should reopen after recoverable heartbeat failure");
+  Expect(support.requests[3].path == "/api/v1/hostd/session/heartbeat",
+         "backend should heartbeat the reopened session");
+  Expect(support.requests[4].path == "/api/v1/hostd/assignments/42/applied",
+         "transition should continue after session recovery");
 }
 
-}  // namespace
+void TestConcurrentCallsSerializeEncryptedSessionTransport() {
+  const auto keypair = naim::GenerateSigningKeypair();
+  FakeHttpHostdBackendSupport support;
+  support.request_delay = std::chrono::milliseconds(5);
+  naim::hostd::HttpHostdBackend backend("http://controller",
+                                        keypair.private_key_base64, "", "",
+                                        "buildhost", "/storage", support);
+
+  std::atomic_int failures{0};
+  std::vector<std::thread> workers;
+  for (int index = 0; index < 8; ++index) {
+    workers.emplace_back([&] {
+      try {
+        naim::HostObservation observation;
+        observation.node_name = "buildhost";
+        backend.UpsertHostObservation(observation);
+      } catch (...) {
+        failures.fetch_add(1);
+      }
+    });
+  }
+  for (auto &worker : workers) {
+    worker.join();
+  }
+
+  Expect(failures.load() == 0, "concurrent hostd calls should all succeed");
+  Expect(support.max_active_requests.load() == 1,
+         "encrypted host session transport must preserve request sequence "
+         "ordering");
+  const auto session_opens =
+      std::count_if(support.requests.begin(), support.requests.end(),
+                    [](const auto &request) {
+                      return request.path == "/api/v1/hostd/session/open";
+                    });
+  Expect(session_opens == 1,
+         "concurrent calls should share one opened host session");
+}
+
+} // namespace
 
 int http_hostd_backend_tests() {
   TestTransitionOpensSessionWhenNeeded();
   std::cout << "ok: http-hostd-backend-transition-opens-session\n";
   TestTransitionReopensSessionWhenPostOpenHeartbeatFails();
   std::cout << "ok: http-hostd-backend-post-open-heartbeat-recovery\n";
+  TestConcurrentCallsSerializeEncryptedSessionTransport();
+  std::cout << "ok: http-hostd-backend-concurrent-session-ordering\n";
   return 0;
 }
