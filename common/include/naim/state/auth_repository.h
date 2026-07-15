@@ -12,106 +12,126 @@
 namespace naim {
 
 class AuthRepository final {
- public:
-  explicit AuthRepository(sqlite3* db);
+public:
+  explicit AuthRepository(sqlite3 *db);
 
   int LoadUserCount() const;
   std::optional<UserRecord> LoadUserById(int user_id) const;
-  std::optional<UserRecord> LoadUserByUsername(const std::string& username) const;
+  std::optional<UserRecord>
+  LoadUserByUsername(const std::string &username) const;
   std::vector<UserRecord> LoadUsers() const;
 
-  UserRecord CreateBootstrapAdmin(
-      const std::string& username,
-      const std::string& password_hash);
-  UserRecord CreateInvitedUser(
-      const std::string& invite_token,
-      const std::string& username,
-      const std::string& password_hash);
+  UserRecord CreateBootstrapAdmin(const std::string &username,
+                                  const std::string &password_hash);
+  UserRecord CreateInvitedUser(const std::string &invite_token,
+                               const std::string &username,
+                               const std::string &password_hash);
 
-  void UpdateUserLastLoginAt(int user_id, const std::string& last_login_at);
+  void UpdateUserLastLoginAt(int user_id, const std::string &last_login_at);
 
-  void InsertWebAuthnCredential(const WebAuthnCredentialRecord& credential);
-  void UpdateWebAuthnCredentialCounter(
-      const std::string& credential_id,
-      std::uint32_t counter,
-      const std::string& last_used_at);
-  std::vector<WebAuthnCredentialRecord> LoadWebAuthnCredentialsForUser(int user_id) const;
-  std::optional<WebAuthnCredentialRecord> LoadWebAuthnCredentialById(
-      const std::string& credential_id) const;
+  void InsertWebAuthnCredential(const WebAuthnCredentialRecord &credential);
+  void UpdateWebAuthnCredentialCounter(const std::string &credential_id,
+                                       std::uint32_t counter,
+                                       const std::string &last_used_at);
+  std::vector<WebAuthnCredentialRecord>
+  LoadWebAuthnCredentialsForUser(int user_id) const;
+  std::optional<WebAuthnCredentialRecord>
+  LoadWebAuthnCredentialById(const std::string &credential_id) const;
 
-  RegistrationInviteRecord CreateRegistrationInvite(
-      int created_by_user_id,
-      const std::string& token,
-      const std::string& expires_at);
-  std::optional<RegistrationInviteRecord> LoadRegistrationInviteByToken(
-      const std::string& token) const;
+  RegistrationInviteRecord
+  CreateRegistrationInvite(int created_by_user_id, const std::string &token,
+                           const std::string &expires_at);
+  std::optional<RegistrationInviteRecord>
+  LoadRegistrationInviteByToken(const std::string &token) const;
   std::vector<RegistrationInviteRecord> LoadActiveRegistrationInvites() const;
-  bool MarkRegistrationInviteUsed(
-      const std::string& token,
-      int used_by_user_id,
-      const std::string& used_at);
-  bool RevokeRegistrationInvite(
-      int invite_id,
-      const std::string& revoked_at);
+  bool MarkRegistrationInviteUsed(const std::string &token, int used_by_user_id,
+                                  const std::string &used_at);
+  bool RevokeRegistrationInvite(int invite_id, const std::string &revoked_at);
 
-  void InsertUserSshKey(const UserSshKeyRecord& ssh_key);
+  void InsertUserSshKey(const UserSshKeyRecord &ssh_key);
   std::vector<UserSshKeyRecord> LoadActiveUserSshKeys(int user_id) const;
-  std::optional<UserSshKeyRecord> LoadActiveUserSshKeyByFingerprint(
-      int user_id,
-      const std::string& fingerprint) const;
-  std::optional<UserSshKeyRecord> LoadActiveUserSshKeyById(int ssh_key_id) const;
-  bool RevokeUserSshKey(int ssh_key_id, const std::string& revoked_at);
-  void TouchUserSshKey(int ssh_key_id, const std::string& last_used_at);
+  std::optional<UserSshKeyRecord>
+  LoadActiveUserSshKeyByFingerprint(int user_id,
+                                    const std::string &fingerprint) const;
+  std::optional<UserSshKeyRecord>
+  LoadActiveUserSshKeyById(int ssh_key_id) const;
+  bool RevokeUserSshKey(int ssh_key_id, const std::string &revoked_at);
+  void TouchUserSshKey(int ssh_key_id, const std::string &last_used_at);
 
-  void InsertAuthSession(const AuthSessionRecord& session);
-  std::optional<AuthSessionRecord> LoadActiveAuthSession(
-      const std::string& token,
-      const std::optional<std::string>& session_kind,
-      const std::optional<std::string>& plane_name) const;
-  bool RevokeAuthSession(const std::string& token, const std::string& revoked_at);
-  bool TouchAuthSession(const std::string& token, const std::string& last_used_at);
+  void InsertAuthSession(const AuthSessionRecord &session);
+  std::optional<AuthSessionRecord>
+  LoadActiveAuthSession(const std::string &token,
+                        const std::optional<std::string> &session_kind,
+                        const std::optional<std::string> &plane_name) const;
+  bool RevokeAuthSession(const std::string &token,
+                         const std::string &revoked_at);
+  bool TouchAuthSession(const std::string &token,
+                        const std::string &last_used_at);
+  void InsertServiceAccount(const ServiceAccountRecord &account);
+  void UpsertServiceAccount(const ServiceAccountRecord &account);
+  std::vector<ServiceAccountRecord>
+  LoadServiceAccounts(bool include_revoked) const;
+  std::optional<ServiceAccountRecord>
+  LoadActiveServiceAccountByTokenHash(const std::string &token_hash) const;
+  std::optional<ServiceAccountRecord>
+  LoadServiceAccountById(const std::string &id) const;
+  std::optional<ServiceAccountRecord>
+  LoadServiceAccountByName(const std::string &name) const;
+  bool RotateServiceAccount(const std::string &id,
+                            const std::string &token_hash,
+                            const std::string &rotated_at);
+  bool RevokeServiceAccount(const std::string &id,
+                            const std::string &revoked_at);
+  bool TouchServiceAccount(const std::string &id,
+                           const std::string &last_used_at);
 
-  void UpsertSecuredConnectionUser(const SecuredConnectionUserRecord& user);
-  std::optional<SecuredConnectionUserRecord> LoadActiveSecuredConnectionUser(
-      const std::string& user_id) const;
-  std::optional<SecuredConnectionUserRecord> LoadActiveSecuredConnectionUserByNameAndFingerprint(
-      const std::string& name,
-      const std::string& fingerprint) const;
-  std::optional<SecuredConnectionUserRecord> LoadActiveSecuredConnectionUserByFingerprint(
-      const std::string& fingerprint) const;
-  std::vector<SecuredConnectionUserRecord> LoadSecuredConnectionUsers(
-      const std::optional<std::string>& search,
-      bool include_revoked) const;
-  bool RevokeSecuredConnectionUser(
-      const std::string& user_id,
-      const std::string& revoked_at);
-  void TouchSecuredConnectionUser(
-      const std::string& user_id,
-      const std::string& last_authorized_at);
-  void InsertSecuredConnectionSession(const SecuredConnectionSessionRecord& session);
-  std::optional<SecuredConnectionSessionRecord> LoadActiveSecuredConnectionSession(
-      const std::string& token,
-      const std::string& plane_name) const;
-  bool TouchSecuredConnectionSession(
-      const std::string& token,
-      const std::string& last_used_at);
-  void InsertSecuredConnectionAuthLog(const SecuredConnectionAuthLogRecord& log);
-  std::vector<SecuredConnectionAuthLogRecord> LoadSecuredConnectionAuthLog(
-      const std::optional<std::string>& plane_name,
-      const std::optional<std::string>& user_id,
-      int limit) const;
+  void UpsertSecuredConnectionUser(const SecuredConnectionUserRecord &user);
+  std::optional<SecuredConnectionUserRecord>
+  LoadActiveSecuredConnectionUser(const std::string &user_id) const;
+  std::optional<SecuredConnectionUserRecord>
+  LoadActiveSecuredConnectionUserByNameAndFingerprint(
+      const std::string &name, const std::string &fingerprint) const;
+  std::optional<SecuredConnectionUserRecord>
+  LoadActiveSecuredConnectionUserByFingerprint(
+      const std::string &fingerprint) const;
+  std::vector<SecuredConnectionUserRecord>
+  LoadSecuredConnectionUsers(const std::optional<std::string> &search,
+                             bool include_revoked) const;
+  bool RevokeSecuredConnectionUser(const std::string &user_id,
+                                   const std::string &revoked_at);
+  void TouchSecuredConnectionUser(const std::string &user_id,
+                                  const std::string &last_authorized_at);
+  void
+  InsertSecuredConnectionSession(const SecuredConnectionSessionRecord &session);
+  std::optional<SecuredConnectionSessionRecord>
+  LoadActiveSecuredConnectionSession(const std::string &token,
+                                     const std::string &plane_name) const;
+  bool TouchSecuredConnectionSession(const std::string &token,
+                                     const std::string &last_used_at);
+  void
+  InsertSecuredConnectionAuthLog(const SecuredConnectionAuthLogRecord &log);
+  std::vector<SecuredConnectionAuthLogRecord>
+  LoadSecuredConnectionAuthLog(const std::optional<std::string> &plane_name,
+                               const std::optional<std::string> &user_id,
+                               int limit) const;
 
- private:
-  static UserRecord ReadUser(sqlite3_stmt* statement);
-  static WebAuthnCredentialRecord ReadWebAuthnCredential(sqlite3_stmt* statement);
-  static RegistrationInviteRecord ReadRegistrationInvite(sqlite3_stmt* statement);
-  static UserSshKeyRecord ReadUserSshKey(sqlite3_stmt* statement);
-  static AuthSessionRecord ReadAuthSession(sqlite3_stmt* statement);
-  static SecuredConnectionUserRecord ReadSecuredConnectionUser(sqlite3_stmt* statement);
-  static SecuredConnectionSessionRecord ReadSecuredConnectionSession(sqlite3_stmt* statement);
-  static SecuredConnectionAuthLogRecord ReadSecuredConnectionAuthLog(sqlite3_stmt* statement);
+private:
+  static UserRecord ReadUser(sqlite3_stmt *statement);
+  static WebAuthnCredentialRecord
+  ReadWebAuthnCredential(sqlite3_stmt *statement);
+  static RegistrationInviteRecord
+  ReadRegistrationInvite(sqlite3_stmt *statement);
+  static UserSshKeyRecord ReadUserSshKey(sqlite3_stmt *statement);
+  static AuthSessionRecord ReadAuthSession(sqlite3_stmt *statement);
+  static ServiceAccountRecord ReadServiceAccount(sqlite3_stmt *statement);
+  static SecuredConnectionUserRecord
+  ReadSecuredConnectionUser(sqlite3_stmt *statement);
+  static SecuredConnectionSessionRecord
+  ReadSecuredConnectionSession(sqlite3_stmt *statement);
+  static SecuredConnectionAuthLogRecord
+  ReadSecuredConnectionAuthLog(sqlite3_stmt *statement);
 
-  sqlite3* db_;
+  sqlite3 *db_;
 };
 
-}  // namespace naim
+} // namespace naim

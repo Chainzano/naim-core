@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -12,17 +13,15 @@ using nlohmann::json;
 
 namespace {
 
-json ParseJsonBody(const HttpRequest& request) {
+json ParseJsonBody(const HttpRequest &request) {
   if (request.body.empty()) {
     return json::object();
   }
   return json::parse(request.body);
 }
 
-bool ParseOptionalBooleanField(
-    const json& body,
-    const char* key,
-    bool default_value) {
+bool ParseOptionalBooleanField(const json &body, const char *key,
+                               bool default_value) {
   if (!body.contains(key) || body.at(key).is_null()) {
     return default_value;
   }
@@ -32,51 +31,52 @@ bool ParseOptionalBooleanField(
   return body.at(key).get<bool>();
 }
 
-bool StartsWithPathPrefix(const std::string& path, const std::string& prefix) {
+bool StartsWithPathPrefix(const std::string &path, const std::string &prefix) {
   return path.rfind(prefix, 0) == 0;
 }
 
-std::string FormatAuthApiUtcTimestamp(const std::string& value) {
+std::string FormatAuthApiUtcTimestamp(const std::string &value) {
   return naim::controller::ControllerTimeSupport::FormatApiUtcTimestamp(value);
 }
 
-bool IsSecuredRequestTransportAllowed(
-    const HttpRequest& request,
-    const AuthHttpSupport& support) {
+bool IsSecuredRequestTransportAllowed(const HttpRequest &request,
+                                      const AuthHttpSupport &support) {
   return support.IsSecureRequestTransport(request);
 }
 
-std::string RequestRemoteAddress(
-    const HttpRequest& request,
-    const AuthHttpSupport& support) {
+std::string RequestRemoteAddress(const HttpRequest &request,
+                                 const AuthHttpSupport &support) {
   return support.ResolveRequestRemoteAddress(request);
 }
 
-std::string BuildSecuredUserSearchText(
-    const naim::SecuredConnectionUserRecord& user) {
+std::string
+BuildSecuredUserSearchText(const naim::SecuredConnectionUserRecord &user) {
   return user.id + " " + user.name + " " + user.public_key + " " +
          user.fingerprint + " " + user.last_authorized_at + " " +
          user.created_at + " " + user.updated_at;
 }
 
 json BuildSecuredConnectionUserPayload(
-    const naim::SecuredConnectionUserRecord& user) {
+    const naim::SecuredConnectionUserRecord &user) {
   return json{
       {"id", user.id},
       {"name", user.name},
       {"public_key", user.public_key},
       {"fingerprint", user.fingerprint},
-      {"last_authorized_at",
-       user.last_authorized_at.empty() ? json(nullptr) : json(user.last_authorized_at)},
+      {"last_authorized_at", user.last_authorized_at.empty()
+                                 ? json(nullptr)
+                                 : json(user.last_authorized_at)},
       {"created_at", user.created_at},
       {"updated_at", user.updated_at},
-      {"revoked_at", user.revoked_at.empty() ? json(nullptr) : json(user.revoked_at)},
+      {"revoked_at",
+       user.revoked_at.empty() ? json(nullptr) : json(user.revoked_at)},
   };
 }
 
 json BuildSecuredConnectionAuthLogPayload(
-    const naim::SecuredConnectionAuthLogRecord& log) {
-  json payload = json::parse(log.payload_json.empty() ? "{}" : log.payload_json, nullptr, false);
+    const naim::SecuredConnectionAuthLogRecord &log) {
+  json payload = json::parse(log.payload_json.empty() ? "{}" : log.payload_json,
+                             nullptr, false);
   if (payload.is_discarded()) {
     payload = json::object();
   }
@@ -95,29 +95,65 @@ json BuildSecuredConnectionAuthLogPayload(
   };
 }
 
-bool ContainsString(const std::vector<std::string>& items, const std::string& value) {
+bool ContainsString(const std::vector<std::string> &items,
+                    const std::string &value) {
   return std::find(items.begin(), items.end(), value) != items.end();
 }
 
-constexpr int InviteLifetimeSeconds() {
-  return 60 * 60;
+constexpr int InviteLifetimeSeconds() { return 60 * 60; }
+
+constexpr int SshChallengeLifetimeSeconds() { return 5 * 60; }
+
+constexpr int SshSessionLifetimeSeconds() { return 60 * 60; }
+
+const std::set<std::string> &ServiceAccountScopes() {
+  static const std::set<std::string> scopes{
+      "controller:read",        "model-library:write", "planes:write",
+      "service-accounts:write", "hostd:write",         "knowledge:write",
+      "skills:write",           "plane:access"};
+  return scopes;
 }
 
-constexpr int SshChallengeLifetimeSeconds() {
-  return 5 * 60;
+json ServiceAccountPayload(const naim::ServiceAccountRecord &account) {
+  auto scopes = json::parse(account.scopes_json, nullptr, false);
+  if (!scopes.is_array())
+    scopes = json::array();
+  return json{
+      {"id", account.id},
+      {"name", account.name},
+      {"plane_name", account.plane_name},
+      {"scopes", std::move(scopes)},
+      {"expires_at", account.expires_at},
+      {"created_at", account.created_at},
+      {"rotated_at",
+       account.rotated_at.empty() ? json(nullptr) : json(account.rotated_at)},
+      {"revoked_at",
+       account.revoked_at.empty() ? json(nullptr) : json(account.revoked_at)},
+      {"last_used_at", account.last_used_at.empty()
+                           ? json(nullptr)
+                           : json(account.last_used_at)}};
 }
 
-constexpr int SshSessionLifetimeSeconds() {
-  return 60 * 60;
+std::string NewServiceAccountToken() {
+  return "naim_sa_" + naim::ComputeSha256Hex(naim::RandomTokenBase64(48));
 }
 
-}  // namespace
+bool ValidServiceAccountName(std::string_view value) {
+  return !value.empty() && value.size() <= 128 &&
+         std::ranges::all_of(value, [](unsigned char item) {
+           return std::isalnum(item) || item == '.' || item == '_' ||
+                  item == ':' || item == '-';
+         });
+}
 
-AuthHttpService::AuthHttpService(AuthHttpSupport support) : support_(std::move(support)) {}
+} // namespace
 
-std::optional<HttpResponse> AuthHttpService::HandleRequest(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+AuthHttpService::AuthHttpService(AuthHttpSupport support)
+    : support_(std::move(support)) {}
+
+std::optional<HttpResponse>
+AuthHttpService::HandleRequest(const std::string &db_path,
+                               const HttpRequest &request) const {
   if (request.path == "/api/v1/user-storage") {
     return HandleUserStorage(db_path, request);
   }
@@ -126,8 +162,7 @@ std::optional<HttpResponse> AuthHttpService::HandleRequest(
   }
   if (StartsWithPathPrefix(request.path, "/api/v1/user-storage/")) {
     return HandleUserStorageItem(
-        db_path,
-        request,
+        db_path, request,
         request.path.substr(std::string("/api/v1/user-storage/").size()));
   }
   if (!StartsWithPathPrefix(request.path, "/api/v1/auth/")) {
@@ -181,14 +216,131 @@ std::optional<HttpResponse> AuthHttpService::HandleRequest(
   if (request.path == "/api/v1/auth/ssh/verify") {
     return HandleSshVerify(db_path, request);
   }
+  if (request.path == "/api/v1/auth/service-accounts") {
+    return HandleServiceAccounts(db_path, request);
+  }
+  if (StartsWithPathPrefix(request.path, "/api/v1/auth/service-accounts/")) {
+    return HandleServiceAccountItem(
+        db_path, request,
+        request.path.substr(
+            std::string("/api/v1/auth/service-accounts/").size()));
+  }
   return support_.build_json_response(404, json{{"status", "not_found"}}, {});
 }
 
-HttpResponse AuthHttpService::HandleState(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleServiceAccounts(const std::string &db_path,
+                                       const HttpRequest &request) const {
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto admin = support_.require_controller_admin_user(store, request);
+    if (!admin.has_value())
+      return support_.build_json_response(403, json{{"status", "forbidden"}},
+                                          {});
+    if (request.method == "GET") {
+      auto items = json::array();
+      for (const auto &account : store.LoadServiceAccounts(false))
+        items.push_back(ServiceAccountPayload(account));
+      return support_.build_json_response(
+          200, json{{"items", std::move(items)}}, {});
+    }
+    if (request.method != "POST")
+      return support_.build_json_response(
+          405, json{{"status", "method_not_allowed"}}, {});
+    const auto body = ParseJsonBody(request);
+    const auto name = support_.trim(body.value("name", ""));
+    const auto plane_name = support_.trim(body.value("plane_name", ""));
+    const auto scopes = body.value("scopes", json::array());
+    if (!ValidServiceAccountName(name) || !scopes.is_array() || scopes.empty())
+      return support_.build_json_response(
+          400,
+          json{{"status", "invalid_service_account"},
+               {"message", "name and at least one scope are required"}},
+          {});
+    for (const auto &scope : scopes)
+      if (!scope.is_string() ||
+          !ServiceAccountScopes().contains(scope.get<std::string>()))
+        return support_.build_json_response(
+            400, json{{"status", "invalid_service_account_scope"}}, {});
+    const auto token = NewServiceAccountToken();
+    const auto now = support_.utc_now_sql_timestamp();
+    naim::ServiceAccountRecord account;
+    account.id =
+        "sa-" + naim::ComputeSha256Hex(name + now + token).substr(0, 24);
+    account.name = name;
+    account.token_hash = naim::ComputeSha256Hex(token);
+    account.owner_user_id = admin->id;
+    account.plane_name = plane_name;
+    account.scopes_json = scopes.dump();
+    account.expires_at = body.value(
+        "expires_at", support_.sql_timestamp_after_seconds(365 * 24 * 60 * 60));
+    account.last_used_at = "";
+    store.InsertServiceAccount(account);
+    auto payload =
+        ServiceAccountPayload(*store.LoadServiceAccountById(account.id));
+    payload["token"] = token;
+    payload["token_visible_once"] = true;
+    return support_.build_json_response(201, payload,
+                                        {{"Cache-Control", "no-store"}});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(
+        400,
+        json{{"status", "service_account_failed"}, {"message", error.what()}},
+        {});
+  }
+}
+
+HttpResponse AuthHttpService::HandleServiceAccountItem(
+    const std::string &db_path, const HttpRequest &request,
+    const std::string &account_path) const {
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    if (!support_.require_controller_admin_user(store, request).has_value())
+      return support_.build_json_response(403, json{{"status", "forbidden"}},
+                                          {});
+    const auto slash = account_path.find('/');
+    const auto id = account_path.substr(0, slash);
+    const auto action =
+        slash == std::string::npos ? "" : account_path.substr(slash + 1);
+    if (id.empty() || !store.LoadServiceAccountById(id).has_value())
+      return support_.build_json_response(404, json{{"status", "not_found"}},
+                                          {});
+    const auto now = support_.utc_now_sql_timestamp();
+    if (request.method == "POST" && action == "rotate") {
+      const auto token = NewServiceAccountToken();
+      if (!store.RotateServiceAccount(id, naim::ComputeSha256Hex(token), now))
+        return support_.build_json_response(
+            409, json{{"status", "service_account_revoked"}}, {});
+      auto payload = ServiceAccountPayload(*store.LoadServiceAccountById(id));
+      payload["token"] = token;
+      payload["token_visible_once"] = true;
+      return support_.build_json_response(200, payload,
+                                          {{"Cache-Control", "no-store"}});
+    }
+    if (request.method == "DELETE" && action.empty()) {
+      if (!store.RevokeServiceAccount(id, now))
+        return support_.build_json_response(
+            409, json{{"status", "service_account_revoked"}}, {});
+      return support_.build_json_response(
+          200, ServiceAccountPayload(*store.LoadServiceAccountById(id)), {});
+    }
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(
+        400,
+        json{{"status", "service_account_failed"}, {"message", error.what()}},
+        {});
+  }
+}
+
+HttpResponse AuthHttpService::HandleState(const std::string &db_path,
+                                          const HttpRequest &request) const {
   if (request.method != "GET") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     naim::ControllerStore store(db_path);
@@ -201,24 +353,24 @@ HttpResponse AuthHttpService::HandleState(
             {"service", "naim-controller"},
             {"setup_required", store.LoadUserCount() == 0},
             {"authenticated", session.has_value()},
-            {"user",
-             session.has_value() ? support_.build_user_payload(session->first)
-                                 : json(nullptr)},
+            {"user", session.has_value()
+                         ? support_.build_user_payload(session->first)
+                         : json(nullptr)},
             {"rp_id", support_.resolve_webauthn_rp_id(request)},
             {"origin", support_.resolve_webauthn_origin(request)},
         },
         {});
-  } catch (const std::exception& error) {
+  } catch (const std::exception &error) {
     return support_.build_json_response(
         500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
   }
 }
 
-HttpResponse AuthHttpService::HandleMe(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse AuthHttpService::HandleMe(const std::string &db_path,
+                                       const HttpRequest &request) const {
   if (request.method != "GET") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     naim::ControllerStore store(db_path);
@@ -234,31 +386,33 @@ HttpResponse AuthHttpService::HandleMe(
     }
     return support_.build_json_response(
         200, json{{"user", support_.build_user_payload(session->first)}}, {});
-  } catch (const std::exception& error) {
+  } catch (const std::exception &error) {
     return support_.build_json_response(
         500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
   }
 }
 
-HttpResponse AuthHttpService::HandleLogout(const HttpRequest& request) const {
+HttpResponse AuthHttpService::HandleLogout(const HttpRequest &request) const {
   if (request.method != "POST") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   return support_.build_json_response(
-      200,
-      json{{"status", "logged_out"}},
+      200, json{{"status", "logged_out"}},
       {{"Set-Cookie", support_.clear_session_cookie_header(request)}});
 }
 
-HttpResponse AuthHttpService::HandleBootstrapBegin(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleBootstrapBegin(const std::string &db_path,
+                                      const HttpRequest &request) const {
   if (request.method != "POST") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     const json body = ParseJsonBody(request);
-    const std::string username = support_.trim(body.value("username", std::string{}));
+    const std::string username =
+        support_.trim(body.value("username", std::string{}));
     const std::string password = body.value("password", std::string{});
     if (username.empty() || password.empty()) {
       return support_.build_json_response(
@@ -272,8 +426,10 @@ HttpResponse AuthHttpService::HandleBootstrapBegin(
     if (store.LoadUserCount() != 0) {
       return support_.build_json_response(
           409,
-          json{{"status", "conflict"},
-               {"message", "bootstrap is only available before the first user is created"}},
+          json{
+              {"status", "conflict"},
+              {"message",
+               "bootstrap is only available before the first user is created"}},
           {});
     }
     const std::string flow_id = naim::RandomTokenBase64(24);
@@ -297,27 +453,26 @@ HttpResponse AuthHttpService::HandleBootstrapBegin(
              {"userName", username},
              {"challenge", challenge}});
     support_.save_pending_webauthn_flow(flow);
-    return support_.build_json_response(
-        200,
-        json{{"flow_id", flow_id},
-             {"expires_at", flow.expires_at},
-             {"options", options}},
-        {});
-  } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_json_response(200,
+                                        json{{"flow_id", flow_id},
+                                             {"expires_at", flow.expires_at},
+                                             {"options", options}},
+                                        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
 }
 
-HttpResponse AuthHttpService::HandleBootstrapFinish(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleBootstrapFinish(const std::string &db_path,
+                                       const HttpRequest &request) const {
   if (request.method != "POST") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     const json body = ParseJsonBody(request);
@@ -339,11 +494,10 @@ HttpResponse AuthHttpService::HandleBootstrapFinish(
           {});
     }
     const json verification = support_.run_webauthn_helper(
-        "verify-registration",
-        json{{"response", body.at("response")},
-             {"expectedChallenge", flow->challenge},
-             {"expectedOrigin", flow->origin},
-             {"expectedRPID", flow->rp_id}});
+        "verify-registration", json{{"response", body.at("response")},
+                                    {"expectedChallenge", flow->challenge},
+                                    {"expectedOrigin", flow->origin},
+                                    {"expectedRPID", flow->rp_id}});
     if (!verification.value("verified", false)) {
       return support_.build_json_response(
           403,
@@ -371,28 +525,29 @@ HttpResponse AuthHttpService::HandleBootstrapFinish(
         support_.create_controller_session(store, user.id, "web", "");
     support_.erase_pending_webauthn_flow(flow_id);
     return support_.build_json_response(
-        200,
-        json{{"user", support_.build_user_payload(user)}},
-        {{"Set-Cookie", support_.session_cookie_header(session_token, request)}});
-  } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+        200, json{{"user", support_.build_user_payload(user)}},
+        {{"Set-Cookie",
+          support_.session_cookie_header(session_token, request)}});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
 }
 
-HttpResponse AuthHttpService::HandleLoginBegin(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleLoginBegin(const std::string &db_path,
+                                  const HttpRequest &request) const {
   if (request.method != "POST") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     const json body = ParseJsonBody(request);
-    const std::string username = support_.trim(body.value("username", std::string{}));
+    const std::string username =
+        support_.trim(body.value("username", std::string{}));
     if (username.empty()) {
       return support_.build_json_response(
           400,
@@ -404,7 +559,8 @@ HttpResponse AuthHttpService::HandleLoginBegin(
     const auto user = store.LoadUserByUsername(username);
     if (!user.has_value()) {
       return support_.build_json_response(
-          404, json{{"status", "not_found"}, {"message", "user not found"}}, {});
+          404, json{{"status", "not_found"}, {"message", "user not found"}},
+          {});
     }
     const auto credentials = store.LoadWebAuthnCredentialsForUser(user->id);
     if (credentials.empty()) {
@@ -415,7 +571,7 @@ HttpResponse AuthHttpService::HandleLoginBegin(
           {});
     }
     json allow_credentials = json::array();
-    for (const auto& credential : credentials) {
+    for (const auto &credential : credentials) {
       json transports = json::array();
       try {
         transports = credential.transports_json.empty()
@@ -447,23 +603,23 @@ HttpResponse AuthHttpService::HandleLoginBegin(
              {"challenge", challenge},
              {"allowCredentials", allow_credentials}});
     support_.save_pending_webauthn_flow(flow);
-    return support_.build_json_response(
-        200,
-        json{{"flow_id", flow_id},
-             {"expires_at", flow.expires_at},
-             {"options", options}},
-        {});
-  } catch (const std::exception& error) {
+    return support_.build_json_response(200,
+                                        json{{"flow_id", flow_id},
+                                             {"expires_at", flow.expires_at},
+                                             {"options", options}},
+                                        {});
+  } catch (const std::exception &error) {
     return support_.build_json_response(
         500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
   }
 }
 
-HttpResponse AuthHttpService::HandleLoginFinish(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleLoginFinish(const std::string &db_path,
+                                   const HttpRequest &request) const {
   if (request.method != "POST") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     const json body = ParseJsonBody(request);
@@ -508,10 +664,9 @@ HttpResponse AuthHttpService::HandleLoginFinish(
                  {"id", credential->credential_id},
                  {"publicKey", credential->public_key},
                  {"counter", credential->counter},
-                 {"transports",
-                  credential->transports_json.empty()
-                      ? json::array()
-                      : json::parse(credential->transports_json)},
+                 {"transports", credential->transports_json.empty()
+                                    ? json::array()
+                                    : json::parse(credential->transports_json)},
              }},
         });
     if (!verification.value("verified", false)) {
@@ -530,30 +685,31 @@ HttpResponse AuthHttpService::HandleLoginFinish(
     const auto user = store.LoadUserById(flow->user_id);
     if (!user.has_value()) {
       return support_.build_json_response(
-          404, json{{"status", "not_found"}, {"message", "user not found"}}, {});
+          404, json{{"status", "not_found"}, {"message", "user not found"}},
+          {});
     }
     const std::string session_token =
         support_.create_controller_session(store, user->id, "web", "");
     support_.erase_pending_webauthn_flow(flow_id);
     return support_.build_json_response(
-        200,
-        json{{"user", support_.build_user_payload(*user)}},
-        {{"Set-Cookie", support_.session_cookie_header(session_token, request)}});
-  } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+        200, json{{"user", support_.build_user_payload(*user)}},
+        {{"Set-Cookie",
+          support_.session_cookie_header(session_token, request)}});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
 }
 
-HttpResponse AuthHttpService::HandleInviteLookup(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleInviteLookup(const std::string &db_path,
+                                    const HttpRequest &request) const {
   if (request.method != "GET") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     const std::string token =
@@ -570,29 +726,31 @@ HttpResponse AuthHttpService::HandleInviteLookup(
              {"invite",
               valid ? support_.build_invite_payload(*invite) : json(nullptr)}},
         {});
-  } catch (const std::exception& error) {
+  } catch (const std::exception &error) {
     return support_.build_json_response(
         500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
   }
 }
 
-HttpResponse AuthHttpService::HandleRegisterBegin(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleRegisterBegin(const std::string &db_path,
+                                     const HttpRequest &request) const {
   if (request.method != "POST") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     const json body = ParseJsonBody(request);
     const std::string invite_token = body.value("invite_token", std::string{});
-    const std::string username = support_.trim(body.value("username", std::string{}));
+    const std::string username =
+        support_.trim(body.value("username", std::string{}));
     const std::string password = body.value("password", std::string{});
     if (invite_token.empty() || username.empty() || password.empty()) {
       return support_.build_json_response(
           400,
-          json{{"status", "bad_request"},
-               {"message",
-                "invite_token, username, and password are required"}},
+          json{
+              {"status", "bad_request"},
+              {"message", "invite_token, username, and password are required"}},
           {});
     }
     naim::ControllerStore store(db_path);
@@ -636,23 +794,23 @@ HttpResponse AuthHttpService::HandleRegisterBegin(
              {"userName", username},
              {"challenge", challenge}});
     support_.save_pending_webauthn_flow(flow);
-    return support_.build_json_response(
-        200,
-        json{{"flow_id", flow_id},
-             {"expires_at", flow.expires_at},
-             {"options", options}},
-        {});
-  } catch (const std::exception& error) {
+    return support_.build_json_response(200,
+                                        json{{"flow_id", flow_id},
+                                             {"expires_at", flow.expires_at},
+                                             {"options", options}},
+                                        {});
+  } catch (const std::exception &error) {
     return support_.build_json_response(
         500, json{{"status", "internal_error"}, {"message", error.what()}}, {});
   }
 }
 
-HttpResponse AuthHttpService::HandleRegisterFinish(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleRegisterFinish(const std::string &db_path,
+                                      const HttpRequest &request) const {
   if (request.method != "POST") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     const json body = ParseJsonBody(request);
@@ -674,11 +832,10 @@ HttpResponse AuthHttpService::HandleRegisterFinish(
           {});
     }
     const json verification = support_.run_webauthn_helper(
-        "verify-registration",
-        json{{"response", body.at("response")},
-             {"expectedChallenge", flow->challenge},
-             {"expectedOrigin", flow->origin},
-             {"expectedRPID", flow->rp_id}});
+        "verify-registration", json{{"response", body.at("response")},
+                                    {"expectedChallenge", flow->challenge},
+                                    {"expectedOrigin", flow->origin},
+                                    {"expectedRPID", flow->rp_id}});
     if (!verification.value("verified", false)) {
       return support_.build_json_response(
           403,
@@ -706,22 +863,20 @@ HttpResponse AuthHttpService::HandleRegisterFinish(
         support_.create_controller_session(store, user.id, "web", "");
     support_.erase_pending_webauthn_flow(flow_id);
     return support_.build_json_response(
-        200,
-        json{{"user", support_.build_user_payload(user)}},
-        {{"Set-Cookie", support_.session_cookie_header(session_token, request)}});
-  } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+        200, json{{"user", support_.build_user_payload(user)}},
+        {{"Set-Cookie",
+          support_.session_cookie_header(session_token, request)}});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
 }
 
-HttpResponse AuthHttpService::HandleInvites(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse AuthHttpService::HandleInvites(const std::string &db_path,
+                                            const HttpRequest &request) const {
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
@@ -735,7 +890,7 @@ HttpResponse AuthHttpService::HandleInvites(
     }
     if (request.method == "GET") {
       json items = json::array();
-      for (const auto& invite : store.LoadActiveRegistrationInvites()) {
+      for (const auto &invite : store.LoadActiveRegistrationInvites()) {
         json item = support_.build_invite_payload(invite);
         item["registration_url"] =
             support_.build_registration_url(request, invite.token);
@@ -747,30 +902,30 @@ HttpResponse AuthHttpService::HandleInvites(
       const std::string token =
           support_.sanitize_token_for_path(naim::RandomTokenBase64(18));
       const auto invite = store.CreateRegistrationInvite(
-          admin->id,
-          token,
+          admin->id, token,
           support_.sql_timestamp_after_seconds(InviteLifetimeSeconds()));
       json item = support_.build_invite_payload(invite);
       item["registration_url"] =
           support_.build_registration_url(request, invite.token);
       return support_.build_json_response(200, json{{"invite", item}}, {});
     }
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
-  } catch (const std::exception& error) {
     return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+        405, json{{"status", "method_not_allowed"}}, {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
 }
 
-HttpResponse AuthHttpService::HandleInviteDelete(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleInviteDelete(const std::string &db_path,
+                                    const HttpRequest &request) const {
   if (request.method != "DELETE") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     naim::ControllerStore store(db_path);
@@ -787,21 +942,19 @@ HttpResponse AuthHttpService::HandleInviteDelete(
         request.path.substr(std::string("/api/v1/auth/invites/").size()));
     const bool revoked = store.RevokeRegistrationInvite(
         invite_id, support_.utc_now_sql_timestamp());
-    return support_.build_json_response(
-        revoked ? 200 : 404, json{{"revoked", revoked}}, {});
-  } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_json_response(revoked ? 200 : 404,
+                                        json{{"revoked", revoked}}, {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
 }
 
-HttpResponse AuthHttpService::HandleSshKeys(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse AuthHttpService::HandleSshKeys(const std::string &db_path,
+                                            const HttpRequest &request) const {
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
@@ -816,7 +969,7 @@ HttpResponse AuthHttpService::HandleSshKeys(
     }
     if (request.method == "GET") {
       json items = json::array();
-      for (const auto& key : store.LoadActiveUserSshKeys(session->first.id)) {
+      for (const auto &key : store.LoadActiveUserSshKeys(session->first.id)) {
         items.push_back(support_.build_ssh_key_payload(key));
       }
       return support_.build_json_response(200, json{{"items", items}}, {});
@@ -847,28 +1000,28 @@ HttpResponse AuthHttpService::HandleSshKeys(
           session->first.id, ssh_key.fingerprint);
       return support_.build_json_response(
           200,
-          json{{"ssh_key",
-                created.has_value()
-                    ? support_.build_ssh_key_payload(*created)
-                    : support_.build_ssh_key_payload(ssh_key)}},
+          json{{"ssh_key", created.has_value()
+                               ? support_.build_ssh_key_payload(*created)
+                               : support_.build_ssh_key_payload(ssh_key)}},
           {});
     }
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
-  } catch (const std::exception& error) {
     return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+        405, json{{"status", "method_not_allowed"}}, {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
 }
 
-HttpResponse AuthHttpService::HandleSshKeyDelete(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleSshKeyDelete(const std::string &db_path,
+                                    const HttpRequest &request) const {
   if (request.method != "DELETE") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     naim::ControllerStore store(db_path);
@@ -887,34 +1040,33 @@ HttpResponse AuthHttpService::HandleSshKeyDelete(
     const auto ssh_key = store.LoadActiveUserSshKeyById(ssh_key_id);
     if (!ssh_key.has_value() || ssh_key->user_id != session->first.id) {
       return support_.build_json_response(
-          404,
-          json{{"status", "not_found"}, {"message", "SSH key not found"}},
+          404, json{{"status", "not_found"}, {"message", "SSH key not found"}},
           {});
     }
     const bool revoked =
         store.RevokeUserSshKey(ssh_key_id, support_.utc_now_sql_timestamp());
-    return support_.build_json_response(
-        revoked ? 200 : 404, json{{"revoked", revoked}}, {});
-  } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_json_response(revoked ? 200 : 404,
+                                        json{{"revoked", revoked}}, {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
 }
 
-HttpResponse AuthHttpService::HandleUserStorage(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleUserStorage(const std::string &db_path,
+                                   const HttpRequest &request) const {
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
     if (!support_.require_controller_admin_user(store, request).has_value()) {
       return support_.build_json_response(
           401,
-          json{{"status", "unauthorized"}, {"message", "admin authentication required"}},
+          json{{"status", "unauthorized"},
+               {"message", "admin authentication required"}},
           {});
     }
     if (request.method == "GET") {
@@ -924,20 +1076,25 @@ HttpResponse AuthHttpService::HandleUserStorage(
         search = it->second;
       }
       const bool include_revoked =
-          request.query_params.find("include_revoked") != request.query_params.end() &&
+          request.query_params.find("include_revoked") !=
+              request.query_params.end() &&
           request.query_params.at("include_revoked") == "true";
       json items = json::array();
-      for (const auto& user : store.LoadSecuredConnectionUsers(search, include_revoked)) {
+      for (const auto &user :
+           store.LoadSecuredConnectionUsers(search, include_revoked)) {
         items.push_back(BuildSecuredConnectionUserPayload(user));
       }
-      return support_.build_json_response(200, json{{"items", std::move(items)}}, {});
+      return support_.build_json_response(
+          200, json{{"items", std::move(items)}}, {});
     }
     if (request.method != "POST") {
-      return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+      return support_.build_json_response(
+          405, json{{"status", "method_not_allowed"}}, {});
     }
     const json body = ParseJsonBody(request);
     naim::SecuredConnectionUserRecord user;
-    user.id = "scu_" + support_.sanitize_token_for_path(naim::RandomTokenBase64(18));
+    user.id =
+        "scu_" + support_.sanitize_token_for_path(naim::RandomTokenBase64(18));
     user.name = support_.trim(body.value("name", std::string{}));
     user.public_key = support_.trim(body.value("public_key", std::string{}));
     if (user.name.empty() || user.public_key.empty()) {
@@ -947,7 +1104,8 @@ HttpResponse AuthHttpService::HandleUserStorage(
                {"message", "name and public_key are required"}},
           {});
     }
-    user.fingerprint = support_.compute_ssh_public_key_fingerprint(user.public_key);
+    user.fingerprint =
+        support_.compute_ssh_public_key_fingerprint(user.public_key);
     user.search_text = BuildSecuredUserSearchText(user);
     store.UpsertSecuredConnectionUser(user);
     const auto saved = store.LoadActiveSecuredConnectionUser(user.id);
@@ -955,43 +1113,49 @@ HttpResponse AuthHttpService::HandleUserStorage(
         201,
         json{{"item", BuildSecuredConnectionUserPayload(saved.value_or(user))}},
         {});
-  } catch (const std::invalid_argument& error) {
-    return support_.build_json_response(
-        400,
-        json{{"status", "bad_request"}, {"message", error.what()}, {"path", request.path}},
-        {});
-  } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"}, {"message", error.what()}, {"path", request.path}},
-        {});
+  } catch (const std::invalid_argument &error) {
+    return support_.build_json_response(400,
+                                        json{{"status", "bad_request"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
 }
 
-HttpResponse AuthHttpService::HandleUserStorageItem(
-    const std::string& db_path,
-    const HttpRequest& request,
-    const std::string& user_id) const {
+HttpResponse
+AuthHttpService::HandleUserStorageItem(const std::string &db_path,
+                                       const HttpRequest &request,
+                                       const std::string &user_id) const {
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
     if (!support_.require_controller_admin_user(store, request).has_value()) {
       return support_.build_json_response(
           401,
-          json{{"status", "unauthorized"}, {"message", "admin authentication required"}},
+          json{{"status", "unauthorized"},
+               {"message", "admin authentication required"}},
           {});
     }
     const auto current = store.LoadActiveSecuredConnectionUser(user_id);
     if (!current.has_value()) {
       return support_.build_json_response(
-          404, json{{"status", "not_found"}, {"message", "user not found"}}, {});
+          404, json{{"status", "not_found"}, {"message", "user not found"}},
+          {});
     }
     if (request.method == "DELETE") {
-      store.RevokeSecuredConnectionUser(user_id, support_.utc_now_sql_timestamp());
+      store.RevokeSecuredConnectionUser(user_id,
+                                        support_.utc_now_sql_timestamp());
       return support_.build_json_response(200, json{{"status", "revoked"}}, {});
     }
     if (request.method != "PATCH") {
-      return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+      return support_.build_json_response(
+          405, json{{"status", "method_not_allowed"}}, {});
     }
     const json body = ParseJsonBody(request);
     naim::SecuredConnectionUserRecord next = *current;
@@ -1000,7 +1164,8 @@ HttpResponse AuthHttpService::HandleUserStorageItem(
     }
     if (body.contains("public_key")) {
       next.public_key = support_.trim(body.value("public_key", std::string{}));
-      next.fingerprint = support_.compute_ssh_public_key_fingerprint(next.public_key);
+      next.fingerprint =
+          support_.compute_ssh_public_key_fingerprint(next.public_key);
     }
     if (next.name.empty() || next.public_key.empty()) {
       return support_.build_json_response(
@@ -1016,24 +1181,27 @@ HttpResponse AuthHttpService::HandleUserStorageItem(
         200,
         json{{"item", BuildSecuredConnectionUserPayload(saved.value_or(next))}},
         {});
-  } catch (const std::invalid_argument& error) {
-    return support_.build_json_response(
-        400,
-        json{{"status", "bad_request"}, {"message", error.what()}, {"path", request.path}},
-        {});
-  } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"}, {"message", error.what()}, {"path", request.path}},
-        {});
+  } catch (const std::invalid_argument &error) {
+    return support_.build_json_response(400,
+                                        json{{"status", "bad_request"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
 }
 
-HttpResponse AuthHttpService::HandleUserStorageAuthLog(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleUserStorageAuthLog(const std::string &db_path,
+                                          const HttpRequest &request) const {
   if (request.method != "GET") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     naim::ControllerStore store(db_path);
@@ -1041,7 +1209,8 @@ HttpResponse AuthHttpService::HandleUserStorageAuthLog(
     if (!support_.require_controller_admin_user(store, request).has_value()) {
       return support_.build_json_response(
           401,
-          json{{"status", "unauthorized"}, {"message", "admin authentication required"}},
+          json{{"status", "unauthorized"},
+               {"message", "admin authentication required"}},
           {});
     }
     std::optional<std::string> plane_name;
@@ -1060,36 +1229,41 @@ HttpResponse AuthHttpService::HandleUserStorageAuthLog(
       limit = std::stoi(it->second);
     }
     json items = json::array();
-    for (const auto& log : store.LoadSecuredConnectionAuthLog(plane_name, user_id, limit)) {
+    for (const auto &log :
+         store.LoadSecuredConnectionAuthLog(plane_name, user_id, limit)) {
       items.push_back(BuildSecuredConnectionAuthLogPayload(log));
     }
-    return support_.build_json_response(200, json{{"items", std::move(items)}}, {});
-  } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"}, {"message", error.what()}, {"path", request.path}},
-        {});
+    return support_.build_json_response(200, json{{"items", std::move(items)}},
+                                        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
 }
 
-HttpResponse AuthHttpService::HandleSshChallenge(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleSshChallenge(const std::string &db_path,
+                                    const HttpRequest &request) const {
   if (request.method != "POST") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     const json body = ParseJsonBody(request);
     const std::string username = support_.trim(
         body.value("username", body.value("name", std::string{})));
-    const std::string plane_name = support_.trim(body.value("plane_name", std::string{}));
-    const std::string fingerprint = support_.trim(body.value("fingerprint", std::string{}));
+    const std::string plane_name =
+        support_.trim(body.value("plane_name", std::string{}));
+    const std::string fingerprint =
+        support_.trim(body.value("fingerprint", std::string{}));
     if (plane_name.empty() || fingerprint.empty()) {
       return support_.build_json_response(
           400,
           json{{"status", "bad_request"},
-               {"message",
-                "plane_name and fingerprint are required"}},
+               {"message", "plane_name and fingerprint are required"}},
           {});
     }
     naim::ControllerStore store(db_path);
@@ -1123,7 +1297,8 @@ HttpResponse AuthHttpService::HandleSshChallenge(
         return support_.build_json_response(
             403,
             json{{"status", "forbidden"},
-                 {"message", "secured connection authentication requires HTTPS/TLS"}},
+                 {"message",
+                  "secured connection authentication requires HTTPS/TLS"}},
             {});
       }
       const auto secured_user =
@@ -1145,10 +1320,12 @@ HttpResponse AuthHttpService::HandleSshChallenge(
         return support_.build_json_response(
             404,
             json{{"status", "not_found"},
-                 {"message", "secured connection user or fingerprint not found"}},
+                 {"message",
+                  "secured connection user or fingerprint not found"}},
             {});
       }
-      if (!ContainsString(desired_state->secured_connection->user_ids, secured_user->id)) {
+      if (!ContainsString(desired_state->secured_connection->user_ids,
+                          secured_user->id)) {
         store.InsertSecuredConnectionAuthLog({
             0,
             plane_name,
@@ -1179,9 +1356,7 @@ HttpResponse AuthHttpService::HandleSshChallenge(
       challenge.expires_at =
           support_.sql_timestamp_after_seconds(SshChallengeLifetimeSeconds());
       challenge.message = support_.build_ssh_challenge_message(
-          challenge.username,
-          challenge.plane_name,
-          challenge.challenge_token,
+          challenge.username, challenge.plane_name, challenge.challenge_token,
           challenge.expires_at);
       support_.save_pending_ssh_challenge(challenge);
       store.InsertSecuredConnectionAuthLog({
@@ -1208,7 +1383,8 @@ HttpResponse AuthHttpService::HandleSshChallenge(
     const auto user = store.LoadUserByUsername(username);
     if (!user.has_value()) {
       return support_.build_json_response(
-          404, json{{"status", "not_found"}, {"message", "user not found"}}, {});
+          404, json{{"status", "not_found"}, {"message", "user not found"}},
+          {});
     }
     const auto ssh_key =
         store.LoadActiveUserSshKeyByFingerprint(user->id, fingerprint);
@@ -1230,9 +1406,7 @@ HttpResponse AuthHttpService::HandleSshChallenge(
     challenge.expires_at =
         support_.sql_timestamp_after_seconds(SshChallengeLifetimeSeconds());
     challenge.message = support_.build_ssh_challenge_message(
-        challenge.username,
-        challenge.plane_name,
-        challenge.challenge_token,
+        challenge.username, challenge.plane_name, challenge.challenge_token,
         challenge.expires_at);
     support_.save_pending_ssh_challenge(challenge);
     return support_.build_json_response(
@@ -1242,21 +1416,21 @@ HttpResponse AuthHttpService::HandleSshChallenge(
              {"expires_at", FormatAuthApiUtcTimestamp(challenge.expires_at)},
              {"message", challenge.message}},
         {});
-  } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
 }
 
-HttpResponse AuthHttpService::HandleSshVerify(
-    const std::string& db_path,
-    const HttpRequest& request) const {
+HttpResponse
+AuthHttpService::HandleSshVerify(const std::string &db_path,
+                                 const HttpRequest &request) const {
   if (request.method != "POST") {
-    return support_.build_json_response(405, json{{"status", "method_not_allowed"}}, {});
+    return support_.build_json_response(
+        405, json{{"status", "method_not_allowed"}}, {});
   }
   try {
     const json body = ParseJsonBody(request);
@@ -1302,7 +1476,8 @@ HttpResponse AuthHttpService::HandleSshVerify(
         return support_.build_json_response(
             403,
             json{{"status", "forbidden"},
-                 {"message", "secured connection authentication requires HTTPS/TLS"}},
+                 {"message",
+                  "secured connection authentication requires HTTPS/TLS"}},
             {});
       }
       const auto secured_user =
@@ -1328,9 +1503,7 @@ HttpResponse AuthHttpService::HandleSshVerify(
             {});
       }
       if (!support_.verify_ssh_detached_signature(
-              challenge->username,
-              secured_user->public_key,
-              challenge->message,
+              challenge->username, secured_user->public_key, challenge->message,
               signature)) {
         store.InsertSecuredConnectionAuthLog({
             0,
@@ -1400,12 +1573,11 @@ HttpResponse AuthHttpService::HandleSshVerify(
     const auto ssh_key = store.LoadActiveUserSshKeyById(challenge->ssh_key_id);
     if (!ssh_key.has_value()) {
       return support_.build_json_response(
-          404, json{{"status", "not_found"}, {"message", "SSH key not found"}}, {});
+          404, json{{"status", "not_found"}, {"message", "SSH key not found"}},
+          {});
     }
     if (!support_.verify_ssh_detached_signature(
-            challenge->username,
-            ssh_key->public_key,
-            challenge->message,
+            challenge->username, ssh_key->public_key, challenge->message,
             signature)) {
       return support_.build_json_response(
           403,
@@ -1417,10 +1589,7 @@ HttpResponse AuthHttpService::HandleSshVerify(
     const std::string session_expires_at =
         support_.sql_timestamp_after_seconds(SshSessionLifetimeSeconds());
     const std::string session_token = support_.create_controller_session(
-        store,
-        challenge->user_id,
-        "ssh",
-        challenge->plane_name,
+        store, challenge->user_id, "ssh", challenge->plane_name,
         session_expires_at);
     support_.erase_pending_ssh_challenge(challenge_id);
     json payload{
@@ -1439,23 +1608,18 @@ HttpResponse AuthHttpService::HandleSshVerify(
       headers["Set-Cookie"] =
           support_.session_cookie_header(session_token, request);
     }
-    return support_.build_json_response(
-        200,
-        payload,
-        headers);
-  } catch (const std::invalid_argument& error) {
-    return support_.build_json_response(
-        400,
-        json{{"status", "bad_request"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
-  } catch (const std::exception& error) {
-    return support_.build_json_response(
-        500,
-        json{{"status", "internal_error"},
-             {"message", error.what()},
-             {"path", request.path}},
-        {});
+    return support_.build_json_response(200, payload, headers);
+  } catch (const std::invalid_argument &error) {
+    return support_.build_json_response(400,
+                                        json{{"status", "bad_request"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(500,
+                                        json{{"status", "internal_error"},
+                                             {"message", error.what()},
+                                             {"path", request.path}},
+                                        {});
   }
 }

@@ -5,8 +5,8 @@
 #include <string>
 #include <vector>
 
-#include "naim/state/models.h"
 #include "naim/planning/scheduling_policy.h"
+#include "naim/state/models.h"
 
 namespace naim {
 
@@ -294,6 +294,20 @@ struct AuthSessionRecord {
   std::string last_used_at;
 };
 
+struct ServiceAccountRecord {
+  std::string id;
+  std::string name;
+  std::string token_hash;
+  int owner_user_id = 0;
+  std::string plane_name;
+  std::string scopes_json = "[]";
+  std::string expires_at;
+  std::string created_at;
+  std::string rotated_at;
+  std::string revoked_at;
+  std::string last_used_at;
+};
+
 struct SecuredConnectionUserRecord {
   std::string id;
   std::string name;
@@ -462,321 +476,312 @@ struct InteractionArchiveRecord {
 };
 
 class ControllerStore {
- public:
+public:
   explicit ControllerStore(std::string db_path);
   ~ControllerStore();
 
-  ControllerStore(const ControllerStore&) = delete;
-  ControllerStore& operator=(const ControllerStore&) = delete;
+  ControllerStore(const ControllerStore &) = delete;
+  ControllerStore &operator=(const ControllerStore &) = delete;
 
   void Initialize();
-  void ReplaceDesiredState(const DesiredState& state, int generation);
-  void ReplaceDesiredState(
-      const DesiredState& state,
-      int generation,
-      int rebalance_iteration);
-  void ReplaceDesiredState(const DesiredState& state);
+  void ReplaceDesiredState(const DesiredState &state, int generation);
+  void ReplaceDesiredState(const DesiredState &state, int generation,
+                           int rebalance_iteration);
+  void ReplaceDesiredState(const DesiredState &state);
   std::optional<DesiredState> LoadDesiredState() const;
-  std::optional<DesiredState> LoadDesiredState(const std::string& plane_name) const;
+  std::optional<DesiredState>
+  LoadDesiredState(const std::string &plane_name) const;
   std::vector<DesiredState> LoadDesiredStates() const;
   std::optional<int> LoadDesiredGeneration() const;
-  std::optional<int> LoadDesiredGeneration(const std::string& plane_name) const;
+  std::optional<int> LoadDesiredGeneration(const std::string &plane_name) const;
   std::optional<int> LoadRebalanceIteration() const;
-  std::optional<int> LoadRebalanceIteration(const std::string& plane_name) const;
+  std::optional<int>
+  LoadRebalanceIteration(const std::string &plane_name) const;
   std::vector<PlaneRecord> LoadPlanes() const;
-  std::optional<PlaneRecord> LoadPlane(const std::string& plane_name) const;
-  void DeletePlane(const std::string& plane_name);
-  void UpsertRegisteredHost(const RegisteredHostRecord& host);
-  bool ConsumeHostSessionNonce(
-      const std::string& node_name,
-      const std::string& nonce,
-      const std::string& expires_at);
-  std::optional<RegisteredHostRecord> LoadRegisteredHost(const std::string& node_name) const;
+  std::optional<PlaneRecord> LoadPlane(const std::string &plane_name) const;
+  void DeletePlane(const std::string &plane_name);
+  void UpsertRegisteredHost(const RegisteredHostRecord &host);
+  bool ConsumeHostSessionNonce(const std::string &node_name,
+                               const std::string &nonce,
+                               const std::string &expires_at);
+  std::optional<RegisteredHostRecord>
+  LoadRegisteredHost(const std::string &node_name) const;
   std::vector<RegisteredHostRecord> LoadRegisteredHosts(
-      const std::optional<std::string>& node_name = std::nullopt) const;
-  void UpsertHostPeerLink(const HostPeerLinkRecord& link);
-  int DeleteStaleHostPeerLinks(const std::string& cutoff_timestamp);
+      const std::optional<std::string> &node_name = std::nullopt) const;
+  void UpsertHostPeerLink(const HostPeerLinkRecord &link);
+  int DeleteStaleHostPeerLinks(const std::string &cutoff_timestamp);
   std::vector<HostPeerLinkRecord> LoadHostPeerLinks(
-      const std::optional<std::string>& observer_node_name = std::nullopt,
-      const std::optional<std::string>& peer_node_name = std::nullopt) const;
-  void InsertFileTransferTicket(const FileTransferTicketRecord& ticket);
-  std::optional<FileTransferTicketRecord> LoadFileTransferTicket(
-      const std::string& ticket_id) const;
-  bool MarkFileTransferTicketValidated(
-      const std::string& ticket_id,
-      const std::string& validated_at);
-  void InsertFileUploadTicket(const FileUploadTicketRecord& ticket);
-  std::optional<FileUploadTicketRecord> LoadFileUploadTicket(
-      const std::string& ticket_id) const;
-  bool MarkFileUploadTicketValidated(
-      const std::string& ticket_id,
-      const std::string& validated_at);
+      const std::optional<std::string> &observer_node_name = std::nullopt,
+      const std::optional<std::string> &peer_node_name = std::nullopt) const;
+  void InsertFileTransferTicket(const FileTransferTicketRecord &ticket);
+  std::optional<FileTransferTicketRecord>
+  LoadFileTransferTicket(const std::string &ticket_id) const;
+  bool MarkFileTransferTicketValidated(const std::string &ticket_id,
+                                       const std::string &validated_at);
+  void InsertFileUploadTicket(const FileUploadTicketRecord &ticket);
+  std::optional<FileUploadTicketRecord>
+  LoadFileUploadTicket(const std::string &ticket_id) const;
+  bool MarkFileUploadTicketValidated(const std::string &ticket_id,
+                                     const std::string &validated_at);
   int LoadUserCount() const;
   std::optional<UserRecord> LoadUserById(int user_id) const;
-  std::optional<UserRecord> LoadUserByUsername(const std::string& username) const;
+  std::optional<UserRecord>
+  LoadUserByUsername(const std::string &username) const;
   std::vector<UserRecord> LoadUsers() const;
-  UserRecord CreateBootstrapAdmin(
-      const std::string& username,
-      const std::string& password_hash);
-  UserRecord CreateInvitedUser(
-      const std::string& invite_token,
-      const std::string& username,
-      const std::string& password_hash);
-  void UpdateUserLastLoginAt(int user_id, const std::string& last_login_at);
-  void InsertWebAuthnCredential(const WebAuthnCredentialRecord& credential);
-  void UpdateWebAuthnCredentialCounter(
-      const std::string& credential_id,
-      std::uint32_t counter,
-      const std::string& last_used_at);
-  std::vector<WebAuthnCredentialRecord> LoadWebAuthnCredentialsForUser(int user_id) const;
-  std::optional<WebAuthnCredentialRecord> LoadWebAuthnCredentialById(
-      const std::string& credential_id) const;
-  RegistrationInviteRecord CreateRegistrationInvite(
-      int created_by_user_id,
-      const std::string& token,
-      const std::string& expires_at);
-  std::optional<RegistrationInviteRecord> LoadRegistrationInviteByToken(
-      const std::string& token) const;
+  UserRecord CreateBootstrapAdmin(const std::string &username,
+                                  const std::string &password_hash);
+  UserRecord CreateInvitedUser(const std::string &invite_token,
+                               const std::string &username,
+                               const std::string &password_hash);
+  void UpdateUserLastLoginAt(int user_id, const std::string &last_login_at);
+  void InsertWebAuthnCredential(const WebAuthnCredentialRecord &credential);
+  void UpdateWebAuthnCredentialCounter(const std::string &credential_id,
+                                       std::uint32_t counter,
+                                       const std::string &last_used_at);
+  std::vector<WebAuthnCredentialRecord>
+  LoadWebAuthnCredentialsForUser(int user_id) const;
+  std::optional<WebAuthnCredentialRecord>
+  LoadWebAuthnCredentialById(const std::string &credential_id) const;
+  RegistrationInviteRecord
+  CreateRegistrationInvite(int created_by_user_id, const std::string &token,
+                           const std::string &expires_at);
+  std::optional<RegistrationInviteRecord>
+  LoadRegistrationInviteByToken(const std::string &token) const;
   std::vector<RegistrationInviteRecord> LoadActiveRegistrationInvites() const;
-  bool MarkRegistrationInviteUsed(
-      const std::string& token,
-      int used_by_user_id,
-      const std::string& used_at);
-  bool RevokeRegistrationInvite(
-      int invite_id,
-      const std::string& revoked_at);
-  void InsertUserSshKey(const UserSshKeyRecord& ssh_key);
+  bool MarkRegistrationInviteUsed(const std::string &token, int used_by_user_id,
+                                  const std::string &used_at);
+  bool RevokeRegistrationInvite(int invite_id, const std::string &revoked_at);
+  void InsertUserSshKey(const UserSshKeyRecord &ssh_key);
   std::vector<UserSshKeyRecord> LoadActiveUserSshKeys(int user_id) const;
-  std::optional<UserSshKeyRecord> LoadActiveUserSshKeyByFingerprint(
-      int user_id,
-      const std::string& fingerprint) const;
-  std::optional<UserSshKeyRecord> LoadActiveUserSshKeyById(int ssh_key_id) const;
-  bool RevokeUserSshKey(
-      int ssh_key_id,
-      const std::string& revoked_at);
-  void TouchUserSshKey(
-      int ssh_key_id,
-      const std::string& last_used_at);
-  void InsertAuthSession(const AuthSessionRecord& session);
+  std::optional<UserSshKeyRecord>
+  LoadActiveUserSshKeyByFingerprint(int user_id,
+                                    const std::string &fingerprint) const;
+  std::optional<UserSshKeyRecord>
+  LoadActiveUserSshKeyById(int ssh_key_id) const;
+  bool RevokeUserSshKey(int ssh_key_id, const std::string &revoked_at);
+  void TouchUserSshKey(int ssh_key_id, const std::string &last_used_at);
+  void InsertAuthSession(const AuthSessionRecord &session);
   std::optional<AuthSessionRecord> LoadActiveAuthSession(
-      const std::string& token,
-      const std::optional<std::string>& session_kind = std::nullopt,
-      const std::optional<std::string>& plane_name = std::nullopt) const;
-  bool RevokeAuthSession(
-      const std::string& token,
-      const std::string& revoked_at);
-  bool TouchAuthSession(
-      const std::string& token,
-      const std::string& last_used_at);
-  void UpsertSecuredConnectionUser(const SecuredConnectionUserRecord& user);
-  std::optional<SecuredConnectionUserRecord> LoadActiveSecuredConnectionUser(
-      const std::string& user_id) const;
-  std::optional<SecuredConnectionUserRecord> LoadActiveSecuredConnectionUserByNameAndFingerprint(
-      const std::string& name,
-      const std::string& fingerprint) const;
-  std::optional<SecuredConnectionUserRecord> LoadActiveSecuredConnectionUserByFingerprint(
-      const std::string& fingerprint) const;
+      const std::string &token,
+      const std::optional<std::string> &session_kind = std::nullopt,
+      const std::optional<std::string> &plane_name = std::nullopt) const;
+  bool RevokeAuthSession(const std::string &token,
+                         const std::string &revoked_at);
+  bool TouchAuthSession(const std::string &token,
+                        const std::string &last_used_at);
+  void InsertServiceAccount(const ServiceAccountRecord &account);
+  void UpsertServiceAccount(const ServiceAccountRecord &account);
+  std::vector<ServiceAccountRecord>
+  LoadServiceAccounts(bool include_revoked = false) const;
+  std::optional<ServiceAccountRecord>
+  LoadActiveServiceAccountByTokenHash(const std::string &token_hash) const;
+  std::optional<ServiceAccountRecord>
+  LoadServiceAccountById(const std::string &id) const;
+  std::optional<ServiceAccountRecord>
+  LoadServiceAccountByName(const std::string &name) const;
+  bool RotateServiceAccount(const std::string &id,
+                            const std::string &token_hash,
+                            const std::string &rotated_at);
+  bool RevokeServiceAccount(const std::string &id,
+                            const std::string &revoked_at);
+  bool TouchServiceAccount(const std::string &id,
+                           const std::string &last_used_at);
+  void UpsertSecuredConnectionUser(const SecuredConnectionUserRecord &user);
+  std::optional<SecuredConnectionUserRecord>
+  LoadActiveSecuredConnectionUser(const std::string &user_id) const;
+  std::optional<SecuredConnectionUserRecord>
+  LoadActiveSecuredConnectionUserByNameAndFingerprint(
+      const std::string &name, const std::string &fingerprint) const;
+  std::optional<SecuredConnectionUserRecord>
+  LoadActiveSecuredConnectionUserByFingerprint(
+      const std::string &fingerprint) const;
   std::vector<SecuredConnectionUserRecord> LoadSecuredConnectionUsers(
-      const std::optional<std::string>& search = std::nullopt,
+      const std::optional<std::string> &search = std::nullopt,
       bool include_revoked = false) const;
-  bool RevokeSecuredConnectionUser(
-      const std::string& user_id,
-      const std::string& revoked_at);
-  void TouchSecuredConnectionUser(
-      const std::string& user_id,
-      const std::string& last_authorized_at);
-  void InsertSecuredConnectionSession(const SecuredConnectionSessionRecord& session);
-  std::optional<SecuredConnectionSessionRecord> LoadActiveSecuredConnectionSession(
-      const std::string& token,
-      const std::string& plane_name) const;
-  bool TouchSecuredConnectionSession(
-      const std::string& token,
-      const std::string& last_used_at);
-  void InsertSecuredConnectionAuthLog(const SecuredConnectionAuthLogRecord& log);
+  bool RevokeSecuredConnectionUser(const std::string &user_id,
+                                   const std::string &revoked_at);
+  void TouchSecuredConnectionUser(const std::string &user_id,
+                                  const std::string &last_authorized_at);
+  void
+  InsertSecuredConnectionSession(const SecuredConnectionSessionRecord &session);
+  std::optional<SecuredConnectionSessionRecord>
+  LoadActiveSecuredConnectionSession(const std::string &token,
+                                     const std::string &plane_name) const;
+  bool TouchSecuredConnectionSession(const std::string &token,
+                                     const std::string &last_used_at);
+  void
+  InsertSecuredConnectionAuthLog(const SecuredConnectionAuthLogRecord &log);
   std::vector<SecuredConnectionAuthLogRecord> LoadSecuredConnectionAuthLog(
-      const std::optional<std::string>& plane_name = std::nullopt,
-      const std::optional<std::string>& user_id = std::nullopt,
+      const std::optional<std::string> &plane_name = std::nullopt,
+      const std::optional<std::string> &user_id = std::nullopt,
       int limit = 100) const;
-  void UpsertModelLibraryDownloadJob(const ModelLibraryDownloadJobRecord& job);
-  std::optional<ModelLibraryDownloadJobRecord> LoadModelLibraryDownloadJob(
-      const std::string& job_id) const;
+  void UpsertModelLibraryDownloadJob(const ModelLibraryDownloadJobRecord &job);
+  std::optional<ModelLibraryDownloadJobRecord>
+  LoadModelLibraryDownloadJob(const std::string &job_id) const;
   std::vector<ModelLibraryDownloadJobRecord> LoadModelLibraryDownloadJobs(
-      const std::optional<std::string>& status = std::nullopt) const;
-  void UpsertModelTrainingJob(const ModelTrainingJobRecord& job);
-  std::optional<ModelTrainingJobRecord> LoadModelTrainingJob(
-      const std::string& job_id) const;
+      const std::optional<std::string> &status = std::nullopt) const;
+  void UpsertModelTrainingJob(const ModelTrainingJobRecord &job);
+  std::optional<ModelTrainingJobRecord>
+  LoadModelTrainingJob(const std::string &job_id) const;
   std::vector<ModelTrainingJobRecord> LoadModelTrainingJobs(
-      const std::optional<std::string>& status = std::nullopt) const;
-  void UpsertSkillsFactorySkill(const SkillsFactorySkillRecord& skill);
-  std::optional<SkillsFactorySkillRecord> LoadSkillsFactorySkill(
-      const std::string& skill_id) const;
+      const std::optional<std::string> &status = std::nullopt) const;
+  void UpsertSkillsFactorySkill(const SkillsFactorySkillRecord &skill);
+  std::optional<SkillsFactorySkillRecord>
+  LoadSkillsFactorySkill(const std::string &skill_id) const;
   std::vector<SkillsFactorySkillRecord> LoadSkillsFactorySkills() const;
-  bool DeleteSkillsFactorySkill(const std::string& skill_id);
-  void UpsertSkillsFactoryGroup(const SkillsFactoryGroupRecord& group);
+  bool DeleteSkillsFactorySkill(const std::string &skill_id);
+  void UpsertSkillsFactoryGroup(const SkillsFactoryGroupRecord &group);
   std::vector<SkillsFactoryGroupRecord> LoadSkillsFactoryGroups() const;
-  bool DeleteSkillsFactoryGroup(const std::string& path);
-  void UpsertPlaneSkillBinding(const PlaneSkillBindingRecord& binding);
-  std::optional<PlaneSkillBindingRecord> LoadPlaneSkillBinding(
-      const std::string& plane_name,
-      const std::string& skill_id) const;
+  bool DeleteSkillsFactoryGroup(const std::string &path);
+  void UpsertPlaneSkillBinding(const PlaneSkillBindingRecord &binding);
+  std::optional<PlaneSkillBindingRecord>
+  LoadPlaneSkillBinding(const std::string &plane_name,
+                        const std::string &skill_id) const;
   std::vector<PlaneSkillBindingRecord> LoadPlaneSkillBindings(
-      const std::optional<std::string>& plane_name = std::nullopt,
-      const std::optional<std::string>& skill_id = std::nullopt) const;
-  bool DeletePlaneSkillBinding(
-      const std::string& plane_name,
-      const std::string& skill_id);
-  int DeletePlaneSkillBindingsForSkill(const std::string& skill_id);
-  void UpsertInteractionSession(const InteractionSessionRecord& session);
-  bool UpdateInteractionSessionVersioned(
-      const InteractionSessionRecord& session,
-      int expected_version);
-  std::optional<InteractionSessionRecord> LoadInteractionSessionForOwner(
-      const std::string& plane_name,
-      const std::string& session_id,
-      const std::string& owner_kind,
-      const std::optional<int>& owner_user_id) const;
-  std::optional<InteractionSessionRecord> LoadInteractionSessionForOwnerAnyPlane(
-      const std::string& session_id,
-      const std::string& owner_kind,
-      const std::optional<int>& owner_user_id) const;
-  std::vector<InteractionSessionRecord> LoadInteractionSessionsForUser(
-      const std::string& plane_name,
-      int user_id) const;
-  std::vector<InteractionSessionRecord> LoadArchiveEligibleInteractionSessions(
-      const std::string& cutoff_timestamp,
-      int limit) const;
+      const std::optional<std::string> &plane_name = std::nullopt,
+      const std::optional<std::string> &skill_id = std::nullopt) const;
+  bool DeletePlaneSkillBinding(const std::string &plane_name,
+                               const std::string &skill_id);
+  int DeletePlaneSkillBindingsForSkill(const std::string &skill_id);
+  void UpsertInteractionSession(const InteractionSessionRecord &session);
+  bool
+  UpdateInteractionSessionVersioned(const InteractionSessionRecord &session,
+                                    int expected_version);
+  std::optional<InteractionSessionRecord>
+  LoadInteractionSessionForOwner(const std::string &plane_name,
+                                 const std::string &session_id,
+                                 const std::string &owner_kind,
+                                 const std::optional<int> &owner_user_id) const;
+  std::optional<InteractionSessionRecord>
+  LoadInteractionSessionForOwnerAnyPlane(
+      const std::string &session_id, const std::string &owner_kind,
+      const std::optional<int> &owner_user_id) const;
+  std::vector<InteractionSessionRecord>
+  LoadInteractionSessionsForUser(const std::string &plane_name,
+                                 int user_id) const;
+  std::vector<InteractionSessionRecord>
+  LoadArchiveEligibleInteractionSessions(const std::string &cutoff_timestamp,
+                                         int limit) const;
   void ReplaceInteractionMessages(
-      const std::string& session_id,
-      const std::vector<InteractionMessageRecord>& messages);
-  std::vector<InteractionMessageRecord> LoadInteractionMessages(
-      const std::string& session_id) const;
+      const std::string &session_id,
+      const std::vector<InteractionMessageRecord> &messages);
+  std::vector<InteractionMessageRecord>
+  LoadInteractionMessages(const std::string &session_id) const;
   void ReplaceInteractionSummaries(
-      const std::string& session_id,
-      const std::vector<InteractionSummaryRecord>& summaries);
-  std::vector<InteractionSummaryRecord> LoadInteractionSummaries(
-      const std::string& session_id) const;
-  void UpsertInteractionArchive(const InteractionArchiveRecord& archive);
-  std::optional<InteractionArchiveRecord> LoadInteractionArchiveForOwner(
-      const std::string& plane_name,
-      const std::string& session_id,
-      const std::string& owner_kind,
-      const std::optional<int>& owner_user_id) const;
+      const std::string &session_id,
+      const std::vector<InteractionSummaryRecord> &summaries);
+  std::vector<InteractionSummaryRecord>
+  LoadInteractionSummaries(const std::string &session_id) const;
+  void UpsertInteractionArchive(const InteractionArchiveRecord &archive);
+  std::optional<InteractionArchiveRecord>
+  LoadInteractionArchiveForOwner(const std::string &plane_name,
+                                 const std::string &session_id,
+                                 const std::string &owner_kind,
+                                 const std::optional<int> &owner_user_id) const;
   bool DeleteInteractionSessionForOwner(
-      const std::string& plane_name,
-      const std::string& session_id,
-      const std::string& owner_kind,
-      const std::optional<int>& owner_user_id);
-  std::optional<std::string> LoadControllerSetting(const std::string& setting_key) const;
-  void UpsertControllerSetting(
-      const std::string& setting_key,
-      const std::string& setting_value);
-  bool DeleteControllerSetting(const std::string& setting_key);
-  bool DeleteModelLibraryDownloadJob(const std::string& job_id);
-  bool DeleteModelTrainingJob(const std::string& job_id);
-  bool UpdatePlaneState(
-      const std::string& plane_name,
-      const std::string& state);
-  bool UpdatePlaneAppliedGeneration(
-      const std::string& plane_name,
-      int applied_generation);
-  bool UpdatePlaneArtifactsRoot(
-      const std::string& plane_name,
-      const std::string& artifacts_root);
-  int SupersedeHostAssignmentsForPlane(
-      const std::string& plane_name,
-      const std::string& status_message);
-  void UpsertNodeAvailabilityOverride(const NodeAvailabilityOverride& availability_override);
-  std::optional<NodeAvailabilityOverride> LoadNodeAvailabilityOverride(
-      const std::string& node_name) const;
+      const std::string &plane_name, const std::string &session_id,
+      const std::string &owner_kind, const std::optional<int> &owner_user_id);
+  std::optional<std::string>
+  LoadControllerSetting(const std::string &setting_key) const;
+  void UpsertControllerSetting(const std::string &setting_key,
+                               const std::string &setting_value);
+  bool DeleteControllerSetting(const std::string &setting_key);
+  bool DeleteModelLibraryDownloadJob(const std::string &job_id);
+  bool DeleteModelTrainingJob(const std::string &job_id);
+  bool UpdatePlaneState(const std::string &plane_name,
+                        const std::string &state);
+  bool UpdatePlaneAppliedGeneration(const std::string &plane_name,
+                                    int applied_generation);
+  bool UpdatePlaneArtifactsRoot(const std::string &plane_name,
+                                const std::string &artifacts_root);
+  int SupersedeHostAssignmentsForPlane(const std::string &plane_name,
+                                       const std::string &status_message);
+  void UpsertNodeAvailabilityOverride(
+      const NodeAvailabilityOverride &availability_override);
+  std::optional<NodeAvailabilityOverride>
+  LoadNodeAvailabilityOverride(const std::string &node_name) const;
   std::vector<NodeAvailabilityOverride> LoadNodeAvailabilityOverrides(
-      const std::optional<std::string>& node_name = std::nullopt) const;
-  void UpsertDiskRuntimeState(const DiskRuntimeState& runtime_state);
-  std::optional<DiskRuntimeState> LoadDiskRuntimeState(
-      const std::string& disk_name,
-      const std::string& node_name) const;
+      const std::optional<std::string> &node_name = std::nullopt) const;
+  void UpsertDiskRuntimeState(const DiskRuntimeState &runtime_state);
+  std::optional<DiskRuntimeState>
+  LoadDiskRuntimeState(const std::string &disk_name,
+                       const std::string &node_name) const;
   std::vector<DiskRuntimeState> LoadDiskRuntimeStates(
-      const std::optional<std::string>& plane_name = std::nullopt,
-      const std::optional<std::string>& node_name = std::nullopt) const;
-  void ReplaceRolloutActions(
-      const std::string& plane_name,
-      int desired_generation,
-      const std::vector<SchedulerRolloutAction>& actions);
+      const std::optional<std::string> &plane_name = std::nullopt,
+      const std::optional<std::string> &node_name = std::nullopt) const;
+  void
+  ReplaceRolloutActions(const std::string &plane_name, int desired_generation,
+                        const std::vector<SchedulerRolloutAction> &actions);
   std::vector<RolloutActionRecord> LoadRolloutActions(
-      const std::optional<std::string>& plane_name = std::nullopt,
-      const std::optional<std::string>& target_node_name = std::nullopt,
-      const std::optional<RolloutActionStatus>& status = std::nullopt) const;
-  bool UpdateRolloutActionStatus(
-      int action_id,
-      RolloutActionStatus status,
-      const std::string& status_message = "");
-  void UpsertHostObservation(const HostObservation& observation);
-  std::optional<HostObservation> LoadHostObservation(const std::string& node_name) const;
+      const std::optional<std::string> &plane_name = std::nullopt,
+      const std::optional<std::string> &target_node_name = std::nullopt,
+      const std::optional<RolloutActionStatus> &status = std::nullopt) const;
+  bool UpdateRolloutActionStatus(int action_id, RolloutActionStatus status,
+                                 const std::string &status_message = "");
+  void UpsertHostObservation(const HostObservation &observation);
+  std::optional<HostObservation>
+  LoadHostObservation(const std::string &node_name) const;
   std::vector<HostObservation> LoadHostObservations(
-      const std::optional<std::string>& node_name = std::nullopt,
-      const std::optional<std::string>& plane_name = std::nullopt) const;
-  void AppendEvent(const EventRecord& event);
-  std::vector<EventRecord> LoadEvents(
-      const std::optional<std::string>& plane_name = std::nullopt,
-      const std::optional<std::string>& node_name = std::nullopt,
-      const std::optional<std::string>& worker_name = std::nullopt,
-      const std::optional<std::string>& category = std::nullopt,
-      int limit = 100,
-      const std::optional<int>& since_id = std::nullopt,
-      bool ascending = false) const;
-  void UpsertSchedulerPlaneRuntime(const SchedulerPlaneRuntime& runtime);
-  std::optional<SchedulerPlaneRuntime> LoadSchedulerPlaneRuntime(
-      const std::string& plane_name) const;
-  void ClearSchedulerPlaneRuntime(const std::string& plane_name);
-  void UpsertSchedulerWorkerRuntime(const SchedulerWorkerRuntime& runtime);
-  std::optional<SchedulerWorkerRuntime> LoadSchedulerWorkerRuntime(
-      const std::string& worker_name) const;
+      const std::optional<std::string> &node_name = std::nullopt,
+      const std::optional<std::string> &plane_name = std::nullopt) const;
+  void AppendEvent(const EventRecord &event);
+  std::vector<EventRecord>
+  LoadEvents(const std::optional<std::string> &plane_name = std::nullopt,
+             const std::optional<std::string> &node_name = std::nullopt,
+             const std::optional<std::string> &worker_name = std::nullopt,
+             const std::optional<std::string> &category = std::nullopt,
+             int limit = 100, const std::optional<int> &since_id = std::nullopt,
+             bool ascending = false) const;
+  void UpsertSchedulerPlaneRuntime(const SchedulerPlaneRuntime &runtime);
+  std::optional<SchedulerPlaneRuntime>
+  LoadSchedulerPlaneRuntime(const std::string &plane_name) const;
+  void ClearSchedulerPlaneRuntime(const std::string &plane_name);
+  void UpsertSchedulerWorkerRuntime(const SchedulerWorkerRuntime &runtime);
+  std::optional<SchedulerWorkerRuntime>
+  LoadSchedulerWorkerRuntime(const std::string &worker_name) const;
   std::vector<SchedulerWorkerRuntime> LoadSchedulerWorkerRuntimes(
-      const std::optional<std::string>& plane_name = std::nullopt) const;
-  void UpsertSchedulerNodeRuntime(const SchedulerNodeRuntime& runtime);
-  std::optional<SchedulerNodeRuntime> LoadSchedulerNodeRuntime(
-      const std::string& node_name) const;
+      const std::optional<std::string> &plane_name = std::nullopt) const;
+  void UpsertSchedulerNodeRuntime(const SchedulerNodeRuntime &runtime);
+  std::optional<SchedulerNodeRuntime>
+  LoadSchedulerNodeRuntime(const std::string &node_name) const;
   std::vector<SchedulerNodeRuntime> LoadSchedulerNodeRuntimes(
-      const std::optional<std::string>& plane_name = std::nullopt) const;
-  void ReplaceHostAssignments(const std::vector<HostAssignment>& assignments);
-  void EnqueueHostAssignments(
-      const std::vector<HostAssignment>& assignments,
-      const std::string& supersede_reason = "");
+      const std::optional<std::string> &plane_name = std::nullopt) const;
+  void ReplaceHostAssignments(const std::vector<HostAssignment> &assignments);
+  void EnqueueHostAssignments(const std::vector<HostAssignment> &assignments,
+                              const std::string &supersede_reason = "");
   std::optional<HostAssignment> LoadHostAssignment(int assignment_id) const;
   std::vector<HostAssignment> LoadHostAssignments(
-      const std::optional<std::string>& node_name = std::nullopt,
-      const std::optional<HostAssignmentStatus>& status = std::nullopt,
-      const std::optional<std::string>& plane_name = std::nullopt) const;
-  std::optional<HostAssignment> ClaimNextHostAssignment(const std::string& node_name);
-  bool UpdateHostAssignmentProgress(
-      int assignment_id,
-      const std::string& progress_json);
-  bool TransitionClaimedHostAssignment(
-      int assignment_id,
-      HostAssignmentStatus status,
-      const std::string& status_message = "");
+      const std::optional<std::string> &node_name = std::nullopt,
+      const std::optional<HostAssignmentStatus> &status = std::nullopt,
+      const std::optional<std::string> &plane_name = std::nullopt) const;
+  std::optional<HostAssignment>
+  ClaimNextHostAssignment(const std::string &node_name);
+  bool UpdateHostAssignmentProgress(int assignment_id,
+                                    const std::string &progress_json);
+  bool TransitionClaimedHostAssignment(int assignment_id,
+                                       HostAssignmentStatus status,
+                                       const std::string &status_message = "");
   bool CompactCompletedProxyAssignmentPayload(int assignment_id);
-  bool RetryFailedHostAssignment(
-      int assignment_id,
-      const std::string& status_message = "");
-  void UpdateHostAssignmentStatus(
-      int assignment_id,
-      HostAssignmentStatus status,
-      const std::string& status_message = "");
+  bool RetryFailedHostAssignment(int assignment_id,
+                                 const std::string &status_message = "");
+  void UpdateHostAssignmentStatus(int assignment_id,
+                                  HostAssignmentStatus status,
+                                  const std::string &status_message = "");
 
-  const std::string& db_path() const;
+  const std::string &db_path() const;
 
- private:
+private:
   std::string db_path_;
-  void* db_ = nullptr;
+  void *db_ = nullptr;
 };
 
 std::string ToString(HostAssignmentStatus status);
-HostAssignmentStatus ParseHostAssignmentStatus(const std::string& value);
+HostAssignmentStatus ParseHostAssignmentStatus(const std::string &value);
 std::string ToString(HostObservationStatus status);
-HostObservationStatus ParseHostObservationStatus(const std::string& value);
+HostObservationStatus ParseHostObservationStatus(const std::string &value);
 std::string ToString(NodeAvailability availability);
-NodeAvailability ParseNodeAvailability(const std::string& value);
+NodeAvailability ParseNodeAvailability(const std::string &value);
 std::string ToString(RolloutActionStatus status);
-RolloutActionStatus ParseRolloutActionStatus(const std::string& value);
+RolloutActionStatus ParseRolloutActionStatus(const std::string &value);
 
-}  // namespace naim
+} // namespace naim

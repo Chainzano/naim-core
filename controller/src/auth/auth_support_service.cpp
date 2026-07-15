@@ -25,7 +25,7 @@ namespace {
 constexpr int kBrowserSessionLifetimeSeconds = 12 * 60 * 60;
 constexpr int kSshSessionLifetimeSeconds = 60 * 60;
 
-std::string TrimCopy(const std::string& value) {
+std::string TrimCopy(const std::string &value) {
   const auto begin = value.find_first_not_of(" \t\r\n");
   if (begin == std::string::npos) {
     return "";
@@ -36,15 +36,14 @@ std::string TrimCopy(const std::string& value) {
 
 std::string LowercaseCopy(std::string value) {
   std::transform(
-      value.begin(),
-      value.end(),
-      value.begin(),
+      value.begin(), value.end(), value.begin(),
       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
   return value;
 }
 
-std::optional<std::string> GetEnvString(const char* key) {
-  if (const char* value = std::getenv(key); value != nullptr && value[0] != '\0') {
+std::optional<std::string> GetEnvString(const char *key) {
+  if (const char *value = std::getenv(key);
+      value != nullptr && value[0] != '\0') {
     return std::string(value);
   }
   return std::nullopt;
@@ -65,7 +64,8 @@ std::string UtcNowSqlTimestamp() {
 }
 
 std::string SqlTimestampAfterSeconds(int seconds) {
-  const auto then = std::chrono::system_clock::now() + std::chrono::seconds(seconds);
+  const auto then =
+      std::chrono::system_clock::now() + std::chrono::seconds(seconds);
   const std::time_t raw_time = std::chrono::system_clock::to_time_t(then);
   std::tm utc_time{};
 #if defined(_WIN32)
@@ -78,9 +78,8 @@ std::string SqlTimestampAfterSeconds(int seconds) {
   return out.str();
 }
 
-std::optional<std::string> FindHeaderString(
-    const HttpRequest& request,
-    const std::string& key) {
+std::optional<std::string> FindHeaderString(const HttpRequest &request,
+                                            const std::string &key) {
   const auto it = request.headers.find(LowercaseCopy(key));
   if (it == request.headers.end()) {
     return std::nullopt;
@@ -88,9 +87,8 @@ std::optional<std::string> FindHeaderString(
   return it->second;
 }
 
-std::optional<std::string> FindCookieValue(
-    const HttpRequest& request,
-    const std::string& name) {
+std::optional<std::string> FindCookieValue(const HttpRequest &request,
+                                           const std::string &name) {
   const auto cookie_header = FindHeaderString(request, "cookie");
   if (!cookie_header.has_value()) {
     return std::nullopt;
@@ -111,7 +109,7 @@ std::optional<std::string> FindCookieValue(
   return std::nullopt;
 }
 
-std::optional<std::string> FindBearerToken(const HttpRequest& request) {
+std::optional<std::string> FindBearerToken(const HttpRequest &request) {
   const auto authorization = FindHeaderString(request, "authorization");
   if (!authorization.has_value()) {
     return std::nullopt;
@@ -123,23 +121,26 @@ std::optional<std::string> FindBearerToken(const HttpRequest& request) {
   return TrimCopy(authorization->substr(7));
 }
 
-std::optional<std::string> FindControllerSessionToken(const HttpRequest& request) {
-  if (const auto header_token = FindHeaderString(request, "x-naim-session-token");
+std::optional<std::string>
+FindControllerSessionToken(const HttpRequest &request) {
+  if (const auto header_token =
+          FindHeaderString(request, "x-naim-session-token");
       header_token.has_value()) {
     return header_token;
   }
-  if (const auto cookie_token = FindCookieValue(request, "naim.sid"); cookie_token.has_value()) {
+  if (const auto cookie_token = FindCookieValue(request, "naim.sid");
+      cookie_token.has_value()) {
     return cookie_token;
   }
   return FindBearerToken(request);
 }
 
-bool RunCommand(const std::string& command) {
+bool RunCommand(const std::string &command) {
   const int rc = std::system(command.c_str());
   return rc == 0;
 }
 
-std::string EscapeShellArg(const std::string& value) {
+std::string EscapeShellArg(const std::string &value) {
   std::string escaped = "'";
   for (char ch : value) {
     if (ch == '\'') {
@@ -152,12 +153,12 @@ std::string EscapeShellArg(const std::string& value) {
   return escaped;
 }
 
-bool IsLoopbackAddress(const std::string& address) {
+bool IsLoopbackAddress(const std::string &address) {
   return address == "127.0.0.1" || address == "::1";
 }
 
-bool IsTrustedProxyAddress(const std::string& address) {
-  const char* trust_proxy_headers = std::getenv("NAIM_TRUST_PROXY_HEADERS");
+bool IsTrustedProxyAddress(const std::string &address) {
+  const char *trust_proxy_headers = std::getenv("NAIM_TRUST_PROXY_HEADERS");
   if (trust_proxy_headers == nullptr ||
       (std::string(trust_proxy_headers) != "1" &&
        LowercaseCopy(trust_proxy_headers) != "true")) {
@@ -182,9 +183,9 @@ bool IsTrustedProxyAddress(const std::string& address) {
   }
 }
 
-std::string RequestScheme(const HttpRequest& request);
+std::string RequestScheme(const HttpRequest &request);
 
-std::string RequestHostHeader(const HttpRequest& request) {
+std::string RequestHostHeader(const HttpRequest &request) {
   if (IsTrustedProxyAddress(request.remote_address)) {
     if (const auto forwarded = FindHeaderString(request, "x-forwarded-host");
         forwarded.has_value()) {
@@ -197,52 +198,58 @@ std::string RequestHostHeader(const HttpRequest& request) {
   return "127.0.0.1:18081";
 }
 
-std::string RequestOriginHeader(const HttpRequest& request) {
+std::string RequestOriginHeader(const HttpRequest &request) {
   const std::string scheme = RequestScheme(request);
   return scheme + "://" + RequestHostHeader(request);
 }
 
-std::string HostWithoutPort(const std::string& host_header) {
+std::string HostWithoutPort(const std::string &host_header) {
   if (host_header.empty()) {
     return host_header;
   }
   if (host_header.front() == '[') {
     const auto close = host_header.find(']');
-    return close == std::string::npos ? host_header : host_header.substr(1, close - 1);
+    return close == std::string::npos ? host_header
+                                      : host_header.substr(1, close - 1);
   }
   const auto colon = host_header.find(':');
-  return colon == std::string::npos ? host_header : host_header.substr(0, colon);
+  return colon == std::string::npos ? host_header
+                                    : host_header.substr(0, colon);
 }
 
-std::string RequestScheme(const HttpRequest& request) {
+std::string RequestScheme(const HttpRequest &request) {
   if (!IsTrustedProxyAddress(request.remote_address)) {
     return "http";
   }
-  if (const auto forwarded = FindHeaderString(request, "x-forwarded-proto"); forwarded.has_value()) {
-    const auto first = TrimCopy(
-        forwarded->substr(0, forwarded->find(',')));
+  if (const auto forwarded = FindHeaderString(request, "x-forwarded-proto");
+      forwarded.has_value()) {
+    const auto first = TrimCopy(forwarded->substr(0, forwarded->find(',')));
     if (!first.empty()) {
       return LowercaseCopy(first);
     }
   }
-  if (const auto forwarded = FindHeaderString(request, "forwarded"); forwarded.has_value()) {
+  if (const auto forwarded = FindHeaderString(request, "forwarded");
+      forwarded.has_value()) {
     const std::string lowered = LowercaseCopy(*forwarded);
     const auto proto_pos = lowered.find("proto=");
     if (proto_pos != std::string::npos) {
       const auto value_begin = proto_pos + 6;
       const auto value_end = lowered.find_first_of(";,\t ", value_begin);
-      const auto value = TrimCopy(lowered.substr(value_begin, value_end - value_begin));
+      const auto value =
+          TrimCopy(lowered.substr(value_begin, value_end - value_begin));
       if (!value.empty()) {
         return value;
       }
     }
   }
-  if (const auto forwarded = FindHeaderString(request, "x-forwarded-ssl"); forwarded.has_value()) {
+  if (const auto forwarded = FindHeaderString(request, "x-forwarded-ssl");
+      forwarded.has_value()) {
     if (LowercaseCopy(TrimCopy(*forwarded)) == "on") {
       return "https";
     }
   }
-  if (const auto forwarded = FindHeaderString(request, "x-forwarded-port"); forwarded.has_value()) {
+  if (const auto forwarded = FindHeaderString(request, "x-forwarded-port");
+      forwarded.has_value()) {
     if (TrimCopy(*forwarded) == "443") {
       return "https";
     }
@@ -250,13 +257,12 @@ std::string RequestScheme(const HttpRequest& request) {
   return "http";
 }
 
-}  // namespace
+} // namespace
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticateControllerUserSession(
-    naim::ControllerStore& store,
-    const HttpRequest& request,
-    const std::optional<std::string>& session_kind) const {
+    naim::ControllerStore &store, const HttpRequest &request,
+    const std::optional<std::string> &session_kind) const {
   const auto token = FindControllerSessionToken(request);
   if (!token.has_value()) {
     return std::nullopt;
@@ -274,8 +280,7 @@ AuthSupportService::AuthenticateControllerUserSession(
 }
 
 std::optional<naim::UserRecord> AuthSupportService::RequireControllerAdminUser(
-    naim::ControllerStore& store,
-    const HttpRequest& request) const {
+    naim::ControllerStore &store, const HttpRequest &request) const {
   const auto session = AuthenticateControllerUserSession(store, request);
   if (!session.has_value() || session->first.role != "admin") {
     return std::nullopt;
@@ -283,14 +288,16 @@ std::optional<naim::UserRecord> AuthSupportService::RequireControllerAdminUser(
   return session->first;
 }
 
-std::string AuthSupportService::ResolveWebAuthnRpId(const HttpRequest& request) const {
+std::string
+AuthSupportService::ResolveWebAuthnRpId(const HttpRequest &request) const {
   if (const auto env = GetEnvString("NAIM_WEBAUTHN_RP_ID"); env.has_value()) {
     return *env;
   }
   return HostWithoutPort(RequestHostHeader(request));
 }
 
-std::string AuthSupportService::ResolveWebAuthnOrigin(const HttpRequest& request) const {
+std::string
+AuthSupportService::ResolveWebAuthnOrigin(const HttpRequest &request) const {
   if (const auto env = GetEnvString("NAIM_WEBAUTHN_ORIGIN"); env.has_value()) {
     return *env;
   }
@@ -302,7 +309,8 @@ std::string AuthSupportService::ResolveWebAuthnRpName() const {
 }
 
 std::string AuthSupportService::ResolvePublicBasePath() const {
-  const std::string raw = TrimCopy(GetEnvString("NAIM_PUBLIC_BASE_PATH").value_or("/"));
+  const std::string raw =
+      TrimCopy(GetEnvString("NAIM_PUBLIC_BASE_PATH").value_or("/"));
   if (raw.empty() || raw == "/") {
     return "";
   }
@@ -313,7 +321,7 @@ std::string AuthSupportService::ResolvePublicBasePath() const {
   return normalized == "/" ? "" : normalized;
 }
 
-std::string AuthSupportService::BuildPublicPath(const std::string& path) const {
+std::string AuthSupportService::BuildPublicPath(const std::string &path) const {
   const std::string base = ResolvePublicBasePath();
   std::string normalized = path.empty() ? "/" : path;
   if (normalized.front() != '/') {
@@ -328,52 +336,57 @@ std::string AuthSupportService::BuildPublicPath(const std::string& path) const {
   return base + normalized;
 }
 
-std::string AuthSupportService::BuildRegistrationUrl(
-    const HttpRequest& request,
-    const std::string& token) const {
+std::string
+AuthSupportService::BuildRegistrationUrl(const HttpRequest &request,
+                                         const std::string &token) const {
   return ResolveWebAuthnOrigin(request) + BuildPublicPath("/register/" + token);
 }
 
-json AuthSupportService::RunWebAuthnHelper(
-    const std::string& action,
-    const json& payload) const {
+json AuthSupportService::RunWebAuthnHelper(const std::string &action,
+                                           const json &payload) const {
   return naim::controller::auth::WebAuthnService().Run(action, payload);
 }
 
-std::string AuthSupportService::SessionCookieHeader(
-    const std::string& token,
-    const HttpRequest& request) const {
-  std::string value = "naim.sid=" + token + "; Path=" +
-                      (ResolvePublicBasePath().empty() ? "/" : ResolvePublicBasePath()) +
-                      "; HttpOnly; SameSite=Strict";
+std::string
+AuthSupportService::SessionCookieHeader(const std::string &token,
+                                        const HttpRequest &request) const {
+  std::string value =
+      "naim.sid=" + token + "; Path=" +
+      (ResolvePublicBasePath().empty() ? "/" : ResolvePublicBasePath()) +
+      "; HttpOnly; SameSite=Strict";
   if (RequestScheme(request) == "https") {
     value += "; Secure";
   }
   return value;
 }
 
-std::string AuthSupportService::ClearSessionCookieHeader(const HttpRequest& request) const {
-  std::string value = "naim.sid=; Path=" +
-                      (ResolvePublicBasePath().empty() ? "/" : ResolvePublicBasePath()) +
-                      "; HttpOnly; SameSite=Strict; Expires=Thu, 01 Jan 1970 00:00:00 GMT";
+std::string
+AuthSupportService::ClearSessionCookieHeader(const HttpRequest &request) const {
+  std::string value =
+      "naim.sid=; Path=" +
+      (ResolvePublicBasePath().empty() ? "/" : ResolvePublicBasePath()) +
+      "; HttpOnly; SameSite=Strict; Expires=Thu, 01 Jan 1970 00:00:00 GMT";
   if (RequestScheme(request) == "https") {
     value += "; Secure";
   }
   return value;
 }
 
-bool AuthSupportService::IsSecureRequestTransport(const HttpRequest& request) const {
-  return RequestScheme(request) == "https" || IsLoopbackAddress(request.remote_address);
+bool AuthSupportService::IsSecureRequestTransport(
+    const HttpRequest &request) const {
+  return RequestScheme(request) == "https" ||
+         IsLoopbackAddress(request.remote_address);
 }
 
 std::string AuthSupportService::ResolveRequestRemoteAddress(
-    const HttpRequest& request) const {
+    const HttpRequest &request) const {
   if (IsTrustedProxyAddress(request.remote_address)) {
     if (const auto forwarded = FindHeaderString(request, "x-forwarded-for");
         forwarded.has_value()) {
       return TrimCopy(forwarded->substr(0, forwarded->find(',')));
     }
-    if (const auto real_ip = FindHeaderString(request, "x-real-ip"); real_ip.has_value()) {
+    if (const auto real_ip = FindHeaderString(request, "x-real-ip");
+        real_ip.has_value()) {
       return TrimCopy(*real_ip);
     }
   }
@@ -381,11 +394,9 @@ std::string AuthSupportService::ResolveRequestRemoteAddress(
 }
 
 std::string AuthSupportService::CreateControllerSession(
-    naim::ControllerStore& store,
-    int user_id,
-    const std::string& session_kind,
-    const std::string& plane_name,
-    const std::optional<std::string>& expires_at) const {
+    naim::ControllerStore &store, int user_id, const std::string &session_kind,
+    const std::string &plane_name,
+    const std::optional<std::string> &expires_at) const {
   const std::string now = UtcNowSqlTimestamp();
   const std::string token = naim::RandomTokenBase64(32);
   store.InsertAuthSession(naim::AuthSessionRecord{
@@ -405,15 +416,14 @@ std::string AuthSupportService::CreateControllerSession(
 }
 
 std::string AuthSupportService::BuildSshChallengeMessage(
-    const std::string& username,
-    const std::string& plane_name,
-    const std::string& challenge_token,
-    const std::string& expires_at) const {
+    const std::string &username, const std::string &plane_name,
+    const std::string &challenge_token, const std::string &expires_at) const {
   return "naim-plane-auth\n" + username + "\n" + plane_name + "\n" +
          challenge_token + "\n" + expires_at + "\n";
 }
 
-std::string AuthSupportService::SanitizeTokenForPath(const std::string& value) const {
+std::string
+AuthSupportService::SanitizeTokenForPath(const std::string &value) const {
   std::string out;
   out.reserve(value.size());
   for (unsigned char ch : value) {
@@ -427,7 +437,7 @@ std::string AuthSupportService::SanitizeTokenForPath(const std::string& value) c
 }
 
 std::string AuthSupportService::ComputeSshPublicKeyFingerprint(
-    const std::string& public_key) const {
+    const std::string &public_key) const {
   const std::filesystem::path temp_dir =
       std::filesystem::temp_directory_path() /
       ("naim-ssh-key-" + SanitizeTokenForPath(naim::RandomTokenBase64(12)));
@@ -442,11 +452,12 @@ std::string AuthSupportService::ComputeSshPublicKeyFingerprint(
         "ssh-keygen -lf " + EscapeShellArg(key_path.string()) + " 2>/dev/null";
     std::array<char, 512> buffer{};
     std::string output;
-    FILE* pipe = popen(command.c_str(), "r");
+    FILE *pipe = popen(command.c_str(), "r");
     if (pipe == nullptr) {
       throw std::runtime_error("failed to spawn ssh-keygen for fingerprint");
     }
-    while (fgets(buffer.data(), static_cast<int>(buffer.size()), pipe) != nullptr) {
+    while (fgets(buffer.data(), static_cast<int>(buffer.size()), pipe) !=
+           nullptr) {
       output += buffer.data();
     }
     const int rc = pclose(pipe);
@@ -469,15 +480,14 @@ std::string AuthSupportService::ComputeSshPublicKeyFingerprint(
 }
 
 bool AuthSupportService::VerifySshDetachedSignature(
-    const std::string& username,
-    const std::string& public_key,
-    const std::string& message,
-    const std::string& signature) const {
+    const std::string &username, const std::string &public_key,
+    const std::string &message, const std::string &signature) const {
   const std::filesystem::path temp_dir =
       std::filesystem::temp_directory_path() /
       ("naim-ssh-verify-" + SanitizeTokenForPath(naim::RandomTokenBase64(12)));
   std::filesystem::create_directories(temp_dir);
-  const std::filesystem::path allowed_signers_path = temp_dir / "allowed_signers";
+  const std::filesystem::path allowed_signers_path =
+      temp_dir / "allowed_signers";
   const std::filesystem::path message_path = temp_dir / "message.txt";
   const std::filesystem::path signature_path = temp_dir / "signature.txt";
   try {
@@ -495,12 +505,11 @@ bool AuthSupportService::VerifySshDetachedSignature(
     }
     const std::string command =
         "ssh-keygen -Y verify"
-        " -f " + EscapeShellArg(allowed_signers_path.string()) +
-        " -I " + EscapeShellArg(username) +
-        " -n " + EscapeShellArg("naim-plane-auth") +
-        " -s " + EscapeShellArg(signature_path.string()) +
-        " < " + EscapeShellArg(message_path.string()) +
-        " >/dev/null 2>/dev/null";
+        " -f " +
+        EscapeShellArg(allowed_signers_path.string()) + " -I " +
+        EscapeShellArg(username) + " -n " + EscapeShellArg("naim-plane-auth") +
+        " -s " + EscapeShellArg(signature_path.string()) + " < " +
+        EscapeShellArg(message_path.string()) + " >/dev/null 2>/dev/null";
     const bool verified = RunCommand(command);
     std::filesystem::remove_all(temp_dir);
     return verified;
@@ -510,8 +519,8 @@ bool AuthSupportService::VerifySshDetachedSignature(
   }
 }
 
-std::optional<PendingWebAuthnFlow> AuthSupportService::LoadPendingWebAuthnFlow(
-    const std::string& flow_id) const {
+std::optional<PendingWebAuthnFlow>
+AuthSupportService::LoadPendingWebAuthnFlow(const std::string &flow_id) const {
   std::lock_guard<std::mutex> lock(pending_webauthn_mutex_);
   const auto it = pending_webauthn_flows_.find(flow_id);
   if (it == pending_webauthn_flows_.end()) {
@@ -520,18 +529,20 @@ std::optional<PendingWebAuthnFlow> AuthSupportService::LoadPendingWebAuthnFlow(
   return it->second;
 }
 
-void AuthSupportService::SavePendingWebAuthnFlow(const PendingWebAuthnFlow& flow) const {
+void AuthSupportService::SavePendingWebAuthnFlow(
+    const PendingWebAuthnFlow &flow) const {
   std::lock_guard<std::mutex> lock(pending_webauthn_mutex_);
   pending_webauthn_flows_[flow.flow_id] = flow;
 }
 
-void AuthSupportService::ErasePendingWebAuthnFlow(const std::string& flow_id) const {
+void AuthSupportService::ErasePendingWebAuthnFlow(
+    const std::string &flow_id) const {
   std::lock_guard<std::mutex> lock(pending_webauthn_mutex_);
   pending_webauthn_flows_.erase(flow_id);
 }
 
 std::optional<PendingSshChallenge> AuthSupportService::LoadPendingSshChallenge(
-    const std::string& challenge_id) const {
+    const std::string &challenge_id) const {
   std::lock_guard<std::mutex> lock(pending_ssh_mutex_);
   const auto it = pending_ssh_challenges_.find(challenge_id);
   if (it == pending_ssh_challenges_.end()) {
@@ -541,13 +552,13 @@ std::optional<PendingSshChallenge> AuthSupportService::LoadPendingSshChallenge(
 }
 
 void AuthSupportService::SavePendingSshChallenge(
-    const PendingSshChallenge& challenge) const {
+    const PendingSshChallenge &challenge) const {
   std::lock_guard<std::mutex> lock(pending_ssh_mutex_);
   pending_ssh_challenges_[challenge.challenge_id] = challenge;
 }
 
 void AuthSupportService::ErasePendingSshChallenge(
-    const std::string& challenge_id) const {
+    const std::string &challenge_id) const {
   std::lock_guard<std::mutex> lock(pending_ssh_mutex_);
   pending_ssh_challenges_.erase(challenge_id);
 }
@@ -556,7 +567,8 @@ void AuthSupportService::CleanupExpiredPendingAuthFlows() const {
   const std::string now = UtcNowSqlTimestamp();
   {
     std::lock_guard<std::mutex> lock(pending_webauthn_mutex_);
-    for (auto it = pending_webauthn_flows_.begin(); it != pending_webauthn_flows_.end();) {
+    for (auto it = pending_webauthn_flows_.begin();
+         it != pending_webauthn_flows_.end();) {
       if (it->second.expires_at < now) {
         it = pending_webauthn_flows_.erase(it);
       } else {
@@ -566,7 +578,8 @@ void AuthSupportService::CleanupExpiredPendingAuthFlows() const {
   }
   {
     std::lock_guard<std::mutex> lock(pending_ssh_mutex_);
-    for (auto it = pending_ssh_challenges_.begin(); it != pending_ssh_challenges_.end();) {
+    for (auto it = pending_ssh_challenges_.begin();
+         it != pending_ssh_challenges_.end();) {
       if (it->second.expires_at < now) {
         it = pending_ssh_challenges_.erase(it);
       } else {
@@ -577,13 +590,52 @@ void AuthSupportService::CleanupExpiredPendingAuthFlows() const {
 }
 
 std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
+AuthSupportService::AuthenticateControllerServiceAccount(
+    naim::ControllerStore &store, const HttpRequest &request,
+    const std::string &required_scope) const {
+  const auto token = FindControllerSessionToken(request);
+  if (!token.has_value() || token->rfind("naim_sa_", 0) != 0) {
+    return std::nullopt;
+  }
+  const auto account =
+      store.LoadActiveServiceAccountByTokenHash(naim::ComputeSha256Hex(*token));
+  if (!account.has_value() || !account->plane_name.empty()) {
+    return std::nullopt;
+  }
+  const auto scopes = json::parse(account->scopes_json, nullptr, false);
+  if (!scopes.is_array() ||
+      std::find(scopes.begin(), scopes.end(), required_scope) == scopes.end()) {
+    return std::nullopt;
+  }
+  auto service_user = store.LoadUserById(account->owner_user_id);
+  if (!service_user.has_value() && account->owner_user_id == 0) {
+    naim::UserRecord system_user;
+    system_user.id = 0;
+    system_user.username = account->name;
+    system_user.role = "service";
+    service_user = std::move(system_user);
+  }
+  if (!service_user.has_value()) {
+    return std::nullopt;
+  }
+  store.TouchServiceAccount(account->id, UtcNowSqlTimestamp());
+  naim::AuthSessionRecord session;
+  session.token = account->token_hash;
+  session.user_id = account->owner_user_id;
+  session.session_kind = "service";
+  session.plane_name = account->plane_name;
+  session.expires_at = account->expires_at;
+  session.created_at = account->created_at;
+  session.last_used_at = account->last_used_at;
+  return std::make_pair(*service_user, std::move(session));
+}
+
+std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticateProtectedPlaneRequest(
-    naim::ControllerStore& store,
-    const HttpRequest& request,
-    const std::string& plane_name) const {
-  if (const auto web_session =
-          AuthenticateControllerUserSession(
-              store, request, std::optional<std::string>("web"));
+    naim::ControllerStore &store, const HttpRequest &request,
+    const std::string &plane_name) const {
+  if (const auto web_session = AuthenticateControllerUserSession(
+          store, request, std::optional<std::string>("web"));
       web_session.has_value()) {
     return web_session;
   }
@@ -591,11 +643,39 @@ AuthSupportService::AuthenticateProtectedPlaneRequest(
   if (!token.has_value()) {
     return std::nullopt;
   }
-  if (const auto service_session =
-          store.LoadActiveAuthSession(
-              *token,
-              std::optional<std::string>("service"),
-              plane_name);
+  if (token->rfind("naim_sa_", 0) == 0) {
+    const auto account = store.LoadActiveServiceAccountByTokenHash(
+        naim::ComputeSha256Hex(*token));
+    if (!account.has_value() ||
+        (!account->plane_name.empty() && account->plane_name != plane_name))
+      return std::nullopt;
+    const auto scopes = json::parse(account->scopes_json, nullptr, false);
+    if (!scopes.is_array() ||
+        std::find(scopes.begin(), scopes.end(), "plane:access") == scopes.end())
+      return std::nullopt;
+    auto service_user = store.LoadUserById(account->owner_user_id);
+    if (!service_user.has_value() && account->owner_user_id == 0) {
+      naim::UserRecord system_user;
+      system_user.id = 0;
+      system_user.username = account->name;
+      system_user.role = "service";
+      service_user = std::move(system_user);
+    }
+    if (!service_user.has_value())
+      return std::nullopt;
+    store.TouchServiceAccount(account->id, UtcNowSqlTimestamp());
+    naim::AuthSessionRecord session;
+    session.token = account->token_hash;
+    session.user_id = account->owner_user_id;
+    session.session_kind = "service";
+    session.plane_name = account->plane_name;
+    session.expires_at = account->expires_at;
+    session.created_at = account->created_at;
+    session.last_used_at = account->last_used_at;
+    return std::make_pair(*service_user, std::move(session));
+  }
+  if (const auto service_session = store.LoadActiveAuthSession(
+          *token, std::optional<std::string>("service"), plane_name);
       service_session.has_value()) {
     const auto service_user = store.LoadUserById(service_session->user_id);
     if (!service_user.has_value()) {
@@ -604,8 +684,8 @@ AuthSupportService::AuthenticateProtectedPlaneRequest(
     store.TouchAuthSession(service_session->token, UtcNowSqlTimestamp());
     return std::make_pair(*service_user, *service_session);
   }
-  const auto ssh_session =
-      store.LoadActiveAuthSession(*token, std::optional<std::string>("ssh"), plane_name);
+  const auto ssh_session = store.LoadActiveAuthSession(
+      *token, std::optional<std::string>("ssh"), plane_name);
   if (!ssh_session.has_value()) {
     const auto secured_session =
         store.LoadActiveSecuredConnectionSession(*token, plane_name);
@@ -617,9 +697,8 @@ AuthSupportService::AuthenticateProtectedPlaneRequest(
     if (!secured_user.has_value()) {
       return std::nullopt;
     }
-    store.TouchSecuredConnectionSession(
-        secured_session->token,
-        UtcNowSqlTimestamp());
+    store.TouchSecuredConnectionSession(secured_session->token,
+                                        UtcNowSqlTimestamp());
     naim::UserRecord user;
     user.id = 0;
     user.username = secured_user->name;

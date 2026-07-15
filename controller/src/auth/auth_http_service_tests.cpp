@@ -24,13 +24,13 @@ namespace {
 
 using nlohmann::json;
 
-void Expect(bool condition, const std::string& message) {
+void Expect(bool condition, const std::string &message) {
   if (!condition) {
     throw std::runtime_error(message);
   }
 }
 
-std::string ReadFile(const fs::path& path) {
+std::string ReadFile(const fs::path &path) {
   std::ifstream input(path, std::ios::binary);
   if (!input.is_open()) {
     throw std::runtime_error("failed to read file: " + path.string());
@@ -40,7 +40,7 @@ std::string ReadFile(const fs::path& path) {
   return buffer.str();
 }
 
-void WriteFile(const fs::path& path, const std::string& content) {
+void WriteFile(const fs::path &path, const std::string &content) {
   std::ofstream output(path, std::ios::binary);
   if (!output.is_open()) {
     throw std::runtime_error("failed to write file: " + path.string());
@@ -52,7 +52,7 @@ void WriteFile(const fs::path& path, const std::string& content) {
   }
 }
 
-void RunShellOrThrow(const std::string& command, const std::string& error) {
+void RunShellOrThrow(const std::string &command, const std::string &error) {
   const int rc = std::system(command.c_str());
   if (rc != 0) {
     throw std::runtime_error(error + " (rc=" + std::to_string(rc) + ")");
@@ -68,10 +68,10 @@ struct TempDir {
   }
 };
 
-TempDir MakeTempDir(const std::string& prefix) {
+TempDir MakeTempDir(const std::string &prefix) {
   TempDir dir;
   std::string token = naim::RandomTokenBase64(8);
-  for (char& ch : token) {
+  for (char &ch : token) {
     const unsigned char byte = static_cast<unsigned char>(ch);
     if (!std::isalnum(byte) && ch != '-' && ch != '_') {
       ch = '_';
@@ -82,76 +82,80 @@ TempDir MakeTempDir(const std::string& prefix) {
   return dir;
 }
 
-naim::DesiredState BuildProtectedDesiredState(const std::string& plane_name) {
+naim::DesiredState BuildProtectedDesiredState(const std::string &plane_name) {
   json value{
-             {"version", 2},
-             {"plane_name", plane_name},
-             {"plane_mode", "llm"},
-             {"protected", true},
-             {"model",
-              {
-               {"source", {{"type", "local"}, {"path", "/models/demo"}}},
-               {"materialization", {{"mode", "reference"}, {"local_path", "/models/demo"}}},
-               {"served_model_name", plane_name + "-model"},
-               }},
-             {"runtime",
-              {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
-             {"infer", {{"replicas", 1}}},
-             {"skills",
-              {
-               {"enabled", true},
-               {"factory_skill_ids", json::array()},
-               }},
-             {"app", {{"enabled", false}}},
-             };
+      {"version", 2},
+      {"plane_name", plane_name},
+      {"plane_mode", "llm"},
+      {"protected", true},
+      {"model",
+       {
+           {"source", {{"type", "local"}, {"path", "/models/demo"}}},
+           {"materialization",
+            {{"mode", "reference"}, {"local_path", "/models/demo"}}},
+           {"served_model_name", plane_name + "-model"},
+       }},
+      {"runtime",
+       {{"engine", "llama.cpp"},
+        {"distributed_backend", "llama_rpc"},
+        {"workers", 1}}},
+      {"infer", {{"replicas", 1}}},
+      {"skills",
+       {
+           {"enabled", true},
+           {"factory_skill_ids", json::array()},
+       }},
+      {"app", {{"enabled", false}}},
+  };
   naim::DesiredStateV2Validator::ValidateOrThrow(value);
   return naim::DesiredStateV2Renderer::Render(value);
 }
 
-naim::DesiredState BuildSecuredDesiredState(
-  const std::string& plane_name,
-  const std::string& secured_user_id) {
+naim::DesiredState
+BuildSecuredDesiredState(const std::string &plane_name,
+                         const std::string &secured_user_id) {
   json value{
-             {"version", 2},
-             {"plane_name", plane_name},
-             {"plane_mode", "llm"},
-             {"model",
-              {
-               {"source", {{"type", "local"}, {"path", "/models/demo"}}},
-               {"materialization", {{"mode", "reference"}, {"local_path", "/models/demo"}}},
-               {"served_model_name", plane_name + "-model"},
-               }},
-             {"features",
-              {{"secured_connection",
-                {{"enabled", true}, {"user_ids", json::array({secured_user_id})}}}}},
-             {"runtime",
-              {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
-             {"infer", {{"replicas", 1}}},
-             {"app", {{"enabled", false}}},
-             };
+      {"version", 2},
+      {"plane_name", plane_name},
+      {"plane_mode", "llm"},
+      {"model",
+       {
+           {"source", {{"type", "local"}, {"path", "/models/demo"}}},
+           {"materialization",
+            {{"mode", "reference"}, {"local_path", "/models/demo"}}},
+           {"served_model_name", plane_name + "-model"},
+       }},
+      {"features",
+       {{"secured_connection",
+         {{"enabled", true}, {"user_ids", json::array({secured_user_id})}}}}},
+      {"runtime",
+       {{"engine", "llama.cpp"},
+        {"distributed_backend", "llama_rpc"},
+        {"workers", 1}}},
+      {"infer", {{"replicas", 1}}},
+      {"app", {{"enabled", false}}},
+  };
   naim::DesiredStateV2Validator::ValidateOrThrow(value);
   return naim::DesiredStateV2Renderer::Render(value);
 }
 
-std::string ExtractCookieToken(const std::string& set_cookie) {
+std::string ExtractCookieToken(const std::string &set_cookie) {
   const auto prefix = std::string("naim.sid=");
-  Expect(set_cookie.rfind(prefix, 0) == 0, "Set-Cookie must start with naim.sid=");
+  Expect(set_cookie.rfind(prefix, 0) == 0,
+         "Set-Cookie must start with naim.sid=");
   const auto semicolon = set_cookie.find(';', prefix.size());
   const auto token =
-    set_cookie.substr(prefix.size(), semicolon == std::string::npos ? std::string::npos
-                                                                    : semicolon - prefix.size());
+      set_cookie.substr(prefix.size(), semicolon == std::string::npos
+                                           ? std::string::npos
+                                           : semicolon - prefix.size());
   Expect(!token.empty(), "cookie token must not be empty");
   return token;
 }
 
-bool LooksLikeUtcApiTimestamp(const std::string& value) {
+bool LooksLikeUtcApiTimestamp(const std::string &value) {
   return value.size() == std::string("2026-06-08T11:51:48Z").size() &&
-         value.at(4) == '-' &&
-         value.at(7) == '-' &&
-         value.at(10) == 'T' &&
-         value.at(13) == ':' &&
-         value.at(16) == ':' &&
-         value.back() == 'Z';
+         value.at(4) == '-' && value.at(7) == '-' && value.at(10) == 'T' &&
+         value.at(13) == ':' && value.at(16) == ':' && value.back() == 'Z';
 }
 
 void TestSshVerifyCanIssueCookieOnlySession() {
@@ -162,27 +166,27 @@ void TestSshVerifyCanIssueCookieOnlySession() {
   store.Initialize();
   store.ReplaceDesiredState(BuildProtectedDesiredState("maglev"), 1);
   const auto user =
-    store.CreateBootstrapAdmin("operator", naim::HashPassword("secret"));
+      store.CreateBootstrapAdmin("operator", naim::HashPassword("secret"));
 
   const auto key_path = temp.path / "id_ed25519";
   const auto message_path = temp.path / "message.txt";
-  RunShellOrThrow(
-    "ssh-keygen -q -t ed25519 -N '' -f '" + key_path.string() + "' >/dev/null 2>/dev/null",
-    "failed to generate ssh test key");
+  RunShellOrThrow("ssh-keygen -q -t ed25519 -N '' -f '" + key_path.string() +
+                      "' >/dev/null 2>/dev/null",
+                  "failed to generate ssh test key");
   const auto public_key = ReadFile(key_path.string() + ".pub");
 
   AuthSupportService auth_support;
   const auto fingerprint =
-    auth_support.ComputeSshPublicKeyFingerprint(public_key);
+      auth_support.ComputeSshPublicKeyFingerprint(public_key);
   store.InsertUserSshKey(naim::UserSshKeyRecord{
-    0,
-    user.id,
-    "test-key",
-    public_key,
-    fingerprint,
-    "",
-    "",
-    "",
+      0,
+      user.id,
+      "test-key",
+      public_key,
+      fingerprint,
+      "",
+      "",
+      "",
   });
 
   AuthHttpSupport http_support(auth_support);
@@ -192,75 +196,74 @@ void TestSshVerifyCanIssueCookieOnlySession() {
   challenge_request.method = "POST";
   challenge_request.path = "/api/v1/auth/ssh/challenge";
   challenge_request.remote_address = "127.0.0.1";
-  challenge_request.body = json{
-                                {"username", user.username},
-                                {"plane_name", "maglev"},
-                                {"fingerprint", fingerprint},
-                                }.dump();
+  challenge_request.body =
+      json{
+          {"username", user.username},
+          {"plane_name", "maglev"},
+          {"fingerprint", fingerprint},
+      }
+          .dump();
 
   const auto challenge_response =
-    service.HandleRequest(db_path.string(), challenge_request);
+      service.HandleRequest(db_path.string(), challenge_request);
   Expect(challenge_response.has_value(), "ssh challenge route should respond");
-  Expect(challenge_response->status_code == 200, "ssh challenge should succeed");
+  Expect(challenge_response->status_code == 200,
+         "ssh challenge should succeed");
   const auto challenge_payload = json::parse(challenge_response->body);
   const auto challenge_id =
-    challenge_payload.at("challenge_id").get<std::string>();
-  Expect(
-    LooksLikeUtcApiTimestamp(challenge_payload.at("expires_at").get<std::string>()),
-    "ssh challenge expires_at should be timezone-aware UTC API timestamp");
+      challenge_payload.at("challenge_id").get<std::string>();
+  Expect(LooksLikeUtcApiTimestamp(
+             challenge_payload.at("expires_at").get<std::string>()),
+         "ssh challenge expires_at should be timezone-aware UTC API timestamp");
   const auto message = challenge_payload.at("message").get<std::string>();
   WriteFile(message_path, message);
-  RunShellOrThrow(
-    "ssh-keygen -Y sign -f '" + key_path.string() +
-      "' -n naim-plane-auth '" + message_path.string() +
-      "' >/dev/null 2>/dev/null",
-    "failed to sign ssh challenge");
+  RunShellOrThrow("ssh-keygen -Y sign -f '" + key_path.string() +
+                      "' -n naim-plane-auth '" + message_path.string() +
+                      "' >/dev/null 2>/dev/null",
+                  "failed to sign ssh challenge");
   const auto signature = ReadFile(message_path.string() + ".sig");
-  Expect(
-    auth_support.VerifySshDetachedSignature(
-      user.username, public_key, message, signature),
-    "generated ssh signature should verify");
+  Expect(auth_support.VerifySshDetachedSignature(user.username, public_key,
+                                                 message, signature),
+         "generated ssh signature should verify");
 
   HttpRequest verify_request;
   verify_request.method = "POST";
   verify_request.path = "/api/v1/auth/ssh/verify";
   verify_request.headers["host"] = "127.0.0.1:18081";
   verify_request.remote_address = "127.0.0.1";
-  verify_request.body = json{
-                             {"challenge_id", challenge_id},
-                             {"signature", signature},
-                             {"issue_cookie", true},
-                             }.dump();
+  verify_request.body =
+      json{
+          {"challenge_id", challenge_id},
+          {"signature", signature},
+          {"issue_cookie", true},
+      }
+          .dump();
 
   const auto verify_response =
-    service.HandleRequest(db_path.string(), verify_request);
+      service.HandleRequest(db_path.string(), verify_request);
   Expect(verify_response.has_value(), "ssh verify route should respond");
   Expect(verify_response->status_code == 200, "ssh verify should succeed");
-  Expect(
-    verify_response->headers.contains("Set-Cookie"),
-    "ssh verify should issue session cookie when requested");
+  Expect(verify_response->headers.contains("Set-Cookie"),
+         "ssh verify should issue session cookie when requested");
   const auto verify_payload = json::parse(verify_response->body);
+  Expect(LooksLikeUtcApiTimestamp(
+             verify_payload.at("expires_at").get<std::string>()),
+         "ssh verify expires_at should be timezone-aware UTC API timestamp");
+  Expect(verify_payload.value("issued_cookie", false),
+         "ssh verify should mark issued_cookie in payload");
   Expect(
-    LooksLikeUtcApiTimestamp(verify_payload.at("expires_at").get<std::string>()),
-    "ssh verify expires_at should be timezone-aware UTC API timestamp");
-  Expect(
-    verify_payload.value("issued_cookie", false),
-    "ssh verify should mark issued_cookie in payload");
-  Expect(
-    !verify_payload.contains("token"),
-    "ssh verify should omit token when issue_cookie=true uses safe default");
+      !verify_payload.contains("token"),
+      "ssh verify should omit token when issue_cookie=true uses safe default");
 
   const auto session_token =
-    ExtractCookieToken(verify_response->headers.at("Set-Cookie"));
+      ExtractCookieToken(verify_response->headers.at("Set-Cookie"));
   HttpRequest protected_request;
   protected_request.path = "/api/v1/planes/maglev/skills";
   protected_request.headers["cookie"] = "naim.sid=" + session_token;
-  const auto authenticated =
-    auth_support.AuthenticateProtectedPlaneRequest(
+  const auto authenticated = auth_support.AuthenticateProtectedPlaneRequest(
       store, protected_request, "maglev");
-  Expect(
-    authenticated.has_value(),
-    "protected-plane auth should accept naim.sid issued by ssh verify");
+  Expect(authenticated.has_value(),
+         "protected-plane auth should accept naim.sid issued by ssh verify");
 
   std::cout << "ok: ssh-verify-cookie-only-session" << '\n';
 }
@@ -272,37 +275,41 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   naim::ControllerStore store(db_path.string());
   store.Initialize();
   const auto admin =
-    store.CreateBootstrapAdmin("admin", naim::HashPassword("secret"));
+      store.CreateBootstrapAdmin("admin", naim::HashPassword("secret"));
 
   const auto key_path = temp.path / "secured_ed25519";
-  RunShellOrThrow(
-    "ssh-keygen -q -t ed25519 -N '' -f '" + key_path.string() + "' >/dev/null 2>/dev/null",
-    "failed to generate secured ssh test key");
+  RunShellOrThrow("ssh-keygen -q -t ed25519 -N '' -f '" + key_path.string() +
+                      "' >/dev/null 2>/dev/null",
+                  "failed to generate secured ssh test key");
   const auto public_key = ReadFile(key_path.string() + ".pub");
 
   AuthSupportService auth_support;
   AuthHttpSupport http_support(auth_support);
   AuthHttpService service(std::move(http_support));
   const std::string admin_token =
-    auth_support.CreateControllerSession(store, admin.id, "web");
+      auth_support.CreateControllerSession(store, admin.id, "web");
 
   HttpRequest create_request;
   create_request.method = "POST";
   create_request.path = "/api/v1/user-storage";
   create_request.headers["x-naim-session-token"] = admin_token;
-  create_request.body = json{
-                             {"name", "terminal-a"},
-                             {"public_key", public_key},
-                             }.dump();
+  create_request.body =
+      json{
+          {"name", "terminal-a"},
+          {"public_key", public_key},
+      }
+          .dump();
 
   const auto create_response =
-    service.HandleRequest(db_path.string(), create_request);
-  Expect(create_response.has_value(), "user-storage create route should respond");
-  Expect(create_response->status_code == 201, "user-storage create should succeed");
-  const auto created_user =
-    json::parse(create_response->body).at("item");
+      service.HandleRequest(db_path.string(), create_request);
+  Expect(create_response.has_value(),
+         "user-storage create route should respond");
+  Expect(create_response->status_code == 201,
+         "user-storage create should succeed");
+  const auto created_user = json::parse(create_response->body).at("item");
   const std::string secured_user_id = created_user.at("id").get<std::string>();
-  const std::string fingerprint = created_user.at("fingerprint").get<std::string>();
+  const std::string fingerprint =
+      created_user.at("fingerprint").get<std::string>();
   Expect(!secured_user_id.empty(), "user-storage create should return id");
   Expect(!fingerprint.empty(), "user-storage create should return fingerprint");
 
@@ -311,77 +318,88 @@ void TestUserStorageAdminApiAndSecuredChallengeGuards() {
   list_request.path = "/api/v1/user-storage";
   list_request.headers["x-naim-session-token"] = admin_token;
   list_request.query_params["search"] = "terminal-a";
-  const auto list_response = service.HandleRequest(db_path.string(), list_request);
+  const auto list_response =
+      service.HandleRequest(db_path.string(), list_request);
   Expect(list_response.has_value(), "user-storage list route should respond");
   Expect(list_response->status_code == 200, "user-storage list should succeed");
-  Expect(
-    json::parse(list_response->body).at("items").size() == 1,
-    "user-storage search should match created user");
+  Expect(json::parse(list_response->body).at("items").size() == 1,
+         "user-storage search should match created user");
 
-  store.ReplaceDesiredState(BuildSecuredDesiredState("secured-plane", secured_user_id), 1);
+  store.ReplaceDesiredState(
+      BuildSecuredDesiredState("secured-plane", secured_user_id), 1);
 
   HttpRequest insecure_challenge;
   insecure_challenge.method = "POST";
   insecure_challenge.path = "/api/v1/auth/ssh/challenge";
   insecure_challenge.headers["host"] = "public.example";
   insecure_challenge.remote_address = "203.0.113.10";
-  insecure_challenge.body = json{
-                                 {"name", "terminal-a"},
-                                 {"plane_name", "secured-plane"},
-                                 {"fingerprint", fingerprint},
-                                 }.dump();
+  insecure_challenge.body =
+      json{
+          {"name", "terminal-a"},
+          {"plane_name", "secured-plane"},
+          {"fingerprint", fingerprint},
+      }
+          .dump();
   const auto insecure_response =
-    service.HandleRequest(db_path.string(), insecure_challenge);
-  Expect(insecure_response.has_value(), "secured challenge route should respond");
-  Expect(
-    insecure_response->status_code == 403,
-    "secured challenge should reject non-local HTTP transport");
+      service.HandleRequest(db_path.string(), insecure_challenge);
+  Expect(insecure_response.has_value(),
+         "secured challenge route should respond");
+  Expect(insecure_response->status_code == 403,
+         "secured challenge should reject non-local HTTP transport");
 
-  store.ReplaceDesiredState(BuildSecuredDesiredState("secured-plane", "other-user"), 2);
+  store.ReplaceDesiredState(
+      BuildSecuredDesiredState("secured-plane", "other-user"), 2);
   HttpRequest forbidden_challenge = insecure_challenge;
   forbidden_challenge.headers["x-forwarded-proto"] = "https";
   const auto spoofed_forwarded_response =
-    service.HandleRequest(db_path.string(), forbidden_challenge);
-  Expect(spoofed_forwarded_response.has_value(), "spoofed proxy route should respond");
+      service.HandleRequest(db_path.string(), forbidden_challenge);
+  Expect(spoofed_forwarded_response.has_value(),
+         "spoofed proxy route should respond");
   Expect(
-    spoofed_forwarded_response->status_code == 403,
-    "public peers must not bypass transport checks with forwarded headers");
+      spoofed_forwarded_response->status_code == 403,
+      "public peers must not bypass transport checks with forwarded headers");
   forbidden_challenge.remote_address = "172.20.0.2";
   setenv("NAIM_TRUST_PROXY_HEADERS", "true", 1);
   const auto forbidden_response =
-    service.HandleRequest(db_path.string(), forbidden_challenge);
-  Expect(forbidden_response.has_value(), "secured allowlist route should respond");
-  Expect(
-    forbidden_response->status_code == 403,
-    "secured challenge should reject users missing from plane allowlist");
+      service.HandleRequest(db_path.string(), forbidden_challenge);
+  Expect(forbidden_response.has_value(),
+         "secured allowlist route should respond");
+  Expect(forbidden_response->status_code == 403,
+         "secured challenge should reject users missing from plane allowlist");
 
-  store.ReplaceDesiredState(BuildSecuredDesiredState("secured-plane", secured_user_id), 3);
+  store.ReplaceDesiredState(
+      BuildSecuredDesiredState("secured-plane", secured_user_id), 3);
   const auto accepted_response =
-    service.HandleRequest(db_path.string(), forbidden_challenge);
-  Expect(accepted_response.has_value(), "secured accepted route should respond");
+      service.HandleRequest(db_path.string(), forbidden_challenge);
+  Expect(accepted_response.has_value(),
+         "secured accepted route should respond");
   Expect(
-    accepted_response->status_code == 200,
-    "secured challenge should accept HTTPS and selected User Storage user");
-  Expect(
-    LooksLikeUtcApiTimestamp(
-      json::parse(accepted_response->body).at("expires_at").get<std::string>()),
-    "secured ssh challenge expires_at should be timezone-aware UTC API timestamp");
+      accepted_response->status_code == 200,
+      "secured challenge should accept HTTPS and selected User Storage user");
+  Expect(LooksLikeUtcApiTimestamp(json::parse(accepted_response->body)
+                                      .at("expires_at")
+                                      .get<std::string>()),
+         "secured ssh challenge expires_at should be timezone-aware UTC API "
+         "timestamp");
 
   HttpRequest fingerprint_only_challenge = forbidden_challenge;
-  fingerprint_only_challenge.body = json{
-                                         {"plane_name", "secured-plane"},
-                                         {"fingerprint", fingerprint},
-                                         }.dump();
+  fingerprint_only_challenge.body =
+      json{
+          {"plane_name", "secured-plane"},
+          {"fingerprint", fingerprint},
+      }
+          .dump();
   const auto fingerprint_only_response =
-    service.HandleRequest(db_path.string(), fingerprint_only_challenge);
-  Expect(fingerprint_only_response.has_value(), "fingerprint-only challenge should respond");
-  Expect(
-    fingerprint_only_response->status_code == 200,
-    "secured challenge should accept fingerprint without username");
+      service.HandleRequest(db_path.string(), fingerprint_only_challenge);
+  Expect(fingerprint_only_response.has_value(),
+         "fingerprint-only challenge should respond");
+  Expect(fingerprint_only_response->status_code == 200,
+         "secured challenge should accept fingerprint without username");
   unsetenv("NAIM_TRUST_PROXY_HEADERS");
   Expect(
-    store.LoadSecuredConnectionAuthLog("secured-plane", secured_user_id, 10).size() >= 2,
-    "secured challenge attempts should be audit logged");
+      store.LoadSecuredConnectionAuthLog("secured-plane", secured_user_id, 10)
+              .size() >= 2,
+      "secured challenge attempts should be audit logged");
 
   std::cout << "ok: user-storage-secured-challenge-guards" << '\n';
 }
@@ -408,14 +426,12 @@ void TestPlaneServiceSessionIsScopedAndAccepted() {
   request.path = "/api/v1/planes/lt-cypher-ai/knowledge-vault/blocks";
   request.headers["x-naim-session-token"] = service_session.token;
   const auto authenticated = auth_support.AuthenticateProtectedPlaneRequest(
-      store,
-      request,
-      "lt-cypher-ai");
-  Expect(authenticated.has_value(), "plane service session should authenticate");
-  Expect(
-      authenticated->second.session_kind == "service" &&
-          authenticated->second.plane_name == "lt-cypher-ai",
-      "plane service session should preserve service scope");
+      store, request, "lt-cypher-ai");
+  Expect(authenticated.has_value(),
+         "plane service session should authenticate");
+  Expect(authenticated->second.session_kind == "service" &&
+             authenticated->second.plane_name == "lt-cypher-ai",
+         "plane service session should preserve service scope");
   Expect(
       !auth_support
            .AuthenticateProtectedPlaneRequest(store, request, "another-plane")
@@ -423,13 +439,156 @@ void TestPlaneServiceSessionIsScopedAndAccepted() {
       "plane service session must not authenticate a different plane");
 }
 
-}  // namespace
+void TestServiceAccountsAreHashedScopedAndRotatable() {
+  auto temp = MakeTempDir("naim-service-account-tests");
+  const auto db_path = temp.path / "controller.sqlite";
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  const auto admin =
+      store.CreateBootstrapAdmin("admin", naim::HashPassword("secret"));
+  AuthSupportService auth_support;
+  AuthHttpService service{AuthHttpSupport(auth_support)};
+  const auto admin_token =
+      auth_support.CreateControllerSession(store, admin.id, "web");
+
+  HttpRequest create;
+  create.method = "POST";
+  create.path = "/api/v1/auth/service-accounts";
+  create.headers["x-naim-session-token"] = admin_token;
+  create.body =
+      json{{"name", "sentinel-runtime:a1"},
+           {"plane_name", "sentinel-analysis"},
+           {"scopes", json::array({"plane:access", "knowledge:write"})}}
+          .dump();
+  const auto created_response = service.HandleRequest(db_path.string(), create);
+  Expect(created_response.has_value() && created_response->status_code == 201,
+         "service account creation should succeed");
+  const auto created = json::parse(created_response->body);
+  const auto id = created.at("id").get<std::string>();
+  const auto token = created.at("token").get<std::string>();
+  Expect(token.rfind("naim_sa_", 0) == 0,
+         "service token should have an explicit prefix");
+  const auto stored = store.LoadServiceAccountById(id);
+  Expect(stored.has_value() &&
+             stored->token_hash == naim::ComputeSha256Hex(token),
+         "only the service token hash should be persisted");
+  Expect(!created.dump().contains(stored->token_hash),
+         "service token hash should not leak");
+
+  HttpRequest plane_request;
+  plane_request.path =
+      "/api/v1/planes/sentinel-analysis/knowledge-vault/blocks";
+  plane_request.headers["authorization"] = "Bearer " + token;
+  Expect(auth_support
+             .AuthenticateProtectedPlaneRequest(store, plane_request,
+                                                "sentinel-analysis")
+             .has_value(),
+         "scoped service account should authenticate its plane");
+  Expect(!auth_support
+              .AuthenticateProtectedPlaneRequest(store, plane_request,
+                                                 "another-plane")
+              .has_value(),
+         "service account must not cross plane scope");
+  HttpRequest controller_request;
+  controller_request.path = "/api/v1/state";
+  controller_request.headers["authorization"] = "Bearer " + token;
+  Expect(!auth_support
+              .AuthenticateControllerServiceAccount(store, controller_request,
+                                                    "controller:read")
+              .has_value(),
+         "plane-scoped service account must not access controller APIs");
+
+  const std::string installer_token = "naim_sa_installer-test-token";
+  naim::ServiceAccountRecord installer;
+  installer.id = "sa-installer-test";
+  installer.name = "sentinel-installer";
+  installer.token_hash = naim::ComputeSha256Hex(installer_token);
+  installer.scopes_json =
+      json::array({"controller:read", "skills:write"}).dump();
+  installer.expires_at = "2099-12-31 23:59:59";
+  store.InsertServiceAccount(installer);
+  controller_request.headers["authorization"] = "Bearer " + installer_token;
+  Expect(auth_support
+             .AuthenticateControllerServiceAccount(store, controller_request,
+                                                   "controller:read")
+             .has_value(),
+         "unscoped service account should authenticate an allowed controller "
+         "operation");
+  Expect(!auth_support
+              .AuthenticateControllerServiceAccount(store, controller_request,
+                                                    "planes:write")
+              .has_value(),
+         "controller service account must not exceed its scopes");
+  Expect(!auth_support
+              .AuthenticateProtectedPlaneRequest(store, controller_request,
+                                                 "sentinel-analysis")
+              .has_value(),
+         "controller-only service account must not access protected planes");
+
+  HttpRequest rotate;
+  rotate.method = "POST";
+  rotate.path = "/api/v1/auth/service-accounts/" + id + "/rotate";
+  rotate.headers["x-naim-session-token"] = admin_token;
+  const auto rotated_response = service.HandleRequest(db_path.string(), rotate);
+  Expect(rotated_response.has_value() && rotated_response->status_code == 200,
+         "service account rotation should succeed");
+  const auto rotated = json::parse(rotated_response->body);
+  const auto replacement = rotated.at("token").get<std::string>();
+  Expect(replacement != token, "rotation should issue a different token");
+  Expect(!auth_support
+              .AuthenticateProtectedPlaneRequest(store, plane_request,
+                                                 "sentinel-analysis")
+              .has_value(),
+         "rotation should invalidate the old token immediately");
+  plane_request.headers["authorization"] = "Bearer " + replacement;
+  Expect(auth_support
+             .AuthenticateProtectedPlaneRequest(store, plane_request,
+                                                "sentinel-analysis")
+             .has_value(),
+         "replacement token should authenticate");
+
+  HttpRequest revoke;
+  revoke.method = "DELETE";
+  revoke.path = "/api/v1/auth/service-accounts/" + id;
+  revoke.headers["x-naim-session-token"] = admin_token;
+  const auto revoked = service.HandleRequest(db_path.string(), revoke);
+  Expect(revoked.has_value() && revoked->status_code == 200,
+         "service account revocation should succeed");
+  Expect(!auth_support
+              .AuthenticateProtectedPlaneRequest(store, plane_request,
+                                                 "sentinel-analysis")
+              .has_value(),
+         "revoked service account should stop authenticating");
+
+  const std::string ensured_token = "naim_sa_ensured-test-token";
+  auto ensured = *store.LoadServiceAccountById(id);
+  ensured.id = "ignored-on-name-conflict";
+  ensured.token_hash = naim::ComputeSha256Hex(ensured_token);
+  ensured.scopes_json = json::array({"plane:access", "skills:write"}).dump();
+  ensured.expires_at = "2099-12-31 23:59:59";
+  store.UpsertServiceAccount(ensured);
+  const auto reactivated =
+      store.LoadServiceAccountByName("sentinel-runtime:a1");
+  Expect(reactivated.has_value() && reactivated->id == id &&
+             reactivated->revoked_at.empty(),
+         "idempotent service-account ensure should preserve identity and clear "
+         "revocation");
+  plane_request.headers["authorization"] = "Bearer " + ensured_token;
+  Expect(
+      auth_support
+          .AuthenticateProtectedPlaneRequest(store, plane_request,
+                                             "sentinel-analysis")
+          .has_value(),
+      "ensured service account should authenticate with its replacement token");
+}
+
+} // namespace
 
 int auth_http_service_tests() {
   TestSshVerifyCanIssueCookieOnlySession();
   TestUserStorageAdminApiAndSecuredChallengeGuards();
   TestPlaneServiceSessionIsScopedAndAccepted();
+  TestServiceAccountsAreHashedScopedAndRotatable();
   std::cout << "auth_http_service_tests passed" << '\n';
   return 0;
-
 }

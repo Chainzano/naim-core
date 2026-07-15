@@ -12,9 +12,9 @@ namespace {
 
 constexpr int kFirstOptionIndex = 2;
 
-}  // namespace
+} // namespace
 
-ControllerCommandLine::ControllerCommandLine(int argc, char** argv) {
+ControllerCommandLine::ControllerCommandLine(int argc, char **argv) {
   args_.reserve(static_cast<std::size_t>(argc));
   for (int index = 0; index < argc; ++index) {
     args_.emplace_back(argv[index] == nullptr ? "" : argv[index]);
@@ -24,70 +24,112 @@ ControllerCommandLine::ControllerCommandLine(int argc, char** argv) {
   }
 }
 
-bool ControllerCommandLine::HasCommand() const {
-  return !command_.empty();
-}
+bool ControllerCommandLine::HasCommand() const { return !command_.empty(); }
 
-const std::string& ControllerCommandLine::command() const {
-  return command_;
-}
+const std::string &ControllerCommandLine::command() const { return command_; }
 
-void ControllerCommandLine::PrintUsage(std::ostream& output) const {
+void ControllerCommandLine::PrintUsage(std::ostream &output) const {
   output
       << "Usage:\n"
       << "  naim-controller show-demo-plan\n"
       << "  naim-controller render-demo-compose [--node <node-name>]\n"
       << "  naim-controller init-db [--db <path>]\n"
+      << "  naim-controller issue-service-account --name <name> --scopes "
+         "<comma-list> [--plane <name>] [--expires-at <UTC SQL timestamp>] "
+         "[--ensure] [--db <path>]\n"
       << "  naim-controller seed-demo [--db <path>]\n"
       << "  naim-controller validate-bundle --bundle <dir>\n"
-      << "  naim-controller preview-bundle --bundle <dir> [--node <node-name>]\n"
+      << "  naim-controller preview-bundle --bundle <dir> [--node "
+         "<node-name>]\n"
       << "  naim-controller plan-bundle --bundle <dir> [--db <path>]\n"
-      << "  naim-controller plan-host-ops --bundle <dir> [--db <path>] [--artifacts-root <path>] [--node <node-name>]\n"
-      << "  naim-controller apply-state-file --state <path> [--db <path>] [--artifacts-root <path>] [--managed-rollout]\n"
-      << "  naim-controller apply-bundle --bundle <dir> [--db <path>] [--artifacts-root <path>]\n"
+      << "  naim-controller plan-host-ops --bundle <dir> [--db <path>] "
+         "[--artifacts-root <path>] [--node <node-name>]\n"
+      << "  naim-controller apply-state-file --state <path> [--db <path>] "
+         "[--artifacts-root <path>] [--managed-rollout]\n"
+      << "  naim-controller apply-bundle --bundle <dir> [--db <path>] "
+         "[--artifacts-root <path>]\n"
       << "  naim-controller import-bundle --bundle <dir> [--db <path>]\n"
-      << "  naim-controller show-host-assignments [--db <path>] [--node <node-name>]\n"
-      << "  naim-controller show-host-observations [--db <path>] [--plane <plane-name>] [--node <node-name>] [--stale-after <seconds>]\n"
-      << "  naim-controller show-host-health [--db <path>] [--node <node-name>] [--stale-after <seconds>]\n"
-      << "  naim-controller show-telemetry-health [--db <path>] [--plane <plane-name>]\n"
-      << "  naim-controller show-disk-state [--db <path>] [--plane <plane-name>] [--node <node-name>]\n"
-      << "  naim-controller show-rollout-actions [--db <path>] [--plane <plane-name>] [--node <node-name>]\n"
-      << "  naim-controller show-rebalance-plan [--db <path>] [--plane <plane-name>] [--node <node-name>]\n"
-      << "  naim-controller show-events [--db <path>] [--plane <plane-name>] [--node <node-name>] [--worker <worker-name>] [--category <category>] [--limit <count>]\n"
-      << "  naim-controller apply-rebalance-proposal --worker <worker-name> [--db <path>] [--artifacts-root <path>]\n"
-      << "  naim-controller reconcile-rebalance-proposals [--db <path>] [--artifacts-root <path>]\n"
-      << "  naim-controller scheduler-tick [--db <path>] [--artifacts-root <path>]\n"
-      << "  naim-controller set-rollout-action-status --id <action-id> --status <pending|acknowledged|ready-to-retry> [--message <text>] [--db <path>]\n"
-      << "  naim-controller enqueue-rollout-eviction --id <action-id> [--db <path>]\n"
-      << "  naim-controller reconcile-rollout-actions [--db <path>] [--artifacts-root <path>]\n"
-      << "  naim-controller apply-ready-rollout-action --id <action-id> [--db <path>] [--artifacts-root <path>]\n"
-      << "  naim-controller show-node-availability [--db <path>] [--node <node-name>]\n"
-      << "  naim-controller set-node-availability --node <node-name> --availability <active|draining|unavailable> [--message <text>] [--db <path>]\n"
-      << "  naim-controller retry-host-assignment --id <assignment-id> [--db <path>]\n"
+      << "  naim-controller show-host-assignments [--db <path>] [--node "
+         "<node-name>]\n"
+      << "  naim-controller show-host-observations [--db <path>] [--plane "
+         "<plane-name>] [--node <node-name>] [--stale-after <seconds>]\n"
+      << "  naim-controller show-host-health [--db <path>] [--node "
+         "<node-name>] [--stale-after <seconds>]\n"
+      << "  naim-controller show-telemetry-health [--db <path>] [--plane "
+         "<plane-name>]\n"
+      << "  naim-controller show-disk-state [--db <path>] [--plane "
+         "<plane-name>] [--node <node-name>]\n"
+      << "  naim-controller show-rollout-actions [--db <path>] [--plane "
+         "<plane-name>] [--node <node-name>]\n"
+      << "  naim-controller show-rebalance-plan [--db <path>] [--plane "
+         "<plane-name>] [--node <node-name>]\n"
+      << "  naim-controller show-events [--db <path>] [--plane <plane-name>] "
+         "[--node <node-name>] [--worker <worker-name>] [--category "
+         "<category>] [--limit <count>]\n"
+      << "  naim-controller apply-rebalance-proposal --worker <worker-name> "
+         "[--db <path>] [--artifacts-root <path>]\n"
+      << "  naim-controller reconcile-rebalance-proposals [--db <path>] "
+         "[--artifacts-root <path>]\n"
+      << "  naim-controller scheduler-tick [--db <path>] [--artifacts-root "
+         "<path>]\n"
+      << "  naim-controller set-rollout-action-status --id <action-id> "
+         "--status <pending|acknowledged|ready-to-retry> [--message <text>] "
+         "[--db <path>]\n"
+      << "  naim-controller enqueue-rollout-eviction --id <action-id> [--db "
+         "<path>]\n"
+      << "  naim-controller reconcile-rollout-actions [--db <path>] "
+         "[--artifacts-root <path>]\n"
+      << "  naim-controller apply-ready-rollout-action --id <action-id> [--db "
+         "<path>] [--artifacts-root <path>]\n"
+      << "  naim-controller show-node-availability [--db <path>] [--node "
+         "<node-name>]\n"
+      << "  naim-controller set-node-availability --node <node-name> "
+         "--availability <active|draining|unavailable> [--message <text>] "
+         "[--db <path>]\n"
+      << "  naim-controller retry-host-assignment --id <assignment-id> [--db "
+         "<path>]\n"
       << "  naim-controller list-planes [--db <path>]\n"
       << "  naim-controller show-plane --plane <plane-name> [--db <path>]\n"
       << "  naim-controller start-plane --plane <plane-name> [--db <path>]\n"
       << "  naim-controller stop-plane --plane <plane-name> [--db <path>]\n"
       << "  naim-controller delete-plane --plane <plane-name> [--db <path>]\n"
-      << "  naim-controller show-hostd-hosts [--db <path>] [--node <node-name>]\n"
-      << "  naim-controller revoke-hostd --node <node-name> [--db <path>] [--message <text>]\n"
-      << "  naim-controller rotate-hostd-key --node <node-name> --public-key <base64-or-file> [--db <path>] [--message <text>]\n"
-      << "  naim-controller reset-hostd-onboarding --node <node-name> [--db <path>] [--message <text>]\n"
-      << "  naim-controller set-hostd-storage-role --node <node-name> --status <enabled|disabled> [--db <path>] [--message <text>]\n"
-      << "  naim-controller rollout-release --manifest <path> [--db <path>] [--message <text>]\n"
-      << "  naim-controller ensure-web-ui [--db <path>] [--web-ui-root <path>] [--listen-port <port>] [--controller-upstream <url>] [--compose-mode skip|exec]\n"
-      << "  naim-controller show-web-ui-status [--db <path>] [--web-ui-root <path>]\n"
-      << "  naim-controller stop-web-ui [--db <path>] [--web-ui-root <path>] [--compose-mode skip|exec]\n"
+      << "  naim-controller show-hostd-hosts [--db <path>] [--node "
+         "<node-name>]\n"
+      << "  naim-controller revoke-hostd --node <node-name> [--db <path>] "
+         "[--message <text>]\n"
+      << "  naim-controller rotate-hostd-key --node <node-name> --public-key "
+         "<base64-or-file> [--db <path>] [--message <text>]\n"
+      << "  naim-controller reset-hostd-onboarding --node <node-name> [--db "
+         "<path>] [--message <text>]\n"
+      << "  naim-controller set-hostd-storage-role --node <node-name> --status "
+         "<enabled|disabled> [--db <path>] [--message <text>]\n"
+      << "  naim-controller rollout-release --manifest <path> [--db <path>] "
+         "[--message <text>]\n"
+      << "  naim-controller ensure-web-ui [--db <path>] [--web-ui-root <path>] "
+         "[--listen-port <port>] [--controller-upstream <url>] [--compose-mode "
+         "skip|exec]\n"
+      << "  naim-controller show-web-ui-status [--db <path>] [--web-ui-root "
+         "<path>]\n"
+      << "  naim-controller stop-web-ui [--db <path>] [--web-ui-root <path>] "
+         "[--compose-mode skip|exec]\n"
       << "  naim-controller show-state [--db <path>]\n"
       << "  naim-controller render-infer-runtime [--db <path>]\n"
       << "  naim-controller render-compose [--db <path>] [--node <node-name>]\n"
-      << "  naim-controller serve [--db <path>] [--listen-host <host>] [--listen-port <port>] [--ui-root <path>] [--skills-factory-upstream <http://host:port>]\n"
-      << "  naim-controller serve-skills-factory [--db <path>] [--artifacts-root <path>] [--listen-host <host>] [--listen-port <port>]\n"
+      << "  naim-controller serve [--db <path>] [--listen-host <host>] "
+         "[--listen-port <port>] [--ui-root <path>] [--skills-factory-upstream "
+         "<http://host:port>]\n"
+      << "  naim-controller serve-skills-factory [--db <path>] "
+         "[--artifacts-root <path>] [--listen-host <host>] [--listen-port "
+         "<port>]\n"
       << "\n"
       << "Remote operator CLI:\n"
-      << "  most inspection and mutation commands also accept --controller <http://host:port>\n"
-      << "  target resolution order: --controller, NAIM_CONTROLLER, ~/.config/naim/controller\n"
-      << "  auth token order: NAIM_CONTROLLER_SESSION_TOKEN, NAIM_CONTROLLER_TOKEN, NAIM_CONTROLLER_BEARER_TOKEN, NAIM_CONTROLLER_COOKIE\n"
+      << "  most inspection and mutation commands also accept --controller "
+         "<http://host:port>\n"
+      << "  target resolution order: --controller, NAIM_CONTROLLER, "
+         "~/.config/naim/controller\n"
+      << "  auth token order: NAIM_CONTROLLER_SESSION_TOKEN, "
+         "NAIM_CONTROLLER_TOKEN, NAIM_CONTROLLER_BEARER_TOKEN, "
+         "NAIM_CONTROLLER_COOKIE\n"
       << "  explicit --db keeps the command local\n";
 }
 
@@ -131,7 +173,8 @@ std::optional<std::string> ControllerCommandLine::controller_upstream() const {
   return FindOptionValue("--controller-upstream");
 }
 
-std::optional<std::string> ControllerCommandLine::skills_factory_upstream() const {
+std::optional<std::string>
+ControllerCommandLine::skills_factory_upstream() const {
   return FindOptionValue("--skills-factory-upstream");
 }
 
@@ -199,11 +242,26 @@ std::optional<std::string> ControllerCommandLine::manifest() const {
   return FindOptionValue("--manifest");
 }
 
+std::optional<std::string> ControllerCommandLine::name() const {
+  return FindOptionValue("--name");
+}
+
+std::optional<std::string> ControllerCommandLine::scopes() const {
+  return FindOptionValue("--scopes");
+}
+
+std::optional<std::string> ControllerCommandLine::expires_at() const {
+  return FindOptionValue("--expires-at");
+}
+
+bool ControllerCommandLine::ensure() const { return HasFlag("--ensure"); }
+
 bool ControllerCommandLine::managed_rollout() const {
   return HasFlag("--managed-rollout");
 }
 
-std::optional<std::string> ControllerCommandLine::FindOptionValue(const char* name) const {
+std::optional<std::string>
+ControllerCommandLine::FindOptionValue(const char *name) const {
   for (std::size_t index = kFirstOptionIndex; index < args_.size(); ++index) {
     if (args_[index] == name && index + 1 < args_.size()) {
       return args_[index + 1];
@@ -212,7 +270,8 @@ std::optional<std::string> ControllerCommandLine::FindOptionValue(const char* na
   return std::nullopt;
 }
 
-std::optional<int> ControllerCommandLine::FindIntOption(const char* name) const {
+std::optional<int>
+ControllerCommandLine::FindIntOption(const char *name) const {
   const auto value = FindOptionValue(name);
   if (!value.has_value()) {
     return std::nullopt;
@@ -220,7 +279,7 @@ std::optional<int> ControllerCommandLine::FindIntOption(const char* name) const 
   return std::stoi(*value);
 }
 
-bool ControllerCommandLine::HasFlag(const char* name) const {
+bool ControllerCommandLine::HasFlag(const char *name) const {
   for (std::size_t index = kFirstOptionIndex; index < args_.size(); ++index) {
     if (args_[index] == name) {
       return true;
@@ -229,7 +288,7 @@ bool ControllerCommandLine::HasFlag(const char* name) const {
   return false;
 }
 
-std::string ControllerCommandLine::ReadTextFile(const std::string& path) {
+std::string ControllerCommandLine::ReadTextFile(const std::string &path) {
   std::ifstream input(path);
   if (!input.is_open()) {
     throw std::runtime_error("failed to read file '" + path + "'");
@@ -253,4 +312,4 @@ std::string ControllerCommandLine::Trim(std::string value) {
   return value.substr(start, end - start);
 }
 
-}  // namespace naim::controller
+} // namespace naim::controller

@@ -91,6 +91,7 @@ int main(int argc, char** argv) {
 
   try {
     const std::map<std::string, int (*)()> named_tests = {
+        {"auth_http_service_tests", auth_http_service_tests},
         {"knowledge_vault_service_tests", knowledge_vault_service_tests},
         {"training_service_tests", training_service_tests},
         {"hostd_training_runtime_command_support_tests", hostd_training_runtime_command_support_tests},

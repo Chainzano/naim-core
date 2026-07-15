@@ -8,13 +8,13 @@
 namespace naim::controller {
 
 class ControllerCommandLine {
- public:
-  ControllerCommandLine(int argc, char** argv);
+public:
+  ControllerCommandLine(int argc, char **argv);
 
   bool HasCommand() const;
-  const std::string& command() const;
+  const std::string &command() const;
 
-  void PrintUsage(std::ostream& output) const;
+  void PrintUsage(std::ostream &output) const;
 
   std::optional<std::string> node() const;
   std::optional<std::string> db() const;
@@ -41,18 +41,22 @@ class ControllerCommandLine {
   std::optional<std::string> public_key_base64() const;
   std::optional<std::string> state_file() const;
   std::optional<std::string> manifest() const;
+  std::optional<std::string> name() const;
+  std::optional<std::string> scopes() const;
+  std::optional<std::string> expires_at() const;
+  bool ensure() const;
   bool managed_rollout() const;
 
- private:
-  std::optional<std::string> FindOptionValue(const char* name) const;
-  std::optional<int> FindIntOption(const char* name) const;
-  bool HasFlag(const char* name) const;
+private:
+  std::optional<std::string> FindOptionValue(const char *name) const;
+  std::optional<int> FindIntOption(const char *name) const;
+  bool HasFlag(const char *name) const;
 
-  static std::string ReadTextFile(const std::string& path);
+  static std::string ReadTextFile(const std::string &path);
   static std::string Trim(std::string value);
 
   std::vector<std::string> args_;
   std::string command_;
 };
 
-}  // namespace naim::controller
+} // namespace naim::controller

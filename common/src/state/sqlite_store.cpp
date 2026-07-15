@@ -1,5 +1,6 @@
-#include "naim/state/auth_repository.h"
+#include "naim/state/sqlite_store.h"
 #include "naim/state/assignment_repository.h"
+#include "naim/state/auth_repository.h"
 #include "naim/state/controller_settings_repository.h"
 #include "naim/state/desired_state_repository.h"
 #include "naim/state/desired_state_sqlite_codec.h"
@@ -15,7 +16,6 @@
 #include "naim/state/scheduler_repository.h"
 #include "naim/state/skills_factory_repository.h"
 #include "naim/state/sqlite_statement.h"
-#include "naim/state/sqlite_store.h"
 #include "naim/state/sqlite_store_schema.h"
 #include "naim/state/sqlite_store_support.h"
 #include "naim/state/state_json.h"
@@ -40,7 +40,7 @@ using sqlite_store_support::EnsureColumn;
 using sqlite_store_support::Exec;
 using sqlite_store_support::ToColumnText;
 
-constexpr const char* kBootstrapSql = R"SQL(
+constexpr const char *kBootstrapSql = R"SQL(
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 
@@ -204,6 +204,21 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
     revoked_at TEXT NOT NULL DEFAULT '',
     last_used_at TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS service_accounts (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    token_hash TEXT NOT NULL UNIQUE,
+    owner_user_id INTEGER,
+    plane_name TEXT NOT NULL DEFAULT '',
+    scopes_json TEXT NOT NULL DEFAULT '[]',
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    rotated_at TEXT NOT NULL DEFAULT '',
+    revoked_at TEXT NOT NULL DEFAULT '',
+    last_used_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS secured_connection_users (
@@ -705,27 +720,30 @@ CREATE TABLE IF NOT EXISTS scheduler_node_runtime (
 );
 )SQL";
 
-}  // namespace
+} // namespace
 
-ControllerStore::ControllerStore(std::string db_path) : db_path_(std::move(db_path)) {
+ControllerStore::ControllerStore(std::string db_path)
+    : db_path_(std::move(db_path)) {
   const std::filesystem::path path(db_path_);
   if (path.has_parent_path()) {
     std::filesystem::create_directories(path.parent_path());
   }
 
-  sqlite3* db = nullptr;
+  sqlite3 *db = nullptr;
   if (sqlite3_open(db_path_.c_str(), &db) != SQLITE_OK) {
-    const std::string message = db == nullptr ? "unknown sqlite open error" : sqlite3_errmsg(db);
+    const std::string message =
+        db == nullptr ? "unknown sqlite open error" : sqlite3_errmsg(db);
     if (db != nullptr) {
       sqlite3_close(db);
     }
-    throw std::runtime_error("failed to open sqlite db '" + db_path_ + "': " + message);
+    throw std::runtime_error("failed to open sqlite db '" + db_path_ +
+                             "': " + message);
   }
   if (sqlite3_busy_timeout(db, 10000) != SQLITE_OK) {
     const std::string message = sqlite3_errmsg(db);
     sqlite3_close(db);
-    throw std::runtime_error(
-        "failed to configure sqlite busy timeout for '" + db_path_ + "': " + message);
+    throw std::runtime_error("failed to configure sqlite busy timeout for '" +
+                             db_path_ + "': " + message);
   }
   db_ = db;
 }
@@ -737,27 +755,25 @@ ControllerStore::~ControllerStore() {
 }
 
 void ControllerStore::Initialize() {
-  sqlite_store_schema::InitializeSchema(
-      AsSqlite(db_),
-      kBootstrapSql,
-      [&](const std::string& plane_name) {
-        return LoadDesiredState(plane_name);
-      });
+  sqlite_store_schema::InitializeSchema(AsSqlite(db_), kBootstrapSql,
+                                        [&](const std::string &plane_name) {
+                                          return LoadDesiredState(plane_name);
+                                        });
 }
 
-void ControllerStore::ReplaceDesiredState(const DesiredState& state, int generation) {
+void ControllerStore::ReplaceDesiredState(const DesiredState &state,
+                                          int generation) {
   ReplaceDesiredState(state, generation, 0);
 }
 
-void ControllerStore::ReplaceDesiredState(
-    const DesiredState& state,
-    int generation,
-    int rebalance_iteration) {
+void ControllerStore::ReplaceDesiredState(const DesiredState &state,
+                                          int generation,
+                                          int rebalance_iteration) {
   DesiredStateRepository(AsSqlite(db_))
       .ReplaceDesiredState(state, generation, rebalance_iteration);
 }
 
-void ControllerStore::ReplaceDesiredState(const DesiredState& state) {
+void ControllerStore::ReplaceDesiredState(const DesiredState &state) {
   ReplaceDesiredState(state, 1);
 }
 
@@ -765,7 +781,8 @@ std::optional<DesiredState> ControllerStore::LoadDesiredState() const {
   return DesiredStateRepository(AsSqlite(db_)).LoadDesiredState();
 }
 
-std::optional<DesiredState> ControllerStore::LoadDesiredState(const std::string& plane_name) const {
+std::optional<DesiredState>
+ControllerStore::LoadDesiredState(const std::string &plane_name) const {
   return DesiredStateRepository(AsSqlite(db_)).LoadDesiredState(plane_name);
 }
 
@@ -777,54 +794,58 @@ std::optional<int> ControllerStore::LoadDesiredGeneration() const {
   return DesiredStateRepository(AsSqlite(db_)).LoadDesiredGeneration();
 }
 
-std::optional<int> ControllerStore::LoadDesiredGeneration(const std::string& plane_name) const {
-  return DesiredStateRepository(AsSqlite(db_)).LoadDesiredGeneration(plane_name);
+std::optional<int>
+ControllerStore::LoadDesiredGeneration(const std::string &plane_name) const {
+  return DesiredStateRepository(AsSqlite(db_))
+      .LoadDesiredGeneration(plane_name);
 }
 
 std::optional<int> ControllerStore::LoadRebalanceIteration() const {
   return DesiredStateRepository(AsSqlite(db_)).LoadRebalanceIteration();
 }
 
-std::optional<int> ControllerStore::LoadRebalanceIteration(
-    const std::string& plane_name) const {
-  return DesiredStateRepository(AsSqlite(db_)).LoadRebalanceIteration(plane_name);
+std::optional<int>
+ControllerStore::LoadRebalanceIteration(const std::string &plane_name) const {
+  return DesiredStateRepository(AsSqlite(db_))
+      .LoadRebalanceIteration(plane_name);
 }
 
 std::vector<PlaneRecord> ControllerStore::LoadPlanes() const {
   return PlaneRepository(AsSqlite(db_)).LoadPlanes();
 }
 
-std::optional<PlaneRecord> ControllerStore::LoadPlane(const std::string& plane_name) const {
+std::optional<PlaneRecord>
+ControllerStore::LoadPlane(const std::string &plane_name) const {
   return PlaneRepository(AsSqlite(db_)).LoadPlane(plane_name);
 }
 
-void ControllerStore::UpsertRegisteredHost(const RegisteredHostRecord& host) {
+void ControllerStore::UpsertRegisteredHost(const RegisteredHostRecord &host) {
   RegisteredHostRepository(AsSqlite(db_)).UpsertRegisteredHost(host);
 }
 
-bool ControllerStore::ConsumeHostSessionNonce(
-    const std::string& node_name,
-    const std::string& nonce,
-    const std::string& expires_at) {
-  return RegisteredHostRepository(AsSqlite(db_)).ConsumeHostSessionNonce(
-      node_name, nonce, expires_at);
+bool ControllerStore::ConsumeHostSessionNonce(const std::string &node_name,
+                                              const std::string &nonce,
+                                              const std::string &expires_at) {
+  return RegisteredHostRepository(AsSqlite(db_))
+      .ConsumeHostSessionNonce(node_name, nonce, expires_at);
 }
 
-std::optional<RegisteredHostRecord> ControllerStore::LoadRegisteredHost(
-    const std::string& node_name) const {
+std::optional<RegisteredHostRecord>
+ControllerStore::LoadRegisteredHost(const std::string &node_name) const {
   return RegisteredHostRepository(AsSqlite(db_)).LoadRegisteredHost(node_name);
 }
 
 std::vector<RegisteredHostRecord> ControllerStore::LoadRegisteredHosts(
-    const std::optional<std::string>& node_name) const {
+    const std::optional<std::string> &node_name) const {
   return RegisteredHostRepository(AsSqlite(db_)).LoadRegisteredHosts(node_name);
 }
 
-void ControllerStore::UpsertHostPeerLink(const HostPeerLinkRecord& link) {
+void ControllerStore::UpsertHostPeerLink(const HostPeerLinkRecord &link) {
   SqliteStatement statement(
       AsSqlite(db_),
       "INSERT INTO host_peer_links("
-      "observer_node_name, peer_node_name, peer_endpoint, local_interface, remote_address,"
+      "observer_node_name, peer_node_name, peer_endpoint, local_interface, "
+      "remote_address,"
       "seen_udp, tcp_reachable, rtt_ms, last_seen_at, last_probe_at, updated_at"
       ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, CURRENT_TIMESTAMP)"
       " ON CONFLICT(observer_node_name, peer_node_name) DO UPDATE SET"
@@ -850,30 +871,33 @@ void ControllerStore::UpsertHostPeerLink(const HostPeerLinkRecord& link) {
   statement.StepDone();
 }
 
-int ControllerStore::DeleteStaleHostPeerLinks(const std::string& cutoff_timestamp) {
-  SqliteStatement statement(
-      AsSqlite(db_),
-      "DELETE FROM host_peer_links "
-      "WHERE (last_seen_at = '' OR last_seen_at < ?1) "
-      "AND (last_probe_at = '' OR last_probe_at < ?1);");
+int ControllerStore::DeleteStaleHostPeerLinks(
+    const std::string &cutoff_timestamp) {
+  SqliteStatement statement(AsSqlite(db_),
+                            "DELETE FROM host_peer_links "
+                            "WHERE (last_seen_at = '' OR last_seen_at < ?1) "
+                            "AND (last_probe_at = '' OR last_probe_at < ?1);");
   statement.BindText(1, cutoff_timestamp);
   statement.StepDone();
   return sqlite3_changes(AsSqlite(db_));
 }
 
 std::vector<HostPeerLinkRecord> ControllerStore::LoadHostPeerLinks(
-    const std::optional<std::string>& observer_node_name,
-    const std::optional<std::string>& peer_node_name) const {
-  std::string sql =
-      "SELECT observer_node_name, peer_node_name, peer_endpoint, local_interface,"
-      " remote_address, seen_udp, tcp_reachable, rtt_ms, last_seen_at, last_probe_at,"
-      " updated_at FROM host_peer_links";
+    const std::optional<std::string> &observer_node_name,
+    const std::optional<std::string> &peer_node_name) const {
+  std::string sql = "SELECT observer_node_name, peer_node_name, peer_endpoint, "
+                    "local_interface,"
+                    " remote_address, seen_udp, tcp_reachable, rtt_ms, "
+                    "last_seen_at, last_probe_at,"
+                    " updated_at FROM host_peer_links";
   std::vector<std::string> clauses;
   if (observer_node_name.has_value()) {
-    clauses.push_back("observer_node_name = ?" + std::to_string(clauses.size() + 1));
+    clauses.push_back("observer_node_name = ?" +
+                      std::to_string(clauses.size() + 1));
   }
   if (peer_node_name.has_value()) {
-    clauses.push_back("peer_node_name = ?" + std::to_string(clauses.size() + 1));
+    clauses.push_back("peer_node_name = ?" +
+                      std::to_string(clauses.size() + 1));
   }
   if (!clauses.empty()) {
     sql += " WHERE ";
@@ -914,13 +938,14 @@ std::vector<HostPeerLinkRecord> ControllerStore::LoadHostPeerLinks(
   return links;
 }
 
-void ControllerStore::InsertFileTransferTicket(const FileTransferTicketRecord& ticket) {
-  SqliteStatement statement(
-      AsSqlite(db_),
-      "INSERT INTO file_transfer_tickets("
-      "ticket_id, source_node_name, requester_node_name, source_paths_json, expires_at,"
-      "max_chunk_bytes"
-      ") VALUES (?1, ?2, ?3, ?4, ?5, ?6);");
+void ControllerStore::InsertFileTransferTicket(
+    const FileTransferTicketRecord &ticket) {
+  SqliteStatement statement(AsSqlite(db_),
+                            "INSERT INTO file_transfer_tickets("
+                            "ticket_id, source_node_name, requester_node_name, "
+                            "source_paths_json, expires_at,"
+                            "max_chunk_bytes"
+                            ") VALUES (?1, ?2, ?3, ?4, ?5, ?6);");
   statement.BindText(1, ticket.ticket_id);
   statement.BindText(2, ticket.source_node_name);
   statement.BindText(3, ticket.requester_node_name);
@@ -930,11 +955,12 @@ void ControllerStore::InsertFileTransferTicket(const FileTransferTicketRecord& t
   statement.StepDone();
 }
 
-std::optional<FileTransferTicketRecord> ControllerStore::LoadFileTransferTicket(
-    const std::string& ticket_id) const {
+std::optional<FileTransferTicketRecord>
+ControllerStore::LoadFileTransferTicket(const std::string &ticket_id) const {
   SqliteStatement statement(
       AsSqlite(db_),
-      "SELECT ticket_id, source_node_name, requester_node_name, source_paths_json,"
+      "SELECT ticket_id, source_node_name, requester_node_name, "
+      "source_paths_json,"
       " expires_at, max_chunk_bytes, created_at, last_validated_at"
       " FROM file_transfer_tickets WHERE ticket_id = ?1;");
   statement.BindText(1, ticket_id);
@@ -947,31 +973,32 @@ std::optional<FileTransferTicketRecord> ControllerStore::LoadFileTransferTicket(
   ticket.requester_node_name = ToColumnText(statement.raw(), 2);
   ticket.source_paths_json = ToColumnText(statement.raw(), 3);
   ticket.expires_at = ToColumnText(statement.raw(), 4);
-  ticket.max_chunk_bytes = static_cast<std::uintmax_t>(sqlite3_column_int64(statement.raw(), 5));
+  ticket.max_chunk_bytes =
+      static_cast<std::uintmax_t>(sqlite3_column_int64(statement.raw(), 5));
   ticket.created_at = ToColumnText(statement.raw(), 6);
   ticket.last_validated_at = ToColumnText(statement.raw(), 7);
   return ticket;
 }
 
 bool ControllerStore::MarkFileTransferTicketValidated(
-    const std::string& ticket_id,
-    const std::string& validated_at) {
-  SqliteStatement statement(
-      AsSqlite(db_),
-      "UPDATE file_transfer_tickets SET last_validated_at = ?2 WHERE ticket_id = ?1;");
+    const std::string &ticket_id, const std::string &validated_at) {
+  SqliteStatement statement(AsSqlite(db_),
+                            "UPDATE file_transfer_tickets SET "
+                            "last_validated_at = ?2 WHERE ticket_id = ?1;");
   statement.BindText(1, ticket_id);
   statement.BindText(2, validated_at);
   statement.StepDone();
   return sqlite3_changes(AsSqlite(db_)) > 0;
 }
 
-void ControllerStore::InsertFileUploadTicket(const FileUploadTicketRecord& ticket) {
+void ControllerStore::InsertFileUploadTicket(
+    const FileUploadTicketRecord &ticket) {
   SqliteStatement statement(
-      AsSqlite(db_),
-      "INSERT INTO file_upload_tickets("
-      "ticket_id, target_node_name, uploader_node_name, target_relative_path, sha256,"
-      "size_bytes, if_missing, expires_at, max_chunk_bytes"
-      ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);");
+      AsSqlite(db_), "INSERT INTO file_upload_tickets("
+                     "ticket_id, target_node_name, uploader_node_name, "
+                     "target_relative_path, sha256,"
+                     "size_bytes, if_missing, expires_at, max_chunk_bytes"
+                     ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);");
   statement.BindText(1, ticket.ticket_id);
   statement.BindText(2, ticket.target_node_name);
   statement.BindText(3, ticket.uploader_node_name);
@@ -984,14 +1011,15 @@ void ControllerStore::InsertFileUploadTicket(const FileUploadTicketRecord& ticke
   statement.StepDone();
 }
 
-std::optional<FileUploadTicketRecord> ControllerStore::LoadFileUploadTicket(
-    const std::string& ticket_id) const {
-  SqliteStatement statement(
-      AsSqlite(db_),
-      "SELECT ticket_id, target_node_name, uploader_node_name, target_relative_path,"
-      " sha256, size_bytes, if_missing, expires_at, max_chunk_bytes, created_at,"
-      " last_validated_at"
-      " FROM file_upload_tickets WHERE ticket_id = ?1;");
+std::optional<FileUploadTicketRecord>
+ControllerStore::LoadFileUploadTicket(const std::string &ticket_id) const {
+  SqliteStatement statement(AsSqlite(db_),
+                            "SELECT ticket_id, target_node_name, "
+                            "uploader_node_name, target_relative_path,"
+                            " sha256, size_bytes, if_missing, expires_at, "
+                            "max_chunk_bytes, created_at,"
+                            " last_validated_at"
+                            " FROM file_upload_tickets WHERE ticket_id = ?1;");
   statement.BindText(1, ticket_id);
   if (!statement.StepRow()) {
     return std::nullopt;
@@ -1002,21 +1030,22 @@ std::optional<FileUploadTicketRecord> ControllerStore::LoadFileUploadTicket(
   ticket.uploader_node_name = ToColumnText(statement.raw(), 2);
   ticket.target_relative_path = ToColumnText(statement.raw(), 3);
   ticket.sha256 = ToColumnText(statement.raw(), 4);
-  ticket.size_bytes = static_cast<std::uintmax_t>(sqlite3_column_int64(statement.raw(), 5));
+  ticket.size_bytes =
+      static_cast<std::uintmax_t>(sqlite3_column_int64(statement.raw(), 5));
   ticket.if_missing = sqlite3_column_int(statement.raw(), 6) != 0;
   ticket.expires_at = ToColumnText(statement.raw(), 7);
-  ticket.max_chunk_bytes = static_cast<std::uintmax_t>(sqlite3_column_int64(statement.raw(), 8));
+  ticket.max_chunk_bytes =
+      static_cast<std::uintmax_t>(sqlite3_column_int64(statement.raw(), 8));
   ticket.created_at = ToColumnText(statement.raw(), 9);
   ticket.last_validated_at = ToColumnText(statement.raw(), 10);
   return ticket;
 }
 
 bool ControllerStore::MarkFileUploadTicketValidated(
-    const std::string& ticket_id,
-    const std::string& validated_at) {
-  SqliteStatement statement(
-      AsSqlite(db_),
-      "UPDATE file_upload_tickets SET last_validated_at = ?2 WHERE ticket_id = ?1;");
+    const std::string &ticket_id, const std::string &validated_at) {
+  SqliteStatement statement(AsSqlite(db_),
+                            "UPDATE file_upload_tickets SET last_validated_at "
+                            "= ?2 WHERE ticket_id = ?1;");
   statement.BindText(1, ticket_id);
   statement.BindText(2, validated_at);
   statement.StepDone();
@@ -1031,7 +1060,8 @@ std::optional<UserRecord> ControllerStore::LoadUserById(int user_id) const {
   return AuthRepository(AsSqlite(db_)).LoadUserById(user_id);
 }
 
-std::optional<UserRecord> ControllerStore::LoadUserByUsername(const std::string& username) const {
+std::optional<UserRecord>
+ControllerStore::LoadUserByUsername(const std::string &username) const {
   return AuthRepository(AsSqlite(db_)).LoadUserByUsername(username);
 }
 
@@ -1039,635 +1069,707 @@ std::vector<UserRecord> ControllerStore::LoadUsers() const {
   return AuthRepository(AsSqlite(db_)).LoadUsers();
 }
 
-UserRecord ControllerStore::CreateBootstrapAdmin(
-    const std::string& username,
-    const std::string& password_hash) {
-  return AuthRepository(AsSqlite(db_)).CreateBootstrapAdmin(username, password_hash);
+UserRecord
+ControllerStore::CreateBootstrapAdmin(const std::string &username,
+                                      const std::string &password_hash) {
+  return AuthRepository(AsSqlite(db_))
+      .CreateBootstrapAdmin(username, password_hash);
 }
 
-UserRecord ControllerStore::CreateInvitedUser(
-    const std::string& invite_token,
-    const std::string& username,
-    const std::string& password_hash) {
-  return AuthRepository(AsSqlite(db_)).CreateInvitedUser(
-      invite_token, username, password_hash);
+UserRecord
+ControllerStore::CreateInvitedUser(const std::string &invite_token,
+                                   const std::string &username,
+                                   const std::string &password_hash) {
+  return AuthRepository(AsSqlite(db_))
+      .CreateInvitedUser(invite_token, username, password_hash);
 }
 
-void ControllerStore::UpdateUserLastLoginAt(int user_id, const std::string& last_login_at) {
+void ControllerStore::UpdateUserLastLoginAt(int user_id,
+                                            const std::string &last_login_at) {
   AuthRepository(AsSqlite(db_)).UpdateUserLastLoginAt(user_id, last_login_at);
 }
 
-void ControllerStore::InsertWebAuthnCredential(const WebAuthnCredentialRecord& credential) {
+void ControllerStore::InsertWebAuthnCredential(
+    const WebAuthnCredentialRecord &credential) {
   AuthRepository(AsSqlite(db_)).InsertWebAuthnCredential(credential);
 }
 
 void ControllerStore::UpdateWebAuthnCredentialCounter(
-    const std::string& credential_id,
-    std::uint32_t counter,
-    const std::string& last_used_at) {
+    const std::string &credential_id, std::uint32_t counter,
+    const std::string &last_used_at) {
   AuthRepository(AsSqlite(db_))
       .UpdateWebAuthnCredentialCounter(credential_id, counter, last_used_at);
 }
 
-std::vector<WebAuthnCredentialRecord> ControllerStore::LoadWebAuthnCredentialsForUser(int user_id) const {
+std::vector<WebAuthnCredentialRecord>
+ControllerStore::LoadWebAuthnCredentialsForUser(int user_id) const {
   return AuthRepository(AsSqlite(db_)).LoadWebAuthnCredentialsForUser(user_id);
 }
 
-std::optional<WebAuthnCredentialRecord> ControllerStore::LoadWebAuthnCredentialById(
-    const std::string& credential_id) const {
-  return AuthRepository(AsSqlite(db_)).LoadWebAuthnCredentialById(credential_id);
+std::optional<WebAuthnCredentialRecord>
+ControllerStore::LoadWebAuthnCredentialById(
+    const std::string &credential_id) const {
+  return AuthRepository(AsSqlite(db_))
+      .LoadWebAuthnCredentialById(credential_id);
 }
 
-RegistrationInviteRecord ControllerStore::CreateRegistrationInvite(
-    int created_by_user_id,
-    const std::string& token,
-    const std::string& expires_at) {
+RegistrationInviteRecord
+ControllerStore::CreateRegistrationInvite(int created_by_user_id,
+                                          const std::string &token,
+                                          const std::string &expires_at) {
   return AuthRepository(AsSqlite(db_))
       .CreateRegistrationInvite(created_by_user_id, token, expires_at);
 }
 
-std::optional<RegistrationInviteRecord> ControllerStore::LoadRegistrationInviteByToken(
-    const std::string& token) const {
+std::optional<RegistrationInviteRecord>
+ControllerStore::LoadRegistrationInviteByToken(const std::string &token) const {
   return AuthRepository(AsSqlite(db_)).LoadRegistrationInviteByToken(token);
 }
 
-std::vector<RegistrationInviteRecord> ControllerStore::LoadActiveRegistrationInvites() const {
+std::vector<RegistrationInviteRecord>
+ControllerStore::LoadActiveRegistrationInvites() const {
   return AuthRepository(AsSqlite(db_)).LoadActiveRegistrationInvites();
 }
 
-bool ControllerStore::MarkRegistrationInviteUsed(
-    const std::string& token,
-    int used_by_user_id,
-    const std::string& used_at) {
+bool ControllerStore::MarkRegistrationInviteUsed(const std::string &token,
+                                                 int used_by_user_id,
+                                                 const std::string &used_at) {
   return AuthRepository(AsSqlite(db_))
       .MarkRegistrationInviteUsed(token, used_by_user_id, used_at);
 }
 
-bool ControllerStore::RevokeRegistrationInvite(
-    int invite_id,
-    const std::string& revoked_at) {
-  return AuthRepository(AsSqlite(db_)).RevokeRegistrationInvite(invite_id, revoked_at);
+bool ControllerStore::RevokeRegistrationInvite(int invite_id,
+                                               const std::string &revoked_at) {
+  return AuthRepository(AsSqlite(db_))
+      .RevokeRegistrationInvite(invite_id, revoked_at);
 }
 
-void ControllerStore::InsertUserSshKey(const UserSshKeyRecord& ssh_key) {
+void ControllerStore::InsertUserSshKey(const UserSshKeyRecord &ssh_key) {
   AuthRepository(AsSqlite(db_)).InsertUserSshKey(ssh_key);
 }
 
-std::vector<UserSshKeyRecord> ControllerStore::LoadActiveUserSshKeys(int user_id) const {
+std::vector<UserSshKeyRecord>
+ControllerStore::LoadActiveUserSshKeys(int user_id) const {
   return AuthRepository(AsSqlite(db_)).LoadActiveUserSshKeys(user_id);
 }
 
-std::optional<UserSshKeyRecord> ControllerStore::LoadActiveUserSshKeyByFingerprint(
-    int user_id,
-    const std::string& fingerprint) const {
+std::optional<UserSshKeyRecord>
+ControllerStore::LoadActiveUserSshKeyByFingerprint(
+    int user_id, const std::string &fingerprint) const {
   return AuthRepository(AsSqlite(db_))
       .LoadActiveUserSshKeyByFingerprint(user_id, fingerprint);
 }
 
-std::optional<UserSshKeyRecord> ControllerStore::LoadActiveUserSshKeyById(int ssh_key_id) const {
+std::optional<UserSshKeyRecord>
+ControllerStore::LoadActiveUserSshKeyById(int ssh_key_id) const {
   return AuthRepository(AsSqlite(db_)).LoadActiveUserSshKeyById(ssh_key_id);
 }
 
-bool ControllerStore::RevokeUserSshKey(
-    int ssh_key_id,
-    const std::string& revoked_at) {
+bool ControllerStore::RevokeUserSshKey(int ssh_key_id,
+                                       const std::string &revoked_at) {
   return AuthRepository(AsSqlite(db_)).RevokeUserSshKey(ssh_key_id, revoked_at);
 }
 
-void ControllerStore::TouchUserSshKey(
-    int ssh_key_id,
-    const std::string& last_used_at) {
+void ControllerStore::TouchUserSshKey(int ssh_key_id,
+                                      const std::string &last_used_at) {
   AuthRepository(AsSqlite(db_)).TouchUserSshKey(ssh_key_id, last_used_at);
 }
 
-void ControllerStore::InsertAuthSession(const AuthSessionRecord& session) {
+void ControllerStore::InsertAuthSession(const AuthSessionRecord &session) {
   AuthRepository(AsSqlite(db_)).InsertAuthSession(session);
 }
 
 std::optional<AuthSessionRecord> ControllerStore::LoadActiveAuthSession(
-    const std::string& token,
-    const std::optional<std::string>& session_kind,
-    const std::optional<std::string>& plane_name) const {
+    const std::string &token, const std::optional<std::string> &session_kind,
+    const std::optional<std::string> &plane_name) const {
   return AuthRepository(AsSqlite(db_))
       .LoadActiveAuthSession(token, session_kind, plane_name);
 }
 
-bool ControllerStore::RevokeAuthSession(
-    const std::string& token,
-    const std::string& revoked_at) {
+bool ControllerStore::RevokeAuthSession(const std::string &token,
+                                        const std::string &revoked_at) {
   return AuthRepository(AsSqlite(db_)).RevokeAuthSession(token, revoked_at);
 }
 
-bool ControllerStore::TouchAuthSession(
-    const std::string& token,
-    const std::string& last_used_at) {
+bool ControllerStore::TouchAuthSession(const std::string &token,
+                                       const std::string &last_used_at) {
   return AuthRepository(AsSqlite(db_)).TouchAuthSession(token, last_used_at);
 }
 
+void ControllerStore::InsertServiceAccount(
+    const ServiceAccountRecord &account) {
+  AuthRepository(AsSqlite(db_)).InsertServiceAccount(account);
+}
+
+void ControllerStore::UpsertServiceAccount(
+    const ServiceAccountRecord &account) {
+  AuthRepository(AsSqlite(db_)).UpsertServiceAccount(account);
+}
+
+std::vector<ServiceAccountRecord>
+ControllerStore::LoadServiceAccounts(bool include_revoked) const {
+  return AuthRepository(AsSqlite(db_)).LoadServiceAccounts(include_revoked);
+}
+
+std::optional<ServiceAccountRecord>
+ControllerStore::LoadActiveServiceAccountByTokenHash(
+    const std::string &token_hash) const {
+  return AuthRepository(AsSqlite(db_))
+      .LoadActiveServiceAccountByTokenHash(token_hash);
+}
+
+std::optional<ServiceAccountRecord>
+ControllerStore::LoadServiceAccountById(const std::string &id) const {
+  return AuthRepository(AsSqlite(db_)).LoadServiceAccountById(id);
+}
+
+std::optional<ServiceAccountRecord>
+ControllerStore::LoadServiceAccountByName(const std::string &name) const {
+  return AuthRepository(AsSqlite(db_)).LoadServiceAccountByName(name);
+}
+
+bool ControllerStore::RotateServiceAccount(const std::string &id,
+                                           const std::string &token_hash,
+                                           const std::string &rotated_at) {
+  return AuthRepository(AsSqlite(db_))
+      .RotateServiceAccount(id, token_hash, rotated_at);
+}
+
+bool ControllerStore::RevokeServiceAccount(const std::string &id,
+                                           const std::string &revoked_at) {
+  return AuthRepository(AsSqlite(db_)).RevokeServiceAccount(id, revoked_at);
+}
+
+bool ControllerStore::TouchServiceAccount(const std::string &id,
+                                          const std::string &last_used_at) {
+  return AuthRepository(AsSqlite(db_)).TouchServiceAccount(id, last_used_at);
+}
+
 void ControllerStore::UpsertSecuredConnectionUser(
-    const SecuredConnectionUserRecord& user) {
+    const SecuredConnectionUserRecord &user) {
   AuthRepository(AsSqlite(db_)).UpsertSecuredConnectionUser(user);
 }
 
 std::optional<SecuredConnectionUserRecord>
-ControllerStore::LoadActiveSecuredConnectionUser(const std::string& user_id) const {
+ControllerStore::LoadActiveSecuredConnectionUser(
+    const std::string &user_id) const {
   return AuthRepository(AsSqlite(db_)).LoadActiveSecuredConnectionUser(user_id);
 }
 
 std::optional<SecuredConnectionUserRecord>
 ControllerStore::LoadActiveSecuredConnectionUserByNameAndFingerprint(
-    const std::string& name,
-    const std::string& fingerprint) const {
+    const std::string &name, const std::string &fingerprint) const {
   return AuthRepository(AsSqlite(db_))
       .LoadActiveSecuredConnectionUserByNameAndFingerprint(name, fingerprint);
 }
 
 std::optional<SecuredConnectionUserRecord>
 ControllerStore::LoadActiveSecuredConnectionUserByFingerprint(
-    const std::string& fingerprint) const {
+    const std::string &fingerprint) const {
   return AuthRepository(AsSqlite(db_))
       .LoadActiveSecuredConnectionUserByFingerprint(fingerprint);
 }
 
-std::vector<SecuredConnectionUserRecord> ControllerStore::LoadSecuredConnectionUsers(
-    const std::optional<std::string>& search,
-    bool include_revoked) const {
+std::vector<SecuredConnectionUserRecord>
+ControllerStore::LoadSecuredConnectionUsers(
+    const std::optional<std::string> &search, bool include_revoked) const {
   return AuthRepository(AsSqlite(db_))
       .LoadSecuredConnectionUsers(search, include_revoked);
 }
 
 bool ControllerStore::RevokeSecuredConnectionUser(
-    const std::string& user_id,
-    const std::string& revoked_at) {
-  return AuthRepository(AsSqlite(db_)).RevokeSecuredConnectionUser(user_id, revoked_at);
+    const std::string &user_id, const std::string &revoked_at) {
+  return AuthRepository(AsSqlite(db_))
+      .RevokeSecuredConnectionUser(user_id, revoked_at);
 }
 
 void ControllerStore::TouchSecuredConnectionUser(
-    const std::string& user_id,
-    const std::string& last_authorized_at) {
-  AuthRepository(AsSqlite(db_)).TouchSecuredConnectionUser(user_id, last_authorized_at);
+    const std::string &user_id, const std::string &last_authorized_at) {
+  AuthRepository(AsSqlite(db_))
+      .TouchSecuredConnectionUser(user_id, last_authorized_at);
 }
 
 void ControllerStore::InsertSecuredConnectionSession(
-    const SecuredConnectionSessionRecord& session) {
+    const SecuredConnectionSessionRecord &session) {
   AuthRepository(AsSqlite(db_)).InsertSecuredConnectionSession(session);
 }
 
 std::optional<SecuredConnectionSessionRecord>
 ControllerStore::LoadActiveSecuredConnectionSession(
-    const std::string& token,
-    const std::string& plane_name) const {
+    const std::string &token, const std::string &plane_name) const {
   return AuthRepository(AsSqlite(db_))
       .LoadActiveSecuredConnectionSession(token, plane_name);
 }
 
 bool ControllerStore::TouchSecuredConnectionSession(
-    const std::string& token,
-    const std::string& last_used_at) {
+    const std::string &token, const std::string &last_used_at) {
   return AuthRepository(AsSqlite(db_))
       .TouchSecuredConnectionSession(token, last_used_at);
 }
 
 void ControllerStore::InsertSecuredConnectionAuthLog(
-    const SecuredConnectionAuthLogRecord& log) {
+    const SecuredConnectionAuthLogRecord &log) {
   AuthRepository(AsSqlite(db_)).InsertSecuredConnectionAuthLog(log);
 }
 
 std::vector<SecuredConnectionAuthLogRecord>
 ControllerStore::LoadSecuredConnectionAuthLog(
-    const std::optional<std::string>& plane_name,
-    const std::optional<std::string>& user_id,
-    int limit) const {
+    const std::optional<std::string> &plane_name,
+    const std::optional<std::string> &user_id, int limit) const {
   return AuthRepository(AsSqlite(db_))
       .LoadSecuredConnectionAuthLog(plane_name, user_id, limit);
 }
 
 void ControllerStore::UpsertModelLibraryDownloadJob(
-    const ModelLibraryDownloadJobRecord& job) {
+    const ModelLibraryDownloadJobRecord &job) {
   ModelLibraryRepository(AsSqlite(db_)).UpsertModelLibraryDownloadJob(job);
 }
 
-std::optional<ModelLibraryDownloadJobRecord> ControllerStore::LoadModelLibraryDownloadJob(
-    const std::string& job_id) const {
+std::optional<ModelLibraryDownloadJobRecord>
+ControllerStore::LoadModelLibraryDownloadJob(const std::string &job_id) const {
   return ModelLibraryRepository(AsSqlite(db_))
       .LoadModelLibraryDownloadJob(job_id);
 }
 
-std::vector<ModelLibraryDownloadJobRecord> ControllerStore::LoadModelLibraryDownloadJobs(
-    const std::optional<std::string>& status) const {
+std::vector<ModelLibraryDownloadJobRecord>
+ControllerStore::LoadModelLibraryDownloadJobs(
+    const std::optional<std::string> &status) const {
   return ModelLibraryRepository(AsSqlite(db_))
       .LoadModelLibraryDownloadJobs(status);
 }
 
-void ControllerStore::UpsertModelTrainingJob(const ModelTrainingJobRecord& job) {
+void ControllerStore::UpsertModelTrainingJob(
+    const ModelTrainingJobRecord &job) {
   ModelTrainingRepository(AsSqlite(db_)).UpsertModelTrainingJob(job);
 }
 
-std::optional<ModelTrainingJobRecord> ControllerStore::LoadModelTrainingJob(
-    const std::string& job_id) const {
+std::optional<ModelTrainingJobRecord>
+ControllerStore::LoadModelTrainingJob(const std::string &job_id) const {
   return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingJob(job_id);
 }
 
 std::vector<ModelTrainingJobRecord> ControllerStore::LoadModelTrainingJobs(
-    const std::optional<std::string>& status) const {
+    const std::optional<std::string> &status) const {
   return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingJobs(status);
 }
 
-void ControllerStore::UpsertSkillsFactorySkill(const SkillsFactorySkillRecord& skill) {
+void ControllerStore::UpsertSkillsFactorySkill(
+    const SkillsFactorySkillRecord &skill) {
   SkillsFactoryRepository(AsSqlite(db_)).UpsertSkillsFactorySkill(skill);
 }
 
-std::optional<SkillsFactorySkillRecord> ControllerStore::LoadSkillsFactorySkill(
-    const std::string& skill_id) const {
-  return SkillsFactoryRepository(AsSqlite(db_)).LoadSkillsFactorySkill(skill_id);
+std::optional<SkillsFactorySkillRecord>
+ControllerStore::LoadSkillsFactorySkill(const std::string &skill_id) const {
+  return SkillsFactoryRepository(AsSqlite(db_))
+      .LoadSkillsFactorySkill(skill_id);
 }
 
-std::vector<SkillsFactorySkillRecord> ControllerStore::LoadSkillsFactorySkills() const {
+std::vector<SkillsFactorySkillRecord>
+ControllerStore::LoadSkillsFactorySkills() const {
   return SkillsFactoryRepository(AsSqlite(db_)).LoadSkillsFactorySkills();
 }
 
-bool ControllerStore::DeleteSkillsFactorySkill(const std::string& skill_id) {
-  return SkillsFactoryRepository(AsSqlite(db_)).DeleteSkillsFactorySkill(skill_id);
+bool ControllerStore::DeleteSkillsFactorySkill(const std::string &skill_id) {
+  return SkillsFactoryRepository(AsSqlite(db_))
+      .DeleteSkillsFactorySkill(skill_id);
 }
 
-void ControllerStore::UpsertSkillsFactoryGroup(const SkillsFactoryGroupRecord& group) {
+void ControllerStore::UpsertSkillsFactoryGroup(
+    const SkillsFactoryGroupRecord &group) {
   SkillsFactoryRepository(AsSqlite(db_)).UpsertSkillsFactoryGroup(group);
 }
 
-std::vector<SkillsFactoryGroupRecord> ControllerStore::LoadSkillsFactoryGroups() const {
+std::vector<SkillsFactoryGroupRecord>
+ControllerStore::LoadSkillsFactoryGroups() const {
   return SkillsFactoryRepository(AsSqlite(db_)).LoadSkillsFactoryGroups();
 }
 
-bool ControllerStore::DeleteSkillsFactoryGroup(const std::string& path) {
+bool ControllerStore::DeleteSkillsFactoryGroup(const std::string &path) {
   return SkillsFactoryRepository(AsSqlite(db_)).DeleteSkillsFactoryGroup(path);
 }
 
-void ControllerStore::UpsertPlaneSkillBinding(const PlaneSkillBindingRecord& binding) {
+void ControllerStore::UpsertPlaneSkillBinding(
+    const PlaneSkillBindingRecord &binding) {
   SkillsFactoryRepository(AsSqlite(db_)).UpsertPlaneSkillBinding(binding);
 }
 
-std::optional<PlaneSkillBindingRecord> ControllerStore::LoadPlaneSkillBinding(
-    const std::string& plane_name,
-    const std::string& skill_id) const {
-  return SkillsFactoryRepository(AsSqlite(db_)).LoadPlaneSkillBinding(plane_name, skill_id);
+std::optional<PlaneSkillBindingRecord>
+ControllerStore::LoadPlaneSkillBinding(const std::string &plane_name,
+                                       const std::string &skill_id) const {
+  return SkillsFactoryRepository(AsSqlite(db_))
+      .LoadPlaneSkillBinding(plane_name, skill_id);
 }
 
 std::vector<PlaneSkillBindingRecord> ControllerStore::LoadPlaneSkillBindings(
-    const std::optional<std::string>& plane_name,
-    const std::optional<std::string>& skill_id) const {
-  return SkillsFactoryRepository(AsSqlite(db_)).LoadPlaneSkillBindings(plane_name, skill_id);
+    const std::optional<std::string> &plane_name,
+    const std::optional<std::string> &skill_id) const {
+  return SkillsFactoryRepository(AsSqlite(db_))
+      .LoadPlaneSkillBindings(plane_name, skill_id);
 }
 
-bool ControllerStore::DeletePlaneSkillBinding(
-    const std::string& plane_name,
-    const std::string& skill_id) {
-  return SkillsFactoryRepository(AsSqlite(db_)).DeletePlaneSkillBinding(plane_name, skill_id);
+bool ControllerStore::DeletePlaneSkillBinding(const std::string &plane_name,
+                                              const std::string &skill_id) {
+  return SkillsFactoryRepository(AsSqlite(db_))
+      .DeletePlaneSkillBinding(plane_name, skill_id);
 }
 
-int ControllerStore::DeletePlaneSkillBindingsForSkill(const std::string& skill_id) {
-  return SkillsFactoryRepository(AsSqlite(db_)).DeletePlaneSkillBindingsForSkill(skill_id);
+int ControllerStore::DeletePlaneSkillBindingsForSkill(
+    const std::string &skill_id) {
+  return SkillsFactoryRepository(AsSqlite(db_))
+      .DeletePlaneSkillBindingsForSkill(skill_id);
 }
 
-void ControllerStore::UpsertInteractionSession(const InteractionSessionRecord& session) {
+void ControllerStore::UpsertInteractionSession(
+    const InteractionSessionRecord &session) {
   InteractionRepository(AsSqlite(db_)).UpsertInteractionSession(session);
 }
 
 bool ControllerStore::UpdateInteractionSessionVersioned(
-    const InteractionSessionRecord& session,
-    int expected_version) {
+    const InteractionSessionRecord &session, int expected_version) {
   return InteractionRepository(AsSqlite(db_))
       .UpdateInteractionSessionVersioned(session, expected_version);
 }
 
-std::optional<InteractionSessionRecord> ControllerStore::LoadInteractionSessionForOwner(
-    const std::string& plane_name,
-    const std::string& session_id,
-    const std::string& owner_kind,
-    const std::optional<int>& owner_user_id) const {
+std::optional<InteractionSessionRecord>
+ControllerStore::LoadInteractionSessionForOwner(
+    const std::string &plane_name, const std::string &session_id,
+    const std::string &owner_kind,
+    const std::optional<int> &owner_user_id) const {
   return InteractionRepository(AsSqlite(db_))
-      .LoadInteractionSessionForOwner(plane_name, session_id, owner_kind, owner_user_id);
+      .LoadInteractionSessionForOwner(plane_name, session_id, owner_kind,
+                                      owner_user_id);
 }
 
 std::optional<InteractionSessionRecord>
 ControllerStore::LoadInteractionSessionForOwnerAnyPlane(
-    const std::string& session_id,
-    const std::string& owner_kind,
-    const std::optional<int>& owner_user_id) const {
+    const std::string &session_id, const std::string &owner_kind,
+    const std::optional<int> &owner_user_id) const {
   return InteractionRepository(AsSqlite(db_))
-      .LoadInteractionSessionForOwnerAnyPlane(session_id, owner_kind, owner_user_id);
+      .LoadInteractionSessionForOwnerAnyPlane(session_id, owner_kind,
+                                              owner_user_id);
 }
 
-std::vector<InteractionSessionRecord> ControllerStore::LoadInteractionSessionsForUser(
-    const std::string& plane_name,
-    int user_id) const {
+std::vector<InteractionSessionRecord>
+ControllerStore::LoadInteractionSessionsForUser(const std::string &plane_name,
+                                                int user_id) const {
   return InteractionRepository(AsSqlite(db_))
       .LoadInteractionSessionsForUser(plane_name, user_id);
 }
 
 std::vector<InteractionSessionRecord>
 ControllerStore::LoadArchiveEligibleInteractionSessions(
-    const std::string& cutoff_timestamp,
-    int limit) const {
+    const std::string &cutoff_timestamp, int limit) const {
   return InteractionRepository(AsSqlite(db_))
       .LoadArchiveEligibleInteractionSessions(cutoff_timestamp, limit);
 }
 
 void ControllerStore::ReplaceInteractionMessages(
-    const std::string& session_id,
-    const std::vector<InteractionMessageRecord>& messages) {
-  InteractionRepository(AsSqlite(db_)).ReplaceInteractionMessages(session_id, messages);
+    const std::string &session_id,
+    const std::vector<InteractionMessageRecord> &messages) {
+  InteractionRepository(AsSqlite(db_))
+      .ReplaceInteractionMessages(session_id, messages);
 }
 
-std::vector<InteractionMessageRecord> ControllerStore::LoadInteractionMessages(
-    const std::string& session_id) const {
-  return InteractionRepository(AsSqlite(db_)).LoadInteractionMessages(session_id);
+std::vector<InteractionMessageRecord>
+ControllerStore::LoadInteractionMessages(const std::string &session_id) const {
+  return InteractionRepository(AsSqlite(db_))
+      .LoadInteractionMessages(session_id);
 }
 
 void ControllerStore::ReplaceInteractionSummaries(
-    const std::string& session_id,
-    const std::vector<InteractionSummaryRecord>& summaries) {
-  InteractionRepository(AsSqlite(db_)).ReplaceInteractionSummaries(session_id, summaries);
+    const std::string &session_id,
+    const std::vector<InteractionSummaryRecord> &summaries) {
+  InteractionRepository(AsSqlite(db_))
+      .ReplaceInteractionSummaries(session_id, summaries);
 }
 
-std::vector<InteractionSummaryRecord> ControllerStore::LoadInteractionSummaries(
-    const std::string& session_id) const {
-  return InteractionRepository(AsSqlite(db_)).LoadInteractionSummaries(session_id);
+std::vector<InteractionSummaryRecord>
+ControllerStore::LoadInteractionSummaries(const std::string &session_id) const {
+  return InteractionRepository(AsSqlite(db_))
+      .LoadInteractionSummaries(session_id);
 }
 
-void ControllerStore::UpsertInteractionArchive(const InteractionArchiveRecord& archive) {
+void ControllerStore::UpsertInteractionArchive(
+    const InteractionArchiveRecord &archive) {
   InteractionRepository(AsSqlite(db_)).UpsertInteractionArchive(archive);
 }
 
-std::optional<InteractionArchiveRecord> ControllerStore::LoadInteractionArchiveForOwner(
-    const std::string& plane_name,
-    const std::string& session_id,
-    const std::string& owner_kind,
-    const std::optional<int>& owner_user_id) const {
+std::optional<InteractionArchiveRecord>
+ControllerStore::LoadInteractionArchiveForOwner(
+    const std::string &plane_name, const std::string &session_id,
+    const std::string &owner_kind,
+    const std::optional<int> &owner_user_id) const {
   return InteractionRepository(AsSqlite(db_))
-      .LoadInteractionArchiveForOwner(plane_name, session_id, owner_kind, owner_user_id);
+      .LoadInteractionArchiveForOwner(plane_name, session_id, owner_kind,
+                                      owner_user_id);
 }
 
 bool ControllerStore::DeleteInteractionSessionForOwner(
-    const std::string& plane_name,
-    const std::string& session_id,
-    const std::string& owner_kind,
-    const std::optional<int>& owner_user_id) {
+    const std::string &plane_name, const std::string &session_id,
+    const std::string &owner_kind, const std::optional<int> &owner_user_id) {
   return InteractionRepository(AsSqlite(db_))
-      .DeleteInteractionSessionForOwner(plane_name, session_id, owner_kind, owner_user_id);
+      .DeleteInteractionSessionForOwner(plane_name, session_id, owner_kind,
+                                        owner_user_id);
 }
 
-std::optional<std::string> ControllerStore::LoadControllerSetting(
-    const std::string& setting_key) const {
+std::optional<std::string>
+ControllerStore::LoadControllerSetting(const std::string &setting_key) const {
   return ControllerSettingsRepository(AsSqlite(db_)).LoadSetting(setting_key);
 }
 
 void ControllerStore::UpsertControllerSetting(
-    const std::string& setting_key,
-    const std::string& setting_value) {
-  ControllerSettingsRepository(AsSqlite(db_)).UpsertSetting(setting_key, setting_value);
+    const std::string &setting_key, const std::string &setting_value) {
+  ControllerSettingsRepository(AsSqlite(db_))
+      .UpsertSetting(setting_key, setting_value);
 }
 
-bool ControllerStore::DeleteControllerSetting(const std::string& setting_key) {
+bool ControllerStore::DeleteControllerSetting(const std::string &setting_key) {
   return ControllerSettingsRepository(AsSqlite(db_)).DeleteSetting(setting_key);
 }
 
-bool ControllerStore::DeleteModelLibraryDownloadJob(const std::string& job_id) {
+bool ControllerStore::DeleteModelLibraryDownloadJob(const std::string &job_id) {
   return ModelLibraryRepository(AsSqlite(db_))
       .DeleteModelLibraryDownloadJob(job_id);
 }
 
-bool ControllerStore::DeleteModelTrainingJob(const std::string& job_id) {
+bool ControllerStore::DeleteModelTrainingJob(const std::string &job_id) {
   return ModelTrainingRepository(AsSqlite(db_)).DeleteModelTrainingJob(job_id);
 }
 
-bool ControllerStore::UpdatePlaneState(
-    const std::string& plane_name,
-    const std::string& state) {
+bool ControllerStore::UpdatePlaneState(const std::string &plane_name,
+                                       const std::string &state) {
   return PlaneRepository(AsSqlite(db_)).UpdatePlaneState(plane_name, state);
 }
 
 bool ControllerStore::UpdatePlaneAppliedGeneration(
-    const std::string& plane_name,
-    int applied_generation) {
+    const std::string &plane_name, int applied_generation) {
   return PlaneRepository(AsSqlite(db_))
       .UpdatePlaneAppliedGeneration(plane_name, applied_generation);
 }
 
 bool ControllerStore::UpdatePlaneArtifactsRoot(
-    const std::string& plane_name,
-    const std::string& artifacts_root) {
-  return PlaneRepository(AsSqlite(db_)).UpdatePlaneArtifactsRoot(plane_name, artifacts_root);
+    const std::string &plane_name, const std::string &artifacts_root) {
+  return PlaneRepository(AsSqlite(db_))
+      .UpdatePlaneArtifactsRoot(plane_name, artifacts_root);
 }
 
-void ControllerStore::DeletePlane(const std::string& plane_name) {
+void ControllerStore::DeletePlane(const std::string &plane_name) {
   PlaneRepository(AsSqlite(db_)).DeletePlane(plane_name);
 }
 
 int ControllerStore::SupersedeHostAssignmentsForPlane(
-    const std::string& plane_name,
-    const std::string& status_message) {
+    const std::string &plane_name, const std::string &status_message) {
   return AssignmentRepository(AsSqlite(db_))
       .SupersedeHostAssignmentsForPlane(plane_name, status_message);
 }
 
 void ControllerStore::UpsertNodeAvailabilityOverride(
-    const NodeAvailabilityOverride& availability_override) {
+    const NodeAvailabilityOverride &availability_override) {
   NodeAvailabilityRepository(AsSqlite(db_))
       .UpsertNodeAvailabilityOverride(availability_override);
 }
 
-std::optional<NodeAvailabilityOverride> ControllerStore::LoadNodeAvailabilityOverride(
-    const std::string& node_name) const {
+std::optional<NodeAvailabilityOverride>
+ControllerStore::LoadNodeAvailabilityOverride(
+    const std::string &node_name) const {
   return NodeAvailabilityRepository(AsSqlite(db_))
       .LoadNodeAvailabilityOverride(node_name);
 }
 
-std::vector<NodeAvailabilityOverride> ControllerStore::LoadNodeAvailabilityOverrides(
-    const std::optional<std::string>& node_name) const {
+std::vector<NodeAvailabilityOverride>
+ControllerStore::LoadNodeAvailabilityOverrides(
+    const std::optional<std::string> &node_name) const {
   return NodeAvailabilityRepository(AsSqlite(db_))
       .LoadNodeAvailabilityOverrides(node_name);
 }
 
-void ControllerStore::UpsertDiskRuntimeState(const DiskRuntimeState& runtime_state) {
+void ControllerStore::UpsertDiskRuntimeState(
+    const DiskRuntimeState &runtime_state) {
   DiskRuntimeRepository(AsSqlite(db_)).UpsertDiskRuntimeState(runtime_state);
 }
 
-std::optional<DiskRuntimeState> ControllerStore::LoadDiskRuntimeState(
-    const std::string& disk_name,
-    const std::string& node_name) const {
-  return DiskRuntimeRepository(AsSqlite(db_)).LoadDiskRuntimeState(disk_name, node_name);
+std::optional<DiskRuntimeState>
+ControllerStore::LoadDiskRuntimeState(const std::string &disk_name,
+                                      const std::string &node_name) const {
+  return DiskRuntimeRepository(AsSqlite(db_))
+      .LoadDiskRuntimeState(disk_name, node_name);
 }
 
 std::vector<DiskRuntimeState> ControllerStore::LoadDiskRuntimeStates(
-    const std::optional<std::string>& plane_name,
-    const std::optional<std::string>& node_name) const {
-  return DiskRuntimeRepository(AsSqlite(db_)).LoadDiskRuntimeStates(plane_name, node_name);
+    const std::optional<std::string> &plane_name,
+    const std::optional<std::string> &node_name) const {
+  return DiskRuntimeRepository(AsSqlite(db_))
+      .LoadDiskRuntimeStates(plane_name, node_name);
 }
 
 void ControllerStore::ReplaceRolloutActions(
-    const std::string& plane_name,
-    int desired_generation,
-    const std::vector<SchedulerRolloutAction>& actions) {
-  SchedulerRepository(AsSqlite(db_)).ReplaceRolloutActions(plane_name, desired_generation, actions);
+    const std::string &plane_name, int desired_generation,
+    const std::vector<SchedulerRolloutAction> &actions) {
+  SchedulerRepository(AsSqlite(db_))
+      .ReplaceRolloutActions(plane_name, desired_generation, actions);
 }
 
 std::vector<RolloutActionRecord> ControllerStore::LoadRolloutActions(
-    const std::optional<std::string>& plane_name,
-    const std::optional<std::string>& target_node_name,
-    const std::optional<RolloutActionStatus>& status) const {
-  return SchedulerRepository(AsSqlite(db_)).LoadRolloutActions(
-      plane_name, target_node_name, status);
+    const std::optional<std::string> &plane_name,
+    const std::optional<std::string> &target_node_name,
+    const std::optional<RolloutActionStatus> &status) const {
+  return SchedulerRepository(AsSqlite(db_))
+      .LoadRolloutActions(plane_name, target_node_name, status);
 }
 
 bool ControllerStore::UpdateRolloutActionStatus(
-    int action_id,
-    RolloutActionStatus status,
-    const std::string& status_message) {
+    int action_id, RolloutActionStatus status,
+    const std::string &status_message) {
   return SchedulerRepository(AsSqlite(db_))
       .UpdateRolloutActionStatus(action_id, status, status_message);
 }
 
-void ControllerStore::UpsertHostObservation(const HostObservation& observation) {
+void ControllerStore::UpsertHostObservation(
+    const HostObservation &observation) {
   ObservationRepository(AsSqlite(db_)).UpsertHostObservation(observation);
 }
 
-std::optional<HostObservation> ControllerStore::LoadHostObservation(
-    const std::string& node_name) const {
+std::optional<HostObservation>
+ControllerStore::LoadHostObservation(const std::string &node_name) const {
   return ObservationRepository(AsSqlite(db_)).LoadHostObservation(node_name);
 }
 
 std::vector<HostObservation> ControllerStore::LoadHostObservations(
-    const std::optional<std::string>& node_name,
-    const std::optional<std::string>& plane_name) const {
-  return ObservationRepository(AsSqlite(db_)).LoadHostObservations(node_name, plane_name);
+    const std::optional<std::string> &node_name,
+    const std::optional<std::string> &plane_name) const {
+  return ObservationRepository(AsSqlite(db_))
+      .LoadHostObservations(node_name, plane_name);
 }
 
-void ControllerStore::AppendEvent(const EventRecord& event) {
+void ControllerStore::AppendEvent(const EventRecord &event) {
   EventRepository(AsSqlite(db_)).AppendEvent(event);
 }
 
-std::vector<EventRecord> ControllerStore::LoadEvents(
-    const std::optional<std::string>& plane_name,
-    const std::optional<std::string>& node_name,
-    const std::optional<std::string>& worker_name,
-    const std::optional<std::string>& category,
-    int limit,
-    const std::optional<int>& since_id,
-    bool ascending) const {
-  return EventRepository(AsSqlite(db_)).LoadEvents(
-      plane_name,
-      node_name,
-      worker_name,
-      category,
-      limit,
-      since_id,
-      ascending);
+std::vector<EventRecord>
+ControllerStore::LoadEvents(const std::optional<std::string> &plane_name,
+                            const std::optional<std::string> &node_name,
+                            const std::optional<std::string> &worker_name,
+                            const std::optional<std::string> &category,
+                            int limit, const std::optional<int> &since_id,
+                            bool ascending) const {
+  return EventRepository(AsSqlite(db_))
+      .LoadEvents(plane_name, node_name, worker_name, category, limit, since_id,
+                  ascending);
 }
 
-void ControllerStore::UpsertSchedulerPlaneRuntime(const SchedulerPlaneRuntime& runtime) {
+void ControllerStore::UpsertSchedulerPlaneRuntime(
+    const SchedulerPlaneRuntime &runtime) {
   SchedulerRepository(AsSqlite(db_)).UpsertSchedulerPlaneRuntime(runtime);
 }
 
 std::optional<SchedulerPlaneRuntime> ControllerStore::LoadSchedulerPlaneRuntime(
-    const std::string& plane_name) const {
-  return SchedulerRepository(AsSqlite(db_)).LoadSchedulerPlaneRuntime(plane_name);
+    const std::string &plane_name) const {
+  return SchedulerRepository(AsSqlite(db_))
+      .LoadSchedulerPlaneRuntime(plane_name);
 }
 
-void ControllerStore::ClearSchedulerPlaneRuntime(const std::string& plane_name) {
+void ControllerStore::ClearSchedulerPlaneRuntime(
+    const std::string &plane_name) {
   SchedulerRepository(AsSqlite(db_)).ClearSchedulerPlaneRuntime(plane_name);
 }
 
-void ControllerStore::UpsertSchedulerWorkerRuntime(const SchedulerWorkerRuntime& runtime) {
+void ControllerStore::UpsertSchedulerWorkerRuntime(
+    const SchedulerWorkerRuntime &runtime) {
   SchedulerRepository(AsSqlite(db_)).UpsertSchedulerWorkerRuntime(runtime);
 }
 
-std::optional<SchedulerWorkerRuntime> ControllerStore::LoadSchedulerWorkerRuntime(
-    const std::string& worker_name) const {
-  return SchedulerRepository(AsSqlite(db_)).LoadSchedulerWorkerRuntime(worker_name);
+std::optional<SchedulerWorkerRuntime>
+ControllerStore::LoadSchedulerWorkerRuntime(
+    const std::string &worker_name) const {
+  return SchedulerRepository(AsSqlite(db_))
+      .LoadSchedulerWorkerRuntime(worker_name);
 }
 
-std::vector<SchedulerWorkerRuntime> ControllerStore::LoadSchedulerWorkerRuntimes(
-    const std::optional<std::string>& plane_name) const {
-  return SchedulerRepository(AsSqlite(db_)).LoadSchedulerWorkerRuntimes(plane_name);
+std::vector<SchedulerWorkerRuntime>
+ControllerStore::LoadSchedulerWorkerRuntimes(
+    const std::optional<std::string> &plane_name) const {
+  return SchedulerRepository(AsSqlite(db_))
+      .LoadSchedulerWorkerRuntimes(plane_name);
 }
 
-void ControllerStore::UpsertSchedulerNodeRuntime(const SchedulerNodeRuntime& runtime) {
+void ControllerStore::UpsertSchedulerNodeRuntime(
+    const SchedulerNodeRuntime &runtime) {
   SchedulerRepository(AsSqlite(db_)).UpsertSchedulerNodeRuntime(runtime);
 }
 
-std::optional<SchedulerNodeRuntime> ControllerStore::LoadSchedulerNodeRuntime(
-    const std::string& node_name) const {
+std::optional<SchedulerNodeRuntime>
+ControllerStore::LoadSchedulerNodeRuntime(const std::string &node_name) const {
   return SchedulerRepository(AsSqlite(db_)).LoadSchedulerNodeRuntime(node_name);
 }
 
 std::vector<SchedulerNodeRuntime> ControllerStore::LoadSchedulerNodeRuntimes(
-    const std::optional<std::string>& plane_name) const {
-  return SchedulerRepository(AsSqlite(db_)).LoadSchedulerNodeRuntimes(plane_name);
+    const std::optional<std::string> &plane_name) const {
+  return SchedulerRepository(AsSqlite(db_))
+      .LoadSchedulerNodeRuntimes(plane_name);
 }
 
-void ControllerStore::ReplaceHostAssignments(const std::vector<HostAssignment>& assignments) {
+void ControllerStore::ReplaceHostAssignments(
+    const std::vector<HostAssignment> &assignments) {
   AssignmentRepository(AsSqlite(db_)).ReplaceHostAssignments(assignments);
 }
 
 void ControllerStore::EnqueueHostAssignments(
-    const std::vector<HostAssignment>& assignments,
-    const std::string& supersede_reason) {
-  AssignmentRepository(AsSqlite(db_)).EnqueueHostAssignments(assignments, supersede_reason);
+    const std::vector<HostAssignment> &assignments,
+    const std::string &supersede_reason) {
+  AssignmentRepository(AsSqlite(db_))
+      .EnqueueHostAssignments(assignments, supersede_reason);
 }
 
-std::optional<HostAssignment> ControllerStore::LoadHostAssignment(int assignment_id) const {
+std::optional<HostAssignment>
+ControllerStore::LoadHostAssignment(int assignment_id) const {
   return AssignmentRepository(AsSqlite(db_)).LoadHostAssignment(assignment_id);
 }
 
 std::vector<HostAssignment> ControllerStore::LoadHostAssignments(
-    const std::optional<std::string>& node_name,
-    const std::optional<HostAssignmentStatus>& status,
-    const std::optional<std::string>& plane_name) const {
-  return AssignmentRepository(AsSqlite(db_)).LoadHostAssignments(node_name, status, plane_name);
+    const std::optional<std::string> &node_name,
+    const std::optional<HostAssignmentStatus> &status,
+    const std::optional<std::string> &plane_name) const {
+  return AssignmentRepository(AsSqlite(db_))
+      .LoadHostAssignments(node_name, status, plane_name);
 }
 
-std::optional<HostAssignment> ControllerStore::ClaimNextHostAssignment(
-    const std::string& node_name) {
+std::optional<HostAssignment>
+ControllerStore::ClaimNextHostAssignment(const std::string &node_name) {
   return AssignmentRepository(AsSqlite(db_)).ClaimNextHostAssignment(node_name);
 }
 
 bool ControllerStore::UpdateHostAssignmentProgress(
-    int assignment_id,
-    const std::string& progress_json) {
-  return AssignmentRepository(AsSqlite(db_)).UpdateHostAssignmentProgress(
-      assignment_id, progress_json);
+    int assignment_id, const std::string &progress_json) {
+  return AssignmentRepository(AsSqlite(db_))
+      .UpdateHostAssignmentProgress(assignment_id, progress_json);
 }
 
 bool ControllerStore::TransitionClaimedHostAssignment(
-    int assignment_id,
-    HostAssignmentStatus status,
-    const std::string& status_message) {
-  return AssignmentRepository(AsSqlite(db_)).TransitionClaimedHostAssignment(
-      assignment_id, status, status_message);
+    int assignment_id, HostAssignmentStatus status,
+    const std::string &status_message) {
+  return AssignmentRepository(AsSqlite(db_))
+      .TransitionClaimedHostAssignment(assignment_id, status, status_message);
 }
 
-bool ControllerStore::CompactCompletedProxyAssignmentPayload(int assignment_id) {
+bool ControllerStore::CompactCompletedProxyAssignmentPayload(
+    int assignment_id) {
   return AssignmentRepository(AsSqlite(db_))
       .CompactCompletedProxyAssignmentPayload(assignment_id);
 }
 
 bool ControllerStore::RetryFailedHostAssignment(
-    int assignment_id,
-    const std::string& status_message) {
-  return AssignmentRepository(AsSqlite(db_)).RetryFailedHostAssignment(
-      assignment_id, status_message);
+    int assignment_id, const std::string &status_message) {
+  return AssignmentRepository(AsSqlite(db_))
+      .RetryFailedHostAssignment(assignment_id, status_message);
 }
 
 void ControllerStore::UpdateHostAssignmentStatus(
-    int assignment_id,
-    HostAssignmentStatus status,
-    const std::string& status_message) {
+    int assignment_id, HostAssignmentStatus status,
+    const std::string &status_message) {
   AssignmentRepository(AsSqlite(db_))
       .UpdateHostAssignmentStatus(assignment_id, status, status_message);
 }
 
-const std::string& ControllerStore::db_path() const {
-  return db_path_;
-}
+const std::string &ControllerStore::db_path() const { return db_path_; }
 
-}  // namespace naim
+} // namespace naim
