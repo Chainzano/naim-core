@@ -410,6 +410,7 @@ std::string AuthSupportService::CreateControllerSession(
       now,
       "",
       now,
+      "",
   });
   store.UpdateUserLastLoginAt(user_id, now);
   return token;
