@@ -6,27 +6,28 @@
 #include <string>
 
 #include "auth/auth_support_service.h"
+#include "interaction/interaction_conversation_service.h"
 #include "interaction/interaction_stream_http_request_preparation_service.h"
 #include "naim/state/sqlite_store.h"
 
 namespace {
 
-void Expect(bool condition, const std::string& message) {
+void Expect(bool condition, const std::string &message) {
   if (!condition) {
     throw std::runtime_error(message);
   }
 }
 
-std::string MakeTempDbPath(const std::string& stem) {
+std::string MakeTempDbPath(const std::string &stem) {
   const auto path = std::filesystem::temp_directory_path() /
                     (stem + "-" + std::to_string(::getpid()) + ".db");
   std::filesystem::remove(path);
   return path.string();
 }
 
-naim::controller::PlaneInteractionResolution BuildReadyResolution(
-    const std::string& plane_name,
-    bool protected_plane = false) {
+naim::controller::PlaneInteractionResolution
+BuildReadyResolution(const std::string &plane_name,
+                     bool protected_plane = false) {
   naim::controller::PlaneInteractionResolution resolution;
   resolution.desired_state.plane_name = plane_name;
   resolution.desired_state.protected_plane = protected_plane;
@@ -50,29 +51,30 @@ naim::controller::PlaneInteractionResolution BuildReadyResolution(
 void TestPrepareBuildsSetupForReadyUnprotectedPlane() {
   const std::string db_path = MakeTempDbPath("interaction-stream-http-prepare");
   const naim::controller::InteractionStreamRequestResolver resolver(
-      [](const std::string&, const std::string& plane_name) {
+      [](const std::string &, const std::string &plane_name) {
         return BuildReadyResolution(plane_name);
       },
-      [](const naim::controller::PlaneInteractionResolution&,
-         naim::controller::InteractionRequestContext*) {
+      [](const naim::controller::PlaneInteractionResolution &,
+         naim::controller::InteractionRequestContext *) {
         return std::optional<naim::controller::InteractionValidationError>{};
       });
-  const naim::controller::InteractionStreamHttpRequestPreparationService service(
-      resolver,
-      [](const naim::controller::PlaneInteractionResolution&,
-         naim::controller::InteractionRequestContext*) {
+  const naim::controller::InteractionStreamHttpRequestPreparationService
+      service(resolver, [](const naim::controller::PlaneInteractionResolution &,
+                           naim::controller::InteractionRequestContext *) {
         return std::optional<naim::controller::InteractionValidationError>{};
       });
   AuthSupportService auth_support;
   HttpRequest request;
   request.method = "POST";
-  request.path = "/api/v1/planes/demo-plane/interaction/chat/completions/stream";
+  request.path =
+      "/api/v1/planes/demo-plane/interaction/chat/completions/stream";
   request.body = R"({"messages":[{"role":"user","content":"hello"}]})";
 
   const auto result = service.Prepare(db_path, request, "req-1", auth_support);
   Expect(!result.error_response.has_value(),
          "ready unprotected plane should not return an error");
-  Expect(result.setup.has_value(), "ready unprotected plane should return setup");
+  Expect(result.setup.has_value(),
+         "ready unprotected plane should return setup");
   Expect(result.setup->plane_name == "demo-plane",
          "setup should preserve plane name");
   Expect(result.setup->request_context.request_id == "req-1",
@@ -90,23 +92,23 @@ void TestPrepareRejectsUnauthorizedProtectedPlane() {
   const std::string db_path =
       MakeTempDbPath("interaction-stream-http-prepare-protected");
   const naim::controller::InteractionStreamRequestResolver resolver(
-      [](const std::string&, const std::string& plane_name) {
+      [](const std::string &, const std::string &plane_name) {
         return BuildReadyResolution(plane_name, true);
       },
-      [](const naim::controller::PlaneInteractionResolution&,
-         naim::controller::InteractionRequestContext*) {
+      [](const naim::controller::PlaneInteractionResolution &,
+         naim::controller::InteractionRequestContext *) {
         return std::optional<naim::controller::InteractionValidationError>{};
       });
-  const naim::controller::InteractionStreamHttpRequestPreparationService service(
-      resolver,
-      [](const naim::controller::PlaneInteractionResolution&,
-         naim::controller::InteractionRequestContext*) {
+  const naim::controller::InteractionStreamHttpRequestPreparationService
+      service(resolver, [](const naim::controller::PlaneInteractionResolution &,
+                           naim::controller::InteractionRequestContext *) {
         return std::optional<naim::controller::InteractionValidationError>{};
       });
   AuthSupportService auth_support;
   HttpRequest request;
   request.method = "POST";
-  request.path = "/api/v1/planes/protected-plane/interaction/chat/completions/stream";
+  request.path =
+      "/api/v1/planes/protected-plane/interaction/chat/completions/stream";
   request.body = R"({"messages":[{"role":"user","content":"hello"}]})";
 
   const auto result = service.Prepare(db_path, request, "req-2", auth_support);
@@ -149,50 +151,72 @@ void TestPrepareUsesExternalOwnerForSecuredConnectionSession() {
   });
 
   const naim::controller::InteractionStreamRequestResolver resolver(
-      [](const std::string&, const std::string& plane_name) {
+      [](const std::string &, const std::string &plane_name) {
         return BuildReadyResolution(plane_name, true);
       },
-      [](const naim::controller::PlaneInteractionResolution&,
-         naim::controller::InteractionRequestContext*) {
+      [](const naim::controller::PlaneInteractionResolution &,
+         naim::controller::InteractionRequestContext *) {
         return std::optional<naim::controller::InteractionValidationError>{};
       });
-  const naim::controller::InteractionStreamHttpRequestPreparationService service(
-      resolver,
-      [](const naim::controller::PlaneInteractionResolution&,
-         naim::controller::InteractionRequestContext*) {
+  const naim::controller::InteractionStreamHttpRequestPreparationService
+      service(resolver, [](const naim::controller::PlaneInteractionResolution &,
+                           naim::controller::InteractionRequestContext *) {
         return std::optional<naim::controller::InteractionValidationError>{};
       });
   AuthSupportService auth_support;
   HttpRequest request;
   request.method = "POST";
-  request.path = "/api/v1/planes/protected-plane/interaction/chat/completions/stream";
+  request.path =
+      "/api/v1/planes/protected-plane/interaction/chat/completions/stream";
   request.headers["x-naim-session-token"] = "secured-token-test";
   request.body = R"({"messages":[{"role":"user","content":"hello"}]})";
 
   const auto result = service.Prepare(db_path, request, "req-3", auth_support);
   Expect(!result.error_response.has_value(),
          "secured connection session should authorize protected plane request");
-  Expect(result.setup.has_value(), "secured connection request should return setup");
+  Expect(result.setup.has_value(),
+         "secured connection request should return setup");
   Expect(
       result.setup->request_context.owner_kind ==
           "secured_connection:7fff86ef51c3be788e2bafec",
       "secured connection conversation owner should not use users table ids");
-  Expect(
-      !result.setup->request_context.owner_user_id.has_value(),
-      "secured connection conversation owner_user_id should remain null");
-  Expect(
-      result.setup->request_context.auth_session_kind == "secured_ssh",
-      "secured connection auth session kind should be preserved");
+  Expect(!result.setup->request_context.owner_user_id.has_value(),
+         "secured connection conversation owner_user_id should remain null");
+  Expect(result.setup->request_context.auth_session_kind == "secured_ssh",
+         "secured connection auth session kind should be preserved");
   std::cout << "ok: interaction-stream-http-prepare-secured-owner" << '\n';
 
   std::filesystem::remove(db_path);
 }
 
-}  // namespace
+void TestServiceAccountUsesExternalStableOwner() {
+  naim::UserRecord service_user;
+  service_user.id = 0;
+  service_user.username = "sentinel-runtime";
+  service_user.role = "service";
+  naim::AuthSessionRecord service_session;
+  service_session.token = "rotatable-token-hash";
+  service_session.session_kind = "service";
+  service_session.principal_id = "sa-sentinel-runtime";
+
+  const auto principal =
+      naim::controller::BuildInteractionConversationPrincipal(
+          std::make_pair(service_user, service_session));
+  Expect(principal.owner_kind == "service_account:sa-sentinel-runtime",
+         "service account conversations should use the stable account id");
+  Expect(!principal.owner_user_id.has_value(),
+         "service account conversations must not reference users(id=0)");
+  Expect(principal.auth_session_kind == "service",
+         "service account auth kind should be preserved");
+  std::cout << "ok: interaction-stream-http-prepare-service-owner" << '\n';
+}
+
+} // namespace
 
 int interaction_stream_http_request_preparation_service_tests() {
   TestPrepareBuildsSetupForReadyUnprotectedPlane();
   TestPrepareRejectsUnauthorizedProtectedPlane();
   TestPrepareUsesExternalOwnerForSecuredConnectionSession();
+  TestServiceAccountUsesExternalStableOwner();
   return 0;
 }

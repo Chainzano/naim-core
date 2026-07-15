@@ -627,6 +627,7 @@ AuthSupportService::AuthenticateControllerServiceAccount(
   session.expires_at = account->expires_at;
   session.created_at = account->created_at;
   session.last_used_at = account->last_used_at;
+  session.principal_id = account->id;
   return std::make_pair(*service_user, std::move(session));
 }
 
@@ -672,6 +673,7 @@ AuthSupportService::AuthenticateProtectedPlaneRequest(
     session.expires_at = account->expires_at;
     session.created_at = account->created_at;
     session.last_used_at = account->last_used_at;
+    session.principal_id = account->id;
     return std::make_pair(*service_user, std::move(session));
   }
   if (const auto service_session = store.LoadActiveAuthSession(
