@@ -261,6 +261,23 @@ int hostd_desired_state_apply_support_tests() {
   local_state_repository.RewriteAggregateLocalState(state_root, node_name);
   local_state_repository.RewriteAggregateLocalGeneration(state_root, node_name);
 
+  std::optional<std::string> infer_runtime_config_path;
+  for (const auto& operation : execution_plan->operations) {
+    if (operation.kind == naim::HostOperationKind::WriteInferRuntimeConfig) {
+      infer_runtime_config_path = operation.target;
+      break;
+    }
+  }
+  Expect(
+    infer_runtime_config_path.has_value(),
+    "initial apply should expose an infer runtime config path");
+  fs::remove(*infer_runtime_config_path);
+  fs::remove(execution_plan->compose_file_path);
+  Expect(
+    !fs::exists(*infer_runtime_config_path) &&
+      !fs::exists(execution_plan->compose_file_path),
+    "runtime artifacts should be absent before the recovery apply");
+
   std::vector<std::string> phases;
   support.ApplyDesiredNodeState(
     node_state,
@@ -293,6 +310,12 @@ int hostd_desired_state_apply_support_tests() {
   Expect(
     !phases.empty() && phases.back() == "completed",
     "ApplyDesiredNodeState should publish completed progress");
+  Expect(
+    fs::is_regular_file(*infer_runtime_config_path),
+    "no-change apply should restore a missing infer runtime config");
+  Expect(
+    fs::is_regular_file(execution_plan->compose_file_path),
+    "no-change apply should restore a missing compose artifact");
 
   naim::DesiredState stopped_node_state = node_state;
   stopped_node_state.instances.clear();

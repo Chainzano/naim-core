@@ -1446,6 +1446,7 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
 
   if (execution_plan.operations.empty()) {
     std::cout << "no local changes for node=" << node_name << "\n";
+    const HostdFileSupport file_support;
     disk_runtime_support_.PersistDiskRuntimeStateForDesiredDisks(
         backend,
         desired_node_state,
@@ -1463,6 +1464,30 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
           node_name,
           backend,
           assignment_id);
+      for (const auto& instance : desired_node_state.instances) {
+        if (instance.role != naim::InstanceRole::Infer) {
+          continue;
+        }
+        const auto runtime_config_path = path_support_.ControlFilePathForNode(
+            desired_node_state,
+            node_name,
+            naim::InferRuntimeConfigRelativePath(instance.name));
+        if (!runtime_config_path.has_value()) {
+          throw std::runtime_error(
+              "cannot restore infer runtime config: failed to resolve control path");
+        }
+        file_support.WriteTextFile(
+            *runtime_config_path,
+            naim::RenderInferRuntimeConfigJsonForInstance(
+                desired_node_state,
+                instance.name));
+      }
+      const auto compose_artifact_path =
+          std::filesystem::path(artifacts_root) / plane_name / node_name /
+          "docker-compose.yml";
+      file_support.WriteTextFile(
+          compose_artifact_path.string(),
+          naim::RenderComposeYaml(compose_plan));
     }
     MaterializeAppModelMounts(
         desired_node_state,
