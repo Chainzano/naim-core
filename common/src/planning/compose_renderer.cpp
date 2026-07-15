@@ -168,6 +168,33 @@ void RenderCommand(
   out << "]\n";
 }
 
+void RenderLogging(std::ostringstream& out, const ComposeService& service) {
+  const auto driver = service.environment.find("NAIM_CONTAINER_LOG_DRIVER");
+  if (driver == service.environment.end() || driver->second.empty()) {
+    return;
+  }
+  out << "    logging:\n";
+  out << "      driver: \"" << EscapeYamlDoubleQuoted(driver->second) << "\"\n";
+  const std::vector<std::pair<std::string, std::string>> options{
+      {"NAIM_CONTAINER_LOG_MAX_SIZE", "max-size"},
+      {"NAIM_CONTAINER_LOG_MAX_FILE", "max-file"},
+      {"NAIM_CONTAINER_LOG_COMPRESS", "compress"},
+  };
+  bool rendered_options = false;
+  for (const auto& [environment_key, option_key] : options) {
+    const auto value = service.environment.find(environment_key);
+    if (value == service.environment.end() || value->second.empty()) {
+      continue;
+    }
+    if (!rendered_options) {
+      out << "      options:\n";
+      rendered_options = true;
+    }
+    out << "        " << option_key << ": \"" << EscapeYamlDoubleQuoted(value->second)
+        << "\"\n";
+  }
+}
+
 }  // namespace
 
 std::string RenderComposeYaml(const NodeComposePlan& plan) {
@@ -183,6 +210,7 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
     out << "    image: " << service.image << "\n";
     RenderCommand(out, "    ", service.command);
     out << "    restart: unless-stopped\n";
+    RenderLogging(out, service);
 
     if (!service.depends_on.empty()) {
       out << "    depends_on:\n";
