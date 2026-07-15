@@ -1,24 +1,24 @@
 #include "run/launcher_run_service.h"
 
 #include <algorithm>
-#include <chrono>
 #include <atomic>
-#include <cerrno>
-#include <csignal>
 #include <cctype>
+#include <cerrno>
+#include <chrono>
 #include <condition_variable>
+#include <csignal>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
-#include <mutex>
 
 #include <nlohmann/json.hpp>
 
@@ -29,19 +29,19 @@
 #include <unistd.h>
 #endif
 
-#include "naim/core/platform_compat.h"
-#include "naim/security/crypto_utils.h"
-#include "naim/state/sqlite_store.h"
 #include "app/hostd_controller_transport_support.h"
 #include "app/hostd_reporting_support.h"
 #include "backend/hostd_backend_factory.h"
+#include "naim/core/platform_compat.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_store.h"
 #include "run/hostd_peer_service.h"
 
 namespace naim::launcher {
 
 namespace {
 
-bool IsIpv4Address(const std::string& candidate) {
+bool IsIpv4Address(const std::string &candidate) {
   int octet_count = 0;
   std::string octet;
   std::istringstream input(candidate);
@@ -110,47 +110,48 @@ void StopChildProcess(pid_t pid) {
 }
 #endif
 
-class LauncherTelemetryBackendSupport final : public naim::hostd::IHttpHostdBackendSupport {
- public:
+class LauncherTelemetryBackendSupport final
+    : public naim::hostd::IHttpHostdBackendSupport {
+public:
   nlohmann::json SendControllerJsonRequest(
-      const std::string& controller_url,
-      const std::string& method,
-      const std::string& path,
-      const nlohmann::json& payload,
-      const std::map<std::string, std::string>& headers = {}) const override {
+      const std::string &controller_url, const std::string &method,
+      const std::string &path, const nlohmann::json &payload,
+      const std::map<std::string, std::string> &headers = {}) const override {
     return naim::hostd::controller_transport_support::SendControllerJsonRequest(
-        controller_url,
-        method,
-        path,
-        payload,
-        headers);
+        controller_url, method, path, payload, headers);
   }
 
-  naim::HostAssignment ParseAssignmentPayload(const nlohmann::json& payload) const override {
-    return naim::hostd::controller_transport_support::ParseAssignmentPayload(payload);
+  naim::HostAssignment
+  ParseAssignmentPayload(const nlohmann::json &payload) const override {
+    return naim::hostd::controller_transport_support::ParseAssignmentPayload(
+        payload);
   }
 
   nlohmann::json BuildHostObservationPayload(
-      const naim::HostObservation& observation) const override {
-    return naim::hostd::controller_transport_support::BuildHostObservationPayload(observation);
+      const naim::HostObservation &observation) const override {
+    return naim::hostd::controller_transport_support::
+        BuildHostObservationPayload(observation);
   }
 
   nlohmann::json BuildHostTelemetryPayload(
-      const naim::HostTelemetryFrame& frame) const override {
-    return naim::hostd::controller_transport_support::BuildHostTelemetryPayload(frame);
+      const naim::HostTelemetryFrame &frame) const override {
+    return naim::hostd::controller_transport_support::BuildHostTelemetryPayload(
+        frame);
   }
 
   nlohmann::json BuildDiskRuntimeStatePayload(
-      const naim::DiskRuntimeState& state) const override {
-    return naim::hostd::controller_transport_support::BuildDiskRuntimeStatePayload(state);
+      const naim::DiskRuntimeState &state) const override {
+    return naim::hostd::controller_transport_support::
+        BuildDiskRuntimeStatePayload(state);
   }
 
-  naim::DiskRuntimeState ParseDiskRuntimeStatePayload(
-      const nlohmann::json& payload) const override {
-    return naim::hostd::controller_transport_support::ParseDiskRuntimeStatePayload(payload);
+  naim::DiskRuntimeState
+  ParseDiskRuntimeStatePayload(const nlohmann::json &payload) const override {
+    return naim::hostd::controller_transport_support::
+        ParseDiskRuntimeStatePayload(payload);
   }
 
-  std::string Trim(const std::string& value) const override {
+  std::string Trim(const std::string &value) const override {
     return naim::hostd::controller_transport_support::Trim(value);
   }
 };
@@ -161,22 +162,23 @@ struct LauncherTelemetryBusItem {
 };
 
 class LauncherTelemetryBus final {
- public:
+public:
   void Publish(naim::HostTelemetryFrame frame) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (queue_.size() >= kCapacity) {
       queue_.pop_front();
       ++dropped_frames_;
     }
-    queue_.push_back(LauncherTelemetryBusItem{std::move(frame), std::chrono::steady_clock::now()});
+    queue_.push_back(LauncherTelemetryBusItem{
+        std::move(frame), std::chrono::steady_clock::now()});
     cv_.notify_one();
   }
 
-  std::optional<LauncherTelemetryBusItem> WaitPop(const std::atomic_bool& stop_requested) {
+  std::optional<LauncherTelemetryBusItem>
+  WaitPop(const std::atomic_bool &stop_requested) {
     std::unique_lock<std::mutex> lock(mutex_);
-    cv_.wait_for(lock, std::chrono::milliseconds(250), [&]() {
-      return stop_requested.load() || !queue_.empty();
-    });
+    cv_.wait_for(lock, std::chrono::milliseconds(250),
+                 [&]() { return stop_requested.load() || !queue_.empty(); });
     if (queue_.empty()) {
       return std::nullopt;
     }
@@ -185,9 +187,7 @@ class LauncherTelemetryBus final {
     return item;
   }
 
-  void Stop() {
-    cv_.notify_all();
-  }
+  void Stop() { cv_.notify_all(); }
 
   std::uint64_t DroppedFrames() const {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -199,7 +199,7 @@ class LauncherTelemetryBus final {
     return queue_.size();
   }
 
- private:
+private:
   static constexpr std::size_t kCapacity = 16;
 
   mutable std::mutex mutex_;
@@ -215,11 +215,13 @@ struct LauncherTelemetryRuntimeMetrics {
   mutable std::mutex error_mutex;
 };
 
-std::uint64_t DurationMillis(
-    const std::chrono::steady_clock::time_point started_at,
-    const std::chrono::steady_clock::time_point finished_at) {
+std::uint64_t
+DurationMillis(const std::chrono::steady_clock::time_point started_at,
+               const std::chrono::steady_clock::time_point finished_at) {
   return static_cast<std::uint64_t>(
-      std::chrono::duration_cast<std::chrono::milliseconds>(finished_at - started_at).count());
+      std::chrono::duration_cast<std::chrono::milliseconds>(finished_at -
+                                                            started_at)
+          .count());
 }
 
 struct LauncherTelemetryCadence {
@@ -227,17 +229,19 @@ struct LauncherTelemetryCadence {
   std::string reason;
 };
 
-LauncherTelemetryCadence ResolveTelemetryCadence(const naim::HostTelemetryFrame& frame) {
+LauncherTelemetryCadence
+ResolveTelemetryCadence(const naim::HostTelemetryFrame &frame) {
   if (frame.plane_name.empty() && frame.instance_runtime.empty()) {
     return {std::chrono::seconds(10), "idle-no-plane"};
   }
-  const bool has_not_ready = std::any_of(
-      frame.instance_runtime.begin(),
-      frame.instance_runtime.end(),
-      [](const naim::RuntimeProcessStatus& status) {
-        return !status.ready || status.runtime_phase == "starting" ||
-               status.runtime_phase == "deploying" || status.runtime_phase == "loading";
-      });
+  const bool has_not_ready =
+      std::any_of(frame.instance_runtime.begin(), frame.instance_runtime.end(),
+                  [](const naim::RuntimeProcessStatus &status) {
+                    return !status.ready ||
+                           status.runtime_phase == "starting" ||
+                           status.runtime_phase == "deploying" ||
+                           status.runtime_phase == "loading";
+                  });
   if (has_not_ready) {
     return {std::chrono::seconds(1), "plane-changing"};
   }
@@ -247,14 +251,14 @@ LauncherTelemetryCadence ResolveTelemetryCadence(const naim::HostTelemetryFrame&
   return {std::chrono::seconds(3), "plane-without-runtime"};
 }
 
-std::string LoadLastPublishError(const LauncherTelemetryRuntimeMetrics& metrics) {
+std::string
+LoadLastPublishError(const LauncherTelemetryRuntimeMetrics &metrics) {
   std::lock_guard<std::mutex> lock(metrics.error_mutex);
   return metrics.last_publish_error;
 }
 
-void StoreLastPublishError(
-    LauncherTelemetryRuntimeMetrics* metrics,
-    const std::string& error) {
+void StoreLastPublishError(LauncherTelemetryRuntimeMetrics *metrics,
+                           const std::string &error) {
   if (metrics == nullptr) {
     return;
   }
@@ -262,13 +266,13 @@ void StoreLastPublishError(
   metrics->last_publish_error = error;
 }
 
-std::filesystem::path HostdSelfUpdateMarkerPath(
-    const std::filesystem::path& state_root,
-    const std::string& node_name) {
+std::filesystem::path
+HostdSelfUpdateMarkerPath(const std::filesystem::path &state_root,
+                          const std::string &node_name) {
   return state_root / "control" / ("hostd-self-update-scheduled-" + node_name);
 }
 
-bool IsPrivateIpv4Address(const std::string& candidate) {
+bool IsPrivateIpv4Address(const std::string &candidate) {
   if (!IsIpv4Address(candidate)) {
     return false;
   }
@@ -286,7 +290,7 @@ bool IsPrivateIpv4Address(const std::string& candidate) {
          (octets[0] == 192 && octets[1] == 168);
 }
 
-bool SetEnvVar(const std::string& key, const std::string& value) {
+bool SetEnvVar(const std::string &key, const std::string &value) {
 #if defined(_WIN32)
   return _putenv_s(key.c_str(), value.c_str()) == 0;
 #else
@@ -294,10 +298,11 @@ bool SetEnvVar(const std::string& key, const std::string& value) {
 #endif
 }
 
-std::string LoadStorageRootFromNodeConfig(const std::optional<std::string>& config_path) {
+std::string
+LoadStorageRootFromNodeConfig(const std::optional<std::string> &config_path) {
   std::optional<std::filesystem::path> resolved = config_path;
   if (!resolved.has_value()) {
-    if (const char* env_path = std::getenv("NAIM_NODE_CONFIG_PATH");
+    if (const char *env_path = std::getenv("NAIM_NODE_CONFIG_PATH");
         env_path != nullptr && *env_path != '\0') {
       resolved = env_path;
     }
@@ -315,52 +320,54 @@ std::string LoadStorageRootFromNodeConfig(const std::optional<std::string>& conf
       parsed.at("paths").at("storage_root").is_string()) {
     return parsed.at("paths").at("storage_root").get<std::string>();
   }
-  if (parsed.contains("storage_root") && parsed.at("storage_root").is_string()) {
+  if (parsed.contains("storage_root") &&
+      parsed.at("storage_root").is_string()) {
     return parsed.at("storage_root").get<std::string>();
   }
   return "/var/lib/naim";
 }
 
-}  // namespace
+} // namespace
 
 LauncherRunService::LauncherRunService(
-    const InstallLayoutResolver& install_layout_resolver,
-    const GeneratedConfigLoader& config_loader,
-    const ProcessRunner& process_runner,
-    const LauncherInstallService& install_service)
+    const InstallLayoutResolver &install_layout_resolver,
+    const GeneratedConfigLoader &config_loader,
+    const ProcessRunner &process_runner,
+    const LauncherInstallService &install_service)
     : install_layout_resolver_(install_layout_resolver),
-      config_loader_(config_loader),
-      process_runner_(process_runner),
+      config_loader_(config_loader), process_runner_(process_runner),
       install_service_(install_service) {}
 
 int LauncherRunService::RunController(
-    SignalManager& signal_manager,
-    const std::filesystem::path& self_path,
-    const std::filesystem::path& controller_binary,
-    const LauncherCommandLine& command_line) const {
+    SignalManager &signal_manager, const std::filesystem::path &self_path,
+    const std::filesystem::path &controller_binary,
+    const LauncherCommandLine &command_line) const {
   ControllerRunOptions options;
   std::optional<GeneratedConfig> loaded_config;
-  if (const auto config_path = config_loader_.ResolveConfigPathFromEnvOrDefault();
+  if (const auto config_path =
+          config_loader_.ResolveConfigPathFromEnvOrDefault();
       config_path.has_value()) {
     loaded_config = config_loader_.Load(*config_path);
   }
 
-  options.db_path =
-      command_line.FindFlagValue("--db")
-          .value_or(loaded_config && loaded_config->controller.db_path.has_value()
-                        ? loaded_config->controller.db_path->string()
-                        : install_layout_resolver_.DefaultControllerDbPath().string());
+  options.db_path = command_line.FindFlagValue("--db").value_or(
+      loaded_config && loaded_config->controller.db_path.has_value()
+          ? loaded_config->controller.db_path->string()
+          : install_layout_resolver_.DefaultControllerDbPath().string());
   options.artifacts_root =
       command_line.FindFlagValue("--artifacts-root")
-          .value_or(loaded_config && loaded_config->controller.artifacts_root.has_value()
-                        ? loaded_config->controller.artifacts_root->string()
-                        : install_layout_resolver_.DefaultArtifactsRoot().string());
+          .value_or(
+              loaded_config &&
+                      loaded_config->controller.artifacts_root.has_value()
+                  ? loaded_config->controller.artifacts_root->string()
+                  : install_layout_resolver_.DefaultArtifactsRoot().string());
   options.web_ui_root =
       command_line.FindFlagValue("--web-ui-root")
           .value_or(install_layout_resolver_.DefaultWebUiRoot().string());
   options.listen_host =
       command_line.FindFlagValue("--listen-host")
-          .value_or(loaded_config && loaded_config->controller.listen_host.has_value()
+          .value_or(loaded_config &&
+                            loaded_config->controller.listen_host.has_value()
                         ? *loaded_config->controller.listen_host
                         : options.listen_host);
   options.listen_port = LauncherCommandLine::ParseIntValue(
@@ -370,9 +377,11 @@ int LauncherRunService::RunController(
           : options.listen_port);
   options.internal_listen_host =
       command_line.FindFlagValue("--internal-listen-host")
-          .value_or(loaded_config && loaded_config->controller.internal_listen_host.has_value()
-                        ? *loaded_config->controller.internal_listen_host
-                        : DefaultInternalListenHost());
+          .value_or(
+              loaded_config &&
+                      loaded_config->controller.internal_listen_host.has_value()
+                  ? *loaded_config->controller.internal_listen_host
+                  : DefaultInternalListenHost());
   options.controller_upstream =
       command_line.FindFlagValue("--controller-upstream").value_or("");
   options.skills_factory_listen_port = LauncherCommandLine::ParseIntValue(
@@ -380,50 +389,56 @@ int LauncherRunService::RunController(
       options.skills_factory_listen_port);
   options.compose_mode =
       command_line.FindFlagValue("--compose-mode")
-          .value_or(loaded_config && loaded_config->hostd.compose_mode.has_value()
+          .value_or(loaded_config &&
+                            loaded_config->hostd.compose_mode.has_value()
                         ? *loaded_config->hostd.compose_mode
                         : options.compose_mode);
   options.hostd_compose_mode =
       command_line.FindFlagValue("--hostd-compose-mode")
-          .value_or(loaded_config && loaded_config->hostd.compose_mode.has_value()
+          .value_or(loaded_config &&
+                            loaded_config->hostd.compose_mode.has_value()
                         ? *loaded_config->hostd.compose_mode
                         : options.hostd_compose_mode);
-  options.node_name =
-      command_line.FindFlagValue("--node")
-          .value_or(loaded_config && loaded_config->hostd.node_name.has_value()
-                        ? *loaded_config->hostd.node_name
-                        : options.node_name);
+  options.node_name = command_line.FindFlagValue("--node").value_or(
+      loaded_config && loaded_config->hostd.node_name.has_value()
+          ? *loaded_config->hostd.node_name
+          : options.node_name);
   options.runtime_root =
       command_line.FindFlagValue("--runtime-root")
-          .value_or(loaded_config && loaded_config->hostd.runtime_root.has_value()
-                        ? loaded_config->hostd.runtime_root->string()
-                        : install_layout_resolver_.DefaultRuntimeRoot().string());
+          .value_or(
+              loaded_config && loaded_config->hostd.runtime_root.has_value()
+                  ? loaded_config->hostd.runtime_root->string()
+                  : install_layout_resolver_.DefaultRuntimeRoot().string());
   options.state_root =
       command_line.FindFlagValue("--state-root")
-          .value_or(loaded_config && loaded_config->hostd.state_root.has_value()
-                        ? loaded_config->hostd.state_root->string()
-                        : install_layout_resolver_.DefaultHostdStateRoot().string());
+          .value_or(
+              loaded_config && loaded_config->hostd.state_root.has_value()
+                  ? loaded_config->hostd.state_root->string()
+                  : install_layout_resolver_.DefaultHostdStateRoot().string());
   options.storage_root =
       command_line.FindFlagValue("--storage-root")
-          .value_or(loaded_config && loaded_config->hostd.storage_root.has_value()
+          .value_or(loaded_config &&
+                            loaded_config->hostd.storage_root.has_value()
                         ? loaded_config->hostd.storage_root->string()
                         : HostdInstallOptions{}.storage_root);
 
   const bool config_local_hostd_enabled =
-      loaded_config && loaded_config->controller.local_hostd_enabled.value_or(false);
+      loaded_config &&
+      loaded_config->controller.local_hostd_enabled.value_or(false);
   const bool managed_hostd_service_present =
       std::getenv("NAIM_SERVICE_MODE") != nullptr &&
       std::string(std::getenv("NAIM_SERVICE_MODE")) == "1" &&
       std::filesystem::exists(
-          install_service_.ParseLayout(command_line).systemd_dir / "naim-node-hostd.service");
-  options.with_hostd =
-      (command_line.HasFlag("--with-hostd") ||
-       (!command_line.HasFlag("--without-hostd") && config_local_hostd_enabled)) &&
-      !managed_hostd_service_present;
+          install_service_.ParseLayout(command_line).systemd_dir /
+          "naim-node-hostd.service");
+  options.with_hostd = (command_line.HasFlag("--with-hostd") ||
+                        (!command_line.HasFlag("--without-hostd") &&
+                         config_local_hostd_enabled)) &&
+                       !managed_hostd_service_present;
   options.with_web_ui =
       command_line.HasFlag("--with-web-ui") ||
-      (!command_line.HasFlag("--without-web-ui") &&
-       loaded_config && loaded_config->controller.web_ui_enabled.value_or(false));
+      (!command_line.HasFlag("--without-web-ui") && loaded_config &&
+       loaded_config->controller.web_ui_enabled.value_or(false));
   options.hostd_poll_interval_sec = LauncherCommandLine::ParseIntValue(
       command_line.FindFlagValue("--poll-interval-sec"),
       options.hostd_poll_interval_sec);
@@ -437,33 +452,41 @@ int LauncherRunService::RunController(
     if (process_runner_.CommandExists("systemctl")) {
       std::vector<std::string> install_args;
       if (layout.config_path != default_layout.config_path) {
-        install_args.insert(install_args.end(), {"--config", layout.config_path.string()});
+        install_args.insert(install_args.end(),
+                            {"--config", layout.config_path.string()});
       }
       if (layout.state_root != default_layout.state_root) {
-        install_args.insert(install_args.end(), {"--state-root", layout.state_root.string()});
+        install_args.insert(install_args.end(),
+                            {"--state-root", layout.state_root.string()});
       }
       if (layout.log_root != default_layout.log_root) {
-        install_args.insert(install_args.end(), {"--log-root", layout.log_root.string()});
+        install_args.insert(install_args.end(),
+                            {"--log-root", layout.log_root.string()});
       }
       if (layout.systemd_dir != default_layout.systemd_dir) {
-        install_args.insert(install_args.end(), {"--systemd-dir", layout.systemd_dir.string()});
+        install_args.insert(install_args.end(),
+                            {"--systemd-dir", layout.systemd_dir.string()});
       }
-      install_args.insert(install_args.end(), {"--listen-host", options.listen_host});
+      install_args.insert(install_args.end(),
+                          {"--listen-host", options.listen_host});
       install_args.insert(
-          install_args.end(), {"--listen-port", std::to_string(options.listen_port)});
-      install_args.insert(
-          install_args.end(), {"--internal-listen-host", options.internal_listen_host});
-      install_args.insert(
-          install_args.end(), {"--compose-mode", options.hostd_compose_mode});
+          install_args.end(),
+          {"--listen-port", std::to_string(options.listen_port)});
+      install_args.insert(install_args.end(), {"--internal-listen-host",
+                                               options.internal_listen_host});
+      install_args.insert(install_args.end(),
+                          {"--compose-mode", options.hostd_compose_mode});
       install_args.insert(install_args.end(), {"--node", options.node_name});
-      install_args.insert(install_args.end(), {"--storage-root", options.storage_root});
+      install_args.insert(install_args.end(),
+                          {"--storage-root", options.storage_root});
       if (options.with_hostd) {
         install_args.push_back("--with-hostd");
       }
       if (options.with_web_ui) {
         install_args.push_back("--with-web-ui");
       }
-      install_service_.InstallController(self_path, LauncherCommandLine(std::move(install_args)));
+      install_service_.InstallController(
+          self_path, LauncherCommandLine(std::move(install_args)));
       std::cout << "service_mode=systemd\n";
       std::cout << "controller_service=naim-node-controller.service\n";
       if (options.with_hostd) {
@@ -473,71 +496,80 @@ int LauncherRunService::RunController(
     }
   }
 
-  return RunControllerSupervisor(signal_manager, self_path, controller_binary, options);
+  return RunControllerSupervisor(signal_manager, self_path, controller_binary,
+                                 options);
 }
 
 int LauncherRunService::RunHostd(
-    SignalManager& signal_manager,
-    const std::filesystem::path& hostd_binary,
-    const std::filesystem::path& self_path,
-    const LauncherCommandLine& command_line) const {
+    SignalManager &signal_manager, const std::filesystem::path &hostd_binary,
+    const std::filesystem::path &self_path,
+    const LauncherCommandLine &command_line) const {
   HostdRunOptions options;
   options.db_path = command_line.FindFlagValue("--db").value_or("");
 
   std::optional<GeneratedConfig> loaded_config;
-  if (const auto config_path = config_loader_.ResolveConfigPathFromEnvOrDefault();
+  if (const auto config_path =
+          config_loader_.ResolveConfigPathFromEnvOrDefault();
       config_path.has_value()) {
     loaded_config = config_loader_.Load(*config_path);
   }
 
   options.controller_url =
       command_line.FindFlagValue("--controller")
-          .value_or(loaded_config && loaded_config->hostd.controller_url.has_value()
+          .value_or(loaded_config &&
+                            loaded_config->hostd.controller_url.has_value()
                         ? *loaded_config->hostd.controller_url
                         : "");
   options.controller_fingerprint =
       command_line.FindFlagValue("--controller-fingerprint")
           .value_or(loaded_config &&
-                            loaded_config->hostd.trusted_controller_fingerprint.has_value()
+                            loaded_config->hostd.trusted_controller_fingerprint
+                                .has_value()
                         ? *loaded_config->hostd.trusted_controller_fingerprint
                         : "");
   options.onboarding_key =
       command_line.FindFlagValue("--onboarding-key")
-          .value_or(loaded_config && loaded_config->hostd.onboarding_key.has_value()
+          .value_or(loaded_config &&
+                            loaded_config->hostd.onboarding_key.has_value()
                         ? *loaded_config->hostd.onboarding_key
                         : "");
-  options.node_name =
-      command_line.FindFlagValue("--node")
-          .value_or(loaded_config && loaded_config->hostd.node_name.has_value()
-                        ? *loaded_config->hostd.node_name
-                        : DefaultNodeName());
+  options.node_name = command_line.FindFlagValue("--node").value_or(
+      loaded_config && loaded_config->hostd.node_name.has_value()
+          ? *loaded_config->hostd.node_name
+          : DefaultNodeName());
   options.runtime_root =
       command_line.FindFlagValue("--runtime-root")
-          .value_or(loaded_config && loaded_config->hostd.runtime_root.has_value()
-                        ? loaded_config->hostd.runtime_root->string()
-                        : install_layout_resolver_.DefaultRuntimeRoot().string());
+          .value_or(
+              loaded_config && loaded_config->hostd.runtime_root.has_value()
+                  ? loaded_config->hostd.runtime_root->string()
+                  : install_layout_resolver_.DefaultRuntimeRoot().string());
   options.state_root =
       command_line.FindFlagValue("--state-root")
-          .value_or(loaded_config && loaded_config->hostd.state_root.has_value()
-                        ? loaded_config->hostd.state_root->string()
-                        : install_layout_resolver_.DefaultHostdStateRoot().string());
+          .value_or(
+              loaded_config && loaded_config->hostd.state_root.has_value()
+                  ? loaded_config->hostd.state_root->string()
+                  : install_layout_resolver_.DefaultHostdStateRoot().string());
   options.storage_root =
       command_line.FindFlagValue("--storage-root")
-          .value_or(loaded_config && loaded_config->hostd.storage_root.has_value()
+          .value_or(loaded_config &&
+                            loaded_config->hostd.storage_root.has_value()
                         ? loaded_config->hostd.storage_root->string()
                         : LoadStorageRootFromNodeConfig(std::nullopt));
   options.host_private_key_path =
       command_line.FindFlagValue("--host-private-key")
-          .value_or(loaded_config && loaded_config->hostd.host_private_key.has_value()
+          .value_or(loaded_config &&
+                            loaded_config->hostd.host_private_key.has_value()
                         ? loaded_config->hostd.host_private_key->string()
                         : "");
-  options.compose_mode =
-      command_line.FindFlagValue("--compose-mode").value_or(options.compose_mode);
+  options.compose_mode = command_line.FindFlagValue("--compose-mode")
+                             .value_or(options.compose_mode);
   options.poll_interval_sec = LauncherCommandLine::ParseIntValue(
-      command_line.FindFlagValue("--poll-interval-sec"), options.poll_interval_sec);
+      command_line.FindFlagValue("--poll-interval-sec"),
+      options.poll_interval_sec);
   options.inventory_scan_interval_sec = LauncherCommandLine::ParseIntValue(
       command_line.FindFlagValue("--inventory-scan-interval-sec"),
-      loaded_config && loaded_config->hostd.inventory_scan_interval_sec.has_value()
+      loaded_config &&
+              loaded_config->hostd.inventory_scan_interval_sec.has_value()
           ? *loaded_config->hostd.inventory_scan_interval_sec
           : options.inventory_scan_interval_sec);
 
@@ -550,28 +582,36 @@ int LauncherRunService::RunHostd(
     const auto default_layout = install_layout_resolver_.DefaultInstallLayout();
     std::vector<std::string> install_args;
     if (layout.config_path != default_layout.config_path) {
-      install_args.insert(install_args.end(), {"--config", layout.config_path.string()});
+      install_args.insert(install_args.end(),
+                          {"--config", layout.config_path.string()});
     }
     if (layout.state_root != default_layout.state_root) {
-      install_args.insert(install_args.end(), {"--state-root", layout.state_root.string()});
+      install_args.insert(install_args.end(),
+                          {"--state-root", layout.state_root.string()});
     }
     if (layout.log_root != default_layout.log_root) {
-      install_args.insert(install_args.end(), {"--log-root", layout.log_root.string()});
+      install_args.insert(install_args.end(),
+                          {"--log-root", layout.log_root.string()});
     }
     if (layout.systemd_dir != default_layout.systemd_dir) {
-      install_args.insert(install_args.end(), {"--systemd-dir", layout.systemd_dir.string()});
+      install_args.insert(install_args.end(),
+                          {"--systemd-dir", layout.systemd_dir.string()});
     }
     if (!options.controller_url.empty()) {
-      install_args.insert(install_args.end(), {"--controller", options.controller_url});
+      install_args.insert(install_args.end(),
+                          {"--controller", options.controller_url});
     }
     if (!options.controller_fingerprint.empty()) {
-      install_args.insert(
-          install_args.end(), {"--controller-fingerprint", options.controller_fingerprint});
+      install_args.insert(install_args.end(), {"--controller-fingerprint",
+                                               options.controller_fingerprint});
     }
     install_args.insert(install_args.end(), {"--node", options.node_name});
-    install_args.insert(install_args.end(), {"--storage-root", options.storage_root});
-    install_args.insert(install_args.end(), {"--compose-mode", options.compose_mode});
-    install_service_.InstallHostd(self_path, LauncherCommandLine(std::move(install_args)));
+    install_args.insert(install_args.end(),
+                        {"--storage-root", options.storage_root});
+    install_args.insert(install_args.end(),
+                        {"--compose-mode", options.compose_mode});
+    install_service_.InstallHostd(self_path,
+                                  LauncherCommandLine(std::move(install_args)));
     std::cout << "service_mode=systemd\n";
     std::cout << "hostd_service=naim-node-hostd.service\n";
     return 0;
@@ -580,10 +620,9 @@ int LauncherRunService::RunHostd(
   return RunHostdLoop(signal_manager, hostd_binary, options);
 }
 
-int LauncherRunService::RunHostdLoop(
-    SignalManager& signal_manager,
-    const std::filesystem::path& hostd_binary,
-    const HostdRunOptions& options) const {
+int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
+                                     const std::filesystem::path &hostd_binary,
+                                     const HostdRunOptions &options) const {
   if (options.controller_url.empty() && options.db_path.empty()) {
     throw std::runtime_error("--db is required for current hostd run mode");
   }
@@ -596,12 +635,11 @@ int LauncherRunService::RunHostdLoop(
     std::cout << "hostd_mode=local-db\n";
     std::cout << "db_path=" << options.db_path << "\n";
   }
-  std::cout
-      << "next_step=leave hostd running so it can receive assignments and upload telemetry\n";
+  std::cout << "next_step=leave hostd running so it can receive assignments "
+               "and upload telemetry\n";
   constexpr int kTelemetryIntervalMs = 2000;
   constexpr int kTelemetryTtlMs = 10000;
   constexpr std::chrono::milliseconds kApplySessionHandoffGap(1500);
-  constexpr std::chrono::milliseconds kSessionOwnerRetry(250);
   constexpr std::chrono::seconds kInventoryRetryWhenApplyActive(5);
   constexpr std::chrono::seconds kInventoryRetryAfterFailure(10);
   auto next_inventory_report_at = std::chrono::steady_clock::now();
@@ -636,13 +674,15 @@ int LauncherRunService::RunHostdLoop(
     if (!options.controller_url.empty()) {
       args.insert(args.end(), {"--controller", options.controller_url});
       if (!options.controller_fingerprint.empty()) {
-        args.insert(args.end(), {"--controller-fingerprint", options.controller_fingerprint});
+        args.insert(args.end(), {"--controller-fingerprint",
+                                 options.controller_fingerprint});
       }
       if (!options.onboarding_key.empty()) {
         args.insert(args.end(), {"--onboarding-key", options.onboarding_key});
       }
       if (!options.host_private_key_path.empty()) {
-        args.insert(args.end(), {"--host-private-key", options.host_private_key_path.string()});
+        args.insert(args.end(), {"--host-private-key",
+                                 options.host_private_key_path.string()});
       }
     } else {
       args.insert(args.end(), {"--db", options.db_path.string()});
@@ -664,13 +704,15 @@ int LauncherRunService::RunHostdLoop(
     if (!options.controller_url.empty()) {
       args.insert(args.end(), {"--controller", options.controller_url});
       if (!options.controller_fingerprint.empty()) {
-        args.insert(args.end(), {"--controller-fingerprint", options.controller_fingerprint});
+        args.insert(args.end(), {"--controller-fingerprint",
+                                 options.controller_fingerprint});
       }
       if (!options.onboarding_key.empty()) {
         args.insert(args.end(), {"--onboarding-key", options.onboarding_key});
       }
       if (!options.host_private_key_path.empty()) {
-        args.insert(args.end(), {"--host-private-key", options.host_private_key_path.string()});
+        args.insert(args.end(), {"--host-private-key",
+                                 options.host_private_key_path.string()});
       }
     } else {
       args.insert(args.end(), {"--db", options.db_path.string()});
@@ -680,6 +722,7 @@ int LauncherRunService::RunHostdLoop(
 
   std::atomic_bool apply_session_owner_active{false};
   std::atomic_bool telemetry_request_active{false};
+  std::mutex remote_session_owner_mutex;
 
 #if defined(_WIN32)
   const auto build_telemetry_args = [&](const bool watch) {
@@ -703,13 +746,15 @@ int LauncherRunService::RunHostdLoop(
     if (!options.controller_url.empty()) {
       args.insert(args.end(), {"--controller", options.controller_url});
       if (!options.controller_fingerprint.empty()) {
-        args.insert(args.end(), {"--controller-fingerprint", options.controller_fingerprint});
+        args.insert(args.end(), {"--controller-fingerprint",
+                                 options.controller_fingerprint});
       }
       if (!options.onboarding_key.empty()) {
         args.insert(args.end(), {"--onboarding-key", options.onboarding_key});
       }
       if (!options.host_private_key_path.empty()) {
-        args.insert(args.end(), {"--host-private-key", options.host_private_key_path.string()});
+        args.insert(args.end(), {"--host-private-key",
+                                 options.host_private_key_path.string()});
       }
     } else {
       args.insert(args.end(), {"--db", options.db_path.string()});
@@ -728,31 +773,31 @@ int LauncherRunService::RunHostdLoop(
       return;
     }
     if (!options.controller_url.empty()) {
+      std::unique_lock session_owner_lock(remote_session_owner_mutex);
       apply_session_owner_active.store(true);
-      const auto wait_until =
-          std::chrono::steady_clock::now() + kApplySessionHandoffGap;
-      while (telemetry_request_active.load() &&
-             std::chrono::steady_clock::now() < wait_until &&
-             !signal_manager.stop_requested()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(25));
-      }
-      if (telemetry_request_active.load()) {
-        apply_session_owner_active.store(false);
-        next_inventory_report_at = now + kInventoryRetryWhenApplyActive;
+      const int report_code = process_runner_.RunCommand(build_report_args());
+      apply_session_owner_active.store(false);
+      if (report_code != 0) {
+        std::cerr << "naim-node: hostd report-observed-state exit="
+                  << report_code << "\n";
+        next_inventory_report_at = now + kInventoryRetryAfterFailure;
         return;
       }
+      next_inventory_report_at =
+          now + std::chrono::seconds(
+                    std::max(1, options.inventory_scan_interval_sec));
+      return;
     }
     const int report_code = process_runner_.RunCommand(build_report_args());
-    if (!options.controller_url.empty()) {
-      apply_session_owner_active.store(false);
-    }
     if (report_code != 0) {
-      std::cerr << "naim-node: hostd report-observed-state exit=" << report_code << "\n";
+      std::cerr << "naim-node: hostd report-observed-state exit=" << report_code
+                << "\n";
       next_inventory_report_at = now + kInventoryRetryAfterFailure;
       return;
     }
     next_inventory_report_at =
-        now + std::chrono::seconds(std::max(1, options.inventory_scan_interval_sec));
+        now +
+        std::chrono::seconds(std::max(1, options.inventory_scan_interval_sec));
   };
 
 #if defined(_WIN32)
@@ -761,11 +806,14 @@ int LauncherRunService::RunHostdLoop(
     if (now < next_telemetry_report_at) {
       return;
     }
-    const int telemetry_code = process_runner_.RunCommand(build_telemetry_args(false));
+    const int telemetry_code =
+        process_runner_.RunCommand(build_telemetry_args(false));
     if (telemetry_code != 0) {
-      std::cerr << "naim-node: hostd report-telemetry exit=" << telemetry_code << "\n";
+      std::cerr << "naim-node: hostd report-telemetry exit=" << telemetry_code
+                << "\n";
     }
-    next_telemetry_report_at = now + std::chrono::milliseconds(kTelemetryIntervalMs);
+    next_telemetry_report_at =
+        now + std::chrono::milliseconds(kTelemetryIntervalMs);
   };
 #else
   std::atomic_bool telemetry_runtime_stop{false};
@@ -785,16 +833,21 @@ int LauncherRunService::RunHostdLoop(
   };
   const auto start_telemetry_runtime = [&]() {
     telemetry_runtime_stop.store(false);
-    telemetry_collector_thread = std::thread([&, telemetry_interval_ms = kTelemetryIntervalMs,
-                                               telemetry_ttl_ms = kTelemetryTtlMs]() {
+    telemetry_collector_thread = std::thread([&,
+                                              telemetry_interval_ms =
+                                                  kTelemetryIntervalMs,
+                                              telemetry_ttl_ms =
+                                                  kTelemetryTtlMs]() {
       auto interval = std::chrono::milliseconds(telemetry_interval_ms);
       auto slow_interval = std::max(
-          interval * 6,
-          std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::seconds(30)));
+          interval * 6, std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::seconds(30)));
       std::cout << "hostd_telemetry_runtime=in-process\n";
       std::cout << "hostd_telemetry_bus=bounded-local\n";
-      std::cout << "hostd_telemetry_initial_interval_ms=" << interval.count() << "\n";
-      std::cout << "hostd_telemetry_initial_slow_interval_ms=" << slow_interval.count() << "\n";
+      std::cout << "hostd_telemetry_initial_interval_ms=" << interval.count()
+                << "\n";
+      std::cout << "hostd_telemetry_initial_slow_interval_ms="
+                << slow_interval.count() << "\n";
       std::cout.flush();
       while (!telemetry_runtime_stop.load()) {
         try {
@@ -810,27 +863,29 @@ int LauncherRunService::RunHostdLoop(
             }
             const auto collect_started_at = std::chrono::steady_clock::now();
             auto frame = reporting_support.BuildTelemetryFrame(
-                options.node_name,
-                options.storage_root,
-                options.state_root.string(),
-                static_cast<int>(interval.count()),
-                telemetry_ttl_ms,
-                include_slow_lane);
+                options.node_name, options.storage_root,
+                options.state_root.string(), static_cast<int>(interval.count()),
+                telemetry_ttl_ms, include_slow_lane);
             const auto collect_finished_at = std::chrono::steady_clock::now();
             const auto cadence = ResolveTelemetryCadence(frame);
-            frame.collector_duration_ms = DurationMillis(collect_started_at, collect_finished_at);
-            frame.publish_duration_ms = telemetry_metrics.last_publish_duration_ms.load();
+            frame.collector_duration_ms =
+                DurationMillis(collect_started_at, collect_finished_at);
+            frame.publish_duration_ms =
+                telemetry_metrics.last_publish_duration_ms.load();
             frame.telemetry_bus_depth = telemetry_bus.Depth();
             frame.telemetry_dropped_frames = telemetry_bus.DroppedFrames();
-            frame.publish_error_count = telemetry_metrics.publish_error_count.load();
-            frame.adaptive_interval_ms = static_cast<int>(cadence.interval.count());
+            frame.publish_error_count =
+                telemetry_metrics.publish_error_count.load();
+            frame.adaptive_interval_ms =
+                static_cast<int>(cadence.interval.count());
             frame.adaptive_reason = cadence.reason;
             frame.last_publish_error = LoadLastPublishError(telemetry_metrics);
             telemetry_bus.Publish(std::move(frame));
             interval = cadence.interval;
-            slow_interval = std::max(
-                interval * 6,
-                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::seconds(30)));
+            slow_interval =
+                std::max(interval * 6,
+                         std::chrono::duration_cast<std::chrono::milliseconds>(
+                             std::chrono::seconds(30)));
             while (!telemetry_runtime_stop.load() &&
                    std::chrono::steady_clock::now() < next_tick) {
               std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -839,9 +894,10 @@ int LauncherRunService::RunHostdLoop(
               next_tick = std::chrono::steady_clock::now();
             }
           }
-        } catch (const std::exception& error) {
+        } catch (const std::exception &error) {
           if (!telemetry_runtime_stop.load()) {
-            std::cerr << "naim-node: telemetry collector warning: " << error.what() << "\n";
+            std::cerr << "naim-node: telemetry collector warning: "
+                      << error.what() << "\n";
             std::this_thread::sleep_for(std::chrono::seconds(1));
           }
         }
@@ -853,23 +909,26 @@ int LauncherRunService::RunHostdLoop(
           LauncherTelemetryBackendSupport backend_support;
           naim::hostd::HostdBackendFactory backend_factory(backend_support);
           auto backend = backend_factory.CreateBackend(
-              options.db_path.empty() ? std::nullopt
-                                      : std::optional<std::string>(options.db_path.string()),
-              options.controller_url.empty() ? std::nullopt
-                                             : std::optional<std::string>(options.controller_url),
+              options.db_path.empty()
+                  ? std::nullopt
+                  : std::optional<std::string>(options.db_path.string()),
+              options.controller_url.empty()
+                  ? std::nullopt
+                  : std::optional<std::string>(options.controller_url),
               options.host_private_key_path.empty()
                   ? std::nullopt
-                  : std::optional<std::string>(options.host_private_key_path.string()),
+                  : std::optional<std::string>(
+                        options.host_private_key_path.string()),
               options.controller_fingerprint.empty()
                   ? std::nullopt
                   : std::optional<std::string>(options.controller_fingerprint),
               options.onboarding_key.empty()
                   ? std::nullopt
                   : std::optional<std::string>(options.onboarding_key),
-              options.node_name,
-              options.storage_root);
+              options.node_name, options.storage_root);
           while (!telemetry_runtime_stop.load()) {
-            if (!options.controller_url.empty() && apply_session_owner_active.load()) {
+            if (!options.controller_url.empty() &&
+                apply_session_owner_active.load()) {
               std::this_thread::sleep_for(std::chrono::milliseconds(250));
               continue;
             }
@@ -877,33 +936,39 @@ int LauncherRunService::RunHostdLoop(
             if (!item.has_value()) {
               continue;
             }
-            if (!options.controller_url.empty() && apply_session_owner_active.load()) {
+            if (!options.controller_url.empty() &&
+                apply_session_owner_active.load()) {
               std::this_thread::sleep_for(std::chrono::milliseconds(250));
               continue;
             }
-            item->frame.publisher_queue_delay_ms =
-                DurationMillis(item->enqueued_at, std::chrono::steady_clock::now());
+            item->frame.publisher_queue_delay_ms = DurationMillis(
+                item->enqueued_at, std::chrono::steady_clock::now());
             item->frame.telemetry_bus_depth = telemetry_bus.Depth();
-            item->frame.telemetry_dropped_frames = telemetry_bus.DroppedFrames();
-            item->frame.publish_error_count = telemetry_metrics.publish_error_count.load();
+            item->frame.telemetry_dropped_frames =
+                telemetry_bus.DroppedFrames();
+            item->frame.publish_error_count =
+                telemetry_metrics.publish_error_count.load();
             item->frame.publish_duration_ms =
                 telemetry_metrics.last_publish_duration_ms.load();
-            item->frame.last_publish_error = LoadLastPublishError(telemetry_metrics);
+            item->frame.last_publish_error =
+                LoadLastPublishError(telemetry_metrics);
             const auto publish_started_at = std::chrono::steady_clock::now();
+            std::unique_lock session_owner_lock(remote_session_owner_mutex);
             telemetry_request_active.store(true);
             backend->UpsertHostTelemetry(item->frame);
             telemetry_request_active.store(false);
-            telemetry_metrics.last_publish_duration_ms.store(
-                DurationMillis(publish_started_at, std::chrono::steady_clock::now()));
+            telemetry_metrics.last_publish_duration_ms.store(DurationMillis(
+                publish_started_at, std::chrono::steady_clock::now()));
             StoreLastPublishError(&telemetry_metrics, "");
           }
           telemetry_request_active.store(false);
-        } catch (const std::exception& error) {
+        } catch (const std::exception &error) {
           telemetry_request_active.store(false);
           if (!telemetry_runtime_stop.load()) {
             telemetry_metrics.publish_error_count.fetch_add(1);
             StoreLastPublishError(&telemetry_metrics, error.what());
-            std::cerr << "naim-node: telemetry publisher warning: " << error.what() << "\n";
+            std::cerr << "naim-node: telemetry publisher warning: "
+                      << error.what() << "\n";
             std::this_thread::sleep_for(std::chrono::seconds(1));
           }
         }
@@ -917,7 +982,8 @@ int LauncherRunService::RunHostdLoop(
     stop_telemetry_runtime();
 #endif
     peer_service.Stop();
-    for (int second = 0; second < 300 && !signal_manager.stop_requested(); ++second) {
+    for (int second = 0; second < 300 && !signal_manager.stop_requested();
+         ++second) {
       std::this_thread::sleep_for(std::chrono::seconds(1));
     }
     return 0;
@@ -925,6 +991,7 @@ int LauncherRunService::RunHostdLoop(
 
 #if !defined(_WIN32)
   pid_t apply_pid = -1;
+  std::unique_lock<std::mutex> apply_session_owner_lock;
   auto next_apply_spawn_at = std::chrono::steady_clock::now();
   const auto reap_apply_if_finished = [&]() -> bool {
     if (apply_pid <= 0) {
@@ -935,14 +1002,20 @@ int LauncherRunService::RunHostdLoop(
       return false;
     }
     if (*apply_code != 0) {
-      std::cerr << "naim-node: hostd apply-next-assignment exit=" << *apply_code << "\n";
+      std::cerr << "naim-node: hostd apply-next-assignment exit=" << *apply_code
+                << "\n";
     }
     apply_pid = -1;
+    if (apply_session_owner_lock.owns_lock()) {
+      apply_session_owner_lock.unlock();
+    }
     apply_session_owner_active.store(false);
-    next_apply_spawn_at = std::chrono::steady_clock::now() + kApplySessionHandoffGap;
+    next_apply_spawn_at =
+        std::chrono::steady_clock::now() + kApplySessionHandoffGap;
     if (std::filesystem::exists(self_update_marker)) {
       std::filesystem::remove(self_update_marker, marker_error);
-      std::cout << "hostd_self_update_scheduled=waiting_for_container_recreate\n";
+      std::cout
+          << "hostd_self_update_scheduled=waiting_for_container_recreate\n";
       return true;
     }
     return false;
@@ -954,36 +1027,33 @@ int LauncherRunService::RunHostdLoop(
 #if defined(_WIN32)
     const int apply_code = process_runner_.RunCommand(build_apply_args());
     if (apply_code != 0) {
-      std::cerr << "naim-node: hostd apply-next-assignment exit=" << apply_code << "\n";
+      std::cerr << "naim-node: hostd apply-next-assignment exit=" << apply_code
+                << "\n";
     }
     if (std::filesystem::exists(self_update_marker)) {
       std::filesystem::remove(self_update_marker, marker_error);
-      std::cout << "hostd_self_update_scheduled=waiting_for_container_recreate\n";
+      std::cout
+          << "hostd_self_update_scheduled=waiting_for_container_recreate\n";
       return wait_for_self_update_recreate();
     }
 #else
     if (reap_apply_if_finished()) {
       return wait_for_self_update_recreate();
     }
-    if (apply_pid <= 0 && std::chrono::steady_clock::now() >= next_apply_spawn_at) {
+    if (apply_pid <= 0 &&
+        std::chrono::steady_clock::now() >= next_apply_spawn_at) {
       run_report_if_due();
+      apply_session_owner_lock = std::unique_lock(remote_session_owner_mutex);
       apply_session_owner_active.store(true);
-      const auto wait_until =
-          std::chrono::steady_clock::now() + kApplySessionHandoffGap;
-      while (telemetry_request_active.load() &&
-             std::chrono::steady_clock::now() < wait_until &&
-             !signal_manager.stop_requested()) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(25));
-      }
-      if (telemetry_request_active.load()) {
+      apply_pid =
+          static_cast<pid_t>(process_runner_.SpawnCommand(build_apply_args()));
+      if (apply_pid <= 0) {
         apply_session_owner_active.store(false);
-        next_apply_spawn_at = std::chrono::steady_clock::now() + kSessionOwnerRetry;
-      } else {
-        apply_pid = static_cast<pid_t>(process_runner_.SpawnCommand(build_apply_args()));
-        if (apply_pid <= 0) {
-          apply_session_owner_active.store(false);
-          next_apply_spawn_at = std::chrono::steady_clock::now() + kApplySessionHandoffGap;
+        if (apply_session_owner_lock.owns_lock()) {
+          apply_session_owner_lock.unlock();
         }
+        next_apply_spawn_at =
+            std::chrono::steady_clock::now() + kApplySessionHandoffGap;
       }
     }
 #endif
@@ -1011,6 +1081,9 @@ int LauncherRunService::RunHostdLoop(
 #if !defined(_WIN32)
   if (apply_pid > 0) {
     StopChildProcess(apply_pid);
+    if (apply_session_owner_lock.owns_lock()) {
+      apply_session_owner_lock.unlock();
+    }
     apply_session_owner_active.store(false);
   }
   stop_telemetry_runtime();
@@ -1020,8 +1093,8 @@ int LauncherRunService::RunHostdLoop(
 }
 
 void LauncherRunService::PrepareControllerRuntime(
-    const std::filesystem::path& owner_probe_path,
-    const ControllerRunOptions& options) const {
+    const std::filesystem::path &owner_probe_path,
+    const ControllerRunOptions &options) const {
   std::filesystem::create_directories(options.db_path.parent_path());
   std::filesystem::create_directories(options.artifacts_root);
   std::filesystem::create_directories(options.runtime_root);
@@ -1031,20 +1104,22 @@ void LauncherRunService::PrepareControllerRuntime(
   }
 
   const auto keys_root = options.state_root.parent_path() / "keys";
-  const auto ensure_keypair = [&](const std::filesystem::path& private_key_path,
-                                  const std::filesystem::path& public_key_path) {
-    if (std::filesystem::exists(private_key_path) &&
-        std::filesystem::exists(public_key_path)) {
-      return;
-    }
-    std::filesystem::create_directories(private_key_path.parent_path());
-    const auto keypair = naim::GenerateSigningKeypair();
-    std::ofstream priv(private_key_path);
-    std::ofstream pub(public_key_path);
-    priv << keypair.private_key_base64 << "\n";
-    pub << keypair.public_key_base64 << "\n";
-  };
-  ensure_keypair(keys_root / "controller.key.b64", keys_root / "controller.pub.b64");
+  const auto ensure_keypair =
+      [&](const std::filesystem::path &private_key_path,
+          const std::filesystem::path &public_key_path) {
+        if (std::filesystem::exists(private_key_path) &&
+            std::filesystem::exists(public_key_path)) {
+          return;
+        }
+        std::filesystem::create_directories(private_key_path.parent_path());
+        const auto keypair = naim::GenerateSigningKeypair();
+        std::ofstream priv(private_key_path);
+        std::ofstream pub(public_key_path);
+        priv << keypair.private_key_base64 << "\n";
+        pub << keypair.public_key_base64 << "\n";
+      };
+  ensure_keypair(keys_root / "controller.key.b64",
+                 keys_root / "controller.pub.b64");
   if (options.with_hostd) {
     ensure_keypair(keys_root / "hostd.key.b64", keys_root / "hostd.pub.b64");
   }
@@ -1057,10 +1132,9 @@ void LauncherRunService::PrepareControllerRuntime(
 }
 
 int LauncherRunService::RunControllerSupervisor(
-    SignalManager& signal_manager,
-    const std::filesystem::path& self_path,
-    const std::filesystem::path& controller_binary,
-    const ControllerRunOptions& options) const {
+    SignalManager &signal_manager, const std::filesystem::path &self_path,
+    const std::filesystem::path &controller_binary,
+    const ControllerRunOptions &options) const {
   PrepareControllerRuntime(self_path, options);
   const std::string admin_dial_host =
       options.listen_host.empty() || options.listen_host == "0.0.0.0"
@@ -1069,13 +1143,15 @@ int LauncherRunService::RunControllerSupervisor(
   const std::string local_controller_url =
       "http://" + admin_dial_host + ":" + std::to_string(options.listen_port);
   const std::string internal_controller_url =
-      "http://" + options.internal_listen_host + ":" + std::to_string(options.listen_port);
+      "http://" + options.internal_listen_host + ":" +
+      std::to_string(options.listen_port);
   const std::string local_skills_factory_url =
       "http://" + options.skills_factory_listen_host + ":" +
       std::to_string(options.skills_factory_listen_port);
   const std::string web_ui_controller_upstream =
       options.controller_upstream.empty()
-          ? DefaultWebUiControllerUpstream(options.internal_listen_host, options.listen_port)
+          ? DefaultWebUiControllerUpstream(options.internal_listen_host,
+                                           options.listen_port)
           : options.controller_upstream;
   const auto controller_public_key_path =
       options.state_root.parent_path() / "keys" / "controller.pub.b64";
@@ -1085,50 +1161,84 @@ int LauncherRunService::RunControllerSupervisor(
           : "";
 
   if (!SetEnvVar("NAIM_CONTROLLER_ADMIN_UPSTREAM", local_controller_url) ||
-      !SetEnvVar("NAIM_CONTROLLER_INTERNAL_HOST", options.internal_listen_host) ||
-      !SetEnvVar("NAIM_CONTROLLER_INTERNAL_UPSTREAM", internal_controller_url) ||
+      !SetEnvVar("NAIM_CONTROLLER_INTERNAL_HOST",
+                 options.internal_listen_host) ||
+      !SetEnvVar("NAIM_CONTROLLER_INTERNAL_UPSTREAM",
+                 internal_controller_url) ||
       !SetEnvVar("NAIM_SKILLS_FACTORY_UPSTREAM", local_skills_factory_url) ||
       !SetEnvVar("NAIM_WEB_UI_ROOT", options.web_ui_root.string()) ||
       !SetEnvVar("NAIM_HOSTD_NODE_NAME", options.node_name)) {
-    throw std::runtime_error("failed to export controller internal routing environment");
+    throw std::runtime_error(
+        "failed to export controller internal routing environment");
   }
 
   if (options.with_web_ui) {
     std::vector<std::string> ensure_args = {
-        controller_binary.string(), "ensure-web-ui", "--db", options.db_path.string(),
-        "--web-ui-root",           options.web_ui_root.string(),
-        "--listen-port",           "18081",
-        "--controller-upstream",   web_ui_controller_upstream,
-        "--compose-mode",          options.compose_mode,
+        controller_binary.string(),
+        "ensure-web-ui",
+        "--db",
+        options.db_path.string(),
+        "--web-ui-root",
+        options.web_ui_root.string(),
+        "--listen-port",
+        "18081",
+        "--controller-upstream",
+        web_ui_controller_upstream,
+        "--compose-mode",
+        options.compose_mode,
     };
     if (process_runner_.RunCommand(ensure_args) != 0) {
       throw std::runtime_error("failed to ensure naim-web-ui");
     }
   }
 
-  const pid_t skills_factory_pid = static_cast<pid_t>(process_runner_.SpawnCommand({
-      controller_binary.string(), "serve-skills-factory", "--db", options.db_path.string(),
-      "--artifacts-root", options.artifacts_root.string(), "--listen-host",
-      options.skills_factory_listen_host, "--listen-port",
-      std::to_string(options.skills_factory_listen_port),
-  }));
+  const pid_t skills_factory_pid =
+      static_cast<pid_t>(process_runner_.SpawnCommand({
+          controller_binary.string(),
+          "serve-skills-factory",
+          "--db",
+          options.db_path.string(),
+          "--artifacts-root",
+          options.artifacts_root.string(),
+          "--listen-host",
+          options.skills_factory_listen_host,
+          "--listen-port",
+          std::to_string(options.skills_factory_listen_port),
+      }));
   signal_manager.TrackChild(static_cast<int>(skills_factory_pid));
 
-  const pid_t internal_controller_pid = static_cast<pid_t>(process_runner_.SpawnCommand({
-      controller_binary.string(), "serve", "--db", options.db_path.string(),
-      "--artifacts-root", options.artifacts_root.string(), "--listen-host",
-      options.internal_listen_host, "--listen-port", std::to_string(options.listen_port),
-      "--skills-factory-upstream", local_skills_factory_url,
-  }));
+  const pid_t internal_controller_pid =
+      static_cast<pid_t>(process_runner_.SpawnCommand({
+          controller_binary.string(),
+          "serve",
+          "--db",
+          options.db_path.string(),
+          "--artifacts-root",
+          options.artifacts_root.string(),
+          "--listen-host",
+          options.internal_listen_host,
+          "--listen-port",
+          std::to_string(options.listen_port),
+          "--skills-factory-upstream",
+          local_skills_factory_url,
+      }));
   signal_manager.TrackChild(static_cast<int>(internal_controller_pid));
 
   pid_t controller_pid = internal_controller_pid;
   if (options.internal_listen_host != options.listen_host) {
     controller_pid = static_cast<pid_t>(process_runner_.SpawnCommand({
-        controller_binary.string(), "serve", "--db", options.db_path.string(),
-        "--artifacts-root", options.artifacts_root.string(), "--listen-host",
-        options.listen_host, "--listen-port", std::to_string(options.listen_port),
-        "--skills-factory-upstream", local_skills_factory_url,
+        controller_binary.string(),
+        "serve",
+        "--db",
+        options.db_path.string(),
+        "--artifacts-root",
+        options.artifacts_root.string(),
+        "--listen-host",
+        options.listen_host,
+        "--listen-port",
+        std::to_string(options.listen_port),
+        "--skills-factory-upstream",
+        local_skills_factory_url,
     }));
     signal_manager.TrackChild(static_cast<int>(controller_pid));
   }
@@ -1144,26 +1254,41 @@ int LauncherRunService::RunControllerSupervisor(
     }
     host.node_name = options.node_name;
     host.advertised_address = local_controller_url;
-    host.public_key_base64 =
-        Trim(ReadTextFile(options.state_root.parent_path() / "keys" / "hostd.pub.b64"));
+    host.public_key_base64 = Trim(ReadTextFile(
+        options.state_root.parent_path() / "keys" / "hostd.pub.b64"));
     host.controller_public_key_fingerprint = controller_fingerprint;
     host.transport_mode = "out";
     host.execution_mode = "mixed";
     host.registration_state = "registered";
     host.session_state = "disconnected";
-    host.capabilities_json = nlohmann::json{{"storage_root", options.storage_root}}.dump();
-    host.status_message = "auto-registered local hostd by naim-node run controller";
+    host.capabilities_json =
+        nlohmann::json{{"storage_root", options.storage_root}}.dump();
+    host.status_message =
+        "auto-registered local hostd by naim-node run controller";
     store.UpsertRegisteredHost(host);
 
     hostd_pid = static_cast<pid_t>(process_runner_.SpawnCommand({
-        self_path.string(), "run", "hostd", "--controller", local_controller_url,
-        "--controller-fingerprint", controller_fingerprint, "--node", options.node_name,
-        "--storage-root", options.storage_root,
-        "--runtime-root", options.runtime_root.string(), "--state-root",
-        options.state_root.string(), "--host-private-key",
+        self_path.string(),
+        "run",
+        "hostd",
+        "--controller",
+        local_controller_url,
+        "--controller-fingerprint",
+        controller_fingerprint,
+        "--node",
+        options.node_name,
+        "--storage-root",
+        options.storage_root,
+        "--runtime-root",
+        options.runtime_root.string(),
+        "--state-root",
+        options.state_root.string(),
+        "--host-private-key",
         (options.state_root.parent_path() / "keys" / "hostd.key.b64").string(),
         "--foreground",
-        "--compose-mode", options.hostd_compose_mode, "--poll-interval-sec",
+        "--compose-mode",
+        options.hostd_compose_mode,
+        "--poll-interval-sec",
         std::to_string(options.hostd_poll_interval_sec),
     }));
     signal_manager.TrackChild(static_cast<int>(hostd_pid));
@@ -1200,7 +1325,8 @@ int LauncherRunService::RunControllerSupervisor(
   }
   if (internal_controller_pid > 0 &&
       internal_controller_pid != controller_pid) {
-    signal_manager.TerminateChildProcess(static_cast<int>(internal_controller_pid));
+    signal_manager.TerminateChildProcess(
+        static_cast<int>(internal_controller_pid));
   }
   if (skills_factory_pid > 0) {
     signal_manager.TerminateChildProcess(static_cast<int>(skills_factory_pid));
@@ -1212,8 +1338,8 @@ int LauncherRunService::RunControllerSupervisor(
 }
 
 void LauncherRunService::PrepareSharedStateAccess(
-    const std::filesystem::path& owner_probe_path,
-    const std::filesystem::path& db_path) const {
+    const std::filesystem::path &owner_probe_path,
+    const std::filesystem::path &db_path) const {
 #if defined(_WIN32)
   (void)owner_probe_path;
   (void)db_path;
@@ -1233,20 +1359,21 @@ void LauncherRunService::PrepareSharedStateAccess(
     EnsureSharedFileAccess(db_path.string() + "-wal", *group_id);
     EnsureSharedFileAccess(db_path.string() + "-shm", *group_id);
     ::umask(0002);
-  } catch (const std::exception& error) {
-    std::cerr << "naim-node: warning: failed to prepare shared controller DB access: "
-              << error.what() << "\n";
+  } catch (const std::exception &error) {
+    std::cerr
+        << "naim-node: warning: failed to prepare shared controller DB access: "
+        << error.what() << "\n";
   }
 #endif
 }
 
 std::optional<unsigned int> LauncherRunService::ResolveSharedStateGroupId(
-    const std::filesystem::path& owner_probe_path) const {
+    const std::filesystem::path &owner_probe_path) const {
 #if defined(_WIN32)
   (void)owner_probe_path;
   return std::nullopt;
 #else
-  struct stat metadata {};
+  struct stat metadata{};
   if (::stat(owner_probe_path.c_str(), &metadata) != 0) {
     return std::nullopt;
   }
@@ -1255,8 +1382,7 @@ std::optional<unsigned int> LauncherRunService::ResolveSharedStateGroupId(
 }
 
 void LauncherRunService::EnsureSharedDirectoryAccess(
-    const std::filesystem::path& path,
-    unsigned int group_id) const {
+    const std::filesystem::path &path, unsigned int group_id) const {
 #if defined(_WIN32)
   (void)path;
   (void)group_id;
@@ -1265,11 +1391,12 @@ void LauncherRunService::EnsureSharedDirectoryAccess(
     return;
   }
 
-  struct stat metadata {};
+  struct stat metadata{};
   if (::stat(path.c_str(), &metadata) != 0) {
     throw std::runtime_error("stat failed for '" + path.string() + "'");
   }
-  if (::chown(path.c_str(), metadata.st_uid, static_cast<gid_t>(group_id)) != 0) {
+  if (::chown(path.c_str(), metadata.st_uid, static_cast<gid_t>(group_id)) !=
+      0) {
     throw std::runtime_error("chown failed for '" + path.string() + "'");
   }
 
@@ -1281,8 +1408,7 @@ void LauncherRunService::EnsureSharedDirectoryAccess(
 }
 
 void LauncherRunService::EnsureSharedFileAccess(
-    const std::filesystem::path& path,
-    unsigned int group_id) const {
+    const std::filesystem::path &path, unsigned int group_id) const {
 #if defined(_WIN32)
   (void)path;
   (void)group_id;
@@ -1291,11 +1417,12 @@ void LauncherRunService::EnsureSharedFileAccess(
     return;
   }
 
-  struct stat metadata {};
+  struct stat metadata{};
   if (::stat(path.c_str(), &metadata) != 0) {
     throw std::runtime_error("stat failed for '" + path.string() + "'");
   }
-  if (::chown(path.c_str(), metadata.st_uid, static_cast<gid_t>(group_id)) != 0) {
+  if (::chown(path.c_str(), metadata.st_uid, static_cast<gid_t>(group_id)) !=
+      0) {
     throw std::runtime_error("chown failed for '" + path.string() + "'");
   }
 
@@ -1311,9 +1438,9 @@ std::string LauncherRunService::DefaultNodeName() const {
 }
 
 std::string LauncherRunService::DefaultInternalListenHost() const {
-  const std::string route_probe =
-      Trim(process_runner_.CaptureShellOutput(
-          "sh -c \"ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p'\""));
+  const std::string route_probe = Trim(process_runner_.CaptureShellOutput(
+      "sh -c \"ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src "
+      "\\([0-9.]*\\).*/\\1/p'\""));
   if (IsPrivateIpv4Address(route_probe)) {
     return route_probe;
   }
@@ -1340,15 +1467,14 @@ std::string LauncherRunService::DefaultInternalListenHost() const {
 }
 
 std::string LauncherRunService::DefaultWebUiControllerUpstream(
-    const std::string& internal_listen_host,
-    int listen_port) const {
+    const std::string &internal_listen_host, int listen_port) const {
   if (!internal_listen_host.empty()) {
     return "http://" + internal_listen_host + ":" + std::to_string(listen_port);
   }
   return "http://host.docker.internal:" + std::to_string(listen_port);
 }
 
-std::string LauncherRunService::Trim(const std::string& value) const {
+std::string LauncherRunService::Trim(const std::string &value) const {
   std::size_t begin = 0;
   while (begin < value.size() &&
          std::isspace(static_cast<unsigned char>(value[begin])) != 0) {
@@ -1362,8 +1488,8 @@ std::string LauncherRunService::Trim(const std::string& value) const {
   return value.substr(begin, end - begin);
 }
 
-std::string LauncherRunService::ReadTextFile(
-    const std::filesystem::path& path) const {
+std::string
+LauncherRunService::ReadTextFile(const std::filesystem::path &path) const {
   std::ifstream input(path);
   if (!input) {
     throw std::runtime_error("failed to read file '" + path.string() + "'");
@@ -1374,8 +1500,8 @@ std::string LauncherRunService::ReadTextFile(
 }
 
 std::string LauncherRunService::ComputePublicKeyFingerprint(
-    const std::filesystem::path& public_key_path) const {
+    const std::filesystem::path &public_key_path) const {
   return naim::ComputeKeyFingerprintHex(Trim(ReadTextFile(public_key_path)));
 }
 
-}  // namespace naim::launcher
+} // namespace naim::launcher
