@@ -311,6 +311,9 @@ int hostd_desired_state_apply_support_tests() {
     !phases.empty() && phases.back() == "completed",
     "ApplyDesiredNodeState should publish completed progress");
   Expect(
+    std::find(phases.begin(), phases.end(), "starting-runtime") != phases.end(),
+    "a new desired generation should reconcile compose even when state content is unchanged");
+  Expect(
     fs::is_regular_file(*infer_runtime_config_path),
     "no-change apply should restore a missing infer runtime config");
   Expect(
