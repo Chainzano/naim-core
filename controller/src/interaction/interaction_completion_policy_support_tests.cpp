@@ -92,6 +92,36 @@ void TestDoesNotInferLongPolicyFromPromptText() {
   std::cout << "ok: interaction-completion-policy-does-not-infer-long-from-prompt" << '\n';
 }
 
+void TestStructuredOutputUsesOneVisibleDocument() {
+  const naim::controller::InteractionCompletionPolicySupport support;
+  naim::DesiredState desired_state;
+  desired_state.interaction = naim::InteractionSettings{};
+  desired_state.interaction->thinking_enabled = true;
+  naim::InteractionSettings::CompletionPolicy default_policy;
+  default_policy.response_mode = "normal";
+  default_policy.max_tokens = 2048;
+  default_policy.max_continuations = 4;
+  default_policy.max_total_completion_tokens = 8192;
+  desired_state.interaction->completion_policy = default_policy;
+
+  const nlohmann::json payload = {
+      {"response_format",
+       {{"type", "json_schema"},
+        {"json_schema", {{"schema", {{"type", "object"}}}}}}},
+      {"chat_template_kwargs", {{"enable_thinking", false}}},
+      {"messages",
+       nlohmann::json::array({{{"role", "user"}, {"content", "return JSON"}}})},
+  };
+  const auto resolved = support.ResolvePolicy(desired_state, payload);
+  Expect(!resolved.policy.thinking_enabled,
+         "request should disable hidden thinking for a strict response");
+  Expect(resolved.policy.max_continuations == 0 &&
+             resolved.policy.max_total_completion_tokens == resolved.policy.max_tokens &&
+             !resolved.policy.require_completion_marker,
+         "strict JSON should remain one atomic schema-constrained document");
+  std::cout << "ok: interaction-completion-policy-structured-output-is-atomic" << '\n';
+}
+
 void TestResolvesExplicitLongPolicy() {
   const naim::controller::InteractionCompletionPolicySupport support;
   naim::DesiredState desired_state;
@@ -189,6 +219,7 @@ int interaction_completion_policy_support_tests() {
   TestNormalizesConfiguredPolicy();
   TestResolvesExplicitAnalysisLongPolicy();
   TestDoesNotInferLongPolicyFromPromptText();
+  TestStructuredOutputUsesOneVisibleDocument();
   TestResolvesExplicitLongPolicy();
   TestBuildsSemanticAndContinuationPrompts();
   TestNaturalStopRules();

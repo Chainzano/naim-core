@@ -292,6 +292,7 @@ struct AuthSessionRecord {
   std::string created_at;
   std::string revoked_at;
   std::string last_used_at;
+  std::string principal_id;
 };
 
 struct ServiceAccountRecord {

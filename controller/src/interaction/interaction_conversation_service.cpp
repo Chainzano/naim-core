@@ -10,6 +10,7 @@
 #include "interaction/interaction_conversation_payload_builder.h"
 #include "interaction/interaction_conversation_record_builder.h"
 #include "interaction/interaction_request_identity_support.h"
+#include "naim/security/crypto_utils.h"
 #include "skills/plane_skills_service.h"
 
 namespace naim::controller {
@@ -18,20 +19,50 @@ using nlohmann::json;
 
 namespace {
 
-int EffectivePromptTokens(const InteractionSessionResult& result) {
+int EffectivePromptTokens(const InteractionSessionResult &result) {
   if (!result.segments.empty()) {
     return result.segments.back().prompt_tokens;
   }
   return result.total_prompt_tokens;
 }
 
-}  // namespace
+} // namespace
 
-std::optional<InteractionValidationError> InteractionConversationService::PrepareRequest(
-    const std::string& db_path,
-    const PlaneInteractionResolution& resolution,
-    const InteractionConversationPrincipal& principal,
-    InteractionRequestContext* context) const {
+InteractionConversationPrincipal BuildInteractionConversationPrincipal(
+    const std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
+        &authenticated) {
+  InteractionConversationPrincipal principal;
+  if (!authenticated.has_value()) {
+    return principal;
+  }
+
+  const auto &[user, session] = *authenticated;
+  principal.auth_session_kind = session.session_kind;
+  principal.authenticated = true;
+  if (session.session_kind == "service") {
+    const std::string stable_id =
+        session.principal_id.empty()
+            ? naim::ComputeSha256Hex(session.token).substr(0, 24)
+            : session.principal_id;
+    principal.owner_kind = "service_account:" + stable_id;
+    return principal;
+  }
+  if (session.session_kind == "secured_ssh" ||
+      user.role == "secured_connection") {
+    principal.owner_kind = "secured_connection:" +
+                           naim::ComputeSha256Hex(session.token).substr(0, 24);
+    return principal;
+  }
+  principal.owner_kind = "user";
+  principal.owner_user_id = user.id;
+  return principal;
+}
+
+std::optional<InteractionValidationError>
+InteractionConversationService::PrepareRequest(
+    const std::string &db_path, const PlaneInteractionResolution &resolution,
+    const InteractionConversationPrincipal &principal,
+    InteractionRequestContext *context) const {
   const InteractionConversationArchiveService archive_service;
   const InteractionConversationPayloadBuilder payload_builder;
   const InteractionRequestIdentitySupport request_identity_support;
@@ -58,14 +89,11 @@ std::optional<InteractionValidationError> InteractionConversationService::Prepar
 
   if (context->requested_session_id.has_value()) {
     session = store.LoadInteractionSessionForOwner(
-        plane_name,
-        *context->requested_session_id,
-        principal.owner_kind,
+        plane_name, *context->requested_session_id, principal.owner_kind,
         principal.owner_user_id);
     if (!session.has_value()) {
       const auto owner_any_plane = store.LoadInteractionSessionForOwnerAnyPlane(
-          *context->requested_session_id,
-          principal.owner_kind,
+          *context->requested_session_id, principal.owner_kind,
           principal.owner_user_id);
       if (owner_any_plane.has_value() &&
           owner_any_plane->plane_name != plane_name) {
@@ -77,11 +105,8 @@ std::optional<InteractionValidationError> InteractionConversationService::Prepar
         };
       }
       if (const auto restore_error = archive_service.RestoreArchivedSession(
-              store,
-              plane_name,
-              *context->requested_session_id,
-              principal.owner_kind,
-              principal.owner_user_id);
+              store, plane_name, *context->requested_session_id,
+              principal.owner_kind, principal.owner_user_id);
           !restore_error.has_value() ||
           restore_error->code != "session_not_found") {
         if (restore_error.has_value()) {
@@ -89,26 +114,19 @@ std::optional<InteractionValidationError> InteractionConversationService::Prepar
         }
         context->session_restored_from_archive = true;
         session = store.LoadInteractionSessionForOwner(
-            plane_name,
-            *context->requested_session_id,
-            principal.owner_kind,
+            plane_name, *context->requested_session_id, principal.owner_kind,
             principal.owner_user_id);
       }
     } else if (session->state == "archived") {
       if (const auto restore_error = archive_service.RestoreArchivedSession(
-              store,
-              plane_name,
-              session->session_id,
-              principal.owner_kind,
+              store, plane_name, session->session_id, principal.owner_kind,
               principal.owner_user_id);
           restore_error.has_value()) {
         return restore_error;
       }
       context->session_restored_from_archive = true;
       session = store.LoadInteractionSessionForOwner(
-          plane_name,
-          session->session_id,
-          principal.owner_kind,
+          plane_name, session->session_id, principal.owner_kind,
           principal.owner_user_id);
     }
 
@@ -126,18 +144,21 @@ std::optional<InteractionValidationError> InteractionConversationService::Prepar
     stored_messages = payload_builder.MessageRecordsToJson(stored_records);
     context->expected_session_version = session->version;
     context->conversation_session_id = session->session_id;
-    context->session_context_state = payload_builder.ParseJsonObject(session->context_state_json);
+    context->session_context_state =
+        payload_builder.ParseJsonObject(session->context_state_json);
 
-    const std::size_t prefix =
-        payload_builder.CommonPrefixLength(stored_messages, context->client_messages);
+    const std::size_t prefix = payload_builder.CommonPrefixLength(
+        stored_messages, context->client_messages);
     if (prefix > 0 && context->client_messages.is_array()) {
       json delta = json::array();
-      for (std::size_t index = prefix; index < context->client_messages.size(); ++index) {
+      for (std::size_t index = prefix; index < context->client_messages.size();
+           ++index) {
         delta.push_back(context->client_messages[index]);
       }
       context->delta_messages = std::move(delta);
     }
-    if (!context->delta_messages.is_array() || context->delta_messages.empty()) {
+    if (!context->delta_messages.is_array() ||
+        context->delta_messages.empty()) {
       return InteractionValidationError{
           "session_delta_invalid",
           "continuation request must include at least one new message",
@@ -155,17 +176,16 @@ std::optional<InteractionValidationError> InteractionConversationService::Prepar
   context->payload["session_id"] = context->conversation_session_id;
   context->payload[kInteractionSessionContextStatePayloadKey] =
       context->session_context_state;
-  context->payload["messages"] =
-      payload_builder.BuildPromptMessages(
-          summary_records, stored_messages, context->delta_messages);
+  context->payload["messages"] = payload_builder.BuildPromptMessages(
+      summary_records, stored_messages, context->delta_messages);
   return std::nullopt;
 }
 
-std::optional<InteractionValidationError> InteractionConversationService::PersistResponse(
-    const std::string& db_path,
-    const PlaneInteractionResolution& resolution,
-    InteractionRequestContext* context,
-    const InteractionSessionResult& result) const {
+std::optional<InteractionValidationError>
+InteractionConversationService::PersistResponse(
+    const std::string &db_path, const PlaneInteractionResolution &resolution,
+    InteractionRequestContext *context,
+    const InteractionSessionResult &result) const {
   const InteractionConversationArchiveService archive_service;
   const InteractionConversationPayloadBuilder payload_builder;
   const InteractionConversationRecordBuilder record_builder;
@@ -182,9 +202,7 @@ std::optional<InteractionValidationError> InteractionConversationService::Persis
   store.Initialize();
 
   auto session = store.LoadInteractionSessionForOwner(
-      plane_name,
-      context->conversation_session_id,
-      context->owner_kind,
+      plane_name, context->conversation_session_id, context->owner_kind,
       context->owner_user_id);
 
   std::vector<naim::InteractionMessageRecord> message_records =
@@ -197,20 +215,19 @@ std::optional<InteractionValidationError> InteractionConversationService::Persis
       {"total_tokens", result.total_tokens},
   };
   message_records = record_builder.AssignSessionId(
-      record_builder.AppendNewMessageRecords(
-          std::move(message_records),
-          context->delta_messages,
-          result.content,
-          usage,
-          now),
+      record_builder.AppendNewMessageRecords(std::move(message_records),
+                                             context->delta_messages,
+                                             result.content, usage, now),
       context->conversation_session_id);
 
-  std::vector<json> all_messages = payload_builder.MessageRecordsToJson(message_records);
-  json context_state = context->payload.contains(kInteractionSessionContextStatePayloadKey) &&
-                               context->payload.at(kInteractionSessionContextStatePayloadKey)
-                                   .is_object()
-                           ? context->payload.at(kInteractionSessionContextStatePayloadKey)
-                           : context->session_context_state;
+  std::vector<json> all_messages =
+      payload_builder.MessageRecordsToJson(message_records);
+  json context_state =
+      context->payload.contains(kInteractionSessionContextStatePayloadKey) &&
+              context->payload.at(kInteractionSessionContextStatePayloadKey)
+                  .is_object()
+          ? context->payload.at(kInteractionSessionContextStatePayloadKey)
+          : context->session_context_state;
   context_state["context_compression"] = json{
       {"enabled", result.context_compression_enabled},
       {"status", result.context_compression_status},
@@ -222,9 +239,12 @@ std::optional<InteractionValidationError> InteractionConversationService::Persis
   };
   json applied_skill_ids = json::array();
   if (context->payload.contains(PlaneSkillsService::kAppliedSkillsPayloadKey) &&
-      context->payload.at(PlaneSkillsService::kAppliedSkillsPayloadKey).is_array()) {
-    for (const auto& item : context->payload.at(PlaneSkillsService::kAppliedSkillsPayloadKey)) {
-      if (item.is_object() && item.contains("id") && item.at("id").is_string()) {
+      context->payload.at(PlaneSkillsService::kAppliedSkillsPayloadKey)
+          .is_array()) {
+    for (const auto &item :
+         context->payload.at(PlaneSkillsService::kAppliedSkillsPayloadKey)) {
+      if (item.is_object() && item.contains("id") &&
+          item.at("id").is_string()) {
         applied_skill_ids.push_back(item.at("id").get<std::string>());
       }
     }
@@ -232,10 +252,7 @@ std::optional<InteractionValidationError> InteractionConversationService::Persis
   context_state["applied_skill_ids"] = applied_skill_ids;
 
   const auto summary_records = payload_builder.BuildSummaryRecords(
-      context->conversation_session_id,
-      all_messages,
-      context_state,
-      now,
+      context->conversation_session_id, all_messages, context_state, now,
       std::max(1, resolution.desired_state.inference.max_model_len),
       context->payload.value("messages", json::array()));
 
@@ -252,14 +269,14 @@ std::optional<InteractionValidationError> InteractionConversationService::Persis
   updated.archive_sha256 = session.has_value() ? session->archive_sha256 : "";
   updated.context_state_json = payload_builder.JsonString(context_state);
   updated.latest_prompt_tokens = EffectivePromptTokens(result);
-  updated.estimated_context_tokens =
-      payload_builder.EstimateTokensForJson(
-          context->payload.value("messages", json::array()));
-  const json compression = context_state.value("context_compression", json::object());
+  updated.estimated_context_tokens = payload_builder.EstimateTokensForJson(
+      context->payload.value("messages", json::array()));
+  const json compression =
+      context_state.value("context_compression", json::object());
   if (compression.is_object()) {
     updated.compression_state = compression.value(
-        "status",
-        summary_records.empty() ? std::string("none") : std::string("compressed"));
+        "status", summary_records.empty() ? std::string("none")
+                                          : std::string("compressed"));
   } else {
     updated.compression_state = summary_records.empty() ? "none" : "compressed";
   }
@@ -288,19 +305,18 @@ std::optional<InteractionValidationError> InteractionConversationService::Persis
 }
 
 nlohmann::json InteractionConversationService::BuildSessionsListPayload(
-    const std::string& db_path,
-    const std::string& plane_name,
+    const std::string &db_path, const std::string &plane_name,
     int user_id) const {
   const InteractionConversationPayloadBuilder payload_builder;
   naim::ControllerStore store(db_path);
   store.Initialize();
   json sessions = json::array();
-  for (const auto& session : store.LoadInteractionSessionsForUser(plane_name, user_id)) {
+  for (const auto &session :
+       store.LoadInteractionSessionsForUser(plane_name, user_id)) {
     const auto messages = store.LoadInteractionMessages(session.session_id);
     const auto summaries = store.LoadInteractionSummaries(session.session_id);
-    sessions.push_back(
-        payload_builder.BuildSessionSummaryPayload(
-            session, messages.size(), summaries.size()));
+    sessions.push_back(payload_builder.BuildSessionSummaryPayload(
+        session, messages.size(), summaries.size()));
   }
   return json{
       {"plane_name", plane_name},
@@ -308,16 +324,15 @@ nlohmann::json InteractionConversationService::BuildSessionsListPayload(
   };
 }
 
-std::optional<nlohmann::json> InteractionConversationService::BuildSessionDetailPayload(
-    const std::string& db_path,
-    const std::string& plane_name,
-    int user_id,
-    const std::string& session_id) const {
+std::optional<nlohmann::json>
+InteractionConversationService::BuildSessionDetailPayload(
+    const std::string &db_path, const std::string &plane_name, int user_id,
+    const std::string &session_id) const {
   const InteractionConversationPayloadBuilder payload_builder;
   naim::ControllerStore store(db_path);
   store.Initialize();
-  const auto session =
-      store.LoadInteractionSessionForOwner(plane_name, session_id, "user", user_id);
+  const auto session = store.LoadInteractionSessionForOwner(
+      plane_name, session_id, "user", user_id);
   if (!session.has_value()) {
     return std::nullopt;
   }
@@ -326,26 +341,24 @@ std::optional<nlohmann::json> InteractionConversationService::BuildSessionDetail
   const auto summaries = store.LoadInteractionSummaries(session_id);
 
   return json{
-      {"session",
-       payload_builder.BuildSessionSummaryPayload(
-           *session, messages.size(), summaries.size())},
+      {"session", payload_builder.BuildSessionSummaryPayload(
+                      *session, messages.size(), summaries.size())},
       {"messages", payload_builder.BuildSessionMessagesPayload(messages)},
       {"summaries", payload_builder.BuildSessionSummariesPayload(summaries)},
   };
 }
 
 bool InteractionConversationService::DeleteSession(
-    const std::string& db_path,
-    const std::string& plane_name,
-    int user_id,
-    const std::string& session_id) const {
+    const std::string &db_path, const std::string &plane_name, int user_id,
+    const std::string &session_id) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
-  const auto session =
-      store.LoadInteractionSessionForOwner(plane_name, session_id, "user", user_id);
-  const auto archive =
-      store.LoadInteractionArchiveForOwner(plane_name, session_id, "user", user_id);
-  if (!store.DeleteInteractionSessionForOwner(plane_name, session_id, "user", user_id)) {
+  const auto session = store.LoadInteractionSessionForOwner(
+      plane_name, session_id, "user", user_id);
+  const auto archive = store.LoadInteractionArchiveForOwner(
+      plane_name, session_id, "user", user_id);
+  if (!store.DeleteInteractionSessionForOwner(plane_name, session_id, "user",
+                                              user_id)) {
     return false;
   }
   const std::string archive_path =
@@ -358,4 +371,4 @@ bool InteractionConversationService::DeleteSession(
   return true;
 }
 
-}  // namespace naim::controller
+} // namespace naim::controller

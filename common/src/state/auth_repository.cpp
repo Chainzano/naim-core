@@ -819,10 +819,15 @@ UserSshKeyRecord AuthRepository::ReadUserSshKey(sqlite3_stmt *statement) {
 
 AuthSessionRecord AuthRepository::ReadAuthSession(sqlite3_stmt *statement) {
   return AuthSessionRecord{
-      ToColumnText(statement, 0), sqlite3_column_int(statement, 1),
-      ToColumnText(statement, 2), ToColumnText(statement, 3),
-      ToColumnText(statement, 4), ToColumnText(statement, 5),
-      ToColumnText(statement, 6), ToColumnText(statement, 7),
+      ToColumnText(statement, 0),
+      sqlite3_column_int(statement, 1),
+      ToColumnText(statement, 2),
+      ToColumnText(statement, 3),
+      ToColumnText(statement, 4),
+      ToColumnText(statement, 5),
+      ToColumnText(statement, 6),
+      ToColumnText(statement, 7),
+      "",
   };
 }
 

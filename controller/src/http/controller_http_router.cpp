@@ -9,7 +9,6 @@
 #include "interaction/interaction_request_contract_support.h"
 #include "interaction/interaction_request_identity_support.h"
 #include "interaction/interaction_service.h"
-#include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
 using nlohmann::json;
@@ -30,21 +29,10 @@ void ApplyAuthenticatedInteractionPrincipal(
     const std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
         &authenticated,
     InteractionConversationPrincipal *principal) {
-  if (!authenticated.has_value() || principal == nullptr) {
+  if (principal == nullptr) {
     return;
   }
-  principal->auth_session_kind = authenticated->second.session_kind;
-  principal->authenticated = true;
-  if (authenticated->second.session_kind == "secured_ssh" ||
-      authenticated->first.role == "secured_connection") {
-    principal->owner_kind =
-        "secured_connection:" +
-        naim::ComputeSha256Hex(authenticated->second.token).substr(0, 24);
-    principal->owner_user_id = std::nullopt;
-    return;
-  }
-  principal->owner_kind = "user";
-  principal->owner_user_id = authenticated->first.id;
+  *principal = BuildInteractionConversationPrincipal(authenticated);
 }
 
 std::optional<int> FindQueryInt(const HttpRequest &request,
@@ -596,18 +584,35 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
             validation_error->retryable, validation_error->details);
       }
       try {
-        const auto result =
-            interaction_service_.ExecuteSession(resolution, request_context);
-        if (const auto persist_error =
-                InteractionConversationService().PersistResponse(
-                    db_path_, resolution, &request_context, result)) {
+        naim::controller::InteractionSessionResult result;
+        try {
+          result =
+              interaction_service_.ExecuteSession(resolution, request_context);
+        } catch (const std::exception &error) {
+          throw std::runtime_error(std::string("execute_session: ") +
+                                   error.what());
+        }
+        if (const auto persist_error = [&]() {
+              try {
+                return InteractionConversationService().PersistResponse(
+                    db_path_, resolution, &request_context, result);
+              } catch (const std::exception &error) {
+                throw std::runtime_error(std::string("persist_response: ") +
+                                         error.what());
+              }
+            }()) {
           return build_plane_error(InteractionErrorStatusCode(*persist_error),
                                    persist_error->code, persist_error->message,
                                    persist_error->retryable,
                                    persist_error->details);
         }
-        return interaction_service_.BuildSessionResponse(
-            resolution, request_context, result);
+        try {
+          return interaction_service_.BuildSessionResponse(
+              resolution, request_context, result);
+        } catch (const std::exception &error) {
+          throw std::runtime_error(std::string("build_session_response: ") +
+                                   error.what());
+        }
       } catch (const std::exception &error) {
         const std::string lowered = LowercaseCopy(error.what());
         const bool timeout_like =

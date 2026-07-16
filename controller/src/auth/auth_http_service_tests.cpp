@@ -479,11 +479,13 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   plane_request.path =
       "/api/v1/planes/sentinel-analysis/knowledge-vault/blocks";
   plane_request.headers["authorization"] = "Bearer " + token;
-  Expect(auth_support
-             .AuthenticateProtectedPlaneRequest(store, plane_request,
-                                                "sentinel-analysis")
-             .has_value(),
+  const auto plane_authentication =
+      auth_support.AuthenticateProtectedPlaneRequest(store, plane_request,
+                                                     "sentinel-analysis");
+  Expect(plane_authentication.has_value(),
          "scoped service account should authenticate its plane");
+  Expect(plane_authentication->second.principal_id == id,
+         "service authentication should preserve the stable account id");
   Expect(!auth_support
               .AuthenticateProtectedPlaneRequest(store, plane_request,
                                                  "another-plane")
