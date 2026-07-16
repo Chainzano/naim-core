@@ -3,6 +3,7 @@
 #include <string>
 
 #include "interaction/interaction_completion_policy_support.h"
+#include "interaction/interaction_payload_builder.h"
 
 namespace {
 
@@ -122,6 +123,47 @@ void TestStructuredOutputUsesOneVisibleDocument() {
   std::cout << "ok: interaction-completion-policy-structured-output-is-atomic" << '\n';
 }
 
+void TestVllmStructuredOutputUsesNativeConstraint() {
+  naim::DesiredState desired_state;
+  desired_state.plane_name = "structured-plane";
+  desired_state.inference.runtime_engine = "vllm";
+  desired_state.interaction = naim::InteractionSettings{};
+  const nlohmann::json schema = {
+      {"type", "object"},
+      {"properties", {{"status", {{"type", "string"}}}}},
+      {"required", {"status"}},
+      {"additionalProperties", false},
+  };
+  const nlohmann::json request = {
+      {"model", "test-model"},
+      {"messages", nlohmann::json::array({{{"role", "user"}, {"content", "probe"}}})},
+      {"response_format",
+       {{"type", "json_schema"},
+        {"json_schema", {{"name", "probe"}, {"strict", true}, {"schema", schema}}}}},
+  };
+  const naim::controller::InteractionCompletionPolicySupport policy_support;
+  naim::controller::PlaneInteractionResolution resolution;
+  resolution.desired_state = desired_state;
+  const auto policy = policy_support.ResolvePolicy(desired_state, request);
+  const auto upstream = nlohmann::json::parse(
+      naim::controller::BuildInteractionUpstreamBodyPayload(
+          resolution, request, false, policy, true));
+  Expect(upstream.at("response_format").at("json_schema").at("schema") == schema,
+         "OpenAI JSON Schema contract should remain intact");
+  Expect(upstream.at("structured_outputs").at("json") == schema,
+         "vLLM requests should receive an explicit native JSON constraint");
+
+  desired_state.inference.runtime_engine = "llama.cpp";
+  resolution.desired_state = desired_state;
+  const auto llama_policy = policy_support.ResolvePolicy(desired_state, request);
+  const auto llama_upstream = nlohmann::json::parse(
+      naim::controller::BuildInteractionUpstreamBodyPayload(
+          resolution, request, false, llama_policy, true));
+  Expect(!llama_upstream.contains("structured_outputs"),
+         "vLLM-specific constraints must not leak into other engines");
+  std::cout << "ok: interaction-vllm-structured-output-native-constraint" << '\n';
+}
+
 void TestResolvesExplicitLongPolicy() {
   const naim::controller::InteractionCompletionPolicySupport support;
   naim::DesiredState desired_state;
@@ -220,6 +262,7 @@ int interaction_completion_policy_support_tests() {
   TestResolvesExplicitAnalysisLongPolicy();
   TestDoesNotInferLongPolicyFromPromptText();
   TestStructuredOutputUsesOneVisibleDocument();
+  TestVllmStructuredOutputUsesNativeConstraint();
   TestResolvesExplicitLongPolicy();
   TestBuildsSemanticAndContinuationPrompts();
   TestNaturalStopRules();

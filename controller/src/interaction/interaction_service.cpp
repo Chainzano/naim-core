@@ -13,6 +13,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <iostream>
+#include <map>
+#include <mutex>
 #include <set>
 #include <thread>
 
@@ -43,6 +46,63 @@ bool ParseBoolHeader(
     return *value == "true" || *value == "1";
   }
   return fallback;
+}
+
+std::string StructuredOutputBackend(
+    const PlaneInteractionResolution& resolution,
+    const InteractionRequestContext& request_context) {
+  if (!request_context.structured_output_json) {
+    return "none";
+  }
+  const auto& payload = request_context.original_payload;
+  const bool json_schema =
+      payload.is_object() && payload.contains("response_format") &&
+      payload.at("response_format").is_object() &&
+      payload.at("response_format").value("type", std::string{}) == "json_schema";
+  if (json_schema && resolution.desired_state.inference.runtime_engine == "vllm") {
+    return "vllm_native_json_schema";
+  }
+  return json_schema ? "openai_json_schema" : "openai_json_object";
+}
+
+std::string StructuredOutputSchemaName(const InteractionRequestContext& request_context) {
+  const auto& payload = request_context.original_payload;
+  if (!payload.is_object() || !payload.contains("response_format") ||
+      !payload.at("response_format").is_object()) {
+    return {};
+  }
+  const auto& format = payload.at("response_format");
+  if (!format.contains("json_schema") || !format.at("json_schema").is_object()) {
+    return {};
+  }
+  return format.at("json_schema").value("name", std::string{});
+}
+
+std::uint64_t LogStructuredOutputFailure(
+    const std::string& code,
+    const PlaneInteractionResolution& resolution,
+    const InteractionRequestContext& request_context,
+    const InteractionSessionResult& result,
+    const std::string& excerpt) {
+  static std::mutex counters_mutex;
+  static std::map<std::string, std::uint64_t> counters;
+  std::uint64_t failure_count{};
+  {
+    std::lock_guard lock(counters_mutex);
+    failure_count = ++counters[resolution.desired_state.plane_name + ":" + code];
+  }
+  std::cerr << "structured_output_failure"
+            << " code=" << code
+            << " plane=" << resolution.desired_state.plane_name
+            << " request_id=" << request_context.request_id
+            << " session_id=" << result.session_id
+            << " backend=" << StructuredOutputBackend(resolution, request_context)
+            << " schema=" << StructuredOutputSchemaName(request_context)
+            << " completion_status=" << result.completion_status
+            << " stop_reason=" << result.stop_reason
+            << " plane_failure_count=" << failure_count
+            << " content_excerpt=" << nlohmann::json(excerpt).dump() << '\n';
+  return failure_count;
 }
 
 bool IsLoopbackRuntimeHost(const std::string& host) {
@@ -440,6 +500,8 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
           : nlohmann::json(nullptr);
   if (request_context.structured_output_json) {
     if (result.completion_status != "completed") {
+      const auto failure_count = LogStructuredOutputFailure(
+          "structured_output_truncated", resolution, request_context, result, {});
       return {
           422,
           responder.BuildPlaneErrorPayload(
@@ -451,12 +513,23 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
               nlohmann::json{
                   {"completion_status", result.completion_status},
                   {"stop_reason", result.stop_reason},
+                  {"request_id", request_context.request_id},
+                  {"session_id", result.session_id},
+                  {"structured_output_backend",
+                   StructuredOutputBackend(resolution, request_context)},
+                  {"schema_name", StructuredOutputSchemaName(request_context)},
+                  {"plane_failure_count", failure_count},
                   {"session", session_payload},
               }),
       };
     }
     const auto parsed_json = ParseStructuredOutputObject(result.content);
     if (!parsed_json.has_value()) {
+      const auto excerpt = result.content.size() > 512
+                               ? result.content.substr(0, 512) + "...[truncated]"
+                               : result.content;
+      const auto failure_count = LogStructuredOutputFailure(
+          "structured_output_malformed", resolution, request_context, result, excerpt);
       return {
           422,
           responder.BuildPlaneErrorPayload(
@@ -468,10 +541,13 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
               nlohmann::json{
                   {"completion_status", result.completion_status},
                   {"stop_reason", result.stop_reason},
-                  {"content_excerpt",
-                   result.content.size() > 512
-                       ? result.content.substr(0, 512) + "...[truncated]"
-                       : result.content},
+                  {"request_id", request_context.request_id},
+                  {"session_id", result.session_id},
+                  {"structured_output_backend",
+                   StructuredOutputBackend(resolution, request_context)},
+                  {"schema_name", StructuredOutputSchemaName(request_context)},
+                  {"plane_failure_count", failure_count},
+                  {"content_excerpt", excerpt},
                   {"session", session_payload},
               }),
       };
@@ -512,7 +588,8 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
                  result.continuation_count)},
             {"structured_output",
              nlohmann::json{
-                 {"mode", "json_object"},
+                 {"mode", StructuredOutputBackend(resolution, request_context)},
+                 {"schema_name", StructuredOutputSchemaName(request_context)},
                  {"valid", true},
                  {"json", *parsed_json},
              }},
@@ -766,7 +843,8 @@ nlohmann::json InteractionStreamPresenter::BuildCompleteEvent(
       {"structured_output",
        request_context.structured_output_json
            ? nlohmann::json{
-                 {"mode", "json_object"},
+                 {"mode", StructuredOutputBackend(resolution, request_context)},
+                 {"schema_name", StructuredOutputSchemaName(request_context)},
                  {"valid", true},
                  {"json", parsed_structured_output.value_or(nlohmann::json::object())},
              }
@@ -1506,6 +1584,8 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
     std::optional<nlohmann::json> parsed_structured_output = std::nullopt;
     if (request_context.structured_output_json) {
       if (session.completion_status != "completed") {
+        LogStructuredOutputFailure(
+            "structured_output_truncated", resolution, request_context, session, {});
         send_event(
             "session_failed",
             stream_presenter.BuildSessionFailedEvent(
@@ -1530,6 +1610,11 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
       parsed_structured_output =
           session_presenter.ParseStructuredOutputObject(session.content);
       if (!parsed_structured_output.has_value()) {
+        const auto excerpt = session.content.size() > 512
+                                 ? session.content.substr(0, 512) + "...[truncated]"
+                                 : session.content;
+        LogStructuredOutputFailure(
+            "structured_output_malformed", resolution, request_context, session, excerpt);
         send_event(
             "session_failed",
             stream_presenter.BuildSessionFailedEvent(
