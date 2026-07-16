@@ -434,6 +434,56 @@ void TestRawRequestUsesLocalSnapshot() {
       "disabled auto_skills should be marked as no resolved skills");
 }
 
+void TestRawStructuredOutputsUsesMachineContract() {
+  TempDir temp;
+  WriteSnapshot(temp.path(), BuildDesiredState());
+  auto server = BuildServer(temp.path());
+  const HttpRequest request = RawChatRequest(
+      R"({"messages":[{"role":"user","content":"Return JSON"}],"structured_outputs":{"json":{"type":"object"}}})");
+
+  const auto execution = server.BuildDirectRuntimeExecution(request);
+  Expect(execution.structured_output_json,
+         "direct structured_outputs request should use the machine contract path");
+  Expect(execution.request_context.structured_output_json,
+         "request context should preserve the structured_outputs contract");
+}
+
+void TestStructuredOutputBrowsingReviewIsMetadataOnly() {
+  TempDir temp;
+  auto server = BuildServer(temp.path());
+  naim::controller::PlaneInteractionResolution resolution;
+  resolution.desired_state = BuildDesiredState();
+  naim::controller::InteractionRequestContext context;
+  context.structured_output_json = true;
+  context.payload = nlohmann::json{
+      {"_naim_webgateway_review", nlohmann::json{{"request", "review"}}},
+      {"_naim_webgateway_context",
+       nlohmann::json{{"decision", "unavailable"}, {"lookup_required", true}}},
+      {"_naim_webgateway_policy",
+       nlohmann::json{{"must_disclose_web_unavailable", true}}},
+  };
+  const std::string constrained = R"({"status":"ok","summary":"valid"})";
+  HttpResponse response;
+  response.status_code = 200;
+  response.body = nlohmann::json{
+      {"choices",
+       nlohmann::json::array({nlohmann::json{
+           {"message", nlohmann::json{{"role", "assistant"}, {"content", constrained}}}}})},
+  }.dump();
+
+  server.ReviewPlaneOwnedBrowsingResponse(resolution, context, &response);
+
+  const auto reviewed = nlohmann::json::parse(response.body);
+  Expect(
+      reviewed.at("choices").at(0).at("message").at("content").get<std::string>() ==
+          constrained,
+      "WebGateway review must not rewrite constrained machine content");
+  Expect(reviewed.at("webgateway").at("decision").get<std::string>() == "unavailable",
+         "structured response should retain WebGateway diagnostics as metadata");
+  Expect(response.headers.at("x-naim-webgateway-review-mode") == "metadata-only",
+         "structured response should expose metadata-only review mode");
+}
+
 void TestRawRequestAutoSkillsUsesContextualResolver() {
   TempDir temp;
   SkillsRuntimeMockServer skills_runtime;
@@ -585,6 +635,8 @@ void TestStreamRequestRespectsTargetBasePath() {
 
 int interaction_runtime_server_tests() {
   TestRawRequestUsesLocalSnapshot();
+  TestRawStructuredOutputsUsesMachineContract();
+  TestStructuredOutputBrowsingReviewIsMetadataOnly();
   TestRawRequestAutoSkillsUsesContextualResolver();
   TestRawRequestFallsBackWithoutSnapshot();
   TestWrappedRequestNeverUsesRawProxy();

@@ -298,11 +298,32 @@ void TestExplicitRequestPolicyDisablesBrowsingForEvidencePayload() {
   std::cout << "ok: interaction-browsing-request-policy-disabled" << '\n';
 }
 
+void TestStructuredInteractionResponseIsNotRewritten() {
+  naim::controller::InteractionBrowsingService service;
+  naim::controller::InteractionRequestContext context;
+  context.structured_output_json = true;
+  context.payload = json{
+      {naim::controller::InteractionBrowsingService::kWebGatewayReviewPayloadKey,
+       json{{"request", "review"}}},
+  };
+  naim::controller::PlaneInteractionResolution resolution;
+  resolution.desired_state = BuildDesiredStateWithBrowsingPort("127.0.0.1", 1);
+  naim::controller::InteractionSessionResult result;
+  result.content = R"({"status":"ok"})";
+
+  service.ReviewInteractionResponse(resolution, context, &result);
+
+  Expect(result.content == R"({"status":"ok"})",
+         "controller browsing review must not rewrite structured machine content");
+  std::cout << "ok: interaction-browsing-structured-response-is-immutable" << '\n';
+}
+
 }  // namespace
 
 int interaction_browsing_service_tests() {
   TestPersistedEnabledModeBuildsIdleFallbackWithoutUpstream();
   TestResolvePayloadPersistsBrowsingModeFromUpstreamContext();
   TestExplicitRequestPolicyDisablesBrowsingForEvidencePayload();
+  TestStructuredInteractionResponseIsNotRewritten();
   return 0;
 }

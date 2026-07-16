@@ -398,6 +398,14 @@ HttpResponse SanitizeJsonChatResponse(HttpResponse response, bool machine_contra
   return response;
 }
 
+bool HasStructuredOutputContract(const nlohmann::json& payload) {
+  return (payload.contains("response_format") &&
+          payload.at("response_format").is_object()) ||
+         (payload.contains("structured_outputs") &&
+          (payload.at("structured_outputs").is_object() ||
+           payload.at("structured_outputs").is_string()));
+}
+
 }  // namespace
 
 InteractionRuntimeServer::InteractionRuntimeServer(InteractionRuntimeConfig config)
@@ -862,7 +870,7 @@ InteractionRuntimeServer::BuildDirectRuntimeExecution(const HttpRequest& request
   execution.request_context.original_payload = payload;
   execution.request_context.payload = payload;
   execution.request_context.structured_output_json =
-      payload.contains("response_format") && payload.at("response_format").is_object();
+      HasStructuredOutputContract(payload);
   execution.resolved_policy =
       naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(
           execution.resolution.desired_state,
@@ -1201,6 +1209,22 @@ void InteractionRuntimeServer::ReviewPlaneOwnedBrowsingResponse(
   }
   const auto draft = ExtractAssistantContent(body);
   if (!draft.has_value()) {
+    return;
+  }
+
+  // A structured response is a machine contract. WebGateway policy and provenance
+  // remain available as metadata, but no post-inference component may rewrite the
+  // constrained assistant content with prose or another unconstrained response.
+  if (request_context.structured_output_json) {
+    body[kWebGatewayContextPayloadKey] = request_context.payload.value(
+        kWebGatewayContextPayloadKey,
+        nlohmann::json::object());
+    body[kWebGatewayPolicyPayloadKey] = request_context.payload.value(
+        kWebGatewayPolicyPayloadKey,
+        nlohmann::json::object());
+    body["webgateway"] = body[kWebGatewayContextPayloadKey];
+    response->headers["x-naim-webgateway-review-mode"] = "metadata-only";
+    response->body = body.dump();
     return;
   }
   const auto target = ResolvePlaneNetworkWebGatewayTarget(resolution.desired_state);
