@@ -221,6 +221,43 @@ CREATE TABLE IF NOT EXISTS service_accounts (
     FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS installation_grants (
+    id TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL UNIQUE,
+    plan_fingerprint TEXT NOT NULL,
+    node_public_key_pem TEXT NOT NULL,
+    node_key_fingerprint TEXT NOT NULL,
+    account_manifest_json TEXT NOT NULL DEFAULT '[]',
+    expires_at TEXT NOT NULL,
+    created_by_user_id INTEGER,
+    exchange_id TEXT NOT NULL DEFAULT '',
+    response_envelope_json TEXT NOT NULL DEFAULT '',
+    receipt_hash TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    exchanged_at TEXT NOT NULL DEFAULT '',
+    acknowledged_at TEXT NOT NULL DEFAULT '',
+    revoked_at TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (created_by_user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_installation_grants_status
+    ON installation_grants(expires_at, acknowledged_at, revoked_at);
+
+CREATE TABLE IF NOT EXISTS auth_audit_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    actor_user_id INTEGER,
+    grant_id TEXT NOT NULL DEFAULT '',
+    remote_addr TEXT NOT NULL DEFAULT '',
+    detail_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_auth_audit_events_grant_created
+    ON auth_audit_events(grant_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS secured_connection_users (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE,
@@ -1243,6 +1280,63 @@ bool ControllerStore::RevokeServiceAccount(const std::string &id,
 bool ControllerStore::TouchServiceAccount(const std::string &id,
                                           const std::string &last_used_at) {
   return AuthRepository(AsSqlite(db_)).TouchServiceAccount(id, last_used_at);
+}
+
+void ControllerStore::InsertInstallationGrant(
+    const InstallationGrantRecord &grant) {
+  AuthRepository(AsSqlite(db_)).InsertInstallationGrant(grant);
+}
+
+std::optional<InstallationGrantRecord>
+ControllerStore::LoadActiveInstallationGrantByTokenHash(
+    const std::string &token_hash) const {
+  return AuthRepository(AsSqlite(db_))
+      .LoadActiveInstallationGrantByTokenHash(token_hash);
+}
+
+std::optional<InstallationGrantRecord>
+ControllerStore::LoadInstallationGrantById(const std::string &id) const {
+  return AuthRepository(AsSqlite(db_)).LoadInstallationGrantById(id);
+}
+
+std::vector<InstallationGrantRecord>
+ControllerStore::LoadInstallationGrants(bool include_terminal) const {
+  return AuthRepository(AsSqlite(db_))
+      .LoadInstallationGrants(include_terminal);
+}
+
+bool ControllerStore::CompleteInstallationGrantExchange(
+    const std::string &id, const std::string &exchange_id,
+    const std::string &response_envelope_json,
+    const std::string &receipt_hash, const std::string &exchanged_at,
+    const std::vector<ServiceAccountRecord> &accounts) {
+  return AuthRepository(AsSqlite(db_))
+      .CompleteInstallationGrantExchange(id, exchange_id,
+                                         response_envelope_json, receipt_hash,
+                                         exchanged_at, accounts);
+}
+
+bool ControllerStore::AcknowledgeInstallationGrant(
+    const std::string &id, const std::string &receipt_hash,
+    const std::string &acknowledged_at) {
+  return AuthRepository(AsSqlite(db_))
+      .AcknowledgeInstallationGrant(id, receipt_hash, acknowledged_at);
+}
+
+bool ControllerStore::RevokeInstallationGrant(
+    const std::string &id, const std::string &revoked_at) {
+  return AuthRepository(AsSqlite(db_))
+      .RevokeInstallationGrant(id, revoked_at);
+}
+
+void ControllerStore::InsertAuthAuditEvent(
+    const AuthAuditEventRecord &event) {
+  AuthRepository(AsSqlite(db_)).InsertAuthAuditEvent(event);
+}
+
+std::vector<AuthAuditEventRecord> ControllerStore::LoadAuthAuditEvents(
+    const std::optional<std::string> &grant_id, int limit) const {
+  return AuthRepository(AsSqlite(db_)).LoadAuthAuditEvents(grant_id, limit);
 }
 
 void ControllerStore::UpsertSecuredConnectionUser(

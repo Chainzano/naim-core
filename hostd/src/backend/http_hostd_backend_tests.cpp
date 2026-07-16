@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <mutex>
@@ -33,7 +35,7 @@ public:
 
   nlohmann::json SendControllerJsonRequest(
       const std::string &, const std::string &method, const std::string &path,
-      const nlohmann::json &,
+      const nlohmann::json &payload,
       const std::map<std::string, std::string> &headers = {}) const override {
     ActiveRequest active_guard(active_requests);
     const int active = active_requests.load();
@@ -46,7 +48,15 @@ public:
     }
     const std::lock_guard lock(requests_mutex);
     requests.push_back(Request{method, path, headers});
+    if (path == "/api/v1/hostd/register") {
+      if (payload.value("onboarding_key", "") != expected_onboarding_key)
+        throw std::runtime_error("unexpected onboarding key");
+      registered = true;
+      return nlohmann::json{{"status", "registered"}};
+    }
     if (path == "/api/v1/hostd/session/open") {
+      if (session_open_requires_registration && !registered)
+        throw std::runtime_error("host node is not registered");
       return nlohmann::json{
           {"service", "naim-controller"}, {"node_name", "buildhost"},
           {"session_state", "connected"}, {"session_token", session_token},
@@ -96,6 +106,9 @@ public:
 
   std::string session_token = naim::RandomTokenBase64(32);
   mutable int heartbeat_session_failures_remaining = 0;
+  std::string expected_onboarding_key;
+  bool session_open_requires_registration = false;
+  mutable bool registered = false;
   std::chrono::milliseconds request_delay{0};
   mutable std::atomic_int active_requests{0};
   mutable std::atomic_int max_active_requests{0};
@@ -107,7 +120,7 @@ void TestTransitionOpensSessionWhenNeeded() {
   const auto keypair = naim::GenerateSigningKeypair();
   FakeHttpHostdBackendSupport support;
   naim::hostd::HttpHostdBackend backend("http://controller",
-                                        keypair.private_key_base64, "", "",
+                                        keypair.private_key_base64, "", "", "",
                                         "buildhost", "/storage", support);
 
   Expect(backend.TransitionClaimedHostAssignment(
@@ -132,7 +145,7 @@ void TestTransitionReopensSessionWhenPostOpenHeartbeatFails() {
   FakeHttpHostdBackendSupport support;
   support.heartbeat_session_failures_remaining = 1;
   naim::hostd::HttpHostdBackend backend("http://controller",
-                                        keypair.private_key_base64, "", "",
+                                        keypair.private_key_base64, "", "", "",
                                         "buildhost", "/storage", support);
 
   Expect(backend.TransitionClaimedHostAssignment(
@@ -158,7 +171,7 @@ void TestConcurrentCallsSerializeEncryptedSessionTransport() {
   FakeHttpHostdBackendSupport support;
   support.request_delay = std::chrono::milliseconds(5);
   naim::hostd::HttpHostdBackend backend("http://controller",
-                                        keypair.private_key_base64, "", "",
+                                        keypair.private_key_base64, "", "", "",
                                         "buildhost", "/storage", support);
 
   std::atomic_int failures{0};
@@ -191,6 +204,32 @@ void TestConcurrentCallsSerializeEncryptedSessionTransport() {
          "concurrent calls should share one opened host session");
 }
 
+void TestOnboardingFileIsConsumedAfterRegistration() {
+  namespace fs = std::filesystem;
+  const auto keypair = naim::GenerateSigningKeypair();
+  FakeHttpHostdBackendSupport support;
+  support.expected_onboarding_key = "one-time-hostd-key";
+  support.session_open_requires_registration = true;
+  const auto secret_path =
+      fs::temp_directory_path() / "naim-hostd-onboarding-key-test";
+  {
+    std::ofstream output(secret_path);
+    output << support.expected_onboarding_key << '\n';
+  }
+  naim::hostd::HttpHostdBackend backend(
+      "http://controller", keypair.private_key_base64, "",
+      support.expected_onboarding_key, secret_path.string(), "buildhost", "/storage",
+      support);
+
+  naim::HostObservation observation;
+  observation.node_name = "buildhost";
+  backend.UpsertHostObservation(observation);
+
+  Expect(support.registered, "hostd should register with the onboarding key");
+  Expect(!fs::exists(secret_path),
+         "hostd should remove the onboarding key file after registration");
+}
+
 } // namespace
 
 int http_hostd_backend_tests() {
@@ -200,5 +239,7 @@ int http_hostd_backend_tests() {
   std::cout << "ok: http-hostd-backend-post-open-heartbeat-recovery\n";
   TestConcurrentCallsSerializeEncryptedSessionTransport();
   std::cout << "ok: http-hostd-backend-concurrent-session-ordering\n";
+  TestOnboardingFileIsConsumedAfterRegistration();
+  std::cout << "ok: http-hostd-backend-consumes-onboarding-file\n";
   return 0;
 }

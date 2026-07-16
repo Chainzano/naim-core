@@ -173,6 +173,7 @@ class HostdAssignmentService {
       const std::optional<std::string>& host_private_key_path,
       const std::optional<std::string>& controller_fingerprint,
       const std::optional<std::string>& onboarding_key,
+      const std::optional<std::string>& onboarding_key_file,
       const std::optional<std::string>& hostd_compose_file,
       const std::string& node_name,
       const std::string& storage_root,

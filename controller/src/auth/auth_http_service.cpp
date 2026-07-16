@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <ranges>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -110,7 +111,7 @@ const std::set<std::string> &ServiceAccountScopes() {
   static const std::set<std::string> scopes{
       "controller:read",        "model-library:write", "planes:write",
       "service-accounts:write", "hostd:write",         "knowledge:write",
-      "skills:write",           "plane:access"};
+      "skills:write",           "plane:access",        "installation:reconcile"};
   return scopes;
 }
 
@@ -144,6 +145,97 @@ bool ValidServiceAccountName(std::string_view value) {
            return std::isalnum(item) || item == '.' || item == '_' ||
                   item == ':' || item == '-';
          });
+}
+
+std::optional<std::string> BearerToken(const HttpRequest &request) {
+  const auto found = request.headers.find("authorization");
+  if (found == request.headers.end() || !found->second.starts_with("Bearer "))
+    return std::nullopt;
+  const auto token = found->second.substr(7);
+  return token.empty() ? std::nullopt : std::optional(token);
+}
+
+bool ValidFingerprint(std::string_view value) {
+  return value.size() == 64 &&
+         std::ranges::all_of(value, [](unsigned char item) {
+           return std::isdigit(item) || (item >= 'a' && item <= 'f');
+         });
+}
+
+json NormalizeAccountManifest(const json &value,
+                              const AuthHttpSupport &support) {
+  if (!value.is_array() || value.empty() || value.size() > 16)
+    throw std::invalid_argument("accounts must contain between 1 and 16 entries");
+  json normalized = json::array();
+  std::set<std::string> names;
+  for (const auto &item : value) {
+    if (!item.is_object())
+      throw std::invalid_argument("account manifest entries must be objects");
+    const auto name = support.trim(item.value("name", ""));
+    const auto plane_name = support.trim(item.value("plane_name", ""));
+    const auto scopes = item.value("scopes", json::array());
+    if (!ValidServiceAccountName(name) || !names.insert(name).second ||
+        !scopes.is_array() || scopes.empty())
+      throw std::invalid_argument("account names must be unique and scopes non-empty");
+    std::set<std::string> unique_scopes;
+    for (const auto &scope : scopes) {
+      if (!scope.is_string() ||
+          !ServiceAccountScopes().contains(scope.get<std::string>()))
+        throw std::invalid_argument("account manifest contains an unsupported scope");
+      unique_scopes.insert(scope.get<std::string>());
+    }
+    normalized.push_back(
+        {{"name", name},
+         {"plane_name", plane_name},
+         {"scopes", unique_scopes},
+         {"expires_at",
+          item.value("expires_at", support.sql_timestamp_after_seconds(90 * 24 * 60 * 60))}});
+  }
+  return normalized;
+}
+
+json InstallationGrantPayload(const naim::InstallationGrantRecord &grant) {
+  auto accounts = json::parse(grant.account_manifest_json, nullptr, false);
+  if (!accounts.is_array())
+    accounts = json::array();
+  const auto status = !grant.revoked_at.empty()
+                          ? "revoked"
+                          : !grant.acknowledged_at.empty()
+                                ? "acknowledged"
+                                : !grant.exchanged_at.empty() ? "exchanged" : "pending";
+  return {{"id", grant.id},
+          {"plan_fingerprint", grant.plan_fingerprint},
+          {"node_key_fingerprint", grant.node_key_fingerprint},
+          {"accounts", std::move(accounts)},
+          {"status", status},
+          {"expires_at", FormatAuthApiUtcTimestamp(grant.expires_at)},
+          {"created_at", FormatAuthApiUtcTimestamp(grant.created_at)},
+          {"exchanged_at", grant.exchanged_at.empty()
+                               ? json(nullptr)
+                               : json(FormatAuthApiUtcTimestamp(grant.exchanged_at))},
+          {"acknowledged_at", grant.acknowledged_at.empty()
+                                  ? json(nullptr)
+                                  : json(FormatAuthApiUtcTimestamp(grant.acknowledged_at))},
+          {"revoked_at", grant.revoked_at.empty()
+                             ? json(nullptr)
+                             : json(FormatAuthApiUtcTimestamp(grant.revoked_at))}};
+}
+
+json EnvelopePayload(const naim::PublicKeyEncryptedEnvelope &envelope) {
+  return {{"algorithm", envelope.algorithm},
+          {"wrapped_key", envelope.wrapped_key_base64},
+          {"nonce", envelope.nonce_base64},
+          {"ciphertext", envelope.ciphertext_base64},
+          {"tag", envelope.tag_base64}};
+}
+
+void RecordGrantAudit(naim::ControllerStore &store, std::string event_type,
+                      std::string outcome, int actor_user_id,
+                      std::string grant_id, const HttpRequest &request,
+                      json detail = json::object()) {
+  store.InsertAuthAuditEvent({0, std::move(event_type), std::move(outcome),
+                              actor_user_id, std::move(grant_id),
+                              request.remote_address, detail.dump(), ""});
 }
 
 } // namespace
@@ -225,7 +317,277 @@ AuthHttpService::HandleRequest(const std::string &db_path,
         request.path.substr(
             std::string("/api/v1/auth/service-accounts/").size()));
   }
+  if (request.path == "/api/v1/auth/installation-grants/exchange") {
+    return HandleInstallationGrantExchange(db_path, request);
+  }
+  if (request.path == "/api/v1/auth/installation-grants/audit") {
+    return HandleInstallationGrantAudit(db_path, request);
+  }
+  if (request.path == "/api/v1/auth/installation-grants") {
+    return HandleInstallationGrants(db_path, request);
+  }
+  if (StartsWithPathPrefix(request.path, "/api/v1/auth/installation-grants/")) {
+    return HandleInstallationGrantItem(
+        db_path, request,
+        request.path.substr(
+            std::string("/api/v1/auth/installation-grants/").size()));
+  }
   return support_.build_json_response(404, json{{"status", "not_found"}}, {});
+}
+
+HttpResponse AuthHttpService::HandleInstallationGrants(
+    const std::string &db_path, const HttpRequest &request) const {
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto admin = support_.require_controller_admin_user(store, request);
+    if (!admin.has_value())
+      return support_.build_json_response(403, json{{"status", "forbidden"}}, {});
+    if (request.method == "GET") {
+      auto items = json::array();
+      for (const auto &grant : store.LoadInstallationGrants(true))
+        items.push_back(InstallationGrantPayload(grant));
+      return support_.build_json_response(200, {{"items", std::move(items)}}, {});
+    }
+    if (request.method != "POST")
+      return support_.build_json_response(405, {{"status", "method_not_allowed"}}, {});
+    const auto body = ParseJsonBody(request);
+    const auto plan_fingerprint = support_.trim(body.value("plan_fingerprint", ""));
+    const auto node_public_key_pem = body.value("node_public_key_pem", "");
+    const auto expires_in_seconds = body.value("expires_in_seconds", 3600);
+    if (!ValidFingerprint(plan_fingerprint) || node_public_key_pem.size() > 16384 ||
+        expires_in_seconds < 300 || expires_in_seconds > 3600)
+      return support_.build_json_response(
+          400, {{"status", "invalid_installation_grant"}}, {});
+    const auto accounts = NormalizeAccountManifest(body.value("accounts", json::array()), support_);
+    // Parse and exercise the public key before persisting an unusable grant.
+    (void)naim::EncryptForRsaPublicKeyPem("{}", node_public_key_pem,
+                                         "naim-installation-grant-validation");
+    const auto token = "naim_ig_" + naim::ComputeSha256Hex(naim::RandomTokenBase64(48));
+    naim::InstallationGrantRecord grant;
+    grant.id = "ig-" + naim::ComputeSha256Hex(token).substr(0, 24);
+    grant.token_hash = naim::ComputeSha256Hex(token);
+    grant.plan_fingerprint = plan_fingerprint;
+    grant.node_public_key_pem = node_public_key_pem;
+    grant.node_key_fingerprint = naim::ComputeSha256Hex(node_public_key_pem);
+    grant.account_manifest_json = accounts.dump();
+    grant.expires_at = support_.sql_timestamp_after_seconds(expires_in_seconds);
+    grant.created_by_user_id = admin->id;
+    store.InsertInstallationGrant(grant);
+    RecordGrantAudit(store, "installation_grant.create", "success", admin->id,
+                     grant.id, request,
+                     {{"plan_fingerprint", plan_fingerprint},
+                      {"node_key_fingerprint", grant.node_key_fingerprint}});
+    auto payload = InstallationGrantPayload(*store.LoadInstallationGrantById(grant.id));
+    payload["token"] = token;
+    payload["token_visible_once"] = true;
+    return support_.build_json_response(201, payload, {{"Cache-Control", "no-store"}});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(
+        400, {{"status", "installation_grant_failed"}, {"message", error.what()}}, {});
+  }
+}
+
+HttpResponse AuthHttpService::HandleInstallationGrantExchange(
+    const std::string &db_path, const HttpRequest &request) const {
+  if (request.method != "POST")
+    return support_.build_json_response(405, {{"status", "method_not_allowed"}}, {});
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto token = BearerToken(request);
+    if (!token.has_value()) {
+      RecordGrantAudit(store, "installation_grant.exchange", "failure", 0,
+                       "", request, {{"reason", "missing_bearer_token"}});
+      return support_.build_json_response(403, {{"status", "forbidden"}}, {});
+    }
+    auto grant = store.LoadActiveInstallationGrantByTokenHash(
+        naim::ComputeSha256Hex(*token));
+    if (!grant.has_value()) {
+      RecordGrantAudit(store, "installation_grant.exchange", "failure", 0,
+                       "", request,
+                       {{"reason", "invalid_or_expired_grant"}});
+      return support_.build_json_response(403, {{"status", "invalid_or_expired_grant"}}, {});
+    }
+    const auto body = ParseJsonBody(request);
+    const auto plan_fingerprint = support_.trim(body.value("plan_fingerprint", ""));
+    const auto exchange_id = support_.trim(body.value("exchange_id", ""));
+    if (plan_fingerprint != grant->plan_fingerprint || exchange_id.empty() ||
+        exchange_id.size() > 128) {
+      RecordGrantAudit(store, "installation_grant.exchange", "failure", 0,
+                       grant->id, request,
+                       {{"reason", "grant_binding_mismatch"},
+                        {"exchange_id", exchange_id}});
+      return support_.build_json_response(409, {{"status", "grant_binding_mismatch"}}, {});
+    }
+    if (!grant->exchange_id.empty()) {
+      if (grant->exchange_id != exchange_id) {
+        RecordGrantAudit(store, "installation_grant.exchange", "failure", 0,
+                         grant->id, request,
+                         {{"reason", "grant_already_exchanged"},
+                          {"exchange_id", exchange_id}});
+        return support_.build_json_response(409, {{"status", "grant_already_exchanged"}}, {});
+      }
+      return support_.build_json_response(
+          200, json::parse(grant->response_envelope_json),
+          {{"Cache-Control", "no-store"}});
+    }
+    const auto manifest = json::parse(grant->account_manifest_json);
+    const auto now = support_.utc_now_sql_timestamp();
+    const auto receipt = "naim_igr_" + naim::ComputeSha256Hex(naim::RandomTokenBase64(48));
+    std::vector<naim::ServiceAccountRecord> accounts;
+    auto account_payloads = json::array();
+    for (const auto &entry : manifest) {
+      const auto name = entry.at("name").get<std::string>();
+      const auto service_token =
+          "naim_sa_" + naim::ComputeSha256Hex(naim::RandomTokenBase64(48));
+      const auto existing = store.LoadServiceAccountByName(name);
+      naim::ServiceAccountRecord account;
+      account.id = existing.has_value()
+                       ? existing->id
+                       : "sa-" + naim::ComputeSha256Hex(name + now + service_token).substr(0, 24);
+      account.name = name;
+      account.token_hash = naim::ComputeSha256Hex(service_token);
+      account.owner_user_id = grant->created_by_user_id;
+      account.plane_name = entry.value("plane_name", "");
+      account.scopes_json = entry.at("scopes").dump();
+      account.expires_at = entry.at("expires_at").get<std::string>();
+      accounts.push_back(account);
+      account_payloads.push_back({{"id", account.id},
+                                  {"name", account.name},
+                                  {"plane_name", account.plane_name},
+                                  {"scopes", entry.at("scopes")},
+                                  {"expires_at", account.expires_at},
+                                  {"token", service_token}});
+    }
+    const auto aad = grant->id + "\n" + grant->plan_fingerprint + "\n" + exchange_id;
+    const auto plaintext = json{{"schema", "naim.installation-credentials.v1"},
+                                {"grant_id", grant->id},
+                                {"plan_fingerprint", grant->plan_fingerprint},
+                                {"exchange_id", exchange_id},
+                                {"receipt", receipt},
+                                {"accounts", std::move(account_payloads)}}
+                               .dump();
+    const auto encrypted = naim::EncryptForRsaPublicKeyPem(
+        plaintext, grant->node_public_key_pem, aad);
+    const auto response = json{{"schema", "naim.installation-grant.exchange.v1"},
+                               {"grant_id", grant->id},
+                               {"exchange_id", exchange_id},
+                               {"aad", aad},
+                               {"envelope", EnvelopePayload(encrypted)}};
+    if (!store.CompleteInstallationGrantExchange(
+            grant->id, exchange_id, response.dump(),
+            naim::ComputeSha256Hex(receipt), now, accounts)) {
+      const auto current = store.LoadActiveInstallationGrantByTokenHash(
+          naim::ComputeSha256Hex(*token));
+      if (current.has_value() && current->exchange_id == exchange_id)
+        return support_.build_json_response(
+            200, json::parse(current->response_envelope_json),
+            {{"Cache-Control", "no-store"}});
+      return support_.build_json_response(409, {{"status", "grant_exchange_conflict"}}, {});
+    }
+    RecordGrantAudit(store, "installation_grant.exchange", "success", 0,
+                     grant->id, request, {{"exchange_id", exchange_id}});
+    return support_.build_json_response(200, response, {{"Cache-Control", "no-store"}});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(
+        400, {{"status", "installation_grant_exchange_failed"}, {"message", error.what()}}, {});
+  }
+}
+
+HttpResponse AuthHttpService::HandleInstallationGrantItem(
+    const std::string &db_path, const HttpRequest &request,
+    const std::string &grant_path) const {
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    const auto slash = grant_path.find('/');
+    const auto id = grant_path.substr(0, slash);
+    const auto action = slash == std::string::npos ? "" : grant_path.substr(slash + 1);
+    if (id.empty())
+      return support_.build_json_response(404, {{"status", "not_found"}}, {});
+    if (request.method == "POST" && action == "ack") {
+      const auto token = BearerToken(request);
+      const auto grant = token.has_value()
+                             ? store.LoadActiveInstallationGrantByTokenHash(
+                                   naim::ComputeSha256Hex(*token))
+                             : std::nullopt;
+      const auto receipt = ParseJsonBody(request).value("receipt", "");
+      const auto receipt_hash = naim::ComputeSha256Hex(receipt);
+      if (!grant.has_value() || grant->id != id || receipt.empty() ||
+          grant->receipt_hash != receipt_hash) {
+        RecordGrantAudit(store, "installation_grant.ack", "failure", 0, id,
+                         request, {{"reason", "invalid_grant_or_receipt"}});
+        return support_.build_json_response(403, {{"status", "grant_ack_failed"}}, {});
+      }
+      const auto now = support_.utc_now_sql_timestamp();
+      for (const auto &account_manifest :
+           json::parse(grant->account_manifest_json)) {
+        const auto scopes = account_manifest.value("scopes", json::array());
+        if (std::find(scopes.begin(), scopes.end(), "installation:reconcile") ==
+            scopes.end())
+          continue;
+        const auto account = store.LoadServiceAccountByName(
+            account_manifest.value("name", ""));
+        if (account.has_value() && account->revoked_at.empty())
+          (void)store.RevokeServiceAccount(account->id, now);
+      }
+      if (!store.AcknowledgeInstallationGrant(id, receipt_hash, now)) {
+        RecordGrantAudit(store, "installation_grant.ack", "failure", 0, id,
+                         request, {{"reason", "concurrent_grant_transition"}});
+        return support_.build_json_response(409, {{"status", "grant_ack_conflict"}}, {});
+      }
+      RecordGrantAudit(store, "installation_grant.ack", "success", 0, id,
+                       request);
+      return support_.build_json_response(200, {{"id", id}, {"status", "acknowledged"}}, {});
+    }
+    const auto admin = support_.require_controller_admin_user(store, request);
+    if (!admin.has_value())
+      return support_.build_json_response(403, {{"status", "forbidden"}}, {});
+    if (request.method != "DELETE" || !action.empty())
+      return support_.build_json_response(405, {{"status", "method_not_allowed"}}, {});
+    if (!store.RevokeInstallationGrant(id, support_.utc_now_sql_timestamp())) {
+      RecordGrantAudit(store, "installation_grant.revoke", "failure",
+                       admin->id, id, request,
+                       {{"reason", "grant_terminal"}});
+      return support_.build_json_response(409, {{"status", "grant_terminal"}}, {});
+    }
+    RecordGrantAudit(store, "installation_grant.revoke", "success", admin->id,
+                     id, request);
+    return support_.build_json_response(200, {{"id", id}, {"status", "revoked"}}, {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(
+        400, {{"status", "installation_grant_item_failed"}, {"message", error.what()}}, {});
+  }
+}
+
+HttpResponse AuthHttpService::HandleInstallationGrantAudit(
+    const std::string &db_path, const HttpRequest &request) const {
+  try {
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    if (!support_.require_controller_admin_user(store, request).has_value())
+      return support_.build_json_response(403, {{"status", "forbidden"}}, {});
+    if (request.method != "GET")
+      return support_.build_json_response(405, {{"status", "method_not_allowed"}}, {});
+    auto items = json::array();
+    for (const auto &event : store.LoadAuthAuditEvents(std::nullopt, 200)) {
+      items.push_back({{"id", event.id},
+                       {"event_type", event.event_type},
+                       {"outcome", event.outcome},
+                       {"actor_user_id", event.actor_user_id > 0
+                                             ? json(event.actor_user_id)
+                                             : json(nullptr)},
+                       {"grant_id", event.grant_id},
+                       {"remote_addr", event.remote_addr},
+                       {"detail", json::parse(event.detail_json)},
+                       {"created_at", FormatAuthApiUtcTimestamp(event.created_at)}});
+    }
+    return support_.build_json_response(200, {{"items", std::move(items)}}, {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(
+        400, {{"status", "installation_grant_audit_failed"}, {"message", error.what()}}, {});
+  }
 }
 
 HttpResponse

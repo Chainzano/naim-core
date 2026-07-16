@@ -44,6 +44,11 @@ public:
   std::optional<std::string> name() const;
   std::optional<std::string> scopes() const;
   std::optional<std::string> expires_at() const;
+  std::optional<std::string> plan_fingerprint() const;
+  std::optional<std::string> node_public_key_file() const;
+  std::optional<std::string> accounts_file() const;
+  std::optional<std::string> output_file() const;
+  std::optional<int> expires_in() const;
   bool ensure() const;
   bool managed_rollout() const;
 

@@ -309,6 +309,35 @@ struct ServiceAccountRecord {
   std::string last_used_at;
 };
 
+struct InstallationGrantRecord {
+  std::string id;
+  std::string token_hash;
+  std::string plan_fingerprint;
+  std::string node_public_key_pem;
+  std::string node_key_fingerprint;
+  std::string account_manifest_json = "[]";
+  std::string expires_at;
+  int created_by_user_id = 0;
+  std::string exchange_id;
+  std::string response_envelope_json;
+  std::string receipt_hash;
+  std::string created_at;
+  std::string exchanged_at;
+  std::string acknowledged_at;
+  std::string revoked_at;
+};
+
+struct AuthAuditEventRecord {
+  int id = 0;
+  std::string event_type;
+  std::string outcome;
+  int actor_user_id = 0;
+  std::string grant_id;
+  std::string remote_addr;
+  std::string detail_json = "{}";
+  std::string created_at;
+};
+
 struct SecuredConnectionUserRecord {
   std::string id;
   std::string name;
@@ -587,6 +616,27 @@ public:
                             const std::string &revoked_at);
   bool TouchServiceAccount(const std::string &id,
                            const std::string &last_used_at);
+  void InsertInstallationGrant(const InstallationGrantRecord &grant);
+  std::optional<InstallationGrantRecord>
+  LoadActiveInstallationGrantByTokenHash(const std::string &token_hash) const;
+  std::optional<InstallationGrantRecord>
+  LoadInstallationGrantById(const std::string &id) const;
+  std::vector<InstallationGrantRecord>
+  LoadInstallationGrants(bool include_terminal = false) const;
+  bool CompleteInstallationGrantExchange(
+      const std::string &id, const std::string &exchange_id,
+      const std::string &response_envelope_json,
+      const std::string &receipt_hash, const std::string &exchanged_at,
+      const std::vector<ServiceAccountRecord> &accounts);
+  bool AcknowledgeInstallationGrant(const std::string &id,
+                                    const std::string &receipt_hash,
+                                    const std::string &acknowledged_at);
+  bool RevokeInstallationGrant(const std::string &id,
+                               const std::string &revoked_at);
+  void InsertAuthAuditEvent(const AuthAuditEventRecord &event);
+  std::vector<AuthAuditEventRecord> LoadAuthAuditEvents(
+      const std::optional<std::string> &grant_id = std::nullopt,
+      int limit = 100) const;
   void UpsertSecuredConnectionUser(const SecuredConnectionUserRecord &user);
   std::optional<SecuredConnectionUserRecord>
   LoadActiveSecuredConnectionUser(const std::string &user_id) const;

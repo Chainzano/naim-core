@@ -35,6 +35,7 @@ struct HostdInstallOptions {
   std::string compose_mode = "exec";
   int inventory_scan_interval_sec = 3600;
   std::string controller_internal_host;
+  fs::path onboarding_key_file;
 };
 
 struct ControllerRunOptions {
@@ -71,6 +72,7 @@ struct HostdRunOptions {
   std::string compose_mode = "exec";
   int poll_interval_sec = 2;
   int inventory_scan_interval_sec = 3600;
+  fs::path onboarding_key_file;
 };
 
 }  // namespace naim::launcher

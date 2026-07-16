@@ -39,6 +39,9 @@ void ControllerCommandLine::PrintUsage(std::ostream &output) const {
          "[--ensure] [--db <path>]\n"
       << "  naim-controller revoke-service-account --name <name> [--db "
          "<path>]\n"
+      << "  naim-controller issue-installation-grant --plan-fingerprint "
+         "<sha256> --node-public-key <pem-file> --accounts <json-file> "
+         "--output <json-file> [--expires-in <300..3600>] [--db <path>]\n"
       << "  naim-controller seed-demo [--db <path>]\n"
       << "  naim-controller validate-bundle --bundle <dir>\n"
       << "  naim-controller preview-bundle --bundle <dir> [--node "
@@ -254,6 +257,26 @@ std::optional<std::string> ControllerCommandLine::scopes() const {
 
 std::optional<std::string> ControllerCommandLine::expires_at() const {
   return FindOptionValue("--expires-at");
+}
+
+std::optional<std::string> ControllerCommandLine::plan_fingerprint() const {
+  return FindOptionValue("--plan-fingerprint");
+}
+
+std::optional<std::string> ControllerCommandLine::node_public_key_file() const {
+  return FindOptionValue("--node-public-key");
+}
+
+std::optional<std::string> ControllerCommandLine::accounts_file() const {
+  return FindOptionValue("--accounts");
+}
+
+std::optional<std::string> ControllerCommandLine::output_file() const {
+  return FindOptionValue("--output");
+}
+
+std::optional<int> ControllerCommandLine::expires_in() const {
+  return FindIntOption("--expires-in");
 }
 
 bool ControllerCommandLine::ensure() const { return HasFlag("--ensure"); }

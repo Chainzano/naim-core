@@ -84,6 +84,27 @@ public:
                             const std::string &revoked_at);
   bool TouchServiceAccount(const std::string &id,
                            const std::string &last_used_at);
+  void InsertInstallationGrant(const InstallationGrantRecord &grant);
+  std::optional<InstallationGrantRecord>
+  LoadActiveInstallationGrantByTokenHash(const std::string &token_hash) const;
+  std::optional<InstallationGrantRecord>
+  LoadInstallationGrantById(const std::string &id) const;
+  std::vector<InstallationGrantRecord>
+  LoadInstallationGrants(bool include_terminal) const;
+  bool CompleteInstallationGrantExchange(
+      const std::string &id, const std::string &exchange_id,
+      const std::string &response_envelope_json,
+      const std::string &receipt_hash, const std::string &exchanged_at,
+      const std::vector<ServiceAccountRecord> &accounts);
+  bool AcknowledgeInstallationGrant(const std::string &id,
+                                    const std::string &receipt_hash,
+                                    const std::string &acknowledged_at);
+  bool RevokeInstallationGrant(const std::string &id,
+                               const std::string &revoked_at);
+  void InsertAuthAuditEvent(const AuthAuditEventRecord &event);
+  std::vector<AuthAuditEventRecord>
+  LoadAuthAuditEvents(const std::optional<std::string> &grant_id,
+                      int limit) const;
 
   void UpsertSecuredConnectionUser(const SecuredConnectionUserRecord &user);
   std::optional<SecuredConnectionUserRecord>
@@ -124,6 +145,9 @@ private:
   static UserSshKeyRecord ReadUserSshKey(sqlite3_stmt *statement);
   static AuthSessionRecord ReadAuthSession(sqlite3_stmt *statement);
   static ServiceAccountRecord ReadServiceAccount(sqlite3_stmt *statement);
+  static InstallationGrantRecord
+  ReadInstallationGrant(sqlite3_stmt *statement);
+  static AuthAuditEventRecord ReadAuthAuditEvent(sqlite3_stmt *statement);
   static SecuredConnectionUserRecord
   ReadSecuredConnectionUser(sqlite3_stmt *statement);
   static SecuredConnectionSessionRecord

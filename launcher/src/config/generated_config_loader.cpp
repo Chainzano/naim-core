@@ -111,6 +111,9 @@ GeneratedConfig GeneratedConfigLoader::Load(const fs::path& path) const {
         config.hostd.controller_url = UnquoteTomlValue(raw_value);
       } else if (key == "onboarding_key") {
         config.hostd.onboarding_key = UnquoteTomlValue(raw_value);
+      } else if (key == "onboarding_key_file") {
+        config.hostd.onboarding_key_file =
+            fs::path(UnquoteTomlValue(raw_value));
       } else if (key == "transport_mode") {
         config.hostd.transport_mode = UnquoteTomlValue(raw_value);
       } else if (key == "execution_mode") {

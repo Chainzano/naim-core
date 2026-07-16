@@ -75,6 +75,7 @@ void HostdObservationService::ReportLocalObservedState(
     const std::optional<std::string>& host_private_key_path,
     const std::optional<std::string>& controller_fingerprint,
     const std::optional<std::string>& onboarding_key,
+    const std::optional<std::string>& onboarding_key_file,
     const std::string& node_name,
     const std::string& storage_root,
     const std::string& state_root) const {
@@ -84,6 +85,7 @@ void HostdObservationService::ReportLocalObservedState(
       host_private_key_path,
       controller_fingerprint,
       onboarding_key,
+      onboarding_key_file,
       node_name,
       storage_root);
   ReportObservedState(
@@ -103,6 +105,7 @@ void HostdObservationService::ReportLocalTelemetry(
     const std::optional<std::string>& host_private_key_path,
     const std::optional<std::string>& controller_fingerprint,
     const std::optional<std::string>& onboarding_key,
+    const std::optional<std::string>& onboarding_key_file,
     const std::string& node_name,
     const std::string& storage_root,
     const std::string& state_root,
@@ -114,6 +117,7 @@ void HostdObservationService::ReportLocalTelemetry(
       host_private_key_path,
       controller_fingerprint,
       onboarding_key,
+      onboarding_key_file,
       node_name,
       storage_root);
   const auto frame = support_.BuildTelemetryFrame(
@@ -139,6 +143,7 @@ void HostdObservationService::WatchLocalTelemetry(
     const std::optional<std::string>& host_private_key_path,
     const std::optional<std::string>& controller_fingerprint,
     const std::optional<std::string>& onboarding_key,
+    const std::optional<std::string>& onboarding_key_file,
     const std::string& node_name,
     const std::string& storage_root,
     const std::string& state_root,
@@ -150,6 +155,7 @@ void HostdObservationService::WatchLocalTelemetry(
       host_private_key_path,
       controller_fingerprint,
       onboarding_key,
+      onboarding_key_file,
       node_name,
       storage_root);
   const auto interval = std::chrono::milliseconds(std::max(250, interval_ms));

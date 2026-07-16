@@ -19,6 +19,7 @@ class IHostdBackendFactory {
       const std::optional<std::string>& host_private_key_path,
       const std::optional<std::string>& controller_fingerprint,
       const std::optional<std::string>& onboarding_key,
+      const std::optional<std::string>& onboarding_key_file,
       const std::string& node_name,
       const std::string& storage_root) const = 0;
 };
@@ -33,6 +34,7 @@ class HostdBackendFactory final : public IHostdBackendFactory {
       const std::optional<std::string>& host_private_key_path,
       const std::optional<std::string>& controller_fingerprint,
       const std::optional<std::string>& onboarding_key,
+      const std::optional<std::string>& onboarding_key_file,
       const std::string& node_name,
       const std::string& storage_root) const override;
 
