@@ -576,6 +576,7 @@ target_link_libraries(
   naim-common
   PUBLIC
     nlohmann_json::nlohmann_json
+    OpenSSL::Crypto
     unofficial-sodium::sodium
     unofficial::sqlite3::sqlite3
 )

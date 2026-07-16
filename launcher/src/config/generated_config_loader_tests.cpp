@@ -27,6 +27,7 @@ int generated_config_loader_tests() {
     output << "storage_root = \"/tmp/naim-storage-from-generated-config\"\n";
     output << "runtime_root = \"/tmp/naim-runtime\"\n";
     output << "state_root = \"/tmp/naim-state\"\n";
+    output << "onboarding_key_file = \"/tmp/naim-onboarding.key\"\n";
   }
 
   const naim::launcher::InstallLayoutResolver install_layout_resolver;
@@ -39,6 +40,10 @@ int generated_config_loader_tests() {
     config.hostd.storage_root->string() ==
       "/tmp/naim-storage-from-generated-config",
     "generated hostd config should preserve storage_root");
+  Expect(config.hostd.onboarding_key_file.has_value() &&
+             config.hostd.onboarding_key_file->string() ==
+                 "/tmp/naim-onboarding.key",
+         "generated hostd config should preserve onboarding_key_file");
 
   std::error_code cleanup_error;
   fs::remove(temp_path, cleanup_error);

@@ -1126,6 +1126,7 @@ bool HostdPeerService::ValidateTicketForPath(
         ReadPrivateKey(),
         options_.controller_fingerprint,
         options_.onboarding_key,
+        options_.onboarding_key_file.string(),
         options_.node_name,
         options_.storage_root,
         support);
@@ -1233,6 +1234,7 @@ bool HostdPeerService::ValidateUploadTicket(
       ReadPrivateKey(),
       options_.controller_fingerprint,
       options_.onboarding_key,
+      options_.onboarding_key_file.string(),
       options_.node_name,
       options_.storage_root,
       support);

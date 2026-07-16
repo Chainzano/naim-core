@@ -16,6 +16,14 @@ struct EncryptedEnvelope {
   std::string ciphertext_base64;
 };
 
+struct PublicKeyEncryptedEnvelope {
+  std::string algorithm = "rsa-oaep-sha256+a256gcm";
+  std::string wrapped_key_base64;
+  std::string nonce_base64;
+  std::string ciphertext_base64;
+  std::string tag_base64;
+};
+
 void InitializeCrypto();
 
 SigningKeypair GenerateSigningKeypair();
@@ -48,6 +56,16 @@ EncryptedEnvelope EncryptEnvelopeBase64(
 std::string DecryptEnvelopeBase64(
     const EncryptedEnvelope& envelope,
     const std::string& shared_secret_base64,
+    const std::string& aad);
+
+PublicKeyEncryptedEnvelope EncryptForRsaPublicKeyPem(
+    const std::string& plaintext,
+    const std::string& public_key_pem,
+    const std::string& aad);
+
+std::string DecryptWithRsaPrivateKeyPem(
+    const PublicKeyEncryptedEnvelope& envelope,
+    const std::string& private_key_pem,
     const std::string& aad);
 
 }  // namespace naim

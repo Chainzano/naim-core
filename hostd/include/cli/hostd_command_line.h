@@ -30,6 +30,7 @@ class HostdCommandLine {
   std::optional<std::string> host_private_key() const;
   std::optional<std::string> controller_fingerprint() const;
   std::optional<std::string> onboarding_key() const;
+  std::optional<std::string> onboarding_key_file() const;
   std::optional<std::string> config_path() const;
   std::optional<int> telemetry_interval_ms() const;
   std::optional<int> telemetry_ttl_ms() const;

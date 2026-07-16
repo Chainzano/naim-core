@@ -154,6 +154,7 @@ void LauncherInstallService::InstallController(
         options.compose_mode,
         3600,
         options.internal_listen_host,
+        {},
     };
   }
 
@@ -210,6 +211,7 @@ void LauncherInstallService::InstallController(
                 options.compose_mode,
 				3600,
 				options.internal_listen_host,
+                {},
             },
             options.layout.config_path));
   }
@@ -249,6 +251,29 @@ void LauncherInstallService::InstallHostd(
   options.controller_fingerprint =
       command_line.FindFlagValue("--controller-fingerprint").value_or("");
   options.onboarding_key = command_line.FindFlagValue("--onboarding-key").value_or("");
+  const auto onboarding_key_source =
+      command_line.FindFlagValue("--onboarding-key-file");
+  if (onboarding_key_source.has_value() && !options.onboarding_key.empty()) {
+    throw std::runtime_error(
+        "use either --onboarding-key-file or legacy --onboarding-key, not both");
+  }
+  if (onboarding_key_source.has_value() || !options.onboarding_key.empty()) {
+    const auto managed_secret =
+        options.layout.state_root / "secrets" / "hostd-onboarding.key";
+    const auto secret = onboarding_key_source.has_value()
+                            ? Trim(ReadTextFile(*onboarding_key_source))
+                            : options.onboarding_key;
+    if (secret.empty())
+      throw std::runtime_error("hostd onboarding key must not be empty");
+    WriteTextFile(managed_secret, secret + "\n");
+    std::filesystem::permissions(
+        managed_secret,
+        std::filesystem::perms::owner_read |
+            std::filesystem::perms::owner_write,
+        std::filesystem::perm_options::replace);
+    options.onboarding_key.clear();
+    options.onboarding_key_file = managed_secret;
+  }
   options.node_name = command_line.FindFlagValue("--node").value_or("local-hostd");
   options.transport_mode =
       command_line.FindFlagValue("--transport").value_or(options.transport_mode);
@@ -409,8 +434,9 @@ std::string LauncherInstallService::RenderConfigToml(
     out << "[hostd]\n";
     out << "node_name = \"" << hostd->node_name << "\"\n";
     out << "controller_url = \"" << hostd->controller_url << "\"\n";
-    if (!hostd->onboarding_key.empty()) {
-      out << "onboarding_key = \"" << hostd->onboarding_key << "\"\n";
+    if (!hostd->onboarding_key_file.empty()) {
+      out << "onboarding_key_file = \""
+          << hostd->onboarding_key_file.string() << "\"\n";
     }
     out << "transport_mode = \"" << hostd->transport_mode << "\"\n";
     out << "execution_mode = \"" << hostd->execution_mode << "\"\n";

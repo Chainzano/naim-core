@@ -13,10 +13,27 @@
 #include <vector>
 
 #include <sodium.h>
+#include <openssl/bio.h>
+#include <openssl/evp.h>
+#include <openssl/pem.h>
+#include <openssl/rand.h>
+#include <openssl/rsa.h>
 
 namespace naim {
 
 namespace {
+
+struct EvpPkeyDeleter {
+  void operator()(EVP_PKEY* value) const { EVP_PKEY_free(value); }
+};
+
+struct EvpCipherContextDeleter {
+  void operator()(EVP_CIPHER_CTX* value) const { EVP_CIPHER_CTX_free(value); }
+};
+
+using EvpPkeyPtr = std::unique_ptr<EVP_PKEY, EvpPkeyDeleter>;
+using EvpCipherContextPtr =
+    std::unique_ptr<EVP_CIPHER_CTX, EvpCipherContextDeleter>;
 
 std::once_flag g_crypto_init_once;
 constexpr int kBase64Variant = sodium_base64_VARIANT_ORIGINAL;
@@ -97,6 +114,66 @@ std::array<unsigned char, crypto_hash_sha256_BYTES> DeriveEnvelopeKey(
   std::array<unsigned char, crypto_hash_sha256_BYTES> key{};
   crypto_hash_sha256(key.data(), DataOrNull(secret), secret.size());
   return key;
+}
+
+std::vector<unsigned char> WrapRsaOaepSha256(
+    const std::vector<unsigned char>& plaintext,
+    EVP_PKEY* key,
+    bool encrypt) {
+  EVP_PKEY_CTX* context = EVP_PKEY_CTX_new(key, nullptr);
+  if (context == nullptr) {
+    throw std::runtime_error("failed to create RSA envelope context");
+  }
+  const bool initialized = encrypt ? EVP_PKEY_encrypt_init(context) > 0
+                                   : EVP_PKEY_decrypt_init(context) > 0;
+  if (!initialized ||
+      EVP_PKEY_CTX_set_rsa_padding(context, RSA_PKCS1_OAEP_PADDING) <= 0 ||
+      EVP_PKEY_CTX_set_rsa_oaep_md(context, EVP_sha256()) <= 0 ||
+      EVP_PKEY_CTX_set_rsa_mgf1_md(context, EVP_sha256()) <= 0) {
+    EVP_PKEY_CTX_free(context);
+    throw std::runtime_error("failed to initialize RSA-OAEP-SHA256");
+  }
+  std::size_t output_size = 0;
+  const int sized = encrypt
+                        ? EVP_PKEY_encrypt(context, nullptr, &output_size,
+                                           plaintext.data(), plaintext.size())
+                        : EVP_PKEY_decrypt(context, nullptr, &output_size,
+                                           plaintext.data(), plaintext.size());
+  if (sized <= 0) {
+    EVP_PKEY_CTX_free(context);
+    throw std::runtime_error("failed to size RSA envelope output");
+  }
+  std::vector<unsigned char> output(output_size);
+  const int completed =
+      encrypt ? EVP_PKEY_encrypt(context, output.data(), &output_size,
+                                 plaintext.data(), plaintext.size())
+              : EVP_PKEY_decrypt(context, output.data(), &output_size,
+                                 plaintext.data(), plaintext.size());
+  EVP_PKEY_CTX_free(context);
+  if (completed <= 0) {
+    throw std::runtime_error("RSA envelope operation failed");
+  }
+  output.resize(output_size);
+  return output;
+}
+
+EvpPkeyPtr ReadPemKey(const std::string& pem, bool private_key) {
+  BIO* bio = BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size()));
+  if (bio == nullptr) {
+    throw std::runtime_error("failed to allocate PEM reader");
+  }
+  EVP_PKEY* key = private_key
+                      ? PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr)
+                      : PEM_read_bio_PUBKEY(bio, nullptr, nullptr, nullptr);
+  BIO_free(bio);
+  if (key == nullptr || EVP_PKEY_base_id(key) != EVP_PKEY_RSA) {
+    if (key != nullptr) {
+      EVP_PKEY_free(key);
+    }
+    throw std::runtime_error(private_key ? "invalid RSA private key PEM"
+                                         : "invalid RSA public key PEM");
+  }
+  return EvpPkeyPtr(key);
 }
 
 }  // namespace
@@ -323,6 +400,106 @@ std::string DecryptEnvelopeBase64(
     throw std::runtime_error("failed to verify encrypted envelope");
   }
   plaintext.resize(static_cast<std::size_t>(plaintext_size));
+  return std::string(plaintext.begin(), plaintext.end());
+}
+
+PublicKeyEncryptedEnvelope EncryptForRsaPublicKeyPem(
+    const std::string& plaintext,
+    const std::string& public_key_pem,
+    const std::string& aad) {
+  EnsureCrypto();
+  std::vector<unsigned char> key(32);
+  std::vector<unsigned char> nonce(12);
+  if (RAND_bytes(key.data(), static_cast<int>(key.size())) != 1 ||
+      RAND_bytes(nonce.data(), static_cast<int>(nonce.size())) != 1) {
+    throw std::runtime_error("failed to generate installation envelope key");
+  }
+  auto public_key = ReadPemKey(public_key_pem, false);
+  auto wrapped_key = WrapRsaOaepSha256(key, public_key.get(), true);
+
+  EvpCipherContextPtr context(EVP_CIPHER_CTX_new());
+  if (context == nullptr) {
+    throw std::runtime_error("failed to allocate AES-GCM context");
+  }
+  std::vector<unsigned char> ciphertext(plaintext.size() + 16);
+  std::vector<unsigned char> tag(16);
+  int aad_written = 0;
+  int written = 0;
+  int tail = 0;
+  const bool ok =
+      EVP_EncryptInit_ex(context.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
+      EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_SET_IVLEN,
+                          static_cast<int>(nonce.size()), nullptr) == 1 &&
+      EVP_EncryptInit_ex(context.get(), nullptr, nullptr, key.data(), nonce.data()) == 1 &&
+      EVP_EncryptUpdate(context.get(), nullptr, &aad_written, DataOrNull(aad),
+                        static_cast<int>(aad.size())) == 1 &&
+      EVP_EncryptUpdate(
+          context.get(), ciphertext.data(), &written,
+          reinterpret_cast<const unsigned char*>(plaintext.data()),
+          static_cast<int>(plaintext.size())) == 1 &&
+      EVP_EncryptFinal_ex(context.get(), ciphertext.data() + written, &tail) == 1 &&
+      EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_GET_TAG,
+                          static_cast<int>(tag.size()), tag.data()) == 1;
+  sodium_memzero(key.data(), key.size());
+  if (!ok) {
+    throw std::runtime_error("failed to encrypt installation envelope");
+  }
+  ciphertext.resize(static_cast<std::size_t>(written + tail));
+  return PublicKeyEncryptedEnvelope{
+      "rsa-oaep-sha256+a256gcm",
+      EncodeBase64(wrapped_key.data(), wrapped_key.size()),
+      EncodeBase64(nonce.data(), nonce.size()),
+      EncodeBase64(ciphertext.data(), ciphertext.size()),
+      EncodeBase64(tag.data(), tag.size()),
+  };
+}
+
+std::string DecryptWithRsaPrivateKeyPem(
+    const PublicKeyEncryptedEnvelope& envelope,
+    const std::string& private_key_pem,
+    const std::string& aad) {
+  EnsureCrypto();
+  if (envelope.algorithm != "rsa-oaep-sha256+a256gcm") {
+    throw std::runtime_error("unsupported installation envelope algorithm");
+  }
+  auto wrapped_key = DecodeBase64(envelope.wrapped_key_base64, "wrapped key");
+  auto nonce = DecodeBase64(envelope.nonce_base64, "AES-GCM nonce");
+  auto ciphertext = DecodeBase64(envelope.ciphertext_base64, "AES-GCM ciphertext");
+  auto tag = DecodeBase64(envelope.tag_base64, "AES-GCM tag");
+  auto private_key = ReadPemKey(private_key_pem, true);
+  auto key = WrapRsaOaepSha256(wrapped_key, private_key.get(), false);
+  if (key.size() != 32 || nonce.size() != 12 || tag.size() != 16) {
+    sodium_memzero(key.data(), key.size());
+    throw std::runtime_error("invalid installation envelope dimensions");
+  }
+  EvpCipherContextPtr context(EVP_CIPHER_CTX_new());
+  if (context == nullptr) {
+    sodium_memzero(key.data(), key.size());
+    throw std::runtime_error("failed to allocate AES-GCM context");
+  }
+  std::vector<unsigned char> plaintext(ciphertext.size());
+  int aad_written = 0;
+  int written = 0;
+  int tail = 0;
+  const bool initialized =
+      EVP_DecryptInit_ex(context.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
+      EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_SET_IVLEN,
+                          static_cast<int>(nonce.size()), nullptr) == 1 &&
+      EVP_DecryptInit_ex(context.get(), nullptr, nullptr, key.data(), nonce.data()) == 1 &&
+      EVP_DecryptUpdate(context.get(), nullptr, &aad_written, DataOrNull(aad),
+                        static_cast<int>(aad.size())) == 1 &&
+      EVP_DecryptUpdate(context.get(), plaintext.data(), &written, ciphertext.data(),
+                        static_cast<int>(ciphertext.size())) == 1 &&
+      EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_GCM_SET_TAG,
+                          static_cast<int>(tag.size()), tag.data()) == 1;
+  const bool verified =
+      initialized &&
+      EVP_DecryptFinal_ex(context.get(), plaintext.data() + written, &tail) == 1;
+  sodium_memzero(key.data(), key.size());
+  if (!verified) {
+    throw std::runtime_error("failed to verify installation envelope");
+  }
+  plaintext.resize(static_cast<std::size_t>(written + tail));
   return std::string(plaintext.begin(), plaintext.end());
 }
 

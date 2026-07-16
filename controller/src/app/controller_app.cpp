@@ -8,10 +8,113 @@
 #include "naim/state/sqlite_store.h"
 
 #include <nlohmann/json.hpp>
+#include <ranges>
 #include <set>
 #include <sstream>
 
 namespace naim::controller {
+
+namespace {
+
+using nlohmann::json;
+
+std::string ReadRequiredFile(const std::filesystem::path &path) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input.is_open())
+    throw std::runtime_error("failed to read file '" + path.string() + "'");
+  std::ostringstream buffer;
+  buffer << input.rdbuf();
+  return buffer.str();
+}
+
+bool ValidServiceAccountName(std::string_view value) {
+  return !value.empty() && value.size() <= 128 &&
+         std::ranges::all_of(value, [](unsigned char item) {
+           return std::isalnum(item) || item == '.' || item == '_' ||
+                  item == ':' || item == '-';
+         });
+}
+
+const std::set<std::string> &ServiceAccountScopes() {
+  static const std::set<std::string> allowed{
+      "controller:read",        "model-library:write", "planes:write",
+      "service-accounts:write", "hostd:write",         "knowledge:write",
+      "skills:write",           "plane:access",
+      "installation:reconcile"};
+  return allowed;
+}
+
+json NormalizeInstallationAccounts(const json &value) {
+  if (!value.is_array() || value.empty() || value.size() > 16)
+    throw std::runtime_error(
+        "accounts manifest must contain between 1 and 16 entries");
+  std::set<std::string> names;
+  json normalized = json::array();
+  for (const auto &entry : value) {
+    if (!entry.is_object())
+      throw std::runtime_error("accounts manifest entries must be objects");
+    const auto name = entry.value("name", "");
+    const auto plane_name = entry.value("plane_name", "");
+    if (!ValidServiceAccountName(name) || !names.insert(name).second)
+      throw std::runtime_error(
+          "account names must be valid and unique in the manifest");
+    const auto scopes = entry.value("scopes", json::array());
+    if (!scopes.is_array() || scopes.empty())
+      throw std::runtime_error("each account must define at least one scope");
+    std::set<std::string> unique_scopes;
+    for (const auto &scope : scopes) {
+      if (!scope.is_string() ||
+          !ServiceAccountScopes().contains(scope.get<std::string>()))
+        throw std::runtime_error(
+            "accounts manifest contains an unsupported scope");
+      unique_scopes.insert(scope.get<std::string>());
+    }
+    normalized.push_back(
+        {{"name", name},
+         {"plane_name", plane_name},
+         {"scopes", unique_scopes},
+         {"expires_at",
+          entry.value("expires_at",
+                      ControllerTimeSupport::SqlTimestampAfterSeconds(
+                          90 * 24 * 60 * 60))}});
+  }
+  return normalized;
+}
+
+void WriteOwnerOnlyFile(const std::filesystem::path &path,
+                        const std::string &content) {
+  if (std::filesystem::exists(path))
+    throw std::runtime_error("refusing to overwrite output file '" +
+                             path.string() + "'");
+  if (!path.parent_path().empty())
+    std::filesystem::create_directories(path.parent_path());
+  const auto temporary = path.string() + ".tmp-" +
+                         naim::ComputeSha256Hex(naim::RandomTokenBase64(16))
+                             .substr(0, 12);
+  try {
+    std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
+    if (!output.is_open())
+      throw std::runtime_error("failed to create output file '" + temporary +
+                               "'");
+    std::filesystem::permissions(
+        temporary,
+        std::filesystem::perms::owner_read |
+            std::filesystem::perms::owner_write,
+        std::filesystem::perm_options::replace);
+    output << content << '\n';
+    output.close();
+    if (!output)
+      throw std::runtime_error("failed to write output file '" + temporary +
+                               "'");
+    std::filesystem::rename(temporary, path);
+  } catch (...) {
+    std::error_code ignored;
+    std::filesystem::remove(temporary, ignored);
+    throw;
+  }
+}
+
+} // namespace
 
 ControllerApp::ControllerApp(int argc, char **argv) : cli_(argc, argv) {}
 
@@ -24,6 +127,82 @@ int ControllerApp::Run() {
   const std::string &command = cli_.command();
   try {
     const auto db_arg = cli_.db();
+    if (command == "issue-installation-grant") {
+      const auto plan_fingerprint = cli_.plan_fingerprint();
+      const auto node_public_key_file = cli_.node_public_key_file();
+      const auto accounts_file = cli_.accounts_file();
+      const auto output_file = cli_.output_file();
+      if (!plan_fingerprint.has_value() || !node_public_key_file.has_value() ||
+          !accounts_file.has_value() || !output_file.has_value())
+        throw std::runtime_error(
+            "--plan-fingerprint, --node-public-key, --accounts, and --output "
+            "are required");
+      if (plan_fingerprint->size() != 64 ||
+          !std::ranges::all_of(*plan_fingerprint, [](unsigned char item) {
+            return std::isdigit(item) || (item >= 'a' && item <= 'f');
+          }))
+        throw std::runtime_error(
+            "--plan-fingerprint must be a lowercase SHA-256 hex digest");
+      const int expires_in = cli_.expires_in().value_or(3600);
+      if (expires_in < 300 || expires_in > 3600)
+        throw std::runtime_error("--expires-in must be between 300 and 3600");
+      const auto public_key_pem = ReadRequiredFile(*node_public_key_file);
+      const auto accounts = NormalizeInstallationAccounts(
+          json::parse(ReadRequiredFile(*accounts_file)));
+      (void)naim::EncryptForRsaPublicKeyPem(
+          "{}", public_key_pem, "naim-installation-grant-validation");
+
+      const auto token =
+          "naim_ig_" + naim::ComputeSha256Hex(naim::RandomTokenBase64(48));
+      naim::InstallationGrantRecord grant;
+      grant.id = "ig-" + naim::ComputeSha256Hex(token).substr(0, 24);
+      grant.token_hash = naim::ComputeSha256Hex(token);
+      grant.plan_fingerprint = *plan_fingerprint;
+      grant.node_public_key_pem = public_key_pem;
+      grant.node_key_fingerprint = naim::ComputeSha256Hex(public_key_pem);
+      grant.account_manifest_json = accounts.dump();
+      grant.expires_at =
+          ControllerTimeSupport::SqlTimestampAfterSeconds(expires_in);
+      const auto db_path = ResolveDbPath(db_arg);
+      naim::ControllerStore store(db_path);
+      store.Initialize();
+      store.InsertInstallationGrant(grant);
+      store.InsertAuthAuditEvent(
+          {0,
+           "installation_grant.create",
+           "success",
+           0,
+           grant.id,
+           "local-cli",
+           json{{"plan_fingerprint", grant.plan_fingerprint},
+                {"node_key_fingerprint", grant.node_key_fingerprint}}
+               .dump(),
+           ""});
+      const auto payload =
+          json{{"schema", "naim.installation-grant.v1"},
+               {"id", grant.id},
+               {"plan_fingerprint", grant.plan_fingerprint},
+               {"node_key_fingerprint", grant.node_key_fingerprint},
+               {"accounts", accounts},
+               {"expires_at", ControllerTimeSupport::FormatApiUtcTimestamp(
+                                  grant.expires_at)},
+               {"token", token},
+               {"token_visible_once", true}};
+      try {
+        WriteOwnerOnlyFile(*output_file, payload.dump(2));
+      } catch (...) {
+        (void)store.RevokeInstallationGrant(
+            grant.id, ControllerTimeSupport::UtcNowSqlTimestamp());
+        throw;
+      }
+      std::cout << json{{"id", grant.id},
+                        {"output", *output_file},
+                        {"expires_at", payload.at("expires_at")},
+                        {"status", "created"}}
+                       .dump()
+                << '\n';
+      return 0;
+    }
     if (command == "issue-service-account") {
       const auto name = cli_.name();
       const auto scopes_text = cli_.scopes();
@@ -36,15 +215,11 @@ int ControllerApp::Run() {
           }))
         throw std::runtime_error(
             "service-account name contains unsupported characters");
-      static const std::set<std::string> allowed{
-          "controller:read",        "model-library:write", "planes:write",
-          "service-accounts:write", "hostd:write",         "knowledge:write",
-          "skills:write",           "plane:access"};
       nlohmann::json scopes = nlohmann::json::array();
       std::istringstream input(*scopes_text);
       std::string scope;
       while (std::getline(input, scope, ',')) {
-        if (!allowed.contains(scope))
+        if (!ServiceAccountScopes().contains(scope))
           throw std::runtime_error("unsupported service-account scope: " +
                                    scope);
         scopes.push_back(scope);

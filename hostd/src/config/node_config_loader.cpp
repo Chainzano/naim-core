@@ -79,6 +79,8 @@ NaimNodeConfig LoadGeneratedTomlConfig(const std::filesystem::path& config_path)
       config.controller_url = value;
     } else if (key == "onboarding_key") {
       config.onboarding_key = value;
+    } else if (key == "onboarding_key_file") {
+      config.onboarding_key_file = value;
     } else if (key == "storage_root") {
       config.storage_root = value;
     } else if (key == "runtime_root") {
@@ -190,6 +192,11 @@ NaimNodeConfig NodeConfigLoader::Load(
     }
     if (hostd.contains("onboarding_key") && hostd.at("onboarding_key").is_string()) {
       config.onboarding_key = hostd.at("onboarding_key").get<std::string>();
+    }
+    if (hostd.contains("onboarding_key_file") &&
+        hostd.at("onboarding_key_file").is_string()) {
+      config.onboarding_key_file =
+          hostd.at("onboarding_key_file").get<std::string>();
     }
     if (hostd.contains("runtime_root") && hostd.at("runtime_root").is_string()) {
       config.runtime_root = hostd.at("runtime_root").get<std::string>();

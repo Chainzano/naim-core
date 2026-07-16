@@ -584,6 +584,210 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
       "ensured service account should authenticate with its replacement token");
 }
 
+void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
+  auto temp = MakeTempDir("naim-installation-grant-tests");
+  const auto db_path = temp.path / "controller.sqlite";
+  const auto private_key_path = temp.path / "installation-private.pem";
+  const auto public_key_path = temp.path / "installation-public.pem";
+  RunShellOrThrow(
+      "openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out '" +
+          private_key_path.string() + "' >/dev/null 2>/dev/null",
+      "failed to generate installation RSA private key");
+  RunShellOrThrow("openssl pkey -in '" + private_key_path.string() +
+                      "' -pubout -out '" + public_key_path.string() +
+                      "' >/dev/null 2>/dev/null",
+                  "failed to derive installation RSA public key");
+
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  const auto admin =
+      store.CreateBootstrapAdmin("admin", naim::HashPassword("secret"));
+  AuthSupportService auth_support;
+  AuthHttpService service{AuthHttpSupport(auth_support)};
+  const auto admin_token =
+      auth_support.CreateControllerSession(store, admin.id, "web");
+  const std::string fingerprint(64, 'a');
+  const json accounts = json::array(
+      {{{"name", "sentinel-bootstrap"},
+        {"scopes", json::array({"installation:reconcile"})}},
+       {{"name", "sentinel-deployer"},
+        {"scopes", json::array({"controller:read", "model-library:write",
+                                 "planes:write", "hostd:write",
+                                 "skills:write"})}},
+       {{"name", "sentinel-runtime"},
+        {"plane_name", "sentinel-analysis"},
+        {"scopes", json::array({"plane:access"})}},
+       {{"name", "sentinel-brain"},
+        {"plane_name", "sentinel-analysis"},
+        {"scopes", json::array({"plane:access", "knowledge:write"})}}});
+
+  HttpRequest create;
+  create.method = "POST";
+  create.path = "/api/v1/auth/installation-grants";
+  create.remote_address = "127.0.0.1";
+  create.headers["x-naim-session-token"] = admin_token;
+  create.body = json{{"plan_fingerprint", fingerprint},
+                     {"node_public_key_pem", ReadFile(public_key_path)},
+                     {"expires_in_seconds", 3600},
+                     {"accounts", accounts}}
+                    .dump();
+  const auto created_response = service.HandleRequest(db_path.string(), create);
+  Expect(created_response.has_value() && created_response->status_code == 201,
+         "installation grant creation should succeed");
+  const auto created = json::parse(created_response->body);
+  const auto grant_id = created.at("id").get<std::string>();
+  const auto grant_token = created.at("token").get<std::string>();
+  Expect(grant_token.rfind("naim_ig_", 0) == 0 &&
+             created.value("token_visible_once", false),
+         "installation grant token should be returned exactly at creation");
+  const auto stored_grant = store.LoadInstallationGrantById(grant_id);
+  Expect(stored_grant.has_value() &&
+             stored_grant->token_hash == naim::ComputeSha256Hex(grant_token) &&
+             stored_grant->token_hash != grant_token,
+         "only the installation grant token hash should be persisted");
+
+  HttpRequest mismatched_exchange;
+  mismatched_exchange.method = "POST";
+  mismatched_exchange.path = "/api/v1/auth/installation-grants/exchange";
+  mismatched_exchange.headers["authorization"] = "Bearer " + grant_token;
+  mismatched_exchange.body =
+      json{{"plan_fingerprint", std::string(64, 'b')},
+           {"exchange_id", "exchange-1"}}
+          .dump();
+  const auto mismatch =
+      service.HandleRequest(db_path.string(), mismatched_exchange);
+  Expect(mismatch.has_value() && mismatch->status_code == 409,
+         "installation exchange should reject a different plan fingerprint");
+
+  HttpRequest exchange = mismatched_exchange;
+  exchange.remote_address = "10.87.0.2";
+  exchange.body = json{{"plan_fingerprint", fingerprint},
+                       {"exchange_id", "exchange-1"}}
+                      .dump();
+  const auto exchange_response =
+      service.HandleRequest(db_path.string(), exchange);
+  Expect(exchange_response.has_value() && exchange_response->status_code == 200,
+         "installation grant exchange should succeed");
+  const auto exchanged = json::parse(exchange_response->body);
+  Expect(!exchange_response->body.contains("naim_sa_"),
+         "service tokens must not appear outside the encrypted envelope");
+  const auto envelope_json = exchanged.at("envelope");
+  const naim::PublicKeyEncryptedEnvelope envelope{
+      envelope_json.at("algorithm").get<std::string>(),
+      envelope_json.at("wrapped_key").get<std::string>(),
+      envelope_json.at("nonce").get<std::string>(),
+      envelope_json.at("ciphertext").get<std::string>(),
+      envelope_json.at("tag").get<std::string>(),
+  };
+  const auto credentials = json::parse(naim::DecryptWithRsaPrivateKeyPem(
+      envelope, ReadFile(private_key_path),
+      exchanged.at("aad").get<std::string>()));
+  Expect(credentials.at("schema") == "naim.installation-credentials.v1" &&
+             credentials.at("grant_id") == grant_id &&
+             credentials.at("plan_fingerprint") == fingerprint &&
+             credentials.at("accounts").size() == 4,
+         "decrypted installation credentials should preserve grant binding");
+  for (const auto &account : credentials.at("accounts")) {
+    Expect(account.at("token").get<std::string>().rfind("naim_sa_", 0) == 0,
+           "each reconciled account should include a service token");
+  }
+  const auto deployer = store.LoadServiceAccountByName("sentinel-deployer");
+  const auto deployer_scopes =
+      deployer.has_value() ? json::parse(deployer->scopes_json) : json::array();
+  Expect(deployer.has_value() &&
+             std::find(deployer_scopes.begin(), deployer_scopes.end(),
+                       "service-accounts:write") == deployer_scopes.end(),
+         "deployer account must not receive service-account administration");
+
+  const auto retry = service.HandleRequest(db_path.string(), exchange);
+  Expect(retry.has_value() && retry->status_code == 200 &&
+             retry->body == exchange_response->body,
+         "retrying the same exchange id should return the durable envelope");
+  HttpRequest conflicting_exchange = exchange;
+  conflicting_exchange.body = json{{"plan_fingerprint", fingerprint},
+                                   {"exchange_id", "exchange-2"}}
+                                  .dump();
+  const auto conflict =
+      service.HandleRequest(db_path.string(), conflicting_exchange);
+  Expect(conflict.has_value() && conflict->status_code == 409,
+         "a grant must reject a second exchange identity");
+
+  HttpRequest acknowledge;
+  acknowledge.method = "POST";
+  acknowledge.path =
+      "/api/v1/auth/installation-grants/" + grant_id + "/ack";
+  acknowledge.headers["authorization"] = "Bearer " + grant_token;
+  acknowledge.body =
+      json{{"receipt", credentials.at("receipt").get<std::string>()}}.dump();
+  const auto acknowledged =
+      service.HandleRequest(db_path.string(), acknowledge);
+  Expect(acknowledged.has_value() && acknowledged->status_code == 200,
+         "installation receipt acknowledgement should succeed");
+  const auto terminal_grant = store.LoadInstallationGrantById(grant_id);
+  Expect(terminal_grant.has_value() &&
+             !terminal_grant->acknowledged_at.empty() &&
+             terminal_grant->response_envelope_json.empty(),
+         "acknowledgement should erase the durable credential envelope");
+  const auto bootstrap =
+      store.LoadServiceAccountByName("sentinel-bootstrap");
+  Expect(bootstrap.has_value() && !bootstrap->revoked_at.empty(),
+         "acknowledgement should revoke the temporary bootstrap account");
+  const auto exchange_after_ack =
+      service.HandleRequest(db_path.string(), exchange);
+  Expect(exchange_after_ack.has_value() && exchange_after_ack->status_code == 403,
+         "acknowledged grant should no longer be exchangeable");
+
+  HttpRequest audit;
+  audit.method = "GET";
+  audit.path = "/api/v1/auth/installation-grants/audit";
+  audit.headers["x-naim-session-token"] = admin_token;
+  const auto audit_response = service.HandleRequest(db_path.string(), audit);
+  Expect(audit_response.has_value() && audit_response->status_code == 200 &&
+             json::parse(audit_response->body).at("items").size() >= 3,
+         "installation grant lifecycle should be visible in the audit API");
+
+  HttpRequest create_revocable = create;
+  create_revocable.body = json{{"plan_fingerprint", std::string(64, 'c')},
+                               {"node_public_key_pem", ReadFile(public_key_path)},
+                               {"expires_in_seconds", 3600},
+                               {"accounts", accounts}}
+                              .dump();
+  const auto revocable_response =
+      service.HandleRequest(db_path.string(), create_revocable);
+  const auto revocable = json::parse(revocable_response->body);
+  HttpRequest revoke;
+  revoke.method = "DELETE";
+  revoke.path = "/api/v1/auth/installation-grants/" +
+                revocable.at("id").get<std::string>();
+  revoke.headers["x-naim-session-token"] = admin_token;
+  const auto revoked = service.HandleRequest(db_path.string(), revoke);
+  Expect(revoked.has_value() && revoked->status_code == 200,
+         "an administrator should be able to revoke an unused grant");
+
+  naim::InstallationGrantRecord expired;
+  expired.id = "ig-expired";
+  expired.token_hash = naim::ComputeSha256Hex("expired-token");
+  expired.plan_fingerprint = std::string(64, 'd');
+  expired.node_public_key_pem = ReadFile(public_key_path);
+  expired.node_key_fingerprint =
+      naim::ComputeSha256Hex(expired.node_public_key_pem);
+  expired.account_manifest_json = accounts.dump();
+  expired.expires_at = "2000-01-01 00:00:00";
+  store.InsertInstallationGrant(expired);
+  HttpRequest expired_exchange = exchange;
+  expired_exchange.headers["authorization"] = "Bearer expired-token";
+  expired_exchange.body =
+      json{{"plan_fingerprint", expired.plan_fingerprint},
+           {"exchange_id", "expired-exchange"}}
+          .dump();
+  const auto expired_response =
+      service.HandleRequest(db_path.string(), expired_exchange);
+  Expect(expired_response.has_value() && expired_response->status_code == 403,
+         "expired installation grants must fail closed");
+
+  std::cout << "ok: installation-grant-encrypted-lifecycle" << '\n';
+}
+
 } // namespace
 
 int auth_http_service_tests() {
@@ -591,6 +795,7 @@ int auth_http_service_tests() {
   TestUserStorageAdminApiAndSecuredChallengeGuards();
   TestPlaneServiceSessionIsScopedAndAccepted();
   TestServiceAccountsAreHashedScopedAndRotatable();
+  TestInstallationGrantExchangeIsBoundEncryptedAndAudited();
   std::cout << "auth_http_service_tests passed" << '\n';
   return 0;
 }

@@ -186,6 +186,7 @@ void HostdAssignmentService::ApplyNextAssignment(
     const std::optional<std::string>& host_private_key_path,
     const std::optional<std::string>& controller_fingerprint,
     const std::optional<std::string>& onboarding_key,
+    const std::optional<std::string>& onboarding_key_file,
     const std::optional<std::string>& hostd_compose_file,
     const std::string& node_name,
     const std::string& storage_root,
@@ -204,6 +205,7 @@ void HostdAssignmentService::ApplyNextAssignment(
       host_private_key_path,
       controller_fingerprint,
       onboarding_key,
+      onboarding_key_file,
       node_name,
       storage_root);
   const auto assignment = backend->ClaimNextHostAssignment(node_name);

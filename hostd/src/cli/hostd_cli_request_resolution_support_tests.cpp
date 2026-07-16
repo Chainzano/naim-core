@@ -1,3 +1,5 @@
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -235,6 +237,37 @@ int hostd_cli_request_resolution_support_tests() {
       request.common.storage_root == "/tmp/naim-storage-override",
       "explicit storage root should override node config");
     std::cout << "ok: hostd-cli-request-resolution-storage-root-override\n";
+  }
+
+  {
+    namespace fs = std::filesystem;
+    const auto secret_path =
+        fs::temp_directory_path() / "naim-hostd-cli-onboarding-key-test";
+    {
+      std::ofstream output(secret_path);
+      output << "file-token\n";
+    }
+    char command[] = "apply-next-assignment";
+    char onboarding_flag[] = "--onboarding-key-file";
+    auto secret_path_text = secret_path.string();
+    char* argv[] = {
+      command,
+      command,
+      onboarding_flag,
+      secret_path_text.data(),
+    };
+    const naim::hostd::HostdCommandLine command_line(4, argv);
+    const auto request = support.ResolveAssignmentRequest(
+        command_line, node_config, "file-configured-node");
+    Expect(request.onboarding_key.has_value() &&
+               *request.onboarding_key == "file-token" &&
+               request.onboarding_key_file.has_value() &&
+               *request.onboarding_key_file == secret_path.string(),
+           "onboarding key file should be resolved without exposing the secret "
+           "in argv");
+    std::error_code cleanup_error;
+    fs::remove(secret_path, cleanup_error);
+    std::cout << "ok: hostd-cli-request-resolution-onboarding-key-file\n";
   }
 
   return 0;

@@ -15,11 +15,11 @@ void HostdCommandLine::PrintUsage(std::ostream& out) const {
       << "  naim-hostd show-state-ops --node <node-name> [--db <path>] [--artifacts-root <path>] [--runtime-root <path>] [--state-root <path>] [--config <path>]\n"
       << "  naim-hostd show-local-state --node <node-name> [--state-root <path>]\n"
       << "  naim-hostd show-runtime-status --node <node-name> [--state-root <path>]\n"
-      << "  naim-hostd report-observed-state --node <node-name> [--db <path> | --controller <url>] [--host-private-key <path>] [--controller-fingerprint <sha256>] [--onboarding-key <token>] [--storage-root <path>] [--state-root <path>]\n"
-      << "  naim-hostd report-telemetry --node <node-name> [--db <path> | --controller <url>] [--host-private-key <path>] [--controller-fingerprint <sha256>] [--onboarding-key <token>] [--storage-root <path>] [--state-root <path>] [--watch diagnostic] [--interval-ms <ms>] [--ttl-ms <ms>]\n"
+      << "  naim-hostd report-observed-state --node <node-name> [--db <path> | --controller <url>] [--host-private-key <path>] [--controller-fingerprint <sha256>] [--onboarding-key-file <path>] [--storage-root <path>] [--state-root <path>]\n"
+      << "  naim-hostd report-telemetry --node <node-name> [--db <path> | --controller <url>] [--host-private-key <path>] [--controller-fingerprint <sha256>] [--onboarding-key-file <path>] [--storage-root <path>] [--state-root <path>] [--watch diagnostic] [--interval-ms <ms>] [--ttl-ms <ms>]\n"
       << "  naim-hostd apply-state-ops --node <node-name> [--db <path>] [--artifacts-root <path>] [--storage-root <path>] [--runtime-root <path>] [--state-root <path>] [--compose-mode skip|exec] [--config <path>]\n"
       << "  naim-hostd adopt-state-ops --node <node-name> [--db <path>] [--artifacts-root <path>] [--storage-root <path>] [--runtime-root <path>] [--state-root <path>] [--config <path>]\n"
-      << "  naim-hostd apply-next-assignment --node <node-name> [--db <path> | --controller <url>] [--host-private-key <path>] [--controller-fingerprint <sha256>] [--onboarding-key <token>] [--storage-root <path>] [--runtime-root <path>] [--state-root <path>] [--compose-mode skip|exec] [--config <path>]\n";
+      << "  naim-hostd apply-next-assignment --node <node-name> [--db <path> | --controller <url>] [--host-private-key <path>] [--controller-fingerprint <sha256>] [--onboarding-key-file <path>] [--storage-root <path>] [--runtime-root <path>] [--state-root <path>] [--compose-mode skip|exec] [--config <path>]\n";
 }
 
 bool HostdCommandLine::HasCommand() const {
@@ -72,6 +72,10 @@ std::optional<std::string> HostdCommandLine::controller_fingerprint() const {
 
 std::optional<std::string> HostdCommandLine::onboarding_key() const {
   return FindOptionValue("--onboarding-key");
+}
+
+std::optional<std::string> HostdCommandLine::onboarding_key_file() const {
+  return FindOptionValue("--onboarding-key-file");
 }
 
 std::optional<std::string> HostdCommandLine::config_path() const {

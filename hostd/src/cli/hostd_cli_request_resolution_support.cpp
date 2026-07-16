@@ -1,5 +1,29 @@
 #include "cli/hostd_cli_request_resolution_support.h"
 
+#include <cctype>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+
+namespace {
+
+std::optional<std::string> ReadSecretFile(const std::string& path) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input.is_open())
+    return std::nullopt;
+  std::ostringstream buffer;
+  buffer << input.rdbuf();
+  auto value = buffer.str();
+  while (!value.empty() &&
+         std::isspace(static_cast<unsigned char>(value.back())) != 0)
+    value.pop_back();
+  if (value.empty())
+    throw std::runtime_error("onboarding key file is empty: '" + path + "'");
+  return value;
+}
+
+}  // namespace
+
 namespace naim::hostd {
 
 HostdCliNodeStateRequest HostdCliRequestResolutionSupport::ResolveNodeStateRequest(
@@ -63,9 +87,18 @@ HostdCliAssignmentRequest HostdCliRequestResolutionSupport::ResolveAssignmentReq
       command_line.controller_fingerprint().has_value()
           ? command_line.controller_fingerprint()
           : node_config.controller_fingerprint;
-  request.onboarding_key =
-      command_line.onboarding_key().has_value() ? command_line.onboarding_key()
-                                                : node_config.onboarding_key;
+  request.onboarding_key_file = command_line.onboarding_key_file().has_value()
+                                    ? command_line.onboarding_key_file()
+                                    : node_config.onboarding_key_file;
+  if (command_line.onboarding_key().has_value()) {
+    request.onboarding_key = command_line.onboarding_key();
+  } else if (request.onboarding_key_file.has_value()) {
+    request.onboarding_key = ReadSecretFile(*request.onboarding_key_file);
+    if (!request.onboarding_key.has_value())
+      request.onboarding_key_file.reset();
+  } else {
+    request.onboarding_key = node_config.onboarding_key;
+  }
   request.hostd_compose_file = node_config.hostd_compose_file;
   request.compose_mode = command_line.ResolveComposeMode(
       command_line.compose_mode_raw().has_value()

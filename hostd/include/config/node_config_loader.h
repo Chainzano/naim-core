@@ -18,6 +18,7 @@ struct NaimNodeConfig {
   std::optional<std::string> host_private_key;
   std::optional<std::string> controller_fingerprint;
   std::optional<std::string> onboarding_key;
+  std::optional<std::string> onboarding_key_file;
 };
 
 class NodeConfigLoader {

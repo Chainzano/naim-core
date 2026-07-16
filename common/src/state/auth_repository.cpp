@@ -2,6 +2,7 @@
 
 #include "naim/state/sqlite_statement.h"
 
+#include <algorithm>
 #include <stdexcept>
 
 namespace naim {
@@ -559,6 +560,189 @@ bool AuthRepository::TouchServiceAccount(const std::string &id,
   return sqlite3_changes(db_) > 0;
 }
 
+void AuthRepository::InsertInstallationGrant(
+    const InstallationGrantRecord &grant) {
+  Statement statement(
+      db_,
+      "INSERT INTO installation_grants("
+      "id,token_hash,plan_fingerprint,node_public_key_pem,"
+      "node_key_fingerprint,account_manifest_json,expires_at,"
+      "created_by_user_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8);");
+  statement.BindText(1, grant.id);
+  statement.BindText(2, grant.token_hash);
+  statement.BindText(3, grant.plan_fingerprint);
+  statement.BindText(4, grant.node_public_key_pem);
+  statement.BindText(5, grant.node_key_fingerprint);
+  statement.BindText(6, grant.account_manifest_json);
+  statement.BindText(7, grant.expires_at);
+  statement.BindOptionalInt(
+      8, grant.created_by_user_id > 0
+             ? std::optional(grant.created_by_user_id)
+             : std::nullopt);
+  statement.StepDone();
+}
+
+std::optional<InstallationGrantRecord>
+AuthRepository::LoadActiveInstallationGrantByTokenHash(
+    const std::string &token_hash) const {
+  Statement statement(
+      db_,
+      "SELECT id,token_hash,plan_fingerprint,node_public_key_pem,"
+      "node_key_fingerprint,account_manifest_json,expires_at,"
+      "created_by_user_id,exchange_id,response_envelope_json,receipt_hash,"
+      "created_at,exchanged_at,acknowledged_at,revoked_at "
+      "FROM installation_grants WHERE token_hash=?1 AND revoked_at='' "
+      "AND acknowledged_at='' AND datetime(expires_at)>=CURRENT_TIMESTAMP;");
+  statement.BindText(1, token_hash);
+  return statement.StepRow()
+             ? std::optional(ReadInstallationGrant(statement.raw()))
+             : std::nullopt;
+}
+
+std::optional<InstallationGrantRecord>
+AuthRepository::LoadInstallationGrantById(const std::string &id) const {
+  Statement statement(
+      db_,
+      "SELECT id,token_hash,plan_fingerprint,node_public_key_pem,"
+      "node_key_fingerprint,account_manifest_json,expires_at,"
+      "created_by_user_id,exchange_id,response_envelope_json,receipt_hash,"
+      "created_at,exchanged_at,acknowledged_at,revoked_at "
+      "FROM installation_grants WHERE id=?1;");
+  statement.BindText(1, id);
+  return statement.StepRow()
+             ? std::optional(ReadInstallationGrant(statement.raw()))
+             : std::nullopt;
+}
+
+std::vector<InstallationGrantRecord>
+AuthRepository::LoadInstallationGrants(bool include_terminal) const {
+  Statement statement(
+      db_,
+      "SELECT id,token_hash,plan_fingerprint,node_public_key_pem,"
+      "node_key_fingerprint,account_manifest_json,expires_at,"
+      "created_by_user_id,exchange_id,response_envelope_json,receipt_hash,"
+      "created_at,exchanged_at,acknowledged_at,revoked_at "
+      "FROM installation_grants " +
+          std::string(include_terminal
+                          ? ""
+                          : "WHERE revoked_at='' AND acknowledged_at='' AND "
+                            "datetime(expires_at)>=CURRENT_TIMESTAMP ") +
+          "ORDER BY created_at DESC,id DESC;");
+  std::vector<InstallationGrantRecord> grants;
+  while (statement.StepRow())
+    grants.push_back(ReadInstallationGrant(statement.raw()));
+  return grants;
+}
+
+bool AuthRepository::CompleteInstallationGrantExchange(
+    const std::string &id, const std::string &exchange_id,
+    const std::string &response_envelope_json,
+    const std::string &receipt_hash, const std::string &exchanged_at,
+    const std::vector<ServiceAccountRecord> &accounts) {
+  Exec(db_, "BEGIN IMMEDIATE;");
+  try {
+    Statement grant(
+        db_,
+        "SELECT exchange_id FROM installation_grants WHERE id=?1 AND "
+        "revoked_at='' AND acknowledged_at='' AND "
+        "datetime(expires_at)>=CURRENT_TIMESTAMP;");
+    grant.BindText(1, id);
+    if (!grant.StepRow() || !ToColumnText(grant.raw(), 0).empty()) {
+      Exec(db_, "ROLLBACK;");
+      return false;
+    }
+    for (const auto &account : accounts)
+      UpsertServiceAccount(account);
+    Statement update(
+        db_,
+        "UPDATE installation_grants SET exchange_id=?2,"
+        "response_envelope_json=?3,receipt_hash=?4,exchanged_at=?5 "
+        "WHERE id=?1 AND exchange_id='';");
+    update.BindText(1, id);
+    update.BindText(2, exchange_id);
+    update.BindText(3, response_envelope_json);
+    update.BindText(4, receipt_hash);
+    update.BindText(5, exchanged_at);
+    update.StepDone();
+    if (sqlite3_changes(db_) == 0) {
+      Exec(db_, "ROLLBACK;");
+      return false;
+    }
+    Exec(db_, "COMMIT;");
+    return true;
+  } catch (...) {
+    try {
+      Exec(db_, "ROLLBACK;");
+    } catch (...) {
+    }
+    throw;
+  }
+}
+
+bool AuthRepository::AcknowledgeInstallationGrant(
+    const std::string &id, const std::string &receipt_hash,
+    const std::string &acknowledged_at) {
+  Statement statement(
+      db_,
+      "UPDATE installation_grants SET acknowledged_at=?3,"
+      "response_envelope_json='' WHERE id=?1 AND receipt_hash=?2 AND "
+      "exchange_id!='' AND acknowledged_at='' AND revoked_at='' AND "
+      "datetime(expires_at)>=CURRENT_TIMESTAMP;");
+  statement.BindText(1, id);
+  statement.BindText(2, receipt_hash);
+  statement.BindText(3, acknowledged_at);
+  statement.StepDone();
+  return sqlite3_changes(db_) > 0;
+}
+
+bool AuthRepository::RevokeInstallationGrant(
+    const std::string &id, const std::string &revoked_at) {
+  Statement statement(
+      db_,
+      "UPDATE installation_grants SET revoked_at=?2,"
+      "response_envelope_json='' WHERE id=?1 AND revoked_at='' AND "
+      "acknowledged_at='';");
+  statement.BindText(1, id);
+  statement.BindText(2, revoked_at);
+  statement.StepDone();
+  return sqlite3_changes(db_) > 0;
+}
+
+void AuthRepository::InsertAuthAuditEvent(
+    const AuthAuditEventRecord &event) {
+  Statement statement(
+      db_,
+      "INSERT INTO auth_audit_events(event_type,outcome,actor_user_id,"
+      "grant_id,remote_addr,detail_json) VALUES (?1,?2,?3,?4,?5,?6);");
+  statement.BindText(1, event.event_type);
+  statement.BindText(2, event.outcome);
+  statement.BindOptionalInt(
+      3, event.actor_user_id > 0 ? std::optional(event.actor_user_id)
+                                : std::nullopt);
+  statement.BindText(4, event.grant_id);
+  statement.BindText(5, event.remote_addr);
+  statement.BindText(6, event.detail_json);
+  statement.StepDone();
+}
+
+std::vector<AuthAuditEventRecord> AuthRepository::LoadAuthAuditEvents(
+    const std::optional<std::string> &grant_id, int limit) const {
+  const int bounded_limit = std::max(1, std::min(limit, 1000));
+  Statement statement(
+      db_,
+      "SELECT id,event_type,outcome,actor_user_id,grant_id,remote_addr,"
+      "detail_json,created_at FROM auth_audit_events " +
+          std::string(grant_id.has_value() ? "WHERE grant_id=?1 " : "") +
+          "ORDER BY created_at DESC,id DESC LIMIT " +
+          std::to_string(bounded_limit) + ";");
+  if (grant_id.has_value())
+    statement.BindText(1, *grant_id);
+  std::vector<AuthAuditEventRecord> events;
+  while (statement.StepRow())
+    events.push_back(ReadAuthAuditEvent(statement.raw()));
+  return events;
+}
+
 void AuthRepository::UpsertSecuredConnectionUser(
     const SecuredConnectionUserRecord &user) {
   Statement statement(
@@ -840,6 +1024,28 @@ AuthRepository::ReadServiceAccount(sqlite3_stmt *statement) {
       ToColumnText(statement, 6), ToColumnText(statement, 7),
       ToColumnText(statement, 8), ToColumnText(statement, 9),
       ToColumnText(statement, 10)};
+}
+
+InstallationGrantRecord
+AuthRepository::ReadInstallationGrant(sqlite3_stmt *statement) {
+  return InstallationGrantRecord{
+      ToColumnText(statement, 0),  ToColumnText(statement, 1),
+      ToColumnText(statement, 2),  ToColumnText(statement, 3),
+      ToColumnText(statement, 4),  ToColumnText(statement, 5),
+      ToColumnText(statement, 6),  sqlite3_column_int(statement, 7),
+      ToColumnText(statement, 8),  ToColumnText(statement, 9),
+      ToColumnText(statement, 10), ToColumnText(statement, 11),
+      ToColumnText(statement, 12), ToColumnText(statement, 13),
+      ToColumnText(statement, 14)};
+}
+
+AuthAuditEventRecord
+AuthRepository::ReadAuthAuditEvent(sqlite3_stmt *statement) {
+  return AuthAuditEventRecord{
+      sqlite3_column_int(statement, 0), ToColumnText(statement, 1),
+      ToColumnText(statement, 2),       sqlite3_column_int(statement, 3),
+      ToColumnText(statement, 4),       ToColumnText(statement, 5),
+      ToColumnText(statement, 6),       ToColumnText(statement, 7)};
 }
 
 SecuredConnectionUserRecord

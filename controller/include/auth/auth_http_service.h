@@ -66,6 +66,15 @@ private:
   HttpResponse HandleServiceAccountItem(const std::string &db_path,
                                         const HttpRequest &request,
                                         const std::string &account_path) const;
+  HttpResponse HandleInstallationGrants(const std::string &db_path,
+                                        const HttpRequest &request) const;
+  HttpResponse HandleInstallationGrantExchange(
+      const std::string &db_path, const HttpRequest &request) const;
+  HttpResponse HandleInstallationGrantAudit(
+      const std::string &db_path, const HttpRequest &request) const;
+  HttpResponse HandleInstallationGrantItem(
+      const std::string &db_path, const HttpRequest &request,
+      const std::string &grant_path) const;
 
   AuthHttpSupport support_;
 };

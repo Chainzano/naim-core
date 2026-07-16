@@ -533,6 +533,21 @@ int LauncherRunService::RunHostd(
                             loaded_config->hostd.onboarding_key.has_value()
                         ? *loaded_config->hostd.onboarding_key
                         : "");
+  options.onboarding_key_file =
+      command_line.FindFlagValue("--onboarding-key-file")
+          .value_or(loaded_config &&
+                            loaded_config->hostd.onboarding_key_file.has_value()
+                        ? loaded_config->hostd.onboarding_key_file->string()
+                        : "");
+  if (!options.onboarding_key_file.empty() &&
+      std::filesystem::exists(options.onboarding_key_file)) {
+    options.onboarding_key =
+        Trim(ReadTextFile(options.onboarding_key_file));
+    if (options.onboarding_key.empty())
+      throw std::runtime_error("hostd onboarding key file is empty");
+  } else if (!options.onboarding_key_file.empty()) {
+    options.onboarding_key_file.clear();
+  }
   options.node_name = command_line.FindFlagValue("--node").value_or(
       loaded_config && loaded_config->hostd.node_name.has_value()
           ? *loaded_config->hostd.node_name
@@ -572,6 +587,26 @@ int LauncherRunService::RunHostd(
               loaded_config->hostd.inventory_scan_interval_sec.has_value()
           ? *loaded_config->hostd.inventory_scan_interval_sec
           : options.inventory_scan_interval_sec);
+  if (options.onboarding_key_file.empty() &&
+      !options.onboarding_key.empty()) {
+    options.onboarding_key_file =
+        options.state_root / "secrets" / "hostd-onboarding.key";
+    std::filesystem::create_directories(
+        options.onboarding_key_file.parent_path());
+    std::ofstream output(options.onboarding_key_file,
+                         std::ios::binary | std::ios::trunc);
+    if (!output)
+      throw std::runtime_error("failed to create managed onboarding key file");
+    std::filesystem::permissions(
+        options.onboarding_key_file,
+        std::filesystem::perms::owner_read |
+            std::filesystem::perms::owner_write,
+        std::filesystem::perm_options::replace);
+    output << options.onboarding_key << '\n';
+    output.close();
+    if (!output)
+      throw std::runtime_error("failed to write managed onboarding key file");
+  }
 
   if (!(std::getenv("NAIM_SERVICE_MODE") != nullptr &&
         std::string(std::getenv("NAIM_SERVICE_MODE")) == "1") &&
@@ -604,6 +639,11 @@ int LauncherRunService::RunHostd(
     if (!options.controller_fingerprint.empty()) {
       install_args.insert(install_args.end(), {"--controller-fingerprint",
                                                options.controller_fingerprint});
+    }
+    if (!options.onboarding_key_file.empty()) {
+      install_args.insert(
+          install_args.end(),
+          {"--onboarding-key-file", options.onboarding_key_file.string()});
     }
     install_args.insert(install_args.end(), {"--node", options.node_name});
     install_args.insert(install_args.end(),
@@ -677,8 +717,10 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
         args.insert(args.end(), {"--controller-fingerprint",
                                  options.controller_fingerprint});
       }
-      if (!options.onboarding_key.empty()) {
-        args.insert(args.end(), {"--onboarding-key", options.onboarding_key});
+      if (!options.onboarding_key_file.empty() &&
+          std::filesystem::exists(options.onboarding_key_file)) {
+        args.insert(args.end(), {"--onboarding-key-file",
+                                 options.onboarding_key_file.string()});
       }
       if (!options.host_private_key_path.empty()) {
         args.insert(args.end(), {"--host-private-key",
@@ -707,8 +749,10 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
         args.insert(args.end(), {"--controller-fingerprint",
                                  options.controller_fingerprint});
       }
-      if (!options.onboarding_key.empty()) {
-        args.insert(args.end(), {"--onboarding-key", options.onboarding_key});
+      if (!options.onboarding_key_file.empty() &&
+          std::filesystem::exists(options.onboarding_key_file)) {
+        args.insert(args.end(), {"--onboarding-key-file",
+                                 options.onboarding_key_file.string()});
       }
       if (!options.host_private_key_path.empty()) {
         args.insert(args.end(), {"--host-private-key",
@@ -750,8 +794,10 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
         args.insert(args.end(), {"--controller-fingerprint",
                                  options.controller_fingerprint});
       }
-      if (!options.onboarding_key.empty()) {
-        args.insert(args.end(), {"--onboarding-key", options.onboarding_key});
+      if (!options.onboarding_key_file.empty() &&
+          std::filesystem::exists(options.onboarding_key_file)) {
+        args.insert(args.end(), {"--onboarding-key-file",
+                                 options.onboarding_key_file.string()});
       }
       if (!options.host_private_key_path.empty()) {
         args.insert(args.end(), {"--host-private-key",
@@ -929,6 +975,10 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
                 options.onboarding_key.empty()
                     ? std::nullopt
                     : std::optional<std::string>(options.onboarding_key),
+                options.onboarding_key_file.empty()
+                    ? std::nullopt
+                    : std::optional<std::string>(
+                          options.onboarding_key_file.string()),
                 options.node_name, options.storage_root);
           };
           auto backend = create_backend();

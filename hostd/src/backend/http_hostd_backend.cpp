@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <ctime>
+#include <filesystem>
 #include <stdexcept>
 #include <thread>
 
@@ -26,6 +27,7 @@ HttpHostdBackend::HttpHostdBackend(std::string controller_url,
                                    std::string private_key_base64,
                                    std::string trusted_controller_fingerprint,
                                    std::string onboarding_key,
+                                   std::string onboarding_key_file,
                                    std::string node_name,
                                    std::string storage_root,
                                    const IHttpHostdBackendSupport &support)
@@ -34,6 +36,7 @@ HttpHostdBackend::HttpHostdBackend(std::string controller_url,
       trusted_controller_fingerprint_(
           std::move(trusted_controller_fingerprint)),
       onboarding_key_(std::move(onboarding_key)),
+      onboarding_key_file_(std::move(onboarding_key_file)),
       configured_node_name_(std::move(node_name)),
       storage_root_(std::move(storage_root)), support_(support) {}
 
@@ -328,6 +331,17 @@ void HttpHostdBackend::EnsureRegistered(const std::string &node_name) {
       controller_fingerprint != trusted_controller_fingerprint_) {
     throw std::runtime_error(
         "controller fingerprint mismatch during host registration");
+  }
+  onboarding_key_.clear();
+  if (!onboarding_key_file_.empty()) {
+    std::error_code error;
+    const bool removed = std::filesystem::remove(onboarding_key_file_, error);
+    if (error || !removed) {
+      throw std::runtime_error(
+          "host registered but onboarding key file could not be removed: " +
+          onboarding_key_file_);
+    }
+    onboarding_key_file_.clear();
   }
 }
 

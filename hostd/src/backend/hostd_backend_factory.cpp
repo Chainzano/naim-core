@@ -26,6 +26,7 @@ std::unique_ptr<HostdBackend> HostdBackendFactory::CreateBackend(
     const std::optional<std::string>& host_private_key_path,
     const std::optional<std::string>& controller_fingerprint,
     const std::optional<std::string>& onboarding_key,
+    const std::optional<std::string>& onboarding_key_file,
     const std::string& node_name,
     const std::string& storage_root) const {
   if (controller_url.has_value() && !controller_url->empty()) {
@@ -43,6 +44,7 @@ std::unique_ptr<HostdBackend> HostdBackendFactory::CreateBackend(
         support_.Trim(buffer.str()),
         controller_fingerprint.value_or(""),
         onboarding_key.value_or(""),
+        onboarding_key_file.value_or(""),
         node_name,
         storage_root,
         support_);

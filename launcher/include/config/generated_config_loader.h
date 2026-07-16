@@ -26,6 +26,7 @@ struct GeneratedHostdConfig {
   std::optional<std::string> node_name;
   std::optional<std::string> controller_url;
   std::optional<std::string> onboarding_key;
+  std::optional<fs::path> onboarding_key_file;
   std::optional<std::string> transport_mode;
   std::optional<std::string> execution_mode;
   std::optional<std::string> listen_address;

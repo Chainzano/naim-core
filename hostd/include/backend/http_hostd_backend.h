@@ -13,7 +13,8 @@ class HttpHostdBackend final : public HostdBackend {
 public:
   HttpHostdBackend(std::string controller_url, std::string private_key_base64,
                    std::string trusted_controller_fingerprint,
-                   std::string onboarding_key, std::string node_name,
+                   std::string onboarding_key,
+                   std::string onboarding_key_file, std::string node_name,
                    std::string storage_root,
                    const IHttpHostdBackendSupport &support);
 
@@ -90,6 +91,7 @@ private:
   std::string private_key_base64_;
   std::string trusted_controller_fingerprint_;
   std::string onboarding_key_;
+  std::string onboarding_key_file_;
   std::string configured_node_name_;
   std::string storage_root_;
   const IHttpHostdBackendSupport &support_;
