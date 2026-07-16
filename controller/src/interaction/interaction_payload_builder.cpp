@@ -187,6 +187,22 @@ std::string BuildInteractionUpstreamBodyPayload(
   payload.erase(kKnowledgeContextPayloadKey);
   payload.erase(kKnowledgeWarningPayloadKey);
   payload["chat_template_kwargs"]["enable_thinking"] = thinking_enabled;
+  // vLLM 0.11+ exposes its native constrained-decoding contract through
+  // structured_outputs. Keep the OpenAI-compatible response_format as the
+  // public contract, and mirror its validated schema into the engine-native
+  // field so intermediate gateways cannot silently downgrade enforcement to
+  // prompt-only JSON generation.
+  if (structured_output_json &&
+      resolution.desired_state.inference.runtime_engine == "vllm" &&
+      payload.contains("response_format") && payload.at("response_format").is_object() &&
+      payload.at("response_format").value("type", std::string{}) == "json_schema" &&
+      payload.at("response_format").contains("json_schema") &&
+      payload.at("response_format").at("json_schema").is_object() &&
+      payload.at("response_format").at("json_schema").contains("schema") &&
+      payload.at("response_format").at("json_schema").at("schema").is_object()) {
+    payload["structured_outputs"] = {
+        {"json", payload.at("response_format").at("json_schema").at("schema")}};
+  }
   const InteractionModelIdentityBuilder model_identity_builder;
   naim::runtime::ModelAdapter::AdaptInteractionPayload(
       &payload,
