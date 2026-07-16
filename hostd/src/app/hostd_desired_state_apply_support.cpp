@@ -1383,13 +1383,31 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
           state_root,
           node_name,
           plane_name);
-  const auto execution_plan = HostdDesiredStateDisplaySupport::ResolveNodeExecutionPlan(
+  auto execution_plan = HostdDesiredStateDisplaySupport::ResolveNodeExecutionPlan(
       naim::BuildNodeExecutionPlans(current_local_state, desired_node_state, artifacts_root),
       current_local_state,
       desired_node_state,
       node_name,
       artifacts_root);
   const auto compose_plan = RequireNodeComposePlan(desired_node_state, node_name);
+  const bool generation_changed =
+      desired_generation.has_value() &&
+      (!applied_generation.has_value() || *desired_generation != *applied_generation);
+  if (generation_changed && execution_plan.operations.empty() &&
+      !desired_node_state.instances.empty()) {
+    execution_plan.operations.push_back(
+        naim::HostOperation{
+            naim::HostOperationKind::WriteComposeFile,
+            execution_plan.compose_file_path,
+            "re-render compose artifact for desired generation",
+        });
+    execution_plan.operations.push_back(
+        naim::HostOperation{
+            naim::HostOperationKind::ComposeUp,
+            execution_plan.compose_file_path,
+            "reconcile runtime for desired generation",
+        });
+  }
 
   std::cout << source_label << "\n";
   std::cout << "artifacts_root=" << artifacts_root << "\n";
