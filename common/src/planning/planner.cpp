@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 
 #include "naim/state/worker_group_topology.h"
 
@@ -37,12 +38,46 @@ std::optional<ComposeVolume> BuildDirectModelCacheVolume(
   return ComposeVolume{local_path, local_path, true};
 }
 
+bool IsLoopbackHost(std::string_view host) {
+  return host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1" ||
+         host.starts_with("127.");
+}
+
+std::string HostFromUrl(std::string_view url) {
+  const auto scheme = url.find("://");
+  if (scheme != std::string_view::npos) {
+    url.remove_prefix(scheme + 3);
+  }
+  url = url.substr(0, url.find('/'));
+  const auto user_info = url.rfind('@');
+  if (user_info != std::string_view::npos) {
+    url.remove_prefix(user_info + 1);
+  }
+  if (url.starts_with('[')) {
+    const auto close = url.find(']');
+    return close == std::string_view::npos ? std::string{} : std::string(url.substr(1, close - 1));
+  }
+  return std::string(url.substr(0, url.find(':')));
+}
+
+std::string ControllerInternalHost() {
+  const char* configured = std::getenv("NAIM_CONTROLLER_INTERNAL_HOST");
+  if (configured != nullptr && *configured != '\0' && !IsLoopbackHost(configured)) {
+    return configured;
+  }
+  const char* controller_url = std::getenv("NAIM_HOSTD_CONTROLLER_URL");
+  if (controller_url == nullptr || *controller_url == '\0') {
+    return {};
+  }
+  std::string derived = HostFromUrl(controller_url);
+  return IsLoopbackHost(derived) ? std::string{} : derived;
+}
+
 std::vector<std::string> DefaultComposeExtraHosts() {
-  const char* internal_host = std::getenv("NAIM_CONTROLLER_INTERNAL_HOST");
-  const std::string controller_alias =
-      internal_host != nullptr && *internal_host != '\0'
-          ? "controller.internal:" + std::string(internal_host)
-          : "controller.internal:host-gateway";
+  const std::string internal_host = ControllerInternalHost();
+  const std::string controller_alias = internal_host.empty()
+      ? "controller.internal:host-gateway"
+      : "controller.internal:" + internal_host;
   return {
       "host.docker.internal:host-gateway",
       controller_alias,
@@ -264,7 +299,6 @@ ComposeService BuildComposeService(
   }
   if (service.gpu_device.has_value()) {
     service.use_nvidia_runtime = true;
-    service.security_opts.push_back("apparmor=naim-gpu-runtime");
     service.environment["NAIM_GPU_DEVICE"] = *service.gpu_device;
     service.environment["NVIDIA_DRIVER_CAPABILITIES"] = "compute,utility";
     service.environment["NVIDIA_VISIBLE_DEVICES"] =
@@ -275,6 +309,9 @@ ComposeService BuildComposeService(
     service.environment["NVIDIA_VISIBLE_DEVICES"] = "none";
     service.environment["NVIDIA_DRIVER_CAPABILITIES"] = "compute,utility";
   }
+  service.security_opts.push_back(
+      service.use_nvidia_runtime ? "apparmor=naim-gpu-runtime"
+                                 : "apparmor=naim-container-runtime");
   if (instance.role == InstanceRole::Infer) {
     service.healthcheck =
         "CMD-SHELL /runtime/infer/inferctl.sh probe-url "

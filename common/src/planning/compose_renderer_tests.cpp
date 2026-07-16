@@ -104,8 +104,10 @@ int compose_renderer_tests() {
 
 #if defined(_WIN32)
   _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "10.101.21.13");
+  _putenv_s("NAIM_HOSTD_CONTROLLER_URL", "http://10.101.21.13:18084");
 #else
   setenv("NAIM_CONTROLLER_INTERNAL_HOST", "10.101.21.13", 1);
+  setenv("NAIM_HOSTD_CONTROLLER_URL", "http://10.101.21.13:18084", 1);
 #endif
   const auto plans = naim::BuildNodeComposePlans(naim::BuildDemoState());
   Expect(!plans.empty(), "planner should render at least one compose plan");
@@ -115,6 +117,35 @@ int compose_renderer_tests() {
     std::find(extra_hosts.begin(), extra_hosts.end(), "controller.internal:10.101.21.13") !=
       extra_hosts.end(),
     "planner should map controller.internal to the configured internal host");
+
+#if defined(_WIN32)
+  _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "127.0.0.1");
+  _putenv_s("NAIM_HOSTD_CONTROLLER_URL", "http://10.102.0.1:18084");
+#else
+  setenv("NAIM_CONTROLLER_INTERNAL_HOST", "127.0.0.1", 1);
+  setenv("NAIM_HOSTD_CONTROLLER_URL", "http://10.102.0.1:18084", 1);
+#endif
+  const auto recovered_plans = naim::BuildNodeComposePlans(naim::BuildDemoState());
+  const auto& recovered_hosts = recovered_plans.front().services.front().extra_hosts;
+  Expect(
+    std::find(recovered_hosts.begin(), recovered_hosts.end(), "controller.internal:10.102.0.1") !=
+      recovered_hosts.end(),
+    "planner should recover a remote controller host when the configured alias is loopback");
+
+#if defined(_WIN32)
+  _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "127.0.0.1");
+  _putenv_s("NAIM_HOSTD_CONTROLLER_URL", "http://127.0.0.1:18080");
+#else
+  setenv("NAIM_CONTROLLER_INTERNAL_HOST", "127.0.0.1", 1);
+  setenv("NAIM_HOSTD_CONTROLLER_URL", "http://127.0.0.1:18080", 1);
+#endif
+  const auto local_controller_plans = naim::BuildNodeComposePlans(naim::BuildDemoState());
+  const auto& local_controller_hosts =
+    local_controller_plans.front().services.front().extra_hosts;
+  Expect(
+    std::find(local_controller_hosts.begin(), local_controller_hosts.end(),
+              "controller.internal:host-gateway") != local_controller_hosts.end(),
+    "planner should map a host-local controller through the container host gateway");
 
   auto llama_rpc_state = naim::BuildDemoState();
   llama_rpc_state.inference.runtime_engine = "llama.cpp";
@@ -172,8 +203,10 @@ int compose_renderer_tests() {
 
 #if defined(_WIN32)
   _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "");
+  _putenv_s("NAIM_HOSTD_CONTROLLER_URL", "");
 #else
   unsetenv("NAIM_CONTROLLER_INTERNAL_HOST");
+  unsetenv("NAIM_HOSTD_CONTROLLER_URL");
 #endif
 
   std::cout << "compose renderer tests passed\n";

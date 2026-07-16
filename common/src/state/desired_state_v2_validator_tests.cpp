@@ -1738,8 +1738,8 @@ int desired_state_v2_validator_tests() {
           std::find(
               service_it->security_opts.begin(),
               service_it->security_opts.end(),
-              "apparmor=unconfined") == service_it->security_opts.end(),
-          "llm-with-browsing: compose service must keep the default apparmor profile");
+              "apparmor=naim-container-runtime") != service_it->security_opts.end(),
+          "llm-with-browsing: compose service should use the constrained NAIM runtime profile");
       Expect(
           std::find(
               service_it->security_opts.begin(),
