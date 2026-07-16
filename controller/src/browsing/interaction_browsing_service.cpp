@@ -287,7 +287,7 @@ void InteractionBrowsingService::ReviewInteractionResponse(
     const PlaneInteractionResolution& resolution,
     const InteractionRequestContext& request_context,
     InteractionSessionResult* result) const {
-  if (result == nullptr) {
+  if (result == nullptr || request_context.structured_output_json) {
     return;
   }
   if (!request_context.payload.contains(kWebGatewayReviewPayloadKey) ||
