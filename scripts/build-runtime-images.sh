@@ -535,6 +535,29 @@ artifact_build_args=(
   --build-arg "NAIM_TURBOQUANT_ARTIFACT_ARCH=${runtime_target_arch}"
 )
 
+verify_image_artifact() {
+  local image_ref="$1"
+  local image_path="$2"
+  local expected_path="$3"
+  local container_id=""
+  local extracted_path=""
+  local status=0
+
+  extracted_path="$(mktemp)"
+  if ! container_id="$("${docker_cmd[@]}" create --entrypoint /bin/true "${image_ref}")"; then
+    rm -f "${extracted_path}"
+    return 1
+  fi
+  if ! "${docker_cmd[@]}" cp "${container_id}:${image_path}" "${extracted_path}"; then
+    status=1
+  elif ! cmp -s "${expected_path}" "${extracted_path}"; then
+    status=1
+  fi
+  "${docker_cmd[@]}" rm -f "${container_id}" >/dev/null 2>&1 || true
+  rm -f "${extracted_path}"
+  return "${status}"
+}
+
 build_web_ui_image() {
   local temp_root
   mkdir -p "${image_work_root}"
@@ -669,6 +692,26 @@ echo "building ${interaction_tag}"
   --build-arg "BASE_IMAGE=${base_tag}" \
   -t "${interaction_tag}" \
   "${image_context}"
+if ! verify_image_artifact \
+    "${interaction_tag}" \
+    "/runtime/bin/naim-interactiond" \
+    "${build_dir}/naim-interactiond"; then
+  echo "warning: interaction runtime image contains a stale build artifact; rebuilding without cache" >&2
+  "${docker_cmd[@]}" build \
+    --no-cache \
+    -f "${image_context}/runtime/interaction/Dockerfile" \
+    "${artifact_build_args[@]}" \
+    --build-arg "BASE_IMAGE=${base_tag}" \
+    -t "${interaction_tag}" \
+    "${image_context}"
+  if ! verify_image_artifact \
+      "${interaction_tag}" \
+      "/runtime/bin/naim-interactiond" \
+      "${build_dir}/naim-interactiond"; then
+    echo "error: interaction runtime image artifact does not match the verified host build" >&2
+    exit 1
+  fi
+fi
 
 if [ -f "${image_context}/runtime/voice/Dockerfile" ]; then
     echo "building ${voice_module_tag}"
