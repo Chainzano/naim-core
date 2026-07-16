@@ -37,6 +37,8 @@ void ControllerCommandLine::PrintUsage(std::ostream &output) const {
       << "  naim-controller issue-service-account --name <name> --scopes "
          "<comma-list> [--plane <name>] [--expires-at <UTC SQL timestamp>] "
          "[--ensure] [--db <path>]\n"
+      << "  naim-controller revoke-service-account --name <name> [--db "
+         "<path>]\n"
       << "  naim-controller seed-demo [--db <path>]\n"
       << "  naim-controller validate-bundle --bundle <dir>\n"
       << "  naim-controller preview-bundle --bundle <dir> [--node "

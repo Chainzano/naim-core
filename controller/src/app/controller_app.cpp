@@ -86,6 +86,30 @@ int ControllerApp::Run() {
                 << '\n';
       return 0;
     }
+    if (command == "revoke-service-account") {
+      const auto name = cli_.name();
+      if (!name.has_value() || name->empty())
+        throw std::runtime_error("--name is required");
+      const auto db_path = ResolveDbPath(db_arg);
+      naim::ControllerStore store(db_path);
+      store.Initialize();
+      const auto account = store.LoadServiceAccountByName(*name);
+      if (!account.has_value())
+        throw std::runtime_error("service account was not found");
+      const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
+      if (account->revoked_at.empty() &&
+          !store.RevokeServiceAccount(account->id, now))
+        throw std::runtime_error("service account could not be revoked");
+      std::cout << nlohmann::json{{"id", account->id},
+                                  {"name", account->name},
+                                  {"revoked_at", account->revoked_at.empty()
+                                                     ? now
+                                                     : account->revoked_at},
+                                  {"status", "revoked"}}
+                       .dump()
+                << '\n';
+      return 0;
+    }
     const auto controller_target =
         ResolveControllerTarget(cli_.controller(), db_arg);
     RemoteControllerCliService remote_controller_cli_service;
