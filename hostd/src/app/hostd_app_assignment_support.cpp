@@ -715,7 +715,7 @@ void HostdAppAssignmentSupport::InspectKnowledgeVaultService(
     try {
       const auto response = runtime_http_proxy_.Send(
           "127.0.0.1", payload.value("endpoint_port", 18200), "GET", status_path, "", {},
-          HostdRuntimeProxyPolicy::Runtime);
+          HostdRuntimeProxyPolicy::KnowledgeVault);
       const auto parsed = nlohmann::json::parse(response.body, nullptr, false);
       if (response.status_code >= 200 && response.status_code < 300 && parsed.is_object()) {
         candidate = parsed;
