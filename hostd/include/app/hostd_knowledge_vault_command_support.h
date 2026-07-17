@@ -44,7 +44,13 @@ class HostdKnowledgeVaultCommandSupport final {
     }
     run_command
         << " -p " << quote(endpoint_host + ":" + std::to_string(port) + ":" +
-                            std::to_string(port))
+                            std::to_string(port));
+    if (endpoint_host != "127.0.0.1" && endpoint_host != "localhost" &&
+        endpoint_host != "::1") {
+      run_command << " -p " << quote("127.0.0.1:" + std::to_string(port) + ":" +
+                                      std::to_string(port));
+    }
+    run_command
         << " -v " << quote(service_root) << ":/naim/knowledge"
         << " -e " << quote("NAIM_KNOWLEDGE_SERVICE_ID=" + service_id)
         << " -e " << quote("NAIM_NODE_NAME=" + node_name)

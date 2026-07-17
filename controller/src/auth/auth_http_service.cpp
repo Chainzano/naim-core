@@ -111,7 +111,8 @@ const std::set<std::string> &ServiceAccountScopes() {
   static const std::set<std::string> scopes{
       "controller:read",        "model-library:write", "planes:write",
       "service-accounts:write", "hostd:write",         "knowledge:write",
-      "skills:write",           "plane:access",        "installation:reconcile"};
+      "knowledge:reconcile",    "skills:write",        "plane:access",
+      "installation:reconcile"};
   return scopes;
 }
 
@@ -597,7 +598,12 @@ AuthHttpService::HandleServiceAccounts(const std::string &db_path,
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto admin = support_.require_controller_admin_user(store, request);
-    if (!admin.has_value())
+    const auto service = admin.has_value()
+                             ? std::optional<std::pair<naim::UserRecord,
+                                                       naim::AuthSessionRecord>>{}
+                             : support_.authenticate_controller_service_account(
+                                   store, request, "service-accounts:write");
+    if (!admin.has_value() && !service.has_value())
       return support_.build_json_response(403, json{{"status", "forbidden"}},
                                           {});
     if (request.method == "GET") {
@@ -632,18 +638,26 @@ AuthHttpService::HandleServiceAccounts(const std::string &db_path,
         "sa-" + naim::ComputeSha256Hex(name + now + token).substr(0, 24);
     account.name = name;
     account.token_hash = naim::ComputeSha256Hex(token);
-    account.owner_user_id = admin->id;
+    account.owner_user_id = admin.has_value() ? admin->id : service->first.id;
     account.plane_name = plane_name;
     account.scopes_json = scopes.dump();
     account.expires_at = body.value(
         "expires_at", support_.sql_timestamp_after_seconds(365 * 24 * 60 * 60));
     account.last_used_at = "";
-    store.InsertServiceAccount(account);
-    auto payload =
-        ServiceAccountPayload(*store.LoadServiceAccountById(account.id));
+    const auto ensure = body.value("ensure", false);
+    if (ensure)
+      store.UpsertServiceAccount(account);
+    else
+      store.InsertServiceAccount(account);
+    const auto stored = ensure ? store.LoadServiceAccountByName(account.name)
+                               : store.LoadServiceAccountById(account.id);
+    if (!stored.has_value())
+      throw std::runtime_error("service account was not persisted");
+    auto payload = ServiceAccountPayload(*stored);
     payload["token"] = token;
     payload["token_visible_once"] = true;
-    return support_.build_json_response(201, payload,
+    payload["ensured"] = ensure;
+    return support_.build_json_response(ensure ? 200 : 201, payload,
                                         {{"Cache-Control", "no-store"}});
   } catch (const std::exception &error) {
     return support_.build_json_response(

@@ -767,6 +767,86 @@ void TestProxyRejectsUnknownSelectedService() {
       "knowledge proxy must report the selected service instead of silently using kv_default");
 }
 
+void TestElectionChoosesNewestVerifiedLineageCandidate() {
+  const std::string db_path = MakeTempDbPath("elect-newest");
+  SeedStorageHost(db_path, "store01", "10.0.0.1", "/srv/store01");
+  SeedStorageHost(db_path, "storage2", "10.0.0.2", "/srv/storage2");
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/elect";
+  request.body = nlohmann::json{
+      {"service_id", "kv_default"},
+      {"candidates",
+       nlohmann::json::array({
+           {{"node_name", "store01"},
+            {"status", "ready"},
+            {"lineage_id", "kvln-test"},
+            {"latest_event_sequence", 4},
+            {"head_event_hash", "hash-4"}},
+           {{"node_name", "storage2"},
+            {"status", "ready"},
+            {"lineage_id", "kvln-test"},
+            {"latest_event_sequence", 8},
+            {"head_event_hash", "hash-8"},
+            {"checkpoint_hashes", {{"4", "hash-4"}}}},
+       })},
+  }.dump();
+  const auto response =
+      naim::controller::KnowledgeVaultService{}.ElectService(db_path, request);
+  Expect(response.status_code == 202, "verified election should queue selected candidate");
+  const auto payload = nlohmann::json::parse(response.body);
+  Expect(payload.value("node_name", "") == "storage2" &&
+             payload.value("selected_node", "") == "storage2" &&
+             payload.value("lineage_id", "") == "kvln-test" &&
+             payload.value("latest_event_sequence", 0) == 8,
+         "election should choose the newest verified candidate");
+  const auto record =
+      naim::controller::KnowledgeVaultServiceRepository{}.LoadService(db_path, "kv_default");
+  Expect(record.has_value() && record->lineage_id == "kvln-test" &&
+             record->latest_event_sequence == 8 && record->placement_generation == 1,
+         "elected lineage metadata should be persisted with placement generation");
+}
+
+void TestElectionRejectsSplitBrain() {
+  const std::string db_path = MakeTempDbPath("elect-split-brain");
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/elect";
+  request.body = nlohmann::json{
+      {"service_id", "kv_default"},
+      {"candidates",
+       nlohmann::json::array({
+           {{"node_name", "store01"}, {"status", "ready"},
+            {"lineage_id", "lineage-a"}, {"latest_event_sequence", 9},
+            {"head_event_hash", "hash-a"}},
+           {{"node_name", "storage2"}, {"status", "ready"},
+            {"lineage_id", "lineage-b"}, {"latest_event_sequence", 10},
+            {"head_event_hash", "hash-b"}},
+       })},
+  }.dump();
+  const auto response =
+      naim::controller::KnowledgeVaultService{}.ElectService(db_path, request);
+  Expect(response.status_code == 409, "different lineages must not be selected automatically");
+  Expect(nlohmann::json::parse(response.body).value("status", "") == "selection_required",
+         "split brain should require explicit operator selection");
+}
+
+void TestAttachExternalVaultRejectsLoopbackRoute() {
+  const std::string db_path = MakeTempDbPath("attach-federated");
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/attach";
+  request.body = R"({"service_id":"kv_default","endpoint_host":"127.0.0.1","port":18200})";
+  const auto response =
+      naim::controller::KnowledgeVaultService{}.AttachExternalService(db_path, request);
+  Expect(response.status_code == 400,
+         "external Knowledge Vault attachment must not bypass hostd through loopback");
+  Expect(!naim::controller::KnowledgeVaultServiceRepository{}
+              .LoadService(db_path, "kv_default")
+              .has_value(),
+         "invalid federated route must not alter placement");
+}
+
 }  // namespace
 
 int knowledge_vault_service_tests() {
@@ -788,5 +868,8 @@ int knowledge_vault_service_tests() {
   TestPlaneScopedDeleteRequestsCarryProtectedPlane();
   TestPlaneScopedClientSyncRequestAddsPlane();
   TestProxyRejectsUnknownSelectedService();
+  TestElectionChoosesNewestVerifiedLineageCandidate();
+  TestElectionRejectsSplitBrain();
+  TestAttachExternalVaultRejectsLoopbackRoute();
   return 0;
 }

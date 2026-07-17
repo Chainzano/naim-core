@@ -22,7 +22,8 @@ std::optional<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::Load
     naim::SqliteStatement statement(
         db,
         "SELECT service_id, node_name, image, endpoint_host, endpoint_port, desired_state_json, "
-        "status, status_message, schema_version, index_epoch, latest_event_sequence "
+        "status, status_message, schema_version, index_epoch, latest_event_sequence, "
+        "lineage_id, head_event_hash, placement_generation "
         "FROM knowledge_vault_services WHERE service_id = ?1;");
     statement.BindText(1, service_id);
     if (statement.StepRow()) {
@@ -38,6 +39,9 @@ std::optional<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::Load
       record.schema_version = ToText(statement.raw(), 8);
       record.index_epoch = ToText(statement.raw(), 9);
       record.latest_event_sequence = sqlite3_column_int(statement.raw(), 10);
+      record.lineage_id = ToText(statement.raw(), 11);
+      record.head_event_hash = ToText(statement.raw(), 12);
+      record.placement_generation = sqlite3_column_int(statement.raw(), 13);
     }
   }
   sqlite3_close(db);
@@ -60,7 +64,8 @@ std::vector<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::LoadSe
     naim::SqliteStatement statement(
         db,
         "SELECT service_id, node_name, image, endpoint_host, endpoint_port, desired_state_json, "
-        "status, status_message, schema_version, index_epoch, latest_event_sequence "
+        "status, status_message, schema_version, index_epoch, latest_event_sequence, "
+        "lineage_id, head_event_hash, placement_generation "
         "FROM knowledge_vault_services ORDER BY service_id;");
     while (statement.StepRow()) {
       KnowledgeVaultServiceRecord record;
@@ -75,6 +80,9 @@ std::vector<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::LoadSe
       record.schema_version = ToText(statement.raw(), 8);
       record.index_epoch = ToText(statement.raw(), 9);
       record.latest_event_sequence = sqlite3_column_int(statement.raw(), 10);
+      record.lineage_id = ToText(statement.raw(), 11);
+      record.head_event_hash = ToText(statement.raw(), 12);
+      record.placement_generation = sqlite3_column_int(statement.raw(), 13);
       records.push_back(std::move(record));
     }
   }
@@ -95,14 +103,16 @@ void KnowledgeVaultServiceRepository::UpsertService(
         db,
         "INSERT INTO knowledge_vault_services(service_id, node_name, image, endpoint_host, "
         "endpoint_port, desired_state_json, status, status_message, schema_version, index_epoch, "
-        "latest_event_sequence, updated_at) "
-        "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, CURRENT_TIMESTAMP) "
+        "latest_event_sequence, lineage_id, head_event_hash, placement_generation, updated_at) "
+        "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, CURRENT_TIMESTAMP) "
         "ON CONFLICT(service_id) DO UPDATE SET node_name=excluded.node_name, "
         "image=excluded.image, endpoint_host=excluded.endpoint_host, "
         "endpoint_port=excluded.endpoint_port, desired_state_json=excluded.desired_state_json, "
         "status=excluded.status, status_message=excluded.status_message, "
         "schema_version=excluded.schema_version, index_epoch=excluded.index_epoch, "
-        "latest_event_sequence=excluded.latest_event_sequence, updated_at=CURRENT_TIMESTAMP;");
+        "latest_event_sequence=excluded.latest_event_sequence, lineage_id=excluded.lineage_id, "
+        "head_event_hash=excluded.head_event_hash, "
+        "placement_generation=excluded.placement_generation, updated_at=CURRENT_TIMESTAMP;");
     statement.BindText(1, record.service_id);
     statement.BindText(2, record.node_name);
     statement.BindText(3, record.image);
@@ -114,6 +124,9 @@ void KnowledgeVaultServiceRepository::UpsertService(
     statement.BindText(9, record.schema_version);
     statement.BindText(10, record.index_epoch);
     statement.BindInt(11, record.latest_event_sequence);
+    statement.BindText(12, record.lineage_id);
+    statement.BindText(13, record.head_event_hash);
+    statement.BindInt(14, record.placement_generation);
     statement.StepDone();
   }
   sqlite3_close(db);
@@ -132,15 +145,66 @@ void KnowledgeVaultServiceRepository::UpdateServiceStatus(
     naim::SqliteStatement statement(
         db,
         "UPDATE knowledge_vault_services SET status=?2, schema_version=?3, index_epoch=?4, "
-        "latest_event_sequence=?5, updated_at=CURRENT_TIMESTAMP WHERE service_id=?1;");
+        "latest_event_sequence=?5, lineage_id=?6, head_event_hash=?7, "
+        "updated_at=CURRENT_TIMESTAMP WHERE service_id=?1;");
     statement.BindText(1, service_id);
     statement.BindText(2, status.value("status", std::string("ready")));
     statement.BindText(3, status.value("schema_version", std::string{}));
     statement.BindText(4, status.value("index_epoch", std::string{}));
     statement.BindInt(5, status.value("latest_event_sequence", 0));
+    statement.BindText(6, status.value("lineage_id", std::string{}));
+    statement.BindText(7, status.value("head_event_hash", std::string{}));
     statement.StepDone();
   }
   sqlite3_close(db);
+}
+
+void KnowledgeVaultServiceRepository::UpsertCandidate(
+    const std::string& db_path,
+    const std::string& service_id,
+    const std::string& node_name,
+    const nlohmann::json& status) const {
+  EnsureControllerSchema(db_path);
+  sqlite3* db = nullptr;
+  if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK) {
+    throw std::runtime_error("failed to open controller db");
+  }
+  naim::SqliteStatement statement(
+      db,
+      "INSERT INTO knowledge_vault_candidates(service_id,node_name,status_json,updated_at) "
+      "VALUES(?1,?2,?3,CURRENT_TIMESTAMP) ON CONFLICT(service_id,node_name) DO UPDATE SET "
+      "status_json=excluded.status_json,updated_at=CURRENT_TIMESTAMP;");
+  statement.BindText(1, service_id);
+  statement.BindText(2, node_name);
+  statement.BindText(3, status.dump());
+  statement.StepDone();
+  sqlite3_close(db);
+}
+
+std::vector<nlohmann::json> KnowledgeVaultServiceRepository::LoadCandidates(
+    const std::string& db_path,
+    const std::string& service_id) const {
+  EnsureControllerSchema(db_path);
+  sqlite3* db = nullptr;
+  if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK) {
+    return {};
+  }
+  std::vector<nlohmann::json> result;
+  naim::SqliteStatement statement(
+      db,
+      "SELECT node_name,status_json,updated_at FROM knowledge_vault_candidates "
+      "WHERE service_id=?1 ORDER BY node_name;");
+  statement.BindText(1, service_id);
+  while (statement.StepRow()) {
+    auto status = nlohmann::json::parse(ToText(statement.raw(), 1), nullptr, false);
+    if (!status.is_object()) status = nlohmann::json::object();
+    status["service_id"] = service_id;
+    status["node_name"] = ToText(statement.raw(), 0);
+    status["reported_at"] = ToText(statement.raw(), 2);
+    result.push_back(std::move(status));
+  }
+  sqlite3_close(db);
+  return result;
 }
 
 std::string KnowledgeVaultServiceRepository::ToText(sqlite3_stmt* statement, int column) {

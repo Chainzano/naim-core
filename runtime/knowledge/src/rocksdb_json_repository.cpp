@@ -55,6 +55,10 @@ std::optional<std::string> RocksDbJsonRepository::GetRaw(const std::string& key)
   return value;
 }
 
+void RocksDbJsonRepository::PutRaw(const std::string& key, const std::string& value) {
+  CheckStatus(db_->Put(rocksdb::WriteOptions{}, key, value), "rocksdb put " + key);
+}
+
 std::optional<nlohmann::json> RocksDbJsonRepository::GetJson(const std::string& key) const {
   const auto value = GetRaw(key);
   if (!value.has_value()) {

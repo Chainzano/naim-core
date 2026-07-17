@@ -800,6 +800,21 @@ void InitializeSchema(
       "model_library_download_jobs",
       "hidden",
       "hidden INTEGER NOT NULL DEFAULT 0");
+  EnsureColumn(
+      db,
+      "knowledge_vault_services",
+      "lineage_id",
+      "lineage_id TEXT NOT NULL DEFAULT ''");
+  EnsureColumn(
+      db,
+      "knowledge_vault_services",
+      "head_event_hash",
+      "head_event_hash TEXT NOT NULL DEFAULT ''");
+  EnsureColumn(
+      db,
+      "knowledge_vault_services",
+      "placement_generation",
+      "placement_generation INTEGER NOT NULL DEFAULT 0");
 }
 
 }  // namespace naim::sqlite_store_schema

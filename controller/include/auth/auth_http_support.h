@@ -33,6 +33,11 @@ class AuthHttpSupport final {
   std::optional<naim::UserRecord> RequireControllerAdminUser(
       naim::ControllerStore& store,
       const HttpRequest& request) const;
+  std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
+  AuthenticateControllerServiceAccount(
+      naim::ControllerStore& store,
+      const HttpRequest& request,
+      const std::string& required_scope) const;
   std::string ResolveWebAuthnRpId(const HttpRequest& request) const;
   std::string ResolveWebAuthnOrigin(const HttpRequest& request) const;
   std::string ResolveWebAuthnRpName() const;
@@ -106,6 +111,13 @@ class AuthHttpSupport final {
       naim::ControllerStore& store,
       const HttpRequest& request) const {
     return RequireControllerAdminUser(store, request);
+  }
+  std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
+  authenticate_controller_service_account(
+      naim::ControllerStore& store,
+      const HttpRequest& request,
+      const std::string& required_scope) const {
+    return AuthenticateControllerServiceAccount(store, request, required_scope);
   }
   std::string resolve_webauthn_rp_id(const HttpRequest& request) const {
     return ResolveWebAuthnRpId(request);

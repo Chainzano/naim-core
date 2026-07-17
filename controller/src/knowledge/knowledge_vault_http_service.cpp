@@ -67,8 +67,17 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
     if (request.path == std::string(kPrefix) + "/status" && request.method == "GET") {
       return KnowledgeVaultService::BuildJsonResponse(200, service_.BuildStatus(db_path));
     }
+    if (request.path == std::string(kPrefix) + "/candidates" && request.method == "GET") {
+      return service_.ListCandidates(db_path, request);
+    }
+    if (request.path == std::string(kPrefix) + "/elect" && request.method == "POST") {
+      return service_.ElectService(db_path, request);
+    }
     if (request.path == std::string(kPrefix) + "/apply" && request.method == "POST") {
       return service_.ApplyService(db_path, request);
+    }
+    if (request.path == std::string(kPrefix) + "/attach" && request.method == "POST") {
+      return service_.AttachExternalService(db_path, request);
     }
     if (request.path == std::string(kPrefix) + "/stop" && request.method == "POST") {
       return service_.StopService(db_path, request);

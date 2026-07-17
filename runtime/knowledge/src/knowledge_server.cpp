@@ -158,7 +158,20 @@ HttpResponse KnowledgeServer::HandleGet(const HttpRequest& request) {
     return BuildJsonResponse(200, nlohmann::json{{"ok", true}, {"ready", true}});
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "status") {
-    return BuildJsonResponse(200, store_.Status(config_.service_id));
+    int checkpoint = 0;
+    if (const auto selected = request.query_params.find("checkpoint_sequence");
+        selected != request.query_params.end()) {
+      try {
+        checkpoint = std::stoi(selected->second);
+      } catch (...) {
+        throw ApiError(400, "invalid_checkpoint_sequence",
+                       "checkpoint_sequence must be an integer");
+      }
+      if (checkpoint < 0)
+        throw ApiError(400, "invalid_checkpoint_sequence",
+                       "checkpoint_sequence must be non-negative");
+    }
+    return BuildJsonResponse(200, store_.Status(config_.service_id, checkpoint));
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "blocks") {
     const auto result = store_.ReadBlockForUsing(parts[2]);

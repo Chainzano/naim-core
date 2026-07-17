@@ -92,6 +92,12 @@ class IHostdAssignmentSupport {
       const std::string& storage_root,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const = 0;
+  virtual void InspectKnowledgeVaultService(
+      const nlohmann::json& payload,
+      const std::string& node_name,
+      const std::string& storage_root,
+      HostdBackend* backend,
+      const std::optional<int>& assignment_id) const = 0;
   virtual void StopKnowledgeVaultService(
       const nlohmann::json& payload,
       const std::string& node_name,

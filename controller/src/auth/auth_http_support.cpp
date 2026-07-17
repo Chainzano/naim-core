@@ -44,6 +44,14 @@ std::optional<naim::UserRecord> AuthHttpSupport::RequireControllerAdminUser(
   return auth_support_.RequireControllerAdminUser(store, request);
 }
 
+std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
+AuthHttpSupport::AuthenticateControllerServiceAccount(
+    naim::ControllerStore& store, const HttpRequest& request,
+    const std::string& required_scope) const {
+  return auth_support_.AuthenticateControllerServiceAccount(store, request,
+                                                             required_scope);
+}
+
 std::string AuthHttpSupport::ResolveWebAuthnRpId(const HttpRequest& request) const {
   return auth_support_.ResolveWebAuthnRpId(request);
 }

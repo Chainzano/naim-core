@@ -115,9 +115,16 @@ KnowledgeStore::~KnowledgeStore() = default;
 
 void KnowledgeStore::Open() {
   repository_->Open();
+  EnsureLineageMetadata();
 }
 
-nlohmann::json KnowledgeStore::Status(const std::string& service_id) const {
+nlohmann::json KnowledgeStore::Status(
+  const std::string& service_id,
+  int checkpoint_sequence) const {
+  const int latest_sequence = LatestEventSequence();
+  const int effective_checkpoint = checkpoint_sequence > 0
+      ? std::min(checkpoint_sequence, latest_sequence)
+      : latest_sequence;
   return nlohmann::json{
                         {"service_id", service_id},
                         {"status", "ready"},
@@ -125,8 +132,12 @@ nlohmann::json KnowledgeStore::Status(const std::string& service_id) const {
                         {"storage_engine", "rocksdb"},
                         {"store_path", repository_->path().string()},
                         {"schema_version", "knowledge.v1"},
-                        {"index_epoch", "idx_" + std::to_string(LatestEventSequence())},
-                        {"latest_event_sequence", LatestEventSequence()},
+                        {"index_epoch", "idx_" + std::to_string(latest_sequence)},
+                        {"latest_event_sequence", latest_sequence},
+                        {"lineage_id", repository_->GetRaw("meta:lineage_id").value_or("")},
+                        {"head_event_hash", EventChainHash(latest_sequence)},
+                        {"checkpoint_sequence", effective_checkpoint},
+                        {"checkpoint_event_hash", EventChainHash(effective_checkpoint)},
                         };
 }
 
@@ -149,6 +160,17 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
   }
   if (block.content_hash.empty()) {
     block.content_hash = naim::ComputeSha256Hex(block.title + "\n" + block.body);
+  }
+
+  if (const auto existing = repository_->GetJson("blocks:" + block.block_id);
+      existing.has_value() &&
+      existing->value("version_id", std::string{}) == block.version_id &&
+      existing->value("content_hash", std::string{}) == block.content_hash) {
+    return nlohmann::json{
+      {"block", *existing},
+      {"event_sequence", LatestEventSequence()},
+      {"idempotent", true},
+    };
   }
 
   auto old_header = repository_->GetJson("heads:" + block.knowledge_id);
@@ -2459,6 +2481,48 @@ int KnowledgeStore::LatestEventSequence() const {
   return value->empty() ? 0 : std::stoi(*value);
 }
 
+void KnowledgeStore::EnsureLineageMetadata() {
+  const int latest = LatestEventSequence();
+  std::string previous;
+  rocksdb::WriteBatch batch;
+  for (int sequence = 1; sequence <= latest; ++sequence) {
+    const auto key = "meta:event_chain_hash:" + std::to_string(sequence);
+    if (const auto stored = repository_->GetRaw(key); stored.has_value()) {
+      previous = *stored;
+      continue;
+    }
+    const auto event = repository_->GetRaw(KnowledgeStoreKeys::EventKey(sequence));
+    if (!event.has_value()) {
+      throw std::runtime_error(
+        "knowledge event chain is incomplete at sequence " + std::to_string(sequence));
+    }
+    previous = naim::ComputeSha256Hex(previous + "\n" + *event);
+    batch.Put(key, previous);
+    if (batch.Count() >= 1000) {
+      repository_->Write(batch, "migrate knowledge event hash chain batch");
+      batch.Clear();
+    }
+  }
+  if (batch.Count() > 0) {
+    repository_->Write(batch, "migrate knowledge event hash chain");
+  }
+  if (!repository_->GetRaw("meta:lineage_id").has_value()) {
+    const auto first = repository_->GetRaw(KnowledgeStoreKeys::EventKey(1));
+    const std::string seed = first.has_value()
+        ? *first
+        : NewId("empty-vault-lineage");
+    repository_->PutRaw("meta:lineage_id", "kvln_" + naim::ComputeSha256Hex(seed));
+  }
+}
+
+std::string KnowledgeStore::EventChainHash(int sequence) const {
+  if (sequence <= 0) {
+    return {};
+  }
+  return repository_->GetRaw(
+    "meta:event_chain_hash:" + std::to_string(sequence)).value_or("");
+}
+
 int KnowledgeStore::LastCheckpointSequence(
   const std::string& plane_id,
   const std::string& capsule_id) const {
@@ -2493,6 +2557,10 @@ int KnowledgeStore::AppendEvent(
   rocksdb::WriteBatch batch;
   batch.Put(KnowledgeStoreKeys::EventKey(sequence), event.dump());
   batch.Put("meta:latest_event_sequence", std::to_string(sequence));
+  const auto previous = EventChainHash(sequence - 1);
+  batch.Put(
+    "meta:event_chain_hash:" + std::to_string(sequence),
+    naim::ComputeSha256Hex(previous + "\n" + event.dump()));
   repository_->Write(batch, "append knowledge event");
   return sequence;
 }

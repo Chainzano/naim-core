@@ -506,7 +506,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   installer.name = "sentinel-installer";
   installer.token_hash = naim::ComputeSha256Hex(installer_token);
   installer.scopes_json =
-      json::array({"controller:read", "skills:write"}).dump();
+      json::array({"controller:read", "skills:write", "service-accounts:write"}).dump();
   installer.expires_at = "2099-12-31 23:59:59";
   store.InsertServiceAccount(installer);
   controller_request.headers["authorization"] = "Bearer " + installer_token;
@@ -526,6 +526,25 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
                                                  "sentinel-analysis")
               .has_value(),
          "controller-only service account must not access protected planes");
+
+  HttpRequest ensure_pool_account;
+  ensure_pool_account.method = "POST";
+  ensure_pool_account.path = "/api/v1/auth/service-accounts";
+  ensure_pool_account.headers["authorization"] = "Bearer " + installer_token;
+  ensure_pool_account.body =
+      json{{"name", "sentinel-runtime:a2"},
+           {"plane_name", "sentinel-analysis-a2"},
+           {"scopes", json::array({"plane:access"})},
+           {"ensure", true}}
+          .dump();
+  const auto ensured_by_service =
+      service.HandleRequest(db_path.string(), ensure_pool_account);
+  Expect(ensured_by_service.has_value() && ensured_by_service->status_code == 200 &&
+             json::parse(ensured_by_service->body).value("ensured", false) &&
+             json::parse(ensured_by_service->body)
+                 .value("token", std::string{})
+                 .starts_with("naim_sa_"),
+         "scoped controller service account should reconcile plane credentials");
 
   HttpRequest rotate;
   rotate.method = "POST";

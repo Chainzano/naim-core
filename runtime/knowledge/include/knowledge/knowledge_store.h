@@ -21,7 +21,7 @@ public:
   KnowledgeStore& operator=(const KnowledgeStore&) = delete;
 
   void Open();
-  nlohmann::json Status(const std::string& service_id) const;
+  nlohmann::json Status(const std::string& service_id, int checkpoint_sequence = 0) const;
   nlohmann::json WriteBlock(const nlohmann::json& payload);
   nlohmann::json WriteLogSegments(const nlohmann::json& payload);
   nlohmann::json ReadBlock(const std::string& block_id) const;
@@ -114,6 +114,8 @@ private:
   std::string UtcNow() const;
   std::string NewId(const std::string& prefix) const;
   int LatestEventSequence() const;
+  void EnsureLineageMetadata();
+  std::string EventChainHash(int sequence) const;
   int LastCheckpointSequence(const std::string& plane_id, const std::string& capsule_id) const;
   int AppendEvent(
     const std::string& type,

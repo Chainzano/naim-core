@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <string>
 
 #include <nlohmann/json.hpp>
@@ -23,6 +24,9 @@ struct KnowledgeVaultServiceRecord {
   std::string schema_version;
   std::string index_epoch;
   int latest_event_sequence = 0;
+  std::string lineage_id;
+  std::string head_event_hash;
+  int placement_generation = 0;
 };
 
 class KnowledgeVaultService final {
@@ -33,7 +37,11 @@ class KnowledgeVaultService final {
       const naim::DesiredState& desired_state,
       const std::string& source_label) const;
   HttpResponse ApplyService(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse AttachExternalService(
+      const std::string& db_path, const HttpRequest& request) const;
   HttpResponse StopService(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse ListCandidates(const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse ElectService(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse ProxyServiceRequest(
       const std::string& db_path,
       const HttpRequest& request,
@@ -70,6 +78,11 @@ class KnowledgeVaultService final {
       const std::string& body,
       const std::map<std::string, std::string>& headers,
       int timeout_ms) const;
+  std::vector<nlohmann::json> RefreshCandidates(
+      const std::string& db_path,
+      const std::string& service_id,
+      const std::string& image,
+      const std::optional<int>& checkpoint_sequence = std::nullopt) const;
 };
 
 }  // namespace naim::controller

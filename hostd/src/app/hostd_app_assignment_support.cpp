@@ -681,6 +681,78 @@ void HostdAppAssignmentSupport::StopKnowledgeVaultService(
           {"container_name", container_name}});
 }
 
+void HostdAppAssignmentSupport::InspectKnowledgeVaultService(
+    const nlohmann::json& payload,
+    const std::string& node_name,
+    const std::string& storage_root,
+    HostdBackend* backend,
+    const std::optional<int>& assignment_id) const {
+  if (backend == nullptr || !assignment_id.has_value()) {
+    throw std::runtime_error("knowledge-vault-inspect requires a controller assignment");
+  }
+  const std::string service_id = payload.value("service_id", std::string("kv_default"));
+  const std::string image = payload.value("image", std::string{});
+  const std::filesystem::path service_root =
+      std::filesystem::path(storage_root) / "knowledge-vault" /
+      container_name_support_.KnowledgeVaultStorageSegment(service_id);
+  nlohmann::json candidate{
+      {"service_id", service_id},
+      {"node_name", node_name},
+      {"status", "absent"},
+  };
+  if (std::filesystem::exists(service_root / "CURRENT")) {
+    std::string checkpoint_arguments;
+    std::string status_path = "/v1/status";
+    const auto checkpoints = payload.value("checkpoint_sequences", nlohmann::json::array());
+    if (checkpoints.is_array() && checkpoints.size() == 1 && checkpoints.front().is_number_integer()) {
+      checkpoint_arguments = " --checkpoint-sequence " +
+          std::to_string(checkpoints.front().get<int>());
+      status_path += "?checkpoint_sequence=" +
+          std::to_string(checkpoints.front().get<int>());
+    }
+    bool inspected_live = false;
+    try {
+      const auto response = runtime_http_proxy_.Send(
+          "127.0.0.1", payload.value("endpoint_port", 18200), "GET", status_path, "", {},
+          HostdRuntimeProxyPolicy::Runtime);
+      const auto parsed = nlohmann::json::parse(response.body, nullptr, false);
+      if (response.status_code >= 200 && response.status_code < 300 && parsed.is_object()) {
+        candidate = parsed;
+        inspected_live = true;
+      }
+    } catch (const std::exception&) {
+    }
+    if (!inspected_live) {
+      if (image.empty()) {
+        throw std::runtime_error("knowledge-vault-inspect payload is missing image");
+      }
+      const std::string docker = command_support_.ResolvedDockerCommand();
+      const std::string command =
+          docker + " run --rm --network none -e NAIM_KNOWLEDGE_SERVICE_ID=" +
+          command_support_.ShellQuote(service_id) +
+          " -e NAIM_KNOWLEDGE_STORE_PATH=/naim/knowledge/store -v " +
+          command_support_.ShellQuote(service_root.string() + ":/naim/knowledge/store") + " " +
+          command_support_.ShellQuote(image) + " inspect" + checkpoint_arguments;
+      const auto output = command_support_.Trim(command_support_.RunCommandCapture(command));
+      const auto parsed = nlohmann::json::parse(output, nullptr, false);
+      if (!parsed.is_object()) {
+        throw std::runtime_error("knowledge vault inspection returned invalid JSON");
+      }
+      candidate = parsed;
+    }
+    candidate["node_name"] = node_name;
+    if (!checkpoints.empty()) {
+      auto hashes = nlohmann::json::object();
+      hashes[std::to_string(candidate.value("checkpoint_sequence", 0))] =
+          candidate.value("checkpoint_event_hash", std::string{});
+      candidate["checkpoint_hashes"] = std::move(hashes);
+    }
+  }
+  backend->UpdateHostAssignmentProgress(
+      *assignment_id,
+      nlohmann::json{{"phase", "completed"}, {"percent", 100}, {"candidate", candidate}});
+}
+
 void HostdAppAssignmentSupport::ExecuteRuntimeHttpProxy(
     const nlohmann::json& payload,
     const std::string& node_name,

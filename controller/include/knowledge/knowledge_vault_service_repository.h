@@ -26,6 +26,14 @@ class KnowledgeVaultServiceRepository final {
       const std::string& db_path,
       const std::string& service_id,
       const nlohmann::json& status) const;
+  void UpsertCandidate(
+      const std::string& db_path,
+      const std::string& service_id,
+      const std::string& node_name,
+      const nlohmann::json& status) const;
+  std::vector<nlohmann::json> LoadCandidates(
+      const std::string& db_path,
+      const std::string& service_id) const;
 
  private:
   static std::string ToText(sqlite3_stmt* statement, int column);

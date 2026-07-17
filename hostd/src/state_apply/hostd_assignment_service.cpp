@@ -367,6 +367,19 @@ void HostdAssignmentService::ApplyNextAssignment(
               std::to_string(assignment->max_attempts));
       return;
     }
+    if (assignment->assignment_type == "knowledge-vault-inspect") {
+      support_.InspectKnowledgeVaultService(
+          nlohmann::json::parse(assignment->desired_state_json),
+          node_name,
+          storage_root,
+          backend.get(),
+          assignment->id);
+      backend->TransitionClaimedHostAssignment(
+          assignment->id,
+          naim::HostAssignmentStatus::Applied,
+          "inspected knowledge vault candidate");
+      return;
+    }
     if (assignment->assignment_type == "knowledge-vault-stop") {
       support_.StopKnowledgeVaultService(
           nlohmann::json::parse(assignment->desired_state_json),

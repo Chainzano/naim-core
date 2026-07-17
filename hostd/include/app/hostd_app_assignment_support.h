@@ -116,6 +116,12 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const std::string& storage_root,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const override;
+  void InspectKnowledgeVaultService(
+      const nlohmann::json& payload,
+      const std::string& node_name,
+      const std::string& storage_root,
+      HostdBackend* backend,
+      const std::optional<int>& assignment_id) const override;
   void StopKnowledgeVaultService(
       const nlohmann::json& payload,
       const std::string& node_name,

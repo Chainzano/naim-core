@@ -48,6 +48,27 @@ void MainStoreTest() {
   Expect(
     store.ReadBlock("sentinel.log-segment.seg-test-1").contains("block"),
     "log segment ingest should persist a searchable Knowledge Vault block");
+  const auto first_status = store.Status("kv-test");
+  Expect(!first_status.value("lineage_id", std::string{}).empty(),
+         "knowledge store should expose persistent lineage identity");
+  Expect(!first_status.value("head_event_hash", std::string{}).empty(),
+         "knowledge store should expose a committed event-chain hash");
+  const auto first_sequence = first_status.value("latest_event_sequence", 0);
+  store.WriteLogSegments(nlohmann::json{
+    {"scope_ids", nlohmann::json::array({"sentinel"})},
+    {"segments", nlohmann::json::array({nlohmann::json{
+      {"id", "seg-test-1"},
+      {"watcher_id", "watcher-test"},
+      {"source", "journald"},
+      {"content_hash", "segment-test-hash"},
+      {"events", nlohmann::json::array({nlohmann::json{{"body", "test event"}}})},
+    }})},
+  });
+  Expect(store.Status("kv-test").value("latest_event_sequence", 0) == first_sequence,
+         "replayed deterministic Sentinel segment should be idempotent");
+  Expect(store.Status("kv-test", first_sequence).value("checkpoint_event_hash", "") ==
+             first_status.value("head_event_hash", ""),
+         "checkpoint hash should identify the same committed history prefix");
 
   const auto ingest = store.IngestSource(nlohmann::json{
                                                         {"source_kind", "document"},

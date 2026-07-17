@@ -1,14 +1,27 @@
 #include <exception>
 #include <iostream>
+#include <string>
 
 #include "knowledge/knowledge_runtime_config_loader.h"
 #include "knowledge/knowledge_server.h"
+#include "knowledge/knowledge_store.h"
 
-int main() {
+int main(int argc, char** argv) {
   try {
     const naim::knowledge_runtime::KnowledgeRuntimeConfigLoader config_loader;
     naim::knowledge_runtime::KnowledgeRuntimeConfig config =
         config_loader.LoadFromEnvironment();
+
+    if (argc >= 2 && std::string(argv[1]) == "inspect") {
+      naim::knowledge_runtime::KnowledgeStore store(config.store_path);
+      store.Open();
+      int checkpoint = 0;
+      if (argc >= 4 && std::string(argv[2]) == "--checkpoint-sequence") {
+        checkpoint = std::stoi(argv[3]);
+      }
+      std::cout << store.Status(config.service_id, checkpoint).dump() << "\n";
+      return 0;
+    }
 
     std::cout << "[naim-knowledge] booting service=" << config.service_id
               << " node=" << config.node_name << "\n";

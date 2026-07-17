@@ -706,12 +706,19 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         store.Initialize();
         const auto plane_name =
             ExtractPlaneFeatureRequestName(request.path, "/knowledge-vault");
-        const auto authenticated =
+        auto authenticated =
             plane_name.has_value()
-                ? auth_support_.AuthenticateProtectedPlaneRequest(
-                      store, request, *plane_name)
-                : auth_support_.AuthenticateControllerUserSession(store,
-                                                                  request);
+                ? auth_support_.AuthenticateProtectedPlaneRequest(store, request, *plane_name)
+                : auth_support_.AuthenticateControllerUserSession(store, request);
+        if (!authenticated.has_value() && !plane_name.has_value() &&
+            (request.path == "/api/v1/knowledge-vault/candidates" ||
+             request.path == "/api/v1/knowledge-vault/status" ||
+             request.path == "/api/v1/knowledge-vault/elect" ||
+             request.path == "/api/v1/knowledge-vault/apply" ||
+             request.path == "/api/v1/knowledge-vault/attach")) {
+          authenticated = auth_support_.AuthenticateControllerServiceAccount(
+              store, request, "knowledge:reconcile");
+        }
         if (!authenticated.has_value()) {
           return deps_.build_json_response(
               401,

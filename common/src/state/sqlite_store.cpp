@@ -702,8 +702,19 @@ CREATE TABLE IF NOT EXISTS knowledge_vault_services (
     schema_version TEXT NOT NULL DEFAULT '',
     index_epoch TEXT NOT NULL DEFAULT '',
     latest_event_sequence INTEGER NOT NULL DEFAULT 0,
+    lineage_id TEXT NOT NULL DEFAULT '',
+    head_event_hash TEXT NOT NULL DEFAULT '',
+    placement_generation INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS knowledge_vault_candidates (
+    service_id TEXT NOT NULL,
+    node_name TEXT NOT NULL,
+    status_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (service_id, node_name)
 );
 
 CREATE TABLE IF NOT EXISTS knowledge_replica_merge_schedules (
