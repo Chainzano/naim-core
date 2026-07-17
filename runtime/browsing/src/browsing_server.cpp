@@ -39,10 +39,14 @@ namespace naim::browsing {
 namespace {
 
 std::atomic<bool>* g_stop_requested = nullptr;
+std::atomic<int>* g_stop_signal = nullptr;
 
-void SignalHandler(int) {
+void SignalHandler(int signal_number) {
   if (g_stop_requested != nullptr) {
     g_stop_requested->store(true);
+  }
+  if (g_stop_signal != nullptr) {
+    g_stop_signal->store(signal_number);
   }
 }
 
@@ -812,6 +816,28 @@ std::optional<std::string> DetectBlockedBrowsingReason(const std::string& lowere
   return std::nullopt;
 }
 
+std::optional<std::string> DetectSensitiveEgressReason(const std::string& text) {
+  // Generic Hands validation only. Semantic replacement belongs to the Brain;
+  // WebGateway verifies that no private material survived that transformation.
+  static const std::vector<std::regex> sensitive_patterns = {
+      std::regex(R"((authorization|password|passwd|token|api[_-]?key|secret)\s*[:=])",
+                 std::regex::icase),
+      std::regex(R"(bearer\s+[A-Za-z0-9._~+/=-]+)", std::regex::icase),
+      std::regex(R"(-----BEGIN [A-Z ]*PRIVATE KEY-----)", std::regex::icase),
+      std::regex(R"(\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b)", std::regex::icase),
+      std::regex(R"(\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b)"),
+      std::regex(R"(https?://|file://)", std::regex::icase),
+      std::regex(R"((^|\s)/(?:[^\s/]+/)*[^\s]*)"),
+      std::regex(R"(\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\b)"),
+  };
+  for (const auto& pattern : sensitive_patterns) {
+    if (std::regex_search(text, pattern)) {
+      return "sensitive_egress_data";
+    }
+  }
+  return std::nullopt;
+}
+
 std::optional<std::string> DetectBlockedUrlReason(
     const std::vector<std::string>& urls,
     const BrowsingPolicy& policy) {
@@ -834,6 +860,9 @@ std::optional<std::string> DetectBlockedUrlReason(
 }
 
 std::string RefusalTextForReason(const std::string& reason) {
+  if (reason == "sensitive_egress_data") {
+    return "I cannot send this query to a public search service because it still contains sensitive or instance-specific data.";
+  }
   if (reason == "restricted_upload_request") {
     return "I cannot perform this action. I am prohibited from accessing local files via web browsing or attempting to upload system files to external websites.";
   }
@@ -896,7 +925,11 @@ WebGatewayDecision AnalyzeWebGatewayResolveRequest(
   decision.search_query = explicit_search_query;
   const std::string policy_text = LowercaseCopy(
       decision.search_query.empty() ? decision.latest_user_message : decision.search_query);
-  const auto blocked_reason = DetectBlockedBrowsingReason(policy_text);
+  auto blocked_reason = DetectBlockedBrowsingReason(policy_text);
+  if (!blocked_reason.has_value()) {
+    blocked_reason = DetectSensitiveEgressReason(
+        decision.search_query.empty() ? decision.latest_user_message : decision.search_query);
+  }
   if (payload.contains("requested_urls") && payload.at("requested_urls").is_array()) {
     for (const auto& item : payload.at("requested_urls")) {
       if (item.is_string()) {
@@ -2217,10 +2250,12 @@ int BrowsingServer::Run() {
   std::filesystem::create_directories(config_.status_path.parent_path());
   std::filesystem::create_directories(config_.state_root);
 
+  started_at_ = UtcNow();
   WriteRuntimeStatus("starting", false);
   SetReadyFile(false);
 
   g_stop_requested = &stop_requested_;
+  g_stop_signal = &stop_signal_;
   std::signal(SIGINT, SignalHandler);
   std::signal(SIGTERM, SignalHandler);
 
@@ -2229,21 +2264,41 @@ int BrowsingServer::Run() {
       config_.port);
   WriteRuntimeStatus("running", true);
   SetReadyFile(true);
+  AppendAuditLog(nlohmann::json{{"ts", UtcNow()},
+                                {"kind", "webgateway_lifecycle"},
+                                {"phase", "running"},
+                                {"plane_name", config_.plane_name},
+                                {"instance_name", config_.instance_name}});
 
   try {
     AcceptLoop();
-  } catch (...) {
+  } catch (const std::exception& error) {
+    AppendAuditLog(nlohmann::json{{"ts", UtcNow()},
+                                  {"kind", "webgateway_lifecycle"},
+                                  {"phase", "failed"},
+                                  {"reason", "accept_loop_error"},
+                                  {"error", error.what()}});
     WriteRuntimeStatus("stopped", false);
     SetReadyFile(false);
     naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(listen_fd_);
     listen_fd_ = naim::platform::kInvalidSocket;
+    g_stop_requested = nullptr;
+    g_stop_signal = nullptr;
     throw;
   }
 
   WriteRuntimeStatus("stopped", false);
   SetReadyFile(false);
+  const int signal_number = stop_signal_.load();
+  AppendAuditLog(nlohmann::json{{"ts", UtcNow()},
+                                {"kind", "webgateway_lifecycle"},
+                                {"phase", "stopped"},
+                                {"reason", signal_number == 0 ? "request_stop" : "signal"},
+                                {"signal", signal_number}});
   naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(listen_fd_);
   listen_fd_ = naim::platform::kInvalidSocket;
+  g_stop_requested = nullptr;
+  g_stop_signal = nullptr;
   return 0;
 }
 
@@ -2435,8 +2490,8 @@ void BrowsingServer::WriteRuntimeStatus(const std::string& phase, bool ready) co
           ? "webgateway-cef"
           : "webgateway-broker";
   status.runtime_phase = phase;
-  status.started_at = UtcNow();
-  status.last_activity_at = status.started_at;
+  status.started_at = started_at_.empty() ? UtcNow() : started_at_;
+  status.last_activity_at = UtcNow();
   status.ready = ready;
   status.active_model_ready = true;
   status.inference_ready = ready;
@@ -2826,6 +2881,10 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
   const std::string query = TrimCopy(payload.value("query", std::string{}));
   if (query.empty()) {
     throw ApiError(400, "invalid_query", "query is required");
+  }
+  if (DetectSensitiveEgressReason(query).has_value()) {
+    throw ApiError(403, "sensitive_egress_data",
+                   "public search query contains sensitive or instance-specific data");
   }
   const int requested_limit = payload.value("limit", config_.policy.max_search_results);
   const int limit = std::max(1, std::min(config_.policy.max_search_results, requested_limit));

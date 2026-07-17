@@ -480,6 +480,38 @@ void TestWebGatewayResolveHonorsExplicitLookupPayload() {
          "evidence URL should not override a structured search query");
 }
 
+void TestWebGatewayResolveBlocksSensitiveEgress() {
+  TempDir temp_dir;
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp_dir.path();
+  config.status_path = temp_dir.path() / "status.json";
+  config.ready_path = temp_dir.path() / "ready";
+  config.policy.browser_session_enabled = true;
+  config.policy.rendered_browser_enabled = false;
+
+  naim::browsing::BrowsingServer server(std::move(config));
+  const auto response = server.HandleWebGatewayResolvePayload(
+      nlohmann::json{{"latest_user_message", "research vendor failure"},
+                     {"web_mode", "enabled"},
+                     {"web_lookup_required", true},
+                     {"search_query", "vendor failure token=super-secret-value"}});
+  Expect(response.at("decision").get<std::string>() == "blocked",
+         "sensitive structured query must be blocked before public search");
+  Expect(response.at("context").at("reason").get<std::string>() ==
+             "sensitive_egress_data",
+         "sensitive egress block should remain observable without echoing the value");
+
+  bool direct_search_blocked = false;
+  try {
+    (void)server.HandleSearchPayload(
+        nlohmann::json{{"query", "vendor failure Authorization: Bearer abc.def.ghi"}});
+  } catch (const std::exception&) {
+    direct_search_blocked = true;
+  }
+  Expect(direct_search_blocked,
+         "direct search endpoint must enforce the same final egress guard");
+}
+
 void TestWebGatewayReviewBlocksLocalAccessSuggestions() {
   TempDir temp_dir;
 
@@ -563,6 +595,7 @@ int browsing_server_tests() {
   TestWebGatewayResolveBlocksRestrictedTargets();
   TestWebGatewayResolveDoesNotTreatModelDownloadStatusAsUpload();
   TestWebGatewayResolveHonorsExplicitLookupPayload();
+  TestWebGatewayResolveBlocksSensitiveEgress();
   TestWebGatewayReviewBlocksLocalAccessSuggestions();
   TestWebGatewayReviewRemovesUnverifiedStructuredSources();
   std::cout << "browsing server tests passed\n";
