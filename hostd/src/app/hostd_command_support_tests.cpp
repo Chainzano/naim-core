@@ -23,6 +23,10 @@ int hostd_command_support_tests() {
     support.ShellQuote("a'b") == "'a'\"'\"'b'",
     "ShellQuote should escape single quotes");
   const naim::hostd::HostdKnowledgeVaultCommandSupport kv_support;
+  Expect(
+      kv_support.StorePath("/mnt/storage/knowledge-vault/kv_default") ==
+          "/mnt/storage/knowledge-vault/kv_default/store",
+      "knowledge vault inspection should target the RocksDB store directory");
   const std::string kv_run_command = kv_support.BuildRunCommand(
       support,
       "docker",
@@ -64,6 +68,7 @@ int hostd_command_support_tests() {
   std::cout << "ok: hostd-command-support-trim\n";
   std::cout << "ok: hostd-command-support-shell-quote\n";
   std::cout << "ok: hostd-knowledge-vault-run-command-limits\n";
+  std::cout << "ok: hostd-knowledge-vault-inspect-store-path\n";
   std::cout << "ok: hostd-compose-up-preserves-unchanged-services\n";
   return 0;
 }

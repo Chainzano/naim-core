@@ -1,5 +1,6 @@
 #pragma once
 
+#include <filesystem>
 #include <sstream>
 #include <string>
 
@@ -9,6 +10,10 @@ namespace naim::hostd {
 
 class HostdKnowledgeVaultCommandSupport final {
  public:
+  std::filesystem::path StorePath(const std::filesystem::path& service_root) const {
+    return service_root / "store";
+  }
+
   std::string BuildRunCommand(
       const HostdCommandSupport& command_support,
       const std::string& docker,

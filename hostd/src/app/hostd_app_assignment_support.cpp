@@ -700,7 +700,8 @@ void HostdAppAssignmentSupport::InspectKnowledgeVaultService(
       {"node_name", node_name},
       {"status", "absent"},
   };
-  if (std::filesystem::exists(service_root / "CURRENT")) {
+  const auto store_path = knowledge_vault_command_support_.StorePath(service_root);
+  if (std::filesystem::exists(store_path / "CURRENT")) {
     std::string checkpoint_arguments;
     std::string status_path = "/v1/status";
     const auto checkpoints = payload.value("checkpoint_sequences", nlohmann::json::array());
@@ -731,7 +732,7 @@ void HostdAppAssignmentSupport::InspectKnowledgeVaultService(
           docker + " run --rm --network none -e NAIM_KNOWLEDGE_SERVICE_ID=" +
           command_support_.ShellQuote(service_id) +
           " -e NAIM_KNOWLEDGE_STORE_PATH=/naim/knowledge/store -v " +
-          command_support_.ShellQuote(service_root.string() + ":/naim/knowledge/store") + " " +
+          command_support_.ShellQuote(store_path.string() + ":/naim/knowledge/store") + " " +
           command_support_.ShellQuote(image) + " inspect" + checkpoint_arguments;
       const auto output = command_support_.Trim(command_support_.RunCommandCapture(command));
       const auto parsed = nlohmann::json::parse(output, nullptr, false);
