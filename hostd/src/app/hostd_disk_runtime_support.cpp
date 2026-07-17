@@ -14,6 +14,14 @@
 
 #include "naim/core/platform_compat.h"
 
+#if defined(__linux__)
+#include <fcntl.h>
+#include <linux/loop.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 namespace naim::hostd {
 
 HostdDiskRuntimeSupport::HostdDiskRuntimeSupport(
@@ -250,6 +258,36 @@ std::optional<std::string> HostdDiskRuntimeSupport::DetectExistingLoopDevice(
   return std::nullopt;
 }
 
+bool HostdDiskRuntimeSupport::LoopDeviceBacksImage(
+    const std::string& device_path,
+    const std::string& image_path) const {
+#if defined(__linux__)
+  if (!ParseLoopDeviceMinor(device_path).has_value()) {
+    return false;
+  }
+  EnsureLoopDeviceNodeExists(device_path);
+  struct stat image_status {};
+  if (::stat(image_path.c_str(), &image_status) != 0) {
+    return false;
+  }
+  const int descriptor = ::open(device_path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (descriptor < 0) {
+    return false;
+  }
+  struct loop_info64 loop_status {};
+  const bool matches =
+      ::ioctl(descriptor, LOOP_GET_STATUS64, &loop_status) == 0 &&
+      loop_status.lo_inode == static_cast<decltype(loop_status.lo_inode)>(image_status.st_ino) &&
+      loop_status.lo_device == static_cast<decltype(loop_status.lo_device)>(image_status.st_dev);
+  ::close(descriptor);
+  return matches;
+#else
+  (void)device_path;
+  (void)image_path;
+  return false;
+#endif
+}
+
 std::string HostdDiskRuntimeSupport::RequireLoopDeviceForImage(
     const std::string& image_path) const {
   if (const auto existing = DetectExistingLoopDevice(image_path); existing.has_value()) {
@@ -472,11 +510,15 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::InspectRealDiskRuntime(
   runtime_state.mount_point = disk.host_path;
 
   const bool image_exists = std::filesystem::exists(runtime_state.image_path);
-  const auto loop_device =
-      image_exists ? DetectExistingLoopDevice(runtime_state.image_path) : std::nullopt;
   const bool mounted = IsPathMounted(runtime_state.mount_point);
   const auto mount_source =
       mounted ? CurrentMountSource(runtime_state.mount_point) : std::nullopt;
+  auto loop_device =
+      image_exists ? DetectExistingLoopDevice(runtime_state.image_path) : std::nullopt;
+  if (!loop_device.has_value() && image_exists && mount_source.has_value() &&
+      LoopDeviceBacksImage(*mount_source, runtime_state.image_path)) {
+    loop_device = mount_source;
+  }
 
   if (loop_device.has_value()) {
     runtime_state.loop_device = *loop_device;

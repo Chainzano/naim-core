@@ -77,6 +77,9 @@ class HostdDiskRuntimeSupport final {
   void EnsureLoopDeviceNodeExists(const std::string& device_path) const;
   void EnsureNextLoopDeviceNodeExists() const;
   std::optional<std::string> DetectExistingLoopDevice(const std::string& image_path) const;
+  bool LoopDeviceBacksImage(
+      const std::string& device_path,
+      const std::string& image_path) const;
   std::string RequireLoopDeviceForImage(const std::string& image_path) const;
   std::string DetectFilesystemTypeForDevice(const std::string& device_path) const;
   bool IsPathMounted(const std::string& mount_point) const;
