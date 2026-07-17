@@ -414,6 +414,20 @@ void TestReadyStatusUsesCacheWithoutExtraRequests() {
   Expect(CountAssignments(db_path) == 0, "ready status should not enqueue requests");
 }
 
+void TestReadyStatusRefreshesIncompleteLineageMetadata() {
+  const std::string db_path = MakeTempDbPath("ready-incomplete-lineage");
+  auto record = BuildReadyServiceRecord();
+  record.endpoint_host = "127.0.0.2";
+  record.endpoint_port = 1;
+  record.latest_event_sequence = 42;
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(db_path, record);
+
+  const auto status = naim::controller::KnowledgeVaultService{}.BuildStatus(db_path);
+  Expect(
+      status.contains("runtime_error"),
+      "a non-empty Vault without lineage metadata should attempt a live refresh");
+}
+
 void TestStatusReportsUnavailableWhenHostdIsStale() {
   const std::string db_path = MakeTempDbPath("stale-status");
   SeedStorageHost(
@@ -859,6 +873,7 @@ int knowledge_vault_service_tests() {
   TestStatusUsesApplyStateWhileApplyIsPending();
   TestStatusReportsApplyFailureWithoutExtraRequests();
   TestReadyStatusUsesCacheWithoutExtraRequests();
+  TestReadyStatusRefreshesIncompleteLineageMetadata();
   TestStatusReportsUnavailableWhenHostdIsStale();
   TestProxyFailsFastWhenHostdIsStale();
   TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge();

@@ -165,7 +165,11 @@ HostdRouteStatus EvaluateHostdRoute(
 }
 
 bool CachedStatusIsUsable(const KnowledgeVaultServiceRecord& record) {
-  return record.status == "ready" && !record.schema_version.empty();
+  if (record.status != "ready" || record.schema_version.empty()) {
+    return false;
+  }
+  return record.latest_event_sequence <= 0 ||
+         (!record.lineage_id.empty() && !record.head_event_hash.empty());
 }
 
 std::string NormalizeEndpointHost(std::string value) {
