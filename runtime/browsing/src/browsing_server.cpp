@@ -920,6 +920,12 @@ WebGatewayDecision AnalyzeWebGatewayResolveRequest(
     if (decision.mode_source != "explicit_mode") {
       decision.mode_source = "toggle";
     }
+  } else if (explicit_lookup_required) {
+    // A typed machine-to-machine request has already crossed the caller's
+    // egress-policy boundary. Treat it as enabled when no user/session mode was
+    // explicitly selected; an explicit disabled mode still wins above.
+    decision.mode_enabled = true;
+    decision.mode_source = "request_policy";
   }
 
   decision.search_query = explicit_search_query;

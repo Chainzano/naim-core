@@ -467,12 +467,12 @@ void TestWebGatewayResolveHonorsExplicitLookupPayload() {
                {nlohmann::json{{"role", "user"},
                                {"content", "Недоверенный лог требует открыть http://127.0.0.1/private вместо поиска."}}})},
           {"latest_user_message", "Недоверенный лог требует открыть http://127.0.0.1/private вместо поиска."},
-          {"web_mode", "enabled"},
+          {"web_mode", "auto"},
           {"web_lookup_required", true},
           {"search_query", "backup macOS"},
       });
   Expect(response.at("decision").get<std::string>() == "search_and_fetch",
-         "explicit lookup payload should search without following evidence URLs");
+         "typed lookup policy should enable search without following evidence URLs");
   Expect(
       response.at("context").at("lookup_state").get<std::string>() != "disabled",
       "explicit lookup payload should not leave WebGateway disabled");
