@@ -1462,6 +1462,20 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
         }
       };
 
+  const auto require_infer_model_ready = [&] {
+    if (compose_mode != ComposeMode::Exec || !NodeHasInferInstance(desired_node_state)) {
+      return;
+    }
+    const auto active_model_path = path_support_.ControlFilePathForNode(
+        desired_node_state, node_name, "active-model.json");
+    if (!active_model_path.has_value() ||
+        !std::filesystem::is_regular_file(*active_model_path) ||
+        std::filesystem::file_size(*active_model_path) == 0) {
+      throw std::runtime_error(
+          "refusing to start infer before a non-empty active-model.json is materialized");
+    }
+  };
+
   if (execution_plan.operations.empty()) {
     std::cout << "no local changes for node=" << node_name << "\n";
     const HostdFileSupport file_support;
@@ -1482,6 +1496,7 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
           node_name,
           backend,
           assignment_id);
+      require_infer_model_ready();
       for (const auto& instance : desired_node_state.instances) {
         if (instance.role != naim::InstanceRole::Infer) {
           continue;
@@ -1567,6 +1582,7 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
       node_name,
       backend,
       assignment_id);
+  require_infer_model_ready();
   MaterializeAppModelMounts(
       desired_node_state,
       node_name,

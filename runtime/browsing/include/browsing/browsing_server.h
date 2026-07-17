@@ -161,6 +161,8 @@ class BrowsingServer final {
 
   BrowsingRuntimeConfig config_;
   std::atomic<bool> stop_requested_{false};
+  std::atomic<int> stop_signal_{0};
+  std::string started_at_;
   naim::platform::SocketHandle listen_fd_ = naim::platform::kInvalidSocket;
   std::unique_ptr<CefBrowserBackend> cef_backend_;
   mutable std::mutex sessions_mutex_;
