@@ -28,8 +28,12 @@ class RocksDbJsonRepository final {
   void Open();
   const std::filesystem::path& path() const { return store_path_; }
   std::optional<std::string> GetRaw(const std::string& key) const;
+  std::vector<std::optional<std::string>> MultiGetRaw(
+      const std::vector<std::string>& keys) const;
   void PutRaw(const std::string& key, const std::string& value);
   std::optional<nlohmann::json> GetJson(const std::string& key) const;
+  std::vector<std::optional<nlohmann::json>> MultiGetJson(
+      const std::vector<std::string>& keys) const;
   void PutJson(const std::string& key, const nlohmann::json& value);
   void MergeJson(const std::string& key, const nlohmann::json& value);
   void Write(rocksdb::WriteBatch& batch, const std::string& action);
