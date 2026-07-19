@@ -179,7 +179,7 @@ HttpResponse SendPlaneVoiceRequest(
   assignment.node_name = target.node_name;
   assignment.plane_name = proxy_plane_name;
   assignment.desired_generation = 0;
-  assignment.max_attempts = 3;
+  assignment.max_attempts = 1;
   assignment.assignment_type = "runtime-http-proxy";
   assignment.desired_state_json =
       json{

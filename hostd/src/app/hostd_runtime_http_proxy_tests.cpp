@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "app/hostd_runtime_http_proxy.h"
+#include "state_apply/hostd_assignment_service.h"
 
 namespace {
 
@@ -126,6 +127,26 @@ void TestAppPolicyAllowsMaglevDiscoveryRoutes() {
       "app proxy should not inherit generic model chat routes");
 }
 
+void TestFailedSynchronousProxyIsNotRetried() {
+  naim::HostAssignment proxy_assignment;
+  proxy_assignment.assignment_type = "runtime-http-proxy";
+  proxy_assignment.attempt_count = 1;
+  proxy_assignment.max_attempts = 3;
+  Expect(
+      !naim::hostd::HostdAssignmentService::ShouldRetryFailedAssignment(
+          proxy_assignment),
+      "failed synchronous proxy assignment must not block newer requests");
+
+  naim::HostAssignment state_assignment;
+  state_assignment.assignment_type = "apply-node-state";
+  state_assignment.attempt_count = 1;
+  state_assignment.max_attempts = 3;
+  Expect(
+      naim::hostd::HostdAssignmentService::ShouldRetryFailedAssignment(
+          state_assignment),
+      "durable state assignment should preserve its retry policy");
+}
+
 }  // namespace
 
 int hostd_runtime_http_proxy_tests() {
@@ -134,6 +155,7 @@ int hostd_runtime_http_proxy_tests() {
   TestSkillsPolicyAllowsSyncRoute();
   TestVoicePolicyAllowsTranscriptionRoutes();
   TestAppPolicyAllowsMaglevDiscoveryRoutes();
+  TestFailedSynchronousProxyIsNotRetried();
   std::cout << "hostd runtime HTTP proxy tests passed\n";
   return 0;
 }
