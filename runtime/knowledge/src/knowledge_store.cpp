@@ -217,7 +217,6 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
 }
 
 nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
-  std::lock_guard lock(mutation_mutex_);
   const auto segments = payload.value("segments", nlohmann::json::array());
   if (!segments.is_array() || segments.empty()) {
     throw std::runtime_error("log segment ingest requires a non-empty segments array");
@@ -230,7 +229,7 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
     std::string segment_id;
     knowledge::KnowledgeBlock block;
     nlohmann::json block_json;
-    std::optional<nlohmann::json> old_head;
+    std::string serialized_block;
   };
 
   std::vector<PreparedSegment> prepared;
@@ -281,12 +280,18 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
       segment_id,
       std::move(block),
       {},
-      repository_->GetJson("heads:" + block_id),
+      {},
     });
     prepared.back().block_json =
       naim::knowledge::KnowledgeJsonCodec::ToJson(prepared.back().block);
+    prepared.back().serialized_block = prepared.back().block_json.dump();
   }
 
+  // Parsing, size validation and serialization are pure per-request work. Keep them outside the
+  // global event-chain mutation lock so independent HTTP workers can prepare their RocksDB values
+  // concurrently. Idempotency reads, sequence allocation and the atomic WriteBatch remain
+  // serialized below.
+  std::lock_guard lock(mutation_mutex_);
   nlohmann::json accepted = nlohmann::json::array();
   rocksdb::WriteBatch batch;
   int sequence = LatestEventSequence();
@@ -307,15 +312,16 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
     }
 
     const auto now = time(nullptr);
+    const auto old_head = repository_->GetJson("heads:" + block.block_id);
     UpdateHeadImpl(
       block,
-      item.old_head.has_value() ? item.old_head->value("created_at_utc", now) : now,
-      item.old_head.has_value() ? item.old_head->value("updated_at_utc", now) : now,
-      item.old_head.has_value() ? item.old_head->value("expires_at_utc", 0) : 0,
+      old_head.has_value() ? old_head->value("created_at_utc", now) : now,
+      old_head.has_value() ? old_head->value("updated_at_utc", now) : now,
+      old_head.has_value() ? old_head->value("expires_at_utc", 0) : 0,
       false,
       0,
       &batch);
-    batch.Put("blocks:" + block.block_id, item.block_json.dump());
+    batch.Put("blocks:" + block.block_id, item.serialized_block);
     KnowledgeTextProcessor::IndexTerms(batch, item.block_json);
     const auto block_reference = nlohmann::json{{"block_id", block.block_id}}.dump();
     for (const auto& scope_id : block.scope_ids) {
@@ -2669,9 +2675,10 @@ int KnowledgeStore::AppendEventToBatch(
                        {"created_at", UtcNow()},
                        {"created_by", "naim-knowledged"},
                        };
-  batch.Put(KnowledgeStoreKeys::EventKey(sequence), event.dump());
+  const auto serialized_event = event.dump();
+  batch.Put(KnowledgeStoreKeys::EventKey(sequence), serialized_event);
   batch.Put("meta:latest_event_sequence", std::to_string(sequence));
-  previous_hash = naim::ComputeSha256Hex(previous_hash + "\n" + event.dump());
+  previous_hash = naim::ComputeSha256Hex(previous_hash + "\n" + serialized_event);
   batch.Put(
     "meta:event_chain_hash:" + std::to_string(sequence),
     previous_hash);

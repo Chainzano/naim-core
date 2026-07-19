@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
@@ -105,6 +106,37 @@ void MainStoreTest() {
   Expect(store.Status("kv-test").value("latest_event_sequence", 0) ==
            after_batch_status.value("latest_event_sequence", 0),
          "replayed log segment batch should be idempotent");
+
+  const auto concurrent_payload = [](const std::string& prefix) {
+    nlohmann::json segments = nlohmann::json::array();
+    for (int index = 0; index < 2; ++index) {
+      segments.push_back(nlohmann::json{
+        {"id", prefix + "-" + std::to_string(index)},
+        {"watcher_id", "watcher-test"},
+        {"source", "journald"},
+        {"content_hash", prefix + "-hash-" + std::to_string(index)},
+        {"events", nlohmann::json::array({nlohmann::json{{"body", "concurrent event"}}})},
+      });
+    }
+    return nlohmann::json{
+      {"scope_ids", nlohmann::json::array({"sentinel"})},
+      {"segments", std::move(segments)},
+    };
+  };
+  const auto before_concurrent_sequence =
+    store.Status("kv-test").value("latest_event_sequence", 0);
+  auto concurrent_first = std::async(
+    std::launch::async,
+    [&] { return store.WriteLogSegments(concurrent_payload("seg-concurrent-a")); });
+  auto concurrent_second = std::async(
+    std::launch::async,
+    [&] { return store.WriteLogSegments(concurrent_payload("seg-concurrent-b")); });
+  Expect(concurrent_first.get().value("accepted", nlohmann::json::array()).size() == 2 &&
+           concurrent_second.get().value("accepted", nlohmann::json::array()).size() == 2,
+         "concurrent log segment requests should both commit");
+  Expect(store.Status("kv-test").value("latest_event_sequence", 0) ==
+           before_concurrent_sequence + 8,
+         "concurrent preparation should preserve serialized event-chain sequence allocation");
 
   auto duplicate_segments = nlohmann::json::array({batch_segments.front(), batch_segments.front()});
   try {
