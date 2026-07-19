@@ -147,6 +147,14 @@ class HostdAssignmentService {
       const IHostdAssignmentSupport& support,
       const HostdObservationService& observation_service);
 
+  static bool ShouldRetryFailedAssignment(
+      const naim::HostAssignment& assignment) {
+    // Runtime HTTP proxy assignments are tied to a synchronous controller
+    // request. Retrying them delays newer probes after a runtime recovers.
+    return assignment.assignment_type != "runtime-http-proxy" &&
+           assignment.attempt_count < assignment.max_attempts;
+  }
+
   void ShowDemoOps(
       const std::string& node_name,
       const std::string& storage_root,

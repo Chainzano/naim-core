@@ -602,7 +602,7 @@ void HostdAssignmentService::ApplyNextAssignment(
               error_message),
           "hostd observed-state-update");
     });
-    if (assignment->attempt_count < assignment->max_attempts) {
+    if (ShouldRetryFailedAssignment(*assignment)) {
       backend->TransitionClaimedHostAssignment(
           assignment->id,
           naim::HostAssignmentStatus::Pending,
