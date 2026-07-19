@@ -135,7 +135,8 @@ private:
     const std::string& type,
     const std::vector<std::string>& knowledge_ids,
     const std::vector<std::string>& block_ids,
-    const nlohmann::json& payload);
+    const nlohmann::json& payload,
+    bool update_latest_sequence = true);
   void PersistReviewItem(const naim::knowledge::ReviewItem& item);
   bool ScopeAllowed(
     const nlohmann::json& record_scope_ids,

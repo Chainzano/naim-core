@@ -292,13 +292,22 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
   // concurrently. Idempotency reads, sequence allocation and the atomic WriteBatch remain
   // serialized below.
   std::lock_guard lock(mutation_mutex_);
+  std::vector<std::string> lookup_keys;
+  lookup_keys.reserve(prepared.size() * 2U);
+  for (const auto& item : prepared) {
+    lookup_keys.push_back("blocks:" + item.block.block_id);
+    lookup_keys.push_back("heads:" + item.block.block_id);
+  }
+  const auto stored = repository_->MultiGetJson(lookup_keys);
   nlohmann::json accepted = nlohmann::json::array();
   rocksdb::WriteBatch batch;
   int sequence = LatestEventSequence();
+  const int initial_sequence = sequence;
   std::string previous_hash = EventChainHash(sequence);
-  for (auto& item : prepared) {
+  for (std::size_t index = 0; index < prepared.size(); ++index) {
+    auto& item = prepared[index];
     const auto& block = item.block;
-    const auto existing = repository_->GetJson("blocks:" + block.block_id);
+    const auto& existing = stored[index * 2U];
     if (existing.has_value() &&
         existing->value("version_id", std::string{}) == block.version_id &&
         existing->value("content_hash", std::string{}) == block.content_hash) {
@@ -312,7 +321,7 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
     }
 
     const auto now = time(nullptr);
-    const auto old_head = repository_->GetJson("heads:" + block.block_id);
+    const auto& old_head = stored[index * 2U + 1U];
     UpdateHeadImpl(
       block,
       old_head.has_value() ? old_head->value("created_at_utc", now) : now,
@@ -334,7 +343,8 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
       "block.created",
       {block.knowledge_id},
       {block.block_id},
-      nlohmann::json{{"block_id", block.block_id}, {"knowledge_id", block.knowledge_id}});
+      nlohmann::json{{"block_id", block.block_id}, {"knowledge_id", block.knowledge_id}},
+      false);
     const int head_sequence = AppendEventToBatch(
       batch,
       ++sequence,
@@ -342,7 +352,8 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
       "head.updated",
       {block.knowledge_id},
       {block.block_id},
-      nlohmann::json{{"knowledge_id", block.knowledge_id}, {"head_block_id", block.block_id}});
+      nlohmann::json{{"knowledge_id", block.knowledge_id}, {"head_block_id", block.block_id}},
+      false);
     accepted.push_back(nlohmann::json{
       {"segment_id", item.segment_id},
       {"block_id", block.block_id},
@@ -351,6 +362,9 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
       {"head_event_sequence", head_sequence},
       {"idempotent", false},
     });
+  }
+  if (sequence != initial_sequence) {
+    batch.Put("meta:latest_event_sequence", std::to_string(sequence));
   }
   if (batch.Count() > 0) {
     repository_->Write(batch, "write log segment batch");
@@ -2663,7 +2677,8 @@ int KnowledgeStore::AppendEventToBatch(
   const std::string& type,
   const std::vector<std::string>& knowledge_ids,
   const std::vector<std::string>& block_ids,
-  const nlohmann::json& payload) {
+  const nlohmann::json& payload,
+  bool update_latest_sequence) {
   nlohmann::json event{
                        {"sequence", sequence},
                        {"event_id", NewId("evt")},
@@ -2677,7 +2692,9 @@ int KnowledgeStore::AppendEventToBatch(
                        };
   const auto serialized_event = event.dump();
   batch.Put(KnowledgeStoreKeys::EventKey(sequence), serialized_event);
-  batch.Put("meta:latest_event_sequence", std::to_string(sequence));
+  if (update_latest_sequence) {
+    batch.Put("meta:latest_event_sequence", std::to_string(sequence));
+  }
   previous_hash = naim::ComputeSha256Hex(previous_hash + "\n" + serialized_event);
   batch.Put(
     "meta:event_chain_hash:" + std::to_string(sequence),
