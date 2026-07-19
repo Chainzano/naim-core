@@ -589,19 +589,21 @@ void HostdAssignmentService::ApplyNextAssignment(
               assignment->plane_name,
               node_name));
     });
-    RunBestEffort("report failed observed state", [&]() {
-      observation_service_.ReportObservedState(
-          *backend,
-          BuildAssignmentObservation(
-              support_,
-              *assignment,
-              node_name,
-              storage_root,
-              state_root,
-              naim::HostObservationStatus::Failed,
-              error_message),
-          "hostd observed-state-update");
-    });
+    if (ShouldReportFailedObservation(*assignment)) {
+      RunBestEffort("report failed observed state", [&]() {
+        observation_service_.ReportObservedState(
+            *backend,
+            BuildAssignmentObservation(
+                support_,
+                *assignment,
+                node_name,
+                storage_root,
+                state_root,
+                naim::HostObservationStatus::Failed,
+                error_message),
+            "hostd observed-state-update");
+      });
+    }
     if (ShouldRetryFailedAssignment(*assignment)) {
       backend->TransitionClaimedHostAssignment(
           assignment->id,

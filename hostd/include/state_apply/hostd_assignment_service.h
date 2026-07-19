@@ -155,6 +155,13 @@ class HostdAssignmentService {
            assignment.attempt_count < assignment.max_attempts;
   }
 
+  static bool ShouldReportFailedObservation(
+      const naim::HostAssignment& assignment) {
+    // A node-local proxy failure describes one ephemeral request, not the
+    // convergence state of the host or its deployed plane.
+    return assignment.assignment_type != "runtime-http-proxy";
+  }
+
   void ShowDemoOps(
       const std::string& node_name,
       const std::string& storage_root,

@@ -136,6 +136,10 @@ void TestFailedSynchronousProxyIsNotRetried() {
       !naim::hostd::HostdAssignmentService::ShouldRetryFailedAssignment(
           proxy_assignment),
       "failed synchronous proxy assignment must not block newer requests");
+  Expect(
+      !naim::hostd::HostdAssignmentService::ShouldReportFailedObservation(
+          proxy_assignment),
+      "failed synchronous proxy must not poison the host observation");
 
   naim::HostAssignment state_assignment;
   state_assignment.assignment_type = "apply-node-state";
@@ -145,6 +149,10 @@ void TestFailedSynchronousProxyIsNotRetried() {
       naim::hostd::HostdAssignmentService::ShouldRetryFailedAssignment(
           state_assignment),
       "durable state assignment should preserve its retry policy");
+  Expect(
+      naim::hostd::HostdAssignmentService::ShouldReportFailedObservation(
+          state_assignment),
+      "durable state failure should remain visible in host observations");
 }
 
 }  // namespace
