@@ -31,6 +31,18 @@ int controller_http_server_support_tests() {
   Expect(
       ControllerHttpServerSupport::ExpectedRequestBytes("GET / HTTP/1.1\r\n\r\n") == 18,
       "request without a body should end after headers");
+  Expect(
+      ControllerHttpServerSupport::Expects100Continue(
+          "POST / HTTP/1.1\r\nContent-Length: 4\r\nExpect: 100-Continue\r\n\r\n"),
+      "Expect 100-continue should be recognized case-insensitively after complete headers");
+  Expect(
+      !ControllerHttpServerSupport::Expects100Continue(
+          "POST / HTTP/1.1\r\nContent-Length: 4\r\nExpect: 100-continue\r\n"),
+      "an incomplete header section should not trigger an interim response");
+  Expect(
+      !ControllerHttpServerSupport::Expects100Continue(
+          "POST / HTTP/1.1\r\nContent-Length: 4\r\n\r\n"),
+      "a normal request should not trigger an interim response");
   ExpectInvalidFraming(
       "POST / HTTP/1.1\r\nContent-Length: nope\r\n\r\n",
       "non-numeric Content-Length must be rejected");

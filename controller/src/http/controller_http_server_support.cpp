@@ -196,6 +196,17 @@ std::size_t ControllerHttpServerSupport::ExpectedRequestBytes(
   return headers_end + 4 + body_size;
 }
 
+bool ControllerHttpServerSupport::Expects100Continue(
+    const std::string& request_text) {
+  if (request_text.find("\r\n\r\n") == std::string::npos) {
+    return false;
+  }
+  const auto request = ParseHttpRequest(request_text);
+  const auto expectation = request.headers.find("expect");
+  return expectation != request.headers.end() &&
+         LowercaseCopy(TrimCopy(expectation->second)) == "100-continue";
+}
+
 std::optional<std::string> ControllerHttpServerSupport::FindHeaderString(
     const HttpRequest& request,
     const std::string& key) {

@@ -16,6 +16,7 @@ class ControllerHttpServerSupport {
   static std::string UrlEncode(std::string_view value);
   static HttpRequest ParseHttpRequest(const std::string& request_text);
   static std::size_t ExpectedRequestBytes(const std::string& request_text);
+  static bool Expects100Continue(const std::string& request_text);
   static std::optional<std::string> FindHeaderString(
       const HttpRequest& request,
       const std::string& key);

@@ -70,6 +70,54 @@ void MainStoreTest() {
              first_status.value("head_event_hash", ""),
          "checkpoint hash should identify the same committed history prefix");
 
+  nlohmann::json batch_segments = nlohmann::json::array();
+  for (int index = 0; index < 3; ++index) {
+    batch_segments.push_back(nlohmann::json{
+      {"id", "seg-batch-" + std::to_string(index)},
+      {"watcher_id", "watcher-test"},
+      {"source", "journald"},
+      {"content_hash", "segment-batch-hash-" + std::to_string(index)},
+      {"events", nlohmann::json::array({nlohmann::json{{"body", "batch event"}}})},
+    });
+  }
+  const auto before_batch_sequence =
+    store.Status("kv-test").value("latest_event_sequence", 0);
+  const auto batch_ingest = store.WriteLogSegments(nlohmann::json{
+    {"scope_ids", nlohmann::json::array({"sentinel"})},
+    {"segments", batch_segments},
+  });
+  const auto after_batch_status = store.Status("kv-test");
+  Expect(batch_ingest.value("accepted", nlohmann::json::array()).size() == 3,
+         "log segment batch should report every accepted segment");
+  Expect(after_batch_status.value("latest_event_sequence", 0) == before_batch_sequence + 6,
+         "log segment batch should append a block and head event per segment");
+  Expect(!after_batch_status.value("head_event_hash", std::string{}).empty(),
+         "log segment batch should atomically extend the event hash chain");
+  for (int index = 0; index < 3; ++index) {
+    Expect(store.ReadBlock("sentinel.log-segment.seg-batch-" + std::to_string(index))
+             .contains("block"),
+           "log segment batch should persist every block");
+  }
+  store.WriteLogSegments(nlohmann::json{
+    {"scope_ids", nlohmann::json::array({"sentinel"})},
+    {"segments", batch_segments},
+  });
+  Expect(store.Status("kv-test").value("latest_event_sequence", 0) ==
+           after_batch_status.value("latest_event_sequence", 0),
+         "replayed log segment batch should be idempotent");
+
+  auto duplicate_segments = nlohmann::json::array({batch_segments.front(), batch_segments.front()});
+  try {
+    store.WriteLogSegments(nlohmann::json{
+      {"scope_ids", nlohmann::json::array({"sentinel"})},
+      {"segments", duplicate_segments},
+    });
+    Expect(false, "duplicate ids in one log segment request should be rejected");
+  } catch (const std::exception& error) {
+    Expect(std::string(error.what()).find("duplicate ids") != std::string::npos,
+           "duplicate log segment ids should return a specific validation error");
+  }
+
   const auto ingest = store.IngestSource(nlohmann::json{
                                                         {"source_kind", "document"},
                                                         {"source_ref", "doc://store-test"},

@@ -142,6 +142,7 @@ nlohmann::json KnowledgeStore::Status(
 }
 
 nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
+  std::lock_guard lock(mutation_mutex_);
   auto block = naim::knowledge::KnowledgeJsonCodec::BlockFromJson(payload);
   if (block.block_id.empty()) {
     block.block_id = NewId("blk");
@@ -216,6 +217,7 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
 }
 
 nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
+  std::lock_guard lock(mutation_mutex_);
   const auto segments = payload.value("segments", nlohmann::json::array());
   if (!segments.is_array() || segments.empty()) {
     throw std::runtime_error("log segment ingest requires a non-empty segments array");
@@ -224,7 +226,16 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
     throw std::runtime_error("log segment ingest accepts at most 100 segments per request");
   }
 
-  nlohmann::json accepted = nlohmann::json::array();
+  struct PreparedSegment {
+    std::string segment_id;
+    knowledge::KnowledgeBlock block;
+    nlohmann::json block_json;
+    std::optional<nlohmann::json> old_head;
+  };
+
+  std::vector<PreparedSegment> prepared;
+  prepared.reserve(segments.size());
+  std::set<std::string> request_ids;
   for (const auto& segment : segments) {
     if (!segment.is_object()) {
       throw std::runtime_error("every log segment must be an object");
@@ -242,9 +253,12 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
     if (segment.dump().size() > 4U * 1024U * 1024U) {
       throw std::runtime_error("serialized log segment exceeds the 4 MiB ingest limit");
     }
+    if (!request_ids.insert(segment_id).second) {
+      throw std::runtime_error("log segment ingest request contains duplicate ids");
+    }
 
     const auto block_id = "sentinel.log-segment." + segment_id;
-    const auto written = WriteBlock(nlohmann::json{
+    auto block = naim::knowledge::KnowledgeJsonCodec::BlockFromJson(nlohmann::json{
       {"block_id", block_id},
       {"knowledge_id", block_id},
       {"version_id", "v1"},
@@ -257,11 +271,83 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
       {"source_ids", nlohmann::json::array({watcher_id})},
       {"created_by", "sentinel-orchestrator"},
     });
-    accepted.push_back(nlohmann::json{
-      {"segment_id", segment_id},
-      {"block_id", block_id},
-      {"event_sequence", written.value("event_sequence", 0)},
+    if (block.created_at.empty()) {
+      block.created_at = UtcNow();
+    }
+    if (block.content_hash.empty()) {
+      block.content_hash = naim::ComputeSha256Hex(block.title + "\n" + block.body);
+    }
+    prepared.push_back(PreparedSegment{
+      segment_id,
+      std::move(block),
+      {},
+      repository_->GetJson("heads:" + block_id),
     });
+    prepared.back().block_json =
+      naim::knowledge::KnowledgeJsonCodec::ToJson(prepared.back().block);
+  }
+
+  nlohmann::json accepted = nlohmann::json::array();
+  rocksdb::WriteBatch batch;
+  int sequence = LatestEventSequence();
+  std::string previous_hash = EventChainHash(sequence);
+  for (auto& item : prepared) {
+    const auto& block = item.block;
+    const auto existing = repository_->GetJson("blocks:" + block.block_id);
+    if (existing.has_value() &&
+        existing->value("version_id", std::string{}) == block.version_id &&
+        existing->value("content_hash", std::string{}) == block.content_hash) {
+      accepted.push_back(nlohmann::json{
+        {"segment_id", item.segment_id},
+        {"block_id", block.block_id},
+        {"event_sequence", sequence},
+        {"idempotent", true},
+      });
+      continue;
+    }
+
+    const auto now = time(nullptr);
+    UpdateHeadImpl(
+      block,
+      item.old_head.has_value() ? item.old_head->value("created_at_utc", now) : now,
+      item.old_head.has_value() ? item.old_head->value("updated_at_utc", now) : now,
+      item.old_head.has_value() ? item.old_head->value("expires_at_utc", 0) : 0,
+      false,
+      0,
+      &batch);
+    batch.Put("blocks:" + block.block_id, item.block_json.dump());
+    KnowledgeTextProcessor::IndexTerms(batch, item.block_json);
+    const auto block_reference = nlohmann::json{{"block_id", block.block_id}}.dump();
+    for (const auto& scope_id : block.scope_ids) {
+      batch.Put("acl:" + scope_id + ":" + block.block_id, block_reference);
+    }
+    const int block_sequence = AppendEventToBatch(
+      batch,
+      ++sequence,
+      previous_hash,
+      "block.created",
+      {block.knowledge_id},
+      {block.block_id},
+      nlohmann::json{{"block_id", block.block_id}, {"knowledge_id", block.knowledge_id}});
+    const int head_sequence = AppendEventToBatch(
+      batch,
+      ++sequence,
+      previous_hash,
+      "head.updated",
+      {block.knowledge_id},
+      {block.block_id},
+      nlohmann::json{{"knowledge_id", block.knowledge_id}, {"head_block_id", block.block_id}});
+    accepted.push_back(nlohmann::json{
+      {"segment_id", item.segment_id},
+      {"block_id", block.block_id},
+      {"event_sequence", head_sequence},
+      {"block_event_sequence", block_sequence},
+      {"head_event_sequence", head_sequence},
+      {"idempotent", false},
+    });
+  }
+  if (batch.Count() > 0) {
+    repository_->Write(batch, "write log segment batch");
   }
   return nlohmann::json{{"status", "accepted"}, {"accepted", accepted}};
 }
@@ -351,7 +437,8 @@ naim::knowledge::KnowledgeHead KnowledgeStore::UpdateHeadImpl(const knowledge::K
                                                               int updated_at_utc,
                                                               int expires_at_utc,
                                                               bool prune_flag,
-                                                              double obsolescence_index) {
+                                                              double obsolescence_index,
+                                                              rocksdb::WriteBatch* batch) {
 
 
   naim::knowledge::KnowledgeHead head;
@@ -372,7 +459,12 @@ naim::knowledge::KnowledgeHead KnowledgeStore::UpdateHeadImpl(const knowledge::K
   head.prune_flag = prune_flag;
   head.obsolescence_index = obsolescence_index;
 
-  repository_->PutJson("heads:" + block.knowledge_id, naim::knowledge::KnowledgeJsonCodec::ToJson(head));
+  const auto head_json = naim::knowledge::KnowledgeJsonCodec::ToJson(head);
+  if (batch != nullptr) {
+    batch->Put("heads:" + block.knowledge_id, head_json.dump());
+  } else {
+    repository_->PutJson("heads:" + block.knowledge_id, head_json);
+  }
   return head;
 
 }
@@ -2542,7 +2634,30 @@ int KnowledgeStore::AppendEvent(
   const std::vector<std::string>& knowledge_ids,
   const std::vector<std::string>& block_ids,
   const nlohmann::json& payload) {
+  std::lock_guard lock(mutation_mutex_);
   const int sequence = LatestEventSequence() + 1;
+  std::string previous_hash = EventChainHash(sequence - 1);
+  rocksdb::WriteBatch batch;
+  AppendEventToBatch(
+    batch,
+    sequence,
+    previous_hash,
+    type,
+    knowledge_ids,
+    block_ids,
+    payload);
+  repository_->Write(batch, "append knowledge event");
+  return sequence;
+}
+
+int KnowledgeStore::AppendEventToBatch(
+  rocksdb::WriteBatch& batch,
+  int sequence,
+  std::string& previous_hash,
+  const std::string& type,
+  const std::vector<std::string>& knowledge_ids,
+  const std::vector<std::string>& block_ids,
+  const nlohmann::json& payload) {
   nlohmann::json event{
                        {"sequence", sequence},
                        {"event_id", NewId("evt")},
@@ -2554,14 +2669,12 @@ int KnowledgeStore::AppendEvent(
                        {"created_at", UtcNow()},
                        {"created_by", "naim-knowledged"},
                        };
-  rocksdb::WriteBatch batch;
   batch.Put(KnowledgeStoreKeys::EventKey(sequence), event.dump());
   batch.Put("meta:latest_event_sequence", std::to_string(sequence));
-  const auto previous = EventChainHash(sequence - 1);
+  previous_hash = naim::ComputeSha256Hex(previous_hash + "\n" + event.dump());
   batch.Put(
     "meta:event_chain_hash:" + std::to_string(sequence),
-    naim::ComputeSha256Hex(previous + "\n" + event.dump()));
-  repository_->Write(batch, "append knowledge event");
+    previous_hash);
   return sequence;
 }
 

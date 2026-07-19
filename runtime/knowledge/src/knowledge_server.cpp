@@ -97,12 +97,21 @@ void KnowledgeServer::HandleClient(naim::platform::SocketHandle client_fd) {
   std::string request_data;
   std::array<char, 8192> buffer{};
   std::size_t expected_request_bytes = 0;
+  bool expectation_checked = false;
   while (true) {
     const ssize_t read_count = recv(client_fd, buffer.data(), buffer.size(), 0);
     if (read_count <= 0) {
       break;
     }
     request_data.append(buffer.data(), static_cast<std::size_t>(read_count));
+    if (!expectation_checked && request_data.find("\r\n\r\n") != std::string::npos) {
+      expectation_checked = true;
+      if (naim::controller::ControllerHttpServerSupport::Expects100Continue(request_data) &&
+          !naim::controller::ControllerNetworkManager::SendAll(
+              client_fd, "HTTP/1.1 100 Continue\r\n\r\n")) {
+        break;
+      }
+    }
     if (expected_request_bytes == 0) {
       expected_request_bytes =
           naim::controller::ControllerHttpServerSupport::ExpectedRequestBytes(request_data);
