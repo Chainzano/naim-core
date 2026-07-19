@@ -578,7 +578,7 @@ build_web_ui_image() {
     node:20-bookworm-slim
     bash
     -lc
-    "cp /src/package.json /src/package-lock.json . && npm ci && cp -R /src/. . && echo 'web ui build base=${NAIM_WEB_UI_BASE_PATH:-/}' && NAIM_WEB_UI_BASE_PATH='${NAIM_WEB_UI_BASE_PATH:-/}' npm run build -- --base '${NAIM_WEB_UI_BASE_PATH:-/}' && cp -R dist/. /out/"
+    "cp /src/package.json /src/package-lock.json /src/index.html /src/vite.config.js . && cp -R /src/src /src/public /src/scripts . && npm ci && echo 'web ui build base=${NAIM_WEB_UI_BASE_PATH:-/}' && NAIM_WEB_UI_BASE_PATH='${NAIM_WEB_UI_BASE_PATH:-/}' npm run build -- --base '${NAIM_WEB_UI_BASE_PATH:-/}' && cp -R dist/. /out/"
   )
   if [[ "$(uname -s)" == "Linux" ]]; then
     helper_args=(run --rm --security-opt apparmor=unconfined "${helper_args[@]:2}")
