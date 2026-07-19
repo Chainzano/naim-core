@@ -4,11 +4,13 @@
 #include <chrono>
 #include <cctype>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <random>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 #include <thread>
 #include <rocksdb/write_batch.h>
@@ -115,6 +117,11 @@ KnowledgeStore::~KnowledgeStore() = default;
 
 void KnowledgeStore::Open() {
   repository_->Open();
+  constexpr std::string_view prefix = "blocks:sentinel.log-segment.";
+  for (const auto& key : repository_->ScanKeys(
+         std::string(prefix), std::numeric_limits<std::size_t>::max())) {
+    log_segment_block_ids_.insert(key.substr(std::string_view("blocks:").size()));
+  }
   EnsureLineageMetadata();
 }
 
@@ -292,13 +299,25 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
   // concurrently. Idempotency reads, sequence allocation and the atomic WriteBatch remain
   // serialized below.
   std::lock_guard lock(mutation_mutex_);
+  std::vector<std::optional<nlohmann::json>> stored(prepared.size() * 2U);
   std::vector<std::string> lookup_keys;
+  std::vector<std::size_t> lookup_slots;
   lookup_keys.reserve(prepared.size() * 2U);
-  for (const auto& item : prepared) {
+  lookup_slots.reserve(prepared.size() * 2U);
+  for (std::size_t index = 0; index < prepared.size(); ++index) {
+    const auto& item = prepared[index];
+    if (!log_segment_block_ids_.contains(item.block.block_id)) {
+      continue;
+    }
     lookup_keys.push_back("blocks:" + item.block.block_id);
+    lookup_slots.push_back(index * 2U);
     lookup_keys.push_back("heads:" + item.block.block_id);
+    lookup_slots.push_back(index * 2U + 1U);
   }
-  const auto stored = repository_->MultiGetJson(lookup_keys);
+  auto looked_up = repository_->MultiGetJson(lookup_keys);
+  for (std::size_t index = 0; index < looked_up.size(); ++index) {
+    stored[lookup_slots[index]] = std::move(looked_up[index]);
+  }
   nlohmann::json accepted = nlohmann::json::array();
   rocksdb::WriteBatch batch;
   int sequence = LatestEventSequence();
@@ -368,6 +387,9 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
   }
   if (batch.Count() > 0) {
     repository_->Write(batch, "write log segment batch");
+    for (const auto& item : prepared) {
+      log_segment_block_ids_.insert(item.block.block_id);
+    }
   }
   return nlohmann::json{{"status", "accepted"}, {"accepted", accepted}};
 }
