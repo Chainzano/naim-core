@@ -4,7 +4,6 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
-#include <thread>
 
 #include <rocksdb/cache.h>
 #include <rocksdb/db.h>
@@ -42,22 +41,10 @@ void RocksDbJsonRepository::Open() {
   rocksdb::Options options;
   options.create_if_missing = true;
   options.max_open_files = ReadMaxOpenFiles();
-  const auto processors = std::max(4U, std::thread::hardware_concurrency());
-  options.max_background_jobs = static_cast<int>(std::clamp(processors / 4U, 4U, 16U));
-  options.write_buffer_size = 128U * 1024U * 1024U;
-  options.max_write_buffer_number = 4;
-  options.min_write_buffer_number_to_merge = 2;
-  options.target_file_size_base = 128U * 1024U * 1024U;
-  options.max_bytes_for_level_base = 1024ULL * 1024ULL * 1024ULL;
-  options.level0_file_num_compaction_trigger = 8;
-  options.level0_slowdown_writes_trigger = 24;
-  options.level0_stop_writes_trigger = 40;
-  options.max_total_wal_size = 512ULL * 1024ULL * 1024ULL;
-  options.bytes_per_sync = 2U * 1024U * 1024U;
-  options.wal_bytes_per_sync = 1U * 1024U * 1024U;
-  options.enable_pipelined_write = true;
+  options.IncreaseParallelism();
+  options.OptimizeLevelStyleCompaction();
   rocksdb::BlockBasedTableOptions table_options;
-  table_options.block_cache = rocksdb::NewLRUCache(512U * 1024U * 1024U);
+  table_options.block_cache = rocksdb::NewLRUCache(256U * 1024U * 1024U);
   table_options.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, false));
   table_options.cache_index_and_filter_blocks = true;
   table_options.pin_l0_filter_and_index_blocks_in_cache = true;

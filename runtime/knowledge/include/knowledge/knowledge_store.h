@@ -4,6 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "naim/knowledge/knowledge_types.h"
@@ -152,6 +153,7 @@ private:
 
   std::unique_ptr<RocksDbJsonRepository> repository_;
   std::recursive_mutex mutation_mutex_;
+  std::unordered_set<std::string> log_segment_block_ids_;
   bool protected_plane_ = false;
 };
 

@@ -611,6 +611,37 @@ void MainStoreTest() {
 
 }
 
+void LogSegmentIdempotencyRestartTest() {
+  const auto store_path = TempStorePath();
+  const auto payload = nlohmann::json{
+    {"scope_ids", nlohmann::json::array({"sentinel"})},
+    {"segments", nlohmann::json::array({nlohmann::json{
+      {"id", "seg-restart-idempotency"},
+      {"watcher_id", "watcher-restart"},
+      {"source", "journald"},
+      {"content_hash", "segment-restart-hash"},
+      {"events", nlohmann::json::array({nlohmann::json{{"body", "restart event"}}})},
+    }})},
+  };
+  int committed_sequence = 0;
+  {
+    naim::knowledge_runtime::KnowledgeStore store(store_path);
+    store.Open();
+    store.WriteLogSegments(payload);
+    committed_sequence = store.Status("kv-restart").value("latest_event_sequence", 0);
+  }
+  {
+    naim::knowledge_runtime::KnowledgeStore reopened(store_path);
+    reopened.Open();
+    const auto replay = reopened.WriteLogSegments(payload);
+    Expect(replay["accepted"][0].value("idempotent", false),
+           "reopened store should rebuild the Sentinel segment idempotency index");
+    Expect(reopened.Status("kv-restart").value("latest_event_sequence", 0) ==
+             committed_sequence,
+           "replayed segment after restart must not extend the event chain");
+  }
+}
+
 void LightweightIndexTest() {
   const auto store_path = TempStorePath();
   {
@@ -795,6 +826,7 @@ void RecalculatingUsageIndicesTest() {
 
 int knowledge_store_tests() {
   MainStoreTest();
+  LogSegmentIdempotencyRestartTest();
   LightweightIndexTest();
   RecalculatingUsageIndicesTest();
 
