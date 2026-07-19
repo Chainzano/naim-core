@@ -40,7 +40,7 @@ std::string FormatHex(std::uint64_t value, int width) {
   std::ostringstream out;
   out << std::hex;
   out.width(width);
-  out.fill('0');
+  static_cast<void>(out.fill('0'));
   out << value;
   return out.str();
 }

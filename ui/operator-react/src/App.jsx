@@ -44,7 +44,6 @@ import {
   isBuiltinSkillsFactoryGroupPath,
   sortSkillsFactoryItems,
 } from "./skillsFactory.js";
-import { KnowledgeCubeGraph } from "./KnowledgeCubeGraph.jsx";
 import {
   areKnowledgeGraphsEqual,
   buildPlaneKnowledgeGraphRequest,
@@ -73,6 +72,26 @@ import {
   telemetryFramesFromSnapshot,
 } from "./telemetryStreamClient.js";
 import { publicPath, stripPublicBasePath } from "./publicPath.js";
+
+const KnowledgeCubeGraph = React.lazy(() =>
+  import("./KnowledgeCubeGraph.jsx").then((module) => ({
+    default: module.KnowledgeCubeGraph,
+  })),
+);
+
+function DeferredKnowledgeCubeGraph(props) {
+  return (
+    <React.Suspense
+      fallback={
+        <div className="empty-state" role="status">
+          Loading Knowledge Vault graph…
+        </div>
+      }
+    >
+      <KnowledgeCubeGraph {...props} />
+    </React.Suspense>
+  );
+}
 
 const REFRESH_DEBOUNCE_MS = 350;
 const AUTO_REFRESH_MS = 5000;
@@ -6314,7 +6333,7 @@ function App() {
               </span>
             </div>
             <div className="knowledge-vault-graph-panel">
-              <KnowledgeCubeGraph graph={planeKnowledge.graph} variant="lattice" />
+              <DeferredKnowledgeCubeGraph graph={planeKnowledge.graph} variant="lattice" />
             </div>
           </section>
 
@@ -7181,7 +7200,7 @@ function App() {
         </div>
 
         <div className="knowledge-vault-graph-panel">
-          <KnowledgeCubeGraph graph={knowledgeVaultGraph} variant="lattice" />
+          <DeferredKnowledgeCubeGraph graph={knowledgeVaultGraph} variant="lattice" />
         </div>
       </section>
     );

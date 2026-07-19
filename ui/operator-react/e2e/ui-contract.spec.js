@@ -1,0 +1,162 @@
+import axe from "axe-core";
+import { expect, test } from "@playwright/test";
+
+const views = [
+  ["dashboard", "Fleet overview"],
+  ["planes", "Plane registry"],
+  ["models", "Model Library"],
+  ["knowledge-vault", "Canonical Knowledge Vault"],
+  ["protocols", "Protocol Registry"],
+  ["skills-factory", "Global skill catalog"],
+  ["access", "User profile"],
+  ["user-storage", "SSH identities"],
+];
+
+async function installApiFixtures(page) {
+  await page.route("**/api/v1/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const json = (payload) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(payload),
+      });
+
+    if (path.endsWith("/events/stream") || path.endsWith("/live/stream")) {
+      return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+    }
+    if (path.endsWith("/auth/state")) {
+      return json({
+        authenticated: true,
+        setup_required: false,
+        user: { username: "ui-audit", role: "admin" },
+      });
+    }
+    if (path.endsWith("/dashboard")) {
+      return json({
+        plane: { total: 0 },
+        runtime: { ready_nodes: 0 },
+        rollout: { total_actions: 0 },
+        alerts: { total: 0 },
+        peer_links: { items: [], summary: { total: 0, direct: 0, partial: 0, stale: 0 } },
+      });
+    }
+    if (path.endsWith("/knowledge-vault/graph-neighborhood")) {
+      return json({ nodes: [], edges: [], warnings: [] });
+    }
+    if (path.endsWith("/knowledge-vault/search")) return json({ results: [] });
+    if (path.endsWith("/host-observations")) return json({ observations: [] });
+    if (path.endsWith("/model-library") || path.endsWith("/model-library/jobs")) {
+      return json({ items: [], roots: [], nodes: [], jobs: [] });
+    }
+    return json({ items: [], nodes: [], groups: [], skills: [] });
+  });
+}
+
+function collectRuntimeErrors(page) {
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(`pageerror: ${error.message}`));
+  page.on("console", (message) => {
+    if (message.type() === "error") errors.push(`console: ${message.text()}`);
+  });
+  return errors;
+}
+
+function visibleControlAudit() {
+  const visible = (element) => {
+    const style = getComputedStyle(element);
+    const rect = element.getBoundingClientRect();
+    return (
+      !element.closest('[aria-hidden="true"], [inert]') &&
+      style.display !== "none" &&
+      style.visibility !== "hidden" &&
+      rect.width > 0 &&
+      rect.height > 0
+    );
+  };
+  return Array.from(document.querySelectorAll("main button, aside button, main a[href]"))
+    .filter(visible)
+    .flatMap((element) => {
+      const label =
+        element.getAttribute("aria-label") ||
+        element.textContent?.trim() ||
+        element.getAttribute("title") ||
+        "<unnamed>";
+      const issues = [];
+      const rect = element.getBoundingClientRect();
+      if (label === "<unnamed>") issues.push("has no accessible name");
+      if (!element.closest(".tabs, .table-wrap") && (rect.left < -1 || rect.right > innerWidth + 1)) {
+        issues.push(`is outside viewport (${rect.left}:${rect.right})`);
+      }
+      if (element instanceof HTMLButtonElement && !element.disabled) {
+        const propsKey = Object.keys(element).find((key) => key.startsWith("__reactProps$"));
+        const props = propsKey ? element[propsKey] : undefined;
+        let connected = typeof props?.onClick === "function";
+        if (!connected && element.type === "submit") {
+          const form = element.closest("form");
+          const formPropsKey = form
+            ? Object.keys(form).find((key) => key.startsWith("__reactProps$"))
+            : undefined;
+          connected = typeof (formPropsKey ? form[formPropsKey] : undefined)?.onSubmit === "function";
+        }
+        if (!connected) issues.push("has no click or submit action");
+      }
+      return issues.length
+        ? [`${element.tagName.toLowerCase()} “${label}”: ${issues.join(", ")}`]
+        : [];
+    });
+}
+
+test("all operator views stay within the viewport and expose connected controls", async ({ page }) => {
+  const runtimeErrors = collectRuntimeErrors(page);
+  await installApiFixtures(page);
+  for (const [view, heading] of views) {
+    await test.step(view, async () => {
+      await page.goto(`/?page=${view}`);
+      await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+      if (view === "knowledge-vault") {
+        await expect(
+          page.locator(".knowledge-cube-graph canvas").or(page.getByTestId("knowledge-graph-fallback")),
+        ).toBeVisible();
+      }
+      const audit = await page.evaluate(visibleControlAudit);
+      expect(audit, `${view}: control contract`).toEqual([]);
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      );
+      expect(overflow, `${view}: document overflow`).toBeLessThanOrEqual(1);
+    });
+  }
+  expect(runtimeErrors, "browser runtime errors").toEqual([]);
+});
+
+test("all operator views have no serious WCAG A/AA violations", async ({ page }) => {
+  const runtimeErrors = collectRuntimeErrors(page);
+  await installApiFixtures(page);
+  await page.addInitScript(axe.source);
+  for (const [view, heading] of views) {
+    await test.step(view, async () => {
+      await page.goto(`/?page=${view}`);
+      await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+      if (view === "knowledge-vault") {
+        await expect(
+          page.locator(".knowledge-cube-graph canvas").or(page.getByTestId("knowledge-graph-fallback")),
+        ).toBeVisible();
+      }
+      const violations = await page.evaluate(async () => {
+        const result = await window.axe.run(document, {
+          runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] },
+        });
+        return result.violations
+          .filter(({ impact }) => impact === "serious" || impact === "critical")
+          .map(({ id, impact, nodes }) => ({
+            id,
+            impact,
+            targets: nodes.map(({ target }) => target.join(" ")),
+          }));
+      });
+      expect(violations, `${view}: accessibility`).toEqual([]);
+    });
+  }
+  expect(runtimeErrors, "browser runtime errors").toEqual([]);
+});

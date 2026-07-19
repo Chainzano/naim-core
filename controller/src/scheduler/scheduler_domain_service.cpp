@@ -243,6 +243,9 @@ std::vector<RolloutLifecycleEntry> SchedulerDomainService::BuildRolloutLifecycle
     entry.worker_name = worker_name;
     entry.desired_generation = desired_generation;
     const auto* target_action = retry_action != nullptr ? retry_action : evict_action;
+    if (target_action == nullptr) {
+      continue;
+    }
     entry.target_node_name = target_action->target_node_name;
     entry.target_gpu_device = target_action->target_gpu_device;
     if (evict_action != nullptr) {

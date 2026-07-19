@@ -371,6 +371,16 @@ export function KnowledgeCubeGraph({
       return undefined;
     }
 
+    const capabilityCanvas = document.createElement("canvas");
+    const capabilityContext = capabilityCanvas.getContext("webgl2");
+    if (!capabilityContext) {
+      setRenderError(
+        "Interactive 3D rendering is unavailable in this browser. Knowledge records remain available in the surrounding view.",
+      );
+      return undefined;
+    }
+    capabilityContext.getExtension("WEBGL_lose_context")?.loseContext();
+
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x071018);
     const camera = new THREE.PerspectiveCamera(48, 1, 0.1, 100);
@@ -430,7 +440,10 @@ export function KnowledgeCubeGraph({
       const height = Math.max(1, mount.clientHeight || 360);
       camera.aspect = width / height;
       camera.updateProjectionMatrix();
-      renderer.setSize(width, height, false);
+      // Keep the CSS box in logical pixels while WebGLRenderer scales only the
+      // drawing buffer by devicePixelRatio. Without the style update, a canvas
+      // uses its HiDPI backing-store dimensions as its intrinsic CSS size.
+      renderer.setSize(width, height, true);
     };
     const scheduleResize = () => {
       if (resizeFrame) {
@@ -567,7 +580,11 @@ export function KnowledgeCubeGraph({
           {hoveredNode.title}
         </div>
       ) : null}
-      {renderError ? <div className="knowledge-cube-fallback">{renderError}</div> : null}
+      {renderError ? (
+        <div className="knowledge-cube-fallback" data-testid="knowledge-graph-fallback" role="status">
+          {renderError}
+        </div>
+      ) : null}
     </div>
   );
 }

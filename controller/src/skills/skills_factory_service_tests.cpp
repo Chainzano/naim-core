@@ -170,6 +170,19 @@ int skills_factory_service_tests() {
            "common Knowledge Vault skill should not belong to a group");
     Expect(!common_item.at("internal").get<bool>(),
            "common Knowledge Vault skill should be user-visible");
+    for (const auto &definition :
+         naim::controller::CodeAgentCommonSkillDefinitions()) {
+      const std::string content = definition.content;
+      Expect(content.find("buildhost") == std::string::npos &&
+                 content.find("gpu01") == std::string::npos,
+             "common code-agent skill content must not bind deployment to a "
+             "device name");
+      for (const auto &term : definition.match_terms) {
+        Expect(term != "buildhost" && term != "gpu01",
+               "common code-agent skill matching must not bind deployment to "
+               "a device name");
+      }
+    }
     const auto &maglev_item =
         FindSkillById(payload.at("skills"), "maglev-client-workflow");
     Expect(maglev_item.at("group_path").get<std::string>() == "maglev",

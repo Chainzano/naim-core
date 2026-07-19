@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from "react";
-import { KnowledgeCubeGraph } from "./KnowledgeCubeGraph.jsx";
 import {
   buildKnowledgeGraphRequest,
   KNOWLEDGE_GRAPH_LIMIT,
@@ -7,6 +6,12 @@ import {
   normalizeKnowledgeResults,
 } from "./knowledgeVault.js";
 import { publicPath } from "./publicPath.js";
+
+const KnowledgeCubeGraph = React.lazy(() =>
+  import("./KnowledgeCubeGraph.jsx").then((module) => ({
+    default: module.KnowledgeCubeGraph,
+  })),
+);
 
 function InlineHint({ message, severity = "warning" }) {
   if (!message) {
@@ -196,16 +201,24 @@ export function KnowledgeBaseSelectorModal({
             {busy ? <InlineHint message="Loading knowledge records..." /> : null}
           </div>
           <div className="knowledge-graph-shell">
-            <KnowledgeCubeGraph
-              graph={graph}
-              selectedKnowledgeIds={selectedKnowledgeIds}
-              onSelect={(node) => {
-                const knowledgeId = knowledgeIdFromItem(node);
-                if (knowledgeId) {
-                  onToggleKnowledge(knowledgeId);
-                }
-              }}
-            />
+            <React.Suspense
+              fallback={
+                <div className="empty-state" role="status">
+                  Loading Knowledge Vault graph…
+                </div>
+              }
+            >
+              <KnowledgeCubeGraph
+                graph={graph}
+                selectedKnowledgeIds={selectedKnowledgeIds}
+                onSelect={(node) => {
+                  const knowledgeId = knowledgeIdFromItem(node);
+                  if (knowledgeId) {
+                    onToggleKnowledge(knowledgeId);
+                  }
+                }}
+              />
+            </React.Suspense>
           </div>
         </div>
       </div>

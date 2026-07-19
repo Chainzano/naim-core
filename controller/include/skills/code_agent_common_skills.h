@@ -8,11 +8,11 @@
 namespace naim::controller {
 
 struct CodeAgentCommonSkillDefinition {
-  const char* id;
-  const char* name;
-  const char* group_path;
-  const char* description;
-  const char* content;
+  const char* id{};
+  const char* name{};
+  const char* group_path{};
+  const char* description{};
+  const char* content{};
   std::vector<std::string> match_terms;
 };
 
@@ -76,12 +76,13 @@ CodeAgentCommonSkillDefinitions() {
           "Treat deployment as part of delivery, but distinguish guidance from "
           "execution. 1. Explain which rebuilds, image rebuilds, restarts, pulls, "
           "or redeploy steps are required. 2. Explain the real rollout path that "
-          "the project uses, including buildhost when relevant. 3. Explain how you "
+          "the project uses, selecting targets from inventory capabilities rather "
+          "than device names. 3. Explain how you "
           "would verify the live artifact, service, or bundle after rollout. 4. "
           "If the user is asking how deployment should be validated, do not start "
           "pull, restart, or deploy actions automatically. Execute deployment "
           "steps only when the user explicitly asks you to perform the rollout.",
-          {"deploy", "deployment", "rollout", "buildhost", "live verification",
+          {"deploy", "deployment", "rollout", "cluster node", "live verification",
            "путь выката", "деплой", "рестарт", "live проверка"},
       },
       {
