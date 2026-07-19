@@ -2,10 +2,15 @@
 
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "naim/knowledge/knowledge_types.h"
+
+namespace rocksdb {
+class WriteBatch;
+}
 
 namespace naim::knowledge_runtime {
 
@@ -84,7 +89,8 @@ private:
                                           int updated_at_utc,
                                           int expires_at_utc,
                                           bool prune_flag,
-                                          double obsolescence_index);
+                                          double obsolescence_index,
+                                          rocksdb::WriteBatch* batch = nullptr);
 
   /**
    * @brief MarkAsUsedHeadImpl updates the JSON value of the block header (only updated_at_utc to now).
@@ -122,6 +128,14 @@ private:
     const std::vector<std::string>& knowledge_ids,
     const std::vector<std::string>& block_ids,
     const nlohmann::json& payload);
+  int AppendEventToBatch(
+    rocksdb::WriteBatch& batch,
+    int sequence,
+    std::string& previous_hash,
+    const std::string& type,
+    const std::vector<std::string>& knowledge_ids,
+    const std::vector<std::string>& block_ids,
+    const nlohmann::json& payload);
   void PersistReviewItem(const naim::knowledge::ReviewItem& item);
   bool ScopeAllowed(
     const nlohmann::json& record_scope_ids,
@@ -136,6 +150,7 @@ private:
     const std::string& capsule_id);
 
   std::unique_ptr<RocksDbJsonRepository> repository_;
+  std::recursive_mutex mutation_mutex_;
   bool protected_plane_ = false;
 };
 
