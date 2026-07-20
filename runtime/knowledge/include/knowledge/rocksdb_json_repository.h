@@ -42,6 +42,10 @@ class RocksDbJsonRepository final {
       std::size_t limit) const;
   std::vector<std::pair<std::string, std::string>> ScanRaw(const std::string& prefix) const;
   std::vector<std::pair<std::string, nlohmann::json>> ScanJson(const std::string& prefix) const;
+  std::vector<std::pair<std::string, nlohmann::json>> ScanJsonPage(
+      const std::string& prefix,
+      const std::string& start_after,
+      std::size_t limit) const;
 
  private:
   static void CheckStatus(const rocksdb::Status& status, const std::string& action);

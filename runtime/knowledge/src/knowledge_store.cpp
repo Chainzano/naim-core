@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cmath>
 #include <iostream>
 #include <map>
 #include <random>
@@ -2365,6 +2366,20 @@ nlohmann::json KnowledgeStore::RecalculationUsageIndexs() {
 
   const unsigned long long available_size = GetAvailableSpace();
 
+  // Obsolescence indexes only participate in emergency cleanup. Recalculating
+  // every head while the configured reserve is already available wastes memory
+  // and appends a head.updated event for every record without changing an
+  // operational decision.
+  if (available_size >= recomendet_size) {
+    return nlohmann::json{
+      {"status", "skipped"},
+      {"reason", "sufficient_available_space"},
+      {"available_size", available_size},
+      {"recommended_size_reserve", recomendet_size},
+      {"updated_heads", 0},
+    };
+  }
+
   bool extra_weigth = false;
   for ( const auto &[key, data] :repository_->ScanJson("weights_of_block_types")) {
     if (data.value("weight", 0) > 0) {
@@ -2373,17 +2388,17 @@ nlohmann::json KnowledgeStore::RecalculationUsageIndexs() {
     }
   }
 
-  auto heads = repository_->ScanJson("heads:");
-  unsigned int num_threads = std::thread::hardware_concurrency();
-  if (num_threads == 0) num_threads = 2;
-  size_t total_elements = heads.size();
-
-  auto worker = [&](unsigned int thread_id) {
-    size_t stride = num_threads;
-
-    for (size_t i = thread_id; i < total_elements; i += stride) {
-      const auto& [key, blockHead] = heads[i];
-
+  constexpr std::size_t kPageSize = 512;
+  constexpr double kMinimumIndexChange = 0.01;
+  std::string start_after;
+  std::size_t scanned_heads = 0;
+  std::size_t updated_heads = 0;
+  while (true) {
+    const auto heads = repository_->ScanJsonPage("heads:", start_after, kPageSize);
+    if (heads.empty()) {
+      break;
+    }
+    for (const auto& [key, blockHead] : heads) {
       auto [base_weight, pruno_flag] = RecalculationUsageIndexImpl(
         blockHead,
         available_size,
@@ -2394,29 +2409,34 @@ nlohmann::json KnowledgeStore::RecalculationUsageIndexs() {
         extra_weigth
         );
 
-      auto newPayland = blockHead;
-      newPayland["obsolescence_index"] = base_weight;
-      newPayland["prune_flag"] = bool(pruno_flag);
+      ++scanned_heads;
+      const bool old_prune_flag = blockHead.value("prune_flag", false);
+      const double old_index = blockHead.value("obsolescence_index", 0.0);
+      if (old_prune_flag == pruno_flag &&
+          std::abs(old_index - base_weight) < kMinimumIndexChange) {
+        continue;
+      }
 
-      // here should be fine bacause we write to defirent json objects
-      UpdateHead(key, newPayland);
+      auto new_payload = blockHead;
+      new_payload["obsolescence_index"] = base_weight;
+      new_payload["prune_flag"] = pruno_flag;
+      std::string knowledge_id = blockHead.value("knowledge_id", std::string{});
+      if (knowledge_id.empty() && key.rfind("heads:", 0) == 0) {
+        knowledge_id = key.substr(6);
+      }
+      UpdateHead(knowledge_id, new_payload);
+      ++updated_heads;
     }
-  };
-
-  std::vector<std::thread> threads;
-  threads.reserve(num_threads);
-
-  for (unsigned int i = 0; i < num_threads; ++i) {
-    threads.emplace_back(worker, i);
-  }
-
-  for (auto& th : threads) {
-    th.join();
+    start_after = heads.back().first;
   }
 
   return nlohmann::json{
-                        {"status", "ok"},
-                        };
+    {"status", "ok"},
+    {"scanned_heads", scanned_heads},
+    {"updated_heads", updated_heads},
+    {"available_size", available_size},
+    {"recommended_size_reserve", recomendet_size},
+  };
 }
 
 nlohmann::json KnowledgeStore::CleanUnusageData(const nlohmann::json &payload) {
@@ -2453,11 +2473,15 @@ nlohmann::json KnowledgeStore::CleanUnusageData(const nlohmann::json &payload) {
 
 
       auto updatedHead = blockHead;
-      updatedHead["pruno_flag"] = false;
+      updatedHead["prune_flag"] = false;
       updatedHead["obsolescence_index"] = 0.0;
       updatedHead["size"] = 0;
 
-      UpdateHead(key, updatedHead);
+      std::string knowledge_id = blockHead.value("knowledge_id", std::string{});
+      if (knowledge_id.empty() && key.rfind("heads:", 0) == 0) {
+        knowledge_id = key.substr(6);
+      }
+      UpdateHead(knowledge_id, updatedHead);
 
       DeleteBlock(blockHead.value("head_block_id", std::string{}),
                   payland_with_delete_resoan);
