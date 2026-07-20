@@ -615,7 +615,20 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
 
   HostdRuntimeHttpResponse health;
   bool ready = false;
-  for (int attempt = 0; attempt < 40; ++attempt) {
+  constexpr int kHealthProbeIntervalMilliseconds = 250;
+  constexpr int kDefaultHealthTimeoutSeconds = 120;
+  constexpr int kMinimumHealthTimeoutSeconds = 10;
+  constexpr int kMaximumHealthTimeoutSeconds = 600;
+  constexpr int kProgressIntervalSeconds = 10;
+  const int health_timeout_seconds = std::clamp(
+      payload.value("health_timeout_seconds", kDefaultHealthTimeoutSeconds),
+      kMinimumHealthTimeoutSeconds,
+      kMaximumHealthTimeoutSeconds);
+  const int health_probe_attempts =
+      health_timeout_seconds * 1000 / kHealthProbeIntervalMilliseconds;
+  const int progress_interval_attempts =
+      kProgressIntervalSeconds * 1000 / kHealthProbeIntervalMilliseconds;
+  for (int attempt = 0; attempt < health_probe_attempts; ++attempt) {
     try {
       health = runtime_http_proxy_.Send(
           "127.0.0.1",
@@ -631,10 +644,30 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
       }
     } catch (const std::exception&) {
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    if ((attempt + 1) % progress_interval_attempts == 0) {
+      const int elapsed_seconds =
+          (attempt + 1) * kHealthProbeIntervalMilliseconds / 1000;
+      backend->UpdateHostAssignmentProgress(
+          *assignment_id,
+          nlohmann::json{
+              {"phase", "starting"},
+              {"title", "Waiting for knowledge vault"},
+              {"detail",
+               "Knowledge vault is opening its persistent index (" +
+                   std::to_string(elapsed_seconds) + "s elapsed)."},
+              {"percent", std::min(90, 10 + elapsed_seconds * 80 /
+                                                  health_timeout_seconds)},
+              {"service_id", service_id},
+              {"node_name", node_name},
+              {"health_timeout_seconds", health_timeout_seconds}});
+    }
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds(kHealthProbeIntervalMilliseconds));
   }
   if (!ready) {
-    throw std::runtime_error("knowledge vault container did not become healthy");
+    throw std::runtime_error(
+        "knowledge vault container did not become healthy within " +
+        std::to_string(health_timeout_seconds) + " seconds");
   }
 
   backend->UpdateHostAssignmentProgress(
