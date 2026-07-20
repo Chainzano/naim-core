@@ -22,6 +22,7 @@ fi
 default_build_dir="$("${script_dir}/print-build-dir.sh" "${runtime_target_os}" "${runtime_target_arch}")"
 build_dir="${1:-${default_build_dir}}"
 image_tag="${2:-naim/webgateway-runtime:dev}"
+base_image="${3:-naim/base-runtime:dev}"
 jobs="${NAIM_BUILD_JOBS:-8}"
 artifact_root="build/${runtime_target_os}/${runtime_target_arch}"
 
@@ -89,6 +90,7 @@ copy_build_artifact \
   -f "${stage_root}/runtime/browsing/Dockerfile" \
   --build-arg "NAIM_ARTIFACT_OS=${runtime_target_os}" \
   --build-arg "NAIM_ARTIFACT_ARCH=${runtime_target_arch}" \
+  --build-arg "BASE_IMAGE=${base_image}" \
   -t "${image_tag}" \
   "${stage_root}"
 
