@@ -112,6 +112,12 @@ class BrowsingServer final {
       const BrowsingPolicy& policy,
       const std::vector<std::string>& requested_domains,
       int limit);
+  static std::vector<SearchResult> ParseYahooHtmlResults(
+      const std::string& html,
+      const std::string& query,
+      const BrowsingPolicy& policy,
+      const std::vector<std::string>& requested_domains,
+      int limit);
   static FetchResult SanitizeFetchedDocument(
       const std::string& requested_url,
       const std::string& final_url,

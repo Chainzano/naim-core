@@ -302,6 +302,27 @@ void TestBraveHtmlFallbackKeepsRelevantDirectLinks() {
       "Brave HTML fallback should preserve a safe direct result URL");
 }
 
+void TestYahooHtmlFallbackDecodesRelevantRedirects() {
+  naim::browsing::BrowsingPolicy policy;
+  const std::string html =
+      R"(<ol class="searchCenterMiddle"><li><div class="algo"><div class="compTitle">
+      <a href="https://r.search.yahoo.com/_ylt=test/RU=https%3a%2f%2funix.stackexchange.com%2fquestions%2f744409%2fhow-to-ignore-acl-packet-for-unknown-connection-handle-logs-or-fix-it/RK=2/RS=test">
+      <div>Unix &amp; Linux Stack Exchange</div><h3><span>How to ignore ACL packet for unknown connection handle logs or fix it</span></h3></a>
+      </div></div></li></ol>)";
+  const auto results = naim::browsing::BrowsingServer::ParseYahooHtmlResults(
+      html,
+      "Linux Bluetooth HCI ACL packet unknown connection handle troubleshooting",
+      policy,
+      {},
+      5);
+  Expect(results.size() == 1,
+         "Yahoo HTML fallback should retain the relevant redirected result");
+  Expect(
+      results[0].url ==
+          "https://unix.stackexchange.com/questions/744409/how-to-ignore-acl-packet-for-unknown-connection-handle-logs-or-fix-it",
+      "Yahoo HTML fallback should expose the decoded safe destination URL");
+}
+
 void TestRenderedSearchRelevanceFiltering() {
   naim::browsing::BrowsingPolicy policy;
   const std::string html =
@@ -664,6 +685,7 @@ int browsing_server_tests() {
   TestSearchRelevanceFilteringRejectsObservedSingleTermNoise();
   TestSearchRelevanceFilteringKeepsMultiTermTechnicalEvidence();
   TestBraveHtmlFallbackKeepsRelevantDirectLinks();
+  TestYahooHtmlFallbackDecodesRelevantRedirects();
   TestRenderedSearchRelevanceFiltering();
   TestFetchSanitization();
   TestFetchSanitizationHandlesLargeActiveBlocks();

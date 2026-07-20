@@ -2123,6 +2123,54 @@ std::vector<SearchResult> BrowsingServer::ParseBraveHtmlResults(
   return results;
 }
 
+std::vector<SearchResult> BrowsingServer::ParseYahooHtmlResults(
+    const std::string& html,
+    const std::string& query,
+    const BrowsingPolicy& policy,
+    const std::vector<std::string>& requested_domains,
+    int limit) {
+  std::vector<SearchResult> results;
+  std::unordered_set<std::string> seen_urls;
+  std::regex link_pattern(
+      R"(<a[^>]*href\s*=\s*["']https://r\.search\.yahoo\.com/[^"']*/RU=([^/"']+)[^"']*["'][^>]*>([\s\S]*?)</a>)",
+      std::regex::icase);
+  static const std::regex kTitlePattern(
+      R"(<h3\b[^>]*>([\s\S]*?)</h3>)",
+      std::regex::icase);
+  auto begin = std::sregex_iterator(html.begin(), html.end(), link_pattern);
+  const auto end = std::sregex_iterator();
+  int index = 0;
+  for (auto it = begin; it != end && static_cast<int>(results.size()) < limit; ++it) {
+    const std::string href = UrlDecode(HtmlEntityDecode((*it)[1].str()));
+    std::string host;
+    std::string reason;
+    if (!BrowsingServer::IsSafeBrowsingUrl(href, policy, &reason, &host) ||
+        !DomainAllowed(host, policy, requested_domains)) {
+      continue;
+    }
+
+    const std::string link_html = (*it)[2].str();
+    std::smatch title_match;
+    if (!std::regex_search(link_html, title_match, kTitlePattern)) {
+      continue;
+    }
+    SearchResult item;
+    item.url = href;
+    item.domain = host;
+    item.title = NormalizeWhitespace(HtmlEntityDecode(StripHtmlTags(title_match[1].str())));
+    item.snippet = item.title;
+    item.backend = "broker_search";
+    item.rendered = false;
+    item.score = std::max(0.0, 1.0 - static_cast<double>(index) * 0.05);
+    if (!item.title.empty() && seen_urls.insert(item.url).second) {
+      results.push_back(std::move(item));
+      ++index;
+    }
+  }
+  ReRankSearchResultsByQuery(query, limit, &results);
+  return results;
+}
+
 std::vector<SearchResult> ParseDuckDuckGoHtmlResults(
     const std::string& html,
     const std::string& query,
@@ -3119,6 +3167,49 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
                            {"query", query},
                            {"requested_domains", requested_domains},
                            {"message", TrimCopy(brave_html_command.output)}});
+      }
+    }
+
+    if (SearchResultsLookThin(results, limit)) {
+      const std::string yahoo_html_search_url =
+          "https://search.yahoo.com/search?p=" + UrlEncode(effective_query);
+      const auto yahoo_html_command = RunCommandCapture(CommandRequest{
+          .args =
+              {"/usr/bin/curl",
+               "-A",
+               "Mozilla/5.0",
+               "-fsSL",
+               "--proto",
+               "=https,http",
+               "--connect-timeout",
+               "5",
+               "--max-time",
+               "20",
+               "--max-redirs",
+               "5",
+               yahoo_html_search_url},
+          .environment = {},
+          .working_directory = std::nullopt,
+          .clear_environment = false,
+          .merge_stderr_into_stdout = true,
+      });
+      if (yahoo_html_command.exit_code == 0) {
+        auto yahoo_html_results = ParseYahooHtmlResults(
+            yahoo_html_command.output,
+            query,
+            config_.policy,
+            requested_domains,
+            limit);
+        if (!yahoo_html_results.empty()) {
+          results = std::move(yahoo_html_results);
+        }
+      } else {
+        AppendAuditLog(
+            nlohmann::json{{"ts", UtcNow()},
+                           {"kind", "search_yahoo_html_failed"},
+                           {"query", query},
+                           {"requested_domains", requested_domains},
+                           {"message", TrimCopy(yahoo_html_command.output)}});
       }
     }
 
