@@ -1,5 +1,6 @@
 #include "http/controller_http_router.h"
 
+#include <algorithm>
 #include <cctype>
 #include <string_view>
 
@@ -725,6 +726,25 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
               json{{"status", "unauthorized"},
                    {"message", "knowledge vault authentication required"}},
               {});
+        }
+        const bool destructive_knowledge_request =
+            request.method == "DELETE" ||
+            request.path.ends_with("/knowledge-vault/blocks/purge-batch");
+        if (destructive_knowledge_request &&
+            authenticated->second.session_kind == "service") {
+          const auto account =
+              store.LoadServiceAccountById(authenticated->second.principal_id);
+          const auto scopes = account.has_value()
+                                  ? json::parse(account->scopes_json, nullptr, false)
+                                  : json::array();
+          if (!scopes.is_array() ||
+              std::find(scopes.begin(), scopes.end(), "knowledge:delete") == scopes.end()) {
+            return deps_.build_json_response(
+                403,
+                json{{"status", "forbidden"},
+                     {"message", "knowledge:delete scope is required"}},
+                {});
+          }
         }
       } catch (const std::exception &) {
         return deps_.build_json_response(

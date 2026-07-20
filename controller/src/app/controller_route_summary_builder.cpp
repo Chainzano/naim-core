@@ -48,6 +48,7 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
                            "/api/v1/knowledge-vault/apply",
                            "/api/v1/knowledge-vault/stop",
                            "/api/v1/knowledge-vault/blocks",
+                           "/api/v1/knowledge-vault/blocks/purge-batch",
                            "/api/v1/knowledge-vault/heads",
                            "/api/v1/knowledge-vault/relations",
                            "/api/v1/knowledge-vault/search",
@@ -92,6 +93,7 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
       routes, {
                   "/api/v1/planes/<plane>/skills",
                   "/api/v1/planes/<plane>/knowledge-vault/blocks",
+                  "/api/v1/planes/<plane>/knowledge-vault/blocks/purge-batch",
                   "/api/v1/planes/<plane>/knowledge-vault/log-segments",
                   "/api/v1/planes/<plane>/knowledge-vault/source-ingest",
                   "/api/v1/planes/<plane>/knowledge-vault/jobs",

@@ -458,7 +458,7 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   create.body =
       json{{"name", "sentinel-runtime:a1"},
            {"plane_name", "sentinel-analysis"},
-           {"scopes", json::array({"plane:access", "knowledge:write"})}}
+           {"scopes", json::array({"plane:access", "knowledge:write", "knowledge:delete"})}}
           .dump();
   const auto created_response = service.HandleRequest(db_path.string(), create);
   Expect(created_response.has_value() && created_response->status_code == 201,
@@ -472,6 +472,8 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   Expect(stored.has_value() &&
              stored->token_hash == naim::ComputeSha256Hex(token),
          "only the service token hash should be persisted");
+  Expect(stored.has_value() && stored->scopes_json.find("knowledge:delete") != std::string::npos,
+         "maintenance service accounts should retain the scoped delete capability");
   Expect(!created.dump().contains(stored->token_hash),
          "service token hash should not leak");
 

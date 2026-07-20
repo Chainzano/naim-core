@@ -645,6 +645,122 @@ nlohmann::json KnowledgeStore::DeleteBlock(
                         };
 }
 
+nlohmann::json KnowledgeStore::PurgeBlocks(const nlohmann::json& payload) {
+  std::lock_guard lock(mutation_mutex_);
+  const auto block_ids = payload.value("block_ids", nlohmann::json::array());
+  if (!block_ids.is_array() || block_ids.empty() || block_ids.size() > 100) {
+    throw std::runtime_error("block_ids must contain between 1 and 100 entries");
+  }
+  std::set<std::string> unique_ids;
+  for (const auto& item : block_ids) {
+    if (!item.is_string()) {
+      throw std::runtime_error("every block_id must be a string");
+    }
+    const auto id = item.get<std::string>();
+    if (id.empty() || id.size() > 512 ||
+        std::ranges::any_of(id, [](unsigned char value) { return value < 0x20 || value == 0x7f; })) {
+      throw std::runtime_error("block_id contains unsupported characters");
+    }
+    if (!unique_ids.insert(id).second) {
+      throw std::runtime_error("block_ids must be unique");
+    }
+  }
+
+  const auto purged_at = UtcNow();
+  const auto reason = payload.value("reason", std::string("retention"));
+  const auto purged_by = payload.value("purged_by", std::string("naim-knowledged"));
+  const auto valid_metadata = [](const std::string& value) {
+    return value.size() <= 128 &&
+           std::ranges::none_of(value,
+                                [](unsigned char item) { return item < 0x20 || item == 0x7f; });
+  };
+  if (!valid_metadata(reason) || !valid_metadata(purged_by)) {
+    throw std::runtime_error("purge metadata contains unsupported characters or is too long");
+  }
+  nlohmann::json purged = nlohmann::json::array();
+  nlohmann::json already_absent = nlohmann::json::array();
+  rocksdb::WriteBatch batch;
+  std::vector<std::string> knowledge_ids;
+
+  const auto remove_relation = [&](const std::string& key, const nlohmann::json& relation) {
+    const auto from = relation.value("from_block_id", std::string{});
+    const auto to = relation.value("to_block_id", std::string{});
+    const auto type = relation.value("type", std::string{});
+    const auto relation_id = relation.value("relation_id", std::string{});
+    batch.Delete(key);
+    if (!relation_id.empty()) {
+      batch.Delete("relations:" + relation_id);
+      batch.Delete("tombstones:relations:" + relation_id);
+      batch.Delete("edges_out:" + from + ":" + type + ":" + to + ":" + relation_id);
+      batch.Delete("edges_in:" + to + ":" + type + ":" + from + ":" + relation_id);
+    }
+  };
+
+  for (const auto& block_id : unique_ids) {
+    const auto current = repository_->GetJson("blocks:" + block_id);
+    const auto previous_purge = repository_->GetJson("tombstones:purged-blocks:" + block_id);
+    if (!current.has_value()) {
+      already_absent.push_back(block_id);
+      if (!previous_purge.has_value()) {
+        batch.Put("tombstones:purged-blocks:" + block_id,
+                  nlohmann::json{{"block_id", block_id},
+                                 {"purged_at", purged_at},
+                                 {"purged_by", purged_by},
+                                 {"reason", reason}}
+                      .dump());
+      }
+      continue;
+    }
+    const auto knowledge_id = current->value("knowledge_id", std::string{});
+    if (!knowledge_id.empty()) {
+      knowledge_ids.push_back(knowledge_id);
+      if (const auto head = repository_->GetJson("heads:" + knowledge_id);
+          head && head->value("head_block_id", std::string{}) == block_id) {
+        batch.Delete("heads:" + knowledge_id);
+      }
+    }
+    for (const auto& term : KnowledgeTextProcessor::TermsForBlock(*current)) {
+      batch.Delete("terms:" + term + ":" + block_id);
+    }
+    for (const auto& scope_id : current->value("scope_ids", nlohmann::json::array())) {
+      if (scope_id.is_string()) {
+        batch.Delete("acl:" + scope_id.get<std::string>() + ":" + block_id);
+      }
+    }
+    for (const auto& [key, relation] : repository_->ScanJson("edges_out:" + block_id + ":")) {
+      remove_relation(key, relation);
+    }
+    for (const auto& [key, relation] : repository_->ScanJson("edges_in:" + block_id + ":")) {
+      remove_relation(key, relation);
+    }
+    batch.Delete("blocks:" + block_id);
+    batch.Delete("tombstones:blocks:" + block_id);
+    batch.Put("tombstones:purged-blocks:" + block_id,
+              nlohmann::json{{"block_id", block_id},
+                             {"purged_at", purged_at},
+                             {"purged_by", purged_by},
+                             {"reason", reason}}
+                  .dump());
+    purged.push_back(block_id);
+  }
+
+  if (batch.Count() > 0) {
+    repository_->Write(batch, "purge knowledge block batch");
+  }
+  const int sequence = AppendEvent(
+      "block.purged", knowledge_ids, std::vector<std::string>(unique_ids.begin(), unique_ids.end()),
+      nlohmann::json{{"requested", unique_ids.size()},
+                     {"purged", purged.size()},
+                     {"already_absent", already_absent.size()},
+                     {"reason", reason}});
+  return nlohmann::json{{"schema", "knowledge.block-purge.v1"},
+                        {"status", "completed"},
+                        {"requested", unique_ids.size()},
+                        {"purged", purged},
+                        {"already_absent", already_absent},
+                        {"event_sequence", sequence}};
+}
+
 nlohmann::json KnowledgeStore::DeleteSource(
   const std::string& source_ref,
   const nlohmann::json& payload) {

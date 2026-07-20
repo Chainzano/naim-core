@@ -232,6 +232,10 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "blocks") {
     return BuildJsonResponse(201, store_.WriteBlock(ParseJsonBody(request)));
   }
+  if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "blocks" &&
+      parts[2] == "purge-batch") {
+    return BuildJsonResponse(200, store_.PurgeBlocks(ParseJsonBody(request)));
+  }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "log-segments") {
     return BuildJsonResponse(202, store_.WriteLogSegments(ParseJsonBody(request)));
   }
