@@ -1701,7 +1701,11 @@ void ReRankSearchResultsByQuery(
     const int url_matches = CountMatchedTerms(url, terms);
     const int distinct_matches = CountDistinctMatchedTerms(title, snippet, url, terms);
     const int total_matches = title_matches + snippet_matches + url_matches;
-    const int minimum_distinct_matches = terms.size() > 1 ? 2 : 1;
+    // Two generic overlaps (for example "Bluetooth" and "connection") are
+    // not enough for a longer diagnostic query. This also prevents a private
+    // node label that resembles a public product name from dominating the
+    // result set after the Brain has removed topology details from the query.
+    const int minimum_distinct_matches = terms.size() >= 4 ? 3 : terms.size() > 1 ? 2 : 1;
     if (distinct_matches < minimum_distinct_matches) {
       continue;
     }

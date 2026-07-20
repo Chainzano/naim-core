@@ -280,6 +280,25 @@ void TestSearchRelevanceFilteringKeepsMultiTermTechnicalEvidence() {
          "the technical BlueZ source should outrank generic Bluetooth content");
 }
 
+void TestSearchRelevanceFilteringRejectsProductNameEntityCollision() {
+  naim::browsing::BrowsingPolicy policy;
+  const std::string rss_xml =
+      R"(<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel>
+      <item><title>GX-10 wireless connection with a mobile device</title><link>https://vendor.example/gx-10-wireless</link><description>Connect the product with Bluetooth and a mobile application.</description></item>
+      <item><title>Linux Bluetooth Hands-Free profile connection refused</title><link>https://bluez.example/hands-free-refused</link><description>Diagnose a refused Hands-Free Bluetooth profile connection on Linux.</description></item>
+      </channel></rss>)";
+  const auto results = naim::browsing::BrowsingServer::ParseBingRssResults(
+      rss_xml,
+      "Linux Bluetooth Hands-Free connection refused",
+      policy,
+      {},
+      5);
+  Expect(results.size() == 1,
+         "two generic overlaps must not admit a product-name collision for a long query");
+  Expect(results[0].url == "https://bluez.example/hands-free-refused",
+         "the result should cover the diagnostic terms rather than a similar product name");
+}
+
 void TestBraveHtmlFallbackKeepsRelevantDirectLinks() {
   naim::browsing::BrowsingPolicy policy;
   const std::string html =
@@ -684,6 +703,7 @@ int browsing_server_tests() {
   TestSearchRelevanceFilteringPreservesStructuredIdentifiers();
   TestSearchRelevanceFilteringRejectsObservedSingleTermNoise();
   TestSearchRelevanceFilteringKeepsMultiTermTechnicalEvidence();
+  TestSearchRelevanceFilteringRejectsProductNameEntityCollision();
   TestBraveHtmlFallbackKeepsRelevantDirectLinks();
   TestYahooHtmlFallbackDecodesRelevantRedirects();
   TestRenderedSearchRelevanceFiltering();
