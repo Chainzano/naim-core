@@ -23,7 +23,7 @@ std::optional<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::Load
         db,
         "SELECT service_id, node_name, image, endpoint_host, endpoint_port, desired_state_json, "
         "status, status_message, schema_version, index_epoch, latest_event_sequence, "
-        "lineage_id, head_event_hash, placement_generation "
+        "lineage_id, head_event_hash, placement_generation, updated_at "
         "FROM knowledge_vault_services WHERE service_id = ?1;");
     statement.BindText(1, service_id);
     if (statement.StepRow()) {
@@ -42,6 +42,7 @@ std::optional<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::Load
       record.lineage_id = ToText(statement.raw(), 11);
       record.head_event_hash = ToText(statement.raw(), 12);
       record.placement_generation = sqlite3_column_int(statement.raw(), 13);
+      record.updated_at = ToText(statement.raw(), 14);
     }
   }
   sqlite3_close(db);
@@ -65,7 +66,7 @@ std::vector<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::LoadSe
         db,
         "SELECT service_id, node_name, image, endpoint_host, endpoint_port, desired_state_json, "
         "status, status_message, schema_version, index_epoch, latest_event_sequence, "
-        "lineage_id, head_event_hash, placement_generation "
+        "lineage_id, head_event_hash, placement_generation, updated_at "
         "FROM knowledge_vault_services ORDER BY service_id;");
     while (statement.StepRow()) {
       KnowledgeVaultServiceRecord record;
@@ -83,6 +84,7 @@ std::vector<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::LoadSe
       record.lineage_id = ToText(statement.raw(), 11);
       record.head_event_hash = ToText(statement.raw(), 12);
       record.placement_generation = sqlite3_column_int(statement.raw(), 13);
+      record.updated_at = ToText(statement.raw(), 14);
       records.push_back(std::move(record));
     }
   }

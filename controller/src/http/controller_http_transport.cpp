@@ -14,6 +14,7 @@ namespace {
 
 using SocketHandle = naim::platform::SocketHandle;
 using ControllerNetworkManager = naim::controller::ControllerNetworkManager;
+constexpr int kHttpConnectTimeoutMs = 3000;
 
 int SocketSendFlags() {
 #if defined(MSG_NOSIGNAL)
@@ -71,7 +72,30 @@ SocketHandle ConnectHttpTarget(
     if (!naim::platform::IsSocketValid(fd)) {
       continue;
     }
-    if (connect(fd, candidate->ai_addr, candidate->ai_addrlen) == 0) {
+    if (!naim::platform::SetSocketNonBlocking(fd, true)) {
+      ControllerNetworkManager::CloseSocket(fd);
+      fd = naim::platform::kInvalidSocket;
+      continue;
+    }
+    const int connected = connect(fd, candidate->ai_addr, candidate->ai_addrlen);
+    bool ready = connected == 0;
+    if (!ready && naim::platform::ConnectIsInProgress()) {
+      naim::platform::PollFd poll_fd{};
+      poll_fd.fd = fd;
+      poll_fd.events = POLLOUT;
+      if (naim::platform::Poll(&poll_fd, 1, kHttpConnectTimeoutMs) > 0) {
+        int socket_error = 0;
+#if defined(_WIN32)
+        int error_size = sizeof(socket_error);
+#else
+        socklen_t error_size = sizeof(socket_error);
+#endif
+        ready = getsockopt(fd, SOL_SOCKET, SO_ERROR,
+                           reinterpret_cast<char*>(&socket_error), &error_size) == 0 &&
+                socket_error == 0;
+      }
+    }
+    if (ready && naim::platform::SetSocketNonBlocking(fd, false)) {
       break;
     }
     ControllerNetworkManager::CloseSocket(fd);

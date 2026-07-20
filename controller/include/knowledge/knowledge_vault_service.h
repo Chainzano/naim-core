@@ -27,6 +27,7 @@ struct KnowledgeVaultServiceRecord {
   std::string lineage_id;
   std::string head_event_hash;
   int placement_generation = 0;
+  std::string updated_at;
 };
 
 class KnowledgeVaultService final {

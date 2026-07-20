@@ -25,6 +25,7 @@ using pid_t = intptr_t;
 using ssize_t = SSIZE_T;
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -85,6 +86,16 @@ inline int Poll(PollFd* fds, const unsigned long count, const int timeout_ms) {
 
 inline int LastSocketErrorCode() {
   return WSAGetLastError();
+}
+
+inline bool SetSocketNonBlocking(const SocketHandle socket_handle, bool enabled) {
+  u_long mode = enabled ? 1UL : 0UL;
+  return ioctlsocket(socket_handle, FIONBIO, &mode) == 0;
+}
+
+inline bool ConnectIsInProgress() {
+  const int error = WSAGetLastError();
+  return error == WSAEWOULDBLOCK || error == WSAEINPROGRESS;
 }
 
 inline bool LastSocketErrorWasInterrupted() {
@@ -170,6 +181,19 @@ inline int Poll(PollFd* fds, const unsigned long count, const int timeout_ms) {
 
 inline int LastSocketErrorCode() {
   return errno;
+}
+
+inline bool SetSocketNonBlocking(const SocketHandle socket_handle, bool enabled) {
+  const int flags = fcntl(socket_handle, F_GETFL, 0);
+  if (flags < 0) {
+    return false;
+  }
+  return fcntl(socket_handle, F_SETFL,
+               enabled ? flags | O_NONBLOCK : flags & ~O_NONBLOCK) == 0;
+}
+
+inline bool ConnectIsInProgress() {
+  return errno == EINPROGRESS || errno == EWOULDBLOCK;
 }
 
 inline bool LastSocketErrorWasInterrupted() {

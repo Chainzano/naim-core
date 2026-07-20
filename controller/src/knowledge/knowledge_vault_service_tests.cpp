@@ -2,6 +2,7 @@
 #include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <sqlite3.h>
 
 #include "app/controller_time_support.h"
 #include "knowledge/knowledge_vault_http_service.h"
@@ -49,6 +50,7 @@ naim::controller::KnowledgeVaultServiceRecord BuildReadyServiceRecord() {
   record.status = "ready";
   record.schema_version = "knowledge.v1";
   record.index_epoch = "idx_0";
+  record.updated_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
   return record;
 }
 
@@ -426,6 +428,34 @@ void TestReadyStatusRefreshesIncompleteLineageMetadata() {
   Expect(
       status.contains("runtime_error"),
       "a non-empty Vault without lineage metadata should attempt a live refresh");
+}
+
+void TestReadyStatusExpiresAndFailsClosed() {
+  const std::string db_path = MakeTempDbPath("ready-expired");
+  auto record = BuildReadyServiceRecord();
+  record.endpoint_host = "127.0.0.2";
+  record.endpoint_port = 1;
+  record.latest_event_sequence = 42;
+  record.lineage_id = "lineage-a";
+  record.head_event_hash = "head-a";
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(db_path, record);
+  sqlite3* db = nullptr;
+  Expect(sqlite3_open(db_path.c_str(), &db) == SQLITE_OK, "failed to open expired status fixture");
+  Expect(sqlite3_exec(db,
+                      "UPDATE knowledge_vault_services SET updated_at='2020-01-01 00:00:00' "
+                      "WHERE service_id='kv_default';",
+                      nullptr, nullptr, nullptr) == SQLITE_OK,
+         "failed to expire cached Knowledge Vault status");
+  sqlite3_close(db);
+
+  const auto status = naim::controller::KnowledgeVaultService{}.BuildStatus(db_path);
+  Expect(status.value("status", std::string{}) == "unavailable" &&
+             status.contains("runtime_error"),
+         "expired ready status must fail closed when the runtime is unreachable");
+  const auto stored =
+      naim::controller::KnowledgeVaultServiceRepository{}.LoadService(db_path, "kv_default");
+  Expect(stored.has_value() && stored->status == "unavailable",
+         "failed live probe must persist unavailable status");
 }
 
 void TestStatusReportsUnavailableWhenHostdIsStale() {
@@ -874,6 +904,7 @@ int knowledge_vault_service_tests() {
   TestStatusReportsApplyFailureWithoutExtraRequests();
   TestReadyStatusUsesCacheWithoutExtraRequests();
   TestReadyStatusRefreshesIncompleteLineageMetadata();
+  TestReadyStatusExpiresAndFailsClosed();
   TestStatusReportsUnavailableWhenHostdIsStale();
   TestProxyFailsFastWhenHostdIsStale();
   TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge();
