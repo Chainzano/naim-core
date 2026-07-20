@@ -2083,6 +2083,46 @@ std::vector<SearchResult> BrowsingServer::ParseBingHtmlResults(
   return results;
 }
 
+std::vector<SearchResult> BrowsingServer::ParseBraveHtmlResults(
+    const std::string& html,
+    const std::string& query,
+    const BrowsingPolicy& policy,
+    const std::vector<std::string>& requested_domains,
+    int limit) {
+  std::vector<SearchResult> results;
+  std::unordered_set<std::string> seen_urls;
+  std::regex link_pattern(
+      R"(<a[^>]*class\s*=\s*["'][^"']*\bsearch-snippet-title\b[^"']*["'][^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>)",
+      std::regex::icase);
+  auto begin = std::sregex_iterator(html.begin(), html.end(), link_pattern);
+  const auto end = std::sregex_iterator();
+  int index = 0;
+  for (auto it = begin; it != end && static_cast<int>(results.size()) < limit; ++it) {
+    const std::string href = TrimCopy(HtmlEntityDecode((*it)[1].str()));
+    std::string host;
+    std::string reason;
+    if (!BrowsingServer::IsSafeBrowsingUrl(href, policy, &reason, &host) ||
+        !DomainAllowed(host, policy, requested_domains)) {
+      continue;
+    }
+
+    SearchResult item;
+    item.url = href;
+    item.domain = host;
+    item.title = NormalizeWhitespace(HtmlEntityDecode(StripHtmlTags((*it)[2].str())));
+    item.snippet = item.title;
+    item.backend = "broker_search";
+    item.rendered = false;
+    item.score = std::max(0.0, 1.0 - static_cast<double>(index) * 0.05);
+    if (!item.title.empty() && seen_urls.insert(item.url).second) {
+      results.push_back(std::move(item));
+      ++index;
+    }
+  }
+  ReRankSearchResultsByQuery(query, limit, &results);
+  return results;
+}
+
 std::vector<SearchResult> ParseDuckDuckGoHtmlResults(
     const std::string& html,
     const std::string& query,
@@ -3031,6 +3071,54 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
                            {"query", query},
                            {"requested_domains", requested_domains},
                            {"message", TrimCopy(ddg_html_command.output)}});
+      }
+    }
+
+    if (SearchResultsLookThin(results, limit)) {
+      const std::string brave_html_search_url =
+          "https://search.brave.com/search?q=" + UrlEncode(effective_query) +
+          "&source=web";
+      const auto brave_html_command = RunCommandCapture(CommandRequest{
+          .args =
+              {"/usr/bin/curl",
+               "-A",
+               "Mozilla/5.0",
+               "-fsSL",
+               "--proto",
+               "=https,http",
+               "--connect-timeout",
+               "5",
+               "--max-time",
+               "20",
+               "--max-redirs",
+               "5",
+               brave_html_search_url},
+          .environment = {},
+          .working_directory = std::nullopt,
+          .clear_environment = false,
+          .merge_stderr_into_stdout = true,
+      });
+      if (brave_html_command.exit_code == 0) {
+        auto brave_html_results = ParseBraveHtmlResults(
+            brave_html_command.output,
+            query,
+            config_.policy,
+            requested_domains,
+            limit);
+        if (!brave_html_results.empty()) {
+          for (auto& result : brave_html_results) {
+            result.backend = "broker_search";
+            result.rendered = false;
+          }
+          results = std::move(brave_html_results);
+        }
+      } else {
+        AppendAuditLog(
+            nlohmann::json{{"ts", UtcNow()},
+                           {"kind", "search_brave_html_failed"},
+                           {"query", query},
+                           {"requested_domains", requested_domains},
+                           {"message", TrimCopy(brave_html_command.output)}});
       }
     }
 
