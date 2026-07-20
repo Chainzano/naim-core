@@ -635,10 +635,25 @@ void LogSegmentIdempotencyRestartTest() {
     reopened.Open();
     const auto replay = reopened.WriteLogSegments(payload);
     Expect(replay["accepted"][0].value("idempotent", false),
-           "reopened store should rebuild the Sentinel segment idempotency index");
+           "reopened store should resolve Sentinel segment idempotency from RocksDB");
     Expect(reopened.Status("kv-restart").value("latest_event_sequence", 0) ==
              committed_sequence,
            "replayed segment after restart must not extend the event chain");
+
+    auto new_segment = payload.at("segments").front();
+    new_segment["id"] = "seg-restart-new";
+    new_segment["content_hash"] = "segment-restart-new-hash";
+    const auto mixed = reopened.WriteLogSegments(nlohmann::json{
+      {"scope_ids", nlohmann::json::array({"sentinel"})},
+      {"segments", nlohmann::json::array({payload.at("segments").front(), new_segment})},
+    });
+    Expect(mixed["accepted"][0].value("idempotent", false),
+           "batched RocksDB lookup should identify an existing segment");
+    Expect(!mixed["accepted"][1].value("idempotent", true),
+           "batched RocksDB lookup should admit a new segment in the same request");
+    Expect(reopened.Status("kv-restart").value("latest_event_sequence", 0) ==
+             committed_sequence + 2,
+           "mixed replay batch should append events only for its new segment");
   }
 }
 
