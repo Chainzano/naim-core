@@ -11,6 +11,10 @@
 
 #include <sqlite3.h>
 
+#include "infra/controller_event_service.h"
+#include "infra/controller_print_service.h"
+#include "scheduler/assignment_orchestration_service.h"
+
 namespace {
 
 void Expect(bool condition, const std::string& message) {
@@ -301,6 +305,52 @@ void TerminalProxyAssignmentsAreRetainedWithinBounds() {
   std::cout << "ok: terminal-proxy-assignment-retention\n";
 }
 
+void FailedAssignmentRetryUsesItsOwnPlaneGeneration() {
+  const auto db_path = TempDbPath("naim-assignment-plane-retry-test");
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+
+  naim::DesiredState target_plane;
+  target_plane.plane_name = "plane-target";
+  store.ReplaceDesiredState(target_plane, 41);
+  naim::DesiredState newer_other_plane;
+  newer_other_plane.plane_name = "plane-newer";
+  store.ReplaceDesiredState(newer_other_plane, 20);
+  ExecSql(
+      db_path,
+      "UPDATE planes SET created_at='2026-07-20 00:00:00' "
+      "WHERE name='plane-target';"
+      "UPDATE planes SET created_at='2026-07-20 00:01:00' "
+      "WHERE name='plane-newer';");
+
+  auto assignment = MakeAssignment("worker-a", "plane-target", "apply-node-state");
+  assignment.desired_generation = 41;
+  assignment.max_attempts = 1;
+  store.EnqueueHostAssignments({assignment}, "plane-scoped retry test");
+  const auto claimed = store.ClaimNextHostAssignment("worker-a");
+  Expect(claimed.has_value(), "expected target-plane assignment claim");
+  Expect(
+      store.TransitionClaimedHostAssignment(
+          claimed->id, naim::HostAssignmentStatus::Failed, "synthetic failure"),
+      "expected target-plane assignment failure");
+
+  const naim::controller::ControllerEventService event_service;
+  const naim::controller::ControllerPrintService print_service;
+  const naim::controller::AssignmentOrchestrationService service(
+      event_service, print_service, "/tmp/naim-test-artifacts");
+  Expect(
+      service.RetryHostAssignment(db_path.string(), claimed->id) == 0,
+      "retry should compare against the assignment plane generation");
+  const auto retried = store.LoadHostAssignment(claimed->id);
+  Expect(
+      retried.has_value() &&
+          retried->status == naim::HostAssignmentStatus::Pending,
+      "target-plane assignment should be requeued");
+
+  std::filesystem::remove(db_path);
+  std::cout << "ok: failed-assignment-retry-plane-generation\n";
+}
+
 }  // namespace
 
 int assignment_repository_tests() {
@@ -313,5 +363,6 @@ int assignment_repository_tests() {
   ExpiredClaimedAssignmentsFailAfterExhaustedAttempts();
   CompletedProxyAssignmentsCanReleasePayloads();
   TerminalProxyAssignmentsAreRetainedWithinBounds();
+  FailedAssignmentRetryUsesItsOwnPlaneGeneration();
   return 0;
 }

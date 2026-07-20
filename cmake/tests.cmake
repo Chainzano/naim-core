@@ -55,6 +55,8 @@ if (NAIM_ENABLE_TESTS)
     controller/src/http/controller_http_transport.cpp
     controller/src/infra/controller_print_service.cpp
     controller/src/infra/controller_runtime_support_service.cpp
+    controller/src/infra/controller_event_service.cpp
+    controller/src/scheduler/assignment_orchestration_service.cpp
     controller/src/plane/desired_state_policy_service.cpp
     controller/src/plane/plane_realization_service.cpp
     controller/src/skills/plane_skills_target_resolver.cpp
