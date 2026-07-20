@@ -280,6 +280,28 @@ void TestSearchRelevanceFilteringKeepsMultiTermTechnicalEvidence() {
          "the technical BlueZ source should outrank generic Bluetooth content");
 }
 
+void TestBraveHtmlFallbackKeepsRelevantDirectLinks() {
+  naim::browsing::BrowsingPolicy policy;
+  const std::string html =
+      R"(<main>
+      <a class="title search-snippet-title" href="https://unix.stackexchange.com/questions/472950/systemd-status-203-exec-error-when-creating-new-service"><span>systemd status=203/EXEC error when creating a new service</span></a>
+      <a href="https://cdn.search.example/assets/app.js">application asset</a>
+      <a href="https://entertainment.example/music">Listen online</a>
+      </main>)";
+  const auto results = naim::browsing::BrowsingServer::ParseBraveHtmlResults(
+      html,
+      "systemd service failure exit status 203 EXEC troubleshooting",
+      policy,
+      {},
+      5);
+  Expect(results.size() == 1,
+         "Brave HTML fallback should retain only the relevant direct result");
+  Expect(
+      results[0].url ==
+          "https://unix.stackexchange.com/questions/472950/systemd-status-203-exec-error-when-creating-new-service",
+      "Brave HTML fallback should preserve a safe direct result URL");
+}
+
 void TestRenderedSearchRelevanceFiltering() {
   naim::browsing::BrowsingPolicy policy;
   const std::string html =
@@ -641,6 +663,7 @@ int browsing_server_tests() {
   TestSearchRelevanceFilteringPreservesStructuredIdentifiers();
   TestSearchRelevanceFilteringRejectsObservedSingleTermNoise();
   TestSearchRelevanceFilteringKeepsMultiTermTechnicalEvidence();
+  TestBraveHtmlFallbackKeepsRelevantDirectLinks();
   TestRenderedSearchRelevanceFiltering();
   TestFetchSanitization();
   TestFetchSanitizationHandlesLargeActiveBlocks();
