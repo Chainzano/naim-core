@@ -111,7 +111,7 @@ const std::set<std::string> &ServiceAccountScopes() {
   static const std::set<std::string> scopes{
       "controller:read",        "model-library:write", "planes:write",
       "service-accounts:write", "hostd:write",         "knowledge:write",
-      "knowledge:reconcile",    "skills:write",        "plane:access",
+      "knowledge:reconcile",    "knowledge:delete",     "skills:write",        "plane:access",
       "installation:reconcile"};
   return scopes;
 }

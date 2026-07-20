@@ -39,6 +39,7 @@ public:
 
   nlohmann::json WriteRelation(const nlohmann::json& payload);
   nlohmann::json DeleteBlock(const std::string& block_id, const nlohmann::json& payload);
+  nlohmann::json PurgeBlocks(const nlohmann::json& payload);
   nlohmann::json DeleteRelation(const std::string& relation_id, const nlohmann::json& payload);
   nlohmann::json DeleteSource(const std::string& source_ref, const nlohmann::json& payload);
   nlohmann::json Cleanup(const nlohmann::json& payload);

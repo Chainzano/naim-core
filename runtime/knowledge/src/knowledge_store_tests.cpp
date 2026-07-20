@@ -321,6 +321,43 @@ void MainStoreTest() {
       "deleted block should be absent from search results");
   }
 
+  store.WriteBlock(nlohmann::json{
+      {"block_id", "purge-target-a"},
+      {"knowledge_id", "knowledge.purge-target-a"},
+      {"title", "Synthetic retention target A"},
+      {"body", "Synthetic payload must be physically removed."},
+      {"scope_ids", nlohmann::json::array({"scope.default"})},
+  });
+  store.WriteBlock(nlohmann::json{
+      {"block_id", "purge-target-b"},
+      {"knowledge_id", "knowledge.purge-target-b"},
+      {"title", "Synthetic retention target B"},
+      {"body", "Second synthetic payload must be physically removed."},
+      {"scope_ids", nlohmann::json::array({"scope.default"})},
+  });
+  store.WriteRelation(nlohmann::json{{"relation_id", "purge-target-relation"},
+                                     {"from_block_id", "purge-target-a"},
+                                     {"to_block_id", "purge-target-b"},
+                                     {"type", "related"}});
+  const auto purge = store.PurgeBlocks(
+      nlohmann::json{{"block_ids", {"purge-target-a", "purge-target-b"}},
+                     {"reason", "sentinel.synthetic.retention"},
+                     {"purged_by", "sentinel-maintenance"}});
+  Expect(purge.value("status", "") == "completed" && purge.at("purged").size() == 2,
+         "batch purge should remove every requested block");
+  Expect(store.ReadBlock("purge-target-a").value("error", "") == "not_found" &&
+             store.ReadBlock("purge-target-b").value("error", "") == "not_found",
+         "batch purge should physically remove block payloads");
+  Expect(store.ResolveHead("knowledge.purge-target-a").at("head").is_null(),
+         "batch purge should remove matching heads");
+  Expect(store.Neighbors("purge-target-a").value("neighbors", nlohmann::json::array()).empty(),
+         "batch purge should remove relation indexes");
+  const auto repeated_purge = store.PurgeBlocks(
+      nlohmann::json{{"block_ids", {"purge-target-a", "purge-target-b"}},
+                     {"reason", "sentinel.synthetic.retention"}});
+  Expect(repeated_purge.at("already_absent").size() == 2,
+         "batch purge should be idempotent for already removed blocks");
+
   const auto client_export = store.ClientSyncExport(nlohmann::json{
                                                                    {"scope_ids", nlohmann::json::array({"scope.default"})},
                                                                    });
