@@ -335,7 +335,8 @@ int AssignmentOrchestrationService::RetryHostAssignment(
         " is not failed; current status=" + naim::ToString(assignment->status));
   }
 
-  const auto latest_generation = store.LoadDesiredGeneration();
+  const auto latest_generation =
+      store.LoadDesiredGeneration(assignment->plane_name);
   if (latest_generation.has_value() &&
       assignment->desired_generation != *latest_generation) {
     throw std::runtime_error(
