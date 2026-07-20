@@ -23,6 +23,9 @@ class HostdSystemTelemetryCollector final {
       const std::string& node_name,
       const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const;
 
+  static std::optional<naim::GpuTelemetrySnapshot>
+  ParseNvidiaSmiQueryOutput(const std::string& output);
+
   naim::DiskTelemetrySnapshot CollectDiskTelemetry(
       const naim::DesiredState& state,
       const std::string& node_name) const;
@@ -45,19 +48,19 @@ class HostdSystemTelemetryCollector final {
   std::vector<std::string> splitCsvRow(
     const std::string& line) const;
 
-#ifdef NAIM_RUNTIME_CUDA
   void populateGpuProcessesFromNvidiaSMI(
     naim::GpuTelemetrySnapshot* snapshot,
     const std::vector<RuntimeProcessStatus> &instance_statuses) const;
-
-  std::optional<naim::GpuTelemetrySnapshot> collectGpuTelemetryWithNVML(
-    const naim::DesiredState& state,
-    const std::string& node_name) const;
 
   std::optional<naim::GpuTelemetrySnapshot> collectGpuTelemetryWithNvidiaSMI(
     const naim::DesiredState& state,
     const std::string& node_name,
     const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const;
+
+#ifdef NAIM_RUNTIME_CUDA
+  std::optional<naim::GpuTelemetrySnapshot> collectGpuTelemetryWithNVML(
+    const naim::DesiredState& state,
+    const std::string& node_name) const;
 #endif
 
 #ifdef NAIM_RUNTIME_VULKAN

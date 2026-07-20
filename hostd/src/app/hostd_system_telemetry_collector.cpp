@@ -467,35 +467,42 @@ naim::GpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectGpuTelemetry(
       return snapshot;
     }
   }
+#endif
 
   if (const auto smi_snapshot = collectGpuTelemetryWithNvidiaSMI(state,
                                                                  node_name,
                                                                  instance_statuses);
       smi_snapshot.has_value()) {
-
     snapshot = *smi_snapshot;
-  } else {
+    snapshot.contract_version = 1;
+    snapshot.collected_at = CurrentTimestampString();
+    return snapshot;
+  }
 
-#elif(NAIM_RUNTIME_VULKAN)
+#ifdef NAIM_RUNTIME_VULKAN
 
   if (const auto smi_snapshot = collectGpuTelemetryWithVulkanAPI();
       smi_snapshot.has_value()) {
     snapshot = *smi_snapshot;
-  } else {
+    snapshot.contract_version = 1;
+    snapshot.collected_at = CurrentTimestampString();
+    return snapshot;
+  }
+#endif
 
-#elif (NAIM_RUNTIME_ROCM)
+#ifdef NAIM_RUNTIME_ROCM
 
   if (const auto smi_snapshot = collectGpuTelemetryWithROCm();
       smi_snapshot.has_value()) {
     snapshot = *smi_snapshot;
-  } else {
-
-#else
-  {
-#endif
-    snapshot.degraded = true;
-    snapshot.source = "unavailable";
+    snapshot.contract_version = 1;
+    snapshot.collected_at = CurrentTimestampString();
+    return snapshot;
   }
+#endif
+
+  snapshot.degraded = true;
+  snapshot.source = "unavailable";
 
   snapshot.contract_version = 1;
   snapshot.collected_at = CurrentTimestampString();
@@ -1063,8 +1070,6 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
 }
 #endif
 
-#ifdef NAIM_RUNTIME_CUDA
-
 std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTelemetryWithNvidiaSMI(
   const naim::DesiredState& state,
   const std::string& node_name,
@@ -1075,17 +1080,32 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
   const std::string output = command_support_.RunCommandCapture(
     "nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu "
     "--format=csv,noheader,nounits 2>/dev/null");
+  auto snapshot = ParseNvidiaSmiQueryOutput(output);
+  if (!snapshot.has_value()) {
+    return std::nullopt;
+  }
+  populateGpuProcessesFromNvidiaSMI(&*snapshot, instance_statuses);
+  return snapshot;
+}
+
+std::optional<GpuTelemetrySnapshot>
+HostdSystemTelemetryCollector::ParseNvidiaSmiQueryOutput(
+    const std::string& output) {
   if (output.empty()) {
     return std::nullopt;
   }
-
   naim::GpuTelemetrySnapshot snapshot;
   snapshot.degraded = true;
   snapshot.source = "nvidia-smi";
   std::istringstream input(output);
   std::string line;
   while (std::getline(input, line)) {
-    const auto columns = splitCsvRow(line);
+    std::vector<std::string> columns;
+    std::stringstream row(line);
+    std::string current;
+    while (std::getline(row, current, ',')) {
+      columns.push_back(HostdCommandSupport{}.Trim(current));
+    }
     if (columns.size() < 5) {
       continue;
     }
@@ -1106,10 +1126,13 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
       continue;
     }
   }
-  populateGpuProcessesFromNvidiaSMI(&snapshot, instance_statuses);
+  if (snapshot.devices.empty()) {
+    return std::nullopt;
+  }
   return snapshot;
 }
 
+#ifdef NAIM_RUNTIME_CUDA
 std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTelemetryWithNVML(
   const naim::DesiredState& state,
   const std::string& node_name) const{
@@ -1222,6 +1245,7 @@ std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTel
   return snapshot;
 #endif
 }
+#endif
 
 void HostdSystemTelemetryCollector::populateGpuProcessesFromNvidiaSMI(
   GpuTelemetrySnapshot *snapshot,
@@ -1292,5 +1316,4 @@ void HostdSystemTelemetryCollector::populateGpuProcessesFromNvidiaSMI(
     }
   }
 }
-#endif
 }  // namespace naim::hostd

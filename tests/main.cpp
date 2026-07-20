@@ -62,6 +62,7 @@ int hostd_install_layout_support_tests();
 int hostd_local_state_support_tests();
 int hostd_post_deploy_support_tests();
 int hostd_reporting_support_tests();
+int hostd_system_telemetry_collector_tests();
 int hostd_runtime_http_proxy_tests();
 int hostd_training_runtime_command_support_tests();
 int hostd_self_update_support_tests();
@@ -174,6 +175,7 @@ int main(int argc, char** argv) {
     hostd_local_state_support_tests();
     hostd_post_deploy_support_tests();
     hostd_reporting_support_tests();
+    hostd_system_telemetry_collector_tests();
     hostd_runtime_http_proxy_tests();
     hostd_training_runtime_command_support_tests();
     hostd_self_update_support_tests();

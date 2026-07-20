@@ -203,6 +203,7 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/app/hostd_local_state_repository.cpp
     hostd/src/app/hostd_runtime_telemetry_support.cpp
     hostd/src/app/hostd_system_telemetry_collector.cpp
+    hostd/src/app/hostd_system_telemetry_collector_tests.cpp
     hostd/src/app/hostd_local_state_support_tests.cpp
     hostd/src/app/hostd_command_support_tests.cpp
     hostd/src/app/hostd_self_update_support.cpp
