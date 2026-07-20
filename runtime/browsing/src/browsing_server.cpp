@@ -1627,6 +1627,8 @@ bool IsSearchStopword(const std::string& token) {
       "what",  "which",  "how",      "why",     "today",    "current",
       "last",  "short",  "brief",    "give",    "используй","веб",
       "official", "documentation", "document", "docs", "guide", "reference",
+      "error", "errors", "failed", "failure", "issue", "problem", "troubleshooting",
+      "org", "com", "service", "unit",
       "интернет", "посмотри", "проверь", "найди", "поищи", "дай",
       "какая", "какой",  "какие",    "сейчас",  "сегодня",  "последние",
       "последний", "короткий", "вывод", "текущая", "текущий",
@@ -1664,6 +1666,18 @@ int CountMatchedTerms(const std::string& text, const std::vector<std::string>& t
   return count;
 }
 
+int CountDistinctMatchedTerms(
+    const std::string& title,
+    const std::string& snippet,
+    const std::string& url,
+    const std::vector<std::string>& terms) {
+  return static_cast<int>(std::ranges::count_if(terms, [&](const std::string& term) {
+    return !term.empty() &&
+           (title.find(term) != std::string::npos || snippet.find(term) != std::string::npos ||
+            url.find(term) != std::string::npos);
+  }));
+}
+
 void ReRankSearchResultsByQuery(
     const std::string& query,
     int limit,
@@ -1685,8 +1699,10 @@ void ReRankSearchResultsByQuery(
     const int title_matches = CountMatchedTerms(title, terms);
     const int snippet_matches = CountMatchedTerms(snippet, terms);
     const int url_matches = CountMatchedTerms(url, terms);
+    const int distinct_matches = CountDistinctMatchedTerms(title, snippet, url, terms);
     const int total_matches = title_matches + snippet_matches + url_matches;
-    if (total_matches == 0) {
+    const int minimum_distinct_matches = terms.size() > 1 ? 2 : 1;
+    if (distinct_matches < minimum_distinct_matches) {
       continue;
     }
 
@@ -1694,6 +1710,7 @@ void ReRankSearchResultsByQuery(
     score += static_cast<double>(title_matches) * 0.30;
     score += static_cast<double>(snippet_matches) * 0.18;
     score += static_cast<double>(url_matches) * 0.07;
+    score += std::min(0.20, static_cast<double>(distinct_matches) * 0.05);
     score += std::min(0.10, static_cast<double>(total_matches) * 0.02);
     result.score = std::min(1.0, score);
     ranked.push_back(std::move(result));

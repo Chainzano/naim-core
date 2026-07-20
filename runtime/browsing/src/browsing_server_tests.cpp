@@ -226,6 +226,60 @@ void TestSearchRelevanceFilteringPreservesStructuredIdentifiers() {
          "a partial identifier word must not admit an unrelated result");
 }
 
+void TestSearchRelevanceFilteringRejectsObservedSingleTermNoise() {
+  naim::browsing::BrowsingPolicy policy;
+  const std::string rss_xml =
+      R"(<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel>
+      <item><title>Bluetooth application</title><link>https://apps.example/bluetooth</link><description>Install a wireless device application.</description></item>
+      <item><title>Listen online</title><link>https://listen.example/</link><description>Music and audio streams.</description></item>
+      <item><title>Recommended videos</title><link>https://noise.example.org/recommended</link><description>Popular entertainment.</description></item>
+      </channel></rss>)";
+
+  const auto bluetooth = naim::browsing::BrowsingServer::ParseBingRssResults(
+      rss_xml,
+      "Bluetooth HCI ACL packet errors unknown connection handle precursor network stack degradation",
+      policy,
+      {},
+      5);
+  Expect(bluetooth.empty(),
+         "a generic Bluetooth application must not satisfy a multi-term HCI diagnostic query");
+
+  const auto listen = naim::browsing::BrowsingServer::ParseBingRssResults(
+      rss_xml,
+      "listen Address already in use error troubleshooting",
+      policy,
+      {},
+      5);
+  Expect(listen.empty(), "a listen-named site must not satisfy a socket diagnostic query");
+
+  const auto bluez = naim::browsing::BrowsingServer::ParseBingRssResults(
+      rss_xml,
+      "bluetoothd RegisterProfile org.bluez.Error.NotPermitted",
+      policy,
+      {},
+      5);
+  Expect(bluez.empty(), "a .org URL must not satisfy a BlueZ diagnostic query by itself");
+}
+
+void TestSearchRelevanceFilteringKeepsMultiTermTechnicalEvidence() {
+  naim::browsing::BrowsingPolicy policy;
+  const std::string rss_xml =
+      R"(<?xml version="1.0" encoding="utf-8" ?><rss version="2.0"><channel>
+      <item><title>BlueZ RegisterProfile API</title><link>https://bluez.readthedocs.io/profile-api/</link><description>Bluetoothd returns NotPermitted when profile registration is not allowed.</description></item>
+      <item><title>Bluetooth application</title><link>https://apps.example/bluetooth</link><description>Install a wireless device application.</description></item>
+      </channel></rss>)";
+  const auto results = naim::browsing::BrowsingServer::ParseBingRssResults(
+      rss_xml,
+      "bluetoothd RegisterProfile org.bluez.Error.NotPermitted",
+      policy,
+      {},
+      5);
+  Expect(results.size() == 1,
+         "multi-term BlueZ evidence should survive fail-closed relevance filtering");
+  Expect(results[0].url == "https://bluez.readthedocs.io/profile-api/",
+         "the technical BlueZ source should outrank generic Bluetooth content");
+}
+
 void TestRenderedSearchRelevanceFiltering() {
   naim::browsing::BrowsingPolicy policy;
   const std::string html =
@@ -585,6 +639,8 @@ int browsing_server_tests() {
   TestSearchRelevanceFiltering();
   TestSearchRelevanceFilteringIgnoresGenericResearchWords();
   TestSearchRelevanceFilteringPreservesStructuredIdentifiers();
+  TestSearchRelevanceFilteringRejectsObservedSingleTermNoise();
+  TestSearchRelevanceFilteringKeepsMultiTermTechnicalEvidence();
   TestRenderedSearchRelevanceFiltering();
   TestFetchSanitization();
   TestFetchSanitizationHandlesLargeActiveBlocks();
