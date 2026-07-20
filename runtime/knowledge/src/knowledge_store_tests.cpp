@@ -787,9 +787,17 @@ void RecalculatingUsageIndicesTest() {
     store.SetRecomendetStorageSize(store.GetAvailableSpace() - 1);
 
     std::cout << "[EXEC] Calling RecalculationUsageIndexs()..." << std::endl;
+    const auto sequence_before_reindex =
+      store.Status("kv-test").value("latest_event_sequence", 0);
     const auto reindex_res = store.RecalculationUsageIndexs();
     // Ensure the underlying RocksDbJsonRepository returns a structural JSON response rather than failing
     Expect(!reindex_res.is_null(), "RecalculationUsageIndexs returned an invalid null state");
+    Expect(reindex_res.value("status", "") == "skipped",
+           "RecalculationUsageIndexs should skip a vault with sufficient free space");
+    Expect(reindex_res.value("reason", "") == "sufficient_available_space",
+           "RecalculationUsageIndexs should report why maintenance was skipped");
+    Expect(store.Status("kv-test").value("latest_event_sequence", 0) == sequence_before_reindex,
+           "a skipped usage-index pass must not append knowledge events");
 
     std::cout << "[EXEC] Calling CleanUnusageData()..." << std::endl;
     // Passing options matching your payload structures seen in the plane configurations
@@ -814,6 +822,10 @@ void RecalculatingUsageIndicesTest() {
     const auto reindex_res = store.RecalculationUsageIndexs();
     // Ensure the underlying RocksDbJsonRepository returns a structural JSON response rather than failing
     Expect(!reindex_res.is_null(), "RecalculationUsageIndexs returned an invalid null state");
+    Expect(reindex_res.value("status", "") == "ok",
+           "RecalculationUsageIndexs should run when the reserve is not available");
+    Expect(reindex_res.value("scanned_heads", 0) > 0,
+           "RecalculationUsageIndexs should scan heads under storage pressure");
 
     // Step 4: Test Data Cleanup execution path
     std::cout << "[EXEC] Calling CleanUnusageData()..." << std::endl;
