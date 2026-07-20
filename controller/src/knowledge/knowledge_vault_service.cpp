@@ -20,6 +20,7 @@ namespace {
 
 constexpr int kHostdRuntimeProxyTimeoutMs = 120000;
 constexpr int kKnowledgeVaultHostdFreshHeartbeatSeconds = 180;
+constexpr int kKnowledgeVaultStatusCacheSeconds = 30;
 
 struct HostdRouteStatus {
   bool available = false;
@@ -168,6 +169,10 @@ bool CachedStatusIsUsable(const KnowledgeVaultServiceRecord& record) {
   if (record.status != "ready" || record.schema_version.empty()) {
     return false;
   }
+  const auto age = ControllerTimeSupport::TimestampAgeSeconds(record.updated_at);
+  if (!age.has_value() || *age < 0 || *age > kKnowledgeVaultStatusCacheSeconds) {
+    return false;
+  }
   return record.latest_event_sequence <= 0 ||
          (!record.lineage_id.empty() && !record.head_event_hash.empty());
 }
@@ -293,6 +298,9 @@ nlohmann::json KnowledgeVaultService::BuildStatus(const std::string& db_path) co
       {"lineage_id", record->lineage_id.empty() ? nlohmann::json(nullptr) : nlohmann::json(record->lineage_id)},
       {"head_event_hash", record->head_event_hash.empty() ? nlohmann::json(nullptr) : nlohmann::json(record->head_event_hash)},
       {"placement_generation", record->placement_generation},
+      {"status_checked_at", record->updated_at.empty() ? nlohmann::json(nullptr)
+                                                        : nlohmann::json(record->updated_at)},
+      {"status_cache_ttl_seconds", kKnowledgeVaultStatusCacheSeconds},
       {"managed_by", "naim-controller"},
       {"runtime_entity", "separate-container"},
   };
@@ -333,15 +341,21 @@ nlohmann::json KnowledgeVaultService::BuildStatus(const std::string& db_path) co
                   {},
                   kHostdRuntimeProxyTimeoutMs)
             : SendDirectRuntime(*record, "GET", "/v1/status", "", {});
-    if (live.status_code >= 200 && live.status_code < 300) {
-      const auto payload = nlohmann::json::parse(live.body, nullptr, false);
-      if (!payload.is_discarded() && payload.is_object()) {
-        repository.UpdateServiceStatus(db_path, record->service_id, payload);
-        status["runtime"] = payload;
-        status["status"] = payload.value("status", std::string("ready"));
-      }
-    }
+    if (live.status_code < 200 || live.status_code >= 300)
+      throw std::runtime_error("knowledge vault status probe returned HTTP " +
+                               std::to_string(live.status_code));
+    const auto payload = nlohmann::json::parse(live.body, nullptr, false);
+    if (payload.is_discarded() || !payload.is_object())
+      throw std::runtime_error("knowledge vault status probe returned invalid JSON");
+    repository.UpdateServiceStatus(db_path, record->service_id, payload);
+    status["runtime"] = payload;
+    status["status"] = payload.value("status", std::string("ready"));
   } catch (const std::exception& error) {
+    auto unavailable = *record;
+    unavailable.status = "unavailable";
+    unavailable.status_message = error.what();
+    repository.UpsertService(db_path, unavailable);
+    status["status"] = "unavailable";
     status["runtime_error"] = error.what();
   }
   return status;
@@ -366,10 +380,18 @@ nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
   const auto existing =
       KnowledgeVaultServiceRepository{}.LoadService(db_path, service_id);
   if (existing.has_value()) {
+    const auto live_status = service_id == "kv_default" ? BuildStatus(db_path)
+                                                        : nlohmann::json::object();
+    const bool verified_ready = service_id != "kv_default" ||
+                                live_status.value("status", std::string{}) == "ready";
+    const bool apply_in_progress = service_id == "kv_default" &&
+                                   live_status.contains("apply_assignment") &&
+                                   live_status.value("status", std::string{}) != "failed";
     const auto existing_desired = nlohmann::json::parse(
         existing->desired_state_json, nullptr, false);
     if (existing_desired.is_object() &&
-        existing_desired.value("placement_mode", std::string{}) == "external") {
+        existing_desired.value("placement_mode", std::string{}) == "external" &&
+        verified_ready) {
       return nlohmann::json{
           {"status", "exists"},
           {"service_id", service_id},
@@ -383,7 +405,7 @@ nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto host = store.LoadRegisteredHost(existing->node_name);
-    if (host.has_value() &&
+    if ((verified_ready || apply_in_progress) && host.has_value() &&
         IsSelectedStorageNode(ModelLibraryNodePlacement::BuildSummary(*host))) {
       return nlohmann::json{
           {"status", "exists"},
