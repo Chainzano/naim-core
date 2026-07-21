@@ -26,7 +26,8 @@ public:
   KnowledgeStore& operator=(const KnowledgeStore&) = delete;
 
   void Open();
-  nlohmann::json Status(const std::string& service_id, int checkpoint_sequence = 0) const;
+  nlohmann::json Status(const std::string& service_id,
+                        naim::knowledge::KnowledgeSequence checkpoint_sequence = 0) const;
   nlohmann::json WriteBlock(const nlohmann::json& payload);
   nlohmann::json WriteLogSegments(const nlohmann::json& payload);
   nlohmann::json ReadBlock(const std::string& block_id) const;
@@ -120,18 +121,19 @@ private:
 
   std::string UtcNow() const;
   std::string NewId(const std::string& prefix) const;
-  int LatestEventSequence() const;
+  naim::knowledge::KnowledgeSequence LatestEventSequence() const;
   void EnsureLineageMetadata();
-  std::string EventChainHash(int sequence) const;
-  int LastCheckpointSequence(const std::string& plane_id, const std::string& capsule_id) const;
-  int AppendEvent(
+  std::string EventChainHash(naim::knowledge::KnowledgeSequence sequence) const;
+  naim::knowledge::KnowledgeSequence LastCheckpointSequence(
+    const std::string& plane_id, const std::string& capsule_id) const;
+  naim::knowledge::KnowledgeSequence AppendEvent(
     const std::string& type,
     const std::vector<std::string>& knowledge_ids,
     const std::vector<std::string>& block_ids,
     const nlohmann::json& payload);
-  int AppendEventToBatch(
+  naim::knowledge::KnowledgeSequence AppendEventToBatch(
     rocksdb::WriteBatch& batch,
-    int sequence,
+    naim::knowledge::KnowledgeSequence sequence,
     std::string& previous_hash,
     const std::string& type,
     const std::vector<std::string>& knowledge_ids,

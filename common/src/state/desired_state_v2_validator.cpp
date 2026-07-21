@@ -3,6 +3,7 @@
 #include <cmath>
 #include <map>
 #include <optional>
+#include <regex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -344,8 +345,11 @@ void DesiredStateV2Validator::ValidateTopLevel() const {
   if (value_.value("version", 0) != 2) {
     throw std::runtime_error("desired-state v2 requires version=2");
   }
-  if (value_.value("plane_name", std::string{}).empty()) {
-    throw std::runtime_error("desired-state v2 requires non-empty plane_name");
+  const auto plane_name = value_.value("plane_name", std::string{});
+  static const std::regex kPlaneNamePattern(R"(^[a-z0-9][a-z0-9-]{0,62}$)");
+  if (!std::regex_match(plane_name, kPlaneNamePattern)) {
+    throw std::runtime_error(
+        "desired-state v2 plane_name must match [a-z0-9][a-z0-9-]{0,62}");
   }
   if (!value_.contains("runtime") || !value_.at("runtime").is_object()) {
     throw std::runtime_error("desired-state v2 requires runtime object");

@@ -33,8 +33,8 @@ class IKnowledgeEventLog {
  public:
   virtual ~IKnowledgeEventLog() = default;
   virtual std::string Append(const KnowledgeEvent& event) = 0;
-  virtual std::vector<KnowledgeEvent> ReadAfter(int sequence, std::size_t limit) = 0;
-  virtual void CommitConsumer(const std::string& consumer_id, int sequence) = 0;
+  virtual std::vector<KnowledgeEvent> ReadAfter(KnowledgeSequence sequence, std::size_t limit) = 0;
+  virtual void CommitConsumer(const std::string& consumer_id, KnowledgeSequence sequence) = 0;
 };
 
 class IKnowledgeTextIndex {
@@ -73,7 +73,7 @@ class IKnowledgeOverlayStore {
   virtual std::vector<OverlayProposal> ReadPending(
       const std::string& plane_id,
       const std::string& capsule_id,
-      int after_sequence) = 0;
+      KnowledgeSequence after_sequence) = 0;
 };
 
 class IKnowledgeReplicaMergeScheduler {

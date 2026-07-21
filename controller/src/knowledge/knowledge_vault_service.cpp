@@ -252,7 +252,8 @@ void RefreshCachedStatusFromMutationResponse(
   if (payload.is_discarded() || !payload.is_object()) {
     return;
   }
-  const int event_sequence = payload.value("event_sequence", 0);
+  const auto event_sequence = payload.value(
+      "event_sequence", naim::knowledge::KnowledgeSequence{0});
   if (event_sequence <= 0 || event_sequence < record.latest_event_sequence) {
     return;
   }
@@ -482,7 +483,8 @@ HttpResponse KnowledgeVaultService::ApplyService(
   record.lineage_id = body.value("lineage_id", previous.has_value() ? previous->lineage_id : std::string{});
   record.head_event_hash = body.value("head_event_hash", previous.has_value() ? previous->head_event_hash : std::string{});
   record.latest_event_sequence = body.value(
-      "latest_event_sequence", previous.has_value() ? previous->latest_event_sequence : 0);
+      "latest_event_sequence", previous.has_value() ? previous->latest_event_sequence
+                                                     : naim::knowledge::KnowledgeSequence{0});
   record.placement_generation = previous.has_value() ? previous->placement_generation + 1 : 1;
   record.desired_state_json = nlohmann::json{
       {"service_id", record.service_id},
@@ -580,7 +582,8 @@ HttpResponse KnowledgeVaultService::AttachExternalService(
   record.image = body.value("image", DefaultKnowledgeImage());
   record.lineage_id = body.value("lineage_id", std::string{});
   record.head_event_hash = body.value("head_event_hash", std::string{});
-  record.latest_event_sequence = body.value("latest_event_sequence", 0);
+  record.latest_event_sequence = body.value(
+      "latest_event_sequence", naim::knowledge::KnowledgeSequence{0});
   record.status = "ready";
   record.schema_version = body.value("schema_version", std::string("knowledge.v1"));
 
@@ -602,7 +605,8 @@ HttpResponse KnowledgeVaultService::AttachExternalService(
   }
   const auto live_lineage = runtime.value("lineage_id", std::string{});
   const auto live_head = runtime.value("head_event_hash", std::string{});
-  const int live_sequence = runtime.value("latest_event_sequence", 0);
+  const auto live_sequence = runtime.value(
+      "latest_event_sequence", naim::knowledge::KnowledgeSequence{0});
   if ((!record.lineage_id.empty() && record.lineage_id != live_lineage) ||
       (!record.head_event_hash.empty() && record.head_event_hash != live_head) ||
       record.latest_event_sequence != live_sequence) {
@@ -674,11 +678,11 @@ HttpResponse KnowledgeVaultService::ListCandidates(
           ? std::string("kv_default")
           : selected->second;
   const auto refresh = request.query_params.find("refresh");
-  std::optional<int> checkpoint_sequence;
+  std::optional<naim::knowledge::KnowledgeSequence> checkpoint_sequence;
   if (const auto checkpoint = request.query_params.find("checkpoint_sequence");
       checkpoint != request.query_params.end() && !checkpoint->second.empty()) {
     try {
-      checkpoint_sequence = std::stoi(checkpoint->second);
+      checkpoint_sequence = std::stoll(checkpoint->second);
     } catch (...) {
       return BuildJsonResponse(
           400, nlohmann::json{{"status", "invalid_checkpoint_sequence"}});
@@ -701,7 +705,7 @@ std::vector<nlohmann::json> KnowledgeVaultService::RefreshCandidates(
     const std::string& db_path,
     const std::string& service_id,
     const std::string& image,
-    const std::optional<int>& checkpoint_sequence) const {
+    const std::optional<naim::knowledge::KnowledgeSequence>& checkpoint_sequence) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
   KnowledgeVaultServiceRepository repository;
@@ -713,7 +717,7 @@ std::vector<nlohmann::json> KnowledgeVaultService::RefreshCandidates(
       ? existing_service->endpoint_port
       : 18200;
   const auto enqueue_inspection = [&](const std::string& node_name,
-                                      const std::optional<int>& checkpoint) {
+                                      const std::optional<naim::knowledge::KnowledgeSequence>& checkpoint) {
     naim::HostAssignment assignment;
     assignment.node_name = node_name;
     assignment.plane_name =
@@ -815,16 +819,18 @@ std::vector<nlohmann::json> KnowledgeVaultService::RefreshCandidates(
   }), ready.end());
   if (ready.size() > 1) {
     const auto newest = std::ranges::max_element(ready, {}, [](const auto& value) {
-      return value.value("latest_event_sequence", 0);
+      return value.value("latest_event_sequence", naim::knowledge::KnowledgeSequence{0});
     });
-    std::set<int> checkpoints;
+    std::set<naim::knowledge::KnowledgeSequence> checkpoints;
     for (const auto& candidate : ready) {
-      const int sequence = candidate.value("latest_event_sequence", 0);
-      if (sequence > 0 && sequence < newest->value("latest_event_sequence", 0)) {
+      const auto sequence = candidate.value(
+          "latest_event_sequence", naim::knowledge::KnowledgeSequence{0});
+      if (sequence > 0 && sequence < newest->value(
+            "latest_event_sequence", naim::knowledge::KnowledgeSequence{0})) {
         checkpoints.insert(sequence);
       }
     }
-    for (const int sequence : checkpoints) {
+    for (const auto sequence : checkpoints) {
       enqueue_inspection(newest->value("node_name", std::string{}), sequence);
       wait_for_inspections();
     }
@@ -904,8 +910,10 @@ HttpResponse KnowledgeVaultService::ElectService(
   }
 
   std::ranges::sort(candidates, [](const auto& left, const auto& right) {
-    const int left_sequence = left.value("latest_event_sequence", 0);
-    const int right_sequence = right.value("latest_event_sequence", 0);
+    const auto left_sequence = left.value(
+        "latest_event_sequence", naim::knowledge::KnowledgeSequence{0});
+    const auto right_sequence = right.value(
+        "latest_event_sequence", naim::knowledge::KnowledgeSequence{0});
     if (left_sequence != right_sequence) return left_sequence > right_sequence;
     return left.value("node_name", std::string{}) < right.value("node_name", std::string{});
   });
@@ -922,8 +930,10 @@ HttpResponse KnowledgeVaultService::ElectService(
     const auto checkpoints =
         selected_candidate.value("checkpoint_hashes", nlohmann::json::object());
     for (const auto& candidate : candidates) {
-      const int sequence = candidate.value("latest_event_sequence", 0);
-      if (sequence == selected_candidate.value("latest_event_sequence", 0)) {
+      const auto sequence = candidate.value(
+          "latest_event_sequence", naim::knowledge::KnowledgeSequence{0});
+      if (sequence == selected_candidate.value(
+            "latest_event_sequence", naim::knowledge::KnowledgeSequence{0})) {
         if (candidate.value("head_event_hash", std::string{}) !=
             selected_candidate.value("head_event_hash", std::string{})) {
           return BuildJsonResponse(
@@ -951,7 +961,8 @@ HttpResponse KnowledgeVaultService::ElectService(
       {"node_name", selected_candidate.value("node_name", std::string{})},
       {"lineage_id", selected_candidate.value("lineage_id", std::string{})},
       {"head_event_hash", selected_candidate.value("head_event_hash", std::string{})},
-      {"latest_event_sequence", selected_candidate.value("latest_event_sequence", 0)},
+      {"latest_event_sequence", selected_candidate.value(
+          "latest_event_sequence", naim::knowledge::KnowledgeSequence{0})},
   }.dump();
   auto response = ApplyService(db_path, apply);
   auto payload = nlohmann::json::parse(response.body);
@@ -962,8 +973,8 @@ HttpResponse KnowledgeVaultService::ElectService(
   payload["lineage_id"] = selected_candidate.value("lineage_id", std::string{});
   payload["head_event_hash"] =
       selected_candidate.value("head_event_hash", std::string{});
-  payload["latest_event_sequence"] =
-      selected_candidate.value("latest_event_sequence", 0);
+  payload["latest_event_sequence"] = selected_candidate.value(
+      "latest_event_sequence", naim::knowledge::KnowledgeSequence{0});
   payload["selected_candidate"] = selected_candidate;
   response.body = payload.dump();
   return response;

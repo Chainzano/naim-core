@@ -8,6 +8,7 @@
 
 #include "http/controller_http_transport.h"
 #include "http/controller_http_types.h"
+#include "naim/knowledge/knowledge_types.h"
 #include "naim/state/models.h"
 
 namespace naim::controller {
@@ -23,7 +24,7 @@ struct KnowledgeVaultServiceRecord {
   std::string status_message;
   std::string schema_version;
   std::string index_epoch;
-  int latest_event_sequence = 0;
+  naim::knowledge::KnowledgeSequence latest_event_sequence = 0;
   std::string lineage_id;
   std::string head_event_hash;
   int placement_generation = 0;
@@ -83,7 +84,8 @@ class KnowledgeVaultService final {
       const std::string& db_path,
       const std::string& service_id,
       const std::string& image,
-      const std::optional<int>& checkpoint_sequence = std::nullopt) const;
+      const std::optional<naim::knowledge::KnowledgeSequence>& checkpoint_sequence =
+          std::nullopt) const;
 };
 
 }  // namespace naim::controller

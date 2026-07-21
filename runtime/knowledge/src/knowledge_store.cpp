@@ -121,9 +121,9 @@ void KnowledgeStore::Open() {
 
 nlohmann::json KnowledgeStore::Status(
   const std::string& service_id,
-  int checkpoint_sequence) const {
-  const int latest_sequence = LatestEventSequence();
-  const int effective_checkpoint = checkpoint_sequence > 0
+  naim::knowledge::KnowledgeSequence checkpoint_sequence) const {
+  const auto latest_sequence = LatestEventSequence();
+  const auto effective_checkpoint = checkpoint_sequence > 0
       ? std::min(checkpoint_sequence, latest_sequence)
       : latest_sequence;
   return nlohmann::json{
@@ -198,12 +198,12 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
   }
   repository_->Write(batch, "write knowledge block");
 
-  const int block_sequence = AppendEvent(
+  const auto block_sequence = AppendEvent(
     "block.created",
     {block.knowledge_id},
     {block.block_id},
     nlohmann::json{{"block_id", block.block_id}, {"knowledge_id", block.knowledge_id}});
-  const int head_sequence = AppendEvent(
+  const auto head_sequence = AppendEvent(
     "head.updated",
     {block.knowledge_id},
     {block.block_id},
@@ -314,8 +314,8 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
   }
   nlohmann::json accepted = nlohmann::json::array();
   rocksdb::WriteBatch batch;
-  int sequence = LatestEventSequence();
-  const int initial_sequence = sequence;
+  auto sequence = LatestEventSequence();
+  const auto initial_sequence = sequence;
   std::string previous_hash = EventChainHash(sequence);
   for (std::size_t index = 0; index < prepared.size(); ++index) {
     auto& item = prepared[index];
@@ -349,7 +349,7 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
     for (const auto& scope_id : block.scope_ids) {
       batch.Put("acl:" + scope_id + ":" + block.block_id, block_reference);
     }
-    const int block_sequence = AppendEventToBatch(
+    const auto block_sequence = AppendEventToBatch(
       batch,
       ++sequence,
       previous_hash,
@@ -358,7 +358,7 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
       {block.block_id},
       nlohmann::json{{"block_id", block.block_id}, {"knowledge_id", block.knowledge_id}},
       false);
-    const int head_sequence = AppendEventToBatch(
+    const auto head_sequence = AppendEventToBatch(
       batch,
       ++sequence,
       previous_hash,
@@ -378,6 +378,7 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
   }
   if (sequence != initial_sequence) {
     batch.Put("meta:latest_event_sequence", std::to_string(sequence));
+    batch.Put("meta:lineage_verified_sequence", std::to_string(sequence));
   }
   if (batch.Count() > 0) {
     repository_->Write(batch, "write log segment batch");
@@ -452,7 +453,7 @@ nlohmann::json KnowledgeStore::UpdateHead(
                              payload.value("prune_flag", false),
                              payload.value("obsolescence_index", 0.0));
 
-  const int sequence = AppendEvent(
+  const auto sequence = AppendEvent(
     "head.updated",
     {knowledge_id},
     {head_block_id},
@@ -527,7 +528,7 @@ nlohmann::json KnowledgeStore::WriteRelation(const nlohmann::json& payload) {
       ":" + relation.relation_id,
     relation_json.dump());
   repository_->Write(batch, "write relation");
-  const int sequence = AppendEvent(
+  const auto sequence = AppendEvent(
     "relation.created",
     {},
     {relation.from_block_id, relation.to_block_id},
@@ -567,7 +568,7 @@ nlohmann::json KnowledgeStore::DeleteRelation(
   }
 
   repository_->Write(batch, "delete knowledge relation");
-  const int sequence = AppendEvent(
+  const auto sequence = AppendEvent(
     "relation.deleted",
     {},
     {},
@@ -632,7 +633,7 @@ nlohmann::json KnowledgeStore::DeleteBlock(
     batch.Delete("heads:" + knowledge_id);
   }
   repository_->Write(batch, "delete knowledge block");
-  const int sequence = AppendEvent(
+  const auto sequence = AppendEvent(
     "block.deleted",
     knowledge_id.empty() ? std::vector<std::string>{} : std::vector<std::string>{knowledge_id},
     {block_id},
@@ -747,7 +748,7 @@ nlohmann::json KnowledgeStore::PurgeBlocks(const nlohmann::json& payload) {
   if (batch.Count() > 0) {
     repository_->Write(batch, "purge knowledge block batch");
   }
-  const int sequence = AppendEvent(
+  const auto sequence = AppendEvent(
       "block.purged", knowledge_ids, std::vector<std::string>(unique_ids.begin(), unique_ids.end()),
       nlohmann::json{{"requested", unique_ids.size()},
                      {"purged", purged.size()},
@@ -815,7 +816,7 @@ nlohmann::json KnowledgeStore::DeleteSource(
   tombstone["delete_reason"] = payload.value("reason", std::string{});
   batch.Put("tombstones:sources:" + *source_key, tombstone.dump());
   repository_->Write(batch, "delete knowledge source");
-  const int sequence = AppendEvent(
+  const auto sequence = AppendEvent(
     "source.deleted",
     {},
     block_id.empty() ? std::vector<std::string>{} : std::vector<std::string>{block_id},
@@ -903,7 +904,7 @@ nlohmann::json KnowledgeStore::Cleanup(const nlohmann::json& payload) {
   if (apply) {
     repository_->Write(batch, "cleanup knowledge vault tombstones");
   }
-  const int sequence = AppendEvent(
+  const auto sequence = AppendEvent(
     "cleanup.completed",
     {},
     {},
@@ -1236,7 +1237,7 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
     "web",
   };
   if (kAllowedKinds.find(request.source_kind) == kAllowedKinds.end()) {
-    const int sequence = AppendEvent(
+    const auto sequence = AppendEvent(
       "source.rejected",
       {},
       {},
@@ -1248,7 +1249,7 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
                           };
   }
   if (request.content.empty() && request.content_hash.empty()) {
-    const int sequence = AppendEvent(
+    const auto sequence = AppendEvent(
       "source.rejected",
       {},
       {},
@@ -1265,7 +1266,7 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
   const std::string source_key = naim::ComputeSha256Hex(
     request.source_kind + "\n" + request.source_ref + "\n" + request.content_hash);
   if (const auto existing = repository_->GetJson("sources:" + source_key); existing.has_value()) {
-    const int sequence = AppendEvent(
+    const auto sequence = AppendEvent(
       "source.duplicate",
       {},
       {existing->value("block_id", std::string{})},
@@ -1280,7 +1281,7 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
   const auto hash_hits = repository_->ScanJson("source_hash:" + request.content_hash + ":");
   if (!hash_hits.empty()) {
     const auto existing = hash_hits.front().second;
-    const int sequence = AppendEvent(
+    const auto sequence = AppendEvent(
       "source.duplicate",
       {},
       {existing.value("block_id", std::string{})},
@@ -1330,7 +1331,7 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
 
   const auto written = WriteBlock(naim::knowledge::KnowledgeJsonCodec::ToJson(block));
   const std::string event_id = NewId("evt_source");
-  const int sequence = AppendEvent(
+  const auto sequence = AppendEvent(
     "source.ingested",
     {block.knowledge_id},
     {block.block_id},
@@ -1389,7 +1390,7 @@ nlohmann::json KnowledgeStore::WriteOverlay(const nlohmann::json& payload) {
   if (proposal.created_by.empty()) {
     proposal.created_by = "plane-runtime";
   }
-  const int sequence = AppendEvent(
+  const auto sequence = AppendEvent(
     "overlay.proposed",
     {},
     {},
@@ -1492,7 +1493,8 @@ nlohmann::json KnowledgeStore::TriggerReplicaMerge(const nlohmann::json& payload
   if (ProtectedPlaneRequested(payload)) {
     return BuildProtectedReplicaMergeSkip(checkpoint.plane_id, checkpoint.capsule_id);
   }
-  checkpoint.base_event_seq = payload.value("base_event_seq", 0);
+  checkpoint.base_event_seq = payload.value(
+    "base_event_seq", naim::knowledge::KnowledgeSequence{0});
   checkpoint.overlay_event_seq_from =
     LastCheckpointSequence(checkpoint.plane_id, checkpoint.capsule_id) + 1;
   checkpoint.canonical_event_seq_before = LatestEventSequence();
@@ -1510,11 +1512,12 @@ nlohmann::json KnowledgeStore::TriggerReplicaMerge(const nlohmann::json& payload
   int accepted = 0;
   int review = 0;
   int rejected = 0;
-  int max_overlay_seq = checkpoint.overlay_event_seq_from - 1;
+  naim::knowledge::KnowledgeSequence max_overlay_seq = checkpoint.overlay_event_seq_from - 1;
   try {
     const std::string prefix = "overlays:" + checkpoint.plane_id + ":" + checkpoint.capsule_id + ":";
     for (const auto& [key, overlay_json] : repository_->ScanJson(prefix)) {
-      const int overlay_seq = overlay_json.value("overlay_event_seq", 0);
+      const auto overlay_seq = overlay_json.value(
+        "overlay_event_seq", naim::knowledge::KnowledgeSequence{0});
       if (overlay_seq < checkpoint.overlay_event_seq_from) {
         continue;
       }
@@ -1943,7 +1946,7 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
                               {"created_at", UtcNow()},
                               };
   repository_->PutJson("repair_reports:" + report_id, report);
-  const int sequence = AppendEvent(
+  const auto sequence = AppendEvent(
     "repair.completed",
     {},
     {},
@@ -2737,19 +2740,36 @@ std::string KnowledgeStore::NewId(const std::string& prefix) const {
   return stream.str();
 }
 
-int KnowledgeStore::LatestEventSequence() const {
+naim::knowledge::KnowledgeSequence KnowledgeStore::LatestEventSequence() const {
   const auto value = repository_->GetRaw("meta:latest_event_sequence");
   if (!value.has_value()) {
     return 0;
   }
-  return value->empty() ? 0 : std::stoi(*value);
+  return value->empty() ? 0 : std::stoll(*value);
 }
 
 void KnowledgeStore::EnsureLineageMetadata() {
-  const int latest = LatestEventSequence();
-  std::string previous;
+  const auto latest = LatestEventSequence();
+  naim::knowledge::KnowledgeSequence verified = 0;
+  if (const auto stored = repository_->GetRaw("meta:lineage_verified_sequence");
+      stored.has_value() && !stored->empty()) {
+    verified = std::stoll(*stored);
+  }
+  if (verified < 0 || verified > latest) {
+    throw std::runtime_error("knowledge lineage checkpoint is outside the event range");
+  }
+  std::string previous = EventChainHash(verified);
+  if (verified > 0 && previous.empty()) verified = 0;
+  if (verified == 0 && latest > 0) {
+    const auto latest_event = repository_->GetRaw(KnowledgeStoreKeys::EventKey(latest));
+    const auto latest_hash = EventChainHash(latest);
+    if (latest_event.has_value() && !latest_hash.empty()) {
+      verified = latest;
+      previous = latest_hash;
+    }
+  }
   rocksdb::WriteBatch batch;
-  for (int sequence = 1; sequence <= latest; ++sequence) {
+  for (auto sequence = verified + 1; sequence <= latest; ++sequence) {
     const auto key = "meta:event_chain_hash:" + std::to_string(sequence);
     if (const auto stored = repository_->GetRaw(key); stored.has_value()) {
       previous = *stored;
@@ -2770,6 +2790,7 @@ void KnowledgeStore::EnsureLineageMetadata() {
   if (batch.Count() > 0) {
     repository_->Write(batch, "migrate knowledge event hash chain");
   }
+  repository_->PutRaw("meta:lineage_verified_sequence", std::to_string(latest));
   if (!repository_->GetRaw("meta:lineage_id").has_value()) {
     const auto first = repository_->GetRaw(KnowledgeStoreKeys::EventKey(1));
     const std::string seed = first.has_value()
@@ -2779,7 +2800,8 @@ void KnowledgeStore::EnsureLineageMetadata() {
   }
 }
 
-std::string KnowledgeStore::EventChainHash(int sequence) const {
+std::string KnowledgeStore::EventChainHash(
+  naim::knowledge::KnowledgeSequence sequence) const {
   if (sequence <= 0) {
     return {};
   }
@@ -2787,27 +2809,28 @@ std::string KnowledgeStore::EventChainHash(int sequence) const {
     "meta:event_chain_hash:" + std::to_string(sequence)).value_or("");
 }
 
-int KnowledgeStore::LastCheckpointSequence(
+naim::knowledge::KnowledgeSequence KnowledgeStore::LastCheckpointSequence(
   const std::string& plane_id,
   const std::string& capsule_id) const {
-  int latest = 0;
+  naim::knowledge::KnowledgeSequence latest = 0;
   for (const auto& [key, checkpoint] :
        repository_->ScanJson("replica_checkpoints:" + plane_id + ":" + capsule_id + ":")) {
     if (checkpoint.value("status", std::string{}) != "completed") {
       continue;
     }
-    latest = std::max(latest, checkpoint.value("overlay_event_seq_to", 0));
+    latest = std::max(
+      latest, checkpoint.value("overlay_event_seq_to", naim::knowledge::KnowledgeSequence{0}));
   }
   return latest;
 }
 
-int KnowledgeStore::AppendEvent(
+naim::knowledge::KnowledgeSequence KnowledgeStore::AppendEvent(
   const std::string& type,
   const std::vector<std::string>& knowledge_ids,
   const std::vector<std::string>& block_ids,
   const nlohmann::json& payload) {
   std::lock_guard lock(mutation_mutex_);
-  const int sequence = LatestEventSequence() + 1;
+  const auto sequence = LatestEventSequence() + 1;
   std::string previous_hash = EventChainHash(sequence - 1);
   rocksdb::WriteBatch batch;
   AppendEventToBatch(
@@ -2822,9 +2845,9 @@ int KnowledgeStore::AppendEvent(
   return sequence;
 }
 
-int KnowledgeStore::AppendEventToBatch(
+naim::knowledge::KnowledgeSequence KnowledgeStore::AppendEventToBatch(
   rocksdb::WriteBatch& batch,
-  int sequence,
+  naim::knowledge::KnowledgeSequence sequence,
   std::string& previous_hash,
   const std::string& type,
   const std::vector<std::string>& knowledge_ids,
@@ -2846,6 +2869,7 @@ int KnowledgeStore::AppendEventToBatch(
   batch.Put(KnowledgeStoreKeys::EventKey(sequence), serialized_event);
   if (update_latest_sequence) {
     batch.Put("meta:latest_event_sequence", std::to_string(sequence));
+    batch.Put("meta:lineage_verified_sequence", std::to_string(sequence));
   }
   previous_hash = naim::ComputeSha256Hex(previous_hash + "\n" + serialized_event);
   batch.Put(

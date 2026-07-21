@@ -167,11 +167,11 @@ HttpResponse KnowledgeServer::HandleGet(const HttpRequest& request) {
     return BuildJsonResponse(200, nlohmann::json{{"ok", true}, {"ready", true}});
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "status") {
-    int checkpoint = 0;
+    naim::knowledge::KnowledgeSequence checkpoint = 0;
     if (const auto selected = request.query_params.find("checkpoint_sequence");
         selected != request.query_params.end()) {
       try {
-        checkpoint = std::stoi(selected->second);
+        checkpoint = std::stoll(selected->second);
       } catch (...) {
         throw ApiError(400, "invalid_checkpoint_sequence",
                        "checkpoint_sequence must be an integer");

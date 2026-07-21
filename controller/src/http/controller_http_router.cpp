@@ -727,22 +727,39 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
                    {"message", "knowledge vault authentication required"}},
               {});
         }
-        const bool destructive_knowledge_request =
-            request.method == "DELETE" ||
-            request.path.ends_with("/knowledge-vault/blocks/purge-batch");
-        if (destructive_knowledge_request &&
-            authenticated->second.session_kind == "service") {
+        if (authenticated->second.session_kind == "service") {
           const auto account =
               store.LoadServiceAccountById(authenticated->second.principal_id);
           const auto scopes = account.has_value()
                                   ? json::parse(account->scopes_json, nullptr, false)
                                   : json::array();
-          if (!scopes.is_array() ||
-              std::find(scopes.begin(), scopes.end(), "knowledge:delete") == scopes.end()) {
+          const auto has_scope = [&](std::string_view scope) {
+            return scopes.is_array() &&
+                   std::find(scopes.begin(), scopes.end(), scope) != scopes.end();
+          };
+          const bool destructive_knowledge_request =
+              request.method == "DELETE" ||
+              request.path.ends_with("/knowledge-vault/blocks/purge-batch");
+          const bool mutating_knowledge_request = request.method != "GET";
+          if (destructive_knowledge_request && !has_scope("knowledge:delete")) {
             return deps_.build_json_response(
                 403,
                 json{{"status", "forbidden"},
                      {"message", "knowledge:delete scope is required"}},
+                {});
+          }
+          const bool reconcile_request =
+              request.path == "/api/v1/knowledge-vault/elect" ||
+              request.path == "/api/v1/knowledge-vault/apply" ||
+              request.path == "/api/v1/knowledge-vault/attach";
+          if (mutating_knowledge_request && !destructive_knowledge_request &&
+              !has_scope(reconcile_request ? "knowledge:reconcile" : "knowledge:write")) {
+            const std::string required_scope =
+                reconcile_request ? "knowledge:reconcile" : "knowledge:write";
+            return deps_.build_json_response(
+                403,
+                json{{"status", "forbidden"},
+                     {"message", required_scope + " scope is required"}},
                 {});
           }
         }

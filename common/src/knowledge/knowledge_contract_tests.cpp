@@ -15,6 +15,16 @@ void Expect(bool condition, const std::string& message) {
 }  // namespace
 
 int knowledge_contract_tests() {
+  constexpr naim::knowledge::KnowledgeSequence kLargeSequence = 3'000'000'000LL;
+  naim::knowledge::KnowledgeEvent large_event;
+  large_event.sequence = kLargeSequence;
+  Expect(naim::knowledge::KnowledgeJsonCodec::ToJson(large_event)
+             .value("sequence", naim::knowledge::KnowledgeSequence{0}) == kLargeSequence,
+         "knowledge event sequence remains a 64-bit JSON number");
+  const auto large_overlay = naim::knowledge::KnowledgeJsonCodec::OverlayFromJson(
+      nlohmann::json{{"base_event_seq", kLargeSequence}});
+  Expect(large_overlay.base_event_seq == kLargeSequence,
+         "knowledge overlay parses 64-bit event sequence values");
   naim::knowledge::KnowledgeBlock block;
   block.block_id = "blk_test";
   block.knowledge_id = "knowledge.test";

@@ -660,12 +660,20 @@ void LogSegmentIdempotencyRestartTest() {
       {"events", nlohmann::json::array({nlohmann::json{{"body", "restart event"}}})},
     }})},
   };
-  int committed_sequence = 0;
+  naim::knowledge::KnowledgeSequence committed_sequence = 0;
   {
     naim::knowledge_runtime::KnowledgeStore store(store_path);
     store.Open();
     store.WriteLogSegments(payload);
-    committed_sequence = store.Status("kv-restart").value("latest_event_sequence", 0);
+    committed_sequence = store.Status("kv-restart").value(
+      "latest_event_sequence", naim::knowledge::KnowledgeSequence{0});
+  }
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+    repository.Open();
+    Expect(repository.GetRaw("meta:lineage_verified_sequence") ==
+             std::optional<std::string>(std::to_string(committed_sequence)),
+           "event commits should persist the verified lineage checkpoint atomically");
   }
   {
     naim::knowledge_runtime::KnowledgeStore reopened(store_path);
