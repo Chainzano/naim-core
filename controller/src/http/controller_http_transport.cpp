@@ -350,10 +350,8 @@ OpenInteractionStreamRequest(
             buffer.data(), static_cast<std::size_t>(read_count));
       }
       upstream = ParseHttpResponse(response_text);
-      throw std::runtime_error(
-          "upstream interaction request failed: " +
-          (upstream.body.empty() ? std::to_string(upstream.status_code)
-                                 : upstream.body));
+      throw naim::controller::InteractionUpstreamHttpError(
+          upstream.status_code, upstream.body);
     }
 
     return naim::controller::InteractionStreamingUpstreamConnection{
