@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -7,6 +8,8 @@
 #include <nlohmann/json.hpp>
 
 namespace naim::knowledge {
+
+using KnowledgeSequence = std::int64_t;
 
 struct KnowledgeBlock {
   std::string block_id;
@@ -53,7 +56,7 @@ struct KnowledgeRelation {
 
 struct KnowledgeEvent {
   std::string event_id;
-  int sequence = 0;
+  KnowledgeSequence sequence = 0;
   std::string type;
   std::vector<std::string> scope_ids;
   std::vector<std::string> knowledge_ids;
@@ -69,7 +72,7 @@ struct CapsuleManifest {
   int schema_version = 1;
   std::string storage_engine = "rocksdb";
   std::string storage_profile = "naim-knowledge-capsule-v1";
-  int base_event_seq = 0;
+  KnowledgeSequence base_event_seq = 0;
   std::string created_at;
   nlohmann::json included = nlohmann::json::array();
   nlohmann::json policy = nlohmann::json::object();
@@ -80,7 +83,7 @@ struct OverlayProposal {
   std::string overlay_change_id;
   std::string plane_id;
   std::string capsule_id;
-  int base_event_seq = 0;
+  KnowledgeSequence base_event_seq = 0;
   nlohmann::json base_versions = nlohmann::json::object();
   std::string change_type;
   nlohmann::json proposed_blocks = nlohmann::json::array();
@@ -95,11 +98,11 @@ struct ReplicaMergeCheckpoint {
   std::string replica_merge_id;
   std::string plane_id;
   std::string capsule_id;
-  int base_event_seq = 0;
-  int overlay_event_seq_from = 0;
-  int overlay_event_seq_to = 0;
-  int canonical_event_seq_before = 0;
-  int canonical_event_seq_after = 0;
+  KnowledgeSequence base_event_seq = 0;
+  KnowledgeSequence overlay_event_seq_from = 0;
+  KnowledgeSequence overlay_event_seq_to = 0;
+  KnowledgeSequence canonical_event_seq_before = 0;
+  KnowledgeSequence canonical_event_seq_after = 0;
   std::string status = "started";
   std::string merge_policy_version = "v0";
   std::string started_at;
@@ -122,7 +125,7 @@ struct KnowledgeVaultStatus {
   std::string store_profile;
   std::string schema_version;
   std::string index_epoch;
-  int latest_event_sequence = 0;
+  KnowledgeSequence latest_event_sequence = 0;
   nlohmann::json checkpoints = nlohmann::json::object();
 };
 
@@ -181,7 +184,7 @@ struct RepairFinding {
   std::string shard_id = "kv_default";
   std::string block_id;
   std::string relation_id;
-  int event_seq = 0;
+  KnowledgeSequence event_seq = 0;
   std::string repair_action = "none";
   std::string created_at;
 };

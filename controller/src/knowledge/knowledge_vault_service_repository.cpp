@@ -38,7 +38,7 @@ std::optional<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::Load
       record.status_message = ToText(statement.raw(), 7);
       record.schema_version = ToText(statement.raw(), 8);
       record.index_epoch = ToText(statement.raw(), 9);
-      record.latest_event_sequence = sqlite3_column_int(statement.raw(), 10);
+      record.latest_event_sequence = sqlite3_column_int64(statement.raw(), 10);
       record.lineage_id = ToText(statement.raw(), 11);
       record.head_event_hash = ToText(statement.raw(), 12);
       record.placement_generation = sqlite3_column_int(statement.raw(), 13);
@@ -80,7 +80,7 @@ std::vector<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::LoadSe
       record.status_message = ToText(statement.raw(), 7);
       record.schema_version = ToText(statement.raw(), 8);
       record.index_epoch = ToText(statement.raw(), 9);
-      record.latest_event_sequence = sqlite3_column_int(statement.raw(), 10);
+      record.latest_event_sequence = sqlite3_column_int64(statement.raw(), 10);
       record.lineage_id = ToText(statement.raw(), 11);
       record.head_event_hash = ToText(statement.raw(), 12);
       record.placement_generation = sqlite3_column_int(statement.raw(), 13);
@@ -125,7 +125,7 @@ void KnowledgeVaultServiceRepository::UpsertService(
     statement.BindText(8, record.status_message);
     statement.BindText(9, record.schema_version);
     statement.BindText(10, record.index_epoch);
-    statement.BindInt(11, record.latest_event_sequence);
+    statement.BindInt64(11, record.latest_event_sequence);
     statement.BindText(12, record.lineage_id);
     statement.BindText(13, record.head_event_hash);
     statement.BindInt(14, record.placement_generation);
@@ -153,7 +153,8 @@ void KnowledgeVaultServiceRepository::UpdateServiceStatus(
     statement.BindText(2, status.value("status", std::string("ready")));
     statement.BindText(3, status.value("schema_version", std::string{}));
     statement.BindText(4, status.value("index_epoch", std::string{}));
-    statement.BindInt(5, status.value("latest_event_sequence", 0));
+    statement.BindInt64(
+        5, status.value("latest_event_sequence", naim::knowledge::KnowledgeSequence{0}));
     statement.BindText(6, status.value("lineage_id", std::string{}));
     statement.BindText(7, status.value("head_event_hash", std::string{}));
     statement.StepDone();

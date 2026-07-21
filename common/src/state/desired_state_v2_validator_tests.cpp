@@ -105,6 +105,21 @@ const naim::DiskSpec& FindDiskOnNode(
 }  // namespace
 
 int desired_state_v2_validator_tests() {
+  for (const auto& invalid_name : {"../escape", "plane/name", "Plane", "plane_name",
+                                   "plane:other", "-plane"}) {
+    ExpectInvalid(
+        json{{"version", 2},
+             {"plane_name", invalid_name},
+             {"plane_mode", "compute"},
+             {"runtime", {{"engine", "custom"}, {"workers", 1}}}},
+        "unsafe-plane-name");
+  }
+  RenderValid(
+      json{{"version", 2},
+           {"plane_name", "safe-plane-1"},
+           {"plane_mode", "compute"},
+           {"runtime", {{"engine", "custom"}, {"workers", 1}}}},
+      "safe-plane-name");
     {
       const json topology_state{
           {"version", 2},

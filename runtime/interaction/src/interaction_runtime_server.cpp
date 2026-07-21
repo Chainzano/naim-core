@@ -582,6 +582,21 @@ HttpResponse InteractionRuntimeServer::ExecuteNonStream(const HttpRequest& reque
   const int browsing_resolve_ms =
       ResolvePlaneOwnedBrowsing(execution.resolution, &execution.request_context);
   const auto browsing_finished_at = std::chrono::steady_clock::now();
+  const auto browsing_context = execution.request_context.payload.value(
+      kWebGatewayContextPayloadKey, nlohmann::json::object());
+  const auto lookup_state = browsing_context.value("lookup_state", std::string("disabled"));
+  if (lookup_state == "blocked") {
+    return BuildJsonResponse(
+        403, nlohmann::json{{"error", "webgateway_request_blocked"},
+                            {"message", "WebGateway policy blocked this browsing request"},
+                            {"retryable", false}, {"webgateway", browsing_context}});
+  }
+  if (lookup_state == "required_but_unavailable") {
+    return BuildJsonResponse(
+        503, nlohmann::json{{"error", "webgateway_required_unavailable"},
+                            {"message", "Required WebGateway evidence is unavailable"},
+                            {"retryable", true}, {"webgateway", browsing_context}});
+  }
   const auto compression_started_at = std::chrono::steady_clock::now();
   naim::controller::InteractionContextCompressionService().Apply(
       execution.resolution,
@@ -648,12 +663,84 @@ void InteractionRuntimeServer::ExecuteStream(
   const int browsing_resolve_ms =
       ResolvePlaneOwnedBrowsing(execution.resolution, &execution.request_context);
   const auto browsing_finished_at = std::chrono::steady_clock::now();
+  const auto browsing_context = execution.request_context.payload.value(
+      kWebGatewayContextPayloadKey, nlohmann::json::object());
+  const auto lookup_state = browsing_context.value("lookup_state", std::string("disabled"));
+  if (lookup_state == "blocked" || lookup_state == "required_but_unavailable") {
+    const bool unavailable = lookup_state == "required_but_unavailable";
+    if (naim::controller::ControllerNetworkManager::SendSseHeaders(client_fd, {})) {
+      const nlohmann::json error = {
+          {"error", {{"code", unavailable ? "webgateway_required_unavailable"
+                                               : "webgateway_request_blocked"},
+                     {"message", unavailable ? "Required WebGateway evidence is unavailable"
+                                              : "WebGateway policy blocked this browsing request"},
+                     {"retryable", unavailable}}},
+          {"webgateway", browsing_context}};
+      naim::controller::ControllerNetworkManager::SendAll(
+          client_fd, "data: " + error.dump() + "\n\ndata: [DONE]\n\n");
+    }
+    naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+    return;
+  }
   const auto compression_started_at = std::chrono::steady_clock::now();
   naim::controller::InteractionContextCompressionService().Apply(
       execution.resolution,
       &execution.request_context);
   const auto compression_finished_at = std::chrono::steady_clock::now();
   const auto prompt_started_at = std::chrono::steady_clock::now();
+  const bool review_before_publish =
+      execution.request_context.payload.contains(kWebGatewayReviewPayloadKey) &&
+      execution.request_context.payload.at(kWebGatewayReviewPayloadKey).is_object() &&
+      lookup_state != "disabled" && lookup_state != "disabled_by_user" &&
+      lookup_state != "enabled_not_needed" && lookup_state != "enabled_toggle_only" &&
+      !execution.structured_output_json;
+  if (review_before_publish) {
+    const std::string reviewed_body = naim::controller::BuildInteractionUpstreamBodyPayload(
+        execution.resolution, execution.request_context.payload, false,
+        execution.resolved_policy, false);
+    HttpResponse reviewed_response = SendControllerHttpRequest(
+        UpstreamTarget(), "POST", "/chat/completions", reviewed_body,
+        {{"Accept", "application/json"}});
+    ReviewPlaneOwnedBrowsingResponse(
+        execution.resolution, execution.request_context, &reviewed_response);
+    if (!naim::controller::ControllerNetworkManager::SendSseHeaders(client_fd, {})) {
+      naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+      return;
+    }
+    if (reviewed_response.status_code != 200) {
+      const auto error_payload = nlohmann::json::parse(
+          reviewed_response.body, nullptr, false);
+      const nlohmann::json safe_error = error_payload.is_object()
+          ? error_payload
+          : nlohmann::json{{"error", "webgateway_review_failed"}, {"retryable", true}};
+      naim::controller::ControllerNetworkManager::SendAll(
+          client_fd, "data: " + safe_error.dump() + "\n\ndata: [DONE]\n\n");
+      naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+      return;
+    }
+    const auto reviewed_payload = nlohmann::json::parse(
+        reviewed_response.body, nullptr, false);
+    const auto content = reviewed_payload.is_object()
+        ? ExtractAssistantContent(reviewed_payload)
+        : std::optional<std::string>{};
+    if (!content.has_value()) {
+      const nlohmann::json error = {
+          {"error", "webgateway_review_invalid_response"}, {"retryable", true}};
+      naim::controller::ControllerNetworkManager::SendAll(
+          client_fd, "data: " + error.dump() + "\n\ndata: [DONE]\n\n");
+      naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+      return;
+    }
+    nlohmann::json chunk = {
+        {"model", reviewed_payload.value("model", std::string{})},
+        {"choices", nlohmann::json::array({nlohmann::json{
+             {"index", 0}, {"delta", {{"content", *content}}}, {"finish_reason", "stop"}}})}};
+    if (reviewed_payload.contains("usage")) chunk["usage"] = reviewed_payload["usage"];
+    naim::controller::ControllerNetworkManager::SendAll(
+        client_fd, "data: " + chunk.dump() + "\n\ndata: [DONE]\n\n");
+    naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+    return;
+  }
   const std::string upstream_body = naim::controller::BuildInteractionUpstreamBodyPayload(
       execution.resolution,
       execution.request_context.payload,
@@ -1229,10 +1316,10 @@ void InteractionRuntimeServer::ReviewPlaneOwnedBrowsingResponse(
   }
   const auto target = ResolvePlaneNetworkWebGatewayTarget(resolution.desired_state);
   if (!target.has_value()) {
-    body[kWebGatewayContextPayloadKey] =
-        request_context.payload.value(kWebGatewayContextPayloadKey, nlohmann::json::object());
-    body["webgateway"] = body[kWebGatewayContextPayloadKey];
-    response->body = body.dump();
+    *response = BuildJsonResponse(
+        503, nlohmann::json{{"error", "webgateway_review_unavailable"},
+                            {"message", "WebGateway response review target is unavailable"},
+                            {"retryable", true}});
     return;
   }
 
@@ -1246,16 +1333,25 @@ void InteractionRuntimeServer::ReviewPlaneOwnedBrowsingResponse(
         "/review-response",
         review_payload.dump(),
         JsonHeaders());
-    if (review_response.status_code == 200 && !review_response.body.empty()) {
-      const nlohmann::json review =
-          nlohmann::json::parse(review_response.body, nullptr, false);
-      if (review.is_object() && review.contains("corrected_answer") &&
-          review.at("corrected_answer").is_string()) {
-        SetAssistantContent(&body, review.at("corrected_answer").get<std::string>());
-      }
-      body["_naim_webgateway_review_result"] = review;
+    const nlohmann::json review =
+        nlohmann::json::parse(review_response.body, nullptr, false);
+    if (review_response.status_code != 200 || !review.is_object() ||
+        !review.contains("approved") || !review.at("approved").is_boolean()) {
+      *response = BuildJsonResponse(
+          503, nlohmann::json{{"error", "webgateway_review_failed"},
+                              {"message", "WebGateway could not validate the model response"},
+                              {"retryable", true}});
+      return;
     }
-  } catch (const std::exception&) {
+    if (review.contains("corrected_answer") && review.at("corrected_answer").is_string()) {
+      SetAssistantContent(&body, review.at("corrected_answer").get<std::string>());
+    }
+    body["_naim_webgateway_review_result"] = review;
+  } catch (const std::exception& error) {
+    *response = BuildJsonResponse(
+        503, nlohmann::json{{"error", "webgateway_review_unavailable"},
+                            {"message", error.what()}, {"retryable", true}});
+    return;
   }
   body[kWebGatewayContextPayloadKey] =
       request_context.payload.value(kWebGatewayContextPayloadKey, nlohmann::json::object());

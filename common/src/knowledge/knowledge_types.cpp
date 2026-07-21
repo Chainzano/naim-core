@@ -258,7 +258,7 @@ OverlayProposal KnowledgeJsonCodec::OverlayFromJson(const nlohmann::json& value)
   proposal.overlay_change_id = value.value("overlay_change_id", std::string{});
   proposal.plane_id = value.value("plane_id", std::string{});
   proposal.capsule_id = value.value("capsule_id", std::string{});
-  proposal.base_event_seq = value.value("base_event_seq", 0);
+  proposal.base_event_seq = value.value("base_event_seq", KnowledgeSequence{0});
   proposal.base_versions = value.value("base_versions", nlohmann::json::object());
   proposal.change_type = value.value("change_type", std::string{});
   proposal.proposed_blocks = value.value("proposed_blocks", nlohmann::json::array());
@@ -322,7 +322,7 @@ RepairFinding KnowledgeJsonCodec::RepairFindingFromJson(const nlohmann::json& va
   if (value.contains("relation_id") && value.at("relation_id").is_string()) {
     finding.relation_id = value.at("relation_id").get<std::string>();
   }
-  finding.event_seq = value.value("event_seq", 0);
+  finding.event_seq = value.value("event_seq", KnowledgeSequence{0});
   finding.repair_action = value.value("repair_action", std::string("none"));
   finding.created_at = value.value("created_at", std::string{});
   return finding;
