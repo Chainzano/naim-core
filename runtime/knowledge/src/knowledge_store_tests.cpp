@@ -1,4 +1,5 @@
 #include "knowledge/knowledge_store.h"
+#include "knowledge/knowledge_store_keys.h"
 #include "knowledge/rocksdb_json_repository.h"
 
 #include <algorithm>
@@ -656,6 +657,8 @@ void LogSegmentIdempotencyRestartTest() {
       {"id", "seg-restart-idempotency"},
       {"watcher_id", "watcher-restart"},
       {"source", "journald"},
+      {"first_sequence", 1},
+      {"last_sequence", 256},
       {"content_hash", "segment-restart-hash"},
       {"events", nlohmann::json::array({nlohmann::json{{"body", "restart event"}}})},
     }})},
@@ -664,7 +667,10 @@ void LogSegmentIdempotencyRestartTest() {
   {
     naim::knowledge_runtime::KnowledgeStore store(store_path);
     store.Open();
-    store.WriteLogSegments(payload);
+    const auto first = store.WriteLogSegments(payload);
+    Expect(first["idempotency"].value("durable_probes", 0) == 1 &&
+             first["idempotency"].value("sequence_fast_path_segments", 1) == 0,
+           "a Watcher without a durable sequence frontier should bootstrap through exact lookup");
     committed_sequence = store.Status("kv-restart").value(
       "latest_event_sequence", naim::knowledge::KnowledgeSequence{0});
   }
@@ -674,6 +680,12 @@ void LogSegmentIdempotencyRestartTest() {
     Expect(repository.GetRaw("meta:lineage_verified_sequence") ==
              std::optional<std::string>(std::to_string(committed_sequence)),
            "event commits should persist the verified lineage checkpoint atomically");
+    const auto watcher_sequence = repository.GetJson(
+      naim::knowledge_runtime::KnowledgeStoreKeys::SentinelWatcherSequenceKey("watcher-restart"));
+    Expect(watcher_sequence.has_value() &&
+             watcher_sequence->value("watcher_id", std::string{}) == "watcher-restart" &&
+             watcher_sequence->value("last_sequence", 0ULL) == 256,
+           "the verified Watcher sequence frontier should persist with the segment transaction");
   }
   {
     naim::knowledge_runtime::KnowledgeStore reopened(store_path);
@@ -681,12 +693,17 @@ void LogSegmentIdempotencyRestartTest() {
     const auto replay = reopened.WriteLogSegments(payload);
     Expect(replay["accepted"][0].value("idempotent", false),
            "reopened store should resolve Sentinel segment idempotency from RocksDB");
+    Expect(replay["idempotency"].value("durable_probes", 0) == 1 &&
+             replay["idempotency"].value("sequence_fast_path_segments", 1) == 0,
+           "a replay at the durable frontier should retain exact RocksDB idempotency validation");
     Expect(reopened.Status("kv-restart").value("latest_event_sequence", 0) ==
              committed_sequence,
            "replayed segment after restart must not extend the event chain");
 
     auto new_segment = payload.at("segments").front();
     new_segment["id"] = "seg-restart-new";
+    new_segment["first_sequence"] = 257;
+    new_segment["last_sequence"] = 512;
     new_segment["content_hash"] = "segment-restart-new-hash";
     const auto mixed = reopened.WriteLogSegments(nlohmann::json{
       {"scope_ids", nlohmann::json::array({"sentinel"})},
@@ -696,9 +713,47 @@ void LogSegmentIdempotencyRestartTest() {
            "batched RocksDB lookup should identify an existing segment");
     Expect(!mixed["accepted"][1].value("idempotent", true),
            "batched RocksDB lookup should admit a new segment in the same request");
+    Expect(mixed["idempotency"].value("durable_probes", 0) == 1 &&
+             mixed["idempotency"].value("sequence_fast_path_segments", 0) == 1,
+           "only the strictly newer non-overlapping range should bypass durable block probes");
     Expect(reopened.Status("kv-restart").value("latest_event_sequence", 0) ==
              committed_sequence + 2,
            "mixed replay batch should append events only for its new segment");
+
+    auto out_of_order = payload.at("segments").front();
+    out_of_order["id"] = "seg-restart-out-of-order";
+    out_of_order["first_sequence"] = 128;
+    out_of_order["last_sequence"] = 192;
+    out_of_order["content_hash"] = "segment-restart-out-of-order-hash";
+    const auto out_of_order_result = reopened.WriteLogSegments(nlohmann::json{
+      {"scope_ids", nlohmann::json::array({"sentinel"})},
+      {"segments", nlohmann::json::array({out_of_order})},
+    });
+    Expect(out_of_order_result["idempotency"].value("durable_probes", 0) == 1 &&
+             !out_of_order_result["accepted"][0].value("idempotent", true),
+           "an out-of-order overlapping range should use exact lookup before admission");
+    const auto after_out_of_order =
+      reopened.Status("kv-restart").value("latest_event_sequence", 0);
+    const auto out_of_order_replay = reopened.WriteLogSegments(nlohmann::json{
+      {"scope_ids", nlohmann::json::array({"sentinel"})},
+      {"segments", nlohmann::json::array({out_of_order})},
+    });
+    Expect(out_of_order_replay["accepted"][0].value("idempotent", false) &&
+             reopened.Status("kv-restart").value("latest_event_sequence", 0) ==
+               after_out_of_order,
+           "an out-of-order segment replay should remain idempotent");
+
+    auto legacy = payload.at("segments").front();
+    legacy["id"] = "seg-restart-legacy-sequence";
+    legacy.erase("first_sequence");
+    legacy.erase("last_sequence");
+    legacy["content_hash"] = "segment-restart-legacy-sequence-hash";
+    const auto legacy_result = reopened.WriteLogSegments(nlohmann::json{
+      {"scope_ids", nlohmann::json::array({"sentinel"})},
+      {"segments", nlohmann::json::array({legacy})},
+    });
+    Expect(legacy_result["idempotency"].value("durable_probes", 0) == 1,
+           "legacy segments without sequence bounds should never use the append fast path");
   }
 }
 
