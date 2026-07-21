@@ -12,6 +12,7 @@ class KnowledgeStoreKeys final {
   static constexpr std::string_view kDefaultShardId = "kv_default";
 
   static std::string EventKey(naim::knowledge::KnowledgeSequence sequence);
+  static std::string SentinelWatcherSequenceKey(const std::string& watcher_id);
 };
 
 }  // namespace naim::knowledge_runtime

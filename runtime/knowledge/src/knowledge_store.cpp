@@ -228,6 +228,9 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
 
   struct PreparedSegment {
     std::string segment_id;
+    std::string watcher_id;
+    std::uint64_t first_sequence = 0;
+    std::uint64_t last_sequence = 0;
     knowledge::KnowledgeBlock block;
     nlohmann::json block_json;
     std::string serialized_block;
@@ -279,6 +282,9 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
     }
     prepared.push_back(PreparedSegment{
       segment_id,
+      watcher_id,
+      segment.value("first_sequence", std::uint64_t{0}),
+      segment.value("last_sequence", std::uint64_t{0}),
       std::move(block),
       {},
       {},
@@ -293,6 +299,56 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
   // concurrently. Idempotency reads, sequence allocation and the atomic WriteBatch remain
   // serialized below.
   std::lock_guard lock(mutation_mutex_);
+  std::map<std::string, std::optional<std::uint64_t>> watcher_sequences;
+  for (const auto& item : prepared) {
+    watcher_sequences.try_emplace(item.watcher_id, std::nullopt);
+  }
+  std::vector<std::string> watcher_sequence_keys;
+  watcher_sequence_keys.reserve(watcher_sequences.size());
+  for (const auto& [watcher_id, _] : watcher_sequences) {
+    watcher_sequence_keys.push_back(KnowledgeStoreKeys::SentinelWatcherSequenceKey(watcher_id));
+  }
+  const auto persisted_watcher_sequences = repository_->MultiGetJson(watcher_sequence_keys);
+  std::size_t watcher_index = 0;
+  for (auto& [watcher_id, sequence] : watcher_sequences) {
+    const auto& persisted = persisted_watcher_sequences[watcher_index++];
+    if (persisted.has_value() &&
+        persisted->value("watcher_id", std::string{}) == watcher_id &&
+        persisted->contains("last_sequence") &&
+        persisted->at("last_sequence").is_number_unsigned()) {
+      sequence = persisted->at("last_sequence").get<std::uint64_t>();
+    }
+  }
+
+  // A durable per-Watcher sequence frontier proves that a strictly newer, non-overlapping
+  // segment cannot already exist. This avoids two RocksDB idempotency reads for the normal append
+  // path without rebuilding or retaining one process-memory entry per historical segment. Missing,
+  // legacy, overlapping and replayed ranges continue through the exact block/head lookup below.
+  std::vector<bool> requires_lookup(prepared.size(), true);
+  std::map<std::string, std::vector<std::size_t>> watcher_segments;
+  for (std::size_t index = 0; index < prepared.size(); ++index) {
+    watcher_segments[prepared[index].watcher_id].push_back(index);
+  }
+  for (auto& [watcher_id, indices] : watcher_segments) {
+    auto sequence = watcher_sequences.at(watcher_id);
+    if (!sequence.has_value()) {
+      continue;
+    }
+    std::ranges::sort(indices, {}, [&](std::size_t index) {
+      return prepared[index].first_sequence;
+    });
+    auto frontier = *sequence;
+    for (const auto index : indices) {
+      const auto& item = prepared[index];
+      if (item.first_sequence == 0 || item.last_sequence < item.first_sequence ||
+          item.first_sequence <= frontier) {
+        continue;
+      }
+      requires_lookup[index] = false;
+      frontier = item.last_sequence;
+    }
+  }
+
   std::vector<std::optional<nlohmann::json>> stored(prepared.size() * 2U);
   std::vector<std::string> lookup_keys;
   std::vector<std::size_t> lookup_slots;
@@ -300,9 +356,12 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
   lookup_slots.reserve(prepared.size() * 2U);
   for (std::size_t index = 0; index < prepared.size(); ++index) {
     const auto& item = prepared[index];
+    if (!requires_lookup[index]) {
+      continue;
+    }
     // Keep idempotency durable in RocksDB instead of mirroring every historical
-    // Sentinel segment ID in an unbounded process-local set. One batched read
-    // covers at most 200 keys and remains bounded as the Vault grows.
+    // Sentinel segment ID in an unbounded process-local set. Replays and ranges
+    // that cannot be proven new use this exact bounded read.
     lookup_keys.push_back("blocks:" + item.block.block_id);
     lookup_slots.push_back(index * 2U);
     lookup_keys.push_back("heads:" + item.block.block_id);
@@ -317,6 +376,7 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
   auto sequence = LatestEventSequence();
   const auto initial_sequence = sequence;
   std::string previous_hash = EventChainHash(sequence);
+  std::map<std::string, std::uint64_t> verified_watcher_sequences;
   for (std::size_t index = 0; index < prepared.size(); ++index) {
     auto& item = prepared[index];
     const auto& block = item.block;
@@ -324,6 +384,10 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
     if (existing.has_value() &&
         existing->value("version_id", std::string{}) == block.version_id &&
         existing->value("content_hash", std::string{}) == block.content_hash) {
+      if (item.first_sequence > 0 && item.last_sequence >= item.first_sequence) {
+        auto& verified = verified_watcher_sequences[item.watcher_id];
+        verified = std::max(verified, item.last_sequence);
+      }
       accepted.push_back(nlohmann::json{
         {"segment_id", item.segment_id},
         {"block_id", block.block_id},
@@ -375,15 +439,41 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
       {"head_event_sequence", head_sequence},
       {"idempotent", false},
     });
+    if (item.first_sequence > 0 && item.last_sequence >= item.first_sequence) {
+      auto& verified = verified_watcher_sequences[item.watcher_id];
+      verified = std::max(verified, item.last_sequence);
+    }
   }
   if (sequence != initial_sequence) {
     batch.Put("meta:latest_event_sequence", std::to_string(sequence));
     batch.Put("meta:lineage_verified_sequence", std::to_string(sequence));
   }
+  for (const auto& [watcher_id, verified_sequence] : verified_watcher_sequences) {
+    const auto persisted = watcher_sequences.at(watcher_id).value_or(0);
+    if (verified_sequence > persisted) {
+      batch.Put(
+        KnowledgeStoreKeys::SentinelWatcherSequenceKey(watcher_id),
+        nlohmann::json{
+          {"schema", "knowledge.sentinel-watcher-sequence.v1"},
+          {"watcher_id", watcher_id},
+          {"last_sequence", verified_sequence},
+        }.dump());
+    }
+  }
   if (batch.Count() > 0) {
     repository_->Write(batch, "write log segment batch");
   }
-  return nlohmann::json{{"status", "accepted"}, {"accepted", accepted}};
+  const auto durable_probes =
+    static_cast<std::size_t>(std::ranges::count(requires_lookup, true));
+  return nlohmann::json{
+    {"status", "accepted"},
+    {"accepted", accepted},
+    {"idempotency",
+     nlohmann::json{
+       {"durable_probes", durable_probes},
+       {"sequence_fast_path_segments", prepared.size() - durable_probes},
+     }},
+  };
 }
 
 nlohmann::json KnowledgeStore::ReadBlockForUsing(const std::string &block_id) {
