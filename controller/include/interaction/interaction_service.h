@@ -86,14 +86,16 @@ class InteractionStreamPresenter {
       const std::string& message,
       bool retryable,
       const InteractionSessionResult& session,
-      const std::optional<nlohmann::json>& session_payload = std::nullopt) const;
+      const std::optional<nlohmann::json>& session_payload = std::nullopt,
+      const nlohmann::json& details = nlohmann::json::object()) const;
 
   nlohmann::json BuildErrorEvent(
       const std::string& request_id,
       const std::string& code,
       const std::string& message,
       bool retryable,
-      const std::string& plane_name) const;
+      const std::string& plane_name,
+      const nlohmann::json& details = nlohmann::json::object()) const;
 
   nlohmann::json BuildSessionCompleteEvent(
       const PlaneInteractionResolution& resolution,

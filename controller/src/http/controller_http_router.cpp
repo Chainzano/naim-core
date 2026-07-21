@@ -589,6 +589,8 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
         try {
           result =
               interaction_service_.ExecuteSession(resolution, request_context);
+        } catch (const InteractionUpstreamHttpError &) {
+          throw;
         } catch (const std::exception &error) {
           throw std::runtime_error(std::string("execute_session: ") +
                                    error.what());
@@ -614,6 +616,10 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
           throw std::runtime_error(std::string("build_session_response: ") +
                                    error.what());
         }
+      } catch (const InteractionUpstreamHttpError &error) {
+        return build_plane_error(error.status_code(), error.code(),
+                                 error.user_message(), error.retryable(),
+                                 error.details());
       } catch (const std::exception &error) {
         const std::string lowered = LowercaseCopy(error.what());
         const bool timeout_like =

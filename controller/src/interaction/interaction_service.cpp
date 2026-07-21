@@ -730,7 +730,8 @@ nlohmann::json InteractionStreamPresenter::BuildSessionFailedEvent(
     const std::string& message,
     bool retryable,
     const InteractionSessionResult& session,
-    const std::optional<nlohmann::json>& session_payload) const {
+    const std::optional<nlohmann::json>& session_payload,
+    const nlohmann::json& details) const {
   nlohmann::json payload{
       {"request_id", request_id},
       {"session_id", session_id},
@@ -748,6 +749,9 @@ nlohmann::json InteractionStreamPresenter::BuildSessionFailedEvent(
   if (session_payload.has_value()) {
     payload["session"] = *session_payload;
   }
+  if (details.is_object() && !details.empty()) {
+    payload["error"]["details"] = details;
+  }
   return payload;
 }
 
@@ -756,8 +760,9 @@ nlohmann::json InteractionStreamPresenter::BuildErrorEvent(
     const std::string& code,
     const std::string& message,
     bool retryable,
-    const std::string& plane_name) const {
-  return nlohmann::json{
+    const std::string& plane_name,
+    const nlohmann::json& details) const {
+  nlohmann::json payload{
       {"request_id", request_id},
       {"error",
        nlohmann::json{
@@ -768,6 +773,10 @@ nlohmann::json InteractionStreamPresenter::BuildErrorEvent(
       {"message", message},
       {"plane_name", plane_name},
   };
+  if (details.is_object() && !details.empty()) {
+    payload["error"]["details"] = details;
+  }
+  return payload;
 }
 
 nlohmann::json InteractionStreamPresenter::BuildSessionCompleteEvent(
@@ -937,17 +946,7 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
           std::chrono::milliseconds(250 * (attempt + 1)));
     }
     if (upstream.status_code != 200) {
-      const std::string upstream_detail =
-          upstream.body.empty() ? std::string{} : (": " + upstream.body);
-      const std::string request_excerpt =
-          upstream_body.size() > 1024
-              ? upstream_body.substr(0, 1024) + "...[truncated]"
-              : upstream_body;
-      throw std::runtime_error(
-          "upstream interaction request failed with status " +
-          std::to_string(upstream.status_code) + " target=" +
-          resolution.target->raw + " request=" + request_excerpt +
-          upstream_detail);
+      throw InteractionUpstreamHttpError(upstream.status_code, upstream.body);
     }
     const nlohmann::json upstream_payload = upstream.body.empty()
                                                 ? nlohmann::json::object()
@@ -1187,15 +1186,14 @@ InteractionProxyResult InteractionProxyExecutor::Execute(
     }
 
     if (upstream.status_code >= 400) {
+      const InteractionUpstreamHttpError error(
+          upstream.status_code, upstream.body);
       return build_plane_error(
-          upstream.status_code >= 500 ? 503 : upstream.status_code,
-          upstream.status_code >= 500 ? "upstream_unavailable"
-                                      : "upstream_request_failed",
-          upstream.body.empty()
-              ? ("upstream interaction request failed with status " +
-                 std::to_string(upstream.status_code))
-              : upstream.body,
-          upstream.status_code >= 500);
+          error.status_code(),
+          error.code(),
+          error.user_message(),
+          error.retryable(),
+          error.details());
     }
 
     upstream.headers["x-naim-request-id"] = request_id;
@@ -1651,6 +1649,29 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
             session,
             session_payload,
             parsed_structured_output));
+    send_done();
+    return session;
+  } catch (const InteractionUpstreamHttpError& error) {
+    send_event(
+        "session_failed",
+        stream_presenter.BuildSessionFailedEvent(
+            request_id,
+            session.session_id,
+            error.code(),
+            error.user_message(),
+            error.retryable(),
+            session,
+            std::nullopt,
+            error.details()));
+    send_event(
+        "error",
+        stream_presenter.BuildErrorEvent(
+            request_id,
+            error.code(),
+            error.user_message(),
+            error.retryable(),
+            plane_name,
+            error.details()));
     send_done();
     return session;
   } catch (const std::exception& error) {
