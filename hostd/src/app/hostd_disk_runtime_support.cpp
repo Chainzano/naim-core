@@ -371,23 +371,37 @@ std::optional<std::string> HostdDiskRuntimeSupport::CurrentMountSource(
   return std::nullopt;
 }
 
-void HostdDiskRuntimeSupport::CreateSparseImageFile(
+std::uintmax_t HostdDiskRuntimeSupport::RequestedImageSizeBytes(int size_gb) {
+  return static_cast<std::uintmax_t>(std::max(size_gb, 1)) * 1024ULL * 1024ULL * 1024ULL;
+}
+
+bool HostdDiskRuntimeSupport::ImageRequiresGrowth(
+    std::uintmax_t current_size_bytes,
+    int requested_size_gb) {
+  return current_size_bytes < RequestedImageSizeBytes(requested_size_gb);
+}
+
+bool HostdDiskRuntimeSupport::CreateOrGrowSparseImageFile(
     const std::string& image_path,
     int size_gb) const {
   const auto parent = std::filesystem::path(image_path).parent_path();
   if (!parent.empty()) {
     std::filesystem::create_directories(parent);
   }
-  if (!std::filesystem::exists(image_path)) {
+  const bool image_preexisting = std::filesystem::exists(image_path);
+  if (!image_preexisting) {
     std::ofstream create(image_path, std::ios::binary);
     if (!create.is_open()) {
       throw std::runtime_error("failed to create disk image '" + image_path + "'");
     }
   }
 
-  const std::uintmax_t size_bytes =
-      static_cast<std::uintmax_t>(std::max(size_gb, 1)) * 1024ULL * 1024ULL * 1024ULL;
-  std::filesystem::resize_file(image_path, size_bytes);
+  const auto current_size = std::filesystem::file_size(image_path);
+  if (!ImageRequiresGrowth(current_size, size_gb)) {
+    return false;
+  }
+  std::filesystem::resize_file(image_path, RequestedImageSizeBytes(size_gb));
+  return image_preexisting && current_size > 0;
 }
 
 bool HostdDiskRuntimeSupport::IsSharedManagedDiskImagePath(
@@ -423,7 +437,7 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
   runtime_state.mount_point = disk.host_path;
 
   const bool image_preexisting = std::filesystem::exists(runtime_state.image_path);
-  CreateSparseImageFile(runtime_state.image_path, disk.size_gb);
+  const bool image_grew = CreateOrGrowSparseImageFile(runtime_state.image_path, disk.size_gb);
   runtime_state.runtime_state = "image-created";
 
   runtime_state.loop_device = RequireLoopDeviceForImage(runtime_state.image_path);
@@ -450,6 +464,29 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
           "failed to format disk image '" + runtime_state.image_path + "'");
     }
     runtime_state.filesystem_type = "ext4";
+  } else if (image_preexisting && runtime_state.filesystem_type == "ext4") {
+    // Both commands are idempotent. They also repair images enlarged by older
+    // hostd versions without updating the loop capacity or ext4 filesystem.
+    if (!command_support_.RunCommandOk(
+            "/usr/sbin/losetup -c " +
+            command_support_.ShellQuote(runtime_state.loop_device) +
+            " >/dev/null 2>&1")) {
+      throw std::runtime_error(
+          "failed to refresh loop capacity for managed disk image '" +
+          runtime_state.image_path + "'");
+    }
+    if (!command_support_.RunCommandOk(
+            "/usr/sbin/resize2fs " +
+            command_support_.ShellQuote(runtime_state.loop_device) +
+            " >/dev/null 2>&1")) {
+      throw std::runtime_error(
+          "failed to reconcile ext4 capacity for managed disk image '" +
+          runtime_state.image_path + "'");
+    }
+  } else if (image_grew) {
+    throw std::runtime_error(
+        "cannot grow unsupported managed disk filesystem '" +
+        runtime_state.filesystem_type + "'");
   }
   runtime_state.runtime_state = "formatted";
 
@@ -594,7 +631,10 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureDesiredDiskRuntimeState(
   if (HostCanManageRealDisks()) {
     const auto inspected_state = InspectRealDiskRuntime(disk, storage_root, runtime_root);
     if (inspected_state.runtime_state == "mounted") {
-      return inspected_state;
+      // A valid mount may still expose an older filesystem capacity after a
+      // desired-size update, so mounted managed disks also pass through the
+      // idempotent capacity reconciliation.
+      return EnsureRealDiskMount(disk, storage_root, runtime_root);
     }
     if (inspected_state.runtime_state == "drifted") {
       throw std::runtime_error(

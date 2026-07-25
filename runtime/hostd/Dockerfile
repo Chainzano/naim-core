@@ -10,8 +10,10 @@ RUN apt-get update \
       ca-certificates \
       curl \
       docker.io \
+      e2fsprogs \
       iproute2 \
       tini \
+      util-linux \
     && (DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker-compose-v2 \
         || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker-compose-plugin) \
     && rm -rf /var/lib/apt/lists/*

@@ -56,6 +56,8 @@ class HostdDiskRuntimeSupport final {
 
   static std::optional<unsigned int> ParseLoopDeviceMinor(
       const std::string& device_path);
+  static std::uintmax_t RequestedImageSizeBytes(int size_gb);
+  static bool ImageRequiresGrowth(std::uintmax_t current_size_bytes, int requested_size_gb);
 
  private:
   bool IsUnderRoot(
@@ -84,7 +86,7 @@ class HostdDiskRuntimeSupport final {
   std::string DetectFilesystemTypeForDevice(const std::string& device_path) const;
   bool IsPathMounted(const std::string& mount_point) const;
   std::optional<std::string> CurrentMountSource(const std::string& mount_point) const;
-  void CreateSparseImageFile(const std::string& image_path, int size_gb) const;
+  bool CreateOrGrowSparseImageFile(const std::string& image_path, int size_gb) const;
   bool IsSharedManagedDiskImagePath(const std::string& image_path) const;
   naim::DiskRuntimeState BuildDiskRuntimeState(
       const naim::DiskSpec& disk,
