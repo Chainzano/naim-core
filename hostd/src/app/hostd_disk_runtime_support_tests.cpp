@@ -68,6 +68,20 @@ int hostd_disk_runtime_support_tests() {
       !naim::hostd::HostdDiskRuntimeSupport::ParseLoopDeviceMinor("/tmp/loop8").has_value(),
       "ParseLoopDeviceMinor should reject non-/dev loop paths");
   }
+  {
+    constexpr std::uintmax_t kFortyGiB = 40ULL * 1024ULL * 1024ULL * 1024ULL;
+    constexpr std::uintmax_t kOneTwentyGiB = 120ULL * 1024ULL * 1024ULL * 1024ULL;
+    Expect(
+      naim::hostd::HostdDiskRuntimeSupport::RequestedImageSizeBytes(120) ==
+        kOneTwentyGiB,
+      "requested managed image capacity should use binary GiB");
+    Expect(
+      naim::hostd::HostdDiskRuntimeSupport::ImageRequiresGrowth(kFortyGiB, 120),
+      "a larger desired capacity should grow an existing managed image");
+    Expect(
+      !naim::hostd::HostdDiskRuntimeSupport::ImageRequiresGrowth(kOneTwentyGiB, 40),
+      "a smaller desired capacity must never shrink an existing managed image");
+  }
 
   {
     naim::DesiredState state;
@@ -107,6 +121,7 @@ int hostd_disk_runtime_support_tests() {
 
   std::cout << "ok: hostd-disk-runtime-support-split-key\n";
   std::cout << "ok: hostd-disk-runtime-support-loop-minor-parse\n";
+  std::cout << "ok: hostd-disk-runtime-support-grow-only-capacity\n";
   std::cout << "ok: hostd-disk-runtime-support-find-disk\n";
   std::cout << "ok: hostd-disk-runtime-support-realize-disk\n";
   return 0;
