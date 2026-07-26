@@ -920,6 +920,11 @@ int ParseNullableIntMetric(const std::string& value) {
   return std::stoi(trimmed);
 }
 
+bool IsUnavailableMetric(const std::string& value) {
+  const std::string trimmed = HostdCommandSupport{}.Trim(value);
+  return trimmed.empty() || trimmed == "[N/A]" || trimmed == "N/A";
+}
+
 #ifdef NAIM_RUNTIME_ROCM
 std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTelemetryWithROCm() const {
   GpuTelemetrySnapshot snapshot;
@@ -1095,7 +1100,7 @@ HostdSystemTelemetryCollector::ParseNvidiaSmiQueryOutput(
     return std::nullopt;
   }
   naim::GpuTelemetrySnapshot snapshot;
-  snapshot.degraded = true;
+  snapshot.degraded = false;
   snapshot.source = "nvidia-smi";
   std::istringstream input(output);
   std::string line;
@@ -1116,10 +1121,18 @@ HostdSystemTelemetryCollector::ParseNvidiaSmiQueryOutput(
       device.used_vram_mb = ParseNullableIntMetric(columns[2]);
       device.free_vram_mb = ParseNullableIntMetric(columns[3]);
       device.gpu_utilization_pct = ParseNullableIntMetric(columns[4]);
-      if (columns.size() >= 6 && columns[5] != "[N/A]" && columns[5] != "N/A" &&
-          !columns[5].empty()) {
+      if (columns.size() >= 6 && !IsUnavailableMetric(columns[5])) {
         device.temperature_c = ParseNullableIntMetric(columns[5]);
         device.temperature_available = true;
+      }
+      const bool memory_available =
+          !IsUnavailableMetric(columns[1]) ||
+          !IsUnavailableMetric(columns[2]) ||
+          !IsUnavailableMetric(columns[3]);
+      const bool utilization_available = !IsUnavailableMetric(columns[4]);
+      if (!memory_available && !utilization_available &&
+          !device.temperature_available) {
+        snapshot.degraded = true;
       }
       snapshot.devices.push_back(std::move(device));
     } catch (const std::exception&) {
