@@ -200,6 +200,26 @@ int compose_renderer_tests() {
     vllm_visible_devices != vllm_infer_it->environment.end() &&
       vllm_visible_devices->second == "0",
     "planner should expose vllm inherited gpu devices through NVIDIA_VISIBLE_DEVICES");
+  const auto vllm_config_digest =
+    vllm_infer_it->labels.find("io.naim.runtime-config-sha256");
+  Expect(
+    vllm_config_digest != vllm_infer_it->labels.end() &&
+      vllm_config_digest->second.size() == 64,
+    "planner should bind infer compose identity to its runtime configuration");
+  auto updated_vllm_state = vllm_state;
+  updated_vllm_state.inference.gpu_memory_utilization = 0.68;
+  const auto updated_vllm_plans = naim::BuildNodeComposePlans(updated_vllm_state);
+  const auto updated_vllm_infer_it = std::find_if(
+    updated_vllm_plans.front().services.begin(),
+    updated_vllm_plans.front().services.end(),
+    [](const naim::ComposeService& compose_service) {
+      return compose_service.name == "infer-main";
+    });
+  Expect(
+    updated_vllm_infer_it != updated_vllm_plans.front().services.end() &&
+      updated_vllm_infer_it->labels.at("io.naim.runtime-config-sha256") !=
+        vllm_config_digest->second,
+    "runtime-only changes should alter infer compose identity and trigger recreation");
 
 #if defined(_WIN32)
   _putenv_s("NAIM_CONTROLLER_INTERNAL_HOST", "");

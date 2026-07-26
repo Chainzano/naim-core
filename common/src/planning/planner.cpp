@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "naim/runtime/infer_runtime_config.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/worker_group_topology.h"
 
 namespace naim {
@@ -268,6 +270,10 @@ ComposeService BuildComposeService(
     service.security_opts.push_back("no-new-privileges:true");
   }
   service.labels = instance.labels;
+  if (instance.role == InstanceRole::Infer) {
+    service.labels["io.naim.runtime-config-sha256"] = ComputeSha256Hex(
+        RenderInferRuntimeConfigJsonForInstance(state, instance.name));
+  }
   const auto* worker_group_member =
       instance.role == InstanceRole::Worker ? FindWorkerGroupMember(state, instance.name) : nullptr;
   for (const auto& port : instance.published_ports) {
