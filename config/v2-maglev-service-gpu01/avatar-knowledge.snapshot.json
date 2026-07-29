@@ -42,7 +42,7 @@
             {"alias": "arm_right", "parameterId": "Arm:: Right:: Move", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 1.5, "runtimeLayer": "semantic"},
             {"alias": "arm_left", "parameterId": "Arm:: Left:: Move", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.25, "maxVelocityPerSecond": 1.5, "runtimeLayer": "semantic"}
           ],
-          "updated_at": 1785338695709
+          "updated_at": "1785338695709"
         }
       },
       {
@@ -64,7 +64,7 @@
             "confirm": ["head_pitch", "arm_left"],
             "concern": ["head_roll", "body_shift"]
           },
-          "updated_at": 1785338695709
+          "updated_at": "1785338695709"
         }
       },
       {
@@ -86,7 +86,7 @@
             "maxCurves": 24,
             "maxKeyframesPerCurve": 32
           },
-          "updated_at": 1785338695709
+          "updated_at": "1785338695709"
         }
       }
     ],
