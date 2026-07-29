@@ -1,0 +1,101 @@
+{
+  "schema": "maglev.mesh.sync.v1",
+  "kind": "maglev-avatar-bootstrap",
+  "created_at_epoch_ms": 1785338695709,
+  "sections": {
+    "kv_blocks": [
+      {
+        "id": "maglev.avatar.midori.capabilities.v1",
+        "key": "blocks:maglev.avatar.midori.capabilities.v1",
+        "updated_at": 1785338695709,
+        "payload": {
+          "block_id": "maglev.avatar.midori.capabilities.v1",
+          "knowledge_id": "maglev.avatar.midori.capabilities.v1",
+          "title": "Midori avatar capability map",
+          "type": "avatar_capability_map",
+          "source": "maglev-avatar-bootstrap",
+          "asset": {
+            "format": "Inochi2D INX",
+            "source_revision": "cd95dd00ddff63b1f7d2b84a19914c3c70d05945",
+            "sha256": "bfa33997dad3b7b94bca3a0dc61241fd5f2464ed9e3d28381bafc8ad5fcc870a",
+            "license": "CC BY 4.0",
+            "artist": "seagetch",
+            "rigger": "seagetch"
+          },
+          "parameters": [
+            {"alias": "breath", "parameterId": "Breath", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 1.0, "runtimeLayer": "breath"},
+            {"alias": "tail_sway", "parameterId": "Tail:: Move", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 1.2, "runtimeLayer": "semantic"},
+            {"alias": "head_roll", "parameterId": "Head:: Roll", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 2.0, "runtimeLayer": "semantic"},
+            {"alias": "head_yaw", "parameterId": "Head:: Yaw-Pitch", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 2.0, "runtimeLayer": "semantic"},
+            {"alias": "head_pitch", "parameterId": "Head:: Yaw-Pitch", "component": 1, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 2.0, "runtimeLayer": "semantic"},
+            {"alias": "body_shift", "parameterId": "Body:: X:: Move", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 1.2, "runtimeLayer": "semantic"},
+            {"alias": "body_roll", "parameterId": "Body:: Roll", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 1.2, "runtimeLayer": "semantic"},
+            {"alias": "body_yaw", "parameterId": "Body:: Yaw-Pitch", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 1.2, "runtimeLayer": "semantic"},
+            {"alias": "body_pitch", "parameterId": "Body:: Yaw-Pitch", "component": 1, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 1.2, "runtimeLayer": "semantic"},
+            {"alias": "mouth_width", "parameterId": "Mouth:: Width", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": -1.0, "maxVelocityPerSecond": 4.0, "runtimeLayer": "lip_sync"},
+            {"alias": "mouth_form", "parameterId": "Mouth:: Shape", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.25213677, "maxVelocityPerSecond": 6.0, "runtimeLayer": "lip_sync"},
+            {"alias": "mouth_open", "parameterId": "Mouth:: Shape", "component": 1, "minimum": 0.0, "maximum": 1.0, "neutral": 0.5104166, "maxVelocityPerSecond": 8.0, "runtimeLayer": "lip_sync"},
+            {"alias": "eye_right_move", "parameterId": "Eye:: Right:: Move", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 4.0, "runtimeLayer": "gaze"},
+            {"alias": "eye_left_move", "parameterId": "Eye:: Left:: Move", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 4.0, "runtimeLayer": "gaze"},
+            {"alias": "blink_right", "parameterId": "Eye:: Right:: Blink", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 12.0, "runtimeLayer": "blink"},
+            {"alias": "blink_left", "parameterId": "Eye:: Left:: Blink", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 12.0, "runtimeLayer": "blink"},
+            {"alias": "arm_right", "parameterId": "Arm:: Right:: Move", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 1.5, "runtimeLayer": "semantic"},
+            {"alias": "arm_left", "parameterId": "Arm:: Left:: Move", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.25, "maxVelocityPerSecond": 1.5, "runtimeLayer": "semantic"}
+          ],
+          "updated_at": 1785338695709
+        }
+      },
+      {
+        "id": "maglev.avatar.motion-vocabulary.v1",
+        "key": "blocks:maglev.avatar.motion-vocabulary.v1",
+        "updated_at": 1785338695709,
+        "payload": {
+          "block_id": "maglev.avatar.motion-vocabulary.v1",
+          "knowledge_id": "maglev.avatar.motion-vocabulary.v1",
+          "title": "Maglev avatar motion vocabulary",
+          "type": "avatar_motion_vocabulary",
+          "source": "maglev-avatar-bootstrap",
+          "body": "Use small head yaw and roll curves for acknowledgement. Use a short head pitch curve for a nod. Use one arm curve for a friendly greeting. Use body shift and tail sway only as low-amplitude support. Runtime layers own blink, breath, gaze tracking, and lip synchronization. Keep semantic curves calm and return to neutral before the plan ends.",
+          "gestures": {
+            "acknowledge": ["head_yaw", "head_roll"],
+            "nod": ["head_pitch"],
+            "greet": ["arm_left", "head_roll"],
+            "explain": ["head_yaw", "arm_right"],
+            "confirm": ["head_pitch", "arm_left"],
+            "concern": ["head_roll", "body_shift"]
+          },
+          "updated_at": 1785338695709
+        }
+      },
+      {
+        "id": "maglev.avatar.presentation-policy.v1",
+        "key": "blocks:maglev.avatar.presentation-policy.v1",
+        "updated_at": 1785338695709,
+        "payload": {
+          "block_id": "maglev.avatar.presentation-policy.v1",
+          "knowledge_id": "maglev.avatar.presentation-policy.v1",
+          "title": "Maglev avatar presentation policy",
+          "type": "avatar_presentation_policy",
+          "source": "maglev-avatar-bootstrap",
+          "body": "Plan one bounded motion for every answer. Motion planning runs separately from answer generation and must not delay the answer by more than four seconds. The Head owns operational states. The Brain receives and selects only parameters owned by the semantic runtime layer. The Hands validate parameter ownership, ranges, timing, velocity, and apply parameter curves. Reject stale requestId or sequence values. Run one repair attempt after validation failure. Use a state-only fallback when planning, validation, asset loading, or rendering fails. Never store per-frame data or generated motion plans in Knowledge Vault.",
+          "limits": {
+            "plannerTimeoutMs": 4000,
+            "plannerMaxTokens": 256,
+            "repairAttempts": 1,
+            "maxDurationMs": 12000,
+            "maxCurves": 24,
+            "maxKeyframesPerCurve": 32
+          },
+          "updated_at": 1785338695709
+        }
+      }
+    ],
+    "kv_relations": [],
+    "skills": [],
+    "workflow_items": [],
+    "reminders": [],
+    "briefing_topics": [],
+    "health_checkins": [],
+    "file_organization_plans": []
+  }
+}

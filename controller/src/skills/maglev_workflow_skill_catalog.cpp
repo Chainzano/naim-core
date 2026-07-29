@@ -270,6 +270,61 @@ MaglevWorkflowSkillCatalog::Definitions() {
               "github actions",
           },
       },
+      {
+          "maglev-avatar-motion-planning",
+          "Maglev avatar motion planning",
+          "Plan bounded semantic motion for the Maglev Inochi2D avatar.",
+          "Use this skill for each Maglev answer that has an avatar surface. "
+          "Return one JSON object that follows maglev.avatar.motion.v1. Use the "
+          "current requestId and a strictly increasing sequence. Choose a state "
+          "from idle, listening, thinking, working, awaiting_approval, speaking, "
+          "success, or error. Use only semantic parameter aliases present in the "
+          "maglev.avatar.midori.capabilities.v1 Knowledge Vault block. Keep the "
+          "duration at or below 12000 ms, use at most 24 curves, and use at most "
+          "32 strictly ordered keyframes per curve. Keep values inside declared "
+          "ranges and below declared velocity limits. A first keyframe at zero "
+          "must use the declared neutral value. Use only parameters whose "
+          "runtimeLayer is semantic. Leave blink, breath, gaze, and lip "
+          "synchronization to their runtime layers. Do not write frame data or "
+          "motion plans to the Knowledge Vault. If capability data is absent or "
+          "uncertain, return a plan with no curves and the correct operational "
+          "state.",
+          {
+              "avatar motion",
+              "avatar gesture",
+              "midori animation",
+              "inochi2d motion",
+              "maglev avatar",
+              "motion plan",
+              "semantic gesture",
+              "анимация аватара",
+              "жест аватара",
+              "движение midori",
+              "аватар maglev",
+          },
+      },
+      {
+          "maglev-avatar-motion-repair",
+          "Maglev avatar motion repair",
+          "Repair one rejected Maglev avatar motion plan without changing its intent.",
+          "Use this skill only after maglev.avatar.motion.v1 validation rejects a "
+          "motion plan. Read the validation errors and the active "
+          "maglev.avatar.midori.capabilities.v1 block. Preserve requestId, sequence, "
+          "state, emotion, and intended gesture when safe. Remove unknown aliases. "
+          "Clamp values to declared ranges. Reorder or remove invalid keyframes. "
+          "Reduce motion speed to the declared velocity limit. Keep the repaired "
+          "plan inside the duration, curve, and keyframe limits. Return only one "
+          "repaired JSON object. Do not retry more than once. If safe repair is not "
+          "possible, return a plan with no curves so the runtime fallback can run.",
+          {
+              "repair avatar motion",
+              "motion validation error",
+              "invalid avatar plan",
+              "avatar motion repair",
+              "исправить анимацию аватара",
+              "ошибка плана анимации",
+          },
+      },
   };
   return definitions;
 }

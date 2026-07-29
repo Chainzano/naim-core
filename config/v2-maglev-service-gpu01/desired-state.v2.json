@@ -134,7 +134,9 @@
       "maglev-client-workflow",
       "maglev-client-knowledge-vault-local-first",
       "maglev-client-skills-factory-workflow",
-      "maglev-client-sync-and-conflicts"
+      "maglev-client-sync-and-conflicts",
+      "maglev-avatar-motion-planning",
+      "maglev-avatar-motion-repair"
     ]
   },
   "features": {

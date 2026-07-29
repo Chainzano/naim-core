@@ -2584,7 +2584,8 @@ int plane_skills_service_tests() {
                        "Какие slash commands есть внутри Maglev dialog workflow?"}}})}});
     Expect(
       selection.mode == "contextual" &&
-        selection.candidate_count == 8 &&
+        selection.candidate_count ==
+          naim::controller::MaglevWorkflowSkillCatalog::SkillIds().size() &&
         std::find(
           selection.selected_skill_ids.begin(),
           selection.selected_skill_ids.end(),
@@ -2616,7 +2617,8 @@ int plane_skills_service_tests() {
                        "Knowledge Vault с цитатами."}}})}});
     Expect(
       selection.mode == "contextual" &&
-        selection.candidate_count == 8 &&
+        selection.candidate_count ==
+          naim::controller::MaglevWorkflowSkillCatalog::SkillIds().size() &&
         std::find(
           selection.selected_skill_ids.begin(),
           selection.selected_skill_ids.end(),
@@ -2648,7 +2650,8 @@ int plane_skills_service_tests() {
                        "и открой JS страницу вроде x.com."}}})}});
     Expect(
       selection.mode == "contextual" &&
-        selection.candidate_count == 8 &&
+        selection.candidate_count ==
+          naim::controller::MaglevWorkflowSkillCatalog::SkillIds().size() &&
         std::find(
           selection.selected_skill_ids.begin(),
           selection.selected_skill_ids.end(),
@@ -2679,7 +2682,8 @@ int plane_skills_service_tests() {
                        "Проверь voice commands, ASR latency и wake phrase в maglev."}}})}});
     Expect(
       selection.mode == "contextual" &&
-        selection.candidate_count == 8 &&
+        selection.candidate_count ==
+          naim::controller::MaglevWorkflowSkillCatalog::SkillIds().size() &&
         std::find(
           selection.selected_skill_ids.begin(),
           selection.selected_skill_ids.end(),
@@ -2711,7 +2715,8 @@ int plane_skills_service_tests() {
                        "запусти tests и подготовь deploy rollback plan."}}})}});
     Expect(
       selection.mode == "contextual" &&
-        selection.candidate_count == 8 &&
+        selection.candidate_count ==
+          naim::controller::MaglevWorkflowSkillCatalog::SkillIds().size() &&
         std::find(
           selection.selected_skill_ids.begin(),
           selection.selected_skill_ids.end(),
@@ -2743,7 +2748,8 @@ int plane_skills_service_tests() {
                        "separate skipped jobs, and prepare a recovery plan."}}})}});
     Expect(
       selection.mode == "contextual" &&
-        selection.candidate_count == 8 &&
+        selection.candidate_count ==
+          naim::controller::MaglevWorkflowSkillCatalog::SkillIds().size() &&
         std::find(
           selection.selected_skill_ids.begin(),
           selection.selected_skill_ids.end(),
@@ -2751,6 +2757,38 @@ int plane_skills_service_tests() {
           selection.selected_skill_ids.end(),
       "resolver should select Maglev CI/CD triage shared skill");
     std::cout << "ok: contextual-resolver-selects-maglev-cicd-triage-skill" << '\n';
+  }
+
+  {
+    SkillRuntimeTestServer runtime(BuildMaglevWorkflowRuntimeSkills());
+    auto desired_state =
+      BuildDesiredState("maglev-service", naim::controller::MaglevWorkflowSkillCatalog::SkillIds());
+    desired_state.instances =
+      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
+
+    naim::controller::PlaneInteractionResolution resolution;
+    resolution.desired_state = desired_state;
+
+    const auto selection =
+      naim::controller::PlaneSkillContextualResolverService().Resolve(
+        "",
+        resolution,
+        json{{"messages",
+              json::array(
+                {json{{"role", "user"},
+                      {"content",
+                       "Create a calm Midori avatar gesture for this answer."}}})}});
+    Expect(
+      selection.mode == "contextual" &&
+        selection.candidate_count ==
+          naim::controller::MaglevWorkflowSkillCatalog::SkillIds().size() &&
+        std::find(
+          selection.selected_skill_ids.begin(),
+          selection.selected_skill_ids.end(),
+          "maglev-avatar-motion-planning") !=
+          selection.selected_skill_ids.end(),
+      "resolver should select Maglev avatar motion planning skill");
+    std::cout << "ok: contextual-resolver-selects-maglev-avatar-motion-skill" << '\n';
   }
 
   {

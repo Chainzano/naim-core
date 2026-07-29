@@ -232,6 +232,20 @@ int skills_factory_service_tests() {
     Expect(
         store.LoadSkillsFactorySkill("maglev-cicd-triage-shared").has_value(),
         "Maglev CI/CD triage skill record should be seeded");
+    Expect(
+        store.LoadSkillsFactorySkill("maglev-avatar-motion-planning").has_value(),
+        "Maglev avatar motion planning skill record should be seeded");
+    const auto &avatar_motion_item =
+        FindSkillById(payload.at("skills"), "maglev-avatar-motion-planning");
+    Expect(avatar_motion_item.at("content").get<std::string>().find(
+               "maglev.avatar.motion.v1") != std::string::npos,
+           "Maglev avatar motion skill should name the motion contract");
+    Expect(avatar_motion_item.at("content").get<std::string>().find(
+               "Knowledge Vault") != std::string::npos,
+           "Maglev avatar motion skill should use the capability block");
+    Expect(
+        store.LoadSkillsFactorySkill("maglev-avatar-motion-repair").has_value(),
+        "Maglev avatar motion repair skill record should be seeded");
     const auto &remote_ops_item =
         FindSkillById(payload.at("skills"), "code-agent-remote-ops");
     Expect(remote_ops_item.at("group_path").get<std::string>() ==
