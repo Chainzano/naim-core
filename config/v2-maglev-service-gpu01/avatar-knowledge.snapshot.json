@@ -33,15 +33,28 @@
             {"alias": "body_yaw", "parameterId": "Body:: Yaw-Pitch", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 1.2, "runtimeLayer": "semantic"},
             {"alias": "body_pitch", "parameterId": "Body:: Yaw-Pitch", "component": 1, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 1.2, "runtimeLayer": "semantic"},
             {"alias": "mouth_width", "parameterId": "Mouth:: Width", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": -1.0, "maxVelocityPerSecond": 4.0, "runtimeLayer": "lip_sync"},
-            {"alias": "mouth_form", "parameterId": "Mouth:: Shape", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.25213677, "maxVelocityPerSecond": 6.0, "runtimeLayer": "lip_sync"},
-            {"alias": "mouth_open", "parameterId": "Mouth:: Shape", "component": 1, "minimum": 0.0, "maximum": 1.0, "neutral": 0.5104166, "maxVelocityPerSecond": 8.0, "runtimeLayer": "lip_sync"},
+            {"alias": "mouth_form", "parameterId": "Mouth:: Shape", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.25213677, "modelDefault": 0.25213677, "maxVelocityPerSecond": 6.0, "runtimeLayer": "lip_sync"},
+            {"alias": "mouth_open", "parameterId": "Mouth:: Shape", "component": 1, "minimum": 0.0, "maximum": 1.0, "neutral": 0.5104166, "modelDefault": 0.5104166, "maxVelocityPerSecond": 8.0, "runtimeLayer": "lip_sync"},
             {"alias": "eye_right_move", "parameterId": "Eye:: Right:: Move", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 4.0, "runtimeLayer": "gaze"},
             {"alias": "eye_left_move", "parameterId": "Eye:: Left:: Move", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 4.0, "runtimeLayer": "gaze"},
-            {"alias": "blink_right", "parameterId": "Eye:: Right:: Blink", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 12.0, "runtimeLayer": "blink"},
-            {"alias": "blink_left", "parameterId": "Eye:: Left:: Blink", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 12.0, "runtimeLayer": "blink"},
-            {"alias": "arm_right", "parameterId": "Arm:: Right:: Move", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 1.5, "runtimeLayer": "semantic"},
-            {"alias": "arm_left", "parameterId": "Arm:: Left:: Move", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.25, "maxVelocityPerSecond": 1.5, "runtimeLayer": "semantic"}
+            {"alias": "blink_right", "parameterId": "Eye:: Right:: Blink", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "modelDefault": 0.0, "maxVelocityPerSecond": 12.0, "runtimeLayer": "blink"},
+            {"alias": "blink_left", "parameterId": "Eye:: Left:: Blink", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "modelDefault": 0.0, "maxVelocityPerSecond": 12.0, "runtimeLayer": "blink"},
+            {"alias": "arm_right", "parameterId": "Arm:: Right:: Move", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "modelDefault": 0.0, "maxVelocityPerSecond": 1.5, "runtimeLayer": "semantic"},
+            {"alias": "arm_left", "parameterId": "Arm:: Left:: Move", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.25, "modelDefault": 0.25, "maxVelocityPerSecond": 1.5, "runtimeLayer": "semantic"}
           ],
+          "runtimeProfile": {
+            "recoveryMs": 300,
+            "blinkIntervalMs": 4200,
+            "permittedEmotions": ["neutral", "friendly", "concerned", "cry"],
+            "expressions": {
+              "cry": {
+                "defaultDurationMs": 2600,
+                "style": "subtle",
+                "hasTears": false,
+                "runtimeOwnedParameters": ["blink_left", "blink_right", "mouth_form", "mouth_open"]
+              }
+            }
+          },
           "updated_at": "1785338695709"
         }
       },
@@ -55,14 +68,15 @@
           "title": "Maglev avatar motion vocabulary",
           "type": "avatar_motion_vocabulary",
           "source": "maglev-avatar-bootstrap",
-          "body": "Use small head yaw and roll curves for acknowledgement. Use a short head pitch curve for a nod. Use one arm curve for a friendly greeting. Use body shift and tail sway only as low-amplitude support. Runtime layers own blink, breath, gaze tracking, and lip synchronization. Keep semantic curves calm and return to neutral before the plan ends.",
+          "body": "Use small head yaw and roll curves for acknowledgement. Use a short head pitch curve for a nod. Use one arm curve for a friendly greeting. Use body shift and tail sway only as low-amplitude support. Choose emotion only from neutral, friendly, concerned, or cry. Cry is a bounded local expression: the runtime owns its blink and mouth values, uses a subtle posture, and returns to rest over 300 ms. Do not generate blink or mouth curves for Cry. Runtime layers own blink, breath, gaze tracking, and lip synchronization. Keep semantic curves calm and return to neutral before the plan ends.",
           "gestures": {
             "acknowledge": ["head_yaw", "head_roll"],
             "nod": ["head_pitch"],
             "greet": ["arm_left", "head_roll"],
             "explain": ["head_yaw", "arm_right"],
             "confirm": ["head_pitch", "arm_left"],
-            "concern": ["head_roll", "body_shift"]
+            "concern": ["head_roll", "body_shift"],
+            "cry": ["head_pitch", "head_roll", "body_pitch"]
           },
           "updated_at": "1785338695709"
         }
