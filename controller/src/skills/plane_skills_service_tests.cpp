@@ -2792,6 +2792,35 @@ int plane_skills_service_tests() {
   }
 
   {
+    SkillRuntimeTestServer runtime(BuildMaglevWorkflowRuntimeSkills());
+    auto desired_state =
+      BuildDesiredState("maglev-service", naim::controller::MaglevWorkflowSkillCatalog::SkillIds());
+    desired_state.instances =
+      BuildDesiredStateWithSkillsPort("127.0.0.1", runtime.port()).instances;
+
+    naim::controller::PlaneInteractionResolution resolution;
+    resolution.desired_state = desired_state;
+
+    const auto selection =
+      naim::controller::PlaneSkillContextualResolverService().Resolve(
+        "",
+        resolution,
+        json{{"messages",
+              json::array(
+                {json{{"role", "user"},
+                      {"content",
+                       "Prepare reactive text output with an avatar reaction marker."}}})}});
+    Expect(
+      std::find(
+        selection.selected_skill_ids.begin(),
+        selection.selected_skill_ids.end(),
+        "maglev-text-output-with-reaction") !=
+        selection.selected_skill_ids.end(),
+      "resolver should select Maglev reactive text output skill");
+    std::cout << "ok: contextual-resolver-selects-maglev-reactive-text-skill" << '\n';
+  }
+
+  {
     const auto payload =
       naim::controller::PlaneDashboardSkillsSummaryService::BuildPayload(
         BuildDesiredState("dashboard-plane", {"skill-alpha", "skill-beta"}, true),

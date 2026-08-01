@@ -233,6 +233,17 @@ int skills_factory_service_tests() {
         store.LoadSkillsFactorySkill("maglev-cicd-triage-shared").has_value(),
         "Maglev CI/CD triage skill record should be seeded");
     Expect(
+        store.LoadSkillsFactorySkill("maglev-text-output-with-reaction").has_value(),
+        "Maglev reactive text output skill record should be seeded");
+    const auto &reactive_text_item =
+        FindSkillById(payload.at("skills"), "maglev-text-output-with-reaction");
+    Expect(reactive_text_item.at("content").get<std::string>().find(
+               "[reaction]") != std::string::npos,
+           "Maglev reactive text skill should define the marker contract");
+    Expect(reactive_text_item.at("content").get<std::string>().find(
+               "embarrassed") != std::string::npos,
+           "Maglev reactive text skill should contain the complete reaction vocabulary");
+    Expect(
         store.LoadSkillsFactorySkill("maglev-avatar-motion-planning").has_value(),
         "Maglev avatar motion planning skill record should be seeded");
     const auto &avatar_motion_item =

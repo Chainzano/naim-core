@@ -271,6 +271,33 @@ MaglevWorkflowSkillCatalog::Definitions() {
           },
       },
       {
+          "maglev-text-output-with-reaction",
+          "Maglev text output with reaction",
+          "Add bounded avatar reaction markers to text for an avatar-capable Maglev surface.",
+          "Use this skill for every user-facing answer sent to an avatar-capable Maglev surface. "
+          "Start the answer with one reaction marker and add another marker only "
+          "when the intended reaction changes. The canonical form is [reaction] followed by a "
+          "non-empty text segment. Allowed reactions are neutral, friendly, happy, excited, "
+          "thinking, concerned, sad, cry, surprised, serious, confused, angry, embarrassed, and "
+          "agreeing. Use at most eight segments. Keep markers outside code spans, code blocks, "
+          "links, and URLs. Do not explain the markers. Do not use firendly; use friendly. The "
+          "Maglev Head removes markers before display, history, and speech, and passes the ordered "
+          "reaction segments to avatar motion planning. If the answer has no clear emotional "
+          "change, use [neutral].",
+          {
+              "text output with reaction",
+              "reactive text output",
+              "avatar reaction output",
+              "reaction marker",
+              "reaction segments",
+              "avatar response emotion",
+              "текстовый вывод с реакцией",
+              "реакция в тексте",
+              "маркер реакции",
+              "эмоция аватара",
+          },
+      },
+      {
           "maglev-avatar-motion-planning",
           "Maglev avatar motion planning",
           "Plan bounded semantic motion for the Maglev Inochi2D avatar.",
@@ -278,9 +305,13 @@ MaglevWorkflowSkillCatalog::Definitions() {
           "Return one JSON object that follows maglev.avatar.motion.v1. Use the "
           "current requestId and a strictly increasing sequence. Choose a state "
           "from idle, listening, thinking, working, awaiting_approval, speaking, "
-          "success, or error. Choose emotion only from neutral, friendly, "
-          "concerned, or cry. Cry is a bounded local expression; select it through "
-          "the emotion field and do not generate blink or mouth curves for it. "
+          "success, or error. Preserve ordered reactionSegments from the Head as "
+          "reactionCues in the plan. Choose reaction values only from neutral, friendly, "
+          "happy, excited, thinking, concerned, sad, cry, surprised, serious, confused, "
+          "angry, embarrassed, or agreeing. Use at most eight reaction cues. The first cue "
+          "must start at zero. Set emotion to the reaction in the first cue. Cry is a "
+          "bounded local expression; select it through a reaction cue and do not generate "
+          "blink or mouth curves for it. "
           "Use only semantic parameter aliases present in the "
           "maglev.avatar.midori.capabilities.v1 Knowledge Vault block. Keep the "
           "duration at or below 12000 ms, use at most 24 curves, and use at most "
@@ -313,9 +344,11 @@ MaglevWorkflowSkillCatalog::Definitions() {
           "Use this skill only after maglev.avatar.motion.v1 validation rejects a "
           "motion plan. Read the validation errors and the active "
           "maglev.avatar.midori.capabilities.v1 block. Preserve requestId, sequence, "
-          "state, emotion, and intended gesture when safe. Normalize unknown "
-          "emotions to neutral; permitted emotions are neutral, friendly, "
-          "concerned, and cry. Remove unknown aliases and remove blink or mouth "
+          "state, reaction cues, and intended gesture when safe. Normalize unknown "
+          "reactions to neutral; permitted reactions are neutral, friendly, happy, excited, "
+          "thinking, concerned, sad, cry, surprised, serious, confused, angry, embarrassed, "
+          "and agreeing. Preserve the order of Head-provided reactionSegments and use at "
+          "most eight cues. Remove unknown aliases and remove blink or mouth "
           "curves from Cry because those parameters are runtime-owned. "
           "Clamp values to declared ranges. Reorder or remove invalid keyframes. "
           "Reduce motion speed to the declared velocity limit. Keep the repaired "

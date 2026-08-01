@@ -33,6 +33,40 @@ def read_json(url):
 
 
 class VoiceMakerServerTests(unittest.TestCase):
+    def test_viseme_timeline_is_bounded_and_uses_audio_duration(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server_module = load_server(pathlib.Path(temp) / "missing-omnivoice")
+            samples = [0.0] * 24000
+            timeline = server_module._viseme_timeline(
+                {"language": "ru"}, "Здравствуй!", samples, 24000, 125
+            )
+
+            self.assertEqual(timeline["schema"], "maglev.voice.viseme.v1")
+            self.assertEqual(timeline["offsetMs"], 125)
+            self.assertEqual(timeline["durationMs"], 1000)
+            self.assertGreater(len(timeline["cues"]), 0)
+            self.assertLessEqual(len(timeline["cues"]), 256)
+            self.assertEqual(timeline["cues"][0]["timeMs"], 0)
+            previous_time_ms = -1
+            for cue in timeline["cues"]:
+                self.assertGreaterEqual(cue["timeMs"], 0)
+                self.assertGreater(cue["timeMs"], previous_time_ms)
+                self.assertGreater(cue["durationMs"], 0)
+                self.assertLessEqual(cue["timeMs"] + cue["durationMs"], 1000)
+                self.assertGreaterEqual(cue["mouthOpen"], 0.0)
+                self.assertLessEqual(cue["mouthOpen"], 1.0)
+                previous_time_ms = cue["timeMs"]
+
+            server_module._phoneme_text = lambda _text, _language: "ab" * 600
+            bounded = server_module._viseme_timeline(
+                {"language": "en"}, "long", samples, 24000
+            )
+            self.assertEqual(len(bounded["cues"]), 256)
+            self.assertLessEqual(
+                bounded["cues"][-1]["timeMs"] + bounded["cues"][-1]["durationMs"],
+                bounded["durationMs"],
+            )
+
     def test_missing_model_reports_degraded_health(self):
         with tempfile.TemporaryDirectory() as temp:
             missing_model = pathlib.Path(temp) / "missing-omnivoice"
