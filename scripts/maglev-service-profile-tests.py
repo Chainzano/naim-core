@@ -62,6 +62,18 @@ def main():
     assert single["runtime"]["workers"] == 1
     assert len(single["worker"]["assignments"]) == 1
     assert single["runtime"]["max_model_len"] == 32768
+    assert single["runtime"]["max_num_seqs"] == 4
+    assert single["runtime"]["tool_call_parser"] == "qwen3_xml"
+    assert single["runtime"]["enable_auto_tool_choice"] is True
+    assert single["model"]["source"]["ref"] == MODULE.MODEL_REPO
+    assert single["model"]["served_model_name"] == MODULE.MODEL_REPO
+    assert single["model"]["source"]["path"] == (
+        "/srv/naim/storage/model-directory/"
+        "protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8"
+    )
+    assert single["features"]["maglev_service"]["model_family"] == "qwen3.6-heretic"
+    assert single["features"]["maglev_service"]["modalities"] == "text"
+    assert single["features"]["maglev_service"]["vision_available"] is False
     assert single["features"]["voice_maker"]["enabled"] is True
     assert single["features"]["voice_listener"]["model"]["source"]["path"].startswith(
         "/srv/naim/storage/"

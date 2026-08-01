@@ -6,22 +6,22 @@
   "model": {
     "source": {
       "type": "library",
-      "ref": "InternScience/Agents-A1",
-      "path": "/var/lib/naim/storage/model-directory/InternScience/Agents-A1"
+      "ref": "protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8",
+      "path": "/var/lib/naim/storage/model-directory/protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8"
     },
     "materialization": {
       "mode": "reference",
-      "local_path": "/var/lib/naim/storage/model-directory/InternScience/Agents-A1",
+      "local_path": "/var/lib/naim/storage/model-directory/protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8",
       "source_node_name": "gpu01-bcc9",
       "source_paths": [
-        "/var/lib/naim/storage/model-directory/InternScience/Agents-A1"
+        "/var/lib/naim/storage/model-directory/protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8"
       ],
       "source_format": "model-directory",
       "desired_output_format": "model-directory",
       "keep_source": true
     },
-    "target_filename": "Agents-A1",
-    "served_model_name": "InternScience/Agents-A1"
+    "target_filename": "Qwen3.6-35B-A3B-uncensored-heretic-FP8",
+    "served_model_name": "protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8"
   },
   "runtime": {
     "engine": "vllm",
@@ -30,7 +30,7 @@
     "tensor_parallel_size": 1,
     "pipeline_parallel_size": 1,
     "max_model_len": 32768,
-    "max_num_seqs": 8,
+    "max_num_seqs": 4,
     "gpu_memory_utilization": 0.42,
     "kv_cache_memory_bytes": 5368709120,
     "dtype": "auto",
@@ -45,7 +45,9 @@
     "vllm_fp8_scale_policy": "disabled",
     "vllm_tuned_config_folder": "/naim/shared/control/maglev-service/vllm-tuned-configs",
     "trust_remote_code": true,
-    "language_model_only": true
+    "language_model_only": true,
+    "tool_call_parser": "qwen3_xml",
+    "enable_auto_tool_choice": true
   },
   "topology": {
     "nodes": [
@@ -149,10 +151,10 @@
     "maglev_service": {
       "enabled": true,
       "ttl_seconds": 120,
-      "model_family": "agents-a1",
-      "modalities": "text,image,video",
+      "model_family": "qwen3.6-heretic",
+      "modalities": "text",
       "active_modalities": "text",
-      "vision_available": true,
+      "vision_available": false,
       "vision_enabled": false,
       "image_payload_limit_bytes": 0,
       "video_payload_limit_bytes": 0,
