@@ -1,4 +1,6 @@
+#include "naim/state/interaction_direct_proxy_secret.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/state_json.h"
 
 #include <chrono>
 #include <cstdlib>
@@ -351,6 +353,90 @@ void FailedAssignmentRetryUsesItsOwnPlaneGeneration() {
   std::cout << "ok: failed-assignment-retry-plane-generation\n";
 }
 
+void InteractionProxySecretIsPrivateStableAndRotatable() {
+  const auto db_path = TempDbPath("naim-interaction-proxy-secret-test");
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+
+  naim::DesiredState state;
+  state.plane_name = "secret-plane";
+  naim::NodeInventory node;
+  node.name = "buildhost";
+  state.nodes.push_back(node);
+  naim::InstanceSpec interaction;
+  interaction.name = "interaction-secret-plane";
+  interaction.role = naim::InstanceRole::Interaction;
+  interaction.plane_name = state.plane_name;
+  interaction.node_name = "buildhost";
+  interaction.environment["NAIM_INTERACTION_DIRECT_PROXY_TOKEN"] =
+      "legacy-derived-value";
+  state.instances.push_back(interaction);
+  store.ReplaceDesiredState(state, 1);
+
+  const auto stored_state = store.LoadDesiredState(state.plane_name);
+  Expect(stored_state.has_value(), "expected stored desired state");
+  Expect(
+      !naim::FindInteractionDirectProxyToken(*stored_state).has_value(),
+      "desired state must not expose the interaction proxy secret");
+
+  auto assignment = MakeAssignment(
+      "buildhost", state.plane_name, "apply-node-state");
+  assignment.desired_state_json = naim::SerializeDesiredStateJson(state);
+  store.EnqueueHostAssignments({assignment}, "secret injection test");
+  const auto first_assignments = store.LoadHostAssignments(
+      std::optional<std::string>("buildhost"),
+      std::nullopt,
+      std::optional<std::string>(state.plane_name));
+  Expect(first_assignments.size() == 1, "expected first runtime assignment");
+  const auto first_state = naim::DeserializeDesiredStateJson(
+      first_assignments.front().desired_state_json);
+  const auto first_token = naim::FindInteractionDirectProxyToken(first_state);
+  Expect(first_token.has_value(), "runtime assignment must contain a proxy secret");
+  Expect(
+      *first_token != "legacy-derived-value",
+      "runtime assignment must replace a derived legacy token");
+  Expect(
+      *first_token == store.LoadOrCreateInteractionDirectProxyToken(state.plane_name),
+      "controller and runtime assignment must use the same proxy secret");
+
+  assignment.desired_generation = 2;
+  store.EnqueueHostAssignments({assignment}, "stable secret test");
+  const auto stable_assignments = store.LoadHostAssignments(
+      std::optional<std::string>("buildhost"),
+      std::nullopt,
+      std::optional<std::string>(state.plane_name));
+  const auto stable_state = naim::DeserializeDesiredStateJson(
+      stable_assignments.back().desired_state_json);
+  Expect(
+      naim::FindInteractionDirectProxyToken(stable_state) == first_token,
+      "proxy secret must stay stable until an explicit rotation");
+
+  const std::string rotated_token =
+      store.RotateInteractionDirectProxyToken(state.plane_name);
+  Expect(rotated_token != *first_token, "rotation must replace the proxy secret");
+  assignment.desired_generation = 3;
+  store.EnqueueHostAssignments({assignment}, "rotated secret test");
+  const auto rotated_assignments = store.LoadHostAssignments(
+      std::optional<std::string>("buildhost"),
+      std::nullopt,
+      std::optional<std::string>(state.plane_name));
+  const auto rotated_state = naim::DeserializeDesiredStateJson(
+      rotated_assignments.back().desired_state_json);
+  Expect(
+      naim::FindInteractionDirectProxyToken(rotated_state) ==
+          std::optional<std::string>(rotated_token),
+      "new runtime assignments must use the rotated proxy secret");
+
+  store.DeletePlane(state.plane_name);
+  Expect(
+      store.LoadOrCreateInteractionDirectProxyToken(state.plane_name) !=
+          rotated_token,
+      "plane deletion must revoke the stored proxy secret");
+
+  std::filesystem::remove(db_path);
+  std::cout << "ok: interaction-proxy-secret-lifecycle\n";
+}
+
 }  // namespace
 
 int assignment_repository_tests() {
@@ -364,5 +450,6 @@ int assignment_repository_tests() {
   CompletedProxyAssignmentsCanReleasePayloads();
   TerminalProxyAssignmentsAreRetainedWithinBounds();
   FailedAssignmentRetryUsesItsOwnPlaneGeneration();
+  InteractionProxySecretIsPrivateStableAndRotatable();
   return 0;
 }

@@ -780,9 +780,8 @@ int desired_state_v2_validator_tests() {
                  interaction->published_ports.front().host_ip == "0.0.0.0" &&
                  interaction->published_ports.front().container_port == 18110,
              "llm-backend-only: interaction should publish a node-reachable guarded port");
-      Expect(interaction->environment.count("NAIM_INTERACTION_DIRECT_PROXY_TOKEN") == 1 &&
-                 !interaction->environment.at("NAIM_INTERACTION_DIRECT_PROXY_TOKEN").empty(),
-             "llm-backend-only: interaction direct proxy token missing");
+      Expect(interaction->environment.count("NAIM_INTERACTION_DIRECT_PROXY_TOKEN") == 0,
+             "llm-backend-only: declarative state must not contain a runtime secret");
       std::cout << "ok: llm-backend-only" << '\n';
     }
 
