@@ -152,6 +152,12 @@ void TestVllmStructuredOutputUsesNativeConstraint() {
          "OpenAI JSON Schema contract should remain intact");
   Expect(upstream.at("structured_outputs").at("json") == schema,
          "vLLM requests should receive an explicit native JSON constraint");
+  const auto stream_upstream = nlohmann::json::parse(
+      naim::controller::BuildInteractionUpstreamBodyPayload(
+          resolution, request, true, policy, true));
+  Expect(
+      stream_upstream.at("stream_options").at("include_usage").get<bool>(),
+      "vLLM streams should request terminal usage data");
 
   desired_state.inference.runtime_engine = "llama.cpp";
   resolution.desired_state = desired_state;

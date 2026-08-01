@@ -209,6 +209,14 @@ std::string BuildInteractionUpstreamBodyPayload(
       model_identity_builder.BuildStatusPreferred(resolution),
       naim::runtime::ModelAdapterPolicy{thinking_enabled});
   payload["stream"] = force_stream;
+  if (force_stream &&
+      resolution.desired_state.inference.runtime_engine == "vllm") {
+    if (!payload.contains("stream_options") ||
+        !payload.at("stream_options").is_object()) {
+      payload["stream_options"] = nlohmann::json::object();
+    }
+    payload["stream_options"]["include_usage"] = true;
+  }
   payload["max_tokens"] = policy.max_tokens;
   if (!payload.contains("temperature")) {
     payload["temperature"] =

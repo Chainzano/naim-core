@@ -1636,6 +1636,12 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
       if (session.model.empty() && !segment.model.empty()) {
         session.model = segment.model;
       }
+      if (IsDuplicateContinuationSegment(
+              session.segments, segment.summary.text)) {
+        session.completion_status = "completed";
+        session.stop_reason = "duplicate_continuation_segment";
+        break;
+      }
       session.content += segment.cleaned_text;
       if (segment.assistant_message.is_object() &&
           !segment.assistant_message.empty()) {
@@ -1656,12 +1662,6 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
       session.dialog_estimate_before = segment.dialog_estimate_before;
       session.dialog_estimate_after = segment.dialog_estimate_after;
       session.context_compression_ratio = segment.context_compression_ratio;
-
-      if (IsDuplicateContinuationSegment(session.segments, segment.summary.text)) {
-        session.completion_status = "completed";
-        session.stop_reason = "duplicate_continuation_segment";
-        break;
-      }
 
       if (!send_event(
               "segment_complete",
@@ -2314,6 +2314,11 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
               };
               saw_complete = true;
             }
+          }
+          if (chunk_payload.contains("usage") &&
+              chunk_payload.at("usage").is_object()) {
+            complete_payload["usage"] =
+                extract_interaction_usage_(chunk_payload);
           }
           return true;
         }
