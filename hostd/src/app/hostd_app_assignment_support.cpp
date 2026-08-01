@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "app/hostd_training_runtime_command_support.h"
+#include "naim/runtime/hugging_face_download.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::hostd {
@@ -241,7 +242,14 @@ void HostdAppAssignmentSupport::DownloadModelLibraryArtifacts(
 
   std::uintmax_t aggregate_prefix = 0;
   std::optional<std::uintmax_t> aggregate_total = std::uintmax_t{0};
-  for (const auto& source_url : source_urls) {
+  for (std::size_t index = 0; index < source_urls.size(); ++index) {
+    if (naim::BuildHuggingFaceDownloadPlan(source_urls[index], target_paths[index])
+            .has_value() &&
+        naim::FindHuggingFaceCli().has_value()) {
+      aggregate_total = std::nullopt;
+      break;
+    }
+    const auto& source_url = source_urls[index];
     const auto size = model_library_transfer_support_.ProbeContentLength(source_url);
     if (!size.has_value()) {
       aggregate_total = std::nullopt;

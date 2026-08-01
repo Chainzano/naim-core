@@ -14,6 +14,7 @@
 
 #include <sodium.h>
 
+#include "naim/runtime/hugging_face_download.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::hostd {
@@ -250,7 +251,14 @@ void HostdBootstrapTransferSupport::DownloadFileWithProgress(
     const std::optional<std::uintmax_t>& aggregate_total) const {
   file_support_.EnsureParentDirectory(target_path);
   const std::string temp_path = target_path + ".part";
-  const auto content_length = ProbeContentLength(source_url);
+  const auto hugging_face_plan =
+      naim::BuildHuggingFaceDownloadPlan(source_url, target_path);
+  const auto hugging_face_cli =
+      hugging_face_plan.has_value() ? naim::FindHuggingFaceCli() : std::nullopt;
+  const bool use_hugging_face =
+      hugging_face_plan.has_value() && hugging_face_cli.has_value();
+  const auto content_length =
+      use_hugging_face ? std::nullopt : ProbeContentLength(source_url);
 
   if (const auto final_size = FileSizeIfExists(target_path);
       final_size.has_value() &&
@@ -285,15 +293,27 @@ void HostdBootstrapTransferSupport::DownloadFileWithProgress(
     }
   }
 
+  std::string command;
+  if (use_hugging_face) {
+    const auto arguments =
+        naim::BuildHuggingFaceCliArguments(*hugging_face_cli, *hugging_face_plan);
+    for (const auto& argument : arguments) {
+      if (!command.empty()) {
+        command += " ";
+      }
+      command += command_support_.ShellQuote(argument);
+    }
+  } else {
+    command = "/usr/bin/curl -fL -C - --silent --show-error --output " +
+              command_support_.ShellQuote(temp_path) + " " +
+              command_support_.ShellQuote(source_url);
+  }
   auto future = std::async(
       std::launch::async,
-      [command = "/usr/bin/curl -fL -C - --silent --show-error --output " +
-                     command_support_.ShellQuote(temp_path) +
-                     " " + command_support_.ShellQuote(source_url)]() {
-        return std::system(command.c_str());
-      });
+      [command = std::move(command)]() { return std::system(command.c_str()); });
   while (future.wait_for(std::chrono::milliseconds(500)) != std::future_status::ready) {
-    const auto bytes_done = FileSizeIfExists(temp_path).value_or(0);
+    const auto bytes_done =
+        FileSizeIfExists(use_hugging_face ? target_path : temp_path).value_or(0);
     const std::uintmax_t overall_done = aggregate_prefix + bytes_done;
     int percent = 40;
     if (aggregate_total.has_value() && *aggregate_total > 0) {
@@ -322,7 +342,17 @@ void HostdBootstrapTransferSupport::DownloadFileWithProgress(
   if (rc != 0) {
     throw std::runtime_error("failed to download bootstrap model from " + source_url);
   }
-  fs::rename(temp_path, target_path);
+  if (use_hugging_face) {
+    if (!FileSizeIfExists(target_path).has_value()) {
+      throw std::runtime_error(
+          "Hugging Face client completed without the requested model artifact: " +
+          source_url);
+    }
+    std::error_code cleanup_error;
+    fs::remove(temp_path, cleanup_error);
+  } else {
+    fs::rename(temp_path, target_path);
+  }
 }
 
 std::string HostdBootstrapTransferSupport::NormalizeLowercase(std::string value) {

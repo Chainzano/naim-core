@@ -202,6 +202,8 @@ install_prereqs_if_needed() {
     libssl-dev
     ninja-build
     pkg-config
+    python3
+    python3-venv
     rsync
     sqlite3
   )
@@ -219,6 +221,30 @@ install_prereqs_if_needed() {
     run_as_root apt-get install -y "${docker_packages[@]}" || run_as_root apt-get install -y docker.io || true
   fi
   run_as_root apt-get clean || true
+}
+
+install_hugging_face_client_if_needed() {
+  local client_root="/opt/naim/huggingface"
+  local client_path="${client_root}/bin/hf"
+  if run_as_root test -x "${client_path}"; then
+    echo "[install-single-node] Hugging Face Xet client already exists"
+    return
+  fi
+  if [[ "${skip_prereqs}" == "yes" ]]; then
+    echo "[install-single-node] Hugging Face Xet client is not installed; Hugging Face downloads will use the HTTP fallback"
+    return
+  fi
+  if ! command -v python3 >/dev/null 2>&1; then
+    echo "error: python3 is required to install the Hugging Face Xet client" >&2
+    exit 1
+  fi
+
+  echo "[install-single-node] installing Hugging Face Xet client"
+  run_as_root mkdir -p "$(dirname -- "${client_root}")"
+  run_as_root python3 -m venv "${client_root}"
+  run_as_root "${client_root}/bin/python" -m pip install --upgrade pip
+  run_as_root "${client_root}/bin/python" -m pip install \
+    "huggingface_hub[hf-xet]==1.26.0"
 }
 
 apt_package_has_candidate() {
@@ -290,6 +316,7 @@ storage_root="$(printf '%s\n' "${config_summary}" | sed -n '1p')"
 model_cache_root="$(printf '%s\n' "${config_summary}" | sed -n '2p')"
 
 install_prereqs_if_needed
+install_hugging_face_client_if_needed
 if [[ "${enable_cuda}" == "AUTO" ]]; then
   if [[ -z "${backend_auto_detect}" ]]; then
     backend_auto_detect="ON"

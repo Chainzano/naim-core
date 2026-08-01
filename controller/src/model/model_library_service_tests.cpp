@@ -133,6 +133,8 @@ int model_library_service_tests() {
     const fs::path fake_quantize = tools_root / "fake-quantize.sh";
     const fs::path fake_quantize_fail = tools_root / "fake-quantize-fail.sh";
     const fs::path fake_vllm_fp8_calibrator = tools_root / "fake-vllm-fp8-calibrator.sh";
+    const fs::path fake_hugging_face_client = tools_root / "hf";
+    const fs::path fake_hugging_face_log = tools_root / "hf-arguments.txt";
     WriteExecutableScript(
         fake_convert,
         "#!/bin/sh\n"
@@ -177,10 +179,27 @@ int model_library_service_tests() {
         "mkdir -p \"$out\"\n"
         "printf 'fp8-scales:%s' \"$model\" > \"$out/model.safetensors\"\n"
         "printf '{\"artifact\":\"%s/model.safetensors\"}\\n' \"$out\" > \"$out/manifest.json\"\n");
+    WriteExecutableScript(
+        fake_hugging_face_client,
+        "#!/bin/sh\n"
+        "set -eu\n"
+        "test \"$1\" = download\n"
+        "repo_id=$2\n"
+        "relative_path=$3\n"
+        "shift 3\n"
+        "local_dir=\n"
+        "while [ \"$#\" -gt 0 ]; do\n"
+        "  if [ \"$1\" = --local-dir ]; then local_dir=$2; shift 2; else shift; fi\n"
+        "done\n"
+        "mkdir -p \"$local_dir/$(dirname -- \"$relative_path\")\"\n"
+        "printf xet-model > \"$local_dir/$relative_path\"\n"
+        "printf '%s\\n%s\\n' \"$repo_id\" \"$relative_path\" > \"$NAIM_HF_TEST_LOG\"\n");
     setenv("NAIM_MODEL_LIBRARY_PYTHON", "/bin/sh", 1);
     setenv("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT", fake_convert.string().c_str(), 1);
     setenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN", fake_quantize.string().c_str(), 1);
     setenv("NAIM_MODEL_LIBRARY_VLLM_FP8_CALIBRATOR", fake_vllm_fp8_calibrator.string().c_str(), 1);
+    setenv("NAIM_HF_CLI_PATH", fake_hugging_face_client.string().c_str(), 1);
+    setenv("NAIM_HF_TEST_LOG", fake_hugging_face_log.string().c_str(), 1);
 
     naim::ControllerStore store(db_path.string());
     store.Initialize();
@@ -298,6 +317,36 @@ int model_library_service_tests() {
     Expect(
         !fs::exists(injection_marker),
         "model source URL must never be interpreted by a command shell");
+
+    const fs::path local_hugging_face_root = temp_root / "local-hugging-face";
+    const auto hugging_face_response = service.EnqueueDownload(
+        db_path.string(),
+        JsonRequest(
+            "POST",
+            "/api/v1/model-library/download",
+            nlohmann::json{
+                {"model_id", "example/model"},
+                {"target_root", local_hugging_face_root.string()},
+                {"target_filename", "nested/model.safetensors"},
+                {"source_url",
+                 "https://huggingface.co/example/model/resolve/revision-1/nested/model.safetensors"},
+                {"format", "safetensors"},
+            }));
+    Expect(
+        hugging_face_response.status_code == 202,
+        "Hugging Face download should be accepted");
+    const auto hugging_face_job_id =
+        nlohmann::json::parse(hugging_face_response.body)
+            .at("job")
+            .at("id")
+            .get<std::string>();
+    WaitForJobStatus(store, hugging_face_job_id, "completed");
+    Expect(
+        ReadFile(local_hugging_face_root / "nested" / "model.safetensors") == "xet-model",
+        "controller download should use the Hugging Face client for Hub URLs");
+    Expect(
+        ReadFile(fake_hugging_face_log) == "example/model",
+        "controller download should pass the repository to the Hugging Face client");
 
     const auto node_download_response = service.EnqueueDownload(
         db_path.string(),
@@ -1317,6 +1366,8 @@ int model_library_service_tests() {
     unsetenv("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT");
     unsetenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN");
     unsetenv("NAIM_MODEL_LIBRARY_VLLM_FP8_CALIBRATOR");
+    unsetenv("NAIM_HF_CLI_PATH");
+    unsetenv("NAIM_HF_TEST_LOG");
 
     fs::remove_all(temp_root, error);
     std::cout << "model library service tests passed\n";
