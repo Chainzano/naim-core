@@ -24,7 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_STATE_ROOT = pathlib.Path("/var/lib/naim-maglev-installer")
 DEFAULT_STORAGE_ROOT = pathlib.Path("/var/lib/naim/storage")
 DEFAULT_CONTROLLER_URL = "http://127.0.0.1:18080"
-DEFAULT_MODEL_REVISION = "addff08f1653ee72765c5cf458fe84556bb34f8e"
+DEFAULT_MODEL_REVISION = "8d96896c2067d0aa67a9c4cd7014626290c4c6b7"
 DEFAULT_WHISPER_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
 DEFAULT_VOICE_MAKER_REVISION = "c5fdb5ccb189668d56333f77ba2629f4cd7535f4"
 PLANE = "maglev-service"
@@ -180,7 +180,7 @@ def render_profile(
             output.with_suffix(output.suffix + ".install.json"),
             {
                 "schema": "naim.maglev-service.install.v1",
-                "model_repo": "InternScience/Agents-A1",
+                "model_repo": module.MODEL_REPO,
                 "model_revision": args.model_revision,
                 "whisper_revision": args.whisper_revision,
                 "voice_maker_revision": args.voice_maker_revision,
@@ -303,21 +303,22 @@ def enqueue_model(
 
 
 def ensure_models(controller: Controller, args: argparse.Namespace) -> None:
-    model_root = args.storage_root / "model-directory" / "InternScience" / "Agents-A1"
+    module = load_profile_module()
+    model_root = args.storage_root / "model-directory" / pathlib.Path(module.MODEL_REPO)
     if not (model_root / "config.json").is_file():
         enqueue_model(
             controller,
             {
-                "model_id": "InternScience/Agents-A1",
+                "model_id": module.MODEL_REPO,
                 "source_type": "huggingface_repo",
-                "source_repo": "InternScience/Agents-A1",
+                "source_repo": module.MODEL_REPO,
                 "source_revision": args.model_revision,
                 "target_node_name": args.node,
-                "target_subdir": "model-directory/InternScience/Agents-A1",
+                "target_subdir": f"model-directory/{module.MODEL_REPO}",
                 "format": "model-directory",
             },
             args.model_timeout,
-            "A1",
+            "Qwen3.6 Heretic FP8",
         )
     if args.without_voice:
         return

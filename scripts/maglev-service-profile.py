@@ -27,6 +27,10 @@ MIN_RANK_MEMORY_MIB = {
     8: 16 * GIB_MIB,
 }
 SUPPORTED_TP = (1, 2, 4, 8)
+MODEL_REPO = "protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8"
+MODEL_DIRECTORY = MODEL_REPO.rsplit("/", 1)[-1]
+MODEL_FAMILY = "qwen3.6-heretic"
+MODEL_TOOL_CALL_PARSER = "qwen3_xml"
 
 
 class ProfileError(RuntimeError):
@@ -214,11 +218,11 @@ def render_profile(
 
     placement = choose_placement(gpus, voice_enabled)
     state = json.loads(json.dumps(template))
-    model_path = storage_root / "model-directory" / "InternScience" / "Agents-A1"
+    model_path = storage_root / "model-directory" / pathlib.Path(MODEL_REPO)
     state["plane_name"] = "maglev-service"
     state["model"]["source"] = {
         "type": "library",
-        "ref": "InternScience/Agents-A1",
+        "ref": MODEL_REPO,
         "path": str(model_path),
     }
     state["model"]["materialization"] = {
@@ -230,8 +234,8 @@ def render_profile(
         "desired_output_format": "model-directory",
         "keep_source": True,
     }
-    state["model"]["target_filename"] = "Agents-A1"
-    state["model"]["served_model_name"] = "InternScience/Agents-A1"
+    state["model"]["target_filename"] = MODEL_DIRECTORY
+    state["model"]["served_model_name"] = MODEL_REPO
 
     whisper_path = (
         storage_root
@@ -277,14 +281,23 @@ def render_profile(
     )
     large_context = placement.rank_memory_mib >= MIN_RANK_MEMORY_MIB[placement.tensor_parallel_size] + 5 * GIB_MIB
     state["runtime"]["max_model_len"] = 32768 if large_context else 16384
-    state["runtime"]["max_num_seqs"] = min(16, max(4, placement.tensor_parallel_size * 8))
+    state["runtime"]["max_num_seqs"] = 4
     state["runtime"]["kv_cache_memory_bytes"] = (5 if large_context else 3) * 1024 * MIB
+    state["runtime"]["tool_call_parser"] = MODEL_TOOL_CALL_PARSER
+    state["runtime"]["enable_auto_tool_choice"] = True
 
     for feature_name in ("voice_listener", "voice_maker"):
         state["features"][feature_name]["enabled"] = voice_enabled
     state["resources"]["voice_module"]["gpu_enabled"] = voice_enabled
     state["resources"]["voice_maker"]["gpu_enabled"] = voice_enabled
     state["features"]["maglev_service"]["active_modalities"] = "text"
+    state["features"]["maglev_service"]["model_family"] = MODEL_FAMILY
+    state["features"]["maglev_service"]["modalities"] = "text"
+    state["features"]["maglev_service"]["vision_available"] = False
+    state["features"]["maglev_service"]["vision_enabled"] = False
+    state["features"]["maglev_service"]["image_payload_limit_bytes"] = 0
+    state["features"]["maglev_service"]["video_payload_limit_bytes"] = 0
+    state["features"]["maglev_service"]["visual_context_window"] = 0
 
     return state
 
@@ -315,7 +328,7 @@ def main() -> int:
             json.dumps(
                 {
                     "schema": "naim.maglev-service.install.v1",
-                    "model_repo": "InternScience/Agents-A1",
+                    "model_repo": MODEL_REPO,
                     "model_revision": args.model_revision,
                     "voice_enabled": not args.without_voice,
                     "desired_state": str(args.output),
