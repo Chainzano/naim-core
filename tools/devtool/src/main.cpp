@@ -844,6 +844,18 @@ void CommandCheckExternalInferenceContract(const std::map<std::string, std::stri
       std::find(event_names.begin(), event_names.end(), "segment_started") != event_names.end(),
       "stream missing segment_started");
   AssertTrue(std::find(event_names.begin(), event_names.end(), "delta") != event_names.end(), "stream missing delta");
+  std::string streamed_text;
+  for (const auto& [event_name, data] : events) {
+    if (event_name != "delta" || data.empty()) {
+      continue;
+    }
+    const auto delta_payload = json::parse(data, nullptr, false);
+    if (delta_payload.is_object() && delta_payload.contains("delta") &&
+        delta_payload.at("delta").is_string()) {
+      streamed_text += delta_payload.at("delta").get<std::string>();
+    }
+  }
+  AssertTrue(!streamed_text.empty(), "stream delta events missing visible text");
   AssertTrue(
       std::find(event_names.begin(), event_names.end(), "session_complete") != event_names.end() ||
           std::find(event_names.begin(), event_names.end(), "session_failed") != event_names.end(),
@@ -882,11 +894,11 @@ void CommandCheckExternalInferenceContract(const std::map<std::string, std::stri
       chat_url,
       json{{"messages", json::array({{{"role", "user"}, {"content", "Hi"}}})},
            {"tools", json::array({{{"type", "function"},
-                                    {"function", {{"name", "x"}, {"parameters", json::object()}}}}})}},
+                                    {"function", {{"name", ""}, {"parameters", json::object()}}}}})}},
       60,
       &response);
-  AssertTrue(response.status_code == 400, "unsupported tools expected 400");
-  AssertErrorEnvelope(payload, "unsupported_field");
+  AssertTrue(response.status_code == 400, "malformed tools expected 400");
+  AssertErrorEnvelope(payload, "malformed_request");
 
   payload = PerformJsonRequest(
       "POST",

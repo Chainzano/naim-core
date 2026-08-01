@@ -93,6 +93,78 @@ nlohmann::json InteractionUpstreamEventParser::ExtractInteractionUsage(
   };
 }
 
+nlohmann::json InteractionUpstreamEventParser::ExtractAssistantMessage(
+    const nlohmann::json& payload) const {
+  if (!payload.is_object() || !payload.contains("choices") ||
+      !payload.at("choices").is_array() || payload.at("choices").empty()) {
+    return nlohmann::json::object();
+  }
+  const auto& choice = payload.at("choices").at(0);
+  if (!choice.is_object() || !choice.contains("message") ||
+      !choice.at("message").is_object()) {
+    return nlohmann::json::object();
+  }
+  nlohmann::json message = choice.at("message");
+  message["role"] = "assistant";
+  return message;
+}
+
+bool InteractionUpstreamEventParser::HasToolCalls(
+    const nlohmann::json& message) const {
+  return message.is_object() && message.contains("tool_calls") &&
+         message.at("tool_calls").is_array() &&
+         !message.at("tool_calls").empty();
+}
+
+void InteractionUpstreamEventParser::MergeToolCallDeltas(
+    nlohmann::json* accumulated_tool_calls,
+    const nlohmann::json& tool_call_deltas) const {
+  if (accumulated_tool_calls == nullptr || !tool_call_deltas.is_array()) {
+    return;
+  }
+  if (!accumulated_tool_calls->is_array()) {
+    *accumulated_tool_calls = nlohmann::json::array();
+  }
+  for (const auto& delta : tool_call_deltas) {
+    if (!delta.is_object()) {
+      continue;
+    }
+    const int index = delta.value("index", -1);
+    if (index < 0) {
+      continue;
+    }
+    while (accumulated_tool_calls->size() <= static_cast<std::size_t>(index)) {
+      accumulated_tool_calls->push_back(nlohmann::json{
+          {"id", ""},
+          {"type", "function"},
+          {"function", {{"name", ""}, {"arguments", ""}}},
+      });
+    }
+    auto& tool_call = accumulated_tool_calls->at(static_cast<std::size_t>(index));
+    if (delta.contains("id") && delta.at("id").is_string()) {
+      tool_call["id"] = delta.at("id");
+    }
+    if (delta.contains("type") && delta.at("type").is_string()) {
+      tool_call["type"] = delta.at("type");
+    }
+    if (!delta.contains("function") || !delta.at("function").is_object()) {
+      continue;
+    }
+    const auto& function_delta = delta.at("function");
+    auto& function = tool_call["function"];
+    if (function_delta.contains("name") &&
+        function_delta.at("name").is_string()) {
+      function["name"] = function_delta.at("name");
+    }
+    if (function_delta.contains("arguments") &&
+        function_delta.at("arguments").is_string()) {
+      function["arguments"] =
+          function.value("arguments", std::string{}) +
+          function_delta.at("arguments").get<std::string>();
+    }
+  }
+}
+
 bool InteractionUpstreamEventParser::TryConsumeSseFrame(
     std::string& buffer,
     InteractionSseFrame* frame) const {

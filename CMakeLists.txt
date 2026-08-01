@@ -1025,6 +1025,7 @@ if(NOT WIN32)
     runtime/infer/src/runtime/llama_rpc_runtime.cpp
     runtime/infer/src/runtime/local_runtime.cpp
     runtime/infer/src/runtime/vllm_runtime.cpp
+    runtime/infer/src/runtime/vllm_launch_argument_builder.cpp
     runtime/infer/src/infer_app.cpp
     runtime/infer/src/main.cpp
     common/src/runtime/runtime_status.cpp

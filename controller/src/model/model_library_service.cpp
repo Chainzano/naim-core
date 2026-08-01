@@ -2534,6 +2534,53 @@ ModelLibraryService::ScanEntries(const std::string& db_path) const {
             ? static_cast<std::uintmax_t>(*job.bytes_total)
             : static_cast<std::uintmax_t>(job.bytes_done);
 
+    if (job.desired_output_format == "model-directory" &&
+        IsUsableAbsoluteHostPath(job.target_root) &&
+        !job.target_subdir.empty()) {
+      const std::string model_directory = NormalizePathString(
+          std::filesystem::path(job.target_root) / job.target_subdir);
+      if (entries_by_path.count(model_directory) != 0) {
+        continue;
+      }
+      ModelLibraryEntry entry;
+      entry.path = model_directory;
+      entry.name = std::filesystem::path(model_directory).filename().string();
+      entry.kind = "directory";
+      entry.format = "model-directory";
+      entry.root = root;
+      entry.paths = {model_directory};
+      entry.size_bytes = size_bytes;
+      bool referenced = false;
+      for (const auto& path : normalized_paths) {
+        const auto reference_it = reference_map.find(path);
+        if (reference_it == reference_map.end()) {
+          continue;
+        }
+        referenced = true;
+        entry.referenced_by.insert(
+            entry.referenced_by.end(),
+            reference_it->second.begin(),
+            reference_it->second.end());
+      }
+      if (const auto reference_it = reference_map.find(model_directory);
+          reference_it != reference_map.end()) {
+        referenced = true;
+        entry.referenced_by.insert(
+            entry.referenced_by.end(),
+            reference_it->second.begin(),
+            reference_it->second.end());
+      }
+      if (referenced) {
+        std::sort(entry.referenced_by.begin(), entry.referenced_by.end());
+        entry.referenced_by.erase(
+            std::unique(entry.referenced_by.begin(), entry.referenced_by.end()),
+            entry.referenced_by.end());
+        entry.deletable = false;
+      }
+      entries_by_path[model_directory] = std::move(entry);
+      continue;
+    }
+
     if (normalized_paths.size() > 1) {
       std::string multipart_prefix;
       int part_index = 0;

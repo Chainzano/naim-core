@@ -1,0 +1,99 @@
+#include "runtime/vllm_launch_argument_builder.h"
+
+#include <algorithm>
+#include <set>
+#include <stdexcept>
+
+namespace naim::infer {
+
+std::vector<std::string> VllmLaunchArgumentBuilder::Build(
+    const RuntimeConfig& config,
+    const std::string& model_ref,
+    const std::optional<std::string>& served_model_name,
+    bool use_fp8_scale_artifact,
+    bool use_turboquant_kv_cache) const {
+  std::vector<std::string> args = {"python3"};
+  if (use_fp8_scale_artifact) {
+    args.push_back("/runtime/infer/vllm/naim_vllm_entrypoint.py");
+  } else {
+    args.push_back("-m");
+    args.push_back("vllm.entrypoints.openai.api_server");
+  }
+
+  std::set<std::string> options;
+  const auto add_option = [&](const std::string& key, const std::string& value) {
+    if (value.empty()) {
+      return;
+    }
+    if (!options.insert(key).second) {
+      throw std::runtime_error("duplicate vLLM launch option: " + key);
+    }
+    args.push_back(key);
+    args.push_back(value);
+  };
+  const auto add_flag = [&](const std::string& key, bool enabled) {
+    if (!enabled) {
+      return;
+    }
+    if (!options.insert(key).second) {
+      throw std::runtime_error("duplicate vLLM launch option: " + key);
+    }
+    args.push_back(key);
+  };
+
+  add_option("--host", "127.0.0.1");
+  add_option("--port", std::to_string(config.llama_port));
+  add_option("--model", model_ref);
+  add_option("--max-model-len", std::to_string(std::max(1, config.max_model_len)));
+  add_option(
+      "--tensor-parallel-size",
+      std::to_string(std::max(1, config.tensor_parallel_size)));
+  add_option(
+      "--pipeline-parallel-size",
+      std::to_string(std::max(1, config.pipeline_parallel_size)));
+  add_option("--max-num-seqs", std::to_string(std::max(1, config.max_num_seqs)));
+  add_option("--gpu-memory-utilization", std::to_string(config.gpu_memory_utilization));
+  if (config.kv_cache_memory_bytes > 0) {
+    add_option(
+        "--kv-cache-memory-bytes",
+        std::to_string(config.kv_cache_memory_bytes));
+  }
+  if (config.distributed_backend == "mp" ||
+      config.distributed_backend == "ray") {
+    add_option("--distributed-executor-backend", config.distributed_backend);
+  }
+  if (config.dtype != "auto") {
+    add_option("--dtype", config.dtype);
+  }
+  add_option("--quantization", config.quantization);
+  add_option("--quantization-config", config.quantization_config);
+  if (config.kv_cache_dtype != "auto") {
+    add_option("--kv-cache-dtype", config.kv_cache_dtype);
+  }
+  add_option("--reasoning-parser", config.reasoning_parser);
+  add_option("--tool-call-parser", config.tool_call_parser);
+  add_flag("--enable-auto-tool-choice", config.enable_auto_tool_choice);
+  add_flag("--language-model-only", config.language_model_only);
+  add_flag(
+      "--calculate-kv-scales",
+      config.calculate_kv_scales && !use_fp8_scale_artifact &&
+          !use_turboquant_kv_cache);
+  if (config.moe_backend != "auto") {
+    add_option("--moe-backend", config.moe_backend);
+  }
+  if (config.attention_backend != "auto") {
+    add_option("--attention-backend", config.attention_backend);
+  }
+  if (config.gdn_prefill_backend != "auto") {
+    add_option("--gdn-prefill-backend", config.gdn_prefill_backend);
+  }
+  add_flag("--no-enable-flashinfer-autotune", !config.flashinfer_autotune);
+  add_flag("--trust-remote-code", config.trust_remote_code);
+  add_flag("--enforce-eager", config.enforce_eager);
+  if (served_model_name.has_value()) {
+    add_option("--served-model-name", *served_model_name);
+  }
+  return args;
+}
+
+}  // namespace naim::infer

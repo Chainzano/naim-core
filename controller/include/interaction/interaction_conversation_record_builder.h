@@ -14,7 +14,7 @@ class InteractionConversationRecordBuilder final {
   std::vector<naim::InteractionMessageRecord> AppendNewMessageRecords(
       std::vector<naim::InteractionMessageRecord> existing,
       const nlohmann::json& delta_messages,
-      const std::string& assistant_text,
+      const nlohmann::json& assistant_message,
       const nlohmann::json& usage,
       const std::string& created_at) const;
 

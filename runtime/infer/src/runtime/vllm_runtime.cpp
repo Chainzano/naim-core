@@ -24,6 +24,7 @@
 
 #include "runtime/infer_control_support.h"
 #include "runtime/local_runtime.h"
+#include "runtime/vllm_launch_argument_builder.h"
 
 namespace naim::infer {
 
@@ -86,22 +87,6 @@ bool IsLocalModelRef(const std::string &model_ref) {
   return std::filesystem::exists(std::filesystem::path(model_ref));
 }
 
-void AppendArg(std::vector<std::string> *args, const std::string &key,
-               const std::string &value) {
-  if (args == nullptr || value.empty()) {
-    return;
-  }
-  args->push_back(key);
-  args->push_back(value);
-}
-
-void AppendFlag(std::vector<std::string> *args, const std::string &key,
-                bool enabled) {
-  if (args != nullptr && enabled) {
-    args->push_back(key);
-  }
-}
-
 std::string ShellJoin(const std::vector<std::string> &args) {
   std::string command;
   for (const auto &arg : args) {
@@ -141,84 +126,12 @@ int VllmRuntime::Run() {
   const bool use_fp8_scale_artifact =
       !use_turboquant_kv_cache && config_.vllm_fp8_scale_policy != "disabled" &&
       !config_.vllm_fp8_scale_artifact.empty();
-  std::vector<std::string> args = {"python3"};
-  if (use_fp8_scale_artifact) {
-    args.push_back("/runtime/infer/vllm/naim_vllm_entrypoint.py");
-  } else {
-    args.push_back("-m");
-    args.push_back("vllm.entrypoints.openai.api_server");
-  }
-  args.insert(args.end(),
-              {
-                  "--host",
-                  "127.0.0.1",
-                  "--port",
-                  std::to_string(config_.llama_port),
-                  "--model",
-                  model_ref,
-                  "--max-model-len",
-                  std::to_string(std::max(1, config_.max_model_len)),
-                  "--tensor-parallel-size",
-                  std::to_string(std::max(1, config_.tensor_parallel_size)),
-                  "--pipeline-parallel-size",
-                  std::to_string(std::max(1, config_.pipeline_parallel_size)),
-                  "--max-num-seqs",
-                  std::to_string(std::max(1, config_.max_num_seqs)),
-                  "--gpu-memory-utilization",
-                  std::to_string(config_.gpu_memory_utilization),
-              });
-  if (config_.kv_cache_memory_bytes > 0) {
-    AppendArg(&args, "--kv-cache-memory-bytes",
-              std::to_string(config_.kv_cache_memory_bytes));
-  }
-  if (config_.distributed_backend == "mp" ||
-      config_.distributed_backend == "ray") {
-    AppendArg(&args, "--distributed-executor-backend",
-              config_.distributed_backend);
-  }
-  if (config_.dtype != "auto") {
-    AppendArg(&args, "--dtype", config_.dtype);
-  }
-  if (!config_.quantization.empty()) {
-    AppendArg(&args, "--quantization", config_.quantization);
-  }
-  if (!config_.quantization_config.empty()) {
-    AppendArg(&args, "--quantization-config", config_.quantization_config);
-  }
-  if (config_.kv_cache_dtype != "auto") {
-    AppendArg(&args, "--kv-cache-dtype", config_.kv_cache_dtype);
-  }
-  if (!config_.reasoning_parser.empty()) {
-    AppendArg(&args, "--reasoning-parser", config_.reasoning_parser);
-  }
-  if (!config_.tool_call_parser.empty()) {
-    AppendArg(&args, "--tool-call-parser", config_.tool_call_parser);
-  }
-  AppendFlag(&args, "--enable-auto-tool-choice",
-             config_.enable_auto_tool_choice);
-  AppendFlag(&args, "--language-model-only", config_.language_model_only);
-  AppendFlag(&args, "--calculate-kv-scales",
-             config_.calculate_kv_scales && !use_fp8_scale_artifact &&
-                 !use_turboquant_kv_cache);
-  if (config_.moe_backend != "auto") {
-    AppendArg(&args, "--moe-backend", config_.moe_backend);
-  }
-  if (config_.attention_backend != "auto") {
-    AppendArg(&args, "--attention-backend", config_.attention_backend);
-  }
-  if (config_.gdn_prefill_backend != "auto") {
-    AppendArg(&args, "--gdn-prefill-backend", config_.gdn_prefill_backend);
-  }
-  if (!config_.flashinfer_autotune) {
-    args.push_back("--no-enable-flashinfer-autotune");
-  }
-  AppendFlag(&args, "--trust-remote-code", config_.trust_remote_code);
-  AppendFlag(&args, "--enforce-eager", config_.enforce_eager);
-  if (const auto served_model_name =
-          OptionalString(active_model, "served_model_name");
-      served_model_name.has_value()) {
-    AppendArg(&args, "--served-model-name", *served_model_name);
-  }
+  std::vector<std::string> args = VllmLaunchArgumentBuilder{}.Build(
+      config_,
+      model_ref,
+      OptionalString(active_model, "served_model_name"),
+      use_fp8_scale_artifact,
+      use_turboquant_kv_cache);
 
   const pid_t child = fork();
   if (child < 0) {

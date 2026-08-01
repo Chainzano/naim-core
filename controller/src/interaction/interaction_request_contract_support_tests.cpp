@@ -3,6 +3,7 @@
 #include <string>
 
 #include "interaction/interaction_request_contract_support.h"
+#include "interaction/interaction_service.h"
 
 namespace {
 
@@ -43,6 +44,118 @@ void TestDetectsUnsupportedLegacyFunctionField() {
       "support should detect unsupported legacy function fields");
   Expect(field_name == "functions", "support should report offending field name");
   std::cout << "ok: interaction-request-contract-detects-unsupported-legacy-function-field" << '\n';
+}
+
+naim::controller::PlaneInteractionResolution BuildReadyResolution() {
+  naim::controller::PlaneInteractionResolution resolution;
+  resolution.status_payload = {
+      {"served_model_name", "qwen"},
+      {"active_model_id", "qwen"},
+  };
+  return resolution;
+}
+
+void TestValidatesOpenAiToolFields() {
+  const naim::controller::InteractionRequestValidator validator;
+  naim::controller::InteractionRequestContext context;
+  const nlohmann::json payload = {
+      {"messages", nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "weather"}}})},
+      {"tools",
+       nlohmann::json::array({nlohmann::json{
+           {"type", "function"},
+           {"function",
+            {{"name", "weather"},
+             {"description", "Get weather"},
+             {"parameters", {{"type", "object"}}}}},
+       }})},
+      {"tool_choice", "auto"},
+  };
+  Expect(
+      !validator.ValidateAndNormalizeRequest(
+          BuildReadyResolution(), payload, &context).has_value(),
+      "validator should accept OpenAI-compatible tool fields");
+
+  naim::controller::InteractionRequestContext invalid_context;
+  const auto error = validator.ValidateAndNormalizeRequest(
+      BuildReadyResolution(),
+      nlohmann::json{
+          {"messages", payload.at("messages")},
+          {"tools", nlohmann::json::array({nlohmann::json{
+                        {"type", "function"},
+                        {"function", {{"name", ""}}},
+                    }})},
+      },
+      &invalid_context);
+  Expect(error.has_value(), "validator should reject a tool without a name");
+  Expect(
+      error->details.at("field").get<std::string>() ==
+          "tools[0].function.name",
+      "validator should identify the malformed tool field");
+
+  naim::controller::InteractionRequestContext unknown_choice_context;
+  nlohmann::json unknown_choice_payload = payload;
+  unknown_choice_payload["tool_choice"] = {
+      {"type", "function"},
+      {"function", {{"name", "unknown"}}},
+  };
+  const auto unknown_choice_error = validator.ValidateAndNormalizeRequest(
+      BuildReadyResolution(), unknown_choice_payload, &unknown_choice_context);
+  Expect(
+      unknown_choice_error.has_value(),
+      "validator should reject a named choice that is absent from tools");
+  std::cout << "ok: interaction-request-contract-validates-openai-tools" << '\n';
+}
+
+void TestValidatesToolResultMessages() {
+  const naim::controller::InteractionRequestValidator validator;
+  naim::controller::InteractionRequestContext context;
+  const nlohmann::json payload = {
+      {"messages",
+       nlohmann::json::array({
+           nlohmann::json{
+               {"role", "assistant"},
+               {"content", nullptr},
+               {"tool_calls",
+                nlohmann::json::array({nlohmann::json{
+                    {"id", "call-1"},
+                    {"type", "function"},
+                    {"function",
+                     {{"name", "weather"}, {"arguments", "{}"}}},
+                }})},
+           },
+           nlohmann::json{
+               {"role", "tool"},
+               {"tool_call_id", "call-1"},
+               {"content", "sunny"},
+           },
+       })},
+  };
+  Expect(
+      !validator.ValidateAndNormalizeRequest(
+          BuildReadyResolution(), payload, &context).has_value(),
+      "validator should accept assistant tool calls and tool results");
+
+  naim::controller::InteractionRequestContext invalid_context;
+  const auto invalid_error = validator.ValidateAndNormalizeRequest(
+      BuildReadyResolution(),
+      nlohmann::json{
+          {"messages",
+           nlohmann::json::array({nlohmann::json{
+               {"role", "assistant"},
+               {"content", nullptr},
+               {"tool_calls",
+                nlohmann::json::array({nlohmann::json{
+                    {"id", "call-1"},
+                    {"type", "function"},
+                    {"function", {{"name", "weather"}}},
+                }})},
+           }})},
+      },
+      &invalid_context);
+  Expect(
+      invalid_error.has_value(),
+      "validator should reject a tool call without an arguments string");
+  std::cout << "ok: interaction-request-contract-validates-tool-results" << '\n';
 }
 
 void TestBuildsDefaultBrowsingSummary() {
@@ -153,6 +266,8 @@ int interaction_request_contract_support_tests() {
   TestParsesTrimmedPublicSessionId();
   TestAllowsOpenAiToolFields();
   TestDetectsUnsupportedLegacyFunctionField();
+  TestValidatesOpenAiToolFields();
+  TestValidatesToolResultMessages();
   TestBuildsDefaultBrowsingSummary();
   TestParsesStreamPlaneNameAndHeaders();
   TestBuildsContractMetadataPreferringRuntimeIdentity();

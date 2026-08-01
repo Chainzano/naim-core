@@ -360,7 +360,24 @@ std::string InteractionTextPostProcessor::ExtractMachineContractText(
   }
   const auto& choice = payload.at("choices").at(0);
   if (choice.contains("message") && choice.at("message").is_object()) {
-    return choice.at("message").value("content", std::string{});
+    const auto& message = choice.at("message");
+    if (!message.contains("content") || message.at("content").is_null()) {
+      return {};
+    }
+    if (message.at("content").is_string()) {
+      return message.at("content").get<std::string>();
+    }
+    if (message.at("content").is_array()) {
+      std::string text;
+      for (const auto& part : message.at("content")) {
+        if (part.is_object() && part.contains("text") &&
+            part.at("text").is_string()) {
+          text += part.at("text").get<std::string>();
+        }
+      }
+      return text;
+    }
+    return {};
   }
   return choice.value("text", std::string{});
 }
