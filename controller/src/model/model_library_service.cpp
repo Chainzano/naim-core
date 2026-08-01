@@ -23,6 +23,7 @@
 #endif
 
 #include "naim/core/platform_compat.h"
+#include "naim/runtime/hugging_face_download.h"
 #include "naim/state/sqlite_store.h"
 #include "model/model_library_node_placement.h"
 
@@ -585,6 +586,11 @@ HttpResponse ModelLibraryService::EnqueueDownload(
     std::uintmax_t total = 0;
     bool complete = true;
     for (const auto& candidate_url : source_urls) {
+      if (naim::IsHuggingFaceResolveUrl(candidate_url) &&
+          naim::FindHuggingFaceCli().has_value()) {
+        complete = false;
+        break;
+      }
       const auto content_length = ProbeContentLength(candidate_url);
       if (!content_length.has_value()) {
         complete = false;
@@ -2699,6 +2705,26 @@ void ModelLibraryService::DownloadFile(
     const std::optional<std::uintmax_t>& aggregate_total) const {
   std::filesystem::create_directories(target_path.parent_path());
   const std::filesystem::path temp_path = target_path.string() + ".part";
+  const auto hugging_face_plan =
+      naim::BuildHuggingFaceDownloadPlan(source_url, target_path);
+  const auto hugging_face_cli =
+      hugging_face_plan.has_value() ? naim::FindHuggingFaceCli() : std::nullopt;
+  const bool use_hugging_face =
+      hugging_face_plan.has_value() && hugging_face_cli.has_value();
+  const std::vector<std::string> download_arguments =
+      use_hugging_face
+          ? naim::BuildHuggingFaceCliArguments(*hugging_face_cli, *hugging_face_plan)
+          : std::vector<std::string>{
+                "/usr/bin/curl",
+                "-fL",
+                "-C",
+                "-",
+                "--silent",
+                "--show-error",
+                "--output",
+                temp_path.string(),
+                source_url,
+            };
   std::error_code cleanup_error;
   if (std::filesystem::exists(target_path, cleanup_error) && !cleanup_error &&
       !std::filesystem::exists(temp_path, cleanup_error)) {
@@ -2719,22 +2745,11 @@ void ModelLibraryService::DownloadFile(
 #if defined(_WIN32)
   auto future = std::async(
       std::launch::async,
-      [temp_path_text = temp_path.string(), source_url]() {
-        return RunProcess({
-            "/usr/bin/curl",
-            "-fL",
-            "-C",
-            "-",
-            "--silent",
-            "--show-error",
-            "--output",
-            temp_path_text,
-            source_url,
-        });
-      });
+      [download_arguments]() { return RunProcess(download_arguments); });
   while (future.wait_for(std::chrono::milliseconds(500)) !=
          std::future_status::ready) {
-    const auto bytes_done = FileSizeIfExists(temp_path).value_or(0);
+    const auto bytes_done =
+        FileSizeIfExists(use_hugging_face ? target_path : temp_path).value_or(0);
     UpdateJob(
         db_path,
         job_id,
@@ -2766,25 +2781,13 @@ void ModelLibraryService::DownloadFile(
   }
   if (pid == 0) {
     std::vector<char*> argv;
-    const std::string curl_path = "/usr/bin/curl";
-    const std::string flag_fail = "-fL";
-    const std::string flag_continue = "-C";
-    const std::string flag_continue_value = "-";
-    const std::string flag_silent = "--silent";
-    const std::string flag_show_error = "--show-error";
-    const std::string flag_output = "--output";
-    argv.push_back(const_cast<char*>(curl_path.c_str()));
-    argv.push_back(const_cast<char*>(flag_fail.c_str()));
-    argv.push_back(const_cast<char*>(flag_continue.c_str()));
-    argv.push_back(const_cast<char*>(flag_continue_value.c_str()));
-    argv.push_back(const_cast<char*>(flag_silent.c_str()));
-    argv.push_back(const_cast<char*>(flag_show_error.c_str()));
-    argv.push_back(const_cast<char*>(flag_output.c_str()));
-    argv.push_back(const_cast<char*>(temp_path.c_str()));
-    argv.push_back(const_cast<char*>(source_url.c_str()));
+    argv.reserve(download_arguments.size() + 1);
+    for (const auto& argument : download_arguments) {
+      argv.push_back(const_cast<char*>(argument.c_str()));
+    }
     argv.push_back(nullptr);
-    execv(curl_path.c_str(), argv.data());
-    std::perror("execv curl");
+    execv(download_arguments.front().c_str(), argv.data());
+    std::perror("execv model download transport");
     _exit(127);
   }
   RegisterActiveJobProcess(job_id, static_cast<int>(pid));
@@ -2798,7 +2801,8 @@ void ModelLibraryService::DownloadFile(
       ClearActiveJobProcess(job_id);
       throw std::runtime_error("waitpid failed while downloading model artifact");
     }
-    const auto bytes_done = FileSizeIfExists(temp_path).value_or(0);
+    const auto bytes_done =
+        FileSizeIfExists(use_hugging_face ? target_path : temp_path).value_or(0);
     UpdateJob(
         db_path,
         job_id,
@@ -2823,7 +2827,16 @@ void ModelLibraryService::DownloadFile(
         "failed to download model artifact from " + source_url);
   }
 #endif
-  std::filesystem::rename(temp_path, target_path);
+  if (use_hugging_face) {
+    if (!FileSizeIfExists(target_path).has_value()) {
+      throw std::runtime_error(
+          "Hugging Face client completed without the requested model artifact: " +
+          source_url);
+    }
+    std::filesystem::remove(temp_path, cleanup_error);
+  } else {
+    std::filesystem::rename(temp_path, target_path);
+  }
   const auto final_size = FileSizeIfExists(target_path).value_or(0);
   UpdateJob(
       db_path,
@@ -2881,9 +2894,19 @@ void ModelLibraryService::StartDownloadJob(
           });
       std::optional<std::uintmax_t> aggregate_total = std::uintmax_t{0};
       if (!is_quantization_job) {
-        for (const auto& source_url : snapshot->source_urls) {
+        for (std::size_t index = 0; index < snapshot->source_urls.size(); ++index) {
           if (service.IsStopRequested(job_id)) {
             throw DownloadStoppedError();
+          }
+          const auto& source_url = snapshot->source_urls.at(index);
+          if (index < snapshot->target_paths.size() &&
+              naim::BuildHuggingFaceDownloadPlan(
+                  source_url,
+                  std::filesystem::path(snapshot->target_paths.at(index)))
+                  .has_value() &&
+              naim::FindHuggingFaceCli().has_value()) {
+            aggregate_total = std::nullopt;
+            break;
           }
           const auto content_length = service.ProbeContentLength(source_url);
           if (!content_length.has_value()) {

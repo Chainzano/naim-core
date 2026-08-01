@@ -1,0 +1,141 @@
+#pragma once
+
+#include <cstdlib>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace naim {
+
+struct HuggingFaceDownloadPlan {
+  std::string repo_id;
+  std::string revision;
+  std::string relative_path;
+  std::filesystem::path local_directory;
+};
+
+inline bool IsHuggingFaceResolveUrl(const std::string& source_url) {
+  constexpr std::string_view kPrefix = "https://huggingface.co/";
+  if (!source_url.starts_with(kPrefix)) {
+    return false;
+  }
+  const auto path_end = source_url.find_first_of("?#");
+  const std::string_view path(
+      source_url.data(),
+      path_end == std::string::npos ? source_url.size() : path_end);
+  return path.find("/resolve/") != std::string_view::npos;
+}
+
+inline std::optional<HuggingFaceDownloadPlan> BuildHuggingFaceDownloadPlan(
+    const std::string& source_url,
+    const std::filesystem::path& target_path) {
+  constexpr std::string_view kPrefix = "https://huggingface.co/";
+  if (!IsHuggingFaceResolveUrl(source_url)) {
+    return std::nullopt;
+  }
+
+  std::string path = source_url.substr(kPrefix.size());
+  if (const auto suffix = path.find_first_of("?#"); suffix != std::string::npos) {
+    path.resize(suffix);
+  }
+
+  std::vector<std::string> parts;
+  std::size_t offset = 0;
+  while (offset <= path.size()) {
+    const auto separator = path.find('/', offset);
+    const std::string part = path.substr(offset, separator - offset);
+    if (part.empty() || part == "." || part == "..") {
+      return std::nullopt;
+    }
+    parts.push_back(part);
+    if (separator == std::string::npos) {
+      break;
+    }
+    offset = separator + 1;
+  }
+  if (parts.size() < 5 || parts[2] != "resolve") {
+    return std::nullopt;
+  }
+
+  std::filesystem::path relative_path;
+  for (std::size_t index = 4; index < parts.size(); ++index) {
+    relative_path /= parts[index];
+  }
+  if (relative_path.empty()) {
+    return std::nullopt;
+  }
+
+  std::filesystem::path local_directory = target_path;
+  auto target_component = target_path.end();
+  auto relative_component = relative_path.end();
+  while (relative_component != relative_path.begin()) {
+    --relative_component;
+    if (target_component == target_path.begin()) {
+      return std::nullopt;
+    }
+    --target_component;
+    if (*target_component != *relative_component) {
+      return std::nullopt;
+    }
+    local_directory = local_directory.parent_path();
+  }
+  if (local_directory.empty()) {
+    return std::nullopt;
+  }
+
+  return HuggingFaceDownloadPlan{
+      .repo_id = parts[0] + "/" + parts[1],
+      .revision = parts[3],
+      .relative_path = relative_path.generic_string(),
+      .local_directory = local_directory,
+  };
+}
+
+inline std::optional<std::filesystem::path> FindHuggingFaceCli() {
+  std::vector<std::filesystem::path> candidates;
+  if (const char* configured_path = std::getenv("NAIM_HF_CLI_PATH");
+      configured_path != nullptr && *configured_path != '\0') {
+    candidates.emplace_back(configured_path);
+  }
+  candidates.emplace_back("/opt/naim/huggingface/bin/hf");
+  candidates.emplace_back("/usr/local/bin/hf");
+  candidates.emplace_back("/usr/bin/hf");
+
+  std::error_code error;
+  for (const auto& candidate : candidates) {
+    if (!std::filesystem::is_regular_file(candidate, error) || error) {
+      error.clear();
+      continue;
+    }
+    const auto permissions = std::filesystem::status(candidate, error).permissions();
+    if (!error &&
+        (permissions & (std::filesystem::perms::owner_exec |
+                        std::filesystem::perms::group_exec |
+                        std::filesystem::perms::others_exec)) !=
+            std::filesystem::perms::none) {
+      return candidate;
+    }
+    error.clear();
+  }
+  return std::nullopt;
+}
+
+inline std::vector<std::string> BuildHuggingFaceCliArguments(
+    const std::filesystem::path& cli_path,
+    const HuggingFaceDownloadPlan& plan) {
+  return {
+      cli_path.string(),
+      "download",
+      plan.repo_id,
+      plan.relative_path,
+      "--revision",
+      plan.revision,
+      "--local-dir",
+      plan.local_directory.string(),
+      "--quiet",
+  };
+}
+
+}  // namespace naim

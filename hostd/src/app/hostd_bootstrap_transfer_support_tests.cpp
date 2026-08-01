@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -285,6 +286,53 @@ int hostd_bootstrap_transfer_support_tests() {
       "DownloadFileWithProgress should publish progress when reusing final target");
   }
 
+#if !defined(_WIN32)
+  {
+    const fs::path fake_client = temp_root / "hf";
+    const fs::path client_log = temp_root / "hf-arguments.txt";
+    const fs::path target_file = temp_root / "hugging-face" / "nested" / "model.safetensors";
+    {
+      std::ofstream output(fake_client, std::ios::binary | std::ios::trunc);
+      output << "#!/bin/sh\n"
+                "set -eu\n"
+                "test \"$1\" = download\n"
+                "repo_id=$2\n"
+                "relative_path=$3\n"
+                "shift 3\n"
+                "local_dir=\n"
+                "while [ \"$#\" -gt 0 ]; do\n"
+                "  if [ \"$1\" = --local-dir ]; then local_dir=$2; shift 2; else shift; fi\n"
+                "done\n"
+                "mkdir -p \"$local_dir/$(dirname -- \"$relative_path\")\"\n"
+                "printf xet-model > \"$local_dir/$relative_path\"\n"
+                "printf '%s\\n%s\\n' \"$repo_id\" \"$relative_path\" > \"$NAIM_HF_TEST_LOG\"\n";
+    }
+    fs::permissions(
+      fake_client,
+      fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec);
+    setenv("NAIM_HF_CLI_PATH", fake_client.c_str(), 1);
+    setenv("NAIM_HF_TEST_LOG", client_log.c_str(), 1);
+
+    RecordingHostdBackend backend;
+    support.DownloadFileWithProgress(
+      "https://huggingface.co/example/model/resolve/revision-1/nested/model.safetensors",
+      target_file.string(),
+      &backend,
+      10,
+      "model-library",
+      "node-a");
+
+    unsetenv("NAIM_HF_CLI_PATH");
+    unsetenv("NAIM_HF_TEST_LOG");
+    Expect(
+      ReadFile(target_file) == "xet-model",
+      "DownloadFileWithProgress should use the Hugging Face client for Hub URLs");
+    Expect(
+      ReadFile(client_log) == "example/model\nnested/model.safetensors\n",
+      "Hugging Face download should preserve repository and relative file path");
+  }
+#endif
+
   fs::remove_all(temp_root, cleanup_error);
 
   std::cout << "ok: hostd-bootstrap-transfer-support-file-size-and-sha256\n";
@@ -292,6 +340,7 @@ int hostd_bootstrap_transfer_support_tests() {
   std::cout << "ok: hostd-bootstrap-transfer-support-copy-directory-progress\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-resumable-download\n";
   std::cout << "ok: hostd-bootstrap-transfer-support-skip-existing-download\n";
+  std::cout << "ok: hostd-bootstrap-transfer-support-hugging-face-xet-download\n";
   return 0;
 
 }
