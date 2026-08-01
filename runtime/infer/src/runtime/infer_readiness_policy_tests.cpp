@@ -1,5 +1,7 @@
 #include "runtime/infer_readiness_policy.h"
+#include "runtime/vllm_launch_argument_builder.h"
 
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 
@@ -58,6 +60,28 @@ void VllmMpRuntimeDoesNotRequireNaimReplicaTopology() {
   std::cout << "ok: infer-readiness-vllm-mp\n";
 }
 
+void VllmLaunchArgumentsAreUnique() {
+  naim::infer::RuntimeConfig config;
+  config.runtime_engine = "vllm";
+  config.distributed_backend = "mp";
+  config.language_model_only = true;
+  config.enable_auto_tool_choice = true;
+  config.tool_call_parser = "qwen3_xml";
+  const auto args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
+      config,
+      "/models/qwen",
+      std::optional<std::string>("qwen"),
+      false,
+      false);
+  Expect(
+      std::count(args.begin(), args.end(), "--language-model-only") == 1,
+      "vLLM launch arguments should contain language-model-only once");
+  Expect(
+      std::count(args.begin(), args.end(), "--tool-call-parser") == 1,
+      "vLLM launch arguments should contain tool-call-parser once");
+  std::cout << "ok: infer-vllm-launch-arguments-unique\n";
+}
+
 }  // namespace
 
 int infer_readiness_policy_tests() {
@@ -65,5 +89,6 @@ int infer_readiness_policy_tests() {
   LlamaRpcGatewayRequiresReplicaTopology();
   LocalRuntimeRequiresReplicaTopologyByDefault();
   VllmMpRuntimeDoesNotRequireNaimReplicaTopology();
+  VllmLaunchArgumentsAreUnique();
   return 0;
 }

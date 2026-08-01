@@ -1362,6 +1362,111 @@ int model_library_service_tests() {
     Expect(
         !failed_job.staging_directory.empty() && fs::exists(failed_job.staging_directory),
         "failed quantization job should retain staging directory for inspection or resume");
+
+    const fs::path remote_model_directory =
+        storage_root / "protoLabsAI" / "Qwen3.6-35B-A3B";
+    fs::create_directories(remote_model_directory);
+    const fs::path remote_config = remote_model_directory / "config.json";
+    const fs::path remote_template = remote_model_directory / "chat_template.jinja";
+    const fs::path remote_weights = remote_model_directory / "model.safetensors";
+    {
+      std::ofstream out(remote_config);
+      out << "{\"architectures\":[\"Qwen3_6ForCausalLM\"]}";
+    }
+    {
+      std::ofstream out(remote_template);
+      out << "{{ messages }}";
+    }
+    {
+      std::ofstream out(remote_weights);
+      out << "weights";
+    }
+    store.UpsertModelLibraryDownloadJob(naim::ModelLibraryDownloadJobRecord{
+        .id = "job-model-directory-catalog",
+        .status = "completed",
+        .phase = "completed",
+        .model_id = "protoLabsAI/Qwen3.6-35B-A3B",
+        .node_name = "storage-node-a",
+        .target_root = storage_root.string(),
+        .target_subdir = "protoLabsAI/Qwen3.6-35B-A3B",
+        .detected_source_format = "model-directory",
+        .desired_output_format = "model-directory",
+        .source_urls = {"https://huggingface.co/example/config.json"},
+        .target_paths = {
+            remote_config.string(), remote_template.string(), remote_weights.string()},
+        .quantizations = {},
+        .retained_output_paths = {
+            remote_config.string(), remote_template.string(), remote_weights.string()},
+        .current_item = "",
+        .staging_directory = "",
+        .bytes_total = 128,
+        .bytes_done = 128,
+        .part_count = 3,
+        .keep_base_gguf = true,
+        .error_message = "",
+        .hidden = false,
+        .created_at = now,
+        .updated_at = now,
+    });
+    const auto model_directory_payload = service.BuildPayload(db_path.string());
+    int model_directory_entries = 0;
+    bool found_template_entry = false;
+    for (const auto& item : model_directory_payload.at("items")) {
+      if (item.value("path", std::string{}) == remote_model_directory.string()) {
+        ++model_directory_entries;
+        Expect(
+            item.value("format", std::string{}) == "model-directory",
+            "recognized model directory should retain its catalog format");
+      }
+      if (item.value("name", std::string{}) == "chat_template.jinja") {
+        found_template_entry = true;
+      }
+    }
+    Expect(
+        model_directory_entries == 1,
+        "completed model-directory job should produce one catalog entry");
+    Expect(
+        !found_template_entry,
+        "model support files should not appear as separate catalog entries");
+
+    const fs::path remote_only_root = temp_root / "remote-model-store";
+    const fs::path remote_only_directory =
+        remote_only_root / "org" / "remote-qwen";
+    store.UpsertModelLibraryDownloadJob(naim::ModelLibraryDownloadJobRecord{
+        .id = "job-remote-model-directory-catalog",
+        .status = "completed",
+        .phase = "completed",
+        .model_id = "org/remote-qwen",
+        .node_name = "remote-storage-node",
+        .target_root = remote_only_root.string(),
+        .target_subdir = "org/remote-qwen",
+        .detected_source_format = "model-directory",
+        .desired_output_format = "model-directory",
+        .source_urls = {"https://huggingface.co/example/config.json"},
+        .target_paths = {(remote_only_directory / "config.json").string()},
+        .retained_output_paths = {
+            (remote_only_directory / "config.json").string()},
+        .bytes_total = 64,
+        .bytes_done = 64,
+        .part_count = 1,
+        .keep_base_gguf = true,
+        .created_at = now,
+        .updated_at = now,
+    });
+    const auto remote_only_payload = service.BuildPayload(db_path.string());
+    const auto remote_only_item = std::find_if(
+        remote_only_payload.at("items").begin(),
+        remote_only_payload.at("items").end(),
+        [&](const auto& item) {
+          return item.value("path", std::string{}) ==
+                 remote_only_directory.string();
+        });
+    Expect(
+        remote_only_item != remote_only_payload.at("items").end() &&
+            remote_only_item->value("format", std::string{}) ==
+                "model-directory",
+        "remote completed model-directory job should remain one directory item");
+
     unsetenv("NAIM_MODEL_LIBRARY_PYTHON");
     unsetenv("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT");
     unsetenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN");

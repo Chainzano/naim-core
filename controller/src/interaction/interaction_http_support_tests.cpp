@@ -4,6 +4,8 @@
 
 #include "interaction/interaction_http_support.h"
 #include "interaction/interaction_service.h"
+#include "interaction/interaction_text_post_processor.h"
+#include "interaction/interaction_upstream_event_parser.h"
 
 #include "naim/runtime/runtime_status.h"
 
@@ -129,6 +131,143 @@ void TestInteractionStreamErrorPreservesSafeDetails() {
   std::cout << "ok: interaction-stream-typed-error-details" << '\n';
 }
 
+naim::controller::PlaneInteractionResolution BuildToolTestResolution() {
+  naim::controller::PlaneInteractionResolution resolution;
+  resolution.desired_state.plane_name = "tool-plane";
+  resolution.desired_state.interaction = naim::InteractionSettings{};
+  resolution.status_payload = {
+      {"plane_name", "tool-plane"},
+      {"served_model_name", "qwen"},
+      {"active_model_id", "qwen"},
+  };
+  resolution.target = naim::controller::ControllerEndpointTarget{
+      "http://127.0.0.1:8080", "127.0.0.1", 8080, ""};
+  return resolution;
+}
+
+nlohmann::json ToolCallResponse() {
+  const nlohmann::json tool_call = {
+      {"id", "call-1"},
+      {"type", "function"},
+      {"function",
+       {{"name", "weather"}, {"arguments", "{\"city\":\"Kyiv\"}"}}},
+  };
+  const nlohmann::json message = {
+      {"role", "assistant"},
+      {"content", nullptr},
+      {"tool_calls", nlohmann::json::array({tool_call})},
+  };
+  const nlohmann::json choice = {
+      {"index", 0},
+      {"message", message},
+      {"finish_reason", "tool_calls"},
+  };
+  return nlohmann::json{
+      {"model", "qwen"},
+      {"choices", nlohmann::json::array({choice})},
+      {"usage", {{"prompt_tokens", 10}, {"completion_tokens", 5}, {"total_tokens", 15}}},
+  };
+}
+
+void TestSessionPreservesToolCallResponse() {
+  const naim::controller::InteractionUpstreamEventParser parser;
+  const naim::controller::InteractionTextPostProcessor text_processor;
+  int request_count = 0;
+  const naim::controller::InteractionSessionExecutor executor(
+      [](const auto&, auto, bool, const auto&, bool) { return std::string("{}"); },
+      [&](const auto&, const auto&, const auto&, const auto&) {
+        ++request_count;
+        return naim::controller::InteractionUpstreamResponse{
+            200, ToolCallResponse().dump(), {}};
+      },
+      [&](const auto& payload) { return parser.ExtractInteractionUsage(payload); },
+      [&](const auto& payload) { return text_processor.ExtractInteractionText(payload); },
+      [&](const auto& payload) { return parser.ExtractInteractionFinishReason(payload); },
+      [&](const std::string& input, const std::string& marker, bool* seen) {
+        return text_processor.RemoveCompletionMarkers(input, marker, seen);
+      },
+      [](const auto&, int) { return false; },
+      [](const auto&, const auto&) { return false; },
+      [](const auto&, const auto&, const auto&, bool, int) {
+        return nlohmann::json::object();
+      });
+  naim::controller::InteractionRequestContext context;
+  context.request_id = "req-tool";
+  context.payload = nlohmann::json{
+      {"messages", nlohmann::json::array({nlohmann::json{{"role", "user"}, {"content", "weather"}}})},
+  };
+  const auto result = executor.Execute(BuildToolTestResolution(), context);
+  Expect(request_count == 1, "tool call should not start a continuation");
+  Expect(result.completion_status == "completed", "tool call should complete the session segment");
+  Expect(result.stop_reason == "tool_calls", "tool call should expose its stop reason");
+  Expect(result.final_finish_reason == "tool_calls", "tool call should preserve finish_reason");
+  Expect(result.assistant_message.at("content").is_null(), "tool call content should stay null");
+
+  const auto response = naim::controller::InteractionSessionPresenter{}.BuildResponseSpec(
+      BuildToolTestResolution(), context, result);
+  Expect(response.status_code == 200, "tool call response should return HTTP 200");
+  const auto& choice = response.payload.at("choices").at(0);
+  Expect(
+      choice.at("finish_reason").get<std::string>() == "tool_calls",
+      "tool call response should preserve finish_reason");
+  Expect(
+      choice.at("message").at("tool_calls").at(0).at("id").get<std::string>() ==
+          "call-1",
+      "tool call response should preserve the assistant tool call");
+  std::cout << "ok: interaction-session-preserves-tool-call-response" << '\n';
+}
+
+void TestStreamSegmentMergesToolCallDeltas() {
+  const naim::controller::InteractionUpstreamEventParser parser;
+  const naim::controller::InteractionTextPostProcessor text_processor;
+  const naim::controller::InteractionStreamSegmentExecutor executor(
+      [](const auto&, auto, bool, const auto&, bool) { return std::string("{}"); },
+      [](const auto&, const auto&, const auto&) {
+        naim::controller::InteractionStreamingUpstreamConnection stream;
+        stream.initial_body =
+            "data: {\"model\":\"qwen\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\"}}]}}]}\n\n"
+            "data: {\"model\":\"qwen\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Kyiv\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"
+            "data: [DONE]\n\n";
+        stream.read_next_chunk = [] { return std::string{}; };
+        stream.close = [] {};
+        return stream;
+      },
+      [](const auto&, const auto&, const auto&, const auto&) {
+        return naim::controller::InteractionUpstreamResponse{500, "", {}};
+      },
+      [](const std::string&) { return false; },
+      [&](std::string text) { return text_processor.SanitizeInteractionText(std::move(text)); },
+      [&](const auto& payload) { return parser.ExtractInteractionUsage(payload); },
+      [&](const auto& payload) { return text_processor.ExtractInteractionText(payload); },
+      [&](const auto& payload) { return parser.ExtractInteractionFinishReason(payload); });
+  naim::controller::InteractionRequestContext context;
+  context.payload = nlohmann::json{{"messages", nlohmann::json::array()}};
+  naim::controller::ResolvedInteractionPolicy policy;
+  int tool_delta_count = 0;
+  const auto result = executor.Execute(
+      BuildToolTestResolution(),
+      context,
+      policy,
+      "session-tool",
+      "req-tool",
+      context.payload,
+      0,
+      [](const auto&, const auto&) { return true; },
+      [&](const std::string& event_name, const nlohmann::json& payload) {
+        if (event_name == "delta" && payload.contains("tool_calls")) {
+          ++tool_delta_count;
+        }
+        return true;
+      });
+  Expect(tool_delta_count == 2, "stream should emit both tool-call deltas");
+  Expect(result.summary.finish_reason == "tool_calls", "stream should preserve tool finish reason");
+  Expect(
+      result.assistant_message.at("tool_calls").at(0).at("function").at("arguments").get<std::string>() ==
+          "{\"city\":\"Kyiv\"}",
+      "stream should merge tool-call argument fragments");
+  std::cout << "ok: interaction-stream-merges-tool-call-deltas" << '\n';
+}
+
 }  // namespace
 
 int interaction_http_support_tests() {
@@ -137,5 +276,7 @@ int interaction_http_support_tests() {
   TestInteractionUpstreamErrorNormalizesServerFailure();
   TestInteractionUpstreamErrorRejectsMalformedMetadataSafely();
   TestInteractionStreamErrorPreservesSafeDetails();
+  TestSessionPreservesToolCallResponse();
+  TestStreamSegmentMergesToolCallDeltas();
   return 0;
 }

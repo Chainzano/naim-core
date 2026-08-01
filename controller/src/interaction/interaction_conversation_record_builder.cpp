@@ -14,7 +14,7 @@ std::vector<naim::InteractionMessageRecord>
 InteractionConversationRecordBuilder::AppendNewMessageRecords(
     std::vector<naim::InteractionMessageRecord> existing,
     const json& delta_messages,
-    const std::string& assistant_text,
+    const json& assistant_message,
     const json& usage,
     const std::string& created_at) const {
   const InteractionConversationPayloadBuilder payload_builder;
@@ -37,10 +37,14 @@ InteractionConversationRecordBuilder::AppendNewMessageRecords(
   assistant_record.seq = next_seq;
   assistant_record.role = "assistant";
   assistant_record.kind = "assistant";
-  assistant_record.content_json = payload_builder.JsonString(json{
-      {"role", "assistant"},
-      {"content", assistant_text},
-  });
+  json stored_assistant_message =
+      assistant_message.is_object() ? assistant_message : json::object();
+  stored_assistant_message["role"] = "assistant";
+  if (!stored_assistant_message.contains("content")) {
+    stored_assistant_message["content"] = "";
+  }
+  assistant_record.content_json =
+      payload_builder.JsonString(stored_assistant_message);
   assistant_record.usage_json = payload_builder.JsonString(usage);
   assistant_record.created_at = created_at;
   existing.push_back(std::move(assistant_record));

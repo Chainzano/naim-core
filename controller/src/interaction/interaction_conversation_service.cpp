@@ -217,7 +217,12 @@ InteractionConversationService::PersistResponse(
   message_records = record_builder.AssignSessionId(
       record_builder.AppendNewMessageRecords(std::move(message_records),
                                              context->delta_messages,
-                                             result.content, usage, now),
+                                             result.assistant_message.is_object() &&
+                                                     !result.assistant_message.empty()
+                                                 ? result.assistant_message
+                                                 : json{{"role", "assistant"},
+                                                        {"content", result.content}},
+                                             usage, now),
       context->conversation_session_id);
 
   std::vector<json> all_messages =

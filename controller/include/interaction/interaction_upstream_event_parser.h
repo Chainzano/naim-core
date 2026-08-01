@@ -21,6 +21,15 @@ class InteractionUpstreamEventParser {
   nlohmann::json ExtractInteractionUsage(
       const nlohmann::json& payload) const;
 
+  nlohmann::json ExtractAssistantMessage(
+      const nlohmann::json& payload) const;
+
+  bool HasToolCalls(const nlohmann::json& message) const;
+
+  void MergeToolCallDeltas(
+      nlohmann::json* accumulated_tool_calls,
+      const nlohmann::json& tool_call_deltas) const;
+
   bool TryConsumeSseFrame(
       std::string& buffer,
       InteractionSseFrame* frame) const;

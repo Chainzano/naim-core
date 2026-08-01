@@ -103,6 +103,22 @@ void TestMachineContractPreservesJsonBytes() {
   std::cout << "ok: interaction-text-preserves-machine-contract" << '\n';
 }
 
+void TestToolCallWithNullContentHasNoVisibleText() {
+  const naim::controller::InteractionTextPostProcessor processor;
+  const nlohmann::json message = {
+      {"role", "assistant"},
+      {"content", nullptr},
+      {"tool_calls", nlohmann::json::array({nlohmann::json{{"id", "call-1"}}})},
+  };
+  const nlohmann::json payload = {
+      {"choices", nlohmann::json::array({nlohmann::json{{"message", message}}})},
+  };
+  Expect(
+      processor.ExtractInteractionText(payload).empty(),
+      "tool-call response with null content should have no visible text");
+  std::cout << "ok: interaction-text-allows-null-tool-call-content" << '\n';
+}
+
 }  // namespace
 
 int interaction_text_post_processor_tests() {
@@ -114,5 +130,6 @@ int interaction_text_post_processor_tests() {
   TestUtf8SafeSuffixAvoidsBrokenPrefix();
   TestCollapsesAdjacentDuplicateSentences();
   TestMachineContractPreservesJsonBytes();
+  TestToolCallWithNullContentHasNoVisibleText();
   return 0;
 }

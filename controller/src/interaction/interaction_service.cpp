@@ -12,6 +12,7 @@
 #include "infra/controller_local_node.h"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <chrono>
 #include <iostream>
 #include <map>
@@ -27,6 +28,17 @@
 namespace naim::controller {
 
 namespace {
+
+bool IsValidToolFunctionName(const std::string& name) {
+  return !name.empty() && name.size() <= 64 &&
+         std::all_of(
+             name.begin(),
+             name.end(),
+             [](unsigned char character) {
+               return std::isalnum(character) != 0 || character == '_' ||
+                      character == '-';
+             });
+}
 
 std::optional<std::string> FindHeaderValue(
     const std::map<std::string, std::string>& headers,
@@ -237,6 +249,151 @@ nlohmann::json InteractionRequestValidator::ParsePayload(
 }
 
 std::optional<InteractionValidationError>
+InteractionRequestValidator::ValidateToolFields(
+    const nlohmann::json& payload) const {
+  std::set<std::string> tool_names;
+  if (payload.contains("tools")) {
+    if (!payload.at("tools").is_array()) {
+      return InteractionValidationError{
+          "malformed_request", "tools must be an array", false,
+          nlohmann::json{{"field", "tools"}}};
+    }
+    for (std::size_t index = 0; index < payload.at("tools").size(); ++index) {
+      const auto& tool = payload.at("tools").at(index);
+      const std::string field = "tools[" + std::to_string(index) + "]";
+      if (!tool.is_object() || tool.value("type", std::string{}) != "function" ||
+          !tool.contains("function") || !tool.at("function").is_object()) {
+        return InteractionValidationError{
+            "malformed_request",
+            field + " must define a function tool", false,
+            nlohmann::json{{"field", field}}};
+      }
+      const auto& function = tool.at("function");
+      if (!function.contains("name") || !function.at("name").is_string() ||
+          !IsValidToolFunctionName(function.at("name").get<std::string>())) {
+        return InteractionValidationError{
+            "malformed_request",
+            field +
+                ".function.name must use 1-64 letters, digits, underscores, or hyphens",
+            false, nlohmann::json{{"field", field + ".function.name"}}};
+      }
+      const std::string function_name = function.at("name").get<std::string>();
+      if (!tool_names.insert(function_name).second) {
+        return InteractionValidationError{
+            "malformed_request", field + ".function.name must be unique", false,
+            nlohmann::json{{"field", field + ".function.name"}}};
+      }
+      if (function.contains("description") &&
+          !function.at("description").is_string()) {
+        return InteractionValidationError{
+            "malformed_request", field + ".function.description must be a string",
+            false, nlohmann::json{{"field", field + ".function.description"}}};
+      }
+      if (function.contains("parameters") &&
+          !function.at("parameters").is_object()) {
+        return InteractionValidationError{
+            "malformed_request", field + ".function.parameters must be an object",
+            false, nlohmann::json{{"field", field + ".function.parameters"}}};
+      }
+    }
+  }
+  if (!payload.contains("tool_choice")) {
+    return std::nullopt;
+  }
+  const auto& tool_choice = payload.at("tool_choice");
+  if (tool_choice.is_string()) {
+    const std::string value = tool_choice.get<std::string>();
+    if (value == "none" || value == "auto") {
+      return std::nullopt;
+    }
+    if (value == "required" && !tool_names.empty()) {
+      return std::nullopt;
+    }
+  } else if (tool_choice.is_object() &&
+             tool_choice.value("type", std::string{}) == "function" &&
+             tool_choice.contains("function") &&
+             tool_choice.at("function").is_object() &&
+             tool_choice.at("function").contains("name") &&
+             tool_choice.at("function").at("name").is_string() &&
+             IsValidToolFunctionName(
+                 tool_choice.at("function").at("name").get<std::string>())) {
+    const std::string function_name =
+        tool_choice.at("function").at("name").get<std::string>();
+    if (tool_names.count(function_name) != 0) {
+      return std::nullopt;
+    }
+    return InteractionValidationError{
+        "malformed_request",
+        "tool_choice function must name a function from tools", false,
+        nlohmann::json{{"field", "tool_choice.function.name"}}};
+  }
+  return InteractionValidationError{
+      "malformed_request",
+      "tool_choice must be none, auto, required, or a named function choice",
+      false, nlohmann::json{{"field", "tool_choice"}}};
+}
+
+std::optional<InteractionValidationError>
+InteractionRequestValidator::ValidateToolMessages(
+    const nlohmann::json& messages) const {
+  for (std::size_t index = 0; index < messages.size(); ++index) {
+    const auto& message = messages.at(index);
+    if (!message.is_object()) {
+      continue;
+    }
+    const std::string field = "messages[" + std::to_string(index) + "]";
+    const std::string role = message.value("role", std::string{});
+    if (role == "tool" &&
+        (!message.contains("tool_call_id") ||
+         !message.at("tool_call_id").is_string() ||
+         message.at("tool_call_id").get<std::string>().empty())) {
+      return InteractionValidationError{
+          "malformed_request", field + ".tool_call_id must be a non-empty string",
+          false, nlohmann::json{{"field", field + ".tool_call_id"}}};
+    }
+    if (!message.contains("tool_calls")) {
+      continue;
+    }
+    if (role != "assistant" || !message.at("tool_calls").is_array()) {
+      return InteractionValidationError{
+          "malformed_request",
+          field + ".tool_calls must be an array on an assistant message", false,
+          nlohmann::json{{"field", field + ".tool_calls"}}};
+    }
+    const auto& tool_calls = message.at("tool_calls");
+    for (std::size_t call_index = 0; call_index < tool_calls.size();
+         ++call_index) {
+      const auto& tool_call = tool_calls.at(call_index);
+      const std::string call_field =
+          field + ".tool_calls[" + std::to_string(call_index) + "]";
+      if (!tool_call.is_object() ||
+          !tool_call.contains("id") || !tool_call.at("id").is_string() ||
+          tool_call.at("id").get<std::string>().empty() ||
+          tool_call.value("type", std::string{}) != "function" ||
+          !tool_call.contains("function") ||
+          !tool_call.at("function").is_object()) {
+        return InteractionValidationError{
+            "malformed_request",
+            call_field + " must define an identified function call", false,
+            nlohmann::json{{"field", call_field}}};
+      }
+      const auto& function = tool_call.at("function");
+      if (!function.contains("name") || !function.at("name").is_string() ||
+          !IsValidToolFunctionName(function.at("name").get<std::string>()) ||
+          !function.contains("arguments") ||
+          !function.at("arguments").is_string()) {
+        return InteractionValidationError{
+            "malformed_request",
+            call_field +
+                ".function must contain a name and JSON arguments string",
+            false, nlohmann::json{{"field", call_field + ".function"}}};
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<InteractionValidationError>
 InteractionRequestValidator::ValidateAndNormalizeRequest(
     const PlaneInteractionResolution& resolution,
     const nlohmann::json& original_payload,
@@ -315,6 +472,12 @@ InteractionRequestValidator::ValidateAndNormalizeRequest(
         false,
         nlohmann::json{{"field", "messages"}},
     };
+  }
+  if (const auto validation_error = ValidateToolFields(payload)) {
+    return validation_error;
+  }
+  if (const auto validation_error = ValidateToolMessages(payload.at("messages"))) {
+    return validation_error;
   }
 
   try {
@@ -457,6 +620,10 @@ nlohmann::json InteractionSessionPresenter::BuildSessionPayload(
            {"total_ms", result.total_latency_ms},
        }},
       {"marker_seen", result.marker_seen},
+      {"assistant_message",
+       result.assistant_message.is_object() && !result.assistant_message.empty()
+           ? result.assistant_message
+           : nlohmann::json{{"role", "assistant"}, {"content", result.content}}},
       {"segments", std::move(segments)},
   };
 }
@@ -596,6 +763,10 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
         },
     };
   }
+  const nlohmann::json assistant_message =
+      result.assistant_message.is_object() && !result.assistant_message.empty()
+          ? result.assistant_message
+          : nlohmann::json{{"role", "assistant"}, {"content", result.content}};
   return {
       200,
       nlohmann::json{
@@ -606,13 +777,8 @@ InteractionJsonResponseSpec InteractionSessionPresenter::BuildResponseSpec(
           {"choices",
            nlohmann::json::array({nlohmann::json{
                {"index", 0},
-               {"message",
-                nlohmann::json{
-                    {"role", "assistant"},
-                    {"content", result.content},
-                }},
-               {"finish_reason",
-                result.completion_status == "completed" ? "stop" : "length"},
+               {"message", assistant_message},
+               {"finish_reason", result.final_finish_reason},
            }})},
           {"usage", session_payload.at("usage")},
           {"session", session_payload},
@@ -826,7 +992,11 @@ nlohmann::json InteractionStreamPresenter::BuildCompleteEvent(
   return nlohmann::json{
       {"request_id", request_id},
       {"model", session.model},
-      {"finish_reason", session.completion_status == "completed" ? "stop" : "length"},
+      {"finish_reason", session.final_finish_reason},
+      {"message",
+       session.assistant_message.is_object() && !session.assistant_message.empty()
+           ? session.assistant_message
+           : nlohmann::json{{"role", "assistant"}, {"content", session.content}}},
       {"latency_ms", session.total_latency_ms},
       {"usage", session_payload.at("usage")},
       {"session", session_payload},
@@ -959,6 +1129,11 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     const int response_parse_ms =
         std::max(0, segment_total_ms - prompt_build_ms - upstream_request_ms);
     const nlohmann::json usage = extract_interaction_usage_(upstream_payload);
+    const InteractionUpstreamEventParser upstream_event_parser;
+    nlohmann::json assistant_message =
+        upstream_event_parser.ExtractAssistantMessage(upstream_payload);
+    const bool has_tool_calls =
+        upstream_event_parser.HasToolCalls(assistant_message);
     bool marker_seen_in_segment = false;
     const std::string clean_text = request_context.structured_output_json
                                        ? InteractionTextPostProcessor{}
@@ -992,6 +1167,12 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     }
     result.model = upstream_payload.value("model", result.model);
     result.content += clean_text;
+    if (assistant_message.is_object() && !assistant_message.empty()) {
+      if (!has_tool_calls) {
+        assistant_message["content"] = clean_text;
+      }
+      result.assistant_message = std::move(assistant_message);
+    }
     result.segments.push_back(summary);
     result.total_prompt_tokens += summary.prompt_tokens;
     result.total_completion_tokens += summary.completion_tokens;
@@ -1024,6 +1205,12 @@ InteractionSessionResult InteractionSessionExecutor::Execute(
     if (upstream_payload.contains("_naim_webgateway_policy") &&
         upstream_payload.at("_naim_webgateway_policy").is_object()) {
       result.webgateway_policy = upstream_payload.at("_naim_webgateway_policy");
+    }
+
+    if (has_tool_calls) {
+      result.completion_status = "completed";
+      result.stop_reason = "tool_calls";
+      break;
     }
 
     if (result.marker_seen &&
@@ -1450,6 +1637,10 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
         session.model = segment.model;
       }
       session.content += segment.cleaned_text;
+      if (segment.assistant_message.is_object() &&
+          !segment.assistant_message.empty()) {
+        session.assistant_message = segment.assistant_message;
+      }
       session.segments.push_back(segment.summary);
       session.total_prompt_tokens += segment.summary.prompt_tokens;
       session.total_completion_tokens += segment.summary.completion_tokens;
@@ -1488,6 +1679,13 @@ InteractionSessionResult InteractionStreamSessionExecutor::Execute(
               {"latency_ms", segment.summary.latency_ms},
               {"total_tokens", segment.summary.total_tokens},
           });
+
+      if (InteractionUpstreamEventParser{}.HasToolCalls(
+              session.assistant_message)) {
+        session.completion_status = "completed";
+        session.stop_reason = "tool_calls";
+        break;
+      }
 
       if (session.marker_seen &&
           session_reached_target_length_(policy, session.total_completion_tokens)) {
@@ -1737,6 +1935,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
   const naim::runtime::ModelIdentity model_identity =
       model_identity_builder.BuildRuntimePreferred(resolution);
   const InteractionRuntimeTextSupport runtime_text_support;
+  const InteractionUpstreamEventParser upstream_event_parser;
   StreamedInteractionSegmentResult result;
   result.summary.index = segment_index;
   result.summary.continuation_index = segment_index;
@@ -1773,6 +1972,10 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
       [&](const nlohmann::json& fallback_payload,
           bool assign_only = false) -> std::optional<StreamedInteractionSegmentResult> {
         bool marker_seen_in_fallback = false;
+        result.assistant_message =
+            upstream_event_parser.ExtractAssistantMessage(fallback_payload);
+        const bool has_tool_calls =
+            upstream_event_parser.HasToolCalls(result.assistant_message);
         const std::string fallback_text = request_context.structured_output_json
                                               ? text_post_processor.ExtractMachineContractText(
                                                     fallback_payload)
@@ -1792,6 +1995,10 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
             }
           }
           result.cleaned_text = fallback_text;
+        }
+        if (result.assistant_message.is_object() &&
+            !result.assistant_message.empty() && !has_tool_calls) {
+          result.assistant_message["content"] = result.cleaned_text;
         }
         const nlohmann::json usage =
             extract_interaction_usage_(fallback_payload);
@@ -1952,9 +2159,9 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
     };
 
     try {
-      const InteractionUpstreamEventParser upstream_event_parser;
       CompletionMarkerFilterState filter_state;
       nlohmann::json complete_payload = nlohmann::json::object();
+      nlohmann::json accumulated_tool_calls = nlohmann::json::array();
       bool saw_complete = false;
       bool upstream_stream_finished = false;
       std::string openai_stream_raw_text;
@@ -2029,7 +2236,8 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
           if (!saw_complete) {
             complete_payload = nlohmann::json{
                 {"model", result.model},
-                {"finish_reason", "stop"},
+                {"finish_reason",
+                 accumulated_tool_calls.empty() ? "stop" : "tool_calls"},
                 {"usage",
                  nlohmann::json{
                      {"prompt_tokens", 0},
@@ -2068,6 +2276,26 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
                       delta_text += part.at("text").get<std::string>();
                     }
                   }
+                }
+              }
+              if (delta.contains("tool_calls") &&
+                  delta.at("tool_calls").is_array()) {
+                upstream_event_parser.MergeToolCallDeltas(
+                    &accumulated_tool_calls, delta.at("tool_calls"));
+                mark_first_delta();
+                if (!send_event(
+                        "delta",
+                        nlohmann::json{
+                            {"request_id", request_id},
+                            {"session_id", session_id},
+                            {"segment_index", segment_index},
+                            {"continuation_index", segment_index},
+                            {"model", chunk_payload.value("model", std::string{})},
+                            {"delta", ""},
+                            {"tool_calls", delta.at("tool_calls")},
+                        })) {
+                  throw std::runtime_error(
+                      "failed to write downstream tool-call delta");
                 }
               }
             }
@@ -2241,6 +2469,20 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
           result.summary.latency_ms - result.summary.prompt_build_ms -
               result.summary.upstream_request_ms);
       result.summary.marker_seen = filter_state.marker_seen;
+      if (!accumulated_tool_calls.empty()) {
+        result.assistant_message = nlohmann::json{
+            {"role", "assistant"},
+            {"content",
+             result.cleaned_text.empty() ? nlohmann::json(nullptr)
+                                         : nlohmann::json(result.cleaned_text)},
+            {"tool_calls", accumulated_tool_calls},
+        };
+      } else if (!result.cleaned_text.empty()) {
+        result.assistant_message = nlohmann::json{
+            {"role", "assistant"},
+            {"content", result.cleaned_text},
+        };
+      }
       if (result.model.empty()) {
         result.model = complete_payload.value("model", std::string{});
       }

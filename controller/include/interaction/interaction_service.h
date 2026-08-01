@@ -16,6 +16,13 @@ class InteractionRequestValidator {
       const PlaneInteractionResolution& resolution,
       const nlohmann::json& original_payload,
       InteractionRequestContext* context) const;
+
+ private:
+  std::optional<InteractionValidationError> ValidateToolFields(
+      const nlohmann::json& payload) const;
+
+  std::optional<InteractionValidationError> ValidateToolMessages(
+      const nlohmann::json& messages) const;
 };
 
 class InteractionContractResponder {

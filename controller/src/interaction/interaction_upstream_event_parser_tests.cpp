@@ -53,11 +53,58 @@ void TestConsumesSseFrame() {
   std::cout << "ok: interaction-upstream-consumes-sse-frame" << '\n';
 }
 
+void TestExtractsAndMergesToolCalls() {
+  const naim::controller::InteractionUpstreamEventParser parser;
+  const nlohmann::json tool_call = {
+      {"id", "call-1"},
+      {"type", "function"},
+      {"function", {{"name", "weather"}, {"arguments", "{}"}}},
+  };
+  const nlohmann::json message = {
+      {"role", "assistant"},
+      {"content", nullptr},
+      {"tool_calls", nlohmann::json::array({tool_call})},
+  };
+  const nlohmann::json payload = {
+      {"choices",
+       nlohmann::json::array({nlohmann::json{
+           {"message", message},
+           {"finish_reason", "tool_calls"},
+       }})},
+  };
+  const auto extracted_message = parser.ExtractAssistantMessage(payload);
+  Expect(
+      parser.HasToolCalls(extracted_message),
+      "parser should detect assistant tool calls");
+
+  nlohmann::json accumulated = nlohmann::json::array();
+  parser.MergeToolCallDeltas(
+      &accumulated,
+      nlohmann::json::array({nlohmann::json{
+          {"index", 0},
+          {"id", "call-1"},
+          {"type", "function"},
+          {"function", {{"name", "weather"}, {"arguments", "{\"city\":"}}},
+      }}));
+  parser.MergeToolCallDeltas(
+      &accumulated,
+      nlohmann::json::array({nlohmann::json{
+          {"index", 0},
+          {"function", {{"arguments", "\"Kyiv\"}"}}},
+      }}));
+  Expect(
+      accumulated.at(0).at("function").at("arguments").get<std::string>() ==
+          "{\"city\":\"Kyiv\"}",
+      "parser should concatenate tool-call argument fragments");
+  std::cout << "ok: interaction-upstream-merges-tool-calls" << '\n';
+}
+
 }  // namespace
 
 int interaction_upstream_event_parser_tests() {
   TestDecodesChunkedBody();
   TestExtractsUsageAndFinishReasonDefaults();
   TestConsumesSseFrame();
+  TestExtractsAndMergesToolCalls();
   return 0;
 }

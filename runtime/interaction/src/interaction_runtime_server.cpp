@@ -384,9 +384,11 @@ HttpResponse SanitizeJsonChatResponse(HttpResponse response, bool machine_contra
     auto& first_choice = payload.at("choices").at(0);
     if (first_choice.contains("message") && first_choice.at("message").is_object()) {
       auto& message = first_choice.at("message");
-      message["content"] = post_processor.ExtractInteractionText(
-          nlohmann::json{{"choices", nlohmann::json::array({first_choice})}});
-      response.body = payload.dump();
+      if (message.contains("content") && !message.at("content").is_null()) {
+        message["content"] = post_processor.ExtractInteractionText(
+            nlohmann::json{{"choices", nlohmann::json::array({first_choice})}});
+        response.body = payload.dump();
+      }
       return response;
     }
     if (first_choice.contains("text") && first_choice.at("text").is_string()) {

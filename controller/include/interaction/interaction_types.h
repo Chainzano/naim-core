@@ -113,6 +113,7 @@ struct StreamedInteractionSegmentResult {
   InteractionSegmentSummary summary;
   std::string model;
   std::string cleaned_text;
+  nlohmann::json assistant_message = nlohmann::json::object();
   bool context_compression_enabled = false;
   std::string context_compression_status = "none";
   int dialog_estimate_before = 0;
@@ -126,6 +127,7 @@ struct InteractionSessionResult {
   std::string session_id;
   std::string model;
   std::string content;
+  nlohmann::json assistant_message = nlohmann::json::object();
   std::vector<InteractionSegmentSummary> segments;
   int total_prompt_tokens = 0;
   int total_completion_tokens = 0;

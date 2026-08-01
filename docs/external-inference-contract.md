@@ -50,6 +50,9 @@ Supported fields for chat requests:
 - `session_id`
 - `skill_ids`
 - `auto_skills`
+- `response_format`
+- `tools`
+- `tool_choice`
 
 Controller-owned normalization:
 
@@ -69,12 +72,14 @@ Ignored or normalized internally:
 
 Explicitly unsupported and rejected:
 
-- `tools`
-- `tool_choice`
 - `functions`
 - `function_call`
-- unsupported `response_format` variants, including tool/schema/function-oriented modes not
-  guaranteed by `naim-node`
+- unsupported `response_format` variants
+
+`tools` accepts OpenAI-compatible function definitions. `tool_choice` accepts `none`, `auto`,
+`required`, or a named function choice. A tool-call response preserves `message.tool_calls`, a
+nullable `message.content`, and `finish_reason=tool_calls`. The controller does not start a text
+continuation after a tool call.
 
 ## Status Contract
 
@@ -179,6 +184,10 @@ When Skills are active for a request, `session_started`, `session_complete`, and
 terminal events also include `applied_skills[]`, `auto_applied_skills[]`,
 `skill_resolution_mode`, and `skills_session_id`.
 
+A text `delta` event carries visible text in `delta`. A tool-call `delta` event carries the
+OpenAI-compatible tool-call fragments in `tool_calls` and an empty text `delta`. The terminal
+`complete` event carries the assembled assistant `message`.
+
 Terminal semantics:
 
 - exactly one terminal session event per request
@@ -223,11 +232,7 @@ Behavior:
   formatting from corrupting JSON strings or decimal numbers before validation
 - malformed structured output returns `422 structured_output_malformed`
 
-This phase does not provide:
-
-- tool calling
-- function calling
-- arbitrary JSON schema enforcement
+Legacy `functions` and `function_call` fields are not supported. Use `tools` and `tool_choice`.
 
 ## Skills Contract
 
