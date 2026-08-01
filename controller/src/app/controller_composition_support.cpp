@@ -20,11 +20,14 @@ bool ObservationBlocksPlaneDeletion(const naim::HostObservation &observation,
   if (!ObservationMatchesPlane(observation, plane_name)) {
     return false;
   }
-  if (observation.status != naim::HostObservationStatus::Idle) {
+  const bool settled =
+      observation.status == naim::HostObservationStatus::Idle ||
+      observation.status == naim::HostObservationStatus::Applied;
+  if (!settled) {
     return true;
   }
   if (observation.observed_state_json.empty()) {
-    return false;
+    return observation.status != naim::HostObservationStatus::Idle;
   }
   try {
     const auto observed_state =
