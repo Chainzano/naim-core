@@ -552,6 +552,7 @@ add_library(
   common/src/state/disk_runtime_repository.cpp
   common/src/state/event_repository.cpp
   common/src/state/interaction_repository.cpp
+  common/src/state/interaction_direct_proxy_secret.cpp
   common/src/state/model_library_repository.cpp
   common/src/state/model_training_repository.cpp
   common/src/state/node_availability_repository.cpp

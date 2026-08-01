@@ -737,6 +737,10 @@ public:
   void UpsertControllerSetting(const std::string &setting_key,
                                const std::string &setting_value);
   bool DeleteControllerSetting(const std::string &setting_key);
+  std::string LoadOrCreateInteractionDirectProxyToken(
+      const std::string &plane_name);
+  std::string RotateInteractionDirectProxyToken(
+      const std::string &plane_name);
   bool DeleteModelLibraryDownloadJob(const std::string &job_id);
   bool DeleteModelTrainingJob(const std::string &job_id);
   bool UpdatePlaneState(const std::string &plane_name,

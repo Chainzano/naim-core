@@ -10,6 +10,8 @@
 
 #include "app/hostd_reporting_support.h"
 #include "naim/runtime/runtime_status.h"
+#include "naim/state/interaction_direct_proxy_secret.h"
+#include "naim/state/state_json.h"
 
 namespace {
 
@@ -215,6 +217,25 @@ int hostd_reporting_support_tests() {
     fs::remove_all(temp_root, cleanup_error);
     fs::create_directories(temp_root);
 
+    naim::DesiredState local_state;
+    local_state.plane_name = "secret-plane";
+    naim::NodeInventory node;
+    node.name = "node-a";
+    local_state.nodes.push_back(node);
+    naim::InstanceSpec interaction;
+    interaction.name = "interaction-secret-plane";
+    interaction.role = naim::InstanceRole::Interaction;
+    interaction.plane_name = local_state.plane_name;
+    interaction.node_name = node.name;
+    interaction.environment["NAIM_INTERACTION_DIRECT_PROXY_TOKEN"] =
+        "runtime-only-secret";
+    local_state.instances.push_back(interaction);
+    const naim::hostd::HostdLocalStatePathSupport path_support;
+    const naim::hostd::HostdLocalStateRepository local_state_repository(
+        path_support);
+    local_state_repository.SaveLocalAppliedState(
+        temp_root.string(), node.name, local_state, local_state.plane_name);
+
     const auto observation = support.BuildObservedStateSnapshot(
       "node-a",
       temp_root.string(),
@@ -229,6 +250,11 @@ int hostd_reporting_support_tests() {
     Expect(
       observation.status_message == "stable",
       "observation should keep status message");
+    const auto reported_state =
+      naim::DeserializeDesiredStateJson(observation.observed_state_json);
+    Expect(
+      !naim::FindInteractionDirectProxyToken(reported_state).has_value(),
+      "observation must not report the interaction proxy secret");
     Expect(
       !observation.disk_telemetry_json.empty(),
       "observation should include disk telemetry payload");

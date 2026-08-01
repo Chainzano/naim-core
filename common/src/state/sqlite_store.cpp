@@ -1,11 +1,13 @@
 #include "naim/state/sqlite_store.h"
 #include "naim/state/assignment_repository.h"
 #include "naim/state/auth_repository.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/controller_settings_repository.h"
 #include "naim/state/desired_state_repository.h"
 #include "naim/state/desired_state_sqlite_codec.h"
 #include "naim/state/disk_runtime_repository.h"
 #include "naim/state/event_repository.h"
+#include "naim/state/interaction_direct_proxy_secret.h"
 #include "naim/state/interaction_repository.h"
 #include "naim/state/model_library_repository.h"
 #include "naim/state/model_training_repository.h"
@@ -20,6 +22,7 @@
 #include "naim/state/sqlite_store_support.h"
 #include "naim/state/state_json.h"
 
+#include <algorithm>
 #include <array>
 #include <filesystem>
 #include <map>
@@ -28,6 +31,7 @@
 #include <string>
 #include <utility>
 
+#include <nlohmann/json.hpp>
 #include <sqlite3.h>
 
 namespace naim {
@@ -768,6 +772,57 @@ CREATE TABLE IF NOT EXISTS scheduler_node_runtime (
 );
 )SQL";
 
+std::string InteractionDirectProxyTokenSettingKey(
+    const std::string &plane_name) {
+  return "interaction_direct_proxy_token:" + plane_name;
+}
+
+std::string NewInteractionDirectProxyToken() {
+  return ComputeSha256Hex(RandomTokenBase64(48));
+}
+
+DesiredState WithoutInteractionDirectProxyToken(DesiredState state) {
+  RemoveInteractionDirectProxyToken(&state);
+  return state;
+}
+
+std::vector<HostAssignment> WithInteractionDirectProxyTokens(
+    ControllerStore *store,
+    const std::vector<HostAssignment> &assignments) {
+  std::vector<HostAssignment> result = assignments;
+  for (auto &assignment : result) {
+    if (assignment.assignment_type != "apply-node-state" ||
+        assignment.desired_state_json.empty()) {
+      continue;
+    }
+    const auto payload = nlohmann::json::parse(
+        assignment.desired_state_json, nullptr, false);
+    if (!payload.is_object() || !payload.contains("plane_name") ||
+        !payload.contains("instances")) {
+      continue;
+    }
+    DesiredState state =
+        DeserializeDesiredStateJson(assignment.desired_state_json);
+    const bool has_interaction = std::any_of(
+        state.instances.begin(),
+        state.instances.end(),
+        [](const InstanceSpec &instance) {
+          return instance.role == InstanceRole::Interaction;
+        });
+    if (!has_interaction) {
+      continue;
+    }
+    const std::string token =
+        store->LoadOrCreateInteractionDirectProxyToken(
+            state.plane_name.empty() ? assignment.plane_name
+                                     : state.plane_name);
+    if (SetInteractionDirectProxyToken(&state, token)) {
+      assignment.desired_state_json = SerializeDesiredStateJson(state);
+    }
+  }
+  return result;
+}
+
 } // namespace
 
 ControllerStore::ControllerStore(std::string db_path)
@@ -817,8 +872,9 @@ void ControllerStore::ReplaceDesiredState(const DesiredState &state,
 void ControllerStore::ReplaceDesiredState(const DesiredState &state,
                                           int generation,
                                           int rebalance_iteration) {
+  const DesiredState stored_state = WithoutInteractionDirectProxyToken(state);
   DesiredStateRepository(AsSqlite(db_))
-      .ReplaceDesiredState(state, generation, rebalance_iteration);
+      .ReplaceDesiredState(stored_state, generation, rebalance_iteration);
 }
 
 void ControllerStore::ReplaceDesiredState(const DesiredState &state) {
@@ -826,16 +882,29 @@ void ControllerStore::ReplaceDesiredState(const DesiredState &state) {
 }
 
 std::optional<DesiredState> ControllerStore::LoadDesiredState() const {
-  return DesiredStateRepository(AsSqlite(db_)).LoadDesiredState();
+  auto state = DesiredStateRepository(AsSqlite(db_)).LoadDesiredState();
+  if (state.has_value()) {
+    RemoveInteractionDirectProxyToken(&*state);
+  }
+  return state;
 }
 
 std::optional<DesiredState>
 ControllerStore::LoadDesiredState(const std::string &plane_name) const {
-  return DesiredStateRepository(AsSqlite(db_)).LoadDesiredState(plane_name);
+  auto state =
+      DesiredStateRepository(AsSqlite(db_)).LoadDesiredState(plane_name);
+  if (state.has_value()) {
+    RemoveInteractionDirectProxyToken(&*state);
+  }
+  return state;
 }
 
 std::vector<DesiredState> ControllerStore::LoadDesiredStates() const {
-  return DesiredStateRepository(AsSqlite(db_)).LoadDesiredStates();
+  auto states = DesiredStateRepository(AsSqlite(db_)).LoadDesiredStates();
+  for (auto &state : states) {
+    RemoveInteractionDirectProxyToken(&state);
+  }
+  return states;
 }
 
 std::optional<int> ControllerStore::LoadDesiredGeneration() const {
@@ -1632,6 +1701,41 @@ bool ControllerStore::DeleteControllerSetting(const std::string &setting_key) {
   return ControllerSettingsRepository(AsSqlite(db_)).DeleteSetting(setting_key);
 }
 
+std::string ControllerStore::LoadOrCreateInteractionDirectProxyToken(
+    const std::string &plane_name) {
+  if (plane_name.empty()) {
+    throw std::invalid_argument("interaction proxy token requires a plane name");
+  }
+  const std::string setting_key =
+      InteractionDirectProxyTokenSettingKey(plane_name);
+  Exec(AsSqlite(db_), "BEGIN IMMEDIATE TRANSACTION;");
+  try {
+    auto token = ControllerSettingsRepository(AsSqlite(db_))
+                     .LoadSetting(setting_key);
+    if (!token.has_value() || token->empty()) {
+      token = NewInteractionDirectProxyToken();
+      ControllerSettingsRepository(AsSqlite(db_))
+          .UpsertSetting(setting_key, *token);
+    }
+    Exec(AsSqlite(db_), "COMMIT;");
+    return *token;
+  } catch (...) {
+    Exec(AsSqlite(db_), "ROLLBACK;");
+    throw;
+  }
+}
+
+std::string ControllerStore::RotateInteractionDirectProxyToken(
+    const std::string &plane_name) {
+  if (plane_name.empty()) {
+    throw std::invalid_argument("interaction proxy token requires a plane name");
+  }
+  const std::string token = NewInteractionDirectProxyToken();
+  UpsertControllerSetting(
+      InteractionDirectProxyTokenSettingKey(plane_name), token);
+  return token;
+}
+
 bool ControllerStore::DeleteModelLibraryDownloadJob(const std::string &job_id) {
   return ModelLibraryRepository(AsSqlite(db_))
       .DeleteModelLibraryDownloadJob(job_id);
@@ -1660,6 +1764,7 @@ bool ControllerStore::UpdatePlaneArtifactsRoot(
 
 void ControllerStore::DeletePlane(const std::string &plane_name) {
   PlaneRepository(AsSqlite(db_)).DeletePlane(plane_name);
+  DeleteControllerSetting(InteractionDirectProxyTokenSettingKey(plane_name));
 }
 
 int ControllerStore::SupersedeHostAssignmentsForPlane(
@@ -1815,14 +1920,17 @@ std::vector<SchedulerNodeRuntime> ControllerStore::LoadSchedulerNodeRuntimes(
 
 void ControllerStore::ReplaceHostAssignments(
     const std::vector<HostAssignment> &assignments) {
-  AssignmentRepository(AsSqlite(db_)).ReplaceHostAssignments(assignments);
+  AssignmentRepository(AsSqlite(db_)).ReplaceHostAssignments(
+      WithInteractionDirectProxyTokens(this, assignments));
 }
 
 void ControllerStore::EnqueueHostAssignments(
     const std::vector<HostAssignment> &assignments,
     const std::string &supersede_reason) {
   AssignmentRepository(AsSqlite(db_))
-      .EnqueueHostAssignments(assignments, supersede_reason);
+      .EnqueueHostAssignments(
+          WithInteractionDirectProxyTokens(this, assignments),
+          supersede_reason);
 }
 
 std::optional<HostAssignment>
