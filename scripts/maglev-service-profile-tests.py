@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import pathlib
+import sys
+import tempfile
+
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts" / "maglev-service-profile.py"
+SPEC = importlib.util.spec_from_file_location("maglev_service_profile", SCRIPT)
+assert SPEC and SPEC.loader
+MODULE = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = MODULE
+SPEC.loader.exec_module(MODULE)
+
+
+def inventory(gpus, disk_gib=300):
+    return {
+        "node_name": "test-node",
+        "storage_root": "/srv/naim/storage",
+        "free_disk_bytes": disk_gib * 1024**3,
+        "gpus": gpus,
+    }
+
+
+def gpu(index, total, free=None, name="NVIDIA Test GPU", compute="10.0"):
+    return {
+        "index": str(index),
+        "name": name,
+        "total_mib": total * 1024,
+        "free_mib": (free if free is not None else total) * 1024,
+        "compute_capability": compute,
+    }
+
+
+def template():
+    return json.loads(
+        (ROOT / "config" / "v2-maglev-service-gpu01" / "desired-state.v2.json").read_text()
+    )
+
+
+def expect_error(payload, text, voice=True):
+    try:
+        MODULE.render_profile(template(), payload, voice)
+    except MODULE.ProfileError as error:
+        assert text in str(error), error
+        return
+    raise AssertionError("expected ProfileError")
+
+
+def main():
+    single = MODULE.render_profile(
+        template(),
+        inventory([gpu(0, 128)]),
+        True,
+    )
+    assert single["runtime"]["tensor_parallel_size"] == 1
+    assert single["runtime"]["workers"] == 1
+    assert len(single["worker"]["assignments"]) == 1
+    assert single["runtime"]["max_model_len"] == 32768
+    assert single["features"]["voice_maker"]["enabled"] is True
+    assert single["features"]["voice_listener"]["model"]["source"]["path"].startswith(
+        "/srv/naim/storage/"
+    )
+    assert single["features"]["voice_maker"]["model"]["source"]["path"] == (
+        "/srv/naim/storage/tts/k2-fsa/OmniVoice"
+    )
+    assert "revision" not in single["model"]["source"]
+
+    dual = MODULE.render_profile(
+        template(),
+        inventory([gpu(0, 96), gpu(1, 96)]),
+        True,
+    )
+    assert dual["runtime"]["tensor_parallel_size"] == 1
+    assert dual["runtime"]["workers"] == 1
+    assert len(dual["worker"]["assignments"]) == 1
+    assert dual["worker"]["assignments"][0]["gpu_device"] in {"0", "1"}
+
+    text_only = MODULE.render_profile(
+        template(),
+        inventory([gpu(0, 64)]),
+        False,
+    )
+    assert text_only["features"]["voice_listener"]["enabled"] is False
+    assert text_only["runtime"]["tensor_parallel_size"] == 1
+    assert text_only["runtime"]["workers"] == 1
+
+    four = MODULE.render_profile(
+        template(),
+        inventory([gpu(index, 40) for index in range(4)]),
+        False,
+    )
+    assert four["runtime"]["tensor_parallel_size"] == 4
+
+    expect_error(inventory([gpu(0, 48)]), "do not fit", voice=True)
+    expect_error(inventory([gpu(0, 128)], disk_gib=100), "160 GiB")
+    expect_error(
+        inventory([gpu(0, 48, name="A"), gpu(1, 48, name="B")]),
+        "do not fit",
+        voice=False,
+    )
+
+    with tempfile.TemporaryDirectory() as directory:
+        output = pathlib.Path(directory) / "state.json"
+        output.write_text(json.dumps(single))
+        assert json.loads(output.read_text())["plane_name"] == "maglev-service"
+
+    print("maglev-service profile tests passed")
+
+
+if __name__ == "__main__":
+    main()
