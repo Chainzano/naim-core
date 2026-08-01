@@ -5,6 +5,8 @@ import json
 import math
 import os
 import re
+import shutil
+import subprocess
 import threading
 import time
 import wave
@@ -171,6 +173,122 @@ def _fake_audio(text):
         0.15 * math.sin(2.0 * math.pi * freq * index / sample_rate)
         for index in range(count)
     ], sample_rate
+
+
+_VISEME_TARGETS = {
+    "rest": {"mouthWidth": -1.0, "mouthForm": 0.25213677, "mouthOpen": 0.5104166},
+    "closed": {"mouthWidth": -0.8, "mouthForm": 0.20, "mouthOpen": 0.05},
+    "open": {"mouthWidth": -0.1, "mouthForm": 0.55, "mouthOpen": 0.80},
+    "wide": {"mouthWidth": 0.55, "mouthForm": 0.65, "mouthOpen": 0.45},
+    "round": {"mouthWidth": -0.55, "mouthForm": 0.25, "mouthOpen": 0.50},
+    "teeth": {"mouthWidth": 0.25, "mouthForm": 0.60, "mouthOpen": 0.25},
+    "narrow": {"mouthWidth": 0.0, "mouthForm": 0.45, "mouthOpen": 0.30},
+}
+_MAX_VISEME_CUES = 256
+
+
+def _viseme_language(payload, text):
+    language = str(payload.get("language") or DEFAULT_LANGUAGE or "auto").lower()
+    if language.startswith("ru") or re.search(r"[А-Яа-яЁё]", text):
+        return "ru"
+    if language.startswith("en"):
+        return "en"
+    return "en"
+
+
+def _phoneme_text(text, language):
+    executable = shutil.which("espeak-ng")
+    if executable:
+        try:
+            result = subprocess.run(
+                [executable, "-q", "--ipa=3", "-v", language, "--stdin"],
+                check=True,
+                capture_output=True,
+                input=text,
+                text=True,
+                timeout=2,
+            )
+            value = result.stdout.strip()
+            if value:
+                return value
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return text.lower()
+
+
+def _viseme_for_symbol(symbol):
+    if symbol.isspace() or symbol in ".,!?;:—-…":
+        return "rest"
+    lowered = symbol.lower()
+    if lowered in "pbmпбм":
+        return "closed"
+    if lowered in "fvфв":
+        return "teeth"
+    if lowered in "aɑɐæɒʌаыяэ":
+        return "open"
+    if lowered in "iɪeɛjийеэ":
+        return "wide"
+    if lowered in "oɔuʊwоую":
+        return "round"
+    return "narrow"
+
+
+def _sample_count(samples):
+    if hasattr(samples, "numel"):
+        return int(samples.numel())
+    return len(samples)
+
+
+def _viseme_timeline(payload, text, samples, sample_rate, offset_ms=0):
+    duration_ms = max(1, int(round(_sample_count(samples) * 1000.0 / max(1, sample_rate))))
+    phonemes = _phoneme_text(text, _viseme_language(payload, text))
+    symbols = [symbol for symbol in phonemes if not symbol.isspace() or symbol == " "]
+    if not symbols:
+        symbols = [" "]
+    weights = []
+    for symbol in symbols:
+        viseme = _viseme_for_symbol(symbol)
+        weights.append(0.45 if viseme == "rest" else (1.7 if viseme in ("open", "wide", "round") else 1.0))
+    total_weight = max(0.001, sum(weights))
+    cues = []
+    cursor = 0.0
+    for symbol, weight in zip(symbols, weights):
+        start_ms = int(round(cursor * duration_ms / total_weight))
+        cursor += weight
+        end_ms = int(round(cursor * duration_ms / total_weight))
+        viseme = _viseme_for_symbol(symbol)
+        if cues and cues[-1]["viseme"] == viseme:
+            cues[-1]["durationMs"] = max(1, end_ms - cues[-1]["timeMs"])
+            continue
+        if cues and start_ms <= cues[-1]["timeMs"]:
+            cues[-1]["durationMs"] = max(1, end_ms - cues[-1]["timeMs"])
+            continue
+        cue = {
+            "timeMs": start_ms,
+            "durationMs": max(1, end_ms - start_ms),
+            "viseme": viseme,
+        }
+        cue.update(_VISEME_TARGETS[viseme])
+        cues.append(cue)
+    if len(cues) > _MAX_VISEME_CUES:
+        compacted = []
+        for index in range(_MAX_VISEME_CUES):
+            first_index = index * len(cues) // _MAX_VISEME_CUES
+            last_index = max(
+                first_index,
+                (index + 1) * len(cues) // _MAX_VISEME_CUES - 1,
+            )
+            cue = dict(cues[first_index])
+            end_ms = cues[last_index]["timeMs"] + cues[last_index]["durationMs"]
+            cue["durationMs"] = max(1, end_ms - cue["timeMs"])
+            compacted.append(cue)
+        cues = compacted
+    return {
+        "schema": "maglev.voice.viseme.v1",
+        "offsetMs": int(offset_ms),
+        "durationMs": duration_ms,
+        "cues": cues,
+    }
 
 
 def _text_chunks(text, target_chars=220):
@@ -582,6 +700,7 @@ def _synthesize(payload):
         "sample_rate": sample_rate,
         "channels": 1,
         "audio": _audio_payload(audio, sample_rate, output_format),
+        "visemeTimeline": _viseme_timeline(payload, text, samples, sample_rate),
         "metrics": {
             "duration_ms": duration_ms,
             "input_chars": len(text),
@@ -604,9 +723,13 @@ def _stream_synthesize(handler, payload):
     handler.send_header("X-Accel-Buffering", "no")
     handler.end_headers()
     count = 0
+    audio_offset_ms = 0
     try:
         for index, chunk_text, samples, sample_rate, chunk_ms in _iter_synthesize_chunks(payload, text):
             audio = _audio_bytes_for_format(samples, sample_rate, output_format)
+            viseme_timeline = _viseme_timeline(
+                payload, chunk_text, samples, sample_rate, audio_offset_ms
+            )
             handler.wfile.write(
                 _json_line(
                     {
@@ -618,6 +741,7 @@ def _stream_synthesize(handler, payload):
                         "chunkIndex": index,
                         "text": chunk_text,
                         "audio": _audio_payload(audio, sample_rate, output_format),
+                        "visemeTimeline": viseme_timeline,
                         "metrics": {
                             "duration_ms": chunk_ms,
                             "input_chars": len(chunk_text),
@@ -628,12 +752,14 @@ def _stream_synthesize(handler, payload):
             )
             handler.wfile.flush()
             count += 1
+            audio_offset_ms += viseme_timeline["durationMs"]
         handler.wfile.write(
             _json_line(
                 {
                     "status": "ok",
                     "type": "done",
                     "chunks": count,
+                    "audioDurationMs": audio_offset_ms,
                     "metrics": {
                         "duration_ms": int((time.monotonic() - started) * 1000),
                         "input_chars": len(text),

@@ -7,7 +7,7 @@
       {
         "id": "maglev.avatar.midori.capabilities.v1",
         "key": "blocks:maglev.avatar.midori.capabilities.v1",
-        "updated_at": 1785338695709,
+        "updated_at": 1785578802932,
         "payload": {
           "block_id": "maglev.avatar.midori.capabilities.v1",
           "knowledge_id": "maglev.avatar.midori.capabilities.v1",
@@ -36,7 +36,9 @@
             {"alias": "mouth_form", "parameterId": "Mouth:: Shape", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.25213677, "modelDefault": 0.25213677, "maxVelocityPerSecond": 6.0, "runtimeLayer": "lip_sync"},
             {"alias": "mouth_open", "parameterId": "Mouth:: Shape", "component": 1, "minimum": 0.0, "maximum": 1.0, "neutral": 0.5104166, "modelDefault": 0.5104166, "maxVelocityPerSecond": 8.0, "runtimeLayer": "lip_sync"},
             {"alias": "eye_right_move", "parameterId": "Eye:: Right:: Move", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 4.0, "runtimeLayer": "gaze"},
+            {"alias": "eye_right_move_y", "parameterId": "Eye:: Right:: Move", "component": 1, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 4.0, "runtimeLayer": "gaze"},
             {"alias": "eye_left_move", "parameterId": "Eye:: Left:: Move", "component": 0, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 4.0, "runtimeLayer": "gaze"},
+            {"alias": "eye_left_move_y", "parameterId": "Eye:: Left:: Move", "component": 1, "minimum": -1.0, "maximum": 1.0, "neutral": 0.0, "maxVelocityPerSecond": 4.0, "runtimeLayer": "gaze"},
             {"alias": "blink_right", "parameterId": "Eye:: Right:: Blink", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "modelDefault": 0.0, "maxVelocityPerSecond": 12.0, "runtimeLayer": "blink"},
             {"alias": "blink_left", "parameterId": "Eye:: Left:: Blink", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "modelDefault": 0.0, "maxVelocityPerSecond": 12.0, "runtimeLayer": "blink"},
             {"alias": "arm_right", "parameterId": "Arm:: Right:: Move", "component": 0, "minimum": 0.0, "maximum": 1.0, "neutral": 0.0, "modelDefault": 0.0, "maxVelocityPerSecond": 1.5, "runtimeLayer": "semantic"},
@@ -45,7 +47,7 @@
           "runtimeProfile": {
             "recoveryMs": 300,
             "blinkIntervalMs": 4200,
-            "permittedEmotions": ["neutral", "friendly", "concerned", "cry"],
+            "permittedEmotions": ["neutral", "friendly", "happy", "excited", "thinking", "concerned", "sad", "cry", "surprised", "serious", "confused", "angry", "embarrassed", "agreeing"],
             "expressions": {
               "cry": {
                 "defaultDurationMs": 2600,
@@ -55,20 +57,20 @@
               }
             }
           },
-          "updated_at": "1785338695709"
+          "updated_at": "1785578802932"
         }
       },
       {
         "id": "maglev.avatar.motion-vocabulary.v1",
         "key": "blocks:maglev.avatar.motion-vocabulary.v1",
-        "updated_at": 1785338695709,
+        "updated_at": 1785578802932,
         "payload": {
           "block_id": "maglev.avatar.motion-vocabulary.v1",
           "knowledge_id": "maglev.avatar.motion-vocabulary.v1",
           "title": "Maglev avatar motion vocabulary",
           "type": "avatar_motion_vocabulary",
           "source": "maglev-avatar-bootstrap",
-          "body": "Use small head yaw and roll curves for acknowledgement. Use a short head pitch curve for a nod. Use one arm curve for a friendly greeting. Use body shift and tail sway only as low-amplitude support. Choose emotion only from neutral, friendly, concerned, or cry. Cry is a bounded local expression: the runtime owns its blink and mouth values, uses a subtle posture, and returns to rest over 300 ms. Do not generate blink or mouth curves for Cry. Runtime layers own blink, breath, gaze tracking, and lip synchronization. Keep semantic curves calm and return to neutral before the plan ends.",
+          "body": "Use small, calm semantic curves. Map neutral to rest, friendly to a gentle head roll and arm cue, happy to an open head and tail cue, excited to faster bounded arm and tail support, thinking to a slow head yaw and pitch, concerned to head roll and body shift, sad to lowered head and body pitch, cry to the local Cry expression, surprised to a short backward head and body cue, serious to reduced movement and a steady head, confused to alternating head yaw and roll, angry to a firm forward posture without aggressive motion, embarrassed to a small away-facing head and arm cue, and agreeing to a nod. Cry owns local blink and mouth values and returns to rest over 300 ms. Runtime layers own blink, breath, gaze tracking, viseme lip synchronization, and Cry face values. Return semantic curves to neutral before the plan ends.",
           "gestures": {
             "acknowledge": ["head_yaw", "head_roll"],
             "nod": ["head_pitch"],
@@ -76,31 +78,79 @@
             "explain": ["head_yaw", "arm_right"],
             "confirm": ["head_pitch", "arm_left"],
             "concern": ["head_roll", "body_shift"],
-            "cry": ["head_pitch", "head_roll", "body_pitch"]
+            "cry": ["head_pitch", "head_roll", "body_pitch"],
+            "happy": ["head_pitch", "arm_left", "tail_sway"],
+            "excited": ["arm_left", "arm_right", "tail_sway"],
+            "thinking": ["head_yaw", "head_pitch"],
+            "sad": ["head_pitch", "body_pitch"],
+            "surprised": ["head_pitch", "body_pitch", "arm_right"],
+            "serious": ["head_pitch", "body_shift"],
+            "confused": ["head_yaw", "head_roll"],
+            "angry": ["head_pitch", "body_pitch", "body_shift"],
+            "embarrassed": ["head_yaw", "head_pitch", "arm_left"],
+            "agreeing": ["head_pitch", "arm_left"]
           },
-          "updated_at": "1785338695709"
+          "updated_at": "1785578802932"
         }
       },
       {
         "id": "maglev.avatar.presentation-policy.v1",
         "key": "blocks:maglev.avatar.presentation-policy.v1",
-        "updated_at": 1785338695709,
+        "updated_at": 1785578802932,
         "payload": {
           "block_id": "maglev.avatar.presentation-policy.v1",
           "knowledge_id": "maglev.avatar.presentation-policy.v1",
           "title": "Maglev avatar presentation policy",
           "type": "avatar_presentation_policy",
           "source": "maglev-avatar-bootstrap",
-          "body": "Plan one bounded motion for every answer. Motion planning runs separately from answer generation and must not delay the answer by more than four seconds. The Head owns operational states. The Brain receives and selects only parameters owned by the semantic runtime layer. The Hands validate parameter ownership, ranges, timing, velocity, and apply parameter curves. Reject stale requestId or sequence values. Run one repair attempt after validation failure. Use a state-only fallback when planning, validation, asset loading, or rendering fails. Never store per-frame data or generated motion plans in Knowledge Vault.",
+          "body": "Plan one bounded motion for every answer. An avatar-capable text answer can contain up to eight hidden reaction segments. The Head removes markers before display, history, and speech and passes the ordered segments to the Brain. The Brain chooses ordered reaction cue times and semantic curves. It sets emotion to the reaction in the first cue. Motion planning runs separately from answer generation and must not delay the answer by more than four seconds. The Hands validate reaction order, parameter ownership, ranges, timing, and velocity. Reject stale requestId or sequence values. Run one repair attempt after validation failure. Use a state-only fallback when planning, validation, asset loading, or rendering fails. Never store per-frame data or generated motion plans in Knowledge Vault.",
           "limits": {
             "plannerTimeoutMs": 4000,
-            "plannerMaxTokens": 256,
+            "plannerMaxTokens": 384,
             "repairAttempts": 1,
             "maxDurationMs": 12000,
             "maxCurves": 24,
-            "maxKeyframesPerCurve": 32
+            "maxKeyframesPerCurve": 32,
+            "maxReactionCues": 8
           },
-          "updated_at": "1785338695709"
+          "updated_at": "1785578802932"
+        }
+      },
+      {
+        "id": "maglev.avatar.reactive-text-examples.v1",
+        "key": "blocks:maglev.avatar.reactive-text-examples.v1",
+        "updated_at": 1785578802932,
+        "payload": {
+          "block_id": "maglev.avatar.reactive-text-examples.v1",
+          "knowledge_id": "maglev.avatar.reactive-text-examples.v1",
+          "title": "Maglev reactive text examples",
+          "type": "avatar_reactive_text_examples",
+          "source": "maglev-avatar-bootstrap",
+          "body": "Start an avatar-capable answer with [reaction]. Add a new marker only when the intended reaction changes. Use no more than eight segments. Markers are internal and are removed before display, history, and speech. Use only neutral, friendly, happy, excited, thinking, concerned, sad, cry, surprised, serious, confused, angry, embarrassed, or agreeing. Use friendly, not the misspelling firendly.",
+          "allowed_reactions": ["neutral", "friendly", "happy", "excited", "thinking", "concerned", "sad", "cry", "surprised", "serious", "confused", "angry", "embarrassed", "agreeing"],
+          "max_segments": 8,
+          "examples": [
+            {
+              "language": "ru",
+              "tagged": "[friendly] Здравствуй!",
+              "visible": "Здравствуй!",
+              "reactions": ["friendly"]
+            },
+            {
+              "language": "ru",
+              "tagged": "[friendly] Здравствуй! [thinking] Я проверю данные. [serious] Есть один важный момент.",
+              "visible": "Здравствуй! Я проверю данные. Есть один важный момент.",
+              "reactions": ["friendly", "thinking", "serious"]
+            },
+            {
+              "language": "en",
+              "tagged": "[friendly] Hello! [thinking] I will check the data. [serious] There is one important point.",
+              "visible": "Hello! I will check the data. There is one important point.",
+              "reactions": ["friendly", "thinking", "serious"]
+            }
+          ],
+          "related_blocks": ["maglev.avatar.midori.capabilities.v1", "maglev.avatar.motion-vocabulary.v1", "maglev.avatar.presentation-policy.v1"],
+          "updated_at": "1785578802932"
         }
       }
     ],
