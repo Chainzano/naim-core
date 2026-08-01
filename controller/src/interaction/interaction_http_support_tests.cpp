@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "interaction/interaction_http_support.h"
 #include "interaction/interaction_service.h"
@@ -227,6 +229,7 @@ void TestStreamSegmentMergesToolCallDeltas() {
         stream.initial_body =
             "data: {\"model\":\"qwen\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\"}}]}}]}\n\n"
             "data: {\"model\":\"qwen\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Kyiv\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n"
+            "data: {\"model\":\"qwen\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}\n\n"
             "data: [DONE]\n\n";
         stream.read_next_chunk = [] { return std::string{}; };
         stream.close = [] {};
@@ -262,10 +265,62 @@ void TestStreamSegmentMergesToolCallDeltas() {
   Expect(tool_delta_count == 2, "stream should emit both tool-call deltas");
   Expect(result.summary.finish_reason == "tool_calls", "stream should preserve tool finish reason");
   Expect(
+      result.summary.total_tokens == 15,
+      "stream should preserve terminal usage from an empty-choice chunk");
+  Expect(
       result.assistant_message.at("tool_calls").at(0).at("function").at("arguments").get<std::string>() ==
           "{\"city\":\"Kyiv\"}",
       "stream should merge tool-call argument fragments");
   std::cout << "ok: interaction-stream-merges-tool-call-deltas" << '\n';
+}
+
+void TestStreamSessionDoesNotCompareFirstSegmentWithItself() {
+  const naim::controller::InteractionStreamSessionExecutor executor(
+      [](const auto&, int) { return false; },
+      [](const auto&, const auto&) { return true; },
+      [](const auto&, const auto&, const auto&, bool, int) {
+        return nlohmann::json::object();
+      });
+  naim::controller::InteractionRequestContext context;
+  context.payload = nlohmann::json{
+      {"messages", nlohmann::json::array()},
+  };
+  naim::controller::ResolvedInteractionPolicy policy;
+  int segment_count = 0;
+  std::vector<std::string> event_names;
+  const auto result = executor.Execute(
+      "req-stream",
+      "session-stream",
+      "tool-plane",
+      BuildToolTestResolution(),
+      context,
+      policy,
+      [&](const auto&, int) {
+        ++segment_count;
+        naim::controller::StreamedInteractionSegmentResult segment;
+        segment.model = "qwen";
+        segment.cleaned_text = "STREAM-OK";
+        segment.assistant_message = {
+            {"role", "assistant"}, {"content", "STREAM-OK"}};
+        segment.summary.text = "STREAM-OK";
+        segment.summary.finish_reason = "stop";
+        return segment;
+      },
+      [&](const std::string& event_name, const auto&) {
+        event_names.push_back(event_name);
+        return true;
+      },
+      [] { return true; });
+  Expect(segment_count == 1, "natural stream completion should use one segment");
+  Expect(
+      result.stop_reason == "natural_stop",
+      "first stream segment must not be classified as a duplicate continuation");
+  Expect(result.segments.size() == 1, "first stream segment should be retained");
+  Expect(
+      std::find(event_names.begin(), event_names.end(), "segment_complete") !=
+          event_names.end(),
+      "first stream segment should emit segment_complete");
+  std::cout << "ok: interaction-stream-first-segment-is-not-duplicate" << '\n';
 }
 
 }  // namespace
@@ -278,5 +333,6 @@ int interaction_http_support_tests() {
   TestInteractionStreamErrorPreservesSafeDetails();
   TestSessionPreservesToolCallResponse();
   TestStreamSegmentMergesToolCallDeltas();
+  TestStreamSessionDoesNotCompareFirstSegmentWithItself();
   return 0;
 }
