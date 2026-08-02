@@ -418,6 +418,7 @@ describe("planeV2Form SkillsFactory mapping", () => {
     const desiredState = buildDesiredStateV2FromForm(form);
     expect(desiredState.features.voice_maker).toEqual({
       enabled: true,
+      prewarm: true,
       language: "auto",
       voice_mode: "design",
       instruct: "female, moderate pitch",
@@ -455,6 +456,7 @@ describe("planeV2Form SkillsFactory mapping", () => {
 
     const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
     expect(reparsed.voiceMakerEnabled).toBe(true);
+    expect(reparsed.voiceMakerPrewarm).toBe(true);
     expect(reparsed.voiceMakerModelPath).toBe("/models/tts/omnivoice-neutral");
     expect(reparsed.voiceMakerModelMountPath).toBe("/models/omnivoice");
   });

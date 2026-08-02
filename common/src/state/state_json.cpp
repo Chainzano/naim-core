@@ -211,6 +211,7 @@ json ToJson(const VoiceMakerFeatureSpec& voice_maker) {
   };
   json result = {
       {"enabled", voice_maker.enabled},
+      {"prewarm", voice_maker.prewarm},
       {"language", voice_maker.language},
       {"voice_mode", voice_maker.voice_mode},
       {"instruct", voice_maker.instruct},
@@ -486,6 +487,7 @@ DesiredState DesiredStateFromJson(const json& value) {
       VoiceMakerFeatureSpec voice_maker;
       const auto& voice_maker_json = features.at("voice_maker");
       voice_maker.enabled = voice_maker_json.value("enabled", voice_maker.enabled);
+      voice_maker.prewarm = voice_maker_json.value("prewarm", voice_maker.prewarm);
       voice_maker.language = voice_maker_json.value("language", voice_maker.language);
       voice_maker.voice_mode = voice_maker_json.value("voice_mode", voice_maker.voice_mode);
       voice_maker.instruct = voice_maker_json.value("instruct", voice_maker.instruct);

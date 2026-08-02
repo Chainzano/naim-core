@@ -15,9 +15,10 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 SERVER_PATH = REPO_ROOT / "runtime" / "voice-maker" / "server.py"
 
 
-def load_server(model_path):
+def load_server(model_path, *, fake=False, prewarm=True):
     os.environ["OMNIVOICE_MODEL_PATH"] = str(model_path)
-    os.environ["NAIM_VOICE_MAKER_FAKE"] = "0"
+    os.environ["NAIM_VOICE_MAKER_FAKE"] = "1" if fake else "0"
+    os.environ["NAIM_VOICE_MAKER_PREWARM"] = "1" if prewarm else "0"
     spec = importlib.util.spec_from_file_location("voice_maker_server_under_test", SERVER_PATH)
     module = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
@@ -34,6 +35,63 @@ def read_json(url):
 
 
 class VoiceMakerServerTests(unittest.TestCase):
+    def test_prewarm_sets_loaded_readiness_state(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server_module = load_server(pathlib.Path(temp), fake=True, prewarm=True)
+
+            server_module._run_prewarm()
+
+            self.assertEqual(server_module._warmup_state, "ready")
+            self.assertIsNone(server_module._warmup_error)
+            self.assertIsNotNone(server_module._warmup_duration_ms)
+
+    def test_disabled_prewarm_is_ready_without_warmup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            model_dir = pathlib.Path(temp) / "omnivoice"
+            model_dir.mkdir()
+            (model_dir / "model.safetensors").write_bytes(b"test")
+            server_module = load_server(model_dir, prewarm=False)
+            server_module._probe_required_device = lambda: "cuda"
+
+            ready, detail, device = server_module._readiness_probe(load_model=False)
+
+            self.assertTrue(ready)
+            self.assertEqual(detail, "")
+            self.assertEqual(device, "cuda")
+
+    def test_stream_emits_ordered_audio_and_done_events(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server_module = load_server(pathlib.Path(temp), fake=True, prewarm=False)
+
+            class StreamHandler:
+                def __init__(self):
+                    self.wfile = io.BytesIO()
+
+                def send_response(self, status):
+                    self.status = status
+
+                def send_header(self, _name, _value):
+                    pass
+
+                def end_headers(self):
+                    pass
+
+            handler = StreamHandler()
+            server_module._stream_synthesize(
+                handler,
+                {"text": "One complete sentence for the streaming contract.", "format": "pcm_s16le"},
+            )
+
+            events = [json.loads(line) for line in handler.wfile.getvalue().splitlines()]
+            audio = [event for event in events if event["type"] == "audio"]
+            self.assertEqual(handler.status, 200)
+            self.assertGreater(len(audio), 0)
+            self.assertEqual([event["chunkIndex"] for event in audio], list(range(len(audio))))
+            self.assertTrue(all(event["format"] == "pcm_s16le" for event in audio))
+            self.assertTrue(all(event["sample_rate"] == 24000 for event in audio))
+            self.assertEqual(events[-1]["type"], "done")
+            self.assertEqual(events[-1]["chunks"], len(audio))
+
     def test_request_validation_does_not_poison_runtime_readiness(self):
         with tempfile.TemporaryDirectory() as temp:
             server_module = load_server(pathlib.Path(temp) / "missing-omnivoice")

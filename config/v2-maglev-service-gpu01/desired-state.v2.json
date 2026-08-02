@@ -180,6 +180,7 @@
     },
     "voice_maker": {
       "enabled": true,
+      "prewarm": true,
       "language": "auto",
       "voice_mode": "design",
       "instruct": "female, moderate pitch",

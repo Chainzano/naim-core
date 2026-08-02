@@ -26,6 +26,7 @@ DEFAULT_STREAM_MIN_CHUNK_CHARS = int(os.environ.get("OMNIVOICE_STREAM_MIN_CHUNK_
 REQUIRED_DEVICE = os.environ.get("NAIM_VOICE_MAKER_REQUIRED_DEVICE", "gpu").lower()
 TORCH_DTYPE = os.environ.get("NAIM_VOICE_MAKER_TORCH_DTYPE", "auto").lower()
 FAKE_MODE = os.environ.get("NAIM_VOICE_MAKER_FAKE", "0") == "1"
+PREWARM = os.environ.get("NAIM_VOICE_MAKER_PREWARM", "1") != "0"
 STATUS_PATH = os.environ.get(
     "NAIM_VOICE_MAKER_RUNTIME_STATUS_PATH",
     "/tmp/naim-voice-maker-runtime-status.json",
@@ -38,6 +39,10 @@ _model_dtype = None
 _model_dtype_override = None
 _model_lock = threading.RLock()
 _generation_lock = threading.Lock()
+_warmup_lock = threading.Lock()
+_warmup_state = "disabled" if not PREWARM else "pending"
+_warmup_duration_ms = None
+_warmup_error = None
 
 
 def _model_artifact_present(model_path):
@@ -52,6 +57,8 @@ def _readiness_probe(load_model=False):
     detail = ""
     device = _model_device
     if FAKE_MODE:
+        if PREWARM and _warmup_state != "ready":
+            return False, "Voice Maker prewarm is " + _warmup_state, device
         return True, detail, device
     if not MODEL_PATH or not os.path.exists(MODEL_PATH):
         return False, "OMNIVOICE_MODEL_PATH does not exist: " + MODEL_PATH, device
@@ -63,6 +70,10 @@ def _readiness_probe(load_model=False):
         )
     if _model_error is not None:
         return False, _model_error, device
+    if PREWARM and _warmup_state != "ready":
+        if _warmup_state == "failed":
+            return False, _warmup_error or "Voice Maker prewarm failed", device
+        return False, "Voice Maker prewarm is " + _warmup_state, device
     if load_model:
         try:
             _load_model()
@@ -91,6 +102,12 @@ def _write_status(status, ready, detail=""):
         "device": _model_device,
         "dtype": _model_dtype,
         "fake": FAKE_MODE,
+        "loaded": _model is not None,
+        "prewarm": PREWARM,
+        "warmed": not PREWARM or _warmup_state == "ready",
+        "warmup_state": _warmup_state,
+        "warmup_ms": _warmup_duration_ms,
+        "warmup_error": _warmup_error,
         "detail": detail,
         "updated_at_ms": int(time.time() * 1000),
     }
@@ -100,6 +117,44 @@ def _write_status(status, ready, detail=""):
             json.dump(payload, output)
     except OSError:
         pass
+
+
+def _run_prewarm():
+    global _warmup_state, _warmup_duration_ms, _warmup_error
+    if not PREWARM:
+        return
+    with _warmup_lock:
+        if _warmup_state not in ("pending", "failed"):
+            return
+        _warmup_state = "running"
+        _warmup_error = None
+    started = time.monotonic()
+    _write_status("warming", False)
+    try:
+        _synthesize(
+            {
+                "text": "Ready.",
+                "language": "en",
+                "format": "pcm_s16le",
+                "instruct": DEFAULT_INSTRUCT,
+            }
+        )
+        with _warmup_lock:
+            _warmup_state = "ready"
+            _warmup_duration_ms = int((time.monotonic() - started) * 1000)
+            _warmup_error = None
+        _write_status("running", True)
+    except Exception as error:
+        with _warmup_lock:
+            _warmup_state = "failed"
+            _warmup_duration_ms = int((time.monotonic() - started) * 1000)
+            _warmup_error = str(error)
+        _write_status("failed", False, str(error))
+
+
+def _start_prewarm():
+    if PREWARM:
+        threading.Thread(target=_run_prewarm, name="voice-maker-prewarm", daemon=True).start()
 
 
 def _json_response(handler, status, payload):
@@ -809,6 +864,12 @@ class Handler(BaseHTTPRequestHandler):
                     "dtype": _model_dtype,
                     "ready": ready,
                     "fake": FAKE_MODE,
+                    "loaded": _model is not None,
+                    "prewarm": PREWARM,
+                    "warmed": not PREWARM or _warmup_state == "ready",
+                    "warmup_state": _warmup_state,
+                    "warmup_ms": _warmup_duration_ms,
+                    "warmup_error": _warmup_error,
                     "detail": detail,
                 },
             )
@@ -828,6 +889,11 @@ class Handler(BaseHTTPRequestHandler):
                     "dtype_policy": TORCH_DTYPE,
                     "ready": ready,
                     "loaded": _model is not None,
+                    "prewarm": PREWARM,
+                    "warmed": not PREWARM or _warmup_state == "ready",
+                    "warmup_state": _warmup_state,
+                    "warmup_ms": _warmup_duration_ms,
+                    "warmup_error": _warmup_error,
                     "fake": FAKE_MODE,
                     "detail": detail,
                     "error": _model_error or (detail if not ready else None),
@@ -862,5 +928,10 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    _write_status("running", FAKE_MODE or os.path.exists(MODEL_PATH))
+    if PREWARM:
+        _write_status("starting", False)
+        _start_prewarm()
+    else:
+        ready, detail, _ = _readiness_probe(load_model=False)
+        _write_status("running" if ready else "degraded", ready, detail)
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
