@@ -100,6 +100,33 @@ void TestVoicePolicyAllowsTranscriptionRoutes() {
       "voice proxy should allow ASR transcription route");
 }
 
+void TestVoiceMakerPolicyAllowsSynthesisRoutes() {
+  Expect(
+      naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+          naim::hostd::HostdRuntimeProxyPolicy::VoiceMaker,
+          "GET",
+          "/v1/status"),
+      "voice maker proxy should allow status reads");
+  Expect(
+      naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+          naim::hostd::HostdRuntimeProxyPolicy::VoiceMaker,
+          "POST",
+          "/v1/synthesize"),
+      "voice maker proxy should allow complete synthesis");
+  Expect(
+      naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+          naim::hostd::HostdRuntimeProxyPolicy::VoiceMaker,
+          "POST",
+          "/v1/synthesize/stream"),
+      "voice maker proxy should allow streamed synthesis");
+  Expect(
+      !naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+          naim::hostd::HostdRuntimeProxyPolicy::VoiceMaker,
+          "POST",
+          "/v1/unknown"),
+      "voice maker proxy should reject unknown write routes");
+}
+
 void TestAppPolicyAllowsMaglevDiscoveryRoutes() {
   Expect(
       naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
@@ -162,6 +189,7 @@ int hostd_runtime_http_proxy_tests() {
   TestKnowledgeVaultPolicyAllowsDeleteRoutes();
   TestSkillsPolicyAllowsSyncRoute();
   TestVoicePolicyAllowsTranscriptionRoutes();
+  TestVoiceMakerPolicyAllowsSynthesisRoutes();
   TestAppPolicyAllowsMaglevDiscoveryRoutes();
   TestFailedSynchronousProxyIsNotRetried();
   std::cout << "hostd runtime HTTP proxy tests passed\n";
