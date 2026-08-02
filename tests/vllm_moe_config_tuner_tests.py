@@ -89,6 +89,55 @@ class VllmMoeConfigTunerTests(unittest.TestCase):
         )
         self.assertEqual(self.tuner._block_scale_shape((256, 1024, 2048), None), (256,))
 
+    def test_candidate_must_clear_minimum_improvement(self) -> None:
+        self.assertFalse(self.tuner._is_meaningful_improvement(9.95, 10.0, 0.01))
+        self.assertTrue(self.tuner._is_meaningful_improvement(9.89, 10.0, 0.01))
+
+    def test_confirmation_rejects_a_search_result_inside_noise_threshold(self) -> None:
+        class FakeWeight:
+            def size(self, dimension):
+                return (256, 1024, 2048)[dimension]
+
+        default_config = {"BLOCK_SIZE_M": 16}
+        candidate_config = {"BLOCK_SIZE_M": 32}
+        scores = iter((10.0, 5.0, 10.0, 9.95, 9.95, 10.0))
+        original_default = self.tuner._default_config
+        original_candidates = self.tuner._make_candidates
+        original_time = self.tuner._time_config
+        try:
+            self.tuner._default_config = lambda *args: default_config
+            self.tuner._make_candidates = lambda *args: [candidate_config]
+
+            def fake_time(**kwargs):
+                score = next(scores)
+                return score, {"median_ms": score}
+
+            self.tuner._time_config = fake_time
+            selected, report = self.tuner._tune_batch_size(
+                batch_size=1,
+                hidden_size=2048,
+                experts=256,
+                top_k=8,
+                w1=FakeWeight(),
+                w2=FakeWeight(),
+                w1_scale=None,
+                w2_scale=None,
+                block_shape=[128, 128],
+                dtype="fp8_w8a8",
+                minimum_improvement_ratio=0.01,
+                warmup=1,
+                iterations=1,
+                device=None,
+            )
+        finally:
+            self.tuner._default_config = original_default
+            self.tuner._make_candidates = original_candidates
+            self.tuner._time_config = original_time
+
+        self.assertEqual(selected, default_config)
+        self.assertEqual(report["selection_validation"]["status"], "candidate_rejected")
+        self.assertEqual(report["selected_speedup"], 1.0)
+
     def test_config_filename_comes_from_vllm_resolver(self) -> None:
         module_names = [
             "vllm",
