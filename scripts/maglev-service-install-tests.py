@@ -32,6 +32,32 @@ def main() -> None:
     ]
     assert accounts[1]["plane_name"] == "maglev-service"
     assert accounts[1]["scopes"] == ["plane:access"]
+    assert MODULE.plane_is_converged(
+        {
+            "planes": [
+                {
+                    "name": "maglev-service",
+                    "state": "running",
+                    "generation": 7,
+                    "applied_generation": 7,
+                    "staged_update": False,
+                }
+            ]
+        }
+    )
+    assert not MODULE.plane_is_converged(
+        {
+            "planes": [
+                {
+                    "name": "maglev-service",
+                    "state": "running",
+                    "generation": 8,
+                    "applied_generation": 7,
+                    "staged_update": True,
+                }
+            ]
+        }
+    )
 
     with tempfile.TemporaryDirectory() as directory:
         root = pathlib.Path(directory)

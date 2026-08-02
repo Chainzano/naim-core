@@ -425,7 +425,24 @@ def ensure_models(
         )
 
 
-def apply_and_wait(controller: Controller, state: dict[str, Any], timeout: int) -> None:
+def plane_is_converged(payload: dict[str, Any]) -> bool:
+    for plane in payload.get("planes", []):
+        if plane.get("name") != PLANE:
+            continue
+        return (
+            plane.get("state") == "running"
+            and plane.get("staged_update") is False
+            and plane.get("generation") == plane.get("applied_generation")
+        )
+    return False
+
+
+def apply_and_wait(
+    controller: Controller,
+    state: dict[str, Any],
+    timeout: int,
+    runtime_controller: Controller | None = None,
+) -> None:
     controller.request(
         "POST",
         "/api/v1/planes",
@@ -436,8 +453,15 @@ def apply_and_wait(controller: Controller, state: dict[str, Any], timeout: int) 
     last: Any = None
     while time.monotonic() < deadline:
         try:
-            last = controller.request("GET", f"/api/v1/planes/{PLANE}/interaction/status")
-            if last.get("ready") is True:
+            if runtime_controller is not None:
+                last = runtime_controller.request(
+                    "GET", f"/api/v1/planes/{PLANE}/interaction/status"
+                )
+                ready = last.get("ready") is True
+            else:
+                last = controller.request("GET", f"/api/v1/planes/{PLANE}")
+                ready = plane_is_converged(last)
+            if ready:
                 return
         except InstallError as error:
             last = str(error)
@@ -532,7 +556,22 @@ def install(args: argparse.Namespace) -> None:
             ensure_models(controller, args, library)
             journal["phase"] = "apply"
             atomic_json(args.state_root / "transaction.json", journal)
-            apply_and_wait(controller, state, args.ready_timeout)
+            runtime_controller = None
+            runtime_token_path = args.runtime_token_file
+            if runtime_token_path is None:
+                candidate = args.state_root / "runtime-account.json"
+                if candidate.is_file():
+                    runtime_token_path = candidate
+            if runtime_token_path is not None:
+                runtime_controller = Controller(
+                    args.controller_url, token_from_file(runtime_token_path)
+                )
+            apply_and_wait(
+                controller,
+                state,
+                args.ready_timeout,
+                runtime_controller=runtime_controller,
+            )
             shutil.copy2(next_path, desired_path)
             journal.update({"phase": "complete", "status": "complete", "completed_at_epoch": int(time.time())})
             atomic_json(args.state_root / "transaction.json", journal)
@@ -554,7 +593,19 @@ def status(args: argparse.Namespace) -> None:
     }
     if healthy:
         try:
-            payload["plane"] = controller.request("GET", f"/api/v1/planes/{PLANE}/interaction/status")
+            runtime_token_path = args.runtime_token_file
+            if runtime_token_path is None:
+                candidate = args.state_root / "runtime-account.json"
+                if candidate.is_file():
+                    runtime_token_path = candidate
+            status_controller = (
+                Controller(args.controller_url, token_from_file(runtime_token_path))
+                if runtime_token_path is not None
+                else controller
+            )
+            payload["plane"] = status_controller.request(
+                "GET", f"/api/v1/planes/{PLANE}/interaction/status"
+            )
         except InstallError as error:
             payload["plane_error"] = str(error)
     print(json.dumps(payload, indent=2))
@@ -575,6 +626,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("operation", choices=["plan", "install", "upgrade", "repair", "status", "rollback"])
     result.add_argument("--controller-url", default=DEFAULT_CONTROLLER_URL)
     result.add_argument("--controller-token-file", type=pathlib.Path)
+    result.add_argument("--runtime-token-file", type=pathlib.Path)
     result.add_argument("--node", default=socket.gethostname().lower())
     result.add_argument("--storage-root", type=pathlib.Path, default=DEFAULT_STORAGE_ROOT)
     result.add_argument("--model-library-node")
