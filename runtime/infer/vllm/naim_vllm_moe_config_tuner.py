@@ -11,9 +11,10 @@ import statistics
 import sys
 from itertools import product
 from pathlib import Path
-from typing import Iterable
+from typing import TYPE_CHECKING
 
-import torch
+if TYPE_CHECKING:
+    import torch
 
 
 DEFAULT_BATCH_SIZES = [
@@ -50,14 +51,16 @@ def _parse_int_list(value: str) -> list[int]:
     return result
 
 
-def _device_name() -> str:
-    from vllm.platforms import current_platform
+def _config_file_name(
+    experts: int,
+    w2_n: int,
+    dtype: str,
+    block_shape: list[int] | None,
+) -> str:
+    # Use vLLM's resolver. Its selectors can change between vLLM releases.
+    from vllm.model_executor.layers.fused_moe.fused_moe import get_config_file_name
 
-    return current_platform.get_device_name().replace(" ", "_")
-
-
-def _config_file_name(experts: int, w2_n: int, dtype: str, device_name: str) -> str:
-    return f"E={experts},N={w2_n},device_name={device_name},dtype={dtype}.json"
+    return get_config_file_name(experts, w2_n, dtype, block_shape)
 
 
 def _optional_positive_int(value: object, *keys: str) -> int | None:
@@ -94,34 +97,67 @@ def _load_model_config(model_path: str | None) -> dict[str, object]:
     return value
 
 
-def _resolve_moe_shape(args: argparse.Namespace) -> tuple[int, int, int, int, int]:
+def _model_text_config(config: dict[str, object]) -> dict[str, object]:
+    text_config = config.get("text_config")
+    return text_config if isinstance(text_config, dict) else config
+
+
+def _resolve_block_shape(config: dict[str, object]) -> list[int] | None:
+    quantization_config = config.get("quantization_config")
+    if not isinstance(quantization_config, dict):
+        quantization_config = _model_text_config(config).get("quantization_config")
+    if not isinstance(quantization_config, dict):
+        return None
+    value = quantization_config.get("weight_block_size")
+    if value is None:
+        return None
+    if (
+        not isinstance(value, list)
+        or len(value) != 2
+        or any(isinstance(item, bool) or not isinstance(item, int) or item <= 0 for item in value)
+    ):
+        raise ValueError("quantization_config.weight_block_size must contain two positive integers")
+    return list(value)
+
+
+def _resolve_moe_shape(
+    args: argparse.Namespace,
+) -> tuple[int, int, int, int, int, list[int] | None]:
     config = _load_model_config(args.model_path)
+    model_config = _model_text_config(config)
     experts = args.experts or _optional_positive_int(
-        config,
+        model_config,
         "num_experts",
         "n_routed_experts",
         "moe_num_experts",
     ) or 256
     top_k = args.top_k or _optional_positive_int(
-        config,
+        model_config,
         "num_experts_per_tok",
         "num_experts_per_token",
         "moe_top_k",
         "top_k",
     ) or 8
-    hidden_size = args.hidden_size or _optional_positive_int(config, "hidden_size", "n_embd") or 2048
+    hidden_size = (
+        args.hidden_size
+        or _optional_positive_int(model_config, "hidden_size", "n_embd")
+        or 2048
+    )
     moe_intermediate_size = _optional_positive_int(
-        config,
+        model_config,
         "moe_intermediate_size",
         "moe_ffn_hidden_size",
         "intermediate_size",
     )
     w2_n = args.w2_n or moe_intermediate_size or 512
     w1_n = args.w1_n or (moe_intermediate_size * 2 if moe_intermediate_size else 1024)
-    return experts, top_k, hidden_size, w1_n, w2_n
+    return experts, top_k, hidden_size, w1_n, w2_n, _resolve_block_shape(config)
 
 
-def _make_candidates(batch_size: int) -> list[dict[str, int]]:
+def _make_candidates(
+    batch_size: int,
+    block_shape: list[int] | None = None,
+) -> list[dict[str, int]]:
     if batch_size <= 32:
         block_m_values = [16, 32]
         block_n_values = [64, 128]
@@ -163,17 +199,66 @@ def _make_candidates(batch_size: int) -> list[dict[str, int]]:
                 "num_stages": stages,
             }
         )
-    return candidates
+    if block_shape is None:
+        return candidates
+    block_n, block_k = block_shape
+    return [
+        config
+        for config in candidates
+        if config["BLOCK_SIZE_N"] % block_n == 0
+        and config["BLOCK_SIZE_K"] % block_k == 0
+    ]
 
 
-def _make_fp8_tensor(shape: tuple[int, ...], device: torch.device, seed: int) -> torch.Tensor:
+def _make_fp8_tensor(
+    shape: tuple[int, ...],
+    device: torch.device,
+    seed: int,
+) -> torch.Tensor:
     generator = torch.Generator(device=device)
     generator.manual_seed(seed)
     source = torch.randn(shape, device=device, dtype=torch.bfloat16, generator=generator)
     return source.clamp(min=-2.0, max=2.0).to(torch.float8_e4m3fn)
 
 
-def _make_topk(batch_size: int, experts: int, top_k: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
+def _block_scale_shape(
+    weight_shape: tuple[int, int, int],
+    block_shape: list[int] | None,
+) -> tuple[int, ...]:
+    experts, output_size, input_size = weight_shape
+    if block_shape is None:
+        return (experts,)
+    block_n, block_k = block_shape
+    return (
+        experts,
+        math.ceil(output_size / block_n),
+        math.ceil(input_size / block_k),
+    )
+
+
+def _make_weight_scale(
+    weight_shape: tuple[int, int, int],
+    block_shape: list[int] | None,
+    device: torch.device,
+    seed: int,
+) -> torch.Tensor:
+    shape = _block_scale_shape(weight_shape, block_shape)
+    if block_shape is None:
+        return torch.ones(shape, device=device, dtype=torch.float32)
+    generator = torch.Generator(device=device)
+    generator.manual_seed(seed)
+    return (
+        torch.rand(shape, device=device, dtype=torch.float32, generator=generator)
+        * 1e-2
+    )
+
+
+def _make_topk(
+    batch_size: int,
+    experts: int,
+    top_k: int,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor]:
     scores = torch.randn((batch_size, experts), device=device, dtype=torch.float32)
     values, ids = torch.topk(scores, k=top_k, dim=-1)
     weights = torch.softmax(values, dim=-1).to(torch.float32)
@@ -199,6 +284,7 @@ def _time_config(
     w2: torch.Tensor,
     w1_scale: torch.Tensor,
     w2_scale: torch.Tensor,
+    block_shape: list[int] | None,
     warmup: int,
     iterations: int,
     device: torch.device,
@@ -222,6 +308,7 @@ def _time_config(
                 use_fp8_w8a8=True,
                 w1_scale=w1_scale,
                 w2_scale=w2_scale,
+                block_shape=block_shape,
             )
 
     for _ in range(warmup):
@@ -261,6 +348,7 @@ def _tune_batch_size(
     w2: torch.Tensor,
     w1_scale: torch.Tensor,
     w2_scale: torch.Tensor,
+    block_shape: list[int] | None,
     warmup: int,
     iterations: int,
     device: torch.device,
@@ -268,7 +356,11 @@ def _tune_batch_size(
     best_config: dict[str, int] | None = None
     best_score = math.inf
     attempts: list[dict[str, object]] = []
-    candidates = _make_candidates(batch_size)
+    candidates = _make_candidates(batch_size, block_shape)
+    if not candidates:
+        raise RuntimeError(
+            f"no candidate configs match block_shape={block_shape} for M={batch_size}"
+        )
     _log(f"M={batch_size}: testing {len(candidates)} candidate configs")
 
     for config in candidates:
@@ -283,6 +375,7 @@ def _tune_batch_size(
                 w2=w2,
                 w1_scale=w1_scale,
                 w2_scale=w2_scale,
+                block_shape=block_shape,
                 warmup=warmup,
                 iterations=iterations,
                 device=device,
@@ -307,6 +400,10 @@ def _tune_batch_size(
 
 
 def main() -> None:
+    global torch
+    import torch as torch_module
+
+    torch = torch_module
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--model-path")
@@ -329,20 +426,25 @@ def main() -> None:
 
     torch.manual_seed(args.seed)
     device = torch.device("cuda")
-    device_name = _device_name()
+    from vllm.platforms import current_platform
+
+    device_name = current_platform.get_device_name().replace(" ", "_")
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    experts, top_k, hidden_size, w1_n, w2_n = _resolve_moe_shape(args)
+    experts, top_k, hidden_size, w1_n, w2_n, block_shape = _resolve_moe_shape(args)
 
     _log(
         "tuning "
         f"device={device_name} experts={experts} top_k={top_k} "
-        f"hidden={hidden_size} w1_n={w1_n} w2_n={w2_n}"
+        f"hidden={hidden_size} w1_n={w1_n} w2_n={w2_n} "
+        f"block_shape={block_shape}"
     )
-    w1 = _make_fp8_tensor((experts, w1_n, hidden_size), device, args.seed)
-    w2 = _make_fp8_tensor((experts, hidden_size, w2_n), device, args.seed + 1)
-    w1_scale = torch.ones(experts, device=device, dtype=torch.float32)
-    w2_scale = torch.ones(experts, device=device, dtype=torch.float32)
+    w1_shape = (experts, w1_n, hidden_size)
+    w2_shape = (experts, hidden_size, w2_n)
+    w1 = _make_fp8_tensor(w1_shape, device, args.seed)
+    w2 = _make_fp8_tensor(w2_shape, device, args.seed + 1)
+    w1_scale = _make_weight_scale(w1_shape, block_shape, device, args.seed + 2)
+    w2_scale = _make_weight_scale(w2_shape, block_shape, device, args.seed + 3)
 
     tuned: dict[str, dict[str, int]] = {}
     reports: list[dict[str, object]] = []
@@ -356,6 +458,7 @@ def main() -> None:
             w2=w2,
             w1_scale=w1_scale,
             w2_scale=w2_scale,
+            block_shape=block_shape,
             warmup=args.warmup,
             iterations=args.iterations,
             device=device,
@@ -363,13 +466,13 @@ def main() -> None:
         tuned[str(batch_size)] = config
         reports.append(report)
 
-    config_name = _config_file_name(experts, w2_n, args.dtype, device_name)
+    config_name = _config_file_name(experts, w2_n, args.dtype, block_shape)
     config_path = output_dir / config_name
     config_path.write_text(json.dumps(tuned, indent=4, sort_keys=True) + "\n", encoding="utf-8")
 
     report_path = output_dir / (config_name.removesuffix(".json") + ".report.json")
     report = {
-        "version": 1,
+        "version": 2,
         "device_name": device_name,
         "dtype": args.dtype,
         "experts": experts,
@@ -377,6 +480,9 @@ def main() -> None:
         "hidden_size": hidden_size,
         "w1_shape": [experts, w1_n, hidden_size],
         "w2_shape": [experts, hidden_size, w2_n],
+        "block_shape": block_shape,
+        "w1_scale_shape": list(w1_scale.shape),
+        "w2_scale_shape": list(w2_scale.shape),
         "warmup": args.warmup,
         "iterations": args.iterations,
         "batch_reports": reports,
