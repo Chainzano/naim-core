@@ -38,6 +38,7 @@ DEFAULT_BATCH_SIZES = [
     1536,
     2048,
 ]
+DEFAULT_MINIMUM_IMPROVEMENT_PERCENT = 1.0
 
 
 def _log(message: str) -> None:
@@ -210,6 +211,36 @@ def _make_candidates(
     ]
 
 
+def _default_config(
+    batch_size: int,
+    experts: int,
+    w1_n: int,
+    hidden_size: int,
+    top_k: int,
+    dtype: str,
+    block_shape: list[int] | None,
+) -> dict[str, int]:
+    from vllm.model_executor.layers.fused_moe.fused_moe import get_default_config
+
+    return get_default_config(
+        batch_size,
+        experts,
+        w1_n,
+        hidden_size,
+        top_k,
+        dtype,
+        block_shape,
+    )
+
+
+def _is_meaningful_improvement(
+    candidate_score: float,
+    selected_score: float,
+    minimum_improvement_ratio: float,
+) -> bool:
+    return candidate_score < selected_score * (1.0 - minimum_improvement_ratio)
+
+
 def _make_fp8_tensor(
     shape: tuple[int, ...],
     device: torch.device,
@@ -349,6 +380,8 @@ def _tune_batch_size(
     w1_scale: torch.Tensor,
     w2_scale: torch.Tensor,
     block_shape: list[int] | None,
+    dtype: str,
+    minimum_improvement_ratio: float,
     warmup: int,
     iterations: int,
     device: torch.device,
@@ -356,14 +389,32 @@ def _tune_batch_size(
     best_config: dict[str, int] | None = None
     best_score = math.inf
     attempts: list[dict[str, object]] = []
-    candidates = _make_candidates(batch_size, block_shape)
+    default_config = _default_config(
+        batch_size,
+        experts,
+        w1.size(1),
+        hidden_size,
+        top_k,
+        dtype,
+        block_shape,
+    )
+    candidates = [default_config, *_make_candidates(batch_size, block_shape)]
+    unique_candidates: list[dict[str, int]] = []
+    seen_candidates: set[tuple[tuple[str, int], ...]] = set()
+    for config in candidates:
+        key = tuple(sorted(config.items()))
+        if key not in seen_candidates:
+            seen_candidates.add(key)
+            unique_candidates.append(config)
+    candidates = unique_candidates
     if not candidates:
         raise RuntimeError(
             f"no candidate configs match block_shape={block_shape} for M={batch_size}"
         )
     _log(f"M={batch_size}: testing {len(candidates)} candidate configs")
 
-    for config in candidates:
+    default_score: float | None = None
+    for index, config in enumerate(candidates):
         try:
             score, stats = _time_config(
                 config=config,
@@ -380,19 +431,103 @@ def _tune_batch_size(
                 iterations=iterations,
                 device=device,
             )
-            attempts.append({"config": config, "stats": stats})
-            if score < best_score:
+            source = "default" if index == 0 else "candidate"
+            attempts.append({"config": config, "source": source, "stats": stats})
+            if index == 0:
+                default_score = score
+            if best_config is None or _is_meaningful_improvement(
+                score,
+                best_score,
+                minimum_improvement_ratio,
+            ):
                 best_score = score
                 best_config = config
         except Exception as exc:
-            attempts.append({"config": config, "error": str(exc)})
+            attempts.append(
+                {
+                    "config": config,
+                    "source": "default" if index == 0 else "candidate",
+                    "error": str(exc),
+                }
+            )
 
     if best_config is None:
         raise RuntimeError(f"no valid MoE config found for M={batch_size}")
+
+    search_best_config = best_config
+    search_best_score = best_score
+    selection_validation: dict[str, object] = {"status": "default_selected"}
+    if best_config != default_config:
+        confirmation_scores: dict[str, list[float]] = {
+            "default": [],
+            "candidate": [],
+        }
+        confirmation_stats: list[dict[str, object]] = []
+        for round_number, ordered_configs in enumerate(
+            (
+                (("default", default_config), ("candidate", best_config)),
+                (("candidate", best_config), ("default", default_config)),
+            ),
+            start=1,
+        ):
+            for source, config in ordered_configs:
+                score, stats = _time_config(
+                    config=config,
+                    batch_size=batch_size,
+                    hidden_size=hidden_size,
+                    experts=experts,
+                    top_k=top_k,
+                    w1=w1,
+                    w2=w2,
+                    w1_scale=w1_scale,
+                    w2_scale=w2_scale,
+                    block_shape=block_shape,
+                    warmup=warmup,
+                    iterations=iterations,
+                    device=device,
+                )
+                confirmation_scores[source].append(score)
+                confirmation_stats.append(
+                    {
+                        "round": round_number,
+                        "source": source,
+                        "stats": stats,
+                    }
+                )
+        confirmed_default_score = statistics.median(confirmation_scores["default"])
+        confirmed_candidate_score = statistics.median(confirmation_scores["candidate"])
+        candidate_accepted = _is_meaningful_improvement(
+            confirmed_candidate_score,
+            confirmed_default_score,
+            minimum_improvement_ratio,
+        )
+        if candidate_accepted:
+            best_score = confirmed_candidate_score
+            default_score = confirmed_default_score
+        else:
+            best_config = default_config
+            best_score = confirmed_default_score
+            default_score = confirmed_default_score
+        selection_validation = {
+            "status": "candidate_accepted" if candidate_accepted else "candidate_rejected",
+            "default_median_ms": confirmed_default_score,
+            "candidate_median_ms": confirmed_candidate_score,
+            "candidate_speedup": confirmed_default_score / confirmed_candidate_score,
+            "rounds": confirmation_stats,
+        }
+
     report = {
         "batch_size": batch_size,
         "best_config": best_config,
         "best_median_ms": best_score,
+        "default_config": default_config,
+        "default_median_ms": default_score,
+        "search_best_config": search_best_config,
+        "search_best_median_ms": search_best_score,
+        "selected_speedup": (
+            default_score / best_score if default_score is not None else None
+        ),
+        "selection_validation": selection_validation,
         "attempts": attempts,
     }
     _log(f"M={batch_size}: best median {best_score:.4f} ms {best_config}")
@@ -417,12 +552,20 @@ def main() -> None:
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--iterations", type=int, default=5)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument(
+        "--minimum-improvement-percent",
+        type=float,
+        default=DEFAULT_MINIMUM_IMPROVEMENT_PERCENT,
+    )
     args = parser.parse_args()
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required for MoE tuning")
     if args.dtype != "fp8_w8a8":
         raise RuntimeError("this tuner currently supports dtype=fp8_w8a8 only")
+    if not 0.0 <= args.minimum_improvement_percent < 100.0:
+        raise RuntimeError("minimum improvement percent must be in the range [0, 100)")
+    minimum_improvement_ratio = args.minimum_improvement_percent / 100.0
 
     torch.manual_seed(args.seed)
     device = torch.device("cuda")
@@ -459,6 +602,8 @@ def main() -> None:
             w1_scale=w1_scale,
             w2_scale=w2_scale,
             block_shape=block_shape,
+            dtype=args.dtype,
+            minimum_improvement_ratio=minimum_improvement_ratio,
             warmup=args.warmup,
             iterations=args.iterations,
             device=device,
@@ -472,7 +617,7 @@ def main() -> None:
 
     report_path = output_dir / (config_name.removesuffix(".json") + ".report.json")
     report = {
-        "version": 2,
+        "version": 3,
         "device_name": device_name,
         "dtype": args.dtype,
         "experts": experts,
@@ -485,6 +630,7 @@ def main() -> None:
         "w2_scale_shape": list(w2_scale.shape),
         "warmup": args.warmup,
         "iterations": args.iterations,
+        "minimum_improvement_percent": args.minimum_improvement_percent,
         "batch_reports": reports,
     }
     report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
