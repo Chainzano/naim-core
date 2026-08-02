@@ -173,7 +173,14 @@ def render_profile(
             raise InstallError(
                 "inventory storage_root must match --storage-root during installation"
             )
-    state = module.render_profile(template, inventory, voice_enabled=not args.without_voice)
+    state = module.render_profile(
+        template,
+        inventory,
+        voice_enabled=not args.without_voice,
+        model_library_node=args.model_library_node,
+        model_library_root=args.model_library_root,
+        preferred_gpu_devices=tuple(args.gpu_device),
+    )
     if output is not None:
         atomic_json(output, state, 0o640)
         atomic_json(
@@ -186,6 +193,9 @@ def render_profile(
                 "voice_maker_revision": args.voice_maker_revision,
                 "voice_enabled": not args.without_voice,
                 "node": args.node,
+                "model_library_node": args.model_library_node or args.node,
+                "model_library_root": str(args.model_library_root or args.storage_root),
+                "gpu_devices": args.gpu_device,
             },
             0o640,
         )
@@ -302,10 +312,64 @@ def enqueue_model(
     wait_for_model_job(controller, job_id, timeout, label)
 
 
-def ensure_models(controller: Controller, args: argparse.Namespace) -> None:
+def resolve_model_library(controller: Controller, args: argparse.Namespace) -> dict[str, Any]:
+    payload = controller.request("GET", "/api/v1/model-library")
+    node_name = (args.model_library_node or args.node).strip()
+    if not node_name:
+        raise InstallError("model library node must not be empty")
+    root = args.model_library_root
+    if root is None:
+        node = next(
+            (
+                item
+                for item in payload.get("nodes", [])
+                if str(item.get("node_name") or "").strip() == node_name
+            ),
+            None,
+        )
+        if node is None:
+            if node_name != args.node:
+                raise InstallError(f"model library node is not registered: {node_name}")
+            root = args.storage_root
+        else:
+            value = str(node.get("storage_root") or "").strip()
+            if not value:
+                raise InstallError(f"model library node does not advertise storage_root: {node_name}")
+            root = pathlib.Path(value)
+    if not root.is_absolute() or root == pathlib.Path("/"):
+        raise InstallError("model library root must be an absolute path other than /")
+    args.model_library_node = node_name
+    args.model_library_root = root
+    return payload
+
+
+def model_library_contains(
+    payload: dict[str, Any],
+    node_name: str,
+    path: pathlib.Path,
+) -> bool:
+    expected = str(path)
+    for item in payload.get("items", []):
+        if str(item.get("node_name") or "").strip() != node_name:
+            continue
+        paths = [str(item.get("path") or "").strip()]
+        paths.extend(str(value).strip() for value in item.get("paths", []))
+        if expected in paths:
+            return True
+    return False
+
+
+def ensure_models(
+    controller: Controller,
+    args: argparse.Namespace,
+    library: dict[str, Any] | None = None,
+) -> None:
     module = load_profile_module()
-    model_root = args.storage_root / "model-directory" / pathlib.Path(module.MODEL_REPO)
-    if not (model_root / "config.json").is_file():
+    library = library if library is not None else resolve_model_library(controller, args)
+    node_name = args.model_library_node or args.node
+    root = args.model_library_root or args.storage_root
+    model_root = root / "model-directory" / pathlib.Path(module.MODEL_REPO)
+    if not model_library_contains(library, node_name, model_root):
         enqueue_model(
             controller,
             {
@@ -313,7 +377,7 @@ def ensure_models(controller: Controller, args: argparse.Namespace) -> None:
                 "source_type": "huggingface_repo",
                 "source_repo": module.MODEL_REPO,
                 "source_revision": args.model_revision,
-                "target_node_name": args.node,
+                "target_node_name": node_name,
                 "target_subdir": f"model-directory/{module.MODEL_REPO}",
                 "format": "model-directory",
             },
@@ -323,9 +387,9 @@ def ensure_models(controller: Controller, args: argparse.Namespace) -> None:
     if args.without_voice:
         return
 
-    whisper_root = args.storage_root / "whisper.cpp" / "ggerganov" / "large-v3-turbo-q5_0"
+    whisper_root = root / "whisper.cpp" / "ggerganov" / "large-v3-turbo-q5_0"
     whisper_file = whisper_root / "ggml-large-v3-turbo-q5_0.bin"
-    if not whisper_file.is_file():
+    if not model_library_contains(library, node_name, whisper_file):
         enqueue_model(
             controller,
             {
@@ -334,7 +398,7 @@ def ensure_models(controller: Controller, args: argparse.Namespace) -> None:
                     "https://huggingface.co/ggerganov/whisper.cpp/resolve/"
                     f"{args.whisper_revision}/ggml-large-v3-turbo-q5_0.bin"
                 ),
-                "target_node_name": args.node,
+                "target_node_name": node_name,
                 "target_subdir": "whisper.cpp/ggerganov/large-v3-turbo-q5_0",
                 "target_filename": "ggml-large-v3-turbo-q5_0.bin",
                 "format": "whisper.cpp",
@@ -343,8 +407,8 @@ def ensure_models(controller: Controller, args: argparse.Namespace) -> None:
             "Whisper",
         )
 
-    voice_root = args.storage_root / "tts" / "k2-fsa" / "OmniVoice"
-    if not (voice_root / "config.json").is_file():
+    voice_root = root / "tts" / "k2-fsa" / "OmniVoice"
+    if not model_library_contains(library, node_name, voice_root / "config.json"):
         enqueue_model(
             controller,
             {
@@ -352,7 +416,7 @@ def ensure_models(controller: Controller, args: argparse.Namespace) -> None:
                 "source_type": "huggingface_repo",
                 "source_repo": "k2-fsa/OmniVoice",
                 "source_revision": args.voice_maker_revision,
-                "target_node_name": args.node,
+                "target_node_name": node_name,
                 "target_subdir": "tts/k2-fsa/OmniVoice",
                 "format": "tts/omnivoice",
             },
@@ -430,8 +494,6 @@ def install(args: argparse.Namespace) -> None:
     args.storage_root.mkdir(parents=True, exist_ok=True)
     desired_path = args.state_root / "desired-state.json"
     next_path = args.state_root / "desired-state.next.json"
-    state = render_profile(args, next_path)
-
     with installer_lock(args.state_root):
         previous = args.state_root / "desired-state.previous.json"
         if desired_path.exists():
@@ -463,9 +525,11 @@ def install(args: argparse.Namespace) -> None:
                 token_path = issue_local_deployer_token(args.state_root)
                 controller = Controller(args.controller_url, token_from_file(token_path))
 
+            library = resolve_model_library(controller, args)
+            state = render_profile(args, next_path)
             journal["phase"] = "model"
             atomic_json(args.state_root / "transaction.json", journal)
-            ensure_models(controller, args)
+            ensure_models(controller, args, library)
             journal["phase"] = "apply"
             atomic_json(args.state_root / "transaction.json", journal)
             apply_and_wait(controller, state, args.ready_timeout)
@@ -513,6 +577,9 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--controller-token-file", type=pathlib.Path)
     result.add_argument("--node", default=socket.gethostname().lower())
     result.add_argument("--storage-root", type=pathlib.Path, default=DEFAULT_STORAGE_ROOT)
+    result.add_argument("--model-library-node")
+    result.add_argument("--model-library-root", type=pathlib.Path)
+    result.add_argument("--gpu-device", action="append", default=[])
     result.add_argument("--state-root", type=pathlib.Path, default=DEFAULT_STATE_ROOT)
     result.add_argument("--inventory-json", type=pathlib.Path)
     result.add_argument("--model-revision", default=DEFAULT_MODEL_REVISION)
@@ -533,6 +600,11 @@ def main() -> int:
         return 1
     args.storage_root = args.storage_root.resolve()
     args.state_root = args.state_root.resolve()
+    if args.model_library_root is not None:
+        if not args.model_library_root.is_absolute():
+            print("maglev-service installer error: model library root must be absolute", file=sys.stderr)
+            return 1
+        args.model_library_root = args.model_library_root.resolve()
     if args.storage_root == pathlib.Path("/") or args.state_root == pathlib.Path("/"):
         print("maglev-service installer error: storage and state roots must not be /", file=sys.stderr)
         return 1

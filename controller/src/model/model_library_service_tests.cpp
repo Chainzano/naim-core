@@ -439,6 +439,39 @@ int model_library_service_tests() {
         found_remote_storage_item,
         "completed storage-node downloads should remain visible without controller-local files");
 
+    auto stopped_remote_job = completed_storage_job;
+    stopped_remote_job.status = "stopped";
+    stopped_remote_job.phase = "stopped";
+    stopped_remote_job.bytes_done = 0;
+    store.UpsertModelLibraryDownloadJob(stopped_remote_job);
+    const auto remote_resume_response = service.ResumeDownloadJob(
+        db_path.string(),
+        JsonRequest(
+            "POST",
+            "/api/v1/model-library/jobs/resume",
+            nlohmann::json{{"job_id", storage_download_job_id}}));
+    Expect(
+        remote_resume_response.status_code == 202,
+        "storage-node download resume should be accepted");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const auto resumed_remote_job =
+        store.LoadModelLibraryDownloadJob(storage_download_job_id);
+    Expect(
+        resumed_remote_job.has_value() && resumed_remote_job->status == "queued",
+        "storage-node download resume should remain queued for hostd");
+    Expect(
+        !fs::exists(stopped_remote_job.target_paths.front()),
+        "storage-node download resume must not write the remote path on the controller");
+    const auto resumed_storage_assignments = store.LoadHostAssignments(
+        std::make_optional<std::string>("storage-node-a"),
+        naim::HostAssignmentStatus::Pending,
+        std::make_optional<std::string>("model-library:" + storage_download_job_id));
+    Expect(
+        resumed_storage_assignments.size() == 1 &&
+            resumed_storage_assignments.front().desired_state_json.find(
+                storage_download_job_id) != std::string::npos,
+        "storage-node download resume should enqueue one replacement hostd assignment");
+
     const auto implicit_storage_root_response = service.EnqueueDownload(
         db_path.string(),
         JsonRequest(

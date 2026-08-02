@@ -6,33 +6,33 @@
   "model": {
     "source": {
       "type": "library",
-      "ref": "Qwen/Qwen3.6-35B-A3B",
-      "path": "/mnt/demo-volume/naim/storage/safetensors/Qwen/Qwen3.6-35B-A3B"
+      "ref": "protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8",
+      "path": "/mnt/sample-pool/naim/storage/model-directory/protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8"
     },
     "materialization": {
-      "mode": "copy",
-      "local_path": "/mnt/demo-volume/naim/storage/safetensors/Qwen/Qwen3.6-35B-A3B",
-      "source_node_name": "buildhost",
+      "mode": "prepare_on_worker",
+      "local_path": "/mnt/sample-pool/naim/storage/model-directory/protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8",
+      "source_node_name": "store01",
       "source_paths": [
-        "/mnt/demo-volume/naim/storage/safetensors/Qwen/Qwen3.6-35B-A3B"
+        "/mnt/sample-pool/naim/storage/model-directory/protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8"
       ],
-      "source_format": "safetensors",
-      "desired_output_format": "safetensors",
+      "source_format": "model-directory",
+      "desired_output_format": "model-directory",
       "keep_source": true
     },
-    "target_filename": "Qwen3.6-35B-A3B",
-    "served_model_name": "Qwen/Qwen3.6-35B-A3B"
+    "target_filename": "Qwen3.6-35B-A3B-uncensored-heretic-FP8",
+    "served_model_name": "protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8"
   },
   "runtime": {
     "engine": "vllm",
     "distributed_backend": "mp",
-    "workers": 2,
-    "tensor_parallel_size": 2,
+    "workers": 1,
+    "tensor_parallel_size": 1,
     "pipeline_parallel_size": 1,
     "max_model_len": 32768,
-    "max_num_seqs": 16,
-    "gpu_memory_utilization": 0.45,
-    "kv_cache_memory_bytes": 6442450944,
+    "max_num_seqs": 4,
+    "gpu_memory_utilization": 0.565,
+    "kv_cache_memory_bytes": 5368709120,
     "dtype": "auto",
     "moe_backend": "triton",
     "attention_backend": "auto",
@@ -43,7 +43,11 @@
     "kv_cache_dtype": "turboquant_k8v4",
     "calculate_kv_scales": false,
     "vllm_fp8_scale_policy": "disabled",
-    "vllm_tuned_config_folder": "/naim/shared/control/maglev-service/vllm-tuned-configs"
+    "vllm_tuned_config_folder": "/naim/shared/control/maglev-service/vllm-tuned-configs",
+    "trust_remote_code": true,
+    "language_model_only": true,
+    "tool_call_parser": "qwen3_xml",
+    "enable_auto_tool_choice": true
   },
   "topology": {
     "nodes": [
@@ -52,8 +56,7 @@
         "execution_mode": "mixed",
         "platform": "linux",
         "gpu_memory_mb": {
-          "2": 97887,
-          "3": 97887
+          "1": 97887
         }
       }
     ]
@@ -62,11 +65,7 @@
     "assignments": [
       {
         "node": "buildhost",
-        "gpu_device": "2"
-      },
-      {
-        "node": "buildhost",
-        "gpu_device": "3"
+        "gpu_device": "1"
       }
     ]
   },
@@ -133,7 +132,10 @@
       "maglev-client-workflow",
       "maglev-client-knowledge-vault-local-first",
       "maglev-client-skills-factory-workflow",
-      "maglev-client-sync-and-conflicts"
+      "maglev-client-sync-and-conflicts",
+      "maglev-text-output-with-reaction",
+      "maglev-avatar-motion-planning",
+      "maglev-avatar-motion-repair"
     ]
   },
   "features": {
@@ -144,7 +146,15 @@
     },
     "maglev_service": {
       "enabled": true,
-      "ttl_seconds": 120
+      "ttl_seconds": 120,
+      "model_family": "qwen3.6-heretic",
+      "modalities": "text",
+      "active_modalities": "text",
+      "vision_available": false,
+      "vision_enabled": false,
+      "image_payload_limit_bytes": 0,
+      "video_payload_limit_bytes": 0,
+      "visual_context_window": 0
     },
     "voice_listener": {
       "enabled": true,
@@ -205,8 +215,8 @@
     "worker": {
       "placement_mode": "manual",
       "share_mode": "shared",
-      "gpu_fraction": 0.35,
-      "memory_cap_mb": 49152
+      "gpu_fraction": 0.565,
+      "memory_cap_mb": 55330
     },
     "voice_module": {
       "gpu_enabled": true,

@@ -117,6 +117,16 @@ def main() -> None:
                 self.requests.append((method, path, body, timeout))
                 if method == "POST":
                     return {"job": {"id": "qwen-job"}}
+                if path == "/api/v1/model-library":
+                    return {
+                        "items": [],
+                        "nodes": [
+                            {
+                                "node_name": "storage-node",
+                                "storage_root": "/srv/model-library",
+                            }
+                        ],
+                    }
                 return {"jobs": [{"id": "qwen-job", "status": "completed"}]}
 
         controller = FakeController()
@@ -126,8 +136,11 @@ def main() -> None:
             model_revision=MODULE.DEFAULT_MODEL_REVISION,
             node="test-node",
             model_timeout=1,
+            model_library_node="storage-node",
+            model_library_root=None,
         )
         MODULE.ensure_models(controller, model_args)
+        assert model_args.model_library_root == pathlib.Path("/srv/model-library")
         download = next(item for item in controller.requests if item[0] == "POST")
         assert download[1] == "/api/v1/model-library/download"
         assert download[2] == {
@@ -135,13 +148,56 @@ def main() -> None:
             "source_type": "huggingface_repo",
             "source_repo": "protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8",
             "source_revision": "8d96896c2067d0aa67a9c4cd7014626290c4c6b7",
-            "target_node_name": "test-node",
+            "target_node_name": "storage-node",
             "target_subdir": (
                 "model-directory/protoLabsAI/"
                 "Qwen3.6-35B-A3B-uncensored-heretic-FP8"
             ),
             "format": "model-directory",
         }
+
+        existing_controller = FakeController()
+        model_path = (
+            "/srv/model-library/model-directory/protoLabsAI/"
+            "Qwen3.6-35B-A3B-uncensored-heretic-FP8"
+        )
+        existing = {
+            "items": [
+                {
+                    "node_name": "storage-node",
+                    "path": model_path,
+                    "paths": [model_path],
+                    "format": "model-directory",
+                },
+                {
+                    "node_name": "storage-node",
+                    "path": "/srv/model-library/tts/k2-fsa/OmniVoice/chat_template.jinja",
+                    "paths": [
+                        "/srv/model-library/tts/k2-fsa/OmniVoice/chat_template.jinja",
+                        "/srv/model-library/tts/k2-fsa/OmniVoice/config.json",
+                    ],
+                    "format": "gguf",
+                },
+                {
+                    "node_name": "storage-node",
+                    "path": (
+                        "/srv/model-library/whisper.cpp/ggerganov/large-v3-turbo-q5_0/"
+                        "ggml-large-v3-turbo-q5_0.bin"
+                    ),
+                    "paths": [
+                        "/srv/model-library/whisper.cpp/ggerganov/large-v3-turbo-q5_0/"
+                        "ggml-large-v3-turbo-q5_0.bin"
+                    ],
+                    "format": "whisper.cpp",
+                },
+            ],
+            "nodes": [
+                {"node_name": "storage-node", "storage_root": "/srv/model-library"}
+            ],
+        }
+        model_args.without_voice = False
+        MODULE.ensure_models(existing_controller, model_args, existing)
+        assert not any(item[0] == "POST" for item in existing_controller.requests)
 
     print("maglev-service installer tests passed")
 

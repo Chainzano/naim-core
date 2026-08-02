@@ -83,6 +83,21 @@ def main():
     )
     assert "revision" not in single["model"]["source"]
 
+    remote = MODULE.render_profile(
+        template(),
+        inventory([gpu(0, 128), gpu(1, 128)]),
+        True,
+        model_library_node="storage-node",
+        model_library_root=pathlib.Path("/srv/model-library"),
+        preferred_gpu_devices=("1",),
+    )
+    assert remote["model"]["materialization"]["mode"] == "prepare_on_worker"
+    assert remote["model"]["materialization"]["source_node_name"] == "storage-node"
+    assert remote["model"]["source"]["path"].startswith("/srv/model-library/")
+    assert remote["features"]["voice_listener"]["model"]["source"]["node"] == "storage-node"
+    assert remote["features"]["voice_maker"]["model"]["source"]["node"] == "storage-node"
+    assert remote["worker"]["assignments"] == [{"node": "test-node", "gpu_device": "1"}]
+
     dual = MODULE.render_profile(
         template(),
         inventory([gpu(0, 96), gpu(1, 96)]),
@@ -116,6 +131,14 @@ def main():
         "do not fit",
         voice=False,
     )
+    try:
+        MODULE.render_profile(
+            template(), inventory([gpu(0, 128)]), False, preferred_gpu_devices=("9",)
+        )
+    except MODULE.ProfileError as error:
+        assert "unavailable" in str(error)
+    else:
+        raise AssertionError("expected unavailable GPU error")
 
     with tempfile.TemporaryDirectory() as directory:
         output = pathlib.Path(directory) / "state.json"

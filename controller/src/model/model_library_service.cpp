@@ -849,33 +849,7 @@ HttpResponse ModelLibraryService::EnqueueDownload(
   job.updated_at = job.created_at;
   store.UpsertModelLibraryDownloadJob(job);
   if (!target_node_name.empty()) {
-    naim::HostAssignment assignment;
-    assignment.node_name = target_node_name;
-    assignment.plane_name = "model-library:" + job_id;
-    assignment.desired_generation = 0;
-    assignment.max_attempts = 3;
-    assignment.assignment_type = "model-library-download";
-    assignment.desired_state_json =
-        json{
-            {"job_id", job_id},
-            {"model_id", model_id},
-            {"source_urls", source_urls},
-            {"target_paths", target_paths},
-            {"target_root", job.target_root},
-            {"target_subdir", target_subdir},
-        }
-            .dump();
-    assignment.artifacts_root = job.target_root;
-    assignment.status_message = "queued model library download";
-    assignment.progress_json =
-        json{{"phase", "queued"},
-             {"title", "Model download queued"},
-             {"detail", "Waiting for storage node to claim the download assignment."},
-             {"percent", 0}}
-            .dump();
-    store.EnqueueHostAssignments(
-        {assignment},
-        "superseded by a newer model library download assignment");
+    EnqueueRemoteDownloadAssignment(db_path, job);
     return support_.build_json_response(
         202,
         json{{"status", "accepted"}, {"job", BuildJobPayload(job)}},
@@ -1269,14 +1243,55 @@ HttpResponse ModelLibraryService::ResumeDownloadJob(
         current.error_message.clear();
         current.bytes_done = ExistingDownloadBytesForJob(current);
       });
-  StartDownloadJob(db_path, *job_id);
   const auto resumed = LoadDownloadJob(db_path, *job_id);
+  if (resumed.has_value() && !resumed->node_name.empty()) {
+    EnqueueRemoteDownloadAssignment(db_path, *resumed);
+  } else {
+    StartDownloadJob(db_path, *job_id);
+  }
   return support_.build_json_response(
       202,
       json{{"status", "accepted"},
            {"job", resumed.has_value() ? BuildJobPayload(*resumed)
                                        : json{{"id", *job_id}}}},
       {});
+}
+
+void ModelLibraryService::EnqueueRemoteDownloadAssignment(
+    const std::string& db_path,
+    const ModelLibraryDownloadJob& job) const {
+  if (job.node_name.empty()) {
+    throw std::runtime_error("remote model download assignment requires node_name");
+  }
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  naim::HostAssignment assignment;
+  assignment.node_name = job.node_name;
+  assignment.plane_name = "model-library:" + job.id;
+  assignment.desired_generation = 0;
+  assignment.max_attempts = 3;
+  assignment.assignment_type = "model-library-download";
+  assignment.desired_state_json =
+      json{
+          {"job_id", job.id},
+          {"model_id", job.model_id},
+          {"source_urls", job.source_urls},
+          {"target_paths", job.target_paths},
+          {"target_root", job.target_root},
+          {"target_subdir", job.target_subdir},
+      }
+          .dump();
+  assignment.artifacts_root = job.target_root;
+  assignment.status_message = "queued model library download";
+  assignment.progress_json =
+      json{{"phase", "queued"},
+           {"title", "Model download queued"},
+           {"detail", "Waiting for storage node to claim the download assignment."},
+           {"percent", 0}}
+          .dump();
+  store.EnqueueHostAssignments(
+      {assignment},
+      "superseded by a newer model library download assignment");
 }
 
 HttpResponse ModelLibraryService::DeleteDownloadJob(

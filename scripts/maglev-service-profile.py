@@ -208,6 +208,9 @@ def render_profile(
     template: dict[str, Any],
     inventory: dict[str, Any],
     voice_enabled: bool,
+    model_library_node: str | None = None,
+    model_library_root: pathlib.Path | None = None,
+    preferred_gpu_devices: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     node_name, storage_root, free_disk_bytes, gpus = parse_inventory(inventory)
     if free_disk_bytes < MIN_DISK_GIB * 1024 * MIB:
@@ -216,9 +219,24 @@ def render_profile(
             f"at least {MIN_DISK_GIB} GiB free disk is required; available={available_gib:.1f} GiB"
         )
 
+    if preferred_gpu_devices:
+        requested = set(preferred_gpu_devices)
+        available = {gpu.index for gpu in gpus}
+        missing = sorted(requested - available)
+        if missing:
+            raise ProfileError("requested GPU devices are unavailable: " + ", ".join(missing))
+        gpus = [gpu for gpu in gpus if gpu.index in requested]
+
+    source_node = (model_library_node or node_name).strip()
+    if not source_node:
+        raise ProfileError("model library node must not be empty")
+    source_root = model_library_root or storage_root
+    if not source_root.is_absolute():
+        raise ProfileError("model library root must be an absolute path")
+
     placement = choose_placement(gpus, voice_enabled)
     state = json.loads(json.dumps(template))
-    model_path = storage_root / "model-directory" / pathlib.Path(MODEL_REPO)
+    model_path = source_root / "model-directory" / pathlib.Path(MODEL_REPO)
     state["plane_name"] = "maglev-service"
     state["model"]["source"] = {
         "type": "library",
@@ -226,9 +244,9 @@ def render_profile(
         "path": str(model_path),
     }
     state["model"]["materialization"] = {
-        "mode": "reference",
+        "mode": "reference" if source_node == node_name else "prepare_on_worker",
         "local_path": str(model_path),
-        "source_node_name": node_name,
+        "source_node_name": source_node,
         "source_paths": [str(model_path)],
         "source_format": "model-directory",
         "desired_output_format": "model-directory",
@@ -238,17 +256,19 @@ def render_profile(
     state["model"]["served_model_name"] = MODEL_REPO
 
     whisper_path = (
-        storage_root
+        source_root
         / "whisper.cpp"
         / "ggerganov"
         / "large-v3-turbo-q5_0"
         / "ggml-large-v3-turbo-q5_0.bin"
     )
-    voice_maker_path = storage_root / "tts" / "k2-fsa" / "OmniVoice"
+    voice_maker_path = source_root / "tts" / "k2-fsa" / "OmniVoice"
     state["features"]["voice_listener"]["model"]["source"]["path"] = str(whisper_path)
     state["features"]["voice_listener"]["model"]["source"]["paths"] = [str(whisper_path)]
+    state["features"]["voice_listener"]["model"]["source"]["node"] = source_node
     state["features"]["voice_maker"]["model"]["source"]["path"] = str(voice_maker_path)
     state["features"]["voice_maker"]["model"]["source"]["paths"] = [str(voice_maker_path)]
+    state["features"]["voice_maker"]["model"]["source"]["node"] = source_node
 
     inference_assignments = [
         {"node": node_name, "gpu_device": gpu.index}
@@ -309,6 +329,9 @@ def main() -> int:
     parser.add_argument("--inventory-json", type=pathlib.Path)
     parser.add_argument("--node", default="local-hostd")
     parser.add_argument("--storage-root", type=pathlib.Path, default=pathlib.Path("/var/lib/naim/storage"))
+    parser.add_argument("--model-library-node")
+    parser.add_argument("--model-library-root", type=pathlib.Path)
+    parser.add_argument("--gpu-device", action="append", default=[])
     parser.add_argument("--model-revision", required=True)
     parser.add_argument("--without-voice", action="store_true")
     args = parser.parse_args()
@@ -320,7 +343,14 @@ def main() -> int:
             if args.inventory_json
             else collect_local_inventory(args.node, args.storage_root)
         )
-        state = render_profile(template, inventory, voice_enabled=not args.without_voice)
+        state = render_profile(
+            template,
+            inventory,
+            voice_enabled=not args.without_voice,
+            model_library_node=args.model_library_node,
+            model_library_root=args.model_library_root,
+            preferred_gpu_devices=tuple(args.gpu_device),
+        )
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
         metadata_output = args.output.with_suffix(args.output.suffix + ".install.json")

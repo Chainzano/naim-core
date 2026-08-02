@@ -121,6 +121,7 @@ class HostdPeerService final {
   int peer_port_ = 29999;
   int discovery_port_ = 29998;
   std::string discovery_group_ = "239.255.42.42";
+  std::string peer_cluster_id_;
   std::atomic<bool> stop_requested_{false};
   std::thread beacon_thread_;
   std::thread listen_thread_;

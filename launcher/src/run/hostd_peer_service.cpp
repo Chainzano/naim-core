@@ -276,6 +276,7 @@ HostdPeerService::HostdPeerService(HostdRunOptions options)
   peer_port_ = EnvInt("NAIM_HOSTD_PEER_PORT", peer_port_);
   discovery_port_ = EnvInt("NAIM_HOSTD_DISCOVERY_PORT", discovery_port_);
   discovery_group_ = EnvString("NAIM_HOSTD_DISCOVERY_GROUP", discovery_group_);
+  peer_cluster_id_ = TrimCopy(EnvString("NAIM_HOSTD_PEER_CLUSTER_ID", {}));
 }
 
 HostdPeerService::~HostdPeerService() {
@@ -381,6 +382,9 @@ std::string HostdPeerService::BuildAdvertisedEndpoint() const {
 }
 
 std::string HostdPeerService::PeerClusterId() const {
+  if (!peer_cluster_id_.empty()) {
+    return "cluster:" + peer_cluster_id_;
+  }
   const std::string fingerprint = TrimCopy(options_.controller_fingerprint);
   if (!fingerprint.empty()) {
     return "fingerprint:" + fingerprint;
