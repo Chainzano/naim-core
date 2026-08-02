@@ -106,6 +106,7 @@ const FIELD_INFO = {
   voiceListenerWakePhrase: "Phrase that activates the listener before a transcript is submitted to chat.",
   voiceListenerLanguage: "Language hint for whisper.cpp. Use auto unless a plane must listen in one fixed language.",
   voiceMakerEnabled: "Enable a plane-owned Voice Maker service backed by OmniVoice text-to-speech.",
+  voiceMakerPrewarm: "Load and warm Voice Maker when the plane starts so the first spoken response does not pay the model startup cost.",
   voiceMakerModel: "OmniVoice retained artifact used by the Voice Maker. Use a Model Library source bundle.",
   maglevServiceEnabled: "Enable the Maglev discovery helper app. It publishes model and capability hints but does not own Maglev auth, mesh, KV, Skills, prompts, or relay traffic.",
   securedConnectionEnabled: "Require HTTPS/TLS plus SSH key authentication for users explicitly selected from User Storage.",
@@ -850,6 +851,7 @@ export function buildNewPlaneFormState() {
     voiceListenerModelMountPath: VOICE_LISTENER_DEFAULT_MOUNT_PATH,
     voiceListenerImage: "",
     voiceMakerEnabled: false,
+    voiceMakerPrewarm: true,
     voiceMakerLanguage: VOICE_MAKER_DEFAULT_LANGUAGE,
     voiceMakerModelPath: "",
     voiceMakerModelRef: "",
@@ -1083,6 +1085,7 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
       voiceListenerModel?.mount_path || VOICE_LISTENER_DEFAULT_MOUNT_PATH,
     voiceListenerImage: voiceListener?.image || defaults.voiceListenerImage,
     voiceMakerEnabled: Boolean(voiceMaker?.enabled),
+    voiceMakerPrewarm: voiceMaker?.prewarm !== false,
     voiceMakerLanguage:
       voiceMaker?.language || VOICE_MAKER_DEFAULT_LANGUAGE,
     voiceMakerModelPath: voiceMakerModelSource?.path || "",
@@ -1602,6 +1605,7 @@ export function buildDesiredStateV2FromForm(form) {
       }
       features.voice_maker = {
         enabled: true,
+        prewarm: form.voiceMakerPrewarm !== false,
         language:
           String(form.voiceMakerLanguage || "").trim() ||
           VOICE_MAKER_DEFAULT_LANGUAGE,
@@ -3573,6 +3577,16 @@ export function PlaneV2FormBuilder({
             </p>
           </div>
           <div className="plane-form-grid">
+            <label className="field-label plane-checkbox">
+              <input
+                type="checkbox"
+                checked={form.voiceMakerPrewarm !== false}
+                onChange={bindCheck("voiceMakerPrewarm")}
+              />
+              <InfoLabel info={FIELD_INFO.voiceMakerPrewarm} className="field-label-inline">
+                Prewarm at plane start
+              </InfoLabel>
+            </label>
             <label className="field-label">
               <InfoLabel info={FIELD_INFO.voiceListenerLanguage}>Language</InfoLabel>
               <input

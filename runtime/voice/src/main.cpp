@@ -77,6 +77,19 @@ struct TranscriptionOptions {
   std::string initial_prompt;
 };
 
+struct TranscriptionSegment {
+  std::string text;
+  int start_ms = 0;
+  int end_ms = 0;
+  float confidence = 0.0f;
+};
+
+struct TranscriptionResult {
+  std::string text;
+  float confidence = 0.0f;
+  std::vector<TranscriptionSegment> segments;
+};
+
 std::atomic<uint64_t> g_request_seq{0};
 std::mutex g_whisper_mutex;
 
@@ -572,7 +585,7 @@ float pcm_rms(const AudioPcm &audio) {
   return static_cast<float>(std::sqrt(sum / static_cast<double>(audio.samples.size())));
 }
 
-std::string transcribe(
+TranscriptionResult transcribe(
   whisper_context *ctx,
   const Config &config,
   const AudioPcm &audio,
@@ -614,27 +627,60 @@ std::string transcribe(
     throw std::runtime_error("whisper inference failed");
   }
 
-  std::string text;
-  const int segments = whisper_full_n_segments(ctx);
-  for (int i = 0; i < segments; ++i) {
+  TranscriptionResult result;
+  double weighted_confidence = 0.0;
+  std::size_t confidence_weight = 0;
+  const int segment_count = whisper_full_n_segments(ctx);
+  for (int i = 0; i < segment_count; ++i) {
     const char *segment = whisper_full_get_segment_text(ctx, i);
     if (segment) {
       const auto cleaned_segment = trim_copy(segment);
       if (!cleaned_segment.empty()) {
-        if (!text.empty()) {
-          text += " ";
+        if (!result.text.empty()) {
+          result.text += " ";
         }
-        text += cleaned_segment;
+        result.text += cleaned_segment;
+        double probability_sum = 0.0;
+        std::size_t probability_weight = 0;
+        const int token_count = whisper_full_n_tokens(ctx, i);
+        for (int token_index = 0; token_index < token_count; ++token_index) {
+          if (whisper_full_get_token_id(ctx, i, token_index) >= whisper_token_eot(ctx)) {
+            continue;
+          }
+          const float probability = whisper_full_get_token_p(ctx, i, token_index);
+          if (std::isfinite(probability)) {
+            const char *token_text = whisper_full_get_token_text(ctx, i, token_index);
+            const std::size_t token_weight = token_text
+                ? std::max<std::size_t>(1, std::strlen(token_text))
+                : 1;
+            probability_sum += std::clamp(static_cast<double>(probability), 0.0, 1.0) * token_weight;
+            probability_weight += token_weight;
+          }
+        }
+        const float confidence = probability_weight > 0
+            ? static_cast<float>(probability_sum / probability_weight)
+            : 0.0f;
+        result.segments.push_back(TranscriptionSegment{
+            cleaned_segment,
+            static_cast<int>(whisper_full_get_segment_t0(ctx, i) * 10),
+            static_cast<int>(whisper_full_get_segment_t1(ctx, i) * 10),
+            confidence,
+        });
+        weighted_confidence += static_cast<double>(confidence) * cleaned_segment.size();
+        confidence_weight += cleaned_segment.size();
       }
     }
   }
-  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) {
-    text.erase(text.begin());
+  while (!result.text.empty() && std::isspace(static_cast<unsigned char>(result.text.front()))) {
+    result.text.erase(result.text.begin());
   }
-  while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) {
-    text.pop_back();
+  while (!result.text.empty() && std::isspace(static_cast<unsigned char>(result.text.back()))) {
+    result.text.pop_back();
   }
-  return text;
+  result.confidence = confidence_weight > 0
+      ? static_cast<float>(weighted_confidence / confidence_weight)
+      : 0.0f;
+  return result;
 }
 
 std::string lowercase_copy(const std::string &value) {
@@ -685,6 +731,7 @@ std::string strip_configured_wake_phrase(
 std::string make_transcription_json(
   const std::string &id,
   const std::string &transcript,
+  const TranscriptionResult &result,
   const std::string &language,
   int duration_ms,
   size_t input_bytes,
@@ -696,8 +743,21 @@ std::string make_transcription_json(
       << "\"transcript\":\"" << json_escape(transcript) << "\","
       << "\"text\":\"" << json_escape(transcript) << "\","
       << "\"language\":\"" << json_escape(language) << "\","
-      << "\"asr_confidence\":0,"
-      << "\"segments\":[],"
+      << "\"asr_confidence\":" << std::fixed << std::setprecision(6)
+      << std::clamp(result.confidence, 0.0f, 1.0f) << ","
+      << "\"segments\":[";
+  for (std::size_t index = 0; index < result.segments.size(); ++index) {
+    if (index > 0) {
+      out << ',';
+    }
+    const auto &segment = result.segments[index];
+    out << "{\"text\":\"" << json_escape(segment.text) << "\","
+        << "\"start_ms\":" << segment.start_ms << ','
+        << "\"end_ms\":" << segment.end_ms << ','
+        << "\"confidence\":" << std::fixed << std::setprecision(6)
+        << std::clamp(segment.confidence, 0.0f, 1.0f) << '}';
+  }
+  out << "],"
       << "\"wake_phrase_detected\":" << (wake_phrase_detected ? "true" : "false") << ","
       << "\"wake_phrase\":\"" << json_escape(wake_phrase) << "\","
       << "\"request_id\":\"" << json_escape(id) << "\","
@@ -755,12 +815,12 @@ int main() {
       std::fill(audio_bytes.begin(), audio_bytes.end(), '\0');
       const float rms = pcm_rms(audio);
       const bool silence_gate = rms < config.min_rms;
-      const std::string raw_transcript = silence_gate
-        ? std::string{}
+      const TranscriptionResult transcription = silence_gate
+        ? TranscriptionResult{}
         : transcribe(ctx, config, audio, language_hint, options);
       bool wake_phrase_detected = false;
       const std::string transcript =
-        strip_configured_wake_phrase(raw_transcript, config.wake_phrase, &wake_phrase_detected);
+        strip_configured_wake_phrase(transcription.text, config.wake_phrase, &wake_phrase_detected);
       std::fill(audio.samples.begin(), audio.samples.end(), 0.0f);
       const auto finished = std::chrono::steady_clock::now();
       const int duration_ms = static_cast<int>(
@@ -779,6 +839,7 @@ int main() {
         make_transcription_json(
           id,
           transcript,
+          transcription,
           language_hint.empty() ? config.language : language_hint,
           duration_ms,
           input_bytes,

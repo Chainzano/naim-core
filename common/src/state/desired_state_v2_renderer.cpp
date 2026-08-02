@@ -493,6 +493,7 @@ void DesiredStateV2Renderer::RenderFeatures() {
     if (voice_json.value("enabled", false)) {
       VoiceMakerFeatureSpec voice_maker;
       voice_maker.enabled = true;
+      voice_maker.prewarm = voice_json.value("prewarm", voice_maker.prewarm);
       voice_maker.language = voice_json.value("language", voice_maker.language);
       voice_maker.voice_mode = voice_json.value("voice_mode", voice_maker.voice_mode);
       voice_maker.instruct = voice_json.value("instruct", voice_maker.instruct);
@@ -1599,6 +1600,8 @@ void DesiredStateV2Renderer::RenderVoiceMakerInstance() {
   voice.environment.insert_or_assign(
       "NAIM_VOICE_MAKER_RUNTIME_STATUS_PATH",
       "/naim/private/voice-maker-runtime-status.json");
+  voice.environment.insert_or_assign(
+      "NAIM_VOICE_MAKER_PREWARM", config.prewarm ? "1" : "0");
   voice.environment.insert_or_assign("OMNIVOICE_LANGUAGE", config.language);
   voice.environment.insert_or_assign("OMNIVOICE_VOICE_MODE", config.voice_mode);
   voice.environment.insert_or_assign("OMNIVOICE_INSTRUCT", config.instruct);

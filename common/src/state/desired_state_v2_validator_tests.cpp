@@ -2582,6 +2582,8 @@ int desired_state_v2_validator_tests() {
              "voice-maker-plane: voice maker gpu device mismatch");
       Expect(voice.environment.at("NAIM_VOICE_MAKER_PORT") == "18150",
              "voice-maker-plane: voice maker port env mismatch");
+      Expect(voice.environment.at("NAIM_VOICE_MAKER_PREWARM") == "1",
+             "voice-maker-plane: voice maker prewarm env mismatch");
       Expect(voice.environment.at("OMNIVOICE_MODEL_PATH") == "/models/omnivoice",
              "voice-maker-plane: OmniVoice model env mismatch");
       Expect(voice.app_model_mounts.size() == 1,

@@ -694,6 +694,9 @@ void DesiredStateV2Validator::ValidateFeatures() const {
     if (voice_maker.contains("enabled") && !voice_maker.at("enabled").is_boolean()) {
       throw std::runtime_error("desired-state v2 features.voice_maker.enabled must be a boolean");
     }
+    if (voice_maker.contains("prewarm") && !voice_maker.at("prewarm").is_boolean()) {
+      throw std::runtime_error("desired-state v2 features.voice_maker.prewarm must be a boolean");
+    }
     const bool enabled = voice_maker.value("enabled", false);
     if (voice_maker.contains("language") && !voice_maker.at("language").is_string()) {
       throw std::runtime_error("desired-state v2 features.voice_maker.language must be a string");

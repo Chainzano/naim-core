@@ -387,6 +387,7 @@ struct VoiceListenerFeatureSpec {
 
 struct VoiceMakerFeatureSpec {
   bool enabled = false;
+  bool prewarm = true;
   std::string language = "auto";
   std::string voice_mode = "design";
   std::string instruct = "neutral, clear voice, medium pitch, calm style";
