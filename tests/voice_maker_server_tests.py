@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -33,6 +34,70 @@ def read_json(url):
 
 
 class VoiceMakerServerTests(unittest.TestCase):
+    def test_request_validation_does_not_poison_runtime_readiness(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server_module = load_server(pathlib.Path(temp) / "missing-omnivoice")
+
+            def reject_request(_payload, _text):
+                raise ValueError("unsupported voice instruction")
+
+            server_module._generate_samples = reject_request
+            server_module._model_error = None
+            with self.assertRaisesRegex(ValueError, "unsupported voice instruction"):
+                server_module._synthesize({"text": "hello", "format": "pcm_s16le"})
+            self.assertIsNone(server_module._model_error)
+
+            class StreamHandler:
+                def __init__(self):
+                    self.wfile = io.BytesIO()
+
+                def send_response(self, _status):
+                    pass
+
+                def send_header(self, _name, _value):
+                    pass
+
+                def end_headers(self):
+                    pass
+
+            def reject_stream(_payload, _text):
+                raise ValueError("unsupported stream instruction")
+
+            handler = StreamHandler()
+            server_module._iter_synthesize_chunks = reject_stream
+            server_module._stream_synthesize(
+                handler, {"text": "hello", "format": "pcm_s16le"}
+            )
+            self.assertIsNone(server_module._model_error)
+            event = json.loads(handler.wfile.getvalue().decode("utf-8"))
+            self.assertEqual(event["type"], "error")
+            self.assertEqual(event["message"], "unsupported stream instruction")
+
+    def test_successful_generation_clears_a_transient_model_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server_module = load_server(pathlib.Path(temp) / "missing-omnivoice")
+            server_module._model_error = "transient generation failure"
+            server_module._generate_samples = lambda _payload, _text: ([0.0] * 240, 24000)
+
+            response = server_module._synthesize(
+                {"text": "hello", "format": "pcm_s16le"}
+            )
+
+            self.assertEqual(response["status"], "ok")
+            self.assertIsNone(server_module._model_error)
+
+    def test_runtime_generation_failure_degrades_readiness(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server_module = load_server(pathlib.Path(temp) / "missing-omnivoice")
+
+            def fail_runtime(_payload, _text):
+                raise RuntimeError("CUDA execution failed")
+
+            server_module._generate_samples = fail_runtime
+            with self.assertRaisesRegex(RuntimeError, "CUDA execution failed"):
+                server_module._synthesize({"text": "hello", "format": "pcm_s16le"})
+            self.assertEqual(server_module._model_error, "CUDA execution failed")
+
     def test_viseme_timeline_is_bounded_and_uses_audio_duration(self):
         with tempfile.TemporaryDirectory() as temp:
             server_module = load_server(pathlib.Path(temp) / "missing-omnivoice")

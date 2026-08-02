@@ -675,6 +675,8 @@ def _synthesize(payload):
     started = time.monotonic()
     try:
         samples, sample_rate = _generate_samples(payload, text)
+    except ValueError:
+        raise
     except Exception as error:
         if not FAKE_MODE and _looks_like_dtype_mismatch(error):
             import torch
@@ -692,6 +694,7 @@ def _synthesize(payload):
             _model_error = str(error)
             raise
 
+    _model_error = None
     audio = _audio_bytes_for_format(samples, sample_rate, output_format)
     duration_ms = int((time.monotonic() - started) * 1000)
     return {
@@ -768,8 +771,10 @@ def _stream_synthesize(handler, payload):
             )
         )
         handler.wfile.flush()
+        _model_error = None
     except Exception as error:
-        _model_error = str(error)
+        if not isinstance(error, ValueError):
+            _model_error = str(error)
         try:
             handler.wfile.write(
                 _json_line(
