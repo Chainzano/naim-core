@@ -36,6 +36,8 @@ if (NAIM_ENABLE_TESTS)
     controller/src/plane/plane_desired_state_request_parser_tests.cpp
     controller/src/app/controller_composition_support.cpp
     controller/src/app/controller_composition_support_tests.cpp
+    controller/src/app/controller_listener_policy.cpp
+    controller/src/app/controller_listener_policy_tests.cpp
     controller/src/app/controller_request_context.cpp
     controller/src/app/controller_time_support.cpp
     controller/src/infra/controller_request_support.cpp

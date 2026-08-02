@@ -11,6 +11,7 @@ class ControllerListenerPolicy final {
  private:
   static std::string LowercaseCopy(std::string value);
   static bool IsLoopbackHost(const std::string& host);
+  static bool IsWildcardHost(const std::string& host);
   static bool IsPrivateIpv4Host(const std::string& host);
 };
 
