@@ -10,6 +10,16 @@ def _log(message: str) -> None:
     print(f"[naim-vllm-sitecustomize] {message}", file=sys.stderr, flush=True)
 
 
+try:
+    from naim_transformers_compat import install_tokenizers_backend_compat
+
+    if install_tokenizers_backend_compat():
+        _log("installed TokenizersBackend compatibility for Transformers 4")
+except Exception as exc:
+    _log(f"Transformers tokenizer compatibility installation failed: {exc}")
+    raise
+
+
 if os.environ.get("NAIM_VLLM_FP8_SCALE_POLICY", "disabled").strip() != "disabled":
     try:
         from naim_vllm_entrypoint import _install_fp8_scale_hook

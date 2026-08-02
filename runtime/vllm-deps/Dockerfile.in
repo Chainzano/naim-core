@@ -2,7 +2,7 @@ ARG GPU_BASE_IMAGE=naim/gpu-base-runtime:dev
 FROM ${GPU_BASE_IMAGE}
 
 ARG VLLM_PIP_PACKAGE=vllm==0.23.0
-ARG VLLM_PIP_PACKAGES="vllm==0.23.0 ray==2.55.1 llguidance==1.7.6"
+ARG VLLM_PIP_PACKAGES="vllm==0.23.0 transformers>=5.6,<6 ray==2.55.1 llguidance==1.7.6"
 ARG VLLM_PIP_EXTRA_ARGS=
 ARG VLLM_PIP_RETRIES=20
 ARG VLLM_PIP_TIMEOUT=180

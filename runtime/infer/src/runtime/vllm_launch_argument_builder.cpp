@@ -6,6 +6,18 @@
 
 namespace naim::infer {
 
+std::string BuildVllmRuntimePythonPath(
+    const std::string& hook_path,
+    const std::string& existing_python_path) {
+  if (hook_path.empty()) {
+    throw std::invalid_argument("vLLM runtime hook path must not be empty");
+  }
+  if (existing_python_path.empty()) {
+    return hook_path;
+  }
+  return hook_path + ":" + existing_python_path;
+}
+
 std::vector<std::string> VllmLaunchArgumentBuilder::Build(
     const RuntimeConfig& config,
     const std::string& model_ref,

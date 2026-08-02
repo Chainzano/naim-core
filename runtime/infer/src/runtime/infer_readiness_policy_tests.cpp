@@ -82,6 +82,28 @@ void VllmLaunchArgumentsAreUnique() {
   std::cout << "ok: infer-vllm-launch-arguments-unique\n";
 }
 
+void VllmRuntimeHookPathIsAlwaysPrepended() {
+  Expect(
+      naim::infer::BuildVllmRuntimePythonPath("/runtime/hooks", "") ==
+          "/runtime/hooks",
+      "vLLM hook path should work without an existing Python path");
+  Expect(
+      naim::infer::BuildVllmRuntimePythonPath(
+          "/runtime/hooks",
+          "/operator/extensions") ==
+          "/runtime/hooks:/operator/extensions",
+      "vLLM hook path should preserve operator Python extensions");
+  bool rejected_empty_hook_path = false;
+  try {
+    static_cast<void>(
+        naim::infer::BuildVllmRuntimePythonPath("", "/operator/extensions"));
+  } catch (const std::invalid_argument&) {
+    rejected_empty_hook_path = true;
+  }
+  Expect(rejected_empty_hook_path, "vLLM hook path should not be empty");
+  std::cout << "ok: infer-vllm-runtime-hook-path\n";
+}
+
 }  // namespace
 
 int infer_readiness_policy_tests() {
@@ -90,5 +112,6 @@ int infer_readiness_policy_tests() {
   LocalRuntimeRequiresReplicaTopologyByDefault();
   VllmMpRuntimeDoesNotRequireNaimReplicaTopology();
   VllmLaunchArgumentsAreUnique();
+  VllmRuntimeHookPathIsAlwaysPrepended();
   return 0;
 }
