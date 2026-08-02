@@ -288,7 +288,9 @@ bool HostdRuntimeHttpProxy::IsAllowedProxyPath(
     if (method == "GET" && (route == "/health" || route == "/v1/status")) {
       return true;
     }
-    if (method == "POST" && route == "/v1/synthesize") {
+    if (method == "POST" &&
+        (route == "/v1/synthesize" ||
+         route == "/v1/synthesize/stream")) {
       return true;
     }
     return false;
