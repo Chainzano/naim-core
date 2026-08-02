@@ -139,6 +139,16 @@ int VllmRuntime::Run() {
   }
   if (child == 0) {
     setenv("XDG_CACHE_HOME", cache_root.string().c_str(), 1);
+    const char *configured_hook_path = std::getenv("NAIM_VLLM_HOOK_PATH");
+    const std::string hook_path =
+        configured_hook_path != nullptr && configured_hook_path[0] != '\0'
+            ? configured_hook_path
+            : "/runtime/infer/vllm";
+    const char *existing_python_path = std::getenv("PYTHONPATH");
+    const std::string python_path = BuildVllmRuntimePythonPath(
+        hook_path,
+        existing_python_path != nullptr ? existing_python_path : "");
+    setenv("PYTHONPATH", python_path.c_str(), 1);
     if (!config_.vllm_tuned_config_folder.empty()) {
       setenv("VLLM_TUNED_CONFIG_FOLDER",
              config_.vllm_tuned_config_folder.c_str(), 1);
@@ -149,13 +159,6 @@ int VllmRuntime::Run() {
       setenv("NAIM_VLLM_FP8_SCALE_POLICY",
              config_.vllm_fp8_scale_policy.c_str(), 1);
       setenv("VLLM_ENABLE_V1_MULTIPROCESSING", "0", 1);
-      const char *existing_python_path = std::getenv("PYTHONPATH");
-      std::string python_path = "/runtime/infer/vllm";
-      if (existing_python_path != nullptr && existing_python_path[0] != '\0') {
-        python_path += ":";
-        python_path += existing_python_path;
-      }
-      setenv("PYTHONPATH", python_path.c_str(), 1);
     }
     if (config_.flashinfer_sampler == "disabled") {
       setenv("VLLM_USE_FLASHINFER_SAMPLER", "0", 1);

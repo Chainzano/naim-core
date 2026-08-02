@@ -8,6 +8,10 @@
 
 namespace naim::infer {
 
+std::string BuildVllmRuntimePythonPath(
+    const std::string& hook_path,
+    const std::string& existing_python_path);
+
 class VllmLaunchArgumentBuilder final {
  public:
   std::vector<std::string> Build(

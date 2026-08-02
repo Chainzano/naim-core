@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Tests for the vLLM Transformers tokenizer compatibility layer."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+
+MODULE_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "runtime"
+    / "infer"
+    / "vllm"
+    / "naim_transformers_compat.py"
+)
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+VLLM_PACKAGE_SET = (
+    "vllm==0.23.0 transformers>=5.6,<6 ray==2.55.1 llguidance==1.7.6"
+)
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location("naim_transformers_compat_test", MODULE_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load compatibility module: {MODULE_PATH}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def fake_transformers_modules(fast_tokenizer):
+    root = types.ModuleType("transformers")
+    root.__path__ = []
+    root.PreTrainedTokenizerFast = fast_tokenizer
+
+    models = types.ModuleType("transformers.models")
+    models.__path__ = []
+    auto = types.ModuleType("transformers.models.auto")
+    auto.__path__ = []
+    tokenization_auto = types.ModuleType(
+        "transformers.models.auto.tokenization_auto"
+    )
+    tokenization_auto.tokenizer_class_from_name = lambda name: (
+        str if name == "ExistingTokenizer" else None
+    )
+    auto.tokenization_auto = tokenization_auto
+    return {
+        "transformers": root,
+        "transformers.models": models,
+        "transformers.models.auto": auto,
+        "transformers.models.auto.tokenization_auto": tokenization_auto,
+    }
+
+
+class TransformersCompatibilityTests(unittest.TestCase):
+    def test_runtime_and_release_paths_pin_supported_transformers_major(self):
+        sources = (
+            REPOSITORY_ROOT / "runtime" / "vllm-deps" / "Dockerfile.in",
+            REPOSITORY_ROOT / "scripts" / "ci" / "buildhost-build-common.sh",
+            REPOSITORY_ROOT / "scripts" / "release" / "build-and-push-images.sh",
+        )
+
+        for source in sources:
+            with self.subTest(source=source):
+                self.assertIn(VLLM_PACKAGE_SET, source.read_text(encoding="utf-8"))
+
+    def test_installs_named_fast_tokenizer_compatibility_class(self):
+        class FakeFastTokenizer:
+            pass
+
+        modules = fake_transformers_modules(FakeFastTokenizer)
+        fake_transformers = modules["transformers"]
+        tokenization_auto = modules[
+            "transformers.models.auto.tokenization_auto"
+        ]
+
+        with mock.patch.dict(sys.modules, modules):
+            installed = load_module().install_tokenizers_backend_compat()
+
+        self.assertTrue(installed)
+        self.assertEqual(fake_transformers.TokenizersBackend.__name__, "TokenizersBackend")
+        self.assertEqual(fake_transformers.TokenizersBackend.__module__, "transformers")
+        self.assertTrue(issubclass(fake_transformers.TokenizersBackend, FakeFastTokenizer))
+        self.assertIs(
+            tokenization_auto.tokenizer_class_from_name("TokenizersBackend"),
+            fake_transformers.TokenizersBackend,
+        )
+        self.assertIs(
+            tokenization_auto.tokenizer_class_from_name("ExistingTokenizer"),
+            str,
+        )
+
+    def test_preserves_native_tokenizers_backend(self):
+        class NativeTokenizer:
+            pass
+
+        fake_transformers = types.ModuleType("transformers")
+        fake_transformers.TokenizersBackend = NativeTokenizer
+
+        with mock.patch.dict(sys.modules, {"transformers": fake_transformers}):
+            installed = load_module().install_tokenizers_backend_compat()
+
+        self.assertFalse(installed)
+        self.assertIs(fake_transformers.TokenizersBackend, NativeTokenizer)
+
+    def test_rejects_runtime_without_fast_tokenizer_support(self):
+        fake_transformers = types.ModuleType("transformers")
+
+        with mock.patch.dict(sys.modules, {"transformers": fake_transformers}):
+            with self.assertRaisesRegex(RuntimeError, "PreTrainedTokenizerFast"):
+                load_module().install_tokenizers_backend_compat()
+
+
+if __name__ == "__main__":
+    unittest.main()
