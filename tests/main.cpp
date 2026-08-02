@@ -72,6 +72,7 @@ int hostd_assignment_lock_tests();
 int generated_config_loader_tests();
 int controller_http_server_support_tests();
 int controller_composition_support_tests();
+int controller_listener_policy_tests();
 int web_ui_service_tests();
 int assignment_repository_tests();
 int compose_renderer_tests();
@@ -93,6 +94,7 @@ int main(int argc, char** argv) {
   try {
     const std::map<std::string, int (*)()> named_tests = {
         {"auth_http_service_tests", auth_http_service_tests},
+        {"controller_listener_policy_tests", controller_listener_policy_tests},
         {"knowledge_vault_service_tests", knowledge_vault_service_tests},
         {"training_service_tests", training_service_tests},
         {"browsing_server_tests", browsing_server_tests},
@@ -118,6 +120,7 @@ int main(int argc, char** argv) {
     interaction_completion_policy_support_tests();
     controller_http_server_support_tests();
     controller_composition_support_tests();
+    controller_listener_policy_tests();
     web_ui_service_tests();
     auth_http_service_tests();
     webauthn_service_tests();

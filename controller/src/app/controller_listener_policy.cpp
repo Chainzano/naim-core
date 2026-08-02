@@ -14,7 +14,11 @@ bool ControllerListenerPolicy::WebGatewayRoutesEnabledForListener(
   }
   if (const char* internal_host = std::getenv("NAIM_CONTROLLER_INTERNAL_HOST");
       internal_host != nullptr && internal_host[0] != '\0') {
-    return listen_host == internal_host;
+    const std::string configured_internal_host(internal_host);
+    return listen_host == configured_internal_host ||
+           (IsWildcardHost(listen_host) &&
+            (IsLoopbackHost(configured_internal_host) ||
+             IsPrivateIpv4Host(configured_internal_host)));
   }
   return false;
 }
@@ -31,6 +35,11 @@ std::string ControllerListenerPolicy::LowercaseCopy(std::string value) {
 bool ControllerListenerPolicy::IsLoopbackHost(const std::string& host) {
   const std::string lowered = LowercaseCopy(host);
   return lowered == "127.0.0.1" || lowered == "localhost" || lowered == "::1";
+}
+
+bool ControllerListenerPolicy::IsWildcardHost(const std::string& host) {
+  const std::string lowered = LowercaseCopy(host);
+  return lowered == "0.0.0.0" || lowered == "::" || lowered == "[::]";
 }
 
 bool ControllerListenerPolicy::IsPrivateIpv4Host(const std::string& host) {
