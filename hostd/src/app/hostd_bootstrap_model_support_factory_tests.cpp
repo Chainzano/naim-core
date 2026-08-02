@@ -439,6 +439,66 @@ int hostd_bootstrap_model_support_factory_tests() {
   }
 
   {
+    fs::create_directories(temp_root / "shared-vllm-directory");
+    auto state = BuildBootstrapState(
+      (temp_root / "shared-vllm-directory").string(),
+      "/storage/models/hf-qwen");
+    state.inference.runtime_engine = "vllm";
+    state.bootstrap_model->materialization_mode = "prepare_on_worker";
+    state.bootstrap_model->source_node_name = "storage-a";
+    state.bootstrap_model->source_paths = {"/storage/models/hf-qwen"};
+    state.bootstrap_model->source_format = "model-directory";
+    state.bootstrap_model->desired_output_format = "model-directory";
+    state.bootstrap_model->target_filename = "hf-qwen";
+    state.bootstrap_model->quantization = "fp8";
+    state.bootstrap_model->writeback_enabled = true;
+    state.bootstrap_model->writeback_target_node_name = "storage-a";
+
+    const fs::path resumed_root =
+      temp_root / "shared-vllm-directory" / "models" / "vllm" /
+      "hf-qwen.prepare" / "hf-qwen.partdir";
+    fs::create_directories(resumed_root);
+    {
+      std::ofstream output(resumed_root / "config.json", std::ios::binary | std::ios::trunc);
+      output << "{}";
+    }
+    {
+      std::ofstream output(
+        resumed_root / "model.safetensors.part",
+        std::ios::binary | std::ios::trunc);
+      output << "model-";
+    }
+
+    auto support = factory.Create();
+    RelayHostdBackend backend(
+      std::map<std::string, std::string>{
+                                         {"/storage/models/hf-qwen/config.json", "{}"},
+                                         {"/storage/models/hf-qwen/model.safetensors", "model-data"},
+                                         });
+    support.BootstrapPlaneModelIfNeeded(state, "node-a", &backend, 80);
+
+    const fs::path target_root =
+      temp_root / "shared-vllm-directory" / "models" / "vllm" / "hf-qwen";
+    Expect(
+      ReadFile(target_root / "config.json") == "{}",
+      "vLLM directory preparation should preserve model configuration");
+    Expect(
+      ReadFile(target_root / "model.safetensors") == "model-data",
+      "vLLM directory preparation should resume and preserve model weights");
+    Expect(
+      fs::exists(target_root.string() + ".naim-prep.json"),
+      "vLLM directory preparation should record a reusable directory signature");
+    const fs::path active_model_path =
+      temp_root / "shared-vllm-directory" / "control" / "plane-a" / "active-model.json";
+    Expect(
+      ReadFile(active_model_path).find(target_root.string()) != std::string::npos,
+      "active-model should reference the preserved vLLM model directory");
+    Expect(
+      backend.upload_ticket_requests == 0,
+      "unchanged vLLM model directory should not be written back to source storage");
+  }
+
+  {
     fs::create_directories(temp_root / "shared-prepare-noop");
     auto state = BuildBootstrapState(
       (temp_root / "shared-prepare-noop").string(),
@@ -489,6 +549,7 @@ int hostd_bootstrap_model_support_factory_tests() {
   std::cout << "ok: hostd-bootstrap-model-support-factory-controller-relay\n";
   std::cout << "ok: hostd-bootstrap-model-support-factory-controller-relay-multipart\n";
   std::cout << "ok: hostd-bootstrap-model-support-factory-controller-relay-directory\n";
+  std::cout << "ok: hostd-bootstrap-model-support-factory-preserve-vllm-directory\n";
   std::cout << "ok: hostd-bootstrap-model-support-factory-skip-redundant-writeback\n";
   std::cout << "ok: hostd-bootstrap-model-support-factory-remove-active-model\n";
   return 0;

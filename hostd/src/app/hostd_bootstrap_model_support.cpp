@@ -52,6 +52,8 @@ struct PeerEndpoint {
 struct PreparedModelArtifactMetadata {
   std::string sha256;
   std::uintmax_t size_bytes = 0;
+  std::string kind = "file";
+  std::uintmax_t file_count = 0;
 };
 
 PeerEndpoint ParsePeerEndpoint(std::string endpoint) {
@@ -640,8 +642,40 @@ std::optional<PreparedModelArtifactMetadata> PreparedModelArtifactMetadataFromSi
     return std::nullopt;
   }
   const auto& artifact = cached_signature.at("artifact");
+  const std::string kind = artifact.value("kind", std::string("file"));
   const std::string sha256 = artifact.value("sha256", std::string{});
   const auto size_bytes = JsonUintmax(artifact, "size_bytes");
+  if (kind == "directory") {
+    const auto expected_file_count = JsonUintmax(artifact, "file_count");
+    std::error_code error;
+    if (!size_bytes.has_value() || !expected_file_count.has_value() ||
+        !fs::is_directory(prepared_path, error) || error) {
+      return std::nullopt;
+    }
+    std::uintmax_t current_size = 0;
+    std::uintmax_t current_file_count = 0;
+    for (fs::recursive_directory_iterator it(prepared_path, error), end;
+         !error && it != end;
+         it.increment(error)) {
+      if (!it->is_regular_file(error) || error) {
+        continue;
+      }
+      current_size += it->file_size(error);
+      if (error) {
+        return std::nullopt;
+      }
+      ++current_file_count;
+    }
+    if (error || current_size != *size_bytes || current_file_count != *expected_file_count) {
+      return std::nullopt;
+    }
+    return PreparedModelArtifactMetadata{
+        "",
+        current_size,
+        "directory",
+        current_file_count,
+    };
+  }
   if (sha256.empty() || !size_bytes.has_value() || *size_bytes == 0) {
     return std::nullopt;
   }
@@ -650,7 +684,7 @@ std::optional<PreparedModelArtifactMetadata> PreparedModelArtifactMetadataFromSi
   if (error || current_size != *size_bytes) {
     return std::nullopt;
   }
-  return PreparedModelArtifactMetadata{sha256, *size_bytes};
+  return PreparedModelArtifactMetadata{sha256, *size_bytes, "file", 1};
 }
 
 nlohmann::json BuildPreparedModelSignature(
@@ -661,10 +695,36 @@ nlohmann::json BuildPreparedModelSignature(
       {"request", request},
       {"artifact",
        nlohmann::json{
+           {"kind", metadata.kind},
            {"sha256", metadata.sha256},
            {"size_bytes", metadata.size_bytes},
+           {"file_count", metadata.file_count},
        }},
   };
+}
+
+PreparedModelArtifactMetadata BuildDirectoryArtifactMetadata(const fs::path& path) {
+  PreparedModelArtifactMetadata metadata;
+  metadata.kind = "directory";
+  std::error_code error;
+  for (fs::recursive_directory_iterator it(path, error), end;
+       !error && it != end;
+       it.increment(error)) {
+    if (!it->is_regular_file(error) || error) {
+      continue;
+    }
+    metadata.size_bytes += it->file_size(error);
+    if (error) {
+      throw std::runtime_error(
+          "failed to inspect prepared model directory: " + path.string());
+    }
+    ++metadata.file_count;
+  }
+  if (error) {
+    throw std::runtime_error(
+        "failed to inspect prepared model directory: " + path.string());
+  }
+  return metadata;
 }
 
 }  // namespace
@@ -956,7 +1016,6 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
   const fs::path target_root =
       directory_transfer ? fs::path(target_path + ".partdir") : fs::path(target_path).parent_path();
   if (directory_transfer) {
-    fs::remove_all(target_root, error);
     fs::create_directories(target_root);
   }
 
@@ -992,6 +1051,10 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     }
   }
   if (already_present) {
+    if (directory_transfer) {
+      fs::remove_all(target_path, error);
+      fs::rename(target_root, target_path);
+    }
     PublishAssignmentProgress(
         backend,
         assignment_id,
@@ -1016,22 +1079,38 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
   for (std::size_t file_index = 0; file_index < files.size(); ++file_index) {
     const std::string source_path = files[file_index].value("source_path", std::string{});
     const std::string file_target_path = target_paths[file_index];
+    const std::uintmax_t expected_size =
+        JsonUintmax(files[file_index], "size_bytes").value_or(0);
+    const std::string expected_file_sha256 =
+        files[file_index].value("sha256", std::string{});
+    const auto completed_size = transfer_support_.FileSizeIfExists(file_target_path);
+    if (completed_size.has_value() && *completed_size == expected_size &&
+        (expected_file_sha256.empty() ||
+         NormalizeLowercase(naim::ComputeFileSha256Hex(file_target_path)) ==
+             NormalizeLowercase(expected_file_sha256))) {
+      aggregate_done += expected_size;
+      continue;
+    }
     file_support_.EnsureParentDirectory(file_target_path);
     const std::string temp_path = file_target_path + ".part";
-    fs::remove(temp_path, error);
-    std::ofstream output(temp_path, std::ios::binary | std::ios::trunc);
+    std::uintmax_t offset = transfer_support_.FileSizeIfExists(temp_path).value_or(0);
+    if (offset > expected_size) {
+      fs::remove(temp_path, error);
+      offset = 0;
+    }
+    const std::uintmax_t file_prefix_done = aggregate_done;
+    aggregate_done += offset;
+    std::ofstream output(
+        temp_path,
+        std::ios::binary | (offset > 0 ? std::ios::app : std::ios::trunc));
     if (!output.is_open()) {
       throw std::runtime_error("failed to open bootstrap model relay target: " + temp_path);
     }
 
-    const std::uintmax_t file_prefix_done = aggregate_done;
-    std::uintmax_t offset = 0;
-    bool eof = false;
+    bool eof = offset >= expected_size;
     while (!eof) {
       if (use_peer_direct) {
         try {
-          const std::uintmax_t expected_size =
-              JsonUintmax(files[file_index], "size_bytes").value_or(0);
           const PeerChunkStreamResult peer_chunk = StreamPeerChunkToOutput(
               peer_endpoint,
               nlohmann::json{
@@ -1192,9 +1271,8 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     if (!output.good()) {
       throw std::runtime_error("failed to close bootstrap model relay target: " + temp_path);
     }
+    fs::remove(file_target_path, error);
     fs::rename(temp_path, file_target_path);
-    const std::string expected_file_sha256 =
-        files[file_index].value("sha256", std::string{});
     if (!expected_file_sha256.empty() &&
         NormalizeLowercase(naim::ComputeFileSha256Hex(file_target_path)) !=
             NormalizeLowercase(expected_file_sha256)) {
@@ -1237,19 +1315,29 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
           : bootstrap_model.quantization.value_or("base");
   const std::string source_format =
       NormalizeLowercase(bootstrap_model.source_format.value_or(""));
+  const std::string desired_output_format = NormalizeLowercase(
+      bootstrap_model.desired_output_format.value_or("gguf"));
+  const bool preserve_model_directory =
+      state.inference.runtime_engine == "vllm" &&
+      source_format == "model-directory" &&
+      desired_output_format == "model-directory";
   const bool source_quantization_matches =
       source_format == "gguf" && quantization != "base" &&
       NormalizeLowercase(bootstrap_model.source_quantization.value_or("")) ==
           NormalizeLowercase(quantization);
-  const bool should_quantize = quantization != "base" && !source_quantization_matches;
+  const bool should_quantize =
+      !preserve_model_directory && quantization != "base" && !source_quantization_matches;
   const std::string base_stem =
       SanitizePathPart(target_base.stem().string().empty()
                            ? bootstrap_model.model_id
                            : target_base.stem().string());
-  const fs::path prepared_path =
-      output_dir /
-      (quantization == "base" ? base_stem + ".gguf"
-                              : base_stem + "-" + SanitizePathPart(quantization) + ".gguf");
+  const fs::path prepared_path = preserve_model_directory
+                                     ? target_base
+                                     : output_dir /
+                                           (quantization == "base"
+                                                ? base_stem + ".gguf"
+                                                : base_stem + "-" +
+                                                      SanitizePathPart(quantization) + ".gguf");
   const fs::path signature_path = prepared_path.string() + ".naim-prep.json";
   const nlohmann::json signature_request = {
       {"version", 1},
@@ -1276,6 +1364,8 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
           metadata = PreparedModelArtifactMetadata{
               naim::ComputeFileSha256Hex(prepared_path.string()),
               *size,
+              "file",
+              1,
           };
           std::ofstream output(signature_path, std::ios::trunc);
           output << BuildPreparedModelSignature(signature_request, *metadata).dump(2) << "\n";
@@ -1316,7 +1406,6 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
     source_cache_name = "source";
   }
   const fs::path source_cache = staging_root / source_cache_name;
-  fs::remove_all(staging_root, error);
   fs::create_directories(staging_root, error);
 
   PublishAssignmentProgress(
@@ -1354,7 +1443,7 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
     throw std::runtime_error("failed to acquire source model for worker preparation");
   }
 
-  fs::remove(prepared_path, error);
+  fs::remove_all(prepared_path, error);
   PublishAssignmentProgress(
       backend,
       assignment_id,
@@ -1362,7 +1451,9 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
       should_quantize ? "Quantizing model" : "Preparing model",
       should_quantize
           ? "Generating requested GGUF quantization on worker."
-          : (source_quantization_matches
+          : (preserve_model_directory
+                 ? "Preserving the ready vLLM model directory on the worker."
+                 : source_quantization_matches
                  ? "Selected GGUF already matches requested quantization; caching on worker."
                  : "Preparing GGUF model artifact on worker."),
       68,
@@ -1371,42 +1462,46 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
 
   const bool source_is_directory = fs::is_directory(source_cache, error) && !error;
   if (source_is_directory) {
-    const std::string convert_script =
-        !EnvString("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT").empty()
-            ? EnvString("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT")
-            : EnvString("NAIM_LLAMA_CPP_CONVERT_SCRIPT");
-    if (convert_script.empty()) {
-      throw std::runtime_error(
-          "prepare_on_worker requires NAIM_MODEL_LIBRARY_CONVERT_SCRIPT for directory models");
-    }
-    const fs::path base_output = staging_root / (base_stem + ".gguf");
-    const std::string command =
-        "python3 " + command_support_.ShellQuote(convert_script) + " " +
-        command_support_.ShellQuote(source_cache.string()) + " --outfile " +
-        command_support_.ShellQuote(base_output.string());
-    if (!command_support_.RunCommandOk(command)) {
-      throw std::runtime_error("failed to convert source model directory to GGUF");
-    }
-    if (!should_quantize) {
-      fs::rename(base_output, prepared_path);
+    if (preserve_model_directory) {
+      fs::rename(source_cache, prepared_path);
     } else {
-      const std::string quantize_bin =
-          !EnvString("NAIM_MODEL_LIBRARY_QUANTIZE_BIN").empty()
-              ? EnvString("NAIM_MODEL_LIBRARY_QUANTIZE_BIN")
-              : EnvString("NAIM_LLAMA_CPP_QUANTIZE");
-      if (quantize_bin.empty()) {
+      const std::string convert_script =
+          !EnvString("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT").empty()
+              ? EnvString("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT")
+              : EnvString("NAIM_LLAMA_CPP_CONVERT_SCRIPT");
+      if (convert_script.empty()) {
         throw std::runtime_error(
-            "prepare_on_worker requires NAIM_MODEL_LIBRARY_QUANTIZE_BIN for quantization");
+            "prepare_on_worker requires NAIM_MODEL_LIBRARY_CONVERT_SCRIPT for directory models");
       }
+      const fs::path base_output = staging_root / (base_stem + ".gguf");
       const std::string command =
-          command_support_.ShellQuote(quantize_bin) + " " +
-          command_support_.ShellQuote(base_output.string()) + " " +
-          command_support_.ShellQuote(prepared_path.string()) + " " +
-          command_support_.ShellQuote(quantization);
+          "python3 " + command_support_.ShellQuote(convert_script) + " " +
+          command_support_.ShellQuote(source_cache.string()) + " --outfile " +
+          command_support_.ShellQuote(base_output.string());
       if (!command_support_.RunCommandOk(command)) {
-        throw std::runtime_error("failed to quantize prepared GGUF model");
+        throw std::runtime_error("failed to convert source model directory to GGUF");
       }
-      fs::remove(base_output, error);
+      if (!should_quantize) {
+        fs::rename(base_output, prepared_path);
+      } else {
+        const std::string quantize_bin =
+            !EnvString("NAIM_MODEL_LIBRARY_QUANTIZE_BIN").empty()
+                ? EnvString("NAIM_MODEL_LIBRARY_QUANTIZE_BIN")
+                : EnvString("NAIM_LLAMA_CPP_QUANTIZE");
+        if (quantize_bin.empty()) {
+          throw std::runtime_error(
+              "prepare_on_worker requires NAIM_MODEL_LIBRARY_QUANTIZE_BIN for quantization");
+        }
+        const std::string command =
+            command_support_.ShellQuote(quantize_bin) + " " +
+            command_support_.ShellQuote(base_output.string()) + " " +
+            command_support_.ShellQuote(prepared_path.string()) + " " +
+            command_support_.ShellQuote(quantization);
+        if (!command_support_.RunCommandOk(command)) {
+          throw std::runtime_error("failed to quantize prepared GGUF model");
+        }
+        fs::remove(base_output, error);
+      }
     }
   } else if (EndsWithIgnoreCase(source_cache.filename().string(), ".gguf") ||
              (source_format == "gguf" && fs::is_regular_file(source_cache, error))) {
@@ -1449,11 +1544,19 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
         node_name);
     fs::remove_all(staging_root, error);
   }
-  const auto prepared_size = transfer_support_.FileSizeIfExists(prepared_path.string());
-  const PreparedModelArtifactMetadata prepared_metadata{
-      naim::ComputeFileSha256Hex(prepared_path.string()),
-      prepared_size.value_or(0),
-  };
+  const PreparedModelArtifactMetadata prepared_metadata =
+      preserve_model_directory
+          ? BuildDirectoryArtifactMetadata(prepared_path)
+          : PreparedModelArtifactMetadata{
+                naim::ComputeFileSha256Hex(prepared_path.string()),
+                transfer_support_.FileSizeIfExists(prepared_path.string()).value_or(0),
+                "file",
+                1,
+            };
+  const std::optional<std::uintmax_t> prepared_size =
+      prepared_metadata.size_bytes > 0
+          ? std::optional<std::uintmax_t>(prepared_metadata.size_bytes)
+          : std::nullopt;
   {
     std::ofstream output(signature_path, std::ios::trunc);
     output << BuildPreparedModelSignature(signature_request, prepared_metadata).dump(2) << "\n";
@@ -1644,6 +1747,12 @@ bool HostdBootstrapModelSupport::ShouldSkipRedundantPreparedWriteback(
 
   const std::string source_format =
       NormalizeLowercase(bootstrap_model.source_format.value_or(""));
+  const std::string desired_output_format = NormalizeLowercase(
+      bootstrap_model.desired_output_format.value_or("gguf"));
+  if (source_format == "model-directory" &&
+      desired_output_format == "model-directory") {
+    return true;
+  }
   if (source_format != "gguf") {
     return false;
   }
