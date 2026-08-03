@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import pathlib
+from unittest import mock
 import sys
 import tempfile
 
@@ -18,22 +19,24 @@ sys.modules[SPEC.name] = MODULE
 SPEC.loader.exec_module(MODULE)
 
 
-def inventory(gpus, disk_gib=300):
+def inventory(gpus, disk_gib=300, free_disk_gib=None):
     return {
         "node_name": "test-node",
         "storage_root": "/srv/naim/storage",
-        "free_disk_bytes": disk_gib * 1024**3,
+        "free_disk_bytes": (free_disk_gib if free_disk_gib is not None else disk_gib) * 1024**3,
+        "total_disk_bytes": disk_gib * 1024**3,
         "gpus": gpus,
     }
 
 
-def gpu(index, total, free=None, name="NVIDIA Test GPU", compute="10.0"):
+def gpu(index, total, free=None, name="NVIDIA Test GPU", compute="10.0", memory_source="gpu"):
     return {
         "index": str(index),
         "name": name,
         "total_mib": total * 1024,
         "free_mib": (free if free is not None else total) * 1024,
         "compute_capability": compute,
+        "memory_source": memory_source,
     }
 
 
@@ -79,9 +82,11 @@ def main():
         "/srv/naim/storage/"
     )
     assert single["features"]["voice_maker"]["model"]["source"]["path"] == (
-        "/srv/naim/storage/tts/k2-fsa/OmniVoice"
+        "/srv/naim/storage/tts/Qwen/Qwen3-TTS-12Hz-1.7B-Base"
     )
     assert "revision" not in single["model"]["source"]
+    assert single["resources"]["voice_module"]["gpu_fraction"] == 0.062
+    assert single["resources"]["voice_maker"]["gpu_fraction"] == 0.188
 
     remote = MODULE.render_profile(
         template(),
@@ -126,6 +131,17 @@ def main():
 
     expect_error(inventory([gpu(0, 48)]), "do not fit", voice=True)
     expect_error(inventory([gpu(0, 128)], disk_gib=100), "160 GiB")
+    low_free_upgrade = MODULE.render_profile(
+        template(), inventory([gpu(0, 128)], disk_gib=300, free_disk_gib=40), True
+    )
+    assert low_free_upgrade["resources"]["shared_disk_gb"] == MODULE.MIN_DISK_GIB
+    unified = inventory(
+        [gpu(0, 128, memory_source="host_physical")],
+    )
+    unified["host_available_memory_mib"] = 70 * 1024
+    unified_profile = MODULE.render_profile(template(), unified, True)
+    assert unified_profile["resources"]["worker"]["memory_cap_mb"] == 48 * 1024
+    assert unified_profile["runtime"]["gpu_memory_utilization"] == 0.375
     expect_error(
         inventory([gpu(0, 48, name="A"), gpu(1, 48, name="B")]),
         "do not fit",
@@ -144,6 +160,27 @@ def main():
         output = pathlib.Path(directory) / "state.json"
         output.write_text(json.dumps(single))
         assert json.loads(output.read_text())["plane_name"] == "maglev-service"
+
+    with tempfile.TemporaryDirectory() as directory:
+        storage_root = pathlib.Path(directory)
+        nvidia_result = mock.Mock(
+            stdout="0, NVIDIA Unified Test GPU, [N/A], [N/A], 12.1\n"
+        )
+        with mock.patch.object(MODULE.shutil, "which", return_value="/usr/bin/nvidia-smi"), \
+             mock.patch.object(MODULE.subprocess, "run", return_value=nvidia_result), \
+             mock.patch.object(MODULE, "host_memory_mib", return_value=(512, 256)):
+            detected = MODULE.collect_local_inventory("test-node", storage_root)
+        assert detected["gpus"] == [
+            {
+                "index": "0",
+                "name": "NVIDIA Unified Test GPU",
+                "total_mib": 512,
+                "free_mib": 512,
+                "compute_capability": "12.1",
+                "memory_source": "host_physical",
+            }
+        ]
+        assert detected["host_available_memory_mib"] == 256
 
     print("maglev-service profile tests passed")
 

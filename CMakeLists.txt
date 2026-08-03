@@ -30,7 +30,7 @@ set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
     ""
     CACHE STRING "Optional PyTorch packages used by the CUDA Voice Maker image when not supplied by the base image")
 set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
-    "--extra-index-url https://download.pytorch.org/whl/cu128"
+    "--index-url https://download.pytorch.org/whl/cu130"
     CACHE STRING "PyTorch package index arguments used by the CUDA Voice Maker image")
 set(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE
     ""
@@ -79,6 +79,16 @@ if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES STREQUAL "torch==2.9.0+cu128 torchaudio=
   set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
       ""
       CACHE STRING "Optional PyTorch packages used by the CUDA Voice Maker image when not supplied by the base image" FORCE)
+endif()
+if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES STREQUAL "torch==2.11.0+cu128 torchaudio==2.11.0+cu128 torchvision==0.26.0+cu128")
+  set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
+      ""
+      CACHE STRING "Optional PyTorch packages used by the CUDA Voice Maker image when not supplied by the base image" FORCE)
+endif()
+if(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS MATCHES "cu128")
+  set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
+      "--index-url https://download.pytorch.org/whl/cu130"
+      CACHE STRING "PyTorch package index arguments used by the CUDA Voice Maker image" FORCE)
 endif()
 if(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES STREQUAL "torch==2.10.0 torchaudio==2.10.0")
   set(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES
@@ -174,8 +184,14 @@ set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "gpu")
 set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
     "python3 -c \"print('NAIM Voice Maker GPU dependencies are not installed for this backend; real synthesis requires CUDA, ROCm, or explicit Vulkan packages.')\"")
 set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND "")
+set(NAIM_VOICE_MAKER_VLLM_OMNI_REVISION "v0.26.0rc1" CACHE STRING
+    "Pinned vLLM-Omni revision used by the Qwen3-TTS Voice Maker runtime")
+set(NAIM_VOICE_MAKER_VLLM_OMNI_VERSION "0.26.0rc1" CACHE STRING
+    "Expected vLLM-Omni package version used by the Qwen3-TTS Voice Maker runtime")
+set(NAIM_VOICE_MAKER_VLLM_VERSION "0.26.0" CACHE STRING
+    "Pinned vLLM version used by the Qwen3-TTS Voice Maker runtime")
 set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
-    "python3 -m pip install --break-system-packages --prefer-binary numpy soundfile git+https://github.com/k2-fsa/OmniVoice.git")
+    "python3 -m pip install --break-system-packages --prefer-binary numpy soundfile pyyaml vllm==${NAIM_VOICE_MAKER_VLLM_VERSION} git+https://github.com/vllm-project/vllm-omni.git@${NAIM_VOICE_MAKER_VLLM_OMNI_REVISION} git+https://github.com/k2-fsa/OmniVoice.git")
 
 if(NAIM_ENABLE_LLAMA_RUNTIME)
   include(FetchContent)
@@ -359,9 +375,9 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     endif()
     if(NOT _naim_voice_maker_cuda_deps_preloaded AND NOT NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES)
       set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
-          "torch==2.11.0+cu128 torchaudio==2.11.0+cu128")
+          "torch==2.11.0+cu130 torchaudio==2.11.0+cu130 torchvision==0.26.0+cu130")
       set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
-          "--index-url https://download.pytorch.org/whl/cu128")
+          "--index-url https://download.pytorch.org/whl/cu130")
     endif()
     if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES)
       if(_naim_voice_maker_cuda_deps_preloaded)
@@ -379,12 +395,12 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
       set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND
           "command -v python3 && command -v git && python3 -c \"import ctypes.util; assert ctypes.util.find_library('sndfile'), 'libsndfile is required'\"")
       set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
-          "python3 -c \"import numpy, soundfile, omnivoice; print('Voice Maker runtime dependencies are already present in the CUDA base image.')\"")
+          "python3 -m pip install --break-system-packages --prefer-binary pyyaml vllm==${NAIM_VOICE_MAKER_VLLM_VERSION} git+https://github.com/vllm-project/vllm-omni.git@${NAIM_VOICE_MAKER_VLLM_OMNI_REVISION} && python3 -c \"import importlib.metadata, numpy, soundfile, omnivoice, torch, torchaudio, torchvision, vllm, vllm_omni; cuda=tuple(int(v) for v in torch.version.cuda.split('.')[:2]); omni=importlib.metadata.version('vllm-omni').split('+', 1)[0]; assert cuda >= (13, 0), 'SM 12.x Voice Maker requires PyTorch CUDA 13.0 or newer'; assert vllm.__version__ == '${NAIM_VOICE_MAKER_VLLM_VERSION}'; assert omni == '${NAIM_VOICE_MAKER_VLLM_OMNI_VERSION}'; print('Voice Maker runtime dependencies are ready:', torch.__version__, torch.version.cuda, vllm.__version__, omni)\"")
     else()
       set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND
           "apt-get update && apt-get install -y --no-install-recommends --no-install-suggests ca-certificates git libsndfile1 python3 python3-pip ${BACK_END_DEPENDS_LIST} && rm -rf /var/lib/apt/lists/*")
       set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
-          "python3 -m pip install --break-system-packages --prefer-binary numpy soundfile git+https://github.com/k2-fsa/OmniVoice.git")
+          "python3 -m pip install --break-system-packages --prefer-binary numpy soundfile pyyaml vllm==${NAIM_VOICE_MAKER_VLLM_VERSION} git+https://github.com/vllm-project/vllm-omni.git@${NAIM_VOICE_MAKER_VLLM_OMNI_REVISION} git+https://github.com/k2-fsa/OmniVoice.git && python3 -c \"import importlib.metadata, torch, torchaudio, torchvision, vllm, vllm_omni; cuda=tuple(int(v) for v in torch.version.cuda.split('.')[:2]); omni=importlib.metadata.version('vllm-omni').split('+', 1)[0]; assert cuda >= (13, 0), 'SM 12.x Voice Maker requires PyTorch CUDA 13.0 or newer'; assert vllm.__version__ == '${NAIM_VOICE_MAKER_VLLM_VERSION}'; assert omni == '${NAIM_VOICE_MAKER_VLLM_OMNI_VERSION}'; print('Voice Maker CUDA dependencies are compatible:', torch.__version__, torch.version.cuda, vllm.__version__, omni)\"")
     endif()
 
   elseif(NAIM_ENABLE_VULKAN)

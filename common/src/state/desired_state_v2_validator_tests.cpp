@@ -2584,6 +2584,10 @@ int desired_state_v2_validator_tests() {
              "voice-maker-plane: voice maker port env mismatch");
       Expect(voice.environment.at("NAIM_VOICE_MAKER_PREWARM") == "1",
              "voice-maker-plane: voice maker prewarm env mismatch");
+      Expect(!voice.environment.contains("QWEN3_TTS_TOTAL_GPU_MEMORY_UTILIZATION"),
+             "voice-maker-plane: OmniVoice should not receive a Qwen GPU budget");
+      Expect(!voice.environment.contains("VLLM_USE_FLASHINFER_SAMPLER"),
+             "voice-maker-plane: OmniVoice should not receive Qwen sampler settings");
       Expect(voice.environment.at("OMNIVOICE_MODEL_PATH") == "/models/omnivoice",
              "voice-maker-plane: OmniVoice model env mismatch");
       Expect(voice.app_model_mounts.size() == 1,
@@ -2598,6 +2602,47 @@ int desired_state_v2_validator_tests() {
              "voice-maker-plane: projector should preserve voice instruction");
       Expect(projected.at("resources").at("voice_maker").at("gpu_enabled") == true,
              "voice-maker-plane: projector should preserve voice maker GPU enablement");
+
+      auto qwen_voice_maker_plane = voice_maker_plane;
+      auto& qwen_feature =
+          qwen_voice_maker_plane["features"]["voice_maker"];
+      qwen_feature["engine"] = "qwen3-tts-vllm-omni";
+      qwen_feature["model"]["name"] = "qwen3-tts";
+      qwen_feature["model"]["source"]["path"] = "/models/tts/qwen3-tts";
+      qwen_feature["model"]["mount_path"] = "/models/qwen3-tts";
+      qwen_feature["model"]["env"] = "QWEN3_TTS_MODEL_PATH";
+      qwen_feature["codec_chunk_frames"] = 8;
+      qwen_feature["initial_codec_chunk_frames"] = 1;
+      qwen_feature["codec_chunk_ramp"] = json::array({1, 2, 4, 8});
+      qwen_feature["codec_left_context_frames"] = 72;
+      qwen_feature["active_stream_window"] = 1;
+      qwen_feature["max_num_seqs"] = 2;
+      qwen_feature["prewarm_profile"] = "representative";
+      qwen_feature["stage_kv_cache_memory_mb"] = {{"0", 2560}};
+      const auto qwen_state =
+          RenderValid(qwen_voice_maker_plane, "qwen-voice-maker-plane");
+      const auto qwen_voice =
+          FindInstance(qwen_state, "voice-maker-voice-maker-plane");
+      Expect(qwen_voice.environment.at("QWEN3_TTS_TOTAL_GPU_MEMORY_UTILIZATION") ==
+                 "0.250000",
+             "qwen-voice-maker-plane: total GPU budget env mismatch");
+      Expect(qwen_voice.environment.at("VLLM_USE_FLASHINFER_SAMPLER") == "0",
+             "qwen-voice-maker-plane: incompatible FlashInfer sampler should be disabled");
+      Expect(qwen_voice.environment.at("QWEN3_TTS_CODEC_CHUNK_FRAMES") == "8",
+             "qwen-voice-maker-plane: codec chunk env mismatch");
+      Expect(qwen_voice.environment.at("QWEN3_TTS_CODEC_CHUNK_RAMP") ==
+                 "[1,2,4,8]",
+             "qwen-voice-maker-plane: codec chunk ramp env mismatch");
+      Expect(qwen_voice.environment.at("QWEN3_TTS_ACTIVE_STREAM_WINDOW") == "1",
+             "qwen-voice-maker-plane: stream window env mismatch");
+      Expect(qwen_voice.environment.at("QWEN3_TTS_MAX_NUM_SEQS") == "2",
+             "qwen-voice-maker-plane: sequence limit env mismatch");
+      Expect(qwen_voice.environment.at("QWEN3_TTS_STAGE_KV_CACHE_MEMORY_MB") ==
+                 "{\"0\":2560}",
+             "qwen-voice-maker-plane: stage KV cache env mismatch");
+      Expect(qwen_voice.environment.at("NAIM_VOICE_MAKER_PREWARM_PROFILE") ==
+                 "representative",
+             "qwen-voice-maker-plane: prewarm profile env mismatch");
       std::cout << "ok: voice-maker-plane" << '\n';
     }
 

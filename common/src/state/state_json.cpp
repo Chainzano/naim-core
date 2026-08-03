@@ -1,5 +1,7 @@
 #include "naim/state/state_json.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -188,6 +190,7 @@ json ToJson(const VoiceListenerFeatureSpec& voice_listener) {
 }
 
 json ToJson(const VoiceMakerFeatureSpec& voice_maker) {
+  const bool qwen_engine = voice_maker.engine != "omnivoice";
   json source = {
       {"type", "library"},
       {"path", voice_maker.model.source_path},
@@ -201,18 +204,29 @@ json ToJson(const VoiceMakerFeatureSpec& voice_maker) {
     source["paths"] = voice_maker.model.source_paths;
   }
   json model = {
-      {"name", voice_maker.model.name.empty() ? std::string("omnivoice")
+      {"name", voice_maker.model.name.empty() ? std::string(qwen_engine ? "qwen3-tts" : "omnivoice")
                                                : voice_maker.model.name},
       {"source", std::move(source)},
       {"mount_path", voice_maker.model.mount_path},
-      {"env", voice_maker.model.env_var.empty() ? std::string("OMNIVOICE_MODEL_PATH")
+      {"env", voice_maker.model.env_var.empty() ? std::string(qwen_engine ? "QWEN3_TTS_MODEL_PATH" : "OMNIVOICE_MODEL_PATH")
                                                  : voice_maker.model.env_var},
       {"required", voice_maker.model.required},
   };
   json result = {
       {"enabled", voice_maker.enabled},
       {"prewarm", voice_maker.prewarm},
+      {"prewarm_profile", voice_maker.prewarm_profile},
+      {"engine", voice_maker.engine},
       {"language", voice_maker.language},
+      {"voice_profile", voice_maker.voice_profile},
+      {"supported_languages", voice_maker.supported_languages},
+      {"codec_chunk_frames", voice_maker.codec_chunk_frames},
+      {"initial_codec_chunk_frames", voice_maker.initial_codec_chunk_frames},
+      {"codec_chunk_ramp", voice_maker.codec_chunk_ramp},
+      {"codec_left_context_frames", voice_maker.codec_left_context_frames},
+      {"active_stream_window", voice_maker.active_stream_window},
+      {"max_num_seqs", voice_maker.max_num_seqs},
+      {"stage_kv_cache_memory_mb", voice_maker.stage_kv_cache_memory_mb},
       {"voice_mode", voice_maker.voice_mode},
       {"instruct", voice_maker.instruct},
       {"format", voice_maker.output_format},
@@ -488,7 +502,38 @@ DesiredState DesiredStateFromJson(const json& value) {
       const auto& voice_maker_json = features.at("voice_maker");
       voice_maker.enabled = voice_maker_json.value("enabled", voice_maker.enabled);
       voice_maker.prewarm = voice_maker_json.value("prewarm", voice_maker.prewarm);
+      voice_maker.prewarm_profile =
+          voice_maker_json.value("prewarm_profile", voice_maker.prewarm_profile);
+      voice_maker.engine = voice_maker_json.value("engine", voice_maker.engine);
       voice_maker.language = voice_maker_json.value("language", voice_maker.language);
+      voice_maker.voice_profile =
+          voice_maker_json.value("voice_profile", voice_maker.voice_profile);
+      if (voice_maker_json.contains("supported_languages") &&
+          voice_maker_json.at("supported_languages").is_array()) {
+        voice_maker.supported_languages =
+            voice_maker_json.at("supported_languages").get<std::vector<std::string>>();
+      }
+      voice_maker.codec_chunk_frames = voice_maker_json.value(
+          "codec_chunk_frames", voice_maker.codec_chunk_frames);
+      voice_maker.initial_codec_chunk_frames = voice_maker_json.value(
+          "initial_codec_chunk_frames", voice_maker.initial_codec_chunk_frames);
+      if (voice_maker_json.contains("codec_chunk_ramp") &&
+          voice_maker_json.at("codec_chunk_ramp").is_array()) {
+        voice_maker.codec_chunk_ramp =
+            voice_maker_json.at("codec_chunk_ramp").get<std::vector<int>>();
+      }
+      voice_maker.codec_left_context_frames = voice_maker_json.value(
+          "codec_left_context_frames", voice_maker.codec_left_context_frames);
+      voice_maker.active_stream_window = voice_maker_json.value(
+          "active_stream_window", voice_maker.active_stream_window);
+      voice_maker.max_num_seqs = voice_maker_json.value(
+          "max_num_seqs", voice_maker.max_num_seqs);
+      if (voice_maker_json.contains("stage_kv_cache_memory_mb") &&
+          voice_maker_json.at("stage_kv_cache_memory_mb").is_object()) {
+        voice_maker.stage_kv_cache_memory_mb =
+            voice_maker_json.at("stage_kv_cache_memory_mb")
+                .get<std::map<std::string, int>>();
+      }
       voice_maker.voice_mode = voice_maker_json.value("voice_mode", voice_maker.voice_mode);
       voice_maker.instruct = voice_maker_json.value("instruct", voice_maker.instruct);
       voice_maker.output_format = voice_maker_json.value("format", voice_maker.output_format);
@@ -502,7 +547,9 @@ DesiredState DesiredStateFromJson(const json& value) {
         const json source_json = model_json.contains("source") && model_json.at("source").is_object()
                                      ? model_json.at("source")
                                      : json::object();
-        voice_maker.model.name = model_json.value("name", std::string("omnivoice"));
+        const bool qwen_engine = voice_maker.engine != "omnivoice";
+        voice_maker.model.name = model_json.value(
+            "name", std::string(qwen_engine ? "qwen3-tts" : "omnivoice"));
         voice_maker.model.source_path = source_json.value("path", std::string{});
         voice_maker.model.source_node_name = source_json.value("node", std::string{});
         if (source_json.contains("paths") && source_json.at("paths").is_array()) {
@@ -514,10 +561,22 @@ DesiredState DesiredStateFromJson(const json& value) {
           voice_maker.model.source_paths.push_back(voice_maker.model.source_path);
         }
         voice_maker.model.mount_path =
-            model_json.value("mount_path", std::string("/models/omnivoice"));
+            model_json.value(
+                "mount_path",
+                std::string(qwen_engine ? "/models/qwen3-tts" : "/models/omnivoice"));
         voice_maker.model.env_var =
-            model_json.value("env", std::string("OMNIVOICE_MODEL_PATH"));
+            model_json.value(
+                "env",
+                std::string(qwen_engine ? "QWEN3_TTS_MODEL_PATH" : "OMNIVOICE_MODEL_PATH"));
         voice_maker.model.required = model_json.value("required", true);
+      }
+      if (!voice_maker_json.contains("engine")) {
+        std::string legacy_model = voice_maker.model.name + " " + voice_maker.model.source_path;
+        std::transform(legacy_model.begin(), legacy_model.end(), legacy_model.begin(),
+                       [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+        if (legacy_model.find("omnivoice") != std::string::npos) {
+          voice_maker.engine = "omnivoice";
+        }
       }
       state.voice_maker = std::move(voice_maker);
     }

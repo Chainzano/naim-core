@@ -1,5 +1,7 @@
 #include "naim/state/desired_state_v2_validator.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <map>
 #include <optional>
@@ -304,7 +306,7 @@ void ValidateVoiceMakerModel(const nlohmann::json& model) {
   if (model.contains("env") && !model.at("env").is_string()) {
     throw std::runtime_error("desired-state v2 features.voice_maker.model.env must be a string");
   }
-  const std::string env_name = model.value("env", std::string("OMNIVOICE_MODEL_PATH"));
+  const std::string env_name = model.value("env", std::string("QWEN3_TTS_MODEL_PATH"));
   if (!env_name.empty() && !IsValidEnvName(env_name)) {
     throw std::runtime_error("desired-state v2 features.voice_maker.model.env must be a valid environment variable name");
   }
@@ -697,9 +699,110 @@ void DesiredStateV2Validator::ValidateFeatures() const {
     if (voice_maker.contains("prewarm") && !voice_maker.at("prewarm").is_boolean()) {
       throw std::runtime_error("desired-state v2 features.voice_maker.prewarm must be a boolean");
     }
+    if (voice_maker.contains("prewarm_profile")) {
+      if (!voice_maker.at("prewarm_profile").is_string()) {
+        throw std::runtime_error(
+            "desired-state v2 features.voice_maker.prewarm_profile must be a string");
+      }
+      const auto profile = voice_maker.at("prewarm_profile").get<std::string>();
+      if (profile != "short" && profile != "representative") {
+        throw std::runtime_error(
+            "desired-state v2 features.voice_maker.prewarm_profile must be short or representative");
+      }
+    }
     const bool enabled = voice_maker.value("enabled", false);
+    if (voice_maker.contains("engine")) {
+      if (!voice_maker.at("engine").is_string()) {
+        throw std::runtime_error("desired-state v2 features.voice_maker.engine must be a string");
+      }
+      const auto engine = voice_maker.at("engine").get<std::string>();
+      if (engine != "qwen3-tts-vllm-omni" && engine != "omnivoice") {
+        throw std::runtime_error(
+            "desired-state v2 features.voice_maker.engine must be qwen3-tts-vllm-omni or omnivoice");
+      }
+    }
     if (voice_maker.contains("language") && !voice_maker.at("language").is_string()) {
       throw std::runtime_error("desired-state v2 features.voice_maker.language must be a string");
+    }
+    if (voice_maker.contains("voice_profile") &&
+        (!voice_maker.at("voice_profile").is_string() ||
+         voice_maker.at("voice_profile").get<std::string>().empty())) {
+      throw std::runtime_error(
+          "desired-state v2 features.voice_maker.voice_profile must be a non-empty string");
+    }
+    if (voice_maker.contains("supported_languages")) {
+      if (!voice_maker.at("supported_languages").is_array() ||
+          voice_maker.at("supported_languages").empty()) {
+        throw std::runtime_error(
+            "desired-state v2 features.voice_maker.supported_languages must be a non-empty array");
+      }
+      for (const auto& language : voice_maker.at("supported_languages")) {
+        if (!language.is_string() || language.get<std::string>().empty()) {
+          throw std::runtime_error(
+              "desired-state v2 features.voice_maker.supported_languages items must be non-empty strings");
+        }
+      }
+    }
+    const auto require_positive_voice_integer = [&](const char* field, int maximum) {
+      if (!voice_maker.contains(field)) {
+        return;
+      }
+      if (!voice_maker.at(field).is_number_integer()) {
+        throw std::runtime_error(
+            std::string("desired-state v2 features.voice_maker.") + field +
+            " must be an integer");
+      }
+      const auto value = voice_maker.at(field).get<int>();
+      if (value < 1 || value > maximum) {
+        throw std::runtime_error(
+            std::string("desired-state v2 features.voice_maker.") + field +
+            " is outside the supported range");
+      }
+    };
+    require_positive_voice_integer("codec_chunk_frames", 100);
+    require_positive_voice_integer("initial_codec_chunk_frames", 100);
+    require_positive_voice_integer("codec_left_context_frames", 4096);
+    require_positive_voice_integer("active_stream_window", 16);
+    require_positive_voice_integer("max_num_seqs", 128);
+    if (voice_maker.contains("codec_chunk_ramp")) {
+      if (!voice_maker.at("codec_chunk_ramp").is_array() ||
+          voice_maker.at("codec_chunk_ramp").empty()) {
+        throw std::runtime_error(
+            "desired-state v2 features.voice_maker.codec_chunk_ramp must be a non-empty array");
+      }
+      const auto steady_frames =
+          voice_maker.value("codec_chunk_frames", 8);
+      for (const auto& frames : voice_maker.at("codec_chunk_ramp")) {
+        if (!frames.is_number_integer() || frames.get<int>() < 1 ||
+            frames.get<int>() > steady_frames) {
+          throw std::runtime_error(
+              "desired-state v2 features.voice_maker.codec_chunk_ramp values must be positive and not exceed codec_chunk_frames");
+        }
+      }
+    }
+    if (voice_maker.contains("stage_kv_cache_memory_mb")) {
+      const auto& limits = voice_maker.at("stage_kv_cache_memory_mb");
+      if (!limits.is_object()) {
+        throw std::runtime_error(
+            "desired-state v2 features.voice_maker.stage_kv_cache_memory_mb must be an object");
+      }
+      for (const auto& [stage_id, value] : limits.items()) {
+        const auto digit = [](unsigned char ch) { return std::isdigit(ch) != 0; };
+        if (stage_id.empty() || !std::all_of(stage_id.begin(), stage_id.end(), digit) ||
+            !value.is_number_integer() || value.get<int>() < 256 ||
+            value.get<int>() > 65536) {
+          throw std::runtime_error(
+              "desired-state v2 features.voice_maker.stage_kv_cache_memory_mb requires numeric stage keys and values from 256 to 65536 MiB");
+        }
+      }
+    }
+    if (voice_maker.contains("codec_chunk_frames") &&
+        voice_maker.contains("initial_codec_chunk_frames") &&
+        voice_maker.at("initial_codec_chunk_frames").get<int>() >
+            voice_maker.at("codec_chunk_frames").get<int>()) {
+      throw std::runtime_error(
+          "desired-state v2 features.voice_maker.initial_codec_chunk_frames "
+          "must not exceed codec_chunk_frames");
     }
     if (voice_maker.contains("voice_mode") && !voice_maker.at("voice_mode").is_string()) {
       throw std::runtime_error("desired-state v2 features.voice_maker.voice_mode must be a string");

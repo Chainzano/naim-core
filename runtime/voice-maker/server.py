@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import base64
 import io
 import json
 import math
@@ -9,27 +8,63 @@ import shutil
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
 import wave
+from collections import deque
+from importlib import metadata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", os.environ.get("NAIM_VOICE_MAKER_PORT", "18150")))
-MODEL_PATH = os.environ.get("OMNIVOICE_MODEL_PATH", "/models/omnivoice")
-DEFAULT_LANGUAGE = os.environ.get("OMNIVOICE_LANGUAGE", "auto")
+ENGINE = os.environ.get("NAIM_VOICE_MAKER_ENGINE", "qwen3-tts-vllm-omni").strip().lower()
+QWEN_ENGINE_NAMES = {"qwen3-tts", "qwen3-tts-vllm-omni", "qwen3_tts_vllm_omni"}
+QWEN_ENGINE = ENGINE in QWEN_ENGINE_NAMES
+MODEL_PATH = os.environ.get(
+    "QWEN3_TTS_MODEL_PATH" if QWEN_ENGINE else "OMNIVOICE_MODEL_PATH",
+    "/models/qwen3-tts" if QWEN_ENGINE else "/models/omnivoice",
+)
+BACKEND_URL = os.environ.get("QWEN3_TTS_BACKEND_URL", "http://127.0.0.1:18151").rstrip("/")
+DEFAULT_VOICE_PROFILE = os.environ.get("QWEN3_TTS_VOICE_PROFILE", "female-neutral-v1").strip()
+SUPPORTED_LANGUAGES = tuple(
+    item.strip().lower()
+    for item in os.environ.get("QWEN3_TTS_SUPPORTED_LANGUAGES", "ru,en,de").split(",")
+    if item.strip()
+)
+QWEN_SAMPLE_RATE = int(os.environ.get("QWEN3_TTS_SAMPLE_RATE", "24000"))
+DEFAULT_LANGUAGE = os.environ.get(
+    "NAIM_VOICE_MAKER_LANGUAGE", os.environ.get("OMNIVOICE_LANGUAGE", "auto")
+)
 DEFAULT_VOICE_MODE = os.environ.get("OMNIVOICE_VOICE_MODE", "design")
 DEFAULT_INSTRUCT = os.environ.get("OMNIVOICE_INSTRUCT", "female, moderate pitch")
-DEFAULT_FORMAT = os.environ.get("OMNIVOICE_OUTPUT_FORMAT", "wav")
-DEFAULT_STREAM_CHUNK_DURATION = float(os.environ.get("OMNIVOICE_STREAM_CHUNK_DURATION", "3.0"))
-DEFAULT_STREAM_CHUNK_THRESHOLD = float(os.environ.get("OMNIVOICE_STREAM_CHUNK_THRESHOLD", "0.0"))
-DEFAULT_STREAM_MIN_CHUNK_CHARS = int(os.environ.get("OMNIVOICE_STREAM_MIN_CHUNK_CHARS", "64"))
+DEFAULT_FORMAT = os.environ.get("OMNIVOICE_OUTPUT_FORMAT", "pcm_s16le")
+DEFAULT_NUM_STEP = int(os.environ.get("OMNIVOICE_NUM_STEP", "8"))
+DEFAULT_POSITION_TEMPERATURE = float(os.environ.get("OMNIVOICE_POSITION_TEMPERATURE", "0.0"))
+DEFAULT_CLASS_TEMPERATURE = float(os.environ.get("OMNIVOICE_CLASS_TEMPERATURE", "0.0"))
+DEFAULT_NORMALIZE_TEXT = os.environ.get("OMNIVOICE_NORMALIZE_TEXT", "1") != "0"
 REQUIRED_DEVICE = os.environ.get("NAIM_VOICE_MAKER_REQUIRED_DEVICE", "gpu").lower()
 TORCH_DTYPE = os.environ.get("NAIM_VOICE_MAKER_TORCH_DTYPE", "auto").lower()
 FAKE_MODE = os.environ.get("NAIM_VOICE_MAKER_FAKE", "0") == "1"
 PREWARM = os.environ.get("NAIM_VOICE_MAKER_PREWARM", "1") != "0"
+PREWARM_PROFILE = os.environ.get(
+    "NAIM_VOICE_MAKER_PREWARM_PROFILE", "representative"
+).strip().lower()
+if PREWARM_PROFILE not in ("short", "representative"):
+    raise ValueError("NAIM_VOICE_MAKER_PREWARM_PROFILE must be short or representative")
+ACTIVE_SYNTHESIS_LIMIT = int(os.environ.get("QWEN3_TTS_ACTIVE_STREAM_WINDOW", "2"))
+MAX_SYNTHESIS_REQUESTS = int(os.environ.get("QWEN3_TTS_MAX_NUM_SEQS", "4"))
+if ACTIVE_SYNTHESIS_LIMIT < 1 or MAX_SYNTHESIS_REQUESTS < ACTIVE_SYNTHESIS_LIMIT:
+    raise ValueError(
+        "Qwen3-TTS request capacity must be at least the active synthesis limit"
+    )
 STATUS_PATH = os.environ.get(
     "NAIM_VOICE_MAKER_RUNTIME_STATUS_PATH",
     "/tmp/naim-voice-maker-runtime-status.json",
+)
+MAX_JSON_REQUEST_BYTES = int(os.environ.get("NAIM_VOICE_MAKER_MAX_JSON_BYTES", str(1024 * 1024)))
+MAX_PROFILE_UPLOAD_BYTES = int(
+    os.environ.get("NAIM_VOICE_MAKER_MAX_PROFILE_UPLOAD_BYTES", str(12 * 1024 * 1024))
 )
 
 _model = None
@@ -43,16 +78,223 @@ _warmup_lock = threading.Lock()
 _warmup_state = "disabled" if not PREWARM else "pending"
 _warmup_duration_ms = None
 _warmup_error = None
+_warmup_steps = []
+_backend_ready = False
+_missing_voice_profiles = []
+_request_slots = threading.BoundedSemaphore(MAX_SYNTHESIS_REQUESTS)
+_active_slots = threading.BoundedSemaphore(ACTIVE_SYNTHESIS_LIMIT)
+_metrics_lock = threading.Lock()
+_runtime_metrics = {
+    "requests_total": 0,
+    "requests_failed": 0,
+    "requests_rejected": 0,
+    "active": 0,
+    "queued": 0,
+}
+_recent_syntheses = deque(maxlen=256)
+_runtime_versions_cache = None
+
+
+def _engine_name():
+    return "qwen3-tts-vllm-omni" if QWEN_ENGINE else "omnivoice"
+
+
+def _package_version(name):
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def _runtime_versions():
+    global _runtime_versions_cache
+    if _runtime_versions_cache is not None:
+        return dict(_runtime_versions_cache)
+    torch_version = _package_version("torch")
+    result = {
+        "vllm": _package_version("vllm"),
+        "vllm_omni": _package_version("vllm-omni"),
+        "torch": torch_version,
+        "torchaudio": _package_version("torchaudio"),
+        "torchvision": _package_version("torchvision"),
+    }
+    cuda_match = re.search(r"\+cu(\d{2,3})", torch_version or "")
+    if cuda_match:
+        digits = cuda_match.group(1)
+        result["torch_cuda"] = digits[:-1] + "." + digits[-1]
+    else:
+        result["torch_cuda"] = os.environ.get("NAIM_VOICE_MAKER_CUDA_VERSION") or None
+    _runtime_versions_cache = dict(result)
+    return result
+
+
+def _percentile(values, fraction):
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = min(len(ordered) - 1, max(0, math.ceil(len(ordered) * fraction) - 1))
+    return round(ordered[index], 3)
+
+
+def _runtime_metrics_snapshot():
+    with _metrics_lock:
+        recent = list(_recent_syntheses)
+        result = dict(_runtime_metrics)
+    result["capacity"] = MAX_SYNTHESIS_REQUESTS
+    result["active_limit"] = ACTIVE_SYNTHESIS_LIMIT
+    result["sample_count"] = len(recent)
+    for key in ("queue_wait_ms", "first_pcm_ms", "rtf", "max_chunk_gap_ms"):
+        values = [entry[key] for entry in recent if entry.get(key) is not None]
+        result[key] = {
+            "p50": _percentile(values, 0.50),
+            "p95": _percentile(values, 0.95),
+        }
+    return result
+
+
+def _record_synthesis_metric(metric):
+    with _metrics_lock:
+        _runtime_metrics["requests_total"] += 1
+        if metric.get("status") == "error":
+            _runtime_metrics["requests_failed"] += 1
+        _recent_syntheses.append(metric)
+
+
+def _language_code(value):
+    code = str(value or "").strip().lower().replace("_", "-").split("-", 1)[0]
+    if code in ("", "auto"):
+        raise ValueError("voice synthesis requires an explicit language: ru, en, or de")
+    if QWEN_ENGINE and code not in SUPPORTED_LANGUAGES:
+        raise ValueError(
+            "unsupported Qwen3-TTS language: " + code + "; expected " + ", ".join(SUPPORTED_LANGUAGES)
+        )
+    return code
+
+
+def _qwen_language_name(code):
+    return {"ru": "Russian", "en": "English", "de": "German"}.get(code, code)
+
+
+def _voice_profile(payload, language):
+    voice = payload.get("voice")
+    if isinstance(voice, str) and voice.strip():
+        profile = voice.strip()
+    elif isinstance(voice, dict):
+        profile = str(voice.get("profile") or voice.get("name") or "").strip()
+    else:
+        profile = str(payload.get("voice_profile") or payload.get("voiceProfile") or "").strip()
+    profile = profile or DEFAULT_VOICE_PROFILE
+    if not profile:
+        raise ValueError("Qwen3-TTS requires a named voice profile")
+    suffix = "-" + language
+    return profile if profile.lower().endswith(suffix) else profile + suffix
+
+
+def _backend_request(path, payload=None, timeout=120):
+    body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(
+        BACKEND_URL + path,
+        data=body,
+        headers={"Content-Type": "application/json"} if body is not None else {},
+        method="POST" if body is not None else "GET",
+    )
+    try:
+        return urllib.request.urlopen(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            "Qwen3-TTS backend returned HTTP " + str(error.code) + (": " + detail if detail else "")
+        ) from error
+    except urllib.error.URLError as error:
+        raise RuntimeError("Qwen3-TTS backend is unavailable: " + str(error.reason)) from error
+
+
+def _backend_raw_request(path, body, content_type, timeout=120):
+    request = urllib.request.Request(
+        BACKEND_URL + path,
+        data=body,
+        headers={"Content-Type": content_type},
+        method="POST",
+    )
+    try:
+        return urllib.request.urlopen(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            "Qwen3-TTS backend returned HTTP " + str(error.code) + (": " + detail if detail else "")
+        ) from error
+    except urllib.error.URLError as error:
+        raise RuntimeError("Qwen3-TTS backend is unavailable: " + str(error.reason)) from error
+
+
+def _read_backend_chunk(response, size=8192):
+    read_available = getattr(response, "read1", None)
+    if callable(read_available):
+        return read_available(size)
+    return response.read(size)
+
+
+def _expected_voice_profiles():
+    return [
+        _voice_profile({"voice_profile": DEFAULT_VOICE_PROFILE}, language)
+        for language in SUPPORTED_LANGUAGES
+    ]
+
+
+def _missing_qwen_voice_profiles():
+    with _backend_request("/v1/audio/voices", timeout=10) as response:
+        payload = json.loads(response.read().decode("utf-8") or "{}")
+    available = {
+        str(name).strip()
+        for name in payload.get("voices", [])
+        if str(name).strip()
+    }
+    return [name for name in _expected_voice_profiles() if name not in available]
+
+
+def _qwen_payload(payload, text, stream):
+    language = _language_code(
+        payload.get("language") or payload.get("preferred_language") or DEFAULT_LANGUAGE
+    )
+    result = {
+        "input": text,
+        "voice": _voice_profile(payload, language),
+        "language": _qwen_language_name(language),
+        "task_type": "Base",
+        "response_format": "pcm",
+        "stream": bool(stream),
+    }
+    if stream:
+        result["stream_format"] = "audio"
+    style = str(payload.get("style") or "").strip()
+    if style:
+        result["instructions"] = style
+    return result
+
+
+class ClientDisconnectedError(Exception):
+    """The response consumer closed its transport before the stream ended."""
+
+
+def _is_client_disconnect_error(error):
+    if isinstance(error, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+        return True
+    if isinstance(error, OSError) and error.errno in (32, 54, 103, 104):
+        return True
+    return isinstance(error, ClientDisconnectedError)
 
 
 def _model_artifact_present(model_path):
     if not model_path or not os.path.isdir(model_path):
         return False
-    required = ("model.safetensors", "pytorch_model.bin")
-    return any(os.path.isfile(os.path.join(model_path, name)) for name in required)
+    for name in os.listdir(model_path):
+        if name == "pytorch_model.bin" or name.endswith(".safetensors"):
+            return True
+    return False
 
 
 def _readiness_probe(load_model=False):
+    global _backend_ready
     ready = False
     detail = ""
     device = _model_device
@@ -61,7 +303,7 @@ def _readiness_probe(load_model=False):
             return False, "Voice Maker prewarm is " + _warmup_state, device
         return True, detail, device
     if not MODEL_PATH or not os.path.exists(MODEL_PATH):
-        return False, "OMNIVOICE_MODEL_PATH does not exist: " + MODEL_PATH, device
+        return False, "Voice Maker model path does not exist: " + MODEL_PATH, device
     if not _model_artifact_present(MODEL_PATH):
         return (
             False,
@@ -70,6 +312,22 @@ def _readiness_probe(load_model=False):
         )
     if _model_error is not None:
         return False, _model_error, device
+    if QWEN_ENGINE:
+        try:
+            with _backend_request("/health", timeout=3) as response:
+                _backend_ready = 200 <= response.status < 300
+            if not _backend_ready:
+                return False, "Qwen3-TTS backend health check failed", device
+            if PREWARM and _warmup_state == "awaiting_profiles":
+                return True, _warmup_error or "Voice profiles are not provisioned", device
+            if PREWARM and _warmup_state != "ready":
+                if _warmup_state == "failed":
+                    return False, _warmup_error or "Voice Maker prewarm failed", device
+                return False, "Voice Maker prewarm is " + _warmup_state, device
+            return True, "", "cuda:0" if REQUIRED_DEVICE in ("cuda", "gpu", "rocm") else REQUIRED_DEVICE
+        except Exception as error:
+            _backend_ready = False
+            return False, str(error), device
     if PREWARM and _warmup_state != "ready":
         if _warmup_state == "failed":
             return False, _warmup_error or "Voice Maker prewarm failed", device
@@ -88,27 +346,95 @@ def _readiness_probe(load_model=False):
     return ready, detail, device
 
 
-def _json_line(payload):
-    return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+def _payload_bool(payload, key, fallback):
+    value = payload.get(key, fallback)
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return value != 0
+    return str(value).strip().lower() not in ("0", "false", "no", "off")
+
+
+def _number_to_words(value, language):
+    try:
+        from num2words import num2words
+
+        code = str(language or "en").strip().lower().replace("_", "-").split("-", 1)[0]
+        if code in ("auto", ""):
+            code = "en"
+        return str(num2words(int(value), lang=code))
+    except Exception:
+        return str(value)
+
+
+def _normalize_synthesis_text(text, language):
+    normalized = str(text)
+    code = str(language or "").strip().lower().replace("_", "-").split("-", 1)[0]
+    russian = code == "ru" or (not code or code == "auto") and bool(re.search(r"[А-Яа-яЁё]", normalized))
+
+    def time_value(match):
+        hour = _number_to_words(int(match.group(1)), "ru" if russian else code)
+        minute = _number_to_words(int(match.group(2)), "ru" if russian else code)
+        second = match.group(3)
+        if russian:
+            result = hour + " часов " + minute + " минут"
+            if second is not None:
+                result += " " + _number_to_words(int(second), "ru") + " секунд"
+            return result
+        result = hour + " hours " + minute + " minutes"
+        if second is not None:
+            result += " " + _number_to_words(int(second), code) + " seconds"
+        return result
+
+    normalized = re.sub(r"(?<!\d)([0-2]?\d):([0-5]\d)(?::([0-5]\d))?(?!\d)", time_value, normalized)
+    normalized = re.sub(r"(?<=\d)[/_-](?=\d)", " ", normalized)
+    normalized = re.sub(
+        r"(?<!\w)\d+(?!\w)",
+        lambda match: _number_to_words(int(match.group(0)), "ru" if russian else code),
+        normalized,
+    )
+    normalized = normalized.replace("/", " ")
+    normalized = re.sub(r"\s+", " ", normalized)
+    return normalized.strip()
+
+
+def _synthesis_text(payload, text):
+    if not _payload_bool(payload, "normalize_text", DEFAULT_NORMALIZE_TEXT):
+        return text
+    language = payload.get("language") or payload.get("preferred_language") or DEFAULT_LANGUAGE
+    return _normalize_synthesis_text(text, language)
 
 
 def _write_status(status, ready, detail=""):
     payload = {
         "status": status,
         "ready": ready,
-        "engine": "omnivoice",
+        "engine": _engine_name(),
         "model_path": MODEL_PATH,
         "required_device": REQUIRED_DEVICE,
         "device": _model_device,
         "dtype": _model_dtype,
         "fake": FAKE_MODE,
-        "loaded": _model is not None,
+        "loaded": _backend_ready if QWEN_ENGINE else _model is not None,
         "prewarm": PREWARM,
+        "prewarm_profile": PREWARM_PROFILE,
         "warmed": not PREWARM or _warmup_state == "ready",
         "warmup_state": _warmup_state,
         "warmup_ms": _warmup_duration_ms,
         "warmup_error": _warmup_error,
+        "warmup_steps": list(_warmup_steps),
+        "missing_voice_profiles": list(_missing_voice_profiles),
+        "generation_defaults": {
+            "num_step": DEFAULT_NUM_STEP,
+            "position_temperature": DEFAULT_POSITION_TEMPERATURE,
+            "class_temperature": DEFAULT_CLASS_TEMPERATURE,
+            "normalize_text": DEFAULT_NORMALIZE_TEXT,
+        },
+        "voice_profile": DEFAULT_VOICE_PROFILE if QWEN_ENGINE else None,
+        "supported_languages": list(SUPPORTED_LANGUAGES) if QWEN_ENGINE else [],
         "detail": detail,
+        "runtime_versions": _runtime_versions(),
+        "runtime_metrics": _runtime_metrics_snapshot(),
         "updated_at_ms": int(time.time() * 1000),
     }
     try:
@@ -119,8 +445,55 @@ def _write_status(status, ready, detail=""):
         pass
 
 
+def _consume_qwen_warmup_stream(text, language):
+    compatibility_payload = {
+        "language": language,
+        "voice": DEFAULT_VOICE_PROFILE,
+        "style": DEFAULT_INSTRUCT,
+    }
+    backend_payload = _qwen_payload(
+        compatibility_payload,
+        _synthesis_text(compatibility_payload, text),
+        True,
+    )
+    chunk_count = 0
+    audio_bytes = 0
+    with _backend_request("/v1/audio/speech", backend_payload) as response:
+        while True:
+            block = _read_backend_chunk(response)
+            if not block:
+                break
+            chunk_count += 1
+            audio_bytes += len(block)
+    if chunk_count == 0 or audio_bytes == 0 or audio_bytes % 2 != 0:
+        raise RuntimeError("Qwen3-TTS representative prewarm produced invalid PCM")
+    return {"chunks": chunk_count, "audio_bytes": audio_bytes}
+
+
+def _run_prewarm_step(name, text, language):
+    started = time.monotonic()
+    if QWEN_ENGINE and not FAKE_MODE:
+        result = _consume_qwen_warmup_stream(text, language)
+    else:
+        result = _synthesize(
+            {
+                "text": text,
+                "language": language,
+                "format": "pcm_s16le",
+                "instruct": DEFAULT_INSTRUCT,
+            }
+        )
+    return {
+        "name": name,
+        "status": "ok",
+        "duration_ms": int((time.monotonic() - started) * 1000),
+        **{key: result[key] for key in ("chunks", "audio_bytes") if key in result},
+    }
+
+
 def _run_prewarm():
-    global _warmup_state, _warmup_duration_ms, _warmup_error
+    global _warmup_state, _warmup_duration_ms, _warmup_error, _missing_voice_profiles
+    global _warmup_steps
     if not PREWARM:
         return
     with _warmup_lock:
@@ -128,21 +501,64 @@ def _run_prewarm():
             return
         _warmup_state = "running"
         _warmup_error = None
+        _warmup_steps = []
     started = time.monotonic()
     _write_status("warming", False)
     try:
-        _synthesize(
-            {
-                "text": "Ready.",
-                "language": "en",
-                "format": "pcm_s16le",
-                "instruct": DEFAULT_INSTRUCT,
-            }
-        )
+        if QWEN_ENGINE and not FAKE_MODE:
+            _missing_voice_profiles = _missing_qwen_voice_profiles()
+            if _missing_voice_profiles:
+                detail = "Missing voice profiles: " + ", ".join(_missing_voice_profiles)
+                with _warmup_lock:
+                    _warmup_state = "awaiting_profiles"
+                    _warmup_duration_ms = int((time.monotonic() - started) * 1000)
+                    _warmup_error = detail
+                _write_status("running", True, detail)
+                return
+        _warmup_steps.append(_run_prewarm_step("short", "Ready.", "en"))
+        if PREWARM_PROFILE == "representative":
+            _warmup_steps.append(
+                _run_prewarm_step(
+                    "medium",
+                    "The voice service is ready. It can provide a clear and stable spoken response without changing the selected voice.",
+                    "en",
+                )
+            )
+            _warmup_steps.append(
+                _run_prewarm_step(
+                    "long",
+                    "Голосовой сервис завершает полный прогрев. Этот текст проверяет длинный поток, границы звуковых блоков, устойчивость декодера и завершение ответа без потери последних слов.",
+                    "ru",
+                )
+            )
+            concurrent_results = []
+            concurrent_errors = []
+
+            def run_concurrent(index):
+                try:
+                    concurrent_results.append(
+                        _run_prewarm_step(
+                            "concurrent-" + str(index),
+                            "Concurrent voice warmup request " + str(index) + ".",
+                            "en",
+                        )
+                    )
+                except Exception as error:
+                    concurrent_errors.append(str(error))
+
+            workers = [threading.Thread(target=run_concurrent, args=(index,)) for index in (1, 2)]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join()
+            if concurrent_errors:
+                raise RuntimeError("concurrent prewarm failed: " + "; ".join(concurrent_errors))
+            _warmup_steps.extend(sorted(concurrent_results, key=lambda item: item["name"]))
         with _warmup_lock:
             _warmup_state = "ready"
             _warmup_duration_ms = int((time.monotonic() - started) * 1000)
             _warmup_error = None
+            _missing_voice_profiles = []
         _write_status("running", True)
     except Exception as error:
         with _warmup_lock:
@@ -155,6 +571,17 @@ def _run_prewarm():
 def _start_prewarm():
     if PREWARM:
         threading.Thread(target=_run_prewarm, name="voice-maker-prewarm", daemon=True).start()
+
+
+def _restart_prewarm_after_profile_upload():
+    global _warmup_state
+    if not PREWARM:
+        return
+    with _warmup_lock:
+        if _warmup_state == "running":
+            return
+        _warmup_state = "pending"
+    _start_prewarm()
 
 
 def _json_response(handler, status, payload):
@@ -175,6 +602,24 @@ def _wav_bytes(samples, sample_rate):
         wav.setframerate(sample_rate)
         wav.writeframes(pcm)
     return output.getvalue()
+
+
+def _wav_bytes_from_pcm(pcm, sample_rate):
+    output = io.BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(pcm)
+    return output.getvalue()
+
+
+def _sample_proxy(length):
+    class Samples:
+        def __len__(self):
+            return length
+
+    return Samples()
 
 
 def _pcm_s16le_bytes(samples):
@@ -200,23 +645,6 @@ def _normalized_output_format(payload):
     if output_format == "wav":
         return "wav"
     raise ValueError("supported voice output formats are wav and pcm_s16le")
-
-
-def _audio_payload(audio, sample_rate, output_format):
-    payload = {
-        "encoding": "base64",
-        "format": output_format,
-        "sample_rate": sample_rate,
-        "sampleRate": sample_rate,
-        "channels": 1,
-        "content_base64": base64.b64encode(audio).decode("ascii"),
-    }
-    if output_format == "pcm_s16le":
-        payload["content_type"] = "audio/L16; rate=" + str(sample_rate) + "; channels=1"
-        payload["pcmEncoding"] = "pcm_s16le"
-    else:
-        payload["content_type"] = "audio/wav"
-    return payload
 
 
 def _fake_audio(text):
@@ -344,45 +772,6 @@ def _viseme_timeline(payload, text, samples, sample_rate, offset_ms=0):
         "durationMs": duration_ms,
         "cues": cues,
     }
-
-
-def _text_chunks(text, target_chars=220):
-    normalized = " ".join(str(text).split())
-    if not normalized:
-        return []
-    target = max(80, int(target_chars or 220))
-    parts = [part.strip() for part in re.split(r"(?<=[.!?。！？])\s+", normalized) if part.strip()]
-    if not parts:
-        parts = [normalized]
-    chunks = []
-    current = ""
-    for part in parts:
-        if not current:
-            current = part
-            continue
-        if len(current) + 1 + len(part) <= target:
-            current += " " + part
-            continue
-        chunks.append(current)
-        current = part
-    if current:
-        chunks.append(current)
-    expanded = []
-    for chunk in chunks:
-        if len(chunk) <= target * 2:
-            expanded.append(chunk)
-            continue
-        words = chunk.split()
-        current = ""
-        for word in words:
-            if current and len(current) + 1 + len(word) > target:
-                expanded.append(current)
-                current = word
-            else:
-                current = word if not current else current + " " + word
-        if current:
-            expanded.append(current)
-    return expanded
 
 
 def _dtype_name(dtype):
@@ -531,7 +920,30 @@ def _generation_kwargs(payload, text):
     ):
         if key in payload:
             kwargs[key] = payload[key]
+    kwargs.setdefault("num_step", DEFAULT_NUM_STEP)
+    kwargs.setdefault("position_temperature", DEFAULT_POSITION_TEMPERATURE)
+    kwargs.setdefault("class_temperature", DEFAULT_CLASS_TEMPERATURE)
     return kwargs
+
+
+def _generation_config_payload(payload):
+    keys = {
+        "num_step",
+        "guidance_scale",
+        "t_shift",
+        "denoise",
+        "postprocess_output",
+        "layer_penalty_factor",
+        "position_temperature",
+        "class_temperature",
+        "audio_chunk_duration",
+        "audio_chunk_threshold",
+    }
+    result = {key: payload[key] for key in keys if key in payload}
+    result.setdefault("num_step", DEFAULT_NUM_STEP)
+    result.setdefault("position_temperature", DEFAULT_POSITION_TEMPERATURE)
+    result.setdefault("class_temperature", DEFAULT_CLASS_TEMPERATURE)
+    return result
 
 
 def _generate_samples(payload, text):
@@ -546,178 +958,126 @@ def _generate_samples(payload, text):
     return generated[0], 24000
 
 
-def _stream_target_chars(payload, text):
-    explicit = payload.get("stream_chunk_chars") or payload.get("streamChunkChars")
-    if explicit is not None:
-        return max(60, int(explicit))
-    if FAKE_MODE:
-        return 160
-    try:
-        model = _load_model()
-        kwargs = _generation_kwargs(payload, text)
-        speed = float(kwargs.get("speed", 1.0) or 1.0)
-        target_tokens = model._estimate_target_tokens(text, kwargs.get("ref_text"), None, speed=speed)
-        avg_tokens_per_char = target_tokens / max(1, len(text))
-        frame_rate = getattr(model.audio_tokenizer.config, "frame_rate", 50)
-        target = int(DEFAULT_STREAM_CHUNK_DURATION * frame_rate / max(0.1, avg_tokens_per_char))
-        return max(90, min(360, target))
-    except Exception:
-        return 220
+def _qwen_synthesize_pcm(payload, text):
+    started = time.monotonic()
+    request_payload = _qwen_payload(payload, text, False)
+    with _backend_request("/v1/audio/speech", request_payload) as response:
+        pcm = response.read()
+    if not pcm or len(pcm) % 2 != 0:
+        raise RuntimeError("Qwen3-TTS backend returned invalid PCM audio")
+    return pcm, QWEN_SAMPLE_RATE, int((time.monotonic() - started) * 1000), request_payload["voice"]
 
 
-def _stream_min_chunk_chars(payload):
-    explicit = payload.get("stream_min_chunk_chars") or payload.get("streamMinChunkChars")
-    if explicit is not None:
-        return max(24, int(explicit))
-    return max(24, DEFAULT_STREAM_MIN_CHUNK_CHARS)
-
-
-def _merge_short_text_chunks(chunks, min_chars):
-    merged = []
-    pending = ""
-    for chunk in chunks:
-        chunk = " ".join(str(chunk).split())
-        if not chunk:
-            continue
-        pending = (pending + " " + chunk).strip() if pending else chunk
-        if len(pending) >= min_chars:
-            merged.append(pending)
-            pending = ""
-    if pending:
-        if merged:
-            merged[-1] = (merged[-1] + " " + pending).strip()
-        else:
-            merged.append(pending)
-    return merged
-
-
-def _iter_synthesize_chunks(payload, text):
-    if FAKE_MODE:
-        chunks = _text_chunks(text, _stream_target_chars(payload, text)) or [text]
-        chunks = _merge_short_text_chunks(chunks, _stream_min_chunk_chars(payload))
-        for index, chunk in enumerate(chunks):
-            started = time.monotonic()
-            samples, sample_rate = _fake_audio(chunk)
-            yield index, chunk, samples, sample_rate, int((time.monotonic() - started) * 1000)
-        return
-
-    model = _load_model()
-    from omnivoice import OmniVoiceGenerationConfig
-    from omnivoice.models.omnivoice import GenerationTask
-    from omnivoice.utils.text import chunk_text_punctuation
-
-    generation_config_keys = {
-        "num_step",
-        "guidance_scale",
-        "t_shift",
-        "denoise",
-        "postprocess_output",
-        "layer_penalty_factor",
-        "position_temperature",
-        "class_temperature",
-        "audio_chunk_duration",
-        "audio_chunk_threshold",
+def _proxy_openai_speech(handler, payload, queue_wait_ms=0):
+    global _model_error
+    started = time.monotonic()
+    first_pcm_ms = None
+    previous_chunk_at = None
+    max_chunk_gap_ms = 0.0
+    chunk_count = 0
+    audio_bytes = 0
+    metric_status = "error"
+    headers_sent = False
+    if not QWEN_ENGINE:
+        raise ValueError("OpenAI speech API requires the Qwen3-TTS engine")
+    text = str(payload.get("input") or payload.get("text") or "").strip()
+    if not text:
+        raise ValueError("input is required")
+    compatibility_payload = {
+        "language": payload.get("language") or payload.get("preferred_language") or DEFAULT_LANGUAGE,
+        "voice": payload.get("voice") or DEFAULT_VOICE_PROFILE,
+        "style": payload.get("instructions") or payload.get("style") or "",
     }
-    generation_config_payload = {key: payload[key] for key in generation_config_keys if key in payload}
-    generation_config_payload.setdefault("audio_chunk_duration", DEFAULT_STREAM_CHUNK_DURATION)
-    generation_config_payload.setdefault("audio_chunk_threshold", DEFAULT_STREAM_CHUNK_THRESHOLD)
-    gen_config = OmniVoiceGenerationConfig.from_dict(generation_config_payload)
-
-    kwargs = _generation_kwargs(payload, text)
-    language = kwargs.get("language")
-    speed = float(kwargs.get("speed", 1.0) or 1.0)
-    ref_text = kwargs.get("ref_text")
-    ref_audio = kwargs.get("ref_audio")
-    instruct = kwargs.get("instruct")
-    voice_clone_prompt = None
-    if ref_audio:
-        voice_clone_prompt = model.create_voice_clone_prompt(
-            ref_audio=ref_audio,
-            ref_text=ref_text,
-            preprocess_prompt=gen_config.preprocess_prompt,
-        )
-
-    full_task = model._preprocess_all(
-        text=text,
-        language=language,
-        voice_clone_prompt=voice_clone_prompt,
-        instruct=None if voice_clone_prompt is not None else instruct,
-        preprocess_prompt=gen_config.preprocess_prompt,
-        speed=speed,
+    backend_payload = _qwen_payload(
+        compatibility_payload,
+        _synthesis_text(compatibility_payload, text),
+        bool(payload.get("stream")),
     )
-    avg_tokens_per_char = full_task.target_lens[0] / max(1, len(text))
-    frame_rate = getattr(model.audio_tokenizer.config, "frame_rate", 50)
-    chunk_len = int(gen_config.audio_chunk_duration * frame_rate / max(0.1, avg_tokens_per_char))
-    min_chunk_chars = _stream_min_chunk_chars(payload)
-    target_chunk_chars = max(min_chunk_chars, chunk_len)
-    chunks = chunk_text_punctuation(text=text, chunk_len=target_chunk_chars, min_chunk_len=max(12, min_chunk_chars // 2))
-    if not chunks:
-        chunks = _text_chunks(text, _stream_target_chars(payload, text)) or [text]
-    else:
-        max_chunk_chars = max(min_chunk_chars * 2, int(target_chunk_chars * 1.35))
-        bounded_chunks = []
-        for chunk in chunks:
-            if len(chunk) > max_chunk_chars:
-                bounded_chunks.extend(_text_chunks(chunk, max_chunk_chars) or [chunk])
-            else:
-                bounded_chunks.append(chunk)
-        chunks = bounded_chunks
-    chunks = _merge_short_text_chunks(chunks, min_chunk_chars)
-
-    reference_tokens = full_task.ref_audio_tokens[0]
-    reference_text = full_task.ref_texts[0]
-    reference_rms = full_task.ref_rms[0]
-    first_chunk_tokens = None
-    first_chunk_text = None
-
-    for index, chunk in enumerate(chunks):
-        started = time.monotonic()
-        if reference_tokens is not None:
-            target_len = model._estimate_target_tokens(chunk, reference_text, reference_tokens.size(-1), speed=speed)
-            task = GenerationTask(
-                batch_size=1,
-                texts=[chunk],
-                target_lens=[target_len],
-                langs=[full_task.langs[0]],
-                instructs=[None],
-                ref_texts=[reference_text],
-                ref_audio_tokens=[reference_tokens],
-                ref_rms=[reference_rms],
-                speed=[speed],
+    response_format = str(payload.get("response_format") or "pcm").strip().lower()
+    if response_format not in ("pcm", "wav"):
+        raise ValueError("response_format must be pcm or wav")
+    backend_payload["response_format"] = response_format
+    try:
+        with _backend_request("/v1/audio/speech", backend_payload) as response:
+            content_type = (
+                "audio/pcm; rate=" + str(QWEN_SAMPLE_RATE) + "; channels=1; format=s16le"
             )
-        elif first_chunk_tokens is not None:
-            target_len = model._estimate_target_tokens(chunk, first_chunk_text, first_chunk_tokens.size(-1), speed=speed)
-            task = GenerationTask(
-                batch_size=1,
-                texts=[chunk],
-                target_lens=[target_len],
-                langs=[full_task.langs[0]],
-                instructs=[None],
-                ref_texts=[first_chunk_text],
-                ref_audio_tokens=[first_chunk_tokens],
-                ref_rms=[None],
-                speed=[speed],
-            )
-        else:
-            task = model._preprocess_all(
-                text=chunk,
-                language=language,
-                instruct=instruct,
-                preprocess_prompt=gen_config.preprocess_prompt,
-                speed=speed,
-            )
-        import torch
-
-        with _generation_lock:
-            with torch.inference_mode():
-                tokens = model._generate_iterative(task, gen_config)[0]
-                samples = model._decode_and_post_process(tokens, task.ref_rms[0], gen_config)
-        if first_chunk_tokens is None and reference_tokens is None:
-            first_chunk_tokens = tokens
-            first_chunk_text = chunk
-        if hasattr(samples, "detach"):
-            samples = samples.detach().cpu()
-        yield index, chunk, samples, model.sampling_rate or 24000, int((time.monotonic() - started) * 1000)
+            if response_format == "wav":
+                content_type = "audio/wav"
+            if not payload.get("stream"):
+                audio = response.read()
+                if not audio:
+                    raise RuntimeError("Qwen3-TTS backend produced no audio")
+                audio_bytes = len(audio)
+                handler.send_response(200)
+                handler.send_header("Content-Type", content_type)
+                handler.send_header("Content-Length", str(len(audio)))
+                handler.send_header("X-Voice-Engine", _engine_name())
+                handler.send_header("X-Voice-Profile", backend_payload["voice"])
+                handler.send_header("X-Voice-Queue-Wait-Ms", str(int(queue_wait_ms)))
+                handler.end_headers()
+                headers_sent = True
+                handler.wfile.write(audio)
+                _model_error = None
+                metric_status = "ok"
+                return
+            handler.send_response(200)
+            handler.send_header("Content-Type", content_type)
+            handler.send_header("Cache-Control", "no-store")
+            handler.send_header("X-Accel-Buffering", "no")
+            handler.send_header("X-Voice-Engine", _engine_name())
+            handler.send_header("X-Voice-Profile", backend_payload["voice"])
+            handler.send_header("X-Voice-Queue-Wait-Ms", str(int(queue_wait_ms)))
+            handler.end_headers()
+            headers_sent = True
+            handler.close_connection = True
+            while True:
+                block = _read_backend_chunk(response)
+                if not block:
+                    break
+                received_at = time.monotonic()
+                if first_pcm_ms is None:
+                    first_pcm_ms = (received_at - started) * 1000
+                if previous_chunk_at is not None:
+                    max_chunk_gap_ms = max(
+                        max_chunk_gap_ms, (received_at - previous_chunk_at) * 1000
+                    )
+                previous_chunk_at = received_at
+                chunk_count += 1
+                audio_bytes += len(block)
+                handler.wfile.write(block)
+                handler.wfile.flush()
+            _model_error = None
+            metric_status = "ok"
+    except Exception as error:
+        if _is_client_disconnect_error(error):
+            metric_status = "cancelled"
+            return
+        _model_error = str(error)
+        if headers_sent:
+            return
+        raise
+    finally:
+        total_ms = (time.monotonic() - started) * 1000
+        audio_duration_ms = None
+        rtf = None
+        if response_format == "pcm" and audio_bytes > 0:
+            audio_duration_ms = audio_bytes * 1000 / (QWEN_SAMPLE_RATE * 2)
+            if audio_duration_ms > 0:
+                rtf = total_ms / audio_duration_ms
+        _record_synthesis_metric(
+            {
+                "status": metric_status,
+                "queue_wait_ms": round(queue_wait_ms, 3),
+                "first_pcm_ms": None if first_pcm_ms is None else round(first_pcm_ms, 3),
+                "total_ms": round(total_ms, 3),
+                "audio_duration_ms": None if audio_duration_ms is None else round(audio_duration_ms, 3),
+                "rtf": None if rtf is None else round(rtf, 4),
+                "max_chunk_gap_ms": round(max_chunk_gap_ms, 3),
+                "chunks": chunk_count,
+                "audio_bytes": audio_bytes,
+            }
+        )
 
 
 def _synthesize(payload):
@@ -726,10 +1086,39 @@ def _synthesize(payload):
     if not text:
         raise ValueError("text is required")
     output_format = _normalized_output_format(payload)
+    synthesis_text = _synthesis_text(payload, text)
 
     started = time.monotonic()
+    if QWEN_ENGINE and not FAKE_MODE:
+        try:
+            pcm, sample_rate, duration_ms, voice_profile = _qwen_synthesize_pcm(
+                payload, synthesis_text
+            )
+        except ValueError:
+            raise
+        except Exception as error:
+            _model_error = str(error)
+            raise
+        _model_error = None
+        audio = pcm if output_format == "pcm_s16le" else _wav_bytes_from_pcm(pcm, sample_rate)
+        return {
+            "status": "ok",
+            "engine": _engine_name(),
+            "voiceProfile": voice_profile,
+            "format": output_format,
+            "sample_rate": sample_rate,
+            "channels": 1,
+            "visemeTimeline": _viseme_timeline(
+                payload, synthesis_text, _sample_proxy(len(pcm) // 2), sample_rate
+            ),
+            "metrics": {
+                "duration_ms": duration_ms,
+                "input_chars": len(text),
+                "audio_bytes": len(audio),
+            },
+        }
     try:
-        samples, sample_rate = _generate_samples(payload, text)
+        samples, sample_rate = _generate_samples(payload, synthesis_text)
     except ValueError:
         raise
     except Exception as error:
@@ -738,7 +1127,7 @@ def _synthesize(payload):
 
             if _enable_dtype_fallback(torch):
                 try:
-                    samples, sample_rate = _generate_samples(payload, text)
+                    samples, sample_rate = _generate_samples(payload, synthesis_text)
                 except Exception as retry_error:
                     _model_error = str(retry_error)
                     raise
@@ -757,93 +1146,13 @@ def _synthesize(payload):
         "format": output_format,
         "sample_rate": sample_rate,
         "channels": 1,
-        "audio": _audio_payload(audio, sample_rate, output_format),
-        "visemeTimeline": _viseme_timeline(payload, text, samples, sample_rate),
+        "visemeTimeline": _viseme_timeline(payload, synthesis_text, samples, sample_rate),
         "metrics": {
             "duration_ms": duration_ms,
             "input_chars": len(text),
             "audio_bytes": len(audio),
         },
     }
-
-
-def _stream_synthesize(handler, payload):
-    global _model_error
-    text = str(payload.get("text", "")).strip()
-    if not text:
-        raise ValueError("text is required")
-    output_format = _normalized_output_format(payload)
-
-    started = time.monotonic()
-    handler.send_response(200)
-    handler.send_header("Content-Type", "application/x-ndjson; charset=utf-8")
-    handler.send_header("Cache-Control", "no-store")
-    handler.send_header("X-Accel-Buffering", "no")
-    handler.end_headers()
-    count = 0
-    audio_offset_ms = 0
-    try:
-        for index, chunk_text, samples, sample_rate, chunk_ms in _iter_synthesize_chunks(payload, text):
-            audio = _audio_bytes_for_format(samples, sample_rate, output_format)
-            viseme_timeline = _viseme_timeline(
-                payload, chunk_text, samples, sample_rate, audio_offset_ms
-            )
-            handler.wfile.write(
-                _json_line(
-                    {
-                        "status": "ok",
-                        "type": "audio",
-                        "format": output_format,
-                        "sample_rate": sample_rate,
-                        "channels": 1,
-                        "chunkIndex": index,
-                        "text": chunk_text,
-                        "audio": _audio_payload(audio, sample_rate, output_format),
-                        "visemeTimeline": viseme_timeline,
-                        "metrics": {
-                            "duration_ms": chunk_ms,
-                            "input_chars": len(chunk_text),
-                            "audio_bytes": len(audio),
-                        },
-                    }
-                )
-            )
-            handler.wfile.flush()
-            count += 1
-            audio_offset_ms += viseme_timeline["durationMs"]
-        handler.wfile.write(
-            _json_line(
-                {
-                    "status": "ok",
-                    "type": "done",
-                    "chunks": count,
-                    "audioDurationMs": audio_offset_ms,
-                    "metrics": {
-                        "duration_ms": int((time.monotonic() - started) * 1000),
-                        "input_chars": len(text),
-                    },
-                }
-            )
-        )
-        handler.wfile.flush()
-        _model_error = None
-    except Exception as error:
-        if not isinstance(error, ValueError):
-            _model_error = str(error)
-        try:
-            handler.wfile.write(
-                _json_line(
-                    {
-                        "status": "error",
-                        "type": "error",
-                        "message": str(error),
-                        "chunks": count,
-                    }
-                )
-            )
-            handler.wfile.flush()
-        except OSError:
-            pass
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -857,19 +1166,24 @@ class Handler(BaseHTTPRequestHandler):
                 200 if ready else 503,
                 {
                     "status": "ok" if ready else "degraded",
-                    "engine": "omnivoice",
+                    "engine": _engine_name(),
                     "model_path": MODEL_PATH,
                     "required_device": REQUIRED_DEVICE,
                     "device": device,
                     "dtype": _model_dtype,
                     "ready": ready,
                     "fake": FAKE_MODE,
-                    "loaded": _model is not None,
+                    "loaded": _backend_ready if QWEN_ENGINE else _model is not None,
                     "prewarm": PREWARM,
+                    "prewarm_profile": PREWARM_PROFILE,
                     "warmed": not PREWARM or _warmup_state == "ready",
                     "warmup_state": _warmup_state,
                     "warmup_ms": _warmup_duration_ms,
                     "warmup_error": _warmup_error,
+                    "warmup_steps": list(_warmup_steps),
+                    "missing_voice_profiles": list(_missing_voice_profiles),
+                    "runtime_versions": _runtime_versions(),
+                    "runtime_metrics": _runtime_metrics_snapshot(),
                     "detail": detail,
                 },
             )
@@ -881,42 +1195,113 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {
                     "status": "ok" if ready else "degraded",
-                    "engine": "omnivoice",
+                    "engine": _engine_name(),
                     "model_path": MODEL_PATH,
                     "required_device": REQUIRED_DEVICE,
                     "device": device,
                     "dtype": _model_dtype,
                     "dtype_policy": TORCH_DTYPE,
                     "ready": ready,
-                    "loaded": _model is not None,
+                    "loaded": _backend_ready if QWEN_ENGINE else _model is not None,
                     "prewarm": PREWARM,
+                    "prewarm_profile": PREWARM_PROFILE,
                     "warmed": not PREWARM or _warmup_state == "ready",
                     "warmup_state": _warmup_state,
                     "warmup_ms": _warmup_duration_ms,
                     "warmup_error": _warmup_error,
+                    "warmup_steps": list(_warmup_steps),
+                    "missing_voice_profiles": list(_missing_voice_profiles),
                     "fake": FAKE_MODE,
                     "detail": detail,
                     "error": _model_error or (detail if not ready else None),
                     "language": DEFAULT_LANGUAGE,
                     "voice_mode": DEFAULT_VOICE_MODE,
                     "format": DEFAULT_FORMAT,
+                    "voice_profile": DEFAULT_VOICE_PROFILE if QWEN_ENGINE else None,
+                    "supported_languages": list(SUPPORTED_LANGUAGES) if QWEN_ENGINE else [],
+                    "runtime_versions": _runtime_versions(),
+                    "runtime_metrics": _runtime_metrics_snapshot(),
                 },
             )
+            return
+        if self.path.split("?", 1)[0] == "/v1/audio/voices" and QWEN_ENGINE:
+            try:
+                with _backend_request("/v1/audio/voices", timeout=10) as response:
+                    payload = json.loads(response.read().decode("utf-8") or "{}")
+                _json_response(self, 200, payload)
+            except Exception as error:
+                _json_response(self, 503, {"status": "error", "message": str(error)})
             return
         _json_response(self, 404, {"status": "error", "message": "not found"})
 
     def do_POST(self):
         route = self.path.split("?", 1)[0]
-        if route not in ("/v1/synthesize", "/v1/synthesize/stream"):
+        if route not in ("/v1/audio/speech", "/v1/audio/voices"):
             _json_response(self, 404, {"status": "error", "message": "not found"})
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
-            if route == "/v1/synthesize/stream":
-                _stream_synthesize(self, payload)
-            else:
-                _json_response(self, 200, _synthesize(payload))
+            maximum_length = (
+                MAX_PROFILE_UPLOAD_BYTES if route == "/v1/audio/voices" else MAX_JSON_REQUEST_BYTES
+            )
+            if length < 0 or length > maximum_length:
+                _json_response(
+                    self,
+                    413,
+                    {"status": "error", "message": "request body is too large"},
+                )
+                return
+            body = self.rfile.read(length)
+            if route == "/v1/audio/voices":
+                if not QWEN_ENGINE:
+                    raise ValueError("voice profile management requires the Qwen3-TTS engine")
+                content_type = self.headers.get("Content-Type", "application/octet-stream")
+                with _backend_raw_request(route, body, content_type) as response:
+                    response_body = response.read()
+                    self.send_response(response.status)
+                    self.send_header("Content-Type", response.headers.get("Content-Type", "application/json"))
+                    self.send_header("Content-Length", str(len(response_body)))
+                    self.end_headers()
+                    self.wfile.write(response_body)
+                _restart_prewarm_after_profile_upload()
+                return
+            payload = json.loads(body.decode("utf-8") or "{}")
+            if not isinstance(payload, dict):
+                raise ValueError("request body must be a JSON object")
+            if not _request_slots.acquire(blocking=False):
+                with _metrics_lock:
+                    _runtime_metrics["requests_rejected"] += 1
+                _json_response(
+                    self,
+                    429,
+                    {
+                        "status": "error",
+                        "message": "Voice Maker request capacity is full",
+                        "retryable": True,
+                    },
+                )
+                return
+            queued_at = time.monotonic()
+            with _metrics_lock:
+                _runtime_metrics["queued"] += 1
+            active_acquired = False
+            try:
+                _active_slots.acquire()
+                active_acquired = True
+                queue_wait_ms = (time.monotonic() - queued_at) * 1000
+                with _metrics_lock:
+                    _runtime_metrics["queued"] -= 1
+                    _runtime_metrics["active"] += 1
+                _proxy_openai_speech(self, payload, queue_wait_ms)
+            finally:
+                if active_acquired:
+                    with _metrics_lock:
+                        _runtime_metrics["active"] -= 1
+                    _active_slots.release()
+                else:
+                    with _metrics_lock:
+                        _runtime_metrics["queued"] -= 1
+                _request_slots.release()
         except ValueError as error:
             _json_response(self, 400, {"status": "error", "message": str(error)})
         except Exception as error:

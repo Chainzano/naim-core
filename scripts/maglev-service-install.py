@@ -26,7 +26,7 @@ DEFAULT_STORAGE_ROOT = pathlib.Path("/var/lib/naim/storage")
 DEFAULT_CONTROLLER_URL = "http://127.0.0.1:18080"
 DEFAULT_MODEL_REVISION = "8d96896c2067d0aa67a9c4cd7014626290c4c6b7"
 DEFAULT_WHISPER_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
-DEFAULT_VOICE_MAKER_REVISION = "c5fdb5ccb189668d56333f77ba2629f4cd7535f4"
+DEFAULT_VOICE_MAKER_REVISION = "fd4b254389122332181a7c3db7f27e918eec64e3"
 PLANE = "maglev-service"
 
 
@@ -274,6 +274,14 @@ def install_local_stack(args: argparse.Namespace) -> pathlib.Path:
     return issue_local_deployer_token(args.state_root)
 
 
+def should_refresh_local_stack(args: argparse.Namespace, controller_healthy: bool) -> bool:
+    return (
+        args.distribution == "source"
+        and loopback_url(args.controller_url)
+        and (not controller_healthy or args.operation in {"upgrade", "repair"})
+    )
+
+
 def wait_for_model_job(
     controller: Controller,
     job_id: str,
@@ -312,8 +320,38 @@ def enqueue_model(
     wait_for_model_job(controller, job_id, timeout, label)
 
 
-def resolve_model_library(controller: Controller, args: argparse.Namespace) -> dict[str, Any]:
-    payload = controller.request("GET", "/api/v1/model-library")
+def model_library_node_is_writable(payload: dict[str, Any], node_name: str) -> bool:
+    for node in payload.get("nodes", []):
+        if str(node.get("node_name") or "").strip() != node_name:
+            continue
+        return bool(node.get("storage_role_enabled")) or str(
+            node.get("derived_role") or ""
+        ).strip() in {"storage", "worker"}
+    return False
+
+
+def wait_for_model_library_node(
+    controller: Controller,
+    node_name: str,
+    timeout: int,
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        payload = controller.request("GET", "/api/v1/model-library")
+        if model_library_node_is_writable(payload, node_name):
+            return payload
+        time.sleep(2)
+    raise InstallError(
+        f"model library node did not become storage-capable within {timeout} seconds: {node_name}"
+    )
+
+
+def resolve_model_library(
+    controller: Controller,
+    args: argparse.Namespace,
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload = payload if payload is not None else controller.request("GET", "/api/v1/model-library")
     node_name = (args.model_library_node or args.node).strip()
     if not node_name:
         raise InstallError("model library node must not be empty")
@@ -407,21 +445,21 @@ def ensure_models(
             "Whisper",
         )
 
-    voice_root = root / "tts" / "k2-fsa" / "OmniVoice"
+    voice_root = root / "tts" / "Qwen" / "Qwen3-TTS-12Hz-1.7B-Base"
     if not model_library_contains(library, node_name, voice_root / "config.json"):
         enqueue_model(
             controller,
             {
-                "model_id": "k2-fsa/OmniVoice",
+                "model_id": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
                 "source_type": "huggingface_repo",
-                "source_repo": "k2-fsa/OmniVoice",
+                "source_repo": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
                 "source_revision": args.voice_maker_revision,
                 "target_node_name": node_name,
-                "target_subdir": "tts/k2-fsa/OmniVoice",
-                "format": "tts/omnivoice",
+                "target_subdir": "tts/Qwen/Qwen3-TTS-12Hz-1.7B-Base",
+                "format": "tts/qwen3-tts",
             },
             args.model_timeout,
-            "OmniVoice",
+            "Qwen3-TTS",
         )
 
 
@@ -533,11 +571,13 @@ def install(args: argparse.Namespace) -> None:
         token_path = controller_token_path(args)
         controller = Controller(args.controller_url, token_from_file(token_path))
         try:
-            if not controller.healthy():
+            controller_healthy = controller.healthy()
+            if not controller_healthy:
                 if not loopback_url(args.controller_url):
                     raise InstallError("remote controller is not reachable")
                 if args.distribution != "source":
                     raise InstallError("release package is required for a clean node; use --distribution source for a development build")
+            if should_refresh_local_stack(args, controller_healthy):
                 journal["phase"] = "local-stack"
                 atomic_json(args.state_root / "transaction.json", journal)
                 token_path = install_local_stack(args)
@@ -549,7 +589,13 @@ def install(args: argparse.Namespace) -> None:
                 token_path = issue_local_deployer_token(args.state_root)
                 controller = Controller(args.controller_url, token_from_file(token_path))
 
-            library = resolve_model_library(controller, args)
+            library_node = (args.model_library_node or args.node).strip()
+            library = wait_for_model_library_node(
+                controller,
+                library_node,
+                min(args.ready_timeout, 180),
+            )
+            library = resolve_model_library(controller, args, library)
             state = render_profile(args, next_path)
             journal["phase"] = "model"
             atomic_json(args.state_root / "transaction.json", journal)

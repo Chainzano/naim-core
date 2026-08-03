@@ -707,6 +707,47 @@ int model_library_service_tests() {
             omnivoice_job->target_paths.at(2).find("tts/k2-fsa/OmniVoice/model.safetensors") !=
                 std::string::npos,
         "OmniVoice bundles should preserve nested Hugging Face paths");
+
+    const fs::path qwen_tts_root =
+        src_root / "hf" / "Qwen" / "Qwen3-TTS-12Hz-1.7B-Base" / "resolve" / "main";
+    fs::create_directories(qwen_tts_root);
+    const fs::path qwen_tts_config = qwen_tts_root / "config.json";
+    const fs::path qwen_tts_model = qwen_tts_root / "model-00001-of-00002.safetensors";
+    {
+      std::ofstream out(qwen_tts_config);
+      out << "{}";
+    }
+    {
+      std::ofstream out(qwen_tts_model);
+      out << "qwen-tts-model";
+    }
+    const auto qwen_tts_response = service.EnqueueDownload(
+        db_path.string(),
+        JsonRequest(
+            "POST",
+            "/api/v1/model-library/download",
+            nlohmann::json{
+                {"model_id", "Qwen/Qwen3-TTS-12Hz-1.7B-Base"},
+                {"target_node_name", "storage-node-a"},
+                {"target_subdir", "tts/Qwen/Qwen3-TTS-12Hz-1.7B-Base"},
+                {"source_urls",
+                 nlohmann::json::array(
+                     {FileUrlForPath(qwen_tts_config), FileUrlForPath(qwen_tts_model)})},
+                {"format", "tts/qwen3-tts"},
+            }));
+    Expect(
+        qwen_tts_response.status_code == 202,
+        "storage node should accept Qwen3-TTS source bundles");
+    const auto qwen_tts_job = store.LoadModelLibraryDownloadJob(
+        nlohmann::json::parse(qwen_tts_response.body).at("job").at("id").get<std::string>());
+    Expect(qwen_tts_job.has_value(), "Qwen3-TTS job should be persisted");
+    Expect(
+        qwen_tts_job->desired_output_format == "tts/qwen3-tts" &&
+            qwen_tts_job->target_paths.size() == 2 &&
+            qwen_tts_job->target_paths.at(0).find("config.json") != std::string::npos &&
+            qwen_tts_job->target_paths.at(1).find("model-00001-of-00002.safetensors") !=
+                std::string::npos,
+        "Qwen3-TTS bundles should preserve model directory files");
     const auto raw_storage_assignments =
         store.LoadHostAssignments(
             std::make_optional<std::string>("storage-node-a"),

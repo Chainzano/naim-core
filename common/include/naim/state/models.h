@@ -388,10 +388,21 @@ struct VoiceListenerFeatureSpec {
 struct VoiceMakerFeatureSpec {
   bool enabled = false;
   bool prewarm = true;
-  std::string language = "auto";
+  std::string prewarm_profile = "representative";
+  std::string engine = "qwen3-tts-vllm-omni";
+  std::string language = "ru";
+  std::string voice_profile = "female-neutral-v1";
+  std::vector<std::string> supported_languages = {"ru", "en", "de"};
+  int codec_chunk_frames = 8;
+  int initial_codec_chunk_frames = 1;
+  std::vector<int> codec_chunk_ramp = {1, 2, 4, 8};
+  int codec_left_context_frames = 72;
+  int active_stream_window = 2;
+  int max_num_seqs = 4;
+  std::map<std::string, int> stage_kv_cache_memory_mb;
   std::string voice_mode = "design";
   std::string instruct = "neutral, clear voice, medium pitch, calm style";
-  std::string output_format = "wav";
+  std::string output_format = "pcm_s16le";
   AppModelMountSpec model;
   std::optional<std::string> image;
 };
