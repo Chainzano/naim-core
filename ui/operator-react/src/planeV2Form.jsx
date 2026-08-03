@@ -32,9 +32,19 @@ const CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY = "balanced";
 const VOICE_LISTENER_DEFAULT_WAKE_PHRASE = "Hey Naim";
 const VOICE_LISTENER_DEFAULT_LANGUAGE = "auto";
 const VOICE_LISTENER_DEFAULT_MOUNT_PATH = "/models/whisper/model.bin";
-const VOICE_MAKER_DEFAULT_LANGUAGE = "auto";
-const VOICE_MAKER_DEFAULT_MOUNT_PATH = "/models/omnivoice";
+const VOICE_MAKER_DEFAULT_ENGINE = "qwen3-tts-vllm-omni";
+const VOICE_MAKER_DEFAULT_LANGUAGE = "ru";
+const VOICE_MAKER_DEFAULT_PROFILE = "female-neutral-v1";
+const VOICE_MAKER_DEFAULT_LANGUAGES = ["ru", "en", "de"];
+const VOICE_MAKER_DEFAULT_MOUNT_PATH = "/models/qwen3-tts";
 const VOICE_MAKER_DEFAULT_INSTRUCT = "female, moderate pitch";
+const VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES = 8;
+const VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES = 1;
+const VOICE_MAKER_DEFAULT_CODEC_CHUNK_RAMP = [1, 2, 4, 8];
+const VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES = 72;
+const VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW = 2;
+const VOICE_MAKER_DEFAULT_MAX_NUM_SEQS = 4;
+const VOICE_MAKER_DEFAULT_PREWARM_PROFILE = "representative";
 const WEBGATEWAY_DEFAULT_MAX_SEARCH_RESULTS = 8;
 const WEBGATEWAY_DEFAULT_MAX_FETCH_BYTES = 262144;
 const LT_CYPHER_PLANE_NAME = "lt-cypher-ai";
@@ -105,9 +115,9 @@ const FIELD_INFO = {
   voiceListenerModel: "Whisper model artifact used by the Voice Listener. Only whisper.cpp models are selectable here.",
   voiceListenerWakePhrase: "Phrase that activates the listener before a transcript is submitted to chat.",
   voiceListenerLanguage: "Language hint for whisper.cpp. Use auto unless a plane must listen in one fixed language.",
-  voiceMakerEnabled: "Enable a plane-owned Voice Maker service backed by OmniVoice text-to-speech.",
+  voiceMakerEnabled: "Enable a plane-owned Voice Maker service backed by a streaming text-to-speech engine.",
   voiceMakerPrewarm: "Load and warm Voice Maker when the plane starts so the first spoken response does not pay the model startup cost.",
-  voiceMakerModel: "OmniVoice retained artifact used by the Voice Maker. Use a Model Library source bundle.",
+  voiceMakerModel: "Qwen3-TTS Base artifact used by Voice Maker. Use a retained Model Library source bundle.",
   maglevServiceEnabled: "Enable the Maglev discovery helper app. It publishes model and capability hints but does not own Maglev auth, mesh, KV, Skills, prompts, or relay traffic.",
   securedConnectionEnabled: "Require HTTPS/TLS plus SSH key authentication for users explicitly selected from User Storage.",
   securedConnectionUserIds: "Select User Storage identities that are allowed to authenticate to this plane.",
@@ -389,11 +399,11 @@ function whisperModelMountPath(item) {
 
 function isOmniVoiceModelLibraryItem(item) {
   const format = inferModelFormat(item);
-  if (format === "tts/omnivoice" || format === "omnivoice") {
+  if (["tts/omnivoice", "omnivoice", "tts/qwen3-tts", "qwen3-tts"].includes(format)) {
     return true;
   }
   const text = normalizeSearchText([item?.name, item?.model_id, item?.path, ...modelLibraryPaths(item)].join(" "));
-  return text.includes("omnivoice") || text.includes("text-to-speech");
+  return text.includes("omnivoice") || text.includes("qwen3-tts") || text.includes("text-to-speech");
 }
 
 function findLtCypherModelItem(items) {
@@ -852,7 +862,17 @@ export function buildNewPlaneFormState() {
     voiceListenerImage: "",
     voiceMakerEnabled: false,
     voiceMakerPrewarm: true,
+    voiceMakerPrewarmProfile: VOICE_MAKER_DEFAULT_PREWARM_PROFILE,
+    voiceMakerEngine: VOICE_MAKER_DEFAULT_ENGINE,
     voiceMakerLanguage: VOICE_MAKER_DEFAULT_LANGUAGE,
+    voiceMakerProfile: VOICE_MAKER_DEFAULT_PROFILE,
+    voiceMakerCodecChunkFrames: VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES,
+    voiceMakerInitialCodecChunkFrames: VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES,
+    voiceMakerCodecChunkRamp: VOICE_MAKER_DEFAULT_CODEC_CHUNK_RAMP.join(", "),
+    voiceMakerCodecLeftContextFrames: VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES,
+    voiceMakerActiveStreamWindow: VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW,
+    voiceMakerMaxNumSeqs: VOICE_MAKER_DEFAULT_MAX_NUM_SEQS,
+    voiceMakerStage0KvCacheMemoryMb: 0,
     voiceMakerModelPath: "",
     voiceMakerModelRef: "",
     voiceMakerModelNodeName: "",
@@ -1086,8 +1106,31 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     voiceListenerImage: voiceListener?.image || defaults.voiceListenerImage,
     voiceMakerEnabled: Boolean(voiceMaker?.enabled),
     voiceMakerPrewarm: voiceMaker?.prewarm !== false,
+    voiceMakerPrewarmProfile:
+      voiceMaker?.prewarm_profile || VOICE_MAKER_DEFAULT_PREWARM_PROFILE,
+    voiceMakerEngine: voiceMaker?.engine || (
+      normalizeSearchText([voiceMakerModel?.name, voiceMakerModelSource?.path].join(" ")).includes("omnivoice")
+        ? "omnivoice"
+        : VOICE_MAKER_DEFAULT_ENGINE
+    ),
     voiceMakerLanguage:
       voiceMaker?.language || VOICE_MAKER_DEFAULT_LANGUAGE,
+    voiceMakerProfile: voiceMaker?.voice_profile || VOICE_MAKER_DEFAULT_PROFILE,
+    voiceMakerCodecChunkFrames:
+      voiceMaker?.codec_chunk_frames || VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES,
+    voiceMakerInitialCodecChunkFrames:
+      voiceMaker?.initial_codec_chunk_frames || VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES,
+    voiceMakerCodecChunkRamp: Array.isArray(voiceMaker?.codec_chunk_ramp)
+      ? voiceMaker.codec_chunk_ramp.join(", ")
+      : VOICE_MAKER_DEFAULT_CODEC_CHUNK_RAMP.join(", "),
+    voiceMakerCodecLeftContextFrames:
+      voiceMaker?.codec_left_context_frames || VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES,
+    voiceMakerActiveStreamWindow:
+      voiceMaker?.active_stream_window || VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW,
+    voiceMakerMaxNumSeqs:
+      voiceMaker?.max_num_seqs || VOICE_MAKER_DEFAULT_MAX_NUM_SEQS,
+    voiceMakerStage0KvCacheMemoryMb:
+      Number(voiceMaker?.stage_kv_cache_memory_mb?.["0"] || 0),
     voiceMakerModelPath: voiceMakerModelSource?.path || "",
     voiceMakerModelRef: voiceMakerModelSource?.ref || voiceMakerModel?.name || "",
     voiceMakerModelNodeName: voiceMakerModelSource?.node || "",
@@ -1588,6 +1631,8 @@ export function buildDesiredStateV2FromForm(form) {
       };
     }
     if (form.voiceMakerEnabled) {
+      const voiceMakerEngine = String(form.voiceMakerEngine || VOICE_MAKER_DEFAULT_ENGINE).trim();
+      const qwenVoiceMaker = voiceMakerEngine !== "omnivoice";
       const source = {
         type: "library",
         path: String(form.voiceMakerModelPath || "").trim(),
@@ -1606,26 +1651,67 @@ export function buildDesiredStateV2FromForm(form) {
       features.voice_maker = {
         enabled: true,
         prewarm: form.voiceMakerPrewarm !== false,
+        prewarm_profile:
+          String(form.voiceMakerPrewarmProfile || "").trim() ||
+          VOICE_MAKER_DEFAULT_PREWARM_PROFILE,
+        engine: voiceMakerEngine,
         language:
           String(form.voiceMakerLanguage || "").trim() ||
           VOICE_MAKER_DEFAULT_LANGUAGE,
+        voice_profile:
+          String(form.voiceMakerProfile || "").trim() ||
+          VOICE_MAKER_DEFAULT_PROFILE,
+        supported_languages: qwenVoiceMaker ? VOICE_MAKER_DEFAULT_LANGUAGES : [],
+        ...(qwenVoiceMaker ? {
+          codec_chunk_frames:
+            Number(form.voiceMakerCodecChunkFrames) || VOICE_MAKER_DEFAULT_CODEC_CHUNK_FRAMES,
+          initial_codec_chunk_frames:
+            Number(form.voiceMakerInitialCodecChunkFrames) || VOICE_MAKER_DEFAULT_INITIAL_CODEC_CHUNK_FRAMES,
+          codec_chunk_ramp: String(form.voiceMakerCodecChunkRamp || "")
+            .split(",")
+            .map((value) => Number(value.trim()))
+            .filter((value) => Number.isInteger(value) && value > 0),
+          codec_left_context_frames:
+            Number(form.voiceMakerCodecLeftContextFrames) || VOICE_MAKER_DEFAULT_CODEC_LEFT_CONTEXT_FRAMES,
+          active_stream_window:
+            Number(form.voiceMakerActiveStreamWindow) || VOICE_MAKER_DEFAULT_ACTIVE_STREAM_WINDOW,
+          max_num_seqs:
+            Number(form.voiceMakerMaxNumSeqs) || VOICE_MAKER_DEFAULT_MAX_NUM_SEQS,
+          ...(Number(form.voiceMakerStage0KvCacheMemoryMb) > 0 ? {
+            stage_kv_cache_memory_mb: {
+              "0": Number(form.voiceMakerStage0KvCacheMemoryMb),
+            },
+          } : {}),
+        } : {}),
         voice_mode: "design",
         instruct:
           String(form.voiceMakerInstruct || "").trim() ||
           VOICE_MAKER_DEFAULT_INSTRUCT,
-        format: "wav",
+        format: qwenVoiceMaker ? "pcm_s16le" : "wav",
         model: {
-          name: String(form.voiceMakerModelRef || "").trim() || "omnivoice",
+          name: String(form.voiceMakerModelRef || "").trim() || (qwenVoiceMaker ? "qwen3-tts" : "omnivoice"),
           source,
           mount_path:
             String(form.voiceMakerModelMountPath || "").trim() ||
             VOICE_MAKER_DEFAULT_MOUNT_PATH,
-          env: "OMNIVOICE_MODEL_PATH",
+          env: qwenVoiceMaker ? "QWEN3_TTS_MODEL_PATH" : "OMNIVOICE_MODEL_PATH",
           required: true,
         },
         env: {
           HOST: "0.0.0.0",
           PORT: "18150",
+          NAIM_VOICE_MAKER_ENGINE: voiceMakerEngine,
+          NAIM_VOICE_MAKER_LANGUAGE:
+            String(form.voiceMakerLanguage || "").trim() ||
+            VOICE_MAKER_DEFAULT_LANGUAGE,
+          ...(qwenVoiceMaker ? {
+            QWEN3_TTS_VOICE_PROFILE:
+              String(form.voiceMakerProfile || "").trim() ||
+              VOICE_MAKER_DEFAULT_PROFILE,
+            QWEN3_TTS_SUPPORTED_LANGUAGES: VOICE_MAKER_DEFAULT_LANGUAGES.join(","),
+            QWEN3_TTS_CUSTOM_VOICE_DIR: "/naim/private/voice-profiles/precomputed",
+            SPEAKER_SAMPLES_DIR: "/naim/private/voice-profiles/uploaded",
+          } : {}),
           OMNIVOICE_LANGUAGE:
             String(form.voiceMakerLanguage || "").trim() ||
             VOICE_MAKER_DEFAULT_LANGUAGE,
@@ -1674,10 +1760,11 @@ export function buildDesiredStateV2FromForm(form) {
       };
     }
     if (form.voiceMakerEnabled) {
+      const qwenVoiceMaker = String(form.voiceMakerEngine || VOICE_MAKER_DEFAULT_ENGINE).trim() !== "omnivoice";
       desiredState.resources.voice_maker = {
         gpu_enabled: true,
-        gpu_fraction: 0.25,
-        memory_cap_mb: 4096,
+        gpu_fraction: qwenVoiceMaker ? 0.35 : 0.25,
+        memory_cap_mb: qwenVoiceMaker ? 16384 : 4096,
         share_mode: "shared",
       };
     }
@@ -1918,7 +2005,7 @@ export function validatePlaneV2Form(form) {
       }
     }
     if (form?.voiceMakerEnabled && !String(form?.voiceMakerModelPath || "").trim()) {
-      errors.push("Voice Maker requires an OmniVoice model.");
+      errors.push("Voice Maker requires a TTS model.");
     }
     if (form?.runtimeEngine === "llama.cpp" && Number(form?.inferReplicas || 0) <= 0) {
       errors.push("Infer replicas must be a positive integer for llm planes.");
@@ -2811,12 +2898,17 @@ export function PlaneV2FormBuilder({
   }
 
   function selectVoiceMakerModel(item) {
+    const itemText = normalizeSearchText(
+      [item?.name, item?.model_id, item?.path, item?.format].join(" "),
+    );
+    const legacyOmniVoice = itemText.includes("omnivoice");
     updateForm({
       voiceMakerModelPath: item?.path || "",
-      voiceMakerModelRef: item?.model_id || item?.name || item?.path || "omnivoice",
+      voiceMakerModelRef: item?.model_id || item?.name || item?.path || (legacyOmniVoice ? "omnivoice" : "qwen3-tts"),
       voiceMakerModelNodeName: item?.node_name || "",
       voiceMakerModelPaths: Array.isArray(item?.paths) ? item.paths : [],
-      voiceMakerModelMountPath: VOICE_MAKER_DEFAULT_MOUNT_PATH,
+      voiceMakerEngine: legacyOmniVoice ? "omnivoice" : VOICE_MAKER_DEFAULT_ENGINE,
+      voiceMakerModelMountPath: legacyOmniVoice ? "/models/omnivoice" : VOICE_MAKER_DEFAULT_MOUNT_PATH,
     });
   }
 
@@ -3573,7 +3665,7 @@ export function PlaneV2FormBuilder({
           <div className="plane-form-section-header">
             <InfoLabel info={FIELD_INFO.voiceMakerEnabled}>Voice Maker</InfoLabel>
             <p className="plane-form-section-copy">
-              Plane-owned OmniVoice text-to-speech service for spoken assistant replies.
+              Plane-owned streaming text-to-speech service with a stable named voice profile.
             </p>
           </div>
           <div className="plane-form-grid">
@@ -3588,24 +3680,120 @@ export function PlaneV2FormBuilder({
               </InfoLabel>
             </label>
             <label className="field-label">
-              <InfoLabel info={FIELD_INFO.voiceListenerLanguage}>Language</InfoLabel>
-              <input
+              <InfoLabel info="Short runs one startup probe. Representative also warms medium, long, and concurrent PCM paths before readiness.">
+                Prewarm profile
+              </InfoLabel>
+              <select
+                className="text-input"
+                value={form.voiceMakerPrewarmProfile}
+                onChange={bindText("voiceMakerPrewarmProfile")}
+              >
+                <option value="representative">Representative</option>
+                <option value="short">Short</option>
+              </select>
+            </label>
+            <label className="field-label">
+              <InfoLabel info={FIELD_INFO.voiceMakerEnabled}>Engine</InfoLabel>
+              <select
+                className="text-input"
+                value={form.voiceMakerEngine}
+                onChange={bindText("voiceMakerEngine")}
+              >
+                <option value="qwen3-tts-vllm-omni">Qwen3-TTS with vLLM-Omni</option>
+                <option value="omnivoice">OmniVoice (legacy)</option>
+              </select>
+            </label>
+            <label className="field-label">
+              <InfoLabel info={FIELD_INFO.voiceListenerLanguage}>Default language</InfoLabel>
+              <select
                 className="text-input"
                 value={form.voiceMakerLanguage}
                 onChange={bindText("voiceMakerLanguage")}
-              />
+              >
+                <option value="ru">Russian</option>
+                <option value="en">English</option>
+                <option value="de">German</option>
+              </select>
             </label>
             <label className="field-label">
-              <InfoLabel info={FIELD_INFO.voiceMakerModel}>OmniVoice model path</InfoLabel>
+              <InfoLabel info={FIELD_INFO.voiceMakerEnabled}>Voice profile</InfoLabel>
               <input
-                className={inputClassName(Boolean(fieldError("Voice Maker requires an OmniVoice model.")))}
+                className="text-input"
+                value={form.voiceMakerProfile}
+                onChange={bindText("voiceMakerProfile")}
+                placeholder={VOICE_MAKER_DEFAULT_PROFILE}
+              />
+            </label>
+            {form.voiceMakerEngine !== "omnivoice" ? <>
+              <label className="field-label">
+                <InfoLabel info="Number of codec frames in each steady PCM block. Smaller values reduce delivery gaps but add decoder work.">
+                  Codec chunk frames
+                </InfoLabel>
+                <input className="text-input" type="number" min="1" max="100"
+                  value={form.voiceMakerCodecChunkFrames}
+                  onChange={bindNumber("voiceMakerCodecChunkFrames")} />
+              </label>
+              <label className="field-label">
+                <InfoLabel info="Number of frames in the first PCM block. Keep this small for low first-audio latency.">
+                  Initial codec frames
+                </InfoLabel>
+                <input className="text-input" type="number" min="1" max="100"
+                  value={form.voiceMakerInitialCodecChunkFrames}
+                  onChange={bindNumber("voiceMakerInitialCodecChunkFrames")} />
+              </label>
+              <label className="field-label">
+                <InfoLabel info="Comma-separated sizes for the first PCM blocks. Each value must not exceed the steady block size.">
+                  Codec chunk ramp
+                </InfoLabel>
+                <input className="text-input"
+                  value={form.voiceMakerCodecChunkRamp}
+                  onChange={bindText("voiceMakerCodecChunkRamp")}
+                  placeholder="1, 2, 4, 8" />
+              </label>
+              <label className="field-label">
+                <InfoLabel info="Decoder context retained between PCM blocks. This must match the model decoder window.">
+                  Codec context frames
+                </InfoLabel>
+                <input className="text-input" type="number" min="1" max="4096"
+                  value={form.voiceMakerCodecLeftContextFrames}
+                  onChange={bindNumber("voiceMakerCodecLeftContextFrames")} />
+              </label>
+              <label className="field-label">
+                <InfoLabel info="Maximum number of active output streams kept in the low-latency window.">
+                  Active stream window
+                </InfoLabel>
+                <input className="text-input" type="number" min="1" max="16"
+                  value={form.voiceMakerActiveStreamWindow}
+                  onChange={bindNumber("voiceMakerActiveStreamWindow")} />
+              </label>
+              <label className="field-label">
+                <InfoLabel info="Maximum concurrent sequences allocated in each Qwen3-TTS stage.">
+                  Voice sequences
+                </InfoLabel>
+                <input className="text-input" type="number" min="1" max="128"
+                  value={form.voiceMakerMaxNumSeqs}
+                  onChange={bindNumber("voiceMakerMaxNumSeqs")} />
+              </label>
+              <label className="field-label">
+                <InfoLabel info="Exact Stage 0 KV-cache limit in MiB. Use zero to let vLLM calculate the value.">
+                  Talker KV cache, MiB
+                </InfoLabel>
+                <input className="text-input" type="number" min="0" max="65536"
+                  value={form.voiceMakerStage0KvCacheMemoryMb}
+                  onChange={bindNumber("voiceMakerStage0KvCacheMemoryMb")} />
+              </label>
+            </> : null}
+            <label className="field-label">
+              <InfoLabel info={FIELD_INFO.voiceMakerModel}>TTS model path</InfoLabel>
+              <input
+                className={inputClassName(Boolean(fieldError("Voice Maker requires a TTS model.")))}
                 value={form.voiceMakerModelPath}
                 onChange={bindText("voiceMakerModelPath")}
               />
-              <FieldHint message={fieldError("Voice Maker requires an OmniVoice model.")} />
+              <FieldHint message={fieldError("Voice Maker requires a TTS model.")} />
             </label>
             <label className="field-label">
-              <InfoLabel info={FIELD_INFO.sourceStorageNode}>OmniVoice model node</InfoLabel>
+              <InfoLabel info={FIELD_INFO.sourceStorageNode}>TTS model node</InfoLabel>
               <input
                 className="text-input"
                 value={form.voiceMakerModelNodeName}
@@ -3628,22 +3816,22 @@ export function PlaneV2FormBuilder({
                 onChange={bindText("voiceMakerImage")}
               />
             </label>
-            <label className="field-label">
-              <InfoLabel info={FIELD_INFO.voiceMakerEnabled}>Neutral voice instruction</InfoLabel>
+            {form.voiceMakerEngine === "omnivoice" ? <label className="field-label">
+              <InfoLabel info={FIELD_INFO.voiceMakerEnabled}>Legacy voice instruction</InfoLabel>
               <textarea
                 className="editor-textarea plane-form-textarea"
                 value={form.voiceMakerInstruct}
                 onChange={bindText("voiceMakerInstruct")}
                 rows={3}
               />
-            </label>
+            </label> : null}
           </div>
           <div className="field-label">
             <InfoLabel
-              info="Choose one OmniVoice source bundle from Model Library. The selected row becomes the Voice Maker model source."
+              info="Choose a Qwen3-TTS Base or legacy OmniVoice source bundle from Model Library."
               className="field-label-title"
             >
-              OmniVoice Model Library
+              TTS Model Library
             </InfoLabel>
             <ModelLibraryPicker
               items={omniVoiceModelLibraryItems}

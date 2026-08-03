@@ -134,6 +134,33 @@ def main() -> None:
         assert "remote controller must use HTTPS" in insecure_remote.stderr
 
         assert MODULE.DEFAULT_MODEL_REVISION == "8d96896c2067d0aa67a9c4cd7014626290c4c6b7"
+        assert MODULE.model_library_node_is_writable(
+            {
+                "nodes": [
+                    {
+                        "node_name": "worker-node",
+                        "derived_role": "worker",
+                        "storage_role_enabled": False,
+                    }
+                ]
+            },
+            "worker-node",
+        )
+        assert not MODULE.model_library_node_is_writable(
+            {"nodes": [{"node_name": "worker-node", "derived_role": "unknown"}]},
+            "worker-node",
+        )
+        source_upgrade = types.SimpleNamespace(
+            distribution="source",
+            controller_url="http://127.0.0.1:18080",
+            operation="upgrade",
+        )
+        assert MODULE.should_refresh_local_stack(source_upgrade, True)
+        source_upgrade.operation = "install"
+        assert not MODULE.should_refresh_local_stack(source_upgrade, True)
+        assert MODULE.should_refresh_local_stack(source_upgrade, False)
+        source_upgrade.controller_url = "https://controller.example"
+        assert not MODULE.should_refresh_local_stack(source_upgrade, False)
 
         class FakeController:
             def __init__(self) -> None:
@@ -164,6 +191,7 @@ def main() -> None:
             model_timeout=1,
             model_library_node="storage-node",
             model_library_root=None,
+            voice_maker_revision=MODULE.DEFAULT_VOICE_MAKER_REVISION,
         )
         MODULE.ensure_models(controller, model_args)
         assert model_args.model_library_root == pathlib.Path("/srv/model-library")
@@ -197,12 +225,12 @@ def main() -> None:
                 },
                 {
                     "node_name": "storage-node",
-                    "path": "/srv/model-library/tts/k2-fsa/OmniVoice/chat_template.jinja",
+                    "path": "/srv/model-library/tts/Qwen/Qwen3-TTS-12Hz-1.7B-Base/config.json",
                     "paths": [
-                        "/srv/model-library/tts/k2-fsa/OmniVoice/chat_template.jinja",
-                        "/srv/model-library/tts/k2-fsa/OmniVoice/config.json",
+                        "/srv/model-library/tts/Qwen/Qwen3-TTS-12Hz-1.7B-Base/config.json",
+                        "/srv/model-library/tts/Qwen/Qwen3-TTS-12Hz-1.7B-Base/model.safetensors",
                     ],
-                    "format": "gguf",
+                    "format": "tts/qwen3-tts",
                 },
                 {
                     "node_name": "storage-node",

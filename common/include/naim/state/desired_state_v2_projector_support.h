@@ -40,7 +40,7 @@ class DesiredStateV2ProjectorSupport {
   static constexpr std::string_view kDefaultVoiceModuleCommand =
       "/runtime/bin/naim-voice-moduled";
   static constexpr std::string_view kDefaultVoiceMakerCommand =
-      "python3 /runtime/voice-maker/server.py";
+      "python3 /runtime/voice-maker/entrypoint.py";
 
   static nlohmann::json ProjectServiceStart(
       const InstanceSpec& instance,

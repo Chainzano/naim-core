@@ -180,6 +180,7 @@ void DesiredStateV2Projector::ProjectFeatures() {
   }
   if (state_.voice_maker.has_value()) {
     const auto& voice = *state_.voice_maker;
+    const bool qwen_engine = voice.engine != "omnivoice";
     nlohmann::json source = {
         {"type", "library"},
         {"path", voice.model.source_path},
@@ -193,16 +194,32 @@ void DesiredStateV2Projector::ProjectFeatures() {
       source["paths"] = voice.model.source_paths;
     }
     nlohmann::json model = {
-        {"name", voice.model.name.empty() ? std::string("omnivoice") : voice.model.name},
+        {"name", voice.model.name.empty()
+                     ? std::string(qwen_engine ? "qwen3-tts" : "omnivoice")
+                     : voice.model.name},
         {"source", std::move(source)},
         {"mount_path", voice.model.mount_path},
-        {"env", voice.model.env_var.empty() ? std::string("OMNIVOICE_MODEL_PATH")
+        {"env", voice.model.env_var.empty() ? std::string(
+                                                  qwen_engine ? "QWEN3_TTS_MODEL_PATH"
+                                                              : "OMNIVOICE_MODEL_PATH")
                                              : voice.model.env_var},
         {"required", voice.model.required},
     };
     nlohmann::json voice_json = {
         {"enabled", voice.enabled},
+        {"prewarm", voice.prewarm},
+        {"prewarm_profile", voice.prewarm_profile},
+        {"engine", voice.engine},
         {"language", voice.language},
+        {"voice_profile", voice.voice_profile},
+        {"supported_languages", voice.supported_languages},
+        {"codec_chunk_frames", voice.codec_chunk_frames},
+        {"initial_codec_chunk_frames", voice.initial_codec_chunk_frames},
+        {"codec_chunk_ramp", voice.codec_chunk_ramp},
+        {"codec_left_context_frames", voice.codec_left_context_frames},
+        {"active_stream_window", voice.active_stream_window},
+        {"max_num_seqs", voice.max_num_seqs},
+        {"stage_kv_cache_memory_mb", voice.stage_kv_cache_memory_mb},
         {"voice_mode", voice.voice_mode},
         {"instruct", voice.instruct},
         {"format", voice.output_format},
@@ -832,6 +849,22 @@ void DesiredStateV2Projector::ProjectVoiceMaker() {
   }
   auto env = ProjectorSupport::ProjectCustomEnv(*voice_maker_instance_, true);
   env.erase("OMNIVOICE_MODEL_PATH");
+  env.erase("QWEN3_TTS_MODEL_PATH");
+  env.erase("NAIM_VOICE_MAKER_PREWARM");
+  env.erase("NAIM_VOICE_MAKER_PREWARM_PROFILE");
+  env.erase("NAIM_VOICE_MAKER_ENGINE");
+  env.erase("NAIM_VOICE_MAKER_LANGUAGE");
+  env.erase("QWEN3_TTS_VOICE_PROFILE");
+  env.erase("QWEN3_TTS_CUSTOM_VOICE_DIR");
+  env.erase("SPEAKER_SAMPLES_DIR");
+  env.erase("QWEN3_TTS_SUPPORTED_LANGUAGES");
+  env.erase("QWEN3_TTS_CODEC_CHUNK_FRAMES");
+  env.erase("QWEN3_TTS_INITIAL_CODEC_CHUNK_FRAMES");
+  env.erase("QWEN3_TTS_CODEC_CHUNK_RAMP");
+  env.erase("QWEN3_TTS_CODEC_LEFT_CONTEXT_FRAMES");
+  env.erase("QWEN3_TTS_ACTIVE_STREAM_WINDOW");
+  env.erase("QWEN3_TTS_MAX_NUM_SEQS");
+  env.erase("QWEN3_TTS_STAGE_KV_CACHE_MEMORY_MB");
   if (!env.empty()) {
     voice_json["env"] = env;
   }

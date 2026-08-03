@@ -7,6 +7,7 @@ import argparse
 import itertools
 import json
 import math
+import os
 import pathlib
 import shutil
 import subprocess
@@ -44,6 +45,7 @@ class Gpu:
     total_mib: int
     free_mib: int
     compute_capability: str
+    memory_source: str
 
     @property
     def system_reserve_mib(self) -> int:
@@ -66,7 +68,7 @@ class Placement:
         return len(self.inference)
 
 
-def parse_inventory(payload: dict[str, Any]) -> tuple[str, pathlib.Path, int, list[Gpu]]:
+def parse_inventory(payload: dict[str, Any]) -> tuple[str, pathlib.Path, int, int, list[Gpu]]:
     node_name = str(payload.get("node_name") or "").strip()
     if not node_name:
         raise ProfileError("node inventory does not contain node_name")
@@ -74,6 +76,7 @@ def parse_inventory(payload: dict[str, Any]) -> tuple[str, pathlib.Path, int, li
     if not storage_root.is_absolute():
         raise ProfileError("node inventory storage_root must be an absolute path")
     free_disk_bytes = int(payload.get("free_disk_bytes") or 0)
+    total_disk_bytes = int(payload.get("total_disk_bytes") or free_disk_bytes)
     gpus = []
     for item in payload.get("gpus") or []:
         gpu = Gpu(
@@ -82,13 +85,34 @@ def parse_inventory(payload: dict[str, Any]) -> tuple[str, pathlib.Path, int, li
             total_mib=int(item.get("total_mib") or 0),
             free_mib=int(item.get("free_mib") or 0),
             compute_capability=str(item.get("compute_capability") or "").strip(),
+            memory_source=str(item.get("memory_source") or "gpu").strip(),
         )
         if not gpu.index or gpu.total_mib <= 0 or gpu.free_mib <= 0:
             continue
         gpus.append(gpu)
     if not gpus:
         raise ProfileError("no usable NVIDIA GPU was found")
-    return node_name, storage_root, free_disk_bytes, gpus
+    return node_name, storage_root, free_disk_bytes, total_disk_bytes, gpus
+
+
+def host_memory_mib() -> tuple[int, int]:
+    try:
+        values = {}
+        for line in pathlib.Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            name, _, value = line.partition(":")
+            if name in {"MemTotal", "MemAvailable"}:
+                values[name] = int(value.strip().split()[0]) // 1024
+        if values.get("MemTotal", 0) > 0 and values.get("MemAvailable", 0) > 0:
+            return values["MemTotal"], values["MemAvailable"]
+    except (OSError, ValueError):
+        pass
+    try:
+        page_size = int(os.sysconf("SC_PAGE_SIZE"))
+        total = int(os.sysconf("SC_PHYS_PAGES")) * page_size // MIB
+        available = int(os.sysconf("SC_AVPHYS_PAGES")) * page_size // MIB
+        return total, available
+    except (OSError, ValueError):
+        return 0, 0
 
 
 def collect_local_inventory(node_name: str, storage_root: pathlib.Path) -> dict[str, Any]:
@@ -108,17 +132,37 @@ def collect_local_inventory(node_name: str, storage_root: pathlib.Path) -> dict[
         text=True,
     )
     gpus = []
+    host_total_mib, host_available_mib = host_memory_mib()
     for line in result.stdout.splitlines():
         fields = [field.strip() for field in line.split(",")]
         if len(fields) != 5:
             raise ProfileError(f"unexpected nvidia-smi row: {line}")
+        memory_source = "gpu"
+        try:
+            total_mib = int(fields[2])
+            free_mib = int(fields[3])
+        except ValueError:
+            # Unified-memory NVIDIA systems can report [N/A] for both GPU
+            # memory fields. The plane owns the accelerator during an
+            # install or upgrade, so use physical capacity for placement.
+            if fields[2].lower() not in {"n/a", "[n/a]"} or fields[3].lower() not in {
+                "n/a",
+                "[n/a]",
+            }:
+                raise ProfileError(f"invalid nvidia-smi memory values: {line}")
+            if host_total_mib <= 0:
+                raise ProfileError("host physical memory capacity is unavailable")
+            total_mib = host_total_mib
+            free_mib = host_total_mib
+            memory_source = "host_physical"
         gpus.append(
             {
                 "index": fields[0],
                 "name": fields[1],
-                "total_mib": int(fields[2]),
-                "free_mib": int(fields[3]),
+                "total_mib": total_mib,
+                "free_mib": free_mib,
                 "compute_capability": fields[4],
+                "memory_source": memory_source,
             }
         )
     disk_probe = storage_root
@@ -129,6 +173,8 @@ def collect_local_inventory(node_name: str, storage_root: pathlib.Path) -> dict[
         "node_name": node_name,
         "storage_root": str(storage_root),
         "free_disk_bytes": disk.free,
+        "total_disk_bytes": disk.total,
+        "host_available_memory_mib": host_available_mib,
         "gpus": gpus,
     }
 
@@ -212,11 +258,11 @@ def render_profile(
     model_library_root: pathlib.Path | None = None,
     preferred_gpu_devices: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    node_name, storage_root, free_disk_bytes, gpus = parse_inventory(inventory)
-    if free_disk_bytes < MIN_DISK_GIB * 1024 * MIB:
-        available_gib = free_disk_bytes / (1024 * MIB)
+    node_name, storage_root, _free_disk_bytes, total_disk_bytes, gpus = parse_inventory(inventory)
+    if total_disk_bytes < MIN_DISK_GIB * 1024 * MIB:
+        available_gib = total_disk_bytes / (1024 * MIB)
         raise ProfileError(
-            f"at least {MIN_DISK_GIB} GiB free disk is required; available={available_gib:.1f} GiB"
+            f"at least {MIN_DISK_GIB} GiB disk capacity is required; available={available_gib:.1f} GiB"
         )
 
     if preferred_gpu_devices:
@@ -262,7 +308,7 @@ def render_profile(
         / "large-v3-turbo-q5_0"
         / "ggml-large-v3-turbo-q5_0.bin"
     )
-    voice_maker_path = source_root / "tts" / "k2-fsa" / "OmniVoice"
+    voice_maker_path = source_root / "tts" / "Qwen" / "Qwen3-TTS-12Hz-1.7B-Base"
     state["features"]["voice_listener"]["model"]["source"]["path"] = str(whisper_path)
     state["features"]["voice_listener"]["model"]["source"]["paths"] = [str(whisper_path)]
     state["features"]["voice_listener"]["model"]["source"]["node"] = source_node
@@ -285,20 +331,25 @@ def render_profile(
     ]
     state["resources"]["shared_disk_gb"] = MIN_DISK_GIB
     state["resources"]["worker"]["placement_mode"] = "manual"
-    state["resources"]["worker"]["memory_cap_mb"] = placement.rank_memory_mib
     smallest_total = min(gpu.total_mib for gpu in placement.inference)
-    state["resources"]["worker"]["gpu_fraction"] = round(
-        min(0.90, placement.rank_memory_mib / smallest_total),
-        3,
-    )
+    worker_budget_mib = placement.rank_memory_mib
+    if any(gpu.memory_source == "host_physical" for gpu in placement.inference):
+        host_available_mib = int(inventory.get("host_available_memory_mib") or 0)
+        if host_available_mib > 0:
+            voice_reserve_mib = VOICE_LISTENER_MIB + VOICE_MAKER_MIB if voice_enabled else 0
+            current_budget_mib = max(
+                MIN_RANK_MEMORY_MIB[placement.tensor_parallel_size],
+                host_available_mib - voice_reserve_mib,
+            )
+            worker_budget_mib = min(worker_budget_mib, current_budget_mib)
+    worker_fraction = round(min(0.90, worker_budget_mib / smallest_total), 3)
+    state["resources"]["worker"]["memory_cap_mb"] = worker_budget_mib
+    state["resources"]["worker"]["gpu_fraction"] = worker_fraction
 
     state["runtime"]["workers"] = len(inference_assignments)
     state["runtime"]["tensor_parallel_size"] = placement.tensor_parallel_size
     state["runtime"]["pipeline_parallel_size"] = 1
-    state["runtime"]["gpu_memory_utilization"] = round(
-        min(0.90, max(0.35, placement.rank_memory_mib / smallest_total)),
-        3,
-    )
+    state["runtime"]["gpu_memory_utilization"] = max(0.35, worker_fraction)
     large_context = placement.rank_memory_mib >= MIN_RANK_MEMORY_MIB[placement.tensor_parallel_size] + 5 * GIB_MIB
     state["runtime"]["max_model_len"] = 32768 if large_context else 16384
     state["runtime"]["max_num_seqs"] = 4
@@ -310,6 +361,16 @@ def render_profile(
         state["features"][feature_name]["enabled"] = voice_enabled
     state["resources"]["voice_module"]["gpu_enabled"] = voice_enabled
     state["resources"]["voice_maker"]["gpu_enabled"] = voice_enabled
+    if voice_enabled:
+        gpu_by_index = {gpu.index: gpu for gpu in gpus}
+        listener_total_mib = gpu_by_index[placement.voice_listener_gpu].total_mib
+        maker_total_mib = gpu_by_index[placement.voice_maker_gpu].total_mib
+        state["resources"]["voice_module"]["gpu_fraction"] = round(
+            VOICE_LISTENER_MIB / listener_total_mib, 3
+        )
+        state["resources"]["voice_maker"]["gpu_fraction"] = round(
+            VOICE_MAKER_MIB / maker_total_mib, 3
+        )
     state["features"]["maglev_service"]["active_modalities"] = "text"
     state["features"]["maglev_service"]["model_family"] = MODEL_FAMILY
     state["features"]["maglev_service"]["modalities"] = "text"

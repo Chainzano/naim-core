@@ -279,18 +279,21 @@ bool HostdRuntimeHttpProxy::IsAllowedProxyPath(
       return true;
     }
     if (method == "POST" &&
-        (route == "/v1/transcribe" || route == "/api/asr/transcribe")) {
+        (route == "/v1/transcribe" || route == "/v1/transcribe/pcm" ||
+         route == "/api/asr/transcribe")) {
       return true;
     }
     return false;
   }
   if (policy == HostdRuntimeProxyPolicy::VoiceMaker) {
-    if (method == "GET" && (route == "/health" || route == "/v1/status")) {
+    if (method == "GET" &&
+        (route == "/health" || route == "/v1/status" ||
+         route == "/v1/audio/voices")) {
       return true;
     }
     if (method == "POST" &&
-        (route == "/v1/synthesize" ||
-         route == "/v1/synthesize/stream")) {
+        (route == "/v1/audio/speech" ||
+         route == "/v1/audio/voices")) {
       return true;
     }
     return false;

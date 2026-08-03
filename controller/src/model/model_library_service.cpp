@@ -713,7 +713,9 @@ HttpResponse ModelLibraryService::EnqueueDownload(
              {"message", "source_url or source_urls is required"}},
         {});
   }
-  if (detected_source_format == "unknown" && desired_output_format != "tts/omnivoice") {
+  const bool tts_bundle = desired_output_format == "tts/omnivoice" ||
+                          desired_output_format == "tts/qwen3-tts";
+  if (detected_source_format == "unknown" && !tts_bundle) {
     return support_.build_json_response(
         400,
         json{{"status", "bad_request"},
@@ -722,15 +724,15 @@ HttpResponse ModelLibraryService::EnqueueDownload(
   }
   if (desired_output_format != "gguf" && desired_output_format != "safetensors" &&
       desired_output_format != "model-directory" &&
-      desired_output_format != "whisper.cpp" && desired_output_format != "tts/omnivoice") {
+      desired_output_format != "whisper.cpp" && !tts_bundle) {
     return support_.build_json_response(
         400,
         json{{"status", "bad_request"},
-             {"message", "format must be gguf, safetensors, model-directory, whisper.cpp, tts/omnivoice, or source"}},
+             {"message", "format must be gguf, safetensors, model-directory, whisper.cpp, tts/qwen3-tts, tts/omnivoice, or source"}},
         {});
   }
   if (detected_source_format == "gguf" && desired_output_format != "gguf" &&
-      desired_output_format != "tts/omnivoice") {
+      !tts_bundle) {
     return support_.build_json_response(
         400,
         json{{"status", "bad_request"},
@@ -738,7 +740,7 @@ HttpResponse ModelLibraryService::EnqueueDownload(
         {});
   }
   if (detected_source_format == "whisper.cpp" && desired_output_format != "whisper.cpp" &&
-      desired_output_format != "tts/omnivoice") {
+      !tts_bundle) {
     return support_.build_json_response(
         400,
         json{{"status", "bad_request"},
@@ -1490,7 +1492,8 @@ std::string ModelLibraryService::FilenameFromUrl(
 std::string ModelLibraryService::TargetFilenameFromUrl(
     const std::string& source_url,
     const std::string& desired_output_format) {
-  if (desired_output_format != "tts/omnivoice") {
+  if (desired_output_format != "tts/omnivoice" &&
+      desired_output_format != "tts/qwen3-tts") {
     return FilenameFromUrl(source_url);
   }
   std::string trimmed = source_url;

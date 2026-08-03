@@ -407,6 +407,7 @@ describe("planeV2Form SkillsFactory mapping", () => {
     form.planeName = "voice-maker-plane";
     form.modelPath = "/models/qwen";
     form.voiceMakerEnabled = true;
+    form.voiceMakerEngine = "omnivoice";
     form.voiceMakerLanguage = "auto";
     form.voiceMakerModelPath = "/models/tts/omnivoice-neutral";
     form.voiceMakerModelRef = "omnivoice-neutral";
@@ -419,7 +420,11 @@ describe("planeV2Form SkillsFactory mapping", () => {
     expect(desiredState.features.voice_maker).toEqual({
       enabled: true,
       prewarm: true,
+      prewarm_profile: "representative",
+      engine: "omnivoice",
       language: "auto",
+      voice_profile: "female-neutral-v1",
+      supported_languages: [],
       voice_mode: "design",
       instruct: "female, moderate pitch",
       format: "wav",
@@ -438,6 +443,8 @@ describe("planeV2Form SkillsFactory mapping", () => {
       env: {
         HOST: "0.0.0.0",
         PORT: "18150",
+        NAIM_VOICE_MAKER_ENGINE: "omnivoice",
+        NAIM_VOICE_MAKER_LANGUAGE: "auto",
         OMNIVOICE_LANGUAGE: "auto",
         OMNIVOICE_VOICE_MODE: "design",
         OMNIVOICE_INSTRUCT: "female, moderate pitch",

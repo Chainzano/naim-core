@@ -96,6 +96,12 @@ void TestVoicePolicyAllowsTranscriptionRoutes() {
       naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
           naim::hostd::HostdRuntimeProxyPolicy::Voice,
           "POST",
+          "/v1/transcribe/pcm"),
+      "voice proxy should allow raw PCM transcription");
+  Expect(
+      naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+          naim::hostd::HostdRuntimeProxyPolicy::Voice,
+          "POST",
           "/api/asr/transcribe"),
       "voice proxy should allow ASR transcription route");
 }
@@ -108,17 +114,35 @@ void TestVoiceMakerPolicyAllowsSynthesisRoutes() {
           "/v1/status"),
       "voice maker proxy should allow status reads");
   Expect(
-      naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+      !naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
           naim::hostd::HostdRuntimeProxyPolicy::VoiceMaker,
           "POST",
           "/v1/synthesize"),
-      "voice maker proxy should allow complete synthesis");
+      "voice maker proxy should reject the legacy Base64 synthesis route");
+  Expect(
+      !naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+          naim::hostd::HostdRuntimeProxyPolicy::VoiceMaker,
+          "POST",
+          "/v1/synthesize/stream"),
+      "voice maker proxy should reject the legacy Base64 stream route");
   Expect(
       naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
           naim::hostd::HostdRuntimeProxyPolicy::VoiceMaker,
           "POST",
-          "/v1/synthesize/stream"),
-      "voice maker proxy should allow streamed synthesis");
+          "/v1/audio/speech"),
+      "voice maker proxy should allow OpenAI-compatible speech synthesis");
+  Expect(
+      naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+          naim::hostd::HostdRuntimeProxyPolicy::VoiceMaker,
+          "GET",
+          "/v1/audio/voices"),
+      "voice maker proxy should allow voice profile discovery");
+  Expect(
+      naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
+          naim::hostd::HostdRuntimeProxyPolicy::VoiceMaker,
+          "POST",
+          "/v1/audio/voices"),
+      "voice maker proxy should allow authorized voice profile management");
   Expect(
       !naim::hostd::HostdRuntimeHttpProxy::IsAllowedProxyPath(
           naim::hostd::HostdRuntimeProxyPolicy::VoiceMaker,

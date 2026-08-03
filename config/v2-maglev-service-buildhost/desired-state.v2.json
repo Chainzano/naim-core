@@ -177,22 +177,30 @@
     },
     "voice_maker": {
       "enabled": true,
-      "language": "auto",
+      "engine": "qwen3-tts-vllm-omni",
+      "language": "ru",
+      "voice_profile": "female-neutral-v1",
+      "supported_languages": ["ru", "en", "de"],
+      "codec_chunk_frames": 8,
+      "initial_codec_chunk_frames": 1,
+      "codec_left_context_frames": 72,
+      "active_stream_window": 4,
+      "max_num_seqs": 4,
       "voice_mode": "design",
       "instruct": "female, moderate pitch",
-      "format": "wav",
+      "format": "pcm_s16le",
       "model": {
-        "name": "omnivoice-neutral",
+        "name": "Qwen/Qwen3-TTS-12Hz-1.7B-Base",
         "source": {
           "type": "library",
-          "path": "/mnt/sample-pool/naim/storage/tts/k2-fsa/OmniVoice",
+          "path": "/mnt/sample-pool/naim/storage/tts/Qwen/Qwen3-TTS-12Hz-1.7B-Base",
           "paths": [
-            "/mnt/sample-pool/naim/storage/tts/k2-fsa/OmniVoice"
+            "/mnt/sample-pool/naim/storage/tts/Qwen/Qwen3-TTS-12Hz-1.7B-Base"
           ],
           "node": "store01"
         },
-        "mount_path": "/models/omnivoice",
-        "env": "OMNIVOICE_MODEL_PATH",
+        "mount_path": "/models/qwen3-tts",
+        "env": "QWEN3_TTS_MODEL_PATH",
         "required": true
       }
     }

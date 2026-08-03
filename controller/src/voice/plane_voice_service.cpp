@@ -71,11 +71,17 @@ std::string NormalizeVoicePathSuffix(const std::string& path_suffix) {
 
 std::string NormalizeVoiceMakerPathSuffix(const std::string& path_suffix) {
   if (path_suffix.empty() || path_suffix == "/" || path_suffix == "/synthesize") {
-    return "/v1/synthesize";
+    return "/v1/audio/speech";
   }
   if (path_suffix == "/health" || path_suffix == "/status" ||
-      path_suffix == "/v1/status" || path_suffix == "/v1/synthesize") {
+      path_suffix == "/v1/status") {
     return path_suffix == "/status" ? "/v1/status" : path_suffix;
+  }
+  if (path_suffix == "/audio/speech") {
+    return "/v1/audio/speech";
+  }
+  if (path_suffix == "/audio/voices") {
+    return "/v1/audio/voices";
   }
   if (path_suffix.front() == '/') {
     return path_suffix;

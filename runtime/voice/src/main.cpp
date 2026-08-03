@@ -90,6 +90,11 @@ struct TranscriptionResult {
   std::vector<TranscriptionSegment> segments;
 };
 
+struct LanguageDetectionResult {
+  std::string language;
+  float confidence = 0.0f;
+};
+
 std::atomic<uint64_t> g_request_seq{0};
 std::mutex g_whisper_mutex;
 
@@ -574,6 +579,50 @@ AudioPcm decode_audio_to_pcm(const Config &config, const std::string &audio_byte
   return read_wav_pcm16_mono_16k(output_file.path());
 }
 
+AudioPcm decode_pcm_s16le_mono_16k(const std::string &audio_bytes) {
+  if (audio_bytes.empty()) {
+    throw std::runtime_error("empty PCM payload");
+  }
+  if ((audio_bytes.size() % 2) != 0) {
+    throw std::runtime_error("PCM S16LE payload ends with a partial sample");
+  }
+  AudioPcm audio;
+  audio.samples.reserve(audio_bytes.size() / 2);
+  for (std::size_t offset = 0; offset < audio_bytes.size(); offset += 2) {
+    const auto low = static_cast<std::uint16_t>(
+      static_cast<unsigned char>(audio_bytes[offset]));
+    const auto high = static_cast<std::uint16_t>(
+      static_cast<unsigned char>(audio_bytes[offset + 1])) << 8;
+    const auto sample = static_cast<std::int16_t>(low | high);
+    audio.samples.push_back(static_cast<float>(sample) / 32768.0f);
+  }
+  return audio;
+}
+
+bool request_contains_pcm_s16le(const httplib::Request &req) {
+  const auto content_type = lowercase_copy(req.get_header_value("Content-Type"));
+  return content_type.find("audio/pcm") != std::string::npos ||
+    content_type.find("audio/x-pcm") != std::string::npos ||
+    content_type.find("pcm_s16le") != std::string::npos ||
+    content_type.find("pcm-s16le") != std::string::npos;
+}
+
+void validate_pcm_request_format(const httplib::Request &req) {
+  const auto sample_rate = parse_request_int(
+    req, {"sample_rate", "sampleRate"},
+    parse_request_int(req, {"rate"}, 16000, 1, 384000), 1, 384000);
+  const auto channels = parse_request_int(req, {"channels"}, 1, 1, 32);
+  const auto encoding = lowercase_copy(trim_copy(
+    req.get_header_value("X-Maglev-Pcm-Encoding")));
+  if (sample_rate != 16000 || channels != 1) {
+    throw std::runtime_error("voice PCM input must be mono 16 kHz");
+  }
+  if (!encoding.empty() && encoding != "pcm_s16le" && encoding != "pcm-s16le" &&
+      encoding != "s16le") {
+    throw std::runtime_error("voice PCM input must use signed 16-bit little-endian samples");
+  }
+}
+
 float pcm_rms(const AudioPcm &audio) {
   if (audio.samples.empty()) {
     return 0.0f;
@@ -583,6 +632,34 @@ float pcm_rms(const AudioPcm &audio) {
     sum += static_cast<double>(sample) * static_cast<double>(sample);
   }
   return static_cast<float>(std::sqrt(sum / static_cast<double>(audio.samples.size())));
+}
+
+LanguageDetectionResult detect_spoken_language(
+  whisper_context *ctx,
+  const Config &config,
+  const AudioPcm &audio
+) {
+  LanguageDetectionResult result;
+  std::lock_guard<std::mutex> lock(g_whisper_mutex);
+  if (whisper_pcm_to_mel(
+        ctx,
+        audio.samples.data(),
+        static_cast<int>(audio.samples.size()),
+        config.threads) != 0) {
+    return result;
+  }
+  std::vector<float> probabilities(static_cast<std::size_t>(whisper_lang_max_id() + 1), 0.0f);
+  const int language_id = whisper_lang_auto_detect(ctx, 0, config.threads, probabilities.data());
+  if (language_id < 0 || static_cast<std::size_t>(language_id) >= probabilities.size()) {
+    return result;
+  }
+  const char *language = whisper_lang_str(language_id);
+  if (!language || !*language) {
+    return result;
+  }
+  result.language = language;
+  result.confidence = probabilities[static_cast<std::size_t>(language_id)];
+  return result;
 }
 
 TranscriptionResult transcribe(
@@ -811,13 +888,27 @@ int main() {
       const auto input_bytes = audio_bytes.size();
       const auto language_hint = request_language_hint(req);
       const auto options = request_transcription_options(req, config);
-      AudioPcm audio = decode_audio_to_pcm(config, audio_bytes);
+      AudioPcm audio;
+      if (request_contains_pcm_s16le(req)) {
+        validate_pcm_request_format(req);
+        audio = decode_pcm_s16le_mono_16k(audio_bytes);
+      } else {
+        audio = decode_audio_to_pcm(config, audio_bytes);
+      }
       std::fill(audio_bytes.begin(), audio_bytes.end(), '\0');
       const float rms = pcm_rms(audio);
       const bool silence_gate = rms < config.min_rms;
+      LanguageDetectionResult detected_language;
+      std::string effective_language = language_hint.empty() ? config.language : language_hint;
+      if (!silence_gate && effective_language == "auto") {
+        detected_language = detect_spoken_language(ctx, config, audio);
+        if (!detected_language.language.empty()) {
+          effective_language = detected_language.language;
+        }
+      }
       const TranscriptionResult transcription = silence_gate
         ? TranscriptionResult{}
-        : transcribe(ctx, config, audio, language_hint, options);
+        : transcribe(ctx, config, audio, effective_language, options);
       bool wake_phrase_detected = false;
       const std::string transcript =
         strip_configured_wake_phrase(transcription.text, config.wake_phrase, &wake_phrase_detected);
@@ -828,7 +919,8 @@ int main() {
       );
       std::cout << "{\"event\":\"voice_listener.transcribe.ok\",\"request_id\":\"" << id
                 << "\",\"duration_ms\":" << duration_ms
-                << ",\"language\":\"" << json_escape(language_hint.empty() ? config.language : language_hint) << "\""
+                << ",\"language\":\"" << json_escape(effective_language) << "\""
+                << ",\"language_detection_confidence\":" << detected_language.confidence
                 << ",\"beam_size\":" << options.beam_size
                 << ",\"temperature\":" << options.temperature
                 << ",\"rms\":" << rms
@@ -840,7 +932,7 @@ int main() {
           id,
           transcript,
           transcription,
-          language_hint.empty() ? config.language : language_hint,
+          effective_language,
           duration_ms,
           input_bytes,
           wake_phrase_detected,
@@ -861,6 +953,7 @@ int main() {
   };
 
   server.Post("/v1/transcribe", transcribe_handler);
+  server.Post("/v1/transcribe/pcm", transcribe_handler);
   server.Post("/api/asr/transcribe", transcribe_handler);
 
   std::cout << "NAIM voice-module runtime listening on "
