@@ -1,7 +1,9 @@
 #include <chrono>
 #include <filesystem>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <sqlite3.h>
 
 #include "app/controller_time_support.h"
@@ -891,6 +893,40 @@ void TestAttachExternalVaultRejectsLoopbackRoute() {
          "invalid federated route must not alter placement");
 }
 
+void TestRepositoryWaitsForConcurrentWriter() {
+  const std::string db_path = MakeTempDbPath("repository-busy-timeout");
+  const naim::controller::KnowledgeVaultServiceRepository repository;
+  repository.UpsertService(db_path, BuildServiceRecord());
+
+  sqlite3* raw_writer = nullptr;
+  Expect(sqlite3_open(db_path.c_str(), &raw_writer) == SQLITE_OK,
+         "failed to open concurrent test writer");
+  const auto close_writer = [](sqlite3* db) {
+    if (db != nullptr) {
+      sqlite3_close(db);
+    }
+  };
+  std::unique_ptr<sqlite3, decltype(close_writer)> writer(raw_writer, close_writer);
+  Expect(sqlite3_exec(writer.get(), "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) == SQLITE_OK,
+         "failed to acquire concurrent test writer lock");
+
+  int commit_result = SQLITE_ERROR;
+  std::jthread release_writer([&]() {
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    commit_result = sqlite3_exec(writer.get(), "COMMIT", nullptr, nullptr, nullptr);
+  });
+  repository.UpdateServiceStatus(
+      db_path,
+      "kv_default",
+      nlohmann::json{{"status", "ready"}, {"schema_version", "knowledge.v1"}});
+  release_writer.join();
+
+  Expect(commit_result == SQLITE_OK, "failed to release concurrent test writer lock");
+  const auto record = repository.LoadService(db_path, "kv_default");
+  Expect(record.has_value() && record->status == "ready",
+         "Knowledge Vault repository should wait for a concurrent SQLite writer");
+}
+
 }  // namespace
 
 int knowledge_vault_service_tests() {
@@ -917,5 +953,6 @@ int knowledge_vault_service_tests() {
   TestElectionChoosesNewestVerifiedLineageCandidate();
   TestElectionRejectsSplitBrain();
   TestAttachExternalVaultRejectsLoopbackRoute();
+  TestRepositoryWaitsForConcurrentWriter();
   return 0;
 }
