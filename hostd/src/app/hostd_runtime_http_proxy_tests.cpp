@@ -206,6 +206,25 @@ void TestFailedSynchronousProxyIsNotRetried() {
       "durable state failure should remain visible in host observations");
 }
 
+void TestRuntimeProxyDrainPolicy() {
+  naim::HostAssignment proxy_assignment;
+  proxy_assignment.assignment_type = "runtime-http-proxy";
+  Expect(
+      naim::hostd::HostdAssignmentService::ShouldDrainAfterAssignment(
+          proxy_assignment),
+      "runtime proxy assignment should continue the bounded drain");
+  Expect(
+      naim::hostd::HostdAssignmentService::RuntimeProxyDrainLimit() == 32,
+      "runtime proxy drain should have a fixed safety limit");
+
+  naim::HostAssignment state_assignment;
+  state_assignment.assignment_type = "apply-node-state";
+  Expect(
+      !naim::hostd::HostdAssignmentService::ShouldDrainAfterAssignment(
+          state_assignment),
+      "state-changing assignment should stop the runtime proxy drain");
+}
+
 }  // namespace
 
 int hostd_runtime_http_proxy_tests() {
@@ -216,6 +235,7 @@ int hostd_runtime_http_proxy_tests() {
   TestVoiceMakerPolicyAllowsSynthesisRoutes();
   TestAppPolicyAllowsMaglevDiscoveryRoutes();
   TestFailedSynchronousProxyIsNotRetried();
+  TestRuntimeProxyDrainPolicy();
   std::cout << "hostd runtime HTTP proxy tests passed\n";
   return 0;
 }

@@ -884,7 +884,9 @@ void RecalculatingUsageIndicesTest() {
   {
     std::cout << "[INFO] Start test when there is enough memory" << std::endl;
 
-    store.SetRecomendetStorageSize(store.GetAvailableSpace() - 1);
+    // Use a stable lower bound. A value derived from the current free space can
+    // become stale while RocksDB flushes the test data on a nearly full host.
+    store.SetRecomendetStorageSize(0);
 
     std::cout << "[EXEC] Calling RecalculationUsageIndexs()..." << std::endl;
     const auto sequence_before_reindex =
@@ -902,7 +904,7 @@ void RecalculatingUsageIndicesTest() {
     std::cout << "[EXEC] Calling CleanUnusageData()..." << std::endl;
     // Passing options matching your payload structures seen in the plane configurations
     const auto cleanup_res = store.CleanUnusageData(nlohmann::json{
-      {"required_size", store.GetAvailableSpace() - 1}
+      {"required_size", 0}
     });
     Expect(!cleanup_res.is_null(), "CleanUnusageData returned an invalid null state");
 
