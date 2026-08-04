@@ -641,12 +641,8 @@ echo "building ${worker_tag}"
   "${image_context}"
 
 if [ -f "${image_context}/runtime/vllm/Dockerfile" ]; then
-    vllm_base_tag="${base_tag}"
-    if build_vllm_deps_image; then
-      vllm_base_tag="${vllm_deps_tag}"
-    else
-      prepare_vllm_wheelhouse_context
-    fi
+    build_vllm_deps_image
+    vllm_base_tag="${vllm_deps_tag}"
     vllm_build_args=(
       "${artifact_build_args[@]}"
       --build-arg "BASE_IMAGE=${vllm_base_tag}"

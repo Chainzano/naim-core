@@ -49,6 +49,15 @@ def _require_version(distribution: str, expected: str) -> None:
 
 
 def _serve_options() -> set[str]:
+    import vllm.platforms
+    from vllm.platforms.cpu import CpuPlatform
+
+    # Docker dependency builds do not expose an accelerator device. Force the
+    # parser-only contract check onto the CPU platform so vLLM can construct
+    # default CLI values without probing a device. Runtime execution still
+    # uses automatic platform detection.
+    vllm.platforms._current_platform = CpuPlatform()
+
     from vllm.entrypoints.openai.cli_args import make_arg_parser
     from vllm.utils.argparse_utils import FlexibleArgumentParser
 
