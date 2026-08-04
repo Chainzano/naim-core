@@ -95,6 +95,19 @@ class TransformersCompatibilityTests(unittest.TestCase):
             "exec",
         )
 
+    def test_runtime_build_and_release_are_fail_closed(self):
+        build_script = (
+            REPOSITORY_ROOT / "scripts" / "build-runtime-images.sh"
+        ).read_text(encoding="utf-8")
+        release_script = (
+            REPOSITORY_ROOT / "scripts" / "release" / "build-and-push-images.sh"
+        ).read_text(encoding="utf-8")
+
+        self.assertNotIn("if build_vllm_deps_image; then", build_script)
+        self.assertIn("build_vllm_deps_image", build_script)
+        self.assertIn("validating ${vllm_ref} before publication", release_script)
+        self.assertIn("/runtime/validation/naim_vllm_runtime_contract.py", release_script)
+
     def test_installs_named_fast_tokenizer_compatibility_class(self):
         class FakeFastTokenizer:
             pass
