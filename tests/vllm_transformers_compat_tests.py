@@ -19,8 +19,15 @@ MODULE_PATH = (
     / "naim_transformers_compat.py"
 )
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+RUNTIME_CONTRACT_PATH = (
+    REPOSITORY_ROOT
+    / "runtime"
+    / "infer"
+    / "vllm"
+    / "naim_vllm_runtime_contract.py"
+)
 VLLM_PACKAGE_SET = (
-    "vllm==0.23.0 transformers>=5.6,<6 ray==2.55.1 llguidance==1.7.6"
+    "vllm==0.26.0 transformers==5.13.0 ray==2.56.1 llguidance==1.7.6"
 )
 
 
@@ -68,6 +75,25 @@ class TransformersCompatibilityTests(unittest.TestCase):
         for source in sources:
             with self.subTest(source=source):
                 self.assertIn(VLLM_PACKAGE_SET, source.read_text(encoding="utf-8"))
+
+    def test_dependency_image_runs_the_upstream_runtime_contract(self):
+        for source in (
+            REPOSITORY_ROOT / "runtime" / "vllm-deps" / "Dockerfile.in",
+            REPOSITORY_ROOT / "runtime" / "vllm-deps" / "Dockerfile",
+        ):
+            with self.subTest(source=source):
+                text = source.read_text(encoding="utf-8")
+                self.assertIn("naim_vllm_runtime_contract.py", text)
+                self.assertIn("--vllm-version 0.26.0", text)
+                self.assertIn("--transformers-version 5.13.0", text)
+                self.assertIn("--ray-version 2.56.1", text)
+                self.assertIn("--llguidance-version 1.7.6", text)
+
+        compile(
+            RUNTIME_CONTRACT_PATH.read_text(encoding="utf-8"),
+            str(RUNTIME_CONTRACT_PATH),
+            "exec",
+        )
 
     def test_installs_named_fast_tokenizer_compatibility_class(self):
         class FakeFastTokenizer:

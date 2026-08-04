@@ -184,12 +184,22 @@ set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "gpu")
 set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
     "python3 -c \"print('NAIM Voice Maker GPU dependencies are not installed for this backend; real synthesis requires CUDA, ROCm, or explicit Vulkan packages.')\"")
 set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND "")
-set(NAIM_VOICE_MAKER_VLLM_OMNI_REVISION "v0.26.0rc1" CACHE STRING
+set(NAIM_VOICE_MAKER_VLLM_OMNI_REVISION "v0.26.0" CACHE STRING
     "Pinned vLLM-Omni revision used by the Qwen3-TTS Voice Maker runtime")
-set(NAIM_VOICE_MAKER_VLLM_OMNI_VERSION "0.26.0rc1" CACHE STRING
+set(NAIM_VOICE_MAKER_VLLM_OMNI_VERSION "0.26.0" CACHE STRING
     "Expected vLLM-Omni package version used by the Qwen3-TTS Voice Maker runtime")
 set(NAIM_VOICE_MAKER_VLLM_VERSION "0.26.0" CACHE STRING
     "Pinned vLLM version used by the Qwen3-TTS Voice Maker runtime")
+if(NAIM_VOICE_MAKER_VLLM_OMNI_REVISION STREQUAL "v0.26.0rc1")
+  set(NAIM_VOICE_MAKER_VLLM_OMNI_REVISION
+      "v0.26.0"
+      CACHE STRING "Pinned vLLM-Omni revision used by the Qwen3-TTS Voice Maker runtime" FORCE)
+endif()
+if(NAIM_VOICE_MAKER_VLLM_OMNI_VERSION STREQUAL "0.26.0rc1")
+  set(NAIM_VOICE_MAKER_VLLM_OMNI_VERSION
+      "0.26.0"
+      CACHE STRING "Expected vLLM-Omni package version used by the Qwen3-TTS Voice Maker runtime" FORCE)
+endif()
 set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
     "python3 -m pip install --break-system-packages --prefer-binary numpy soundfile pyyaml vllm==${NAIM_VOICE_MAKER_VLLM_VERSION} git+https://github.com/vllm-project/vllm-omni.git@${NAIM_VOICE_MAKER_VLLM_OMNI_REVISION} git+https://github.com/k2-fsa/OmniVoice.git")
 
