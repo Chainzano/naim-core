@@ -103,9 +103,6 @@ def _apply_streaming_tuning(config, environ=None):
     left_context_frames = int(
         environ.get("QWEN3_TTS_CODEC_LEFT_CONTEXT_FRAMES", "72")
     )
-    backend_active_stream_window = int(
-        environ.get("QWEN3_TTS_BACKEND_ACTIVE_STREAM_WINDOW", "0")
-    )
     raw_chunk_ramp = environ.get(
         "QWEN3_TTS_CODEC_CHUNK_RAMP", "[1, 2, 4, 8]"
     ).strip()
@@ -135,11 +132,6 @@ def _apply_streaming_tuning(config, environ=None):
         raise ValueError(
             "QWEN3_TTS_CODEC_LEFT_CONTEXT_FRAMES must be in the range [1, 4096]"
         )
-    if not 0 <= backend_active_stream_window <= 16:
-        raise ValueError(
-            "QWEN3_TTS_BACKEND_ACTIVE_STREAM_WINDOW must be in the range [0, 16]"
-        )
-
     connectors = config.get("connectors")
     if not isinstance(connectors, dict):
         raise ValueError("Qwen3-TTS deploy config must define connectors")
@@ -172,10 +164,6 @@ def _apply_streaming_tuning(config, environ=None):
         }
     )
     config["async_chunk"] = True
-    # vLLM-Omni 0.26.0rc1 can stall Qwen audio when its experimental
-    # active-stream gate is enabled. The service gateway limits active
-    # syntheses independently, so keep the backend gate disabled by default.
-    config["active_stream_window"] = backend_active_stream_window
     return config
 
 

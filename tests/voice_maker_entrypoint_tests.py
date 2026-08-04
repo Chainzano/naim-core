@@ -75,7 +75,6 @@ class VoiceMakerEntrypointTests(unittest.TestCase):
                 "QWEN3_TTS_CODEC_CHUNK_FRAMES": "8",
                 "QWEN3_TTS_INITIAL_CODEC_CHUNK_FRAMES": "1",
                 "QWEN3_TTS_CODEC_LEFT_CONTEXT_FRAMES": "72",
-                "QWEN3_TTS_BACKEND_ACTIVE_STREAM_WINDOW": "1",
                 "QWEN3_TTS_CODEC_CHUNK_RAMP": "[1, 2, 4, 8]",
             },
         )
@@ -90,17 +89,7 @@ class VoiceMakerEntrypointTests(unittest.TestCase):
             extra["decode_cudagraph_capture_sizes"],
             [8, 73, 74, 76, 80, 152, 325],
         )
-        self.assertEqual(result["active_stream_window"], 1)
-
-    def test_streaming_tuning_keeps_backend_window_disabled_by_default(self):
-        module = load_entrypoint()
-        config = {
-            "connectors": {"connector_of_shared_memory": {"extra": {}}}
-        }
-
-        result = module._apply_streaming_tuning(config, {})
-
-        self.assertEqual(result["active_stream_window"], 0)
+        self.assertNotIn("active_stream_window", result)
 
     def test_streaming_tuning_rejects_initial_chunk_larger_than_steady_chunk(self):
         module = load_entrypoint()
