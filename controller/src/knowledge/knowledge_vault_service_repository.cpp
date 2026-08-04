@@ -1,5 +1,6 @@
 #include "knowledge/knowledge_vault_service_repository.h"
 
+#include <memory>
 #include <stdexcept>
 
 #include "naim/state/sqlite_statement.h"
@@ -7,20 +8,47 @@
 
 namespace naim::controller {
 
+namespace {
+
+constexpr int kSqliteBusyTimeoutMs = 10000;
+
+using SqliteConnection = std::unique_ptr<sqlite3, decltype(&sqlite3_close)>;
+
+SqliteConnection OpenDatabase(const std::string& db_path) {
+  sqlite3* raw_db = nullptr;
+  if (sqlite3_open_v2(
+          db_path.c_str(),
+          &raw_db,
+          SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+          nullptr) != SQLITE_OK) {
+    const std::string message = raw_db == nullptr ? "unknown" : sqlite3_errmsg(raw_db);
+    if (raw_db != nullptr) {
+      sqlite3_close(raw_db);
+    }
+    throw std::runtime_error("failed to open controller db: " + message);
+  }
+  SqliteConnection db(raw_db, &sqlite3_close);
+  if (sqlite3_busy_timeout(db.get(), kSqliteBusyTimeoutMs) != SQLITE_OK) {
+    throw std::runtime_error(
+        "failed to configure controller db busy timeout: " +
+        std::string(sqlite3_errmsg(db.get())));
+  }
+  return db;
+}
+
+}  // namespace
+
 std::optional<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::LoadService(
     const std::string& db_path,
     const std::string& service_id) const {
   EnsureControllerSchema(db_path);
-  sqlite3* db = nullptr;
-  if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK) {
-    return std::nullopt;
-  }
+  auto db = OpenDatabase(db_path);
 
   KnowledgeVaultServiceRecord record;
   bool found = false;
   {
     naim::SqliteStatement statement(
-        db,
+        db.get(),
         "SELECT service_id, node_name, image, endpoint_host, endpoint_port, desired_state_json, "
         "status, status_message, schema_version, index_epoch, latest_event_sequence, "
         "lineage_id, head_event_hash, placement_generation, updated_at "
@@ -45,7 +73,6 @@ std::optional<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::Load
       record.updated_at = ToText(statement.raw(), 14);
     }
   }
-  sqlite3_close(db);
   if (!found) {
     return std::nullopt;
   }
@@ -55,15 +82,12 @@ std::optional<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::Load
 std::vector<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::LoadServices(
     const std::string& db_path) const {
   EnsureControllerSchema(db_path);
-  sqlite3* db = nullptr;
-  if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK) {
-    return {};
-  }
+  auto db = OpenDatabase(db_path);
 
   std::vector<KnowledgeVaultServiceRecord> records;
   {
     naim::SqliteStatement statement(
-        db,
+        db.get(),
         "SELECT service_id, node_name, image, endpoint_host, endpoint_port, desired_state_json, "
         "status, status_message, schema_version, index_epoch, latest_event_sequence, "
         "lineage_id, head_event_hash, placement_generation, updated_at "
@@ -88,7 +112,6 @@ std::vector<KnowledgeVaultServiceRecord> KnowledgeVaultServiceRepository::LoadSe
       records.push_back(std::move(record));
     }
   }
-  sqlite3_close(db);
   return records;
 }
 
@@ -96,13 +119,10 @@ void KnowledgeVaultServiceRepository::UpsertService(
     const std::string& db_path,
     const KnowledgeVaultServiceRecord& record) const {
   EnsureControllerSchema(db_path);
-  sqlite3* db = nullptr;
-  if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK) {
-    throw std::runtime_error("failed to open controller db");
-  }
+  auto db = OpenDatabase(db_path);
   {
     naim::SqliteStatement statement(
-        db,
+        db.get(),
         "INSERT INTO knowledge_vault_services(service_id, node_name, image, endpoint_host, "
         "endpoint_port, desired_state_json, status, status_message, schema_version, index_epoch, "
         "latest_event_sequence, lineage_id, head_event_hash, placement_generation, updated_at) "
@@ -131,7 +151,6 @@ void KnowledgeVaultServiceRepository::UpsertService(
     statement.BindInt(14, record.placement_generation);
     statement.StepDone();
   }
-  sqlite3_close(db);
 }
 
 void KnowledgeVaultServiceRepository::UpdateServiceStatus(
@@ -139,13 +158,10 @@ void KnowledgeVaultServiceRepository::UpdateServiceStatus(
     const std::string& service_id,
     const nlohmann::json& status) const {
   EnsureControllerSchema(db_path);
-  sqlite3* db = nullptr;
-  if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK) {
-    return;
-  }
+  auto db = OpenDatabase(db_path);
   {
     naim::SqliteStatement statement(
-        db,
+        db.get(),
         "UPDATE knowledge_vault_services SET status=?2, schema_version=?3, index_epoch=?4, "
         "latest_event_sequence=?5, lineage_id=?6, head_event_hash=?7, "
         "updated_at=CURRENT_TIMESTAMP WHERE service_id=?1;");
@@ -159,7 +175,6 @@ void KnowledgeVaultServiceRepository::UpdateServiceStatus(
     statement.BindText(7, status.value("head_event_hash", std::string{}));
     statement.StepDone();
   }
-  sqlite3_close(db);
 }
 
 void KnowledgeVaultServiceRepository::UpsertCandidate(
@@ -168,12 +183,9 @@ void KnowledgeVaultServiceRepository::UpsertCandidate(
     const std::string& node_name,
     const nlohmann::json& status) const {
   EnsureControllerSchema(db_path);
-  sqlite3* db = nullptr;
-  if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK) {
-    throw std::runtime_error("failed to open controller db");
-  }
+  auto db = OpenDatabase(db_path);
   naim::SqliteStatement statement(
-      db,
+      db.get(),
       "INSERT INTO knowledge_vault_candidates(service_id,node_name,status_json,updated_at) "
       "VALUES(?1,?2,?3,CURRENT_TIMESTAMP) ON CONFLICT(service_id,node_name) DO UPDATE SET "
       "status_json=excluded.status_json,updated_at=CURRENT_TIMESTAMP;");
@@ -181,20 +193,16 @@ void KnowledgeVaultServiceRepository::UpsertCandidate(
   statement.BindText(2, node_name);
   statement.BindText(3, status.dump());
   statement.StepDone();
-  sqlite3_close(db);
 }
 
 std::vector<nlohmann::json> KnowledgeVaultServiceRepository::LoadCandidates(
     const std::string& db_path,
     const std::string& service_id) const {
   EnsureControllerSchema(db_path);
-  sqlite3* db = nullptr;
-  if (sqlite3_open(db_path.c_str(), &db) != SQLITE_OK) {
-    return {};
-  }
+  auto db = OpenDatabase(db_path);
   std::vector<nlohmann::json> result;
   naim::SqliteStatement statement(
-      db,
+      db.get(),
       "SELECT node_name,status_json,updated_at FROM knowledge_vault_candidates "
       "WHERE service_id=?1 ORDER BY node_name;");
   statement.BindText(1, service_id);
@@ -206,7 +214,6 @@ std::vector<nlohmann::json> KnowledgeVaultServiceRepository::LoadCandidates(
     status["reported_at"] = ToText(statement.raw(), 2);
     result.push_back(std::move(status));
   }
-  sqlite3_close(db);
   return result;
 }
 
