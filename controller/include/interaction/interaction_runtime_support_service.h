@@ -22,6 +22,9 @@ class InteractionRuntimeSupportService {
   std::optional<ControllerEndpointTarget> ResolvePlaneLocalInteractionTarget(
       const naim::DesiredState& desired_state) const;
 
+  std::optional<std::string> ResolveConfiguredDirectRuntimeHost(
+      const std::string& node_name) const;
+
   std::optional<std::string> FindInferInstanceName(
       const naim::DesiredState& desired_state) const;
 
