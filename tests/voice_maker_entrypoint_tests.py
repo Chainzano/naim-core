@@ -91,6 +91,19 @@ class VoiceMakerEntrypointTests(unittest.TestCase):
         )
         self.assertNotIn("active_stream_window", result)
 
+    def test_streaming_tuning_defaults_to_a_stable_first_audio_window(self):
+        module = load_entrypoint()
+        config = {
+            "connectors": {"connector_of_shared_memory": {"extra": {}}}
+        }
+
+        result = module._apply_streaming_tuning(config, {})
+
+        extra = result["connectors"]["connector_of_shared_memory"]["extra"]
+        self.assertEqual(extra["codec_chunk_frames"], 8)
+        self.assertEqual(extra["initial_codec_chunk_frames"], 8)
+        self.assertEqual(extra["codec_chunk_ramp"], [8, 8])
+
     def test_streaming_tuning_rejects_initial_chunk_larger_than_steady_chunk(self):
         module = load_entrypoint()
         config = {
@@ -136,6 +149,36 @@ class VoiceMakerEntrypointTests(unittest.TestCase):
                 {
                     "QWEN3_TTS_CODEC_CHUNK_FRAMES": "8",
                     "QWEN3_TTS_CODEC_CHUNK_RAMP": "[1, 4, 9]",
+                },
+            )
+
+    def test_streaming_tuning_rejects_ramp_that_bypasses_initial_buffer(self):
+        module = load_entrypoint()
+        config = {
+            "connectors": {"connector_of_shared_memory": {"extra": {}}}
+        }
+        with self.assertRaisesRegex(ValueError, "first entry"):
+            module._apply_streaming_tuning(
+                config,
+                {
+                    "QWEN3_TTS_CODEC_CHUNK_FRAMES": "8",
+                    "QWEN3_TTS_INITIAL_CODEC_CHUNK_FRAMES": "4",
+                    "QWEN3_TTS_CODEC_CHUNK_RAMP": "[1, 4, 8]",
+                },
+            )
+
+    def test_streaming_tuning_rejects_ramp_with_a_steady_state_cliff(self):
+        module = load_entrypoint()
+        config = {
+            "connectors": {"connector_of_shared_memory": {"extra": {}}}
+        }
+        with self.assertRaisesRegex(ValueError, "last entry"):
+            module._apply_streaming_tuning(
+                config,
+                {
+                    "QWEN3_TTS_CODEC_CHUNK_FRAMES": "8",
+                    "QWEN3_TTS_INITIAL_CODEC_CHUNK_FRAMES": "4",
+                    "QWEN3_TTS_CODEC_CHUNK_RAMP": "[4, 4]",
                 },
             )
 

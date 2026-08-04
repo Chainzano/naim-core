@@ -98,13 +98,13 @@ def _apply_streaming_tuning(config, environ=None):
     environ = os.environ if environ is None else environ
     chunk_frames = int(environ.get("QWEN3_TTS_CODEC_CHUNK_FRAMES", "8"))
     initial_frames = int(
-        environ.get("QWEN3_TTS_INITIAL_CODEC_CHUNK_FRAMES", "1")
+        environ.get("QWEN3_TTS_INITIAL_CODEC_CHUNK_FRAMES", "8")
     )
     left_context_frames = int(
         environ.get("QWEN3_TTS_CODEC_LEFT_CONTEXT_FRAMES", "72")
     )
     raw_chunk_ramp = environ.get(
-        "QWEN3_TTS_CODEC_CHUNK_RAMP", "[1, 2, 4, 8]"
+        "QWEN3_TTS_CODEC_CHUNK_RAMP", "[8, 8]"
     ).strip()
     try:
         chunk_ramp = json.loads(raw_chunk_ramp or "[]")
@@ -127,6 +127,15 @@ def _apply_streaming_tuning(config, environ=None):
         raise ValueError(
             "QWEN3_TTS_INITIAL_CODEC_CHUNK_FRAMES must be in the range "
             "[1, QWEN3_TTS_CODEC_CHUNK_FRAMES]"
+        )
+    if chunk_ramp and chunk_ramp[0] < initial_frames:
+        raise ValueError(
+            "QWEN3_TTS_CODEC_CHUNK_RAMP first entry must not be smaller than "
+            "QWEN3_TTS_INITIAL_CODEC_CHUNK_FRAMES because the ramp controls the first emitted chunk"
+        )
+    if chunk_ramp and chunk_ramp[-1] != chunk_frames:
+        raise ValueError(
+            "QWEN3_TTS_CODEC_CHUNK_RAMP last entry must equal QWEN3_TTS_CODEC_CHUNK_FRAMES"
         )
     if not 1 <= left_context_frames <= 4096:
         raise ValueError(
