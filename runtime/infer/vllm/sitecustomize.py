@@ -20,6 +20,32 @@ except Exception as exc:
     raise
 
 
+try:
+    from naim_vllm_language_model_only import (
+        install_language_model_only_weight_filter,
+    )
+
+    if install_language_model_only_weight_filter():
+        _log("installed language-model-only checkpoint compatibility")
+except Exception as exc:
+    _log(f"language-model-only checkpoint compatibility failed: {exc}")
+    raise
+
+
+try:
+    from naim_vllm_turboquant_compat import (
+        export_kv_cache_dtype,
+        install_turboquant_cache_shape_compat,
+    )
+
+    export_kv_cache_dtype()
+    if install_turboquant_cache_shape_compat():
+        _log("installed TurboQuant cache allocation compatibility")
+except Exception as exc:
+    _log(f"TurboQuant cache allocation compatibility failed: {exc}")
+    raise
+
+
 if os.environ.get("NAIM_VLLM_FP8_SCALE_POLICY", "disabled").strip() != "disabled":
     try:
         from naim_vllm_entrypoint import _install_fp8_scale_hook

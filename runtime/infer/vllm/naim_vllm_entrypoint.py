@@ -190,6 +190,17 @@ def _install_fp8_scale_hook() -> None:
 
 
 def main() -> None:
+    from naim_vllm_language_model_only import (
+        install_language_model_only_weight_filter,
+    )
+    from naim_vllm_turboquant_compat import (
+        export_kv_cache_dtype,
+        install_turboquant_cache_shape_compat,
+    )
+
+    export_kv_cache_dtype()
+    install_language_model_only_weight_filter()
+    install_turboquant_cache_shape_compat()
     _install_fp8_scale_hook()
     runpy.run_module("vllm.entrypoints.openai.api_server", run_name="__main__")
 

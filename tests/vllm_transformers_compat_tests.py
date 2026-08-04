@@ -108,6 +108,17 @@ class TransformersCompatibilityTests(unittest.TestCase):
         self.assertIn("validating ${vllm_ref} before publication", release_script)
         self.assertIn("/runtime/validation/naim_vllm_runtime_contract.py", release_script)
 
+    def test_vllm_runtime_compatibility_modules_are_shipped(self):
+        runtime_root = REPOSITORY_ROOT / "runtime" / "infer" / "vllm"
+        sitecustomize = (runtime_root / "sitecustomize.py").read_text(encoding="utf-8")
+        entrypoint = (runtime_root / "naim_vllm_entrypoint.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("install_language_model_only_weight_filter", sitecustomize)
+        self.assertIn("install_turboquant_cache_shape_compat", sitecustomize)
+        self.assertIn("export_kv_cache_dtype()", sitecustomize)
+        self.assertIn("install_language_model_only_weight_filter", entrypoint)
+
     def test_installs_named_fast_tokenizer_compatibility_class(self):
         class FakeFastTokenizer:
             pass
