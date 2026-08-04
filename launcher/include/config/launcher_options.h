@@ -56,7 +56,7 @@ struct ControllerRunOptions {
   fs::path runtime_root;
   fs::path state_root;
   std::string storage_root;
-  int hostd_poll_interval_sec = 2;
+  int hostd_poll_interval_sec = 1;
 };
 
 struct HostdRunOptions {

@@ -30,7 +30,7 @@ web_ui_port="${NAIM_BUILDHOST_WEB_UI_PORT:-28083}"
 
 hostd_node="${NAIM_BUILDHOST_HOSTD_NODE:-local-hostd}"
 hostd_prepare_mode="${NAIM_BUILDHOST_HOSTD_PREPARE_MODE:-onboarding}"
-hostd_poll_interval_sec="${NAIM_BUILDHOST_HOSTD_POLL_INTERVAL_SEC:-2}"
+hostd_poll_interval_sec="${NAIM_BUILDHOST_HOSTD_POLL_INTERVAL_SEC:-1}"
 hostd_compose_mode="${NAIM_BUILDHOST_HOSTD_COMPOSE_MODE:-skip}"
 hostd_advertised_address="${NAIM_BUILDHOST_HOSTD_ADDRESS:-http://127.0.0.1:29999}"
 runtime_smoke_bundle="${NAIM_BUILDHOST_RUNTIME_SMOKE_BUNDLE:-config/v2-gpu-worker/desired-state.v2.json}"
