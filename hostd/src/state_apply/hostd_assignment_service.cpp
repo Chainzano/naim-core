@@ -208,11 +208,51 @@ void HostdAssignmentService::ApplyNextAssignment(
       onboarding_key_file,
       node_name,
       storage_root);
-  const auto assignment = backend->ClaimNextHostAssignment(node_name);
-  if (!assignment.has_value()) {
-    std::cout << "no pending assignments for node=" << node_name << "\n";
-    return;
+  std::size_t drain_count = 0;
+  while (drain_count < RuntimeProxyDrainLimit()) {
+    const auto assignment = backend->ClaimNextHostAssignment(node_name);
+    if (!assignment.has_value()) {
+      if (drain_count == 0) {
+        std::cout << "no pending assignments for node=" << node_name << "\n";
+      }
+      break;
+    }
+
+    ApplyClaimedAssignment(
+        backend,
+        *assignment,
+        db_path,
+        controller_url,
+        host_private_key_path,
+        hostd_compose_file,
+        node_name,
+        storage_root,
+        runtime_root,
+        state_root,
+        compose_mode);
+    ++drain_count;
+    if (!ShouldDrainAfterAssignment(*assignment)) {
+      break;
+    }
   }
+  if (drain_count > 1) {
+    std::cout << "runtime_proxy_drain_count=" << drain_count << "\n";
+  }
+}
+
+void HostdAssignmentService::ApplyClaimedAssignment(
+    std::unique_ptr<HostdBackend>& backend,
+    const naim::HostAssignment& claimed_assignment,
+    const std::optional<std::string>& db_path,
+    const std::optional<std::string>& controller_url,
+    const std::optional<std::string>& host_private_key_path,
+    const std::optional<std::string>& hostd_compose_file,
+    const std::string& node_name,
+    const std::string& storage_root,
+    const std::optional<std::string>& runtime_root,
+    const std::string& state_root,
+    const ComposeMode compose_mode) const {
+  const auto* assignment = &claimed_assignment;
 
   std::cout << "hostd apply-next-assignment\n";
   if (controller_url.has_value()) {

@@ -162,6 +162,13 @@ class HostdAssignmentService {
     return assignment.assignment_type != "runtime-http-proxy";
   }
 
+  static constexpr std::size_t RuntimeProxyDrainLimit() { return 32; }
+
+  static bool ShouldDrainAfterAssignment(
+      const naim::HostAssignment& assignment) {
+    return assignment.assignment_type == "runtime-http-proxy";
+  }
+
   void ShowDemoOps(
       const std::string& node_name,
       const std::string& storage_root,
@@ -203,6 +210,19 @@ class HostdAssignmentService {
       ComposeMode compose_mode) const;
 
  private:
+  void ApplyClaimedAssignment(
+      std::unique_ptr<HostdBackend>& backend,
+      const naim::HostAssignment& assignment,
+      const std::optional<std::string>& db_path,
+      const std::optional<std::string>& controller_url,
+      const std::optional<std::string>& host_private_key_path,
+      const std::optional<std::string>& hostd_compose_file,
+      const std::string& node_name,
+      const std::string& storage_root,
+      const std::optional<std::string>& runtime_root,
+      const std::string& state_root,
+      ComposeMode compose_mode) const;
+
   const IHostdBackendFactory& backend_factory_;
   const IHostdAssignmentSupport& support_;
   const HostdObservationService& observation_service_;
