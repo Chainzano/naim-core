@@ -6,6 +6,7 @@
 #include "interaction/interaction_request_contract_support.h"
 #include "interaction/interaction_request_identity_support.h"
 #include "interaction/interaction_replica_group_summary_builder.h"
+#include "interaction/interaction_runtime_support_service.h"
 #include "interaction/interaction_runtime_text_support.h"
 #include "interaction/interaction_text_post_processor.h"
 #include "interaction/interaction_upstream_event_parser.h"
@@ -2704,8 +2705,20 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
         store.LoadOrCreateInteractionDirectProxyToken(plane_name);
     if (!IsControllerLocalNode(route_node) &&
         IsLoopbackRuntimeHost(resolution.target->host)) {
-      resolution.target->route_via_hostd_proxy = true;
-      resolution.target->route_mode = "hostd-runtime-proxy";
+      const auto direct_runtime_host =
+          InteractionRuntimeSupportService{}
+              .ResolveConfiguredDirectRuntimeHost(route_node);
+      if (direct_runtime_host.has_value()) {
+        resolution.target->host = *direct_runtime_host;
+        resolution.target->raw =
+            "http://" + *direct_runtime_host + ":" +
+            std::to_string(resolution.target->port);
+        resolution.target->route_via_hostd_proxy = false;
+        resolution.target->route_mode = "trusted-direct-runtime";
+      } else {
+        resolution.target->route_via_hostd_proxy = true;
+        resolution.target->route_mode = "hostd-runtime-proxy";
+      }
     }
   }
 

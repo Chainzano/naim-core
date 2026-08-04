@@ -168,6 +168,8 @@ naim::controller::InteractionPlaneResolver MakeResolver() {
 
 void TestRemoteLoopbackInteractionUsesHostdProxy() {
   const ScopedEnvVar controller_node("NAIM_HOSTD_NODE_NAME", std::nullopt);
+  const ScopedEnvVar direct_routes(
+      "NAIM_CONTROLLER_DIRECT_RUNTIME_ROUTES", std::nullopt);
   const std::string db_path = MakeTempDbPath("remote-loopback");
   SeedRemoteHost(db_path, "192.0.2.81");
   naim::ControllerStore store(db_path);
@@ -175,7 +177,6 @@ void TestRemoteLoopbackInteractionUsesHostdProxy() {
   store.ReplaceDesiredState(BuildRemotePlaneState(), 7);
 
   const auto resolution = MakeResolver().Resolve(db_path, "remote-plane");
-
   Expect(resolution.target.has_value(), "expected interaction target");
   Expect(
       resolution.target->node_name == "buildhost",
@@ -239,10 +240,100 @@ void TestConfiguredControllerNodeUsesDirectLoopbackRoute() {
             << '\n';
 }
 
+void TestConfiguredRemoteNodeUsesTrustedDirectRoute() {
+  const ScopedEnvVar controller_node("NAIM_HOSTD_NODE_NAME", std::nullopt);
+  const ScopedEnvVar direct_routes(
+      "NAIM_CONTROLLER_DIRECT_RUNTIME_ROUTES",
+      std::optional<std::string>("other-node=10.102.0.9, buildhost=10.102.0.2"));
+  const std::string db_path = MakeTempDbPath("remote-direct-runtime");
+  SeedRemoteHost(db_path, "192.0.2.81");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  store.ReplaceDesiredState(BuildRemotePlaneState(), 7);
+
+  const auto resolution = MakeResolver().Resolve(db_path, "remote-plane");
+  const auto stored_state = store.LoadDesiredState("remote-plane");
+  Expect(stored_state.has_value(), "expected stored desired state");
+  const int published_port =
+      stored_state->instances.back().published_ports.front().host_port;
+
+  Expect(resolution.target.has_value(), "expected interaction target");
+  Expect(
+      !resolution.target->route_via_hostd_proxy,
+      "configured remote interaction target should use direct routing");
+  Expect(
+      resolution.target->route_mode == "trusted-direct-runtime",
+      "configured remote target should expose trusted direct route mode");
+  Expect(
+      resolution.target->host == "10.102.0.2",
+      "configured remote target should use its mapped host");
+  Expect(
+      resolution.target->port == published_port,
+      "configured remote target should preserve its published port, got " +
+          std::to_string(resolution.target->port));
+  Expect(
+      resolution.target->raw ==
+          "http://10.102.0.2:" + std::to_string(published_port),
+      "configured remote target should expose the routable endpoint");
+  Expect(
+      !resolution.target->direct_proxy_token.empty(),
+      "trusted direct route should carry the plane-scoped token");
+
+  std::cout << "ok: interaction-plane-resolver-remote-trusted-direct" << '\n';
+}
+
+void TestUnsafeConfiguredRemoteRouteFallsBackToHostd() {
+  const ScopedEnvVar controller_node("NAIM_HOSTD_NODE_NAME", std::nullopt);
+  const ScopedEnvVar direct_routes(
+      "NAIM_CONTROLLER_DIRECT_RUNTIME_ROUTES",
+      std::optional<std::string>("buildhost=http://10.102.0.2/runtime"));
+  const std::string db_path = MakeTempDbPath("unsafe-remote-direct-runtime");
+  SeedRemoteHost(db_path, "192.0.2.81");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  store.ReplaceDesiredState(BuildRemotePlaneState(), 7);
+
+  const auto resolution = MakeResolver().Resolve(db_path, "remote-plane");
+
+  Expect(resolution.target.has_value(), "expected interaction target");
+  Expect(
+      resolution.target->route_via_hostd_proxy,
+      "unsafe direct route must fall back to hostd");
+  Expect(
+      resolution.target->host == "127.0.0.1",
+      "unsafe direct route must not replace the node-local target");
+
+  std::cout << "ok: interaction-plane-resolver-unsafe-direct-fallback" << '\n';
+}
+
+void TestIpv6ConfiguredRemoteRouteFallsBackToHostd() {
+  const ScopedEnvVar controller_node("NAIM_HOSTD_NODE_NAME", std::nullopt);
+  const ScopedEnvVar direct_routes(
+      "NAIM_CONTROLLER_DIRECT_RUNTIME_ROUTES",
+      std::optional<std::string>("buildhost=fd00::2"));
+  const std::string db_path = MakeTempDbPath("ipv6-remote-direct-runtime");
+  SeedRemoteHost(db_path, "192.0.2.81");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  store.ReplaceDesiredState(BuildRemotePlaneState(), 7);
+
+  const auto resolution = MakeResolver().Resolve(db_path, "remote-plane");
+
+  Expect(resolution.target.has_value(), "expected interaction target");
+  Expect(
+      resolution.target->route_via_hostd_proxy,
+      "unsupported IPv6 direct route must fall back to hostd");
+
+  std::cout << "ok: interaction-plane-resolver-ipv6-direct-fallback" << '\n';
+}
+
 }  // namespace
 
 int interaction_plane_resolver_tests() {
   TestRemoteLoopbackInteractionUsesHostdProxy();
   TestConfiguredControllerNodeUsesDirectLoopbackRoute();
+  TestConfiguredRemoteNodeUsesTrustedDirectRoute();
+  TestUnsafeConfiguredRemoteRouteFallsBackToHostd();
+  TestIpv6ConfiguredRemoteRouteFallsBackToHostd();
   return 0;
 }
