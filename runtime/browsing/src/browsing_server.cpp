@@ -859,6 +859,28 @@ std::optional<std::string> DetectBlockedUrlReason(
   return std::nullopt;
 }
 
+std::string PrepareSensitiveEgressScanText(
+    std::string text,
+    const BrowsingPolicy& policy) {
+  for (const auto& url : ExtractUrls(text)) {
+    std::string safe_reason;
+    if (!BrowsingServer::IsSafeBrowsingUrl(url, policy, &safe_reason, nullptr)) {
+      continue;
+    }
+    const auto scheme_end = url.find("://");
+    if (scheme_end == std::string::npos) {
+      continue;
+    }
+    const auto scheme = url.substr(0, scheme_end + 3);
+    std::size_t pos = 0;
+    while ((pos = text.find(url, pos)) != std::string::npos) {
+      text.erase(pos, scheme.size());
+      pos += url.size() - scheme.size();
+    }
+  }
+  return text;
+}
+
 std::string RefusalTextForReason(const std::string& reason) {
   if (reason == "sensitive_egress_data") {
     return "I cannot send this query to a public search service because it still contains sensitive or instance-specific data.";
@@ -934,7 +956,10 @@ WebGatewayDecision AnalyzeWebGatewayResolveRequest(
   auto blocked_reason = DetectBlockedBrowsingReason(policy_text);
   if (!blocked_reason.has_value()) {
     blocked_reason = DetectSensitiveEgressReason(
-        decision.search_query.empty() ? decision.latest_user_message : decision.search_query);
+        PrepareSensitiveEgressScanText(
+            decision.search_query.empty() ? decision.latest_user_message
+                                          : decision.search_query,
+            policy));
   }
   if (payload.contains("requested_urls") && payload.at("requested_urls").is_array()) {
     for (const auto& item : payload.at("requested_urls")) {
