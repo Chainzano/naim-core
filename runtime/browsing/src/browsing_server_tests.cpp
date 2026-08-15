@@ -628,6 +628,39 @@ void TestWebGatewayResolveBlocksSensitiveEgress() {
          "direct search endpoint must enforce the same final egress guard");
 }
 
+void TestWebGatewayResolveAllowsSafePublicUrlContext() {
+  TempDir temp_dir;
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp_dir.path();
+  config.status_path = temp_dir.path() / "status.json";
+  config.ready_path = temp_dir.path() / "ready";
+  config.policy.browser_session_enabled = true;
+  config.policy.rendered_browser_enabled = false;
+
+  naim::browsing::BrowsingServer server(std::move(config));
+  const auto response = server.HandleWebGatewayResolvePayload(
+      nlohmann::json{{"latest_user_message",
+                      "Read this page and summarize it: https://example.com/guide"},
+                     {"web_mode", "disabled"},
+                     {"web_lookup_required", true}});
+  Expect(response.at("decision").get<std::string>() != "blocked",
+         "safe public URL context must not be treated as sensitive egress");
+  Expect(response.at("context").at("reason").get<std::string>() !=
+             "sensitive_egress_data",
+         "safe public URL context must not use sensitive egress reason");
+
+  const auto sensitive_response = server.HandleWebGatewayResolvePayload(
+      nlohmann::json{{"latest_user_message",
+                      "Read https://example.com/guide?token=super-secret-value"},
+                     {"web_mode", "disabled"},
+                     {"web_lookup_required", true}});
+  Expect(sensitive_response.at("decision").get<std::string>() == "blocked",
+         "credentials inside a public URL must remain blocked");
+  Expect(sensitive_response.at("context").at("reason").get<std::string>() ==
+             "sensitive_egress_data",
+         "credential-bearing public URL must retain sensitive egress reason");
+}
+
 void TestWebGatewayReviewBlocksLocalAccessSuggestions() {
   TempDir temp_dir;
 
@@ -717,6 +750,7 @@ int browsing_server_tests() {
   TestWebGatewayResolveDoesNotTreatModelDownloadStatusAsUpload();
   TestWebGatewayResolveHonorsExplicitLookupPayload();
   TestWebGatewayResolveBlocksSensitiveEgress();
+  TestWebGatewayResolveAllowsSafePublicUrlContext();
   TestWebGatewayReviewBlocksLocalAccessSuggestions();
   TestWebGatewayReviewRemovesUnverifiedStructuredSources();
   std::cout << "browsing server tests passed\n";
