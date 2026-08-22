@@ -58,6 +58,41 @@ def main() -> None:
             ]
         }
     )
+    expected_state = {
+        "model": {
+            "served_model_name": "example/new-model",
+            "materialization": {"local_path": "/models/example/new-model"},
+        }
+    }
+    assert MODULE.interaction_is_ready_for_state(
+        {
+            "ready": True,
+            "active_model_id": "example/new-model",
+            "runtime_status": {
+                "active_model_id": "example/new-model",
+                "cached_local_model_path": "/models/example/new-model",
+                "inference_ready": True,
+                "gateway_ready": True,
+            },
+        },
+        expected_state,
+    )
+    assert not MODULE.interaction_is_ready_for_state(
+        {
+            "ready": True,
+            "active_model_id": "example/new-model",
+            "runtime_status": {
+                "active_model_id": "example/old-model",
+                "cached_local_model_path": "/models/example/old-model",
+                "inference_ready": True,
+                "gateway_ready": True,
+            },
+        },
+        expected_state,
+    )
+    assert not MODULE.interaction_is_ready_for_state(
+        {"ready": True, "runtime_status": {}}, {}
+    )
 
     with tempfile.TemporaryDirectory() as directory:
         root = pathlib.Path(directory)
