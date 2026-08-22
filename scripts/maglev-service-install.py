@@ -475,6 +475,30 @@ def plane_is_converged(payload: dict[str, Any]) -> bool:
     return False
 
 
+def interaction_is_ready_for_state(
+    payload: dict[str, Any], state: dict[str, Any]
+) -> bool:
+    model = state.get("model", {})
+    expected_model = model.get("served_model_name")
+    expected_path = model.get("materialization", {}).get("local_path")
+    runtime = payload.get("runtime_status", {})
+    if not isinstance(expected_model, str) or not expected_model:
+        return False
+    if not isinstance(runtime, dict):
+        return False
+    return (
+        payload.get("ready") is True
+        and payload.get("active_model_id") == expected_model
+        and runtime.get("active_model_id") == expected_model
+        and runtime.get("inference_ready") is True
+        and runtime.get("gateway_ready") is True
+        and (
+            expected_path is None
+            or runtime.get("cached_local_model_path") == expected_path
+        )
+    )
+
+
 def apply_and_wait(
     controller: Controller,
     state: dict[str, Any],
@@ -491,14 +515,17 @@ def apply_and_wait(
     last: Any = None
     while time.monotonic() < deadline:
         try:
+            plane_status = controller.request("GET", f"/api/v1/planes/{PLANE}")
+            converged = plane_is_converged(plane_status)
             if runtime_controller is not None:
-                last = runtime_controller.request(
+                runtime_status = runtime_controller.request(
                     "GET", f"/api/v1/planes/{PLANE}/interaction/status"
                 )
-                ready = last.get("ready") is True
+                ready = converged and interaction_is_ready_for_state(runtime_status, state)
+                last = {"plane": plane_status, "runtime": runtime_status}
             else:
-                last = controller.request("GET", f"/api/v1/planes/{PLANE}")
-                ready = plane_is_converged(last)
+                last = plane_status
+                ready = converged
             if ready:
                 return
         except InstallError as error:
