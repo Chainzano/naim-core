@@ -252,7 +252,7 @@ def issue_local_deployer_token(state_root: pathlib.Path) -> pathlib.Path:
     )
     issue(
         "maglev-owner-runtime",
-        "plane:access",
+        "knowledge:write,plane:access",
         state_root / "runtime-account.json",
         PLANE,
     )

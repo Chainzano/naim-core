@@ -31,7 +31,7 @@ def main() -> None:
         "maglev-owner-runtime",
     ]
     assert accounts[1]["plane_name"] == "maglev-service"
-    assert accounts[1]["scopes"] == ["plane:access"]
+    assert accounts[1]["scopes"] == ["knowledge:write", "plane:access"]
     assert MODULE.plane_is_converged(
         {
             "planes": [
