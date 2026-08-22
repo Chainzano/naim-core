@@ -24,7 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_STATE_ROOT = pathlib.Path("/var/lib/naim-maglev-installer")
 DEFAULT_STORAGE_ROOT = pathlib.Path("/var/lib/naim/storage")
 DEFAULT_CONTROLLER_URL = "http://127.0.0.1:18080"
-DEFAULT_MODEL_REVISION = "8d96896c2067d0aa67a9c4cd7014626290c4c6b7"
+DEFAULT_MODEL_REVISION = "0787858da83e6640e289c0c22d092d92f4e97fdb"
 DEFAULT_WHISPER_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
 DEFAULT_VOICE_MAKER_REVISION = "fd4b254389122332181a7c3db7f27e918eec64e3"
 PLANE = "maglev-service"
@@ -420,7 +420,7 @@ def ensure_models(
                 "format": "model-directory",
             },
             args.model_timeout,
-            "Qwen3.6 Heretic FP8",
+            module.MODEL_DIRECTORY,
         )
     if args.without_voice:
         return

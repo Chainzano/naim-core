@@ -18,6 +18,7 @@
 #include <process.h>
 #else
 #include <csignal>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -62,7 +63,9 @@ class DownloadStoppedError : public std::runtime_error {
   DownloadStoppedError() : std::runtime_error("download stopped") {}
 };
 
-int RunProcess(const std::vector<std::string>& args) {
+int RunProcessInternal(
+    const std::vector<std::string>& args,
+    const std::filesystem::path* output_path) {
   if (args.empty()) {
     return 1;
   }
@@ -73,6 +76,9 @@ int RunProcess(const std::vector<std::string>& args) {
   }
   raw_args.push_back(nullptr);
 #if defined(_WIN32)
+  if (output_path != nullptr) {
+    return 127;
+  }
   const intptr_t result = _spawnv(_P_WAIT, raw_args.front(), raw_args.data());
   return result < 0 ? 127 : static_cast<int>(result);
 #else
@@ -81,6 +87,16 @@ int RunProcess(const std::vector<std::string>& args) {
     return 127;
   }
   if (pid == 0) {
+    if (output_path != nullptr) {
+      const int output_fd = open(
+          output_path->c_str(),
+          O_WRONLY | O_CREAT | O_TRUNC,
+          S_IRUSR | S_IWUSR);
+      if (output_fd < 0 || dup2(output_fd, STDOUT_FILENO) < 0) {
+        _exit(127);
+      }
+      close(output_fd);
+    }
     std::vector<char*> argv;
     argv.reserve(raw_args.size());
     for (const char* arg : raw_args) {
@@ -101,6 +117,16 @@ int RunProcess(const std::vector<std::string>& args) {
   }
   return 1;
 #endif
+}
+
+int RunProcess(const std::vector<std::string>& args) {
+  return RunProcessInternal(args, nullptr);
+}
+
+int RunProcessToFile(
+    const std::vector<std::string>& args,
+    const std::filesystem::path& output_path) {
+  return RunProcessInternal(args, &output_path);
 }
 
 bool LooksLikeJobMetadataFilename(const std::string& filename) {
@@ -252,9 +278,53 @@ bool IsHuggingFaceRuntimeFile(const std::string& path) {
 std::vector<HuggingFaceRepoFile> ResolveHuggingFaceRepoFiles(
     const std::string& repo,
     const std::string& revision) {
-  const std::string tree_url =
-      "https://huggingface.co/api/models/" + repo + "/tree/" + revision + "?recursive=1";
-  const auto payload = json::parse(FetchUrlTextWithCurl(tree_url));
+  json payload;
+  if (const auto hugging_face_cli = naim::FindHuggingFaceCli();
+      hugging_face_cli.has_value()) {
+    const std::filesystem::path temp_path =
+        std::filesystem::temp_directory_path() /
+        ("naim-hf-files-" +
+         std::to_string(naim::platform::CurrentProcessId()) + "-" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+         ".json");
+    const int result = RunProcessToFile(
+        {
+            hugging_face_cli->string(),
+            "models",
+            "list",
+            repo,
+            "-R",
+            "--revision",
+            revision,
+            "--json",
+        },
+        temp_path);
+    if (result != 0) {
+      std::error_code cleanup_error;
+      std::filesystem::remove(temp_path, cleanup_error);
+      throw std::runtime_error(
+          "Hugging Face client could not read repository metadata; "
+          "verify model access and service authentication");
+    }
+    try {
+      std::ifstream input(temp_path);
+      if (!input) {
+        throw std::runtime_error("failed to read Hugging Face client output");
+      }
+      input >> payload;
+    } catch (...) {
+      std::error_code cleanup_error;
+      std::filesystem::remove(temp_path, cleanup_error);
+      throw;
+    }
+    std::error_code cleanup_error;
+    std::filesystem::remove(temp_path, cleanup_error);
+  } else {
+    const std::string tree_url =
+        "https://huggingface.co/api/models/" + repo + "/tree/" + revision +
+        "?recursive=1";
+    payload = json::parse(FetchUrlTextWithCurl(tree_url));
+  }
   if (!payload.is_array()) {
     throw std::runtime_error("Hugging Face repository metadata must be an array");
   }
@@ -262,7 +332,11 @@ std::vector<HuggingFaceRepoFile> ResolveHuggingFaceRepoFiles(
   bool has_config = false;
   bool has_weight = false;
   for (const auto& item : payload) {
-    if (!item.is_object() || item.value("type", std::string{}) != "file") {
+    if (!item.is_object()) {
+      continue;
+    }
+    const std::string item_type = item.value("type", std::string{});
+    if (!item_type.empty() && item_type != "file") {
       continue;
     }
     const std::string path = item.value("path", std::string{});

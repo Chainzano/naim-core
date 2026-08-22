@@ -103,7 +103,8 @@ def main() -> None:
         assert plan["phase"] == "plan"
         assert plan["runtime"]["tensor_parallel_size"] == 1
         assert plan["runtime"]["max_num_seqs"] == 4
-        assert plan["runtime"]["tool_call_parser"] == "qwen3_xml"
+        assert plan["runtime"]["quantization"] == "auto"
+        assert plan["runtime"]["tool_call_parser"] == "qwen3_coder"
         assert plan["runtime"]["enable_auto_tool_choice"] is True
         assert plan["voice_enabled"] is True
         assert not state_root.exists(), "plan must not create installer state"
@@ -133,7 +134,7 @@ def main() -> None:
         assert insecure_remote.returncode != 0
         assert "remote controller must use HTTPS" in insecure_remote.stderr
 
-        assert MODULE.DEFAULT_MODEL_REVISION == "8d96896c2067d0aa67a9c4cd7014626290c4c6b7"
+        assert MODULE.DEFAULT_MODEL_REVISION == "0787858da83e6640e289c0c22d092d92f4e97fdb"
         assert MODULE.model_library_node_is_writable(
             {
                 "nodes": [
@@ -198,22 +199,22 @@ def main() -> None:
         download = next(item for item in controller.requests if item[0] == "POST")
         assert download[1] == "/api/v1/model-library/download"
         assert download[2] == {
-            "model_id": "protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8",
+            "model_id": "orcarouter/Qwen3.8-27B-Uncensored-FP8",
             "source_type": "huggingface_repo",
-            "source_repo": "protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8",
-            "source_revision": "8d96896c2067d0aa67a9c4cd7014626290c4c6b7",
+            "source_repo": "orcarouter/Qwen3.8-27B-Uncensored-FP8",
+            "source_revision": "0787858da83e6640e289c0c22d092d92f4e97fdb",
             "target_node_name": "storage-node",
             "target_subdir": (
-                "model-directory/protoLabsAI/"
-                "Qwen3.6-35B-A3B-uncensored-heretic-FP8"
+                "model-directory/orcarouter/"
+                "Qwen3.8-27B-Uncensored-FP8"
             ),
             "format": "model-directory",
         }
 
         existing_controller = FakeController()
         model_path = (
-            "/srv/model-library/model-directory/protoLabsAI/"
-            "Qwen3.6-35B-A3B-uncensored-heretic-FP8"
+            "/srv/model-library/model-directory/orcarouter/"
+            "Qwen3.8-27B-Uncensored-FP8"
         )
         existing = {
             "items": [
