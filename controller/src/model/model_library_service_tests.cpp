@@ -183,6 +183,10 @@ int model_library_service_tests() {
         fake_hugging_face_client,
         "#!/bin/sh\n"
         "set -eu\n"
+        "if [ \"$1\" = models ]; then\n"
+        "  printf '%s\\n' '[{\"path\":\"config.json\",\"size\":2},{\"path\":\"nested/model.safetensors\",\"size\":3}]'\n"
+        "  exit 0\n"
+        "fi\n"
         "test \"$1\" = download\n"
         "repo_id=$2\n"
         "relative_path=$3\n"
@@ -347,6 +351,42 @@ int model_library_service_tests() {
     Expect(
         ReadFile(fake_hugging_face_log) == "example/model",
         "controller download should pass the repository to the Hugging Face client");
+
+    const fs::path local_hugging_face_repo_root =
+        temp_root / "local-hugging-face-repo";
+    const auto hugging_face_repo_response = service.EnqueueDownload(
+        db_path.string(),
+        JsonRequest(
+            "POST",
+            "/api/v1/model-library/download",
+            nlohmann::json{
+                {"model_id", "example/gated-model"},
+                {"source_type", "huggingface_repo"},
+                {"source_repo", "example/gated-model"},
+                {"source_revision", "revision-2"},
+                {"target_root", local_hugging_face_repo_root.string()},
+                {"target_subdir", "gated-model"},
+                {"format", "model-directory"},
+            }));
+    Expect(
+        hugging_face_repo_response.status_code == 202,
+        "Hugging Face repository metadata should use the installed client: " +
+            hugging_face_repo_response.body);
+    const auto hugging_face_repo_job_id =
+        nlohmann::json::parse(hugging_face_repo_response.body)
+            .at("job")
+            .at("id")
+            .get<std::string>();
+    WaitForJobStatus(store, hugging_face_repo_job_id, "completed");
+    Expect(
+        ReadFile(local_hugging_face_repo_root / "gated-model" / "config.json") ==
+            "xet-model",
+        "repository download should retain config.json");
+    Expect(
+        ReadFile(
+            local_hugging_face_repo_root / "gated-model" / "nested" /
+            "model.safetensors") == "xet-model",
+        "repository download should retain nested model weights");
 
     const auto node_download_response = service.EnqueueDownload(
         db_path.string(),

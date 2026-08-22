@@ -28,10 +28,10 @@ MIN_RANK_MEMORY_MIB = {
     8: 16 * GIB_MIB,
 }
 SUPPORTED_TP = (1, 2, 4, 8)
-MODEL_REPO = "protoLabsAI/Qwen3.6-35B-A3B-uncensored-heretic-FP8"
+MODEL_REPO = "orcarouter/Qwen3.8-27B-Uncensored-FP8"
 MODEL_DIRECTORY = MODEL_REPO.rsplit("/", 1)[-1]
-MODEL_FAMILY = "qwen3.6-heretic"
-MODEL_TOOL_CALL_PARSER = "qwen3_xml"
+MODEL_FAMILY = "qwen3.8-uncensored"
+MODEL_TOOL_CALL_PARSER = "qwen3_coder"
 
 
 class ProfileError(RuntimeError):
@@ -354,6 +354,9 @@ def render_profile(
     state["runtime"]["max_model_len"] = 32768 if large_context else 16384
     state["runtime"]["max_num_seqs"] = 4
     state["runtime"]["kv_cache_memory_bytes"] = (5 if large_context else 3) * 1024 * MIB
+    # The checkpoint contains the block-FP8 quantization contract. Let vLLM
+    # read it from config.json instead of forcing a second CLI quantization.
+    state["runtime"]["quantization"] = "auto"
     state["runtime"]["tool_call_parser"] = MODEL_TOOL_CALL_PARSER
     state["runtime"]["enable_auto_tool_choice"] = True
 
