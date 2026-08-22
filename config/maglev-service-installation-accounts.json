@@ -11,6 +11,6 @@
   {
     "name": "maglev-owner-runtime",
     "plane_name": "maglev-service",
-    "scopes": ["plane:access"]
+    "scopes": ["knowledge:write", "plane:access"]
   }
 ]
