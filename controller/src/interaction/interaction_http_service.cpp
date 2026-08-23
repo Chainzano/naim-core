@@ -1,5 +1,7 @@
 #include "interaction/interaction_http_service.h"
 
+#include <chrono>
+
 #include "auth/auth_support_service.h"
 #include "browsing/interaction_browsing_service.h"
 #include "interaction/interaction_conversation_service.h"
@@ -21,7 +23,8 @@ namespace {
 constexpr const char* kKnowledgeSystemInstructionPayloadKey =
     "__naim_knowledge_system_instruction";
 constexpr const char* kKnowledgeContextPayloadKey = "__naim_knowledge_context";
-constexpr int kInteractionKnowledgeContextTimeoutMs = 5000;
+constexpr const char* kKnowledgeTelemetryPayloadKey = "__naim_knowledge_telemetry";
+constexpr int kInteractionKnowledgeContextTimeoutMs = 1500;
 
 std::string LatestUserQuery(const nlohmann::json& payload) {
   if (!payload.contains("messages") || !payload.at("messages").is_array()) {
@@ -77,6 +80,20 @@ std::map<std::string, std::string> BuildCompressionHeaders(
        std::to_string(result.dialog_estimate_after)},
       {"x-naim-context-compression-ratio",
        std::to_string(result.context_compression_ratio)},
+  };
+}
+
+std::map<std::string, std::string> BuildKnowledgeHeaders(
+    const nlohmann::json& payload) {
+  const auto telemetry = payload.value(
+      kKnowledgeTelemetryPayloadKey, nlohmann::json::object());
+  if (!telemetry.is_object()) {
+    return {};
+  }
+  return {
+      {"x-naim-knowledge-status", telemetry.value("status", std::string("unknown"))},
+      {"x-naim-knowledge-latency-ms", std::to_string(telemetry.value("latency_ms", 0LL))},
+      {"x-naim-knowledge-transport", telemetry.value("transport", std::string("unknown"))},
   };
 }
 
@@ -141,13 +158,24 @@ InteractionHttpService::ResolveRequestKnowledge(
   proxy_request.path = "/api/v1/knowledge-vault/context";
   proxy_request.headers["Content-Type"] = "application/json";
   proxy_request.body = body.dump();
+  const auto knowledge_started_at = std::chrono::steady_clock::now();
   const HttpResponse response =
       naim::controller::KnowledgeVaultService().ProxyServiceRequest(
           resolution.db_path,
           proxy_request,
           "/v1/context",
           kInteractionKnowledgeContextTimeoutMs);
+  const auto knowledge_latency_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - knowledge_started_at).count();
   const auto parsed = nlohmann::json::parse(response.body, nullptr, false);
+  request_context->payload[kKnowledgeTelemetryPayloadKey] = nlohmann::json{
+      {"status", response.status_code >= 200 && response.status_code < 300 ? "ready" : "degraded"},
+      {"status_code", response.status_code},
+      {"latency_ms", knowledge_latency_ms},
+      {"transport", response.headers.contains("x-naim-knowledge-transport")
+                          ? response.headers.at("x-naim-knowledge-transport")
+                          : std::string("controller-route")},
+  };
   if (response.status_code < 200 || response.status_code >= 300 || parsed.is_discarded()) {
     request_context->payload["__naim_knowledge_warning"] = nlohmann::json{
         {"status_code", response.status_code},
@@ -185,6 +213,9 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
       naim::controller::InteractionRequestContractSupport{}
           .BuildInteractionResponseHeaders(request_context.request_id);
   for (const auto& [name, value] : BuildCompressionHeaders(result)) {
+    headers[name] = value;
+  }
+  for (const auto& [name, value] : BuildKnowledgeHeaders(request_context.payload)) {
     headers[name] = value;
   }
   return support_.BuildJsonResponse(
@@ -258,10 +289,13 @@ void InteractionHttpService::StreamPlaneInteractionSse(
                 .GenerateSessionId()
           : request_context.conversation_session_id;
 
-  if (!support_.SendSseHeaders(
-          client_fd,
-          naim::controller::InteractionRequestContractSupport{}
-              .BuildInteractionResponseHeaders(request_id))) {
+  auto stream_headers =
+      naim::controller::InteractionRequestContractSupport{}
+          .BuildInteractionResponseHeaders(request_id);
+  for (const auto& [name, value] : BuildKnowledgeHeaders(request_context.payload)) {
+    stream_headers[name] = value;
+  }
+  if (!support_.SendSseHeaders(client_fd, stream_headers)) {
     support_.ShutdownAndCloseSocket(client_fd);
     return;
   }

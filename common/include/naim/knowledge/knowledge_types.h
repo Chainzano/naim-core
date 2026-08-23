@@ -14,6 +14,7 @@ using KnowledgeSequence = std::int64_t;
 struct KnowledgeBlock {
   std::string block_id;
   std::string knowledge_id;
+  std::string owner_plane_id;
   std::string version_id;
   std::string type = "note";
   std::string title;

@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 
 namespace rocksdb {
+class ColumnFamilyHandle;
 class DB;
 class Status;
 class WriteBatch;
@@ -46,6 +47,16 @@ class RocksDbJsonRepository final {
       const std::string& prefix,
       const std::string& start_after,
       std::size_t limit) const;
+  std::vector<std::string> ScanRetrievalKeys(
+      const std::string& prefix,
+      std::size_t limit) const;
+  void PutRetrieval(
+      rocksdb::WriteBatch& batch,
+      const std::string& key,
+      const std::string& value) const;
+  void DeleteRetrieval(
+      rocksdb::WriteBatch& batch,
+      const std::string& key) const;
 
  private:
   static void CheckStatus(const rocksdb::Status& status, const std::string& action);
@@ -54,6 +65,8 @@ class RocksDbJsonRepository final {
 
   std::filesystem::path store_path_;
   std::unique_ptr<rocksdb::DB> db_;
+  std::vector<rocksdb::ColumnFamilyHandle*> column_family_handles_;
+  rocksdb::ColumnFamilyHandle* retrieval_column_family_ = nullptr;
 };
 
 }  // namespace naim::knowledge_runtime

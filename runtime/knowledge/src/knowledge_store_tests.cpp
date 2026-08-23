@@ -788,6 +788,86 @@ void LightweightIndexTest() {
          "ACL indexes should store a lightweight block reference");
 }
 
+void PlaneScopedRetrievalTest() {
+  const auto store_path = TempStorePath();
+  naim::knowledge_runtime::KnowledgeStore store(store_path);
+  store.Open();
+
+  store.WriteBlock(nlohmann::json{
+    {"block_id", "plane-a-weather"},
+    {"knowledge_id", "knowledge.plane-a-weather"},
+    {"plane_id", "plane-a"},
+    {"title", "Current weather"},
+    {"body", "The weather is clear."},
+  });
+  store.WriteBlock(nlohmann::json{
+    {"block_id", "plane-b-weather"},
+    {"knowledge_id", "knowledge.plane-b-weather"},
+    {"plane_id", "plane-b"},
+    {"title", "Current weather"},
+    {"body", "The weather is rainy."},
+  });
+  store.WriteBlock(nlohmann::json{
+    {"block_id", "unowned-weather"},
+    {"knowledge_id", "knowledge.unowned-weather"},
+    {"title", "Current weather"},
+    {"body", "This administrative record has no plane owner."},
+  });
+
+  const auto plane_a = store.Search(nlohmann::json{
+    {"plane_id", "plane-a"},
+    {"query", "current weather"},
+  });
+  const auto plane_a_dump = plane_a.dump();
+  Expect(plane_a_dump.find("plane-a-weather") != std::string::npos,
+         "plane retrieval should return records owned by the current plane");
+  Expect(plane_a_dump.find("plane-b-weather") == std::string::npos,
+         "plane retrieval must not return records owned by another plane");
+  Expect(plane_a_dump.find("unowned-weather") == std::string::npos,
+         "plane retrieval must not treat unowned records as global context");
+
+  const auto selected = store.Search(nlohmann::json{
+    {"plane_id", "plane-a"},
+    {"query", ""},
+    {"selected_knowledge_ids", nlohmann::json::array({"knowledge.unowned-weather"})},
+  });
+  Expect(selected.dump().find("unowned-weather") != std::string::npos,
+         "an explicitly selected knowledge id should remain available to a plane");
+
+  store.WriteBlock(nlohmann::json{
+    {"block_id", "plane-a-weather"},
+    {"knowledge_id", "knowledge.plane-a-weather"},
+    {"plane_id", "plane-a"},
+    {"version_id", "v2"},
+    {"title", "Current climate"},
+    {"body", "The climate observation replaced the weather wording."},
+  });
+  const auto stale_term = store.Search(nlohmann::json{
+    {"plane_id", "plane-a"},
+    {"query", "clear"},
+  });
+  Expect(stale_term.dump().find("plane-a-weather") == std::string::npos,
+         "updating a block should remove stale plane retrieval keys");
+
+  const auto no_hit_started = std::chrono::steady_clock::now();
+  const auto no_hit = store.Context(nlohmann::json{
+    {"plane_id", "plane-a"},
+    {"query", "term-that-does-not-exist"},
+    {"token_budget", 1200},
+  });
+  const auto no_hit_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+    std::chrono::steady_clock::now() - no_hit_started).count();
+  Expect(no_hit.value("context", nlohmann::json::array()).empty(),
+         "plane no-hit context should be empty");
+  Expect(no_hit_ms < 500,
+         "plane no-hit context should use the bounded retrieval index");
+
+  const auto status = store.Status("kv-test");
+  Expect(status.value("retrieval_index_version", 0) == 2 &&
+         status.value("retrieval_index_state", std::string{}) == "ready",
+         "knowledge status should advertise the ready retrieval index contract");
+}
+
 void RecalculatingUsageIndicesTest() {
   // ==========================================================================
   // INTEGRATION TEST: Usage Indexing & Heavy Compaction Flow
@@ -957,6 +1037,7 @@ int knowledge_store_tests() {
   MainStoreTest();
   LogSegmentIdempotencyRestartTest();
   LightweightIndexTest();
+  PlaneScopedRetrievalTest();
   RecalculatingUsageIndicesTest();
 
   return 0;

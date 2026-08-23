@@ -11,6 +11,7 @@
 
 #include "app/controller_time_support.h"
 #include "http/controller_http_server_support.h"
+#include "infra/controller_local_node.h"
 #include "knowledge/knowledge_vault_service_repository.h"
 #include "model/model_library_node_placement.h"
 #include "naim/state/sqlite_store.h"
@@ -196,6 +197,11 @@ bool IsLoopbackEndpointHost(const std::string& host) {
   return host == "127.0.0.1" || host == "localhost" || host == "::1";
 }
 
+bool IsControllerLocalRuntime(const KnowledgeVaultServiceRecord& record) {
+  return IsLoopbackEndpointHost(record.endpoint_host) &&
+         IsControllerLocalNodeName(record.node_name);
+}
+
 nlohmann::json BuildHeaderArray(const std::map<std::string, std::string>& headers) {
   nlohmann::json result = nlohmann::json::array();
   for (const auto& [key, value] : headers) {
@@ -290,9 +296,11 @@ nlohmann::json KnowledgeVaultService::BuildStatus(const std::string& db_path) co
       {"node_name", record->node_name},
       {"image", record->image},
       {"endpoint", "http://" + record->endpoint_host + ":" + std::to_string(record->endpoint_port)},
-      {"transport", IsLoopbackEndpointHost(record->endpoint_host)
-                        ? "hostd-runtime-proxy"
-                        : "direct-http"},
+      {"transport", IsControllerLocalRuntime(*record)
+                        ? "direct-loopback"
+                        : (IsLoopbackEndpointHost(record->endpoint_host)
+                             ? "hostd-runtime-proxy"
+                             : "direct-http")},
       {"schema_version", record->schema_version.empty() ? nlohmann::json(nullptr) : nlohmann::json(record->schema_version)},
       {"index_epoch", record->index_epoch.empty() ? nlohmann::json(nullptr) : nlohmann::json(record->index_epoch)},
       {"latest_event_sequence", record->latest_event_sequence},
@@ -306,7 +314,8 @@ nlohmann::json KnowledgeVaultService::BuildStatus(const std::string& db_path) co
       {"runtime_entity", "separate-container"},
   };
 
-  if (IsLoopbackEndpointHost(record->endpoint_host)) {
+  if (IsLoopbackEndpointHost(record->endpoint_host) &&
+      !IsControllerLocalRuntime(*record)) {
     naim::ControllerStore store(db_path);
     store.Initialize();
     const auto route = EvaluateHostdRoute(store, *record);
@@ -332,7 +341,9 @@ nlohmann::json KnowledgeVaultService::BuildStatus(const std::string& db_path) co
 
   try {
     const auto live =
-        IsLoopbackEndpointHost(record->endpoint_host)
+        IsControllerLocalRuntime(*record)
+            ? SendDirectRuntime(*record, "GET", "/v1/status", "", {})
+            : IsLoopbackEndpointHost(record->endpoint_host)
             ? SendHostdRuntimeProxy(
                   db_path,
                   *record,
@@ -1048,6 +1059,13 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequest(
     path += "=";
     path += ControllerHttpServerSupport::UrlEncode(value);
   }
+  if (IsControllerLocalRuntime(*record)) {
+    auto response = SendDirectRuntime(
+        *record, request.method, path, request.body, headers);
+    response.headers["x-naim-knowledge-transport"] = "direct-loopback";
+    RefreshCachedStatusFromMutationResponse(db_path, *record, request.method, response);
+    return response;
+  }
   if (IsLoopbackEndpointHost(record->endpoint_host)) {
     auto response = SendHostdRuntimeProxy(
         db_path,
@@ -1057,10 +1075,12 @@ HttpResponse KnowledgeVaultService::ProxyServiceRequest(
         request.body,
         headers,
         effective_timeout_ms);
+    response.headers["x-naim-knowledge-transport"] = "hostd-runtime-proxy";
     RefreshCachedStatusFromMutationResponse(db_path, *record, request.method, response);
     return response;
   }
   auto response = SendDirectRuntime(*record, request.method, path, request.body, headers);
+  response.headers["x-naim-knowledge-transport"] = "direct-http";
   RefreshCachedStatusFromMutationResponse(db_path, *record, request.method, response);
   return response;
 }
@@ -1269,6 +1289,11 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
+  store.UpdateHostAssignmentStatus(
+      assignment_id,
+      naim::HostAssignmentStatus::Superseded,
+      "superseded after knowledge vault proxy timeout");
+  store.CompactCompletedProxyAssignmentPayload(assignment_id);
   return BuildJsonResponse(
       504,
       nlohmann::json{
