@@ -90,6 +90,7 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
       "--calculate-kv-scales",
       config.calculate_kv_scales && !use_fp8_scale_artifact &&
           !use_turboquant_kv_cache);
+  add_flag("--enable-prefix-caching", config.enable_prefix_caching);
   if (config.moe_backend != "auto") {
     add_option("--moe-backend", config.moe_backend);
   }

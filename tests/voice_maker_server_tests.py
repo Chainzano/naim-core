@@ -61,6 +61,28 @@ class VoiceMakerServerTests(unittest.TestCase):
             self.assertTrue(payload["stream"])
             self.assertEqual(payload["stream_format"], "audio")
 
+    def test_qwen_request_prefers_explicit_instructions_over_legacy_style(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server_module = load_server(
+                pathlib.Path(temp), fake=True, prewarm=False, engine="qwen3-tts-vllm-omni"
+            )
+
+            payload = server_module._qwen_payload(
+                {
+                    "language": "en",
+                    "voice_profile": "female-bright-v2",
+                    "instructions": "Use the selected profile without changing the speaker.",
+                    "style": "Legacy style must not replace explicit instructions.",
+                },
+                "Hello.",
+                True,
+            )
+
+            self.assertEqual(
+                payload["instructions"],
+                "Use the selected profile without changing the speaker.",
+            )
+
     def test_qwen_rejects_auto_and_unsupported_languages(self):
         with tempfile.TemporaryDirectory() as temp:
             server_module = load_server(
@@ -282,7 +304,7 @@ class VoiceMakerServerTests(unittest.TestCase):
             self.assertEqual(server_module._warmup_state, "awaiting_profiles")
             self.assertEqual(
                 server_module._missing_voice_profiles,
-                ["female-neutral-v1-ru", "female-neutral-v1-en", "female-neutral-v1-de"],
+                ["female-bright-v2-ru", "female-bright-v2-en", "female-bright-v2-de"],
             )
             ready, detail, _device = server_module._readiness_probe(load_model=False)
             self.assertTrue(ready)

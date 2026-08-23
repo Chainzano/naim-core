@@ -332,6 +332,8 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
       inference.value("kv_cache_dtype", config.kv_cache_dtype);
   config.calculate_kv_scales =
       inference.value("calculate_kv_scales", config.calculate_kv_scales);
+  config.enable_prefix_caching =
+      inference.value("enable_prefix_caching", config.enable_prefix_caching);
   config.reasoning_parser =
       inference.value("reasoning_parser", config.reasoning_parser);
   config.tool_call_parser =

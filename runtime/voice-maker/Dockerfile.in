@@ -20,9 +20,10 @@ ENV HOST=0.0.0.0 \
     QWEN3_TTS_MODEL_PATH=/models/qwen3-tts \
     QWEN3_TTS_BACKEND_HOST=127.0.0.1 \
     QWEN3_TTS_BACKEND_PORT=18151 \
+    NAIM_VOICE_MAKER_INTERNAL_PORT=18152 \
     QWEN3_TTS_CUSTOM_VOICE_DIR=/naim/private/voice-profiles/precomputed \
     SPEAKER_SAMPLES_DIR=/naim/private/voice-profiles/uploaded \
-    QWEN3_TTS_VOICE_PROFILE=female-neutral-v1 \
+    QWEN3_TTS_VOICE_PROFILE=female-bright-v2 \
     QWEN3_TTS_SUPPORTED_LANGUAGES=ru,en,de \
     QWEN3_TTS_SAMPLE_RATE=24000 \
     QWEN3_TTS_STAGE_MAX_NUM_BATCHED_TOKENS='{"0":512}' \
@@ -35,9 +36,9 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /models /tmp/naim-voice-maker /runtime/voice-maker
 
-RUN python3 -m pip install --break-system-packages --no-cache-dir num2words==0.5.14
+RUN python3 -m pip install --break-system-packages --no-cache-dir aiohttp==3.14.3 num2words==0.5.14
 
-COPY runtime/voice-maker/server.py runtime/voice-maker/entrypoint.py /runtime/voice-maker/
+COPY runtime/voice-maker/server.py runtime/voice-maker/gateway.py runtime/voice-maker/entrypoint.py /runtime/voice-maker/
 
 EXPOSE 18150
 

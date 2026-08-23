@@ -74,6 +74,9 @@ void VllmLaunchArgumentsAreUnique() {
       false,
       false);
   Expect(
+      std::count(args.begin(), args.end(), "--enable-prefix-caching") == 1,
+      "vLLM prefix caching must be enabled by default");
+  Expect(
       std::count(args.begin(), args.end(), "--language-model-only") == 1,
       "vLLM launch arguments should contain language-model-only once");
   Expect(
