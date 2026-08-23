@@ -52,7 +52,6 @@ if (NAIM_ENABLE_TESTS)
     controller/src/training/training_service_tests.cpp
     controller/src/observation/plane_observation_matcher.cpp
     controller/src/bundle/bundle_cli_service.cpp
-    controller/src/skills/maglev_workflow_skill_catalog.cpp
     controller/src/bundle/bundle_cli_service_tests.cpp
     controller/src/infra/controller_action.cpp
     controller/src/http/controller_http_transport.cpp

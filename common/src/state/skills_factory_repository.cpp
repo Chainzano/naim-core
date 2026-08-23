@@ -51,14 +51,21 @@ void SkillsFactoryRepository::UpsertSkillsFactorySkill(const SkillsFactorySkillR
   Statement statement(
       db_,
       "INSERT INTO skills_factory_skills("
-      "id, name, group_path, description, content, match_terms_json, internal, created_at, updated_at"
-      ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) "
+      "id, name, group_path, description, content, match_terms_json, internal, created_at, updated_at, "
+      "match_patterns_json, tool_groups_json, allowed_tools_json, output_contract, skill_execution_mode, routing_contract_json"
+      ") VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) "
       "ON CONFLICT(id) DO UPDATE SET "
       "name = excluded.name, "
       "group_path = excluded.group_path, "
       "description = excluded.description, "
       "content = excluded.content, "
       "match_terms_json = excluded.match_terms_json, "
+      "match_patterns_json = excluded.match_patterns_json, "
+      "tool_groups_json = excluded.tool_groups_json, "
+      "allowed_tools_json = excluded.allowed_tools_json, "
+      "output_contract = excluded.output_contract, "
+      "skill_execution_mode = excluded.skill_execution_mode, "
+      "routing_contract_json = excluded.routing_contract_json, "
       "internal = excluded.internal, "
       "created_at = excluded.created_at, "
       "updated_at = excluded.updated_at;");
@@ -71,6 +78,12 @@ void SkillsFactoryRepository::UpsertSkillsFactorySkill(const SkillsFactorySkillR
   statement.BindInt(7, skill.internal ? 1 : 0);
   statement.BindText(8, skill.created_at);
   statement.BindText(9, skill.updated_at);
+  statement.BindText(10, SerializeStringArray(skill.match_patterns));
+  statement.BindText(11, SerializeStringArray(skill.tool_groups));
+  statement.BindText(12, SerializeStringArray(skill.allowed_tools));
+  statement.BindText(13, skill.output_contract);
+  statement.BindText(14, skill.execution_mode);
+  statement.BindText(15, skill.routing_contract_json.empty() ? "{}" : skill.routing_contract_json);
   statement.StepDone();
 }
 
@@ -78,7 +91,8 @@ std::optional<SkillsFactorySkillRecord> SkillsFactoryRepository::LoadSkillsFacto
     const std::string& skill_id) const {
   Statement statement(
       db_,
-      "SELECT id, name, group_path, description, content, match_terms_json, internal, created_at, updated_at "
+      "SELECT id, name, group_path, description, content, match_terms_json, internal, created_at, updated_at, "
+      "match_patterns_json, tool_groups_json, allowed_tools_json, output_contract, skill_execution_mode, routing_contract_json "
       "FROM skills_factory_skills WHERE id = ?1;");
   statement.BindText(1, skill_id);
   if (!statement.StepRow()) {
@@ -90,7 +104,8 @@ std::optional<SkillsFactorySkillRecord> SkillsFactoryRepository::LoadSkillsFacto
 std::vector<SkillsFactorySkillRecord> SkillsFactoryRepository::LoadSkillsFactorySkills() const {
   Statement statement(
       db_,
-      "SELECT id, name, group_path, description, content, match_terms_json, internal, created_at, updated_at "
+      "SELECT id, name, group_path, description, content, match_terms_json, internal, created_at, updated_at, "
+      "match_patterns_json, tool_groups_json, allowed_tools_json, output_contract, skill_execution_mode, routing_contract_json "
       "FROM skills_factory_skills ORDER BY group_path ASC, updated_at DESC, name ASC, id ASC;");
   std::vector<SkillsFactorySkillRecord> skills;
   while (statement.StepRow()) {
@@ -246,6 +261,12 @@ SkillsFactorySkillRecord SkillsFactoryRepository::ReadSkillsFactorySkill(sqlite3
   skill.internal = sqlite3_column_int(statement, 6) != 0;
   skill.created_at = ToColumnText(statement, 7);
   skill.updated_at = ToColumnText(statement, 8);
+  skill.match_patterns = DeserializeStringArray(ToColumnText(statement, 9));
+  skill.tool_groups = DeserializeStringArray(ToColumnText(statement, 10));
+  skill.allowed_tools = DeserializeStringArray(ToColumnText(statement, 11));
+  skill.output_contract = ToColumnText(statement, 12);
+  skill.execution_mode = ToColumnText(statement, 13);
+  skill.routing_contract_json = ToColumnText(statement, 14);
   return skill;
 }
 

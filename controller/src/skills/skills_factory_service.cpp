@@ -11,13 +11,34 @@
 #include "naim/state/state_json.h"
 #include "skills/code_agent_common_skills.h"
 #include "skills/knowledge_vault_common_skills.h"
-#include "skills/maglev_workflow_skills.h"
 
 namespace naim::controller {
 
 namespace {
 
 using nlohmann::json;
+
+constexpr std::size_t kMaxSkillNameBytes = 160;
+constexpr std::size_t kMaxSkillDescriptionBytes = 4096;
+constexpr std::size_t kMaxSkillContentBytes = 65536;
+constexpr std::size_t kMaxOutputContractBytes = 8192;
+constexpr std::size_t kMaxExecutionModeBytes = 128;
+constexpr std::size_t kMaxRoutingContractBytes = 65536;
+
+void ValidateStringSize(
+    const json& payload,
+    const std::string& key,
+    std::size_t max_bytes) {
+  if (payload.contains(key) && payload.at(key).is_string() &&
+      payload.at(key).get_ref<const std::string&>().size() > max_bytes) {
+    throw std::invalid_argument(key + " exceeds the size limit");
+  }
+}
+
+json ParseStoredObject(const std::string& value) {
+  const auto parsed = json::parse(value.empty() ? "{}" : value, nullptr, false);
+  return parsed.is_object() ? parsed : json::object();
+}
 
 std::vector<std::string> LoadPlaneNamesUsingSkill(
     const std::vector<naim::DesiredState>& states,
@@ -113,7 +134,9 @@ std::vector<std::string> RemoveSkillId(
 
 std::vector<std::string> UniqueNonEmptyStringArray(
     const json& payload,
-    const std::string& key) {
+    const std::string& key,
+    std::size_t max_count = 128,
+    std::size_t max_item_bytes = 1024) {
   if (!payload.contains(key) || payload.at(key).is_null()) {
     return {};
   }
@@ -122,13 +145,17 @@ std::vector<std::string> UniqueNonEmptyStringArray(
   }
   std::vector<std::string> result;
   std::set<std::string> seen;
+  if (payload.at(key).size() > max_count) {
+    throw std::invalid_argument(key + " exceeds the item limit");
+  }
   for (const auto& item : payload.at(key)) {
     if (!item.is_string()) {
       throw std::invalid_argument(key + " items must be strings");
     }
     const std::string value = item.get<std::string>();
-    if (value.empty()) {
-      throw std::invalid_argument(key + " items must not be empty");
+    if (value.empty() || value.size() > max_item_bytes) {
+      throw std::invalid_argument(
+          key + " items must be non-empty and within the size limit");
     }
     if (seen.insert(value).second) {
       result.push_back(value);
@@ -160,6 +187,13 @@ SkillsFactoryService::CanonicalSkillInput SkillsFactoryService::ParseCanonicalSk
     throw std::invalid_argument("request body must be a JSON object");
   }
   CanonicalSkillInput input;
+  ValidateStringSize(payload, "id", kMaxSkillNameBytes);
+  ValidateStringSize(payload, "name", kMaxSkillNameBytes);
+  ValidateStringSize(payload, "group_path", 512);
+  ValidateStringSize(payload, "description", kMaxSkillDescriptionBytes);
+  ValidateStringSize(payload, "content", kMaxSkillContentBytes);
+  ValidateStringSize(payload, "output_contract", kMaxOutputContractBytes);
+  ValidateStringSize(payload, "execution_mode", kMaxExecutionModeBytes);
   if (!partial) {
     for (const char* key : {"name", "description", "content"}) {
       if (!payload.contains(key) || !payload.at(key).is_string() ||
@@ -199,7 +233,31 @@ SkillsFactoryService::CanonicalSkillInput SkillsFactoryService::ParseCanonicalSk
     }
     input.content = payload.at("content").get<std::string>();
   }
-  input.match_terms = UniqueNonEmptyStringArray(payload, "match_terms");
+  input.match_terms = UniqueNonEmptyStringArray(payload, "match_terms", 64, 256);
+  input.match_patterns = UniqueNonEmptyStringArray(payload, "match_patterns", 32, 256);
+  input.tool_groups = UniqueNonEmptyStringArray(payload, "tool_groups", 32, 128);
+  input.allowed_tools = UniqueNonEmptyStringArray(payload, "allowed_tools", 128, 128);
+  if (payload.contains("output_contract")) {
+    if (!payload.at("output_contract").is_string()) {
+      throw std::invalid_argument("output_contract must be a string");
+    }
+    input.output_contract = payload.at("output_contract").get<std::string>();
+  }
+  if (payload.contains("execution_mode")) {
+    if (!payload.at("execution_mode").is_string()) {
+      throw std::invalid_argument("execution_mode must be a string");
+    }
+    input.execution_mode = payload.at("execution_mode").get<std::string>();
+  }
+  if (payload.contains("routing_contract")) {
+    if (!payload.at("routing_contract").is_object()) {
+      throw std::invalid_argument("routing_contract must be an object");
+    }
+    input.routing_contract_json = payload.at("routing_contract").dump();
+    if (input.routing_contract_json.size() > kMaxRoutingContractBytes) {
+      throw std::invalid_argument("routing_contract exceeds the size limit");
+    }
+  }
   if (payload.contains("internal")) {
     if (!payload.at("internal").is_boolean()) {
       throw std::invalid_argument("internal must be a boolean");
@@ -244,6 +302,12 @@ nlohmann::json SkillsFactoryService::BuildSkillPayload(
       {"description", skill.description},
       {"content", skill.content},
       {"match_terms", skill.match_terms},
+      {"match_patterns", skill.match_patterns},
+      {"tool_groups", skill.tool_groups},
+      {"allowed_tools", skill.allowed_tools},
+      {"output_contract", skill.output_contract},
+      {"execution_mode", skill.execution_mode},
+      {"routing_contract", ParseStoredObject(skill.routing_contract_json)},
       {"internal", skill.internal},
       {"created_at", skill.created_at},
       {"updated_at", skill.updated_at},
@@ -257,7 +321,6 @@ nlohmann::json SkillsFactoryService::BuildListPayload(const std::string& db_path
   store.Initialize();
   EnsureCodeAgentCommonSkillRecords(store);
   EnsureKnowledgeVaultCommonSkillRecords(store);
-  MaglevWorkflowSkillCatalog::EnsureRecords(store);
   json items = json::array();
   for (const auto& skill : store.LoadSkillsFactorySkills()) {
     items.push_back(BuildSkillPayload(db_path, skill));
@@ -276,7 +339,6 @@ nlohmann::json SkillsFactoryService::BuildSkillPayload(
   store.Initialize();
   EnsureCodeAgentCommonSkillRecords(store);
   EnsureKnowledgeVaultCommonSkillRecords(store);
-  MaglevWorkflowSkillCatalog::EnsureRecords(store);
   const auto skill = store.LoadSkillsFactorySkill(skill_id);
   if (!skill.has_value()) {
     throw std::runtime_error("skill '" + skill_id + "' not found");
@@ -300,6 +362,12 @@ nlohmann::json SkillsFactoryService::CreateSkill(
   skill.description = input.description;
   skill.content = input.content;
   skill.match_terms = input.match_terms;
+  skill.match_patterns = input.match_patterns;
+  skill.tool_groups = input.tool_groups;
+  skill.allowed_tools = input.allowed_tools;
+  skill.output_contract = input.output_contract;
+  skill.execution_mode = input.execution_mode;
+  skill.routing_contract_json = input.routing_contract_json;
   skill.internal = input.internal;
   store.UpsertSkillsFactorySkill(skill);
   if (!skill.group_path.empty()) {
@@ -449,6 +517,24 @@ nlohmann::json SkillsFactoryService::UpdateSkill(
   }
   if (payload.contains("match_terms")) {
     current->match_terms = input.match_terms;
+  }
+  if (payload.contains("match_patterns")) {
+    current->match_patterns = input.match_patterns;
+  }
+  if (payload.contains("tool_groups")) {
+    current->tool_groups = input.tool_groups;
+  }
+  if (payload.contains("allowed_tools")) {
+    current->allowed_tools = input.allowed_tools;
+  }
+  if (payload.contains("output_contract")) {
+    current->output_contract = input.output_contract;
+  }
+  if (payload.contains("execution_mode")) {
+    current->execution_mode = input.execution_mode;
+  }
+  if (payload.contains("routing_contract")) {
+    current->routing_contract_json = input.routing_contract_json;
   }
   if (payload.contains("internal")) {
     current->internal = input.internal;

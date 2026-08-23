@@ -16,8 +16,30 @@ namespace {
 
 using nlohmann::json;
 
+constexpr std::size_t kMaxSkillNameBytes = 160;
+constexpr std::size_t kMaxSkillDescriptionBytes = 4096;
+constexpr std::size_t kMaxSkillContentBytes = 65536;
+constexpr std::size_t kMaxOutputContractBytes = 8192;
+constexpr std::size_t kMaxExecutionModeBytes = 128;
+constexpr std::size_t kMaxRoutingContractBytes = 65536;
+
+void ValidateStringSize(const json &payload, const std::string &key,
+                        std::size_t max_bytes) {
+  if (payload.contains(key) && payload.at(key).is_string() &&
+      payload.at(key).get_ref<const std::string &>().size() > max_bytes) {
+    throw std::invalid_argument(key + " exceeds the size limit");
+  }
+}
+
+json ParseStoredObject(const std::string &value) {
+  const auto parsed = json::parse(value.empty() ? "{}" : value, nullptr, false);
+  return parsed.is_object() ? parsed : json::object();
+}
+
 std::vector<std::string> UniqueNonEmptyStringArray(const json &payload,
-                                                   const std::string &key) {
+                                                   const std::string &key,
+                                                   std::size_t max_count = 128,
+                                                   std::size_t max_item_bytes = 1024) {
   if (!payload.contains(key) || payload.at(key).is_null()) {
     return {};
   }
@@ -26,13 +48,17 @@ std::vector<std::string> UniqueNonEmptyStringArray(const json &payload,
   }
   std::vector<std::string> result;
   std::set<std::string> seen;
+  if (payload.at(key).size() > max_count) {
+    throw std::invalid_argument(key + " exceeds the item limit");
+  }
   for (const auto &item : payload.at(key)) {
     if (!item.is_string()) {
       throw std::invalid_argument(key + " items must be strings");
     }
     const std::string value = item.get<std::string>();
-    if (value.empty()) {
-      throw std::invalid_argument(key + " items must not be empty");
+    if (value.empty() || value.size() > max_item_bytes) {
+      throw std::invalid_argument(
+          key + " items must be non-empty and within the size limit");
     }
     if (seen.insert(value).second) {
       result.push_back(value);
@@ -85,6 +111,11 @@ PlaneSkillCatalogService::ParsePlaneSkillInput(const json &payload,
     throw std::invalid_argument("request body must be a JSON object");
   }
   PlaneSkillInput input;
+  ValidateStringSize(payload, "name", kMaxSkillNameBytes);
+  ValidateStringSize(payload, "description", kMaxSkillDescriptionBytes);
+  ValidateStringSize(payload, "content", kMaxSkillContentBytes);
+  ValidateStringSize(payload, "output_contract", kMaxOutputContractBytes);
+  ValidateStringSize(payload, "execution_mode", kMaxExecutionModeBytes);
   if (!partial) {
     for (const char *key : {"name", "description", "content"}) {
       if (!payload.contains(key) || !payload.at(key).is_string() ||
@@ -114,7 +145,31 @@ PlaneSkillCatalogService::ParsePlaneSkillInput(const json &payload,
     }
     input.content = payload.at("content").get<std::string>();
   }
-  input.match_terms = UniqueNonEmptyStringArray(payload, "match_terms");
+  input.match_terms = UniqueNonEmptyStringArray(payload, "match_terms", 64, 256);
+  input.match_patterns = UniqueNonEmptyStringArray(payload, "match_patterns", 32, 256);
+  input.tool_groups = UniqueNonEmptyStringArray(payload, "tool_groups", 32, 128);
+  input.allowed_tools = UniqueNonEmptyStringArray(payload, "allowed_tools", 128, 128);
+  for (const char *key : {"output_contract", "execution_mode"}) {
+    if (payload.contains(key)) {
+      if (!payload.at(key).is_string()) {
+        throw std::invalid_argument(std::string(key) + " must be a string");
+      }
+      if (key == std::string("output_contract")) {
+        input.output_contract = payload.at(key).get<std::string>();
+      } else {
+        input.execution_mode = payload.at(key).get<std::string>();
+      }
+    }
+  }
+  if (payload.contains("routing_contract")) {
+    if (!payload.at("routing_contract").is_object()) {
+      throw std::invalid_argument("routing_contract must be an object");
+    }
+    input.routing_contract_json = payload.at("routing_contract").dump();
+    if (input.routing_contract_json.size() > kMaxRoutingContractBytes) {
+      throw std::invalid_argument("routing_contract exceeds the size limit");
+    }
+  }
   if (payload.contains("enabled")) {
     if (!payload.at("enabled").is_boolean()) {
       throw std::invalid_argument("enabled must be a boolean");
@@ -127,8 +182,8 @@ PlaneSkillCatalogService::ParsePlaneSkillInput(const json &payload,
     }
     input.internal = payload.at("internal").get<bool>();
   }
-  input.session_ids = UniqueNonEmptyStringArray(payload, "session_ids");
-  input.naim_links = UniqueNonEmptyStringArray(payload, "naim_links");
+  input.session_ids = UniqueNonEmptyStringArray(payload, "session_ids", 64, 256);
+  input.naim_links = UniqueNonEmptyStringArray(payload, "naim_links", 64, 1024);
   return input;
 }
 
@@ -151,6 +206,12 @@ nlohmann::json PlaneSkillCatalogService::BuildSkillPayload(
       {"description", canonical->description},
       {"content", canonical->content},
       {"match_terms", canonical->match_terms},
+      {"match_patterns", canonical->match_patterns},
+      {"tool_groups", canonical->tool_groups},
+      {"allowed_tools", canonical->allowed_tools},
+      {"output_contract", canonical->output_contract},
+      {"execution_mode", canonical->execution_mode},
+      {"routing_contract", ParseStoredObject(canonical->routing_contract_json)},
       {"internal", canonical->internal},
       {"enabled", !binding.has_value() || binding->enabled},
       {"session_ids",
@@ -223,6 +284,12 @@ nlohmann::json PlaneSkillCatalogService::CreateSkill(
   canonical.description = input.description;
   canonical.content = input.content;
   canonical.match_terms = input.match_terms;
+  canonical.match_patterns = input.match_patterns;
+  canonical.tool_groups = input.tool_groups;
+  canonical.allowed_tools = input.allowed_tools;
+  canonical.output_contract = input.output_contract;
+  canonical.execution_mode = input.execution_mode;
+  canonical.routing_contract_json = input.routing_contract_json;
   canonical.internal = input.internal;
   canonical.created_at =
       existing_canonical.has_value() ? existing_canonical->created_at : "";
@@ -346,6 +413,24 @@ nlohmann::json PlaneSkillCatalogService::UpdateSkill(
   }
   if (payload.contains("match_terms")) {
     canonical.match_terms = input.match_terms;
+  }
+  if (payload.contains("match_patterns")) {
+    canonical.match_patterns = input.match_patterns;
+  }
+  if (payload.contains("tool_groups")) {
+    canonical.tool_groups = input.tool_groups;
+  }
+  if (payload.contains("allowed_tools")) {
+    canonical.allowed_tools = input.allowed_tools;
+  }
+  if (payload.contains("output_contract")) {
+    canonical.output_contract = input.output_contract;
+  }
+  if (payload.contains("execution_mode")) {
+    canonical.execution_mode = input.execution_mode;
+  }
+  if (payload.contains("routing_contract")) {
+    canonical.routing_contract_json = input.routing_contract_json;
   }
   if (payload.contains("internal")) {
     canonical.internal = input.internal;
