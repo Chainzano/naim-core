@@ -26,7 +26,7 @@ MODEL_PATH = os.environ.get(
     "/models/qwen3-tts" if QWEN_ENGINE else "/models/omnivoice",
 )
 BACKEND_URL = os.environ.get("QWEN3_TTS_BACKEND_URL", "http://127.0.0.1:18151").rstrip("/")
-DEFAULT_VOICE_PROFILE = os.environ.get("QWEN3_TTS_VOICE_PROFILE", "female-neutral-v1").strip()
+DEFAULT_VOICE_PROFILE = os.environ.get("QWEN3_TTS_VOICE_PROFILE", "female-bright-v2").strip()
 SUPPORTED_LANGUAGES = tuple(
     item.strip().lower()
     for item in os.environ.get("QWEN3_TTS_SUPPORTED_LANGUAGES", "ru,en,de").split(",")
@@ -266,9 +266,9 @@ def _qwen_payload(payload, text, stream):
     }
     if stream:
         result["stream_format"] = "audio"
-    style = str(payload.get("style") or "").strip()
-    if style:
-        result["instructions"] = style
+    instructions = str(payload.get("instructions") or payload.get("style") or "").strip()
+    if instructions:
+        result["instructions"] = instructions
     return result
 
 

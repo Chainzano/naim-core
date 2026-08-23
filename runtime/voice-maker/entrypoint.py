@@ -13,6 +13,7 @@ from pathlib import Path
 ENGINE = os.environ.get("NAIM_VOICE_MAKER_ENGINE", "qwen3-tts-vllm-omni").strip().lower()
 QWEN_ENGINES = {"qwen3-tts", "qwen3-tts-vllm-omni", "qwen3_tts_vllm_omni"}
 SERVER = "/runtime/voice-maker/server.py"
+GATEWAY = "/runtime/voice-maker/gateway.py"
 
 
 def _apply_runtime_limits(config, environ=None):
@@ -231,11 +232,16 @@ def _run_qwen():
         "--trust-remote-code",
     ]
     backend = subprocess.Popen(command)
+    public_port = int(os.environ.get("PORT", os.environ.get("NAIM_VOICE_MAKER_PORT", "18150")))
+    internal_port = int(os.environ.get("NAIM_VOICE_MAKER_INTERNAL_PORT", "18152"))
+    server = None
     gateway = None
 
     def stop(_signum=None, _frame=None):
         if gateway is not None and gateway.poll() is None:
             gateway.terminate()
+        if server is not None and server.poll() is None:
+            server.terminate()
         if backend.poll() is None:
             backend.terminate()
 
@@ -247,17 +253,29 @@ def _run_qwen():
             backend,
             int(os.environ.get("QWEN3_TTS_STARTUP_TIMEOUT", "900")),
         )
-        gateway = subprocess.Popen([sys.executable, SERVER], env=os.environ.copy())
+        server_environment = os.environ.copy()
+        server_environment["PORT"] = str(internal_port)
+        server = subprocess.Popen([sys.executable, SERVER], env=server_environment)
+        gateway_environment = os.environ.copy()
+        gateway_environment["PORT"] = str(public_port)
+        gateway_environment["NAIM_VOICE_MAKER_INTERNAL_URL"] = (
+            "http://127.0.0.1:" + str(internal_port)
+        )
+        gateway = subprocess.Popen([sys.executable, GATEWAY], env=gateway_environment)
         while True:
             if gateway.poll() is not None:
                 return gateway.returncode
+            if server.poll() is not None:
+                gateway.terminate()
+                return server.returncode
             if backend.poll() is not None:
                 gateway.terminate()
+                server.terminate()
                 return backend.returncode
             time.sleep(0.5)
     finally:
         stop()
-        for process in (gateway, backend):
+        for process in (gateway, server, backend):
             if process is None:
                 continue
             try:
