@@ -519,6 +519,43 @@ void TestProxyFailsFastWhenHostdIsStale() {
   Expect(CountAssignments(db_path) == 0, "stale hostd proxy should not enqueue assignments");
 }
 
+void TestProxyTimeoutSupersedesQueuedAssignment() {
+  const std::string db_path = MakeTempDbPath("proxy-timeout-superseded");
+  SeedStorageHost(
+      db_path,
+      "remote-storage",
+      "10.0.0.12",
+      "/srv/remote-storage");
+  auto record = BuildReadyServiceRecord();
+  record.node_name = "remote-storage";
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
+      db_path,
+      record);
+
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/context";
+  request.headers["Content-Type"] = "application/json";
+  request.body = R"({"plane_id":"plane-a","query":"alpha"})";
+
+  const auto response =
+      naim::controller::KnowledgeVaultService{}.ProxyServiceRequest(
+          db_path,
+          request,
+          "/v1/context",
+          1);
+  Expect(response.status_code == 504,
+         "an unclaimed remote proxy should return a bounded timeout");
+  Expect(
+      CountAssignmentsWithStatus(
+          db_path, naim::HostAssignmentStatus::Superseded) == 1,
+      "a timed out Knowledge Vault proxy must be superseded");
+  Expect(
+      CountAssignmentsWithStatus(
+          db_path, naim::HostAssignmentStatus::Pending) == 0,
+      "a timed out Knowledge Vault proxy must not remain pending");
+}
+
 naim::DesiredState BuildKnowledgePlaneState() {
   naim::DesiredState desired_state;
   desired_state.plane_name = "knowledge-plane";
@@ -943,6 +980,7 @@ int knowledge_vault_service_tests() {
   TestReadyStatusExpiresAndFailsClosed();
   TestStatusReportsUnavailableWhenHostdIsStale();
   TestProxyFailsFastWhenHostdIsStale();
+  TestProxyTimeoutSupersedesQueuedAssignment();
   TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge();
   TestPlaneScopedGraphRequestDefaultsToSelectedKnowledge();
   TestPlaneScopedSearchRequestKeepsExplicitBody();

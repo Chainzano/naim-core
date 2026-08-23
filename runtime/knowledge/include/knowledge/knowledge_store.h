@@ -124,6 +124,15 @@ private:
   naim::knowledge::KnowledgeSequence LatestEventSequence() const;
   void EnsureLineageMetadata();
   std::string EventChainHash(naim::knowledge::KnowledgeSequence sequence) const;
+  static std::string RetrievalTermPrefix(
+    const std::string& plane_id,
+    const std::string& term);
+  void IndexInteractionBlock(
+    rocksdb::WriteBatch& batch,
+    const nlohmann::json& block) const;
+  void RemoveInteractionBlockIndex(
+    rocksdb::WriteBatch& batch,
+    const nlohmann::json& block) const;
   naim::knowledge::KnowledgeSequence LastCheckpointSequence(
     const std::string& plane_id, const std::string& capsule_id) const;
   naim::knowledge::KnowledgeSequence AppendEvent(

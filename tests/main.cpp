@@ -96,6 +96,7 @@ int main(int argc, char** argv) {
         {"auth_http_service_tests", auth_http_service_tests},
         {"controller_listener_policy_tests", controller_listener_policy_tests},
         {"knowledge_vault_service_tests", knowledge_vault_service_tests},
+        {"knowledge_store_tests", knowledge_store_tests},
         {"training_service_tests", training_service_tests},
         {"browsing_server_tests", browsing_server_tests},
         {"hostd_training_runtime_command_support_tests", hostd_training_runtime_command_support_tests},

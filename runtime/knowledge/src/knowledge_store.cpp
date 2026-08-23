@@ -25,10 +25,6 @@ namespace naim::knowledge_runtime {
 
 namespace {
 
-bool StringSetContains(const std::set<std::string>& values, const std::string& value) {
-  return values.empty() || values.find(value) != values.end();
-}
-
 bool IsDeletedRecord(const nlohmann::json& value) {
   return value.value("deleted", false) ||
          value.value("status", std::string{}) == "deleted" ||
@@ -117,6 +113,8 @@ KnowledgeStore::~KnowledgeStore() = default;
 void KnowledgeStore::Open() {
   repository_->Open();
   EnsureLineageMetadata();
+  repository_->PutRaw("meta:retrieval_index_version", "2");
+  repository_->PutRaw("meta:retrieval_index_state", "ready");
 }
 
 nlohmann::json KnowledgeStore::Status(
@@ -132,7 +130,9 @@ nlohmann::json KnowledgeStore::Status(
                         {"store_profile", "canonical-shard"},
                         {"storage_engine", "rocksdb"},
                         {"store_path", repository_->path().string()},
-                        {"schema_version", "knowledge.v1"},
+                        {"schema_version", "knowledge.v2"},
+                        {"retrieval_index_version", 2},
+                        {"retrieval_index_state", repository_->GetRaw("meta:retrieval_index_state").value_or("unknown")},
                         {"index_epoch", "idx_" + std::to_string(latest_sequence)},
                         {"latest_event_sequence", latest_sequence},
                         {"lineage_id", repository_->GetRaw("meta:lineage_id").value_or("")},
@@ -145,6 +145,9 @@ nlohmann::json KnowledgeStore::Status(
 nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
   std::lock_guard lock(mutation_mutex_);
   auto block = naim::knowledge::KnowledgeJsonCodec::BlockFromJson(payload);
+  if (block.owner_plane_id.empty()) {
+    block.owner_plane_id = payload.value("plane_id", std::string{});
+  }
   if (block.block_id.empty()) {
     block.block_id = NewId("blk");
   }
@@ -189,9 +192,14 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
   const auto block_json = naim::knowledge::KnowledgeJsonCodec::ToJson(block);
   const auto head_json = naim::knowledge::KnowledgeJsonCodec::ToJson(head);
   rocksdb::WriteBatch batch;
+  if (const auto existing = repository_->GetJson("blocks:" + block.block_id);
+      existing.has_value()) {
+    RemoveInteractionBlockIndex(batch, *existing);
+  }
   batch.Put("blocks:" + block.block_id, block_json.dump());
   batch.Put("heads:" + block.knowledge_id, head_json.dump());
   KnowledgeTextProcessor::IndexTerms(batch, block_json);
+  IndexInteractionBlock(batch, block_json);
   const auto block_reference = nlohmann::json{{"block_id", block.block_id}}.dump();
   for (const auto& scope_id : block.scope_ids) {
     batch.Put("acl:" + scope_id + ":" + block.block_id, block_reference);
@@ -273,6 +281,7 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
       {"scope_ids", payload.value("scope_ids", nlohmann::json::array({"sentinel"}))},
       {"source_ids", nlohmann::json::array({watcher_id})},
       {"created_by", "sentinel-orchestrator"},
+      {"owner_plane_id", payload.value("plane_id", std::string{})},
     });
     if (block.created_at.empty()) {
       block.created_at = UtcNow();
@@ -408,7 +417,6 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
       0,
       &batch);
     batch.Put("blocks:" + block.block_id, item.serialized_block);
-    KnowledgeTextProcessor::IndexTerms(batch, item.block_json);
     const auto block_reference = nlohmann::json{{"block_id", block.block_id}}.dump();
     for (const auto& scope_id : block.scope_ids) {
       batch.Put("acl:" + scope_id + ":" + block.block_id, block_reference);
@@ -688,6 +696,7 @@ nlohmann::json KnowledgeStore::DeleteBlock(
   block["delete_reason"] = payload.value("reason", std::string{});
 
   rocksdb::WriteBatch batch;
+  RemoveInteractionBlockIndex(batch, block);
   batch.Put("blocks:" + block_id, block.dump());
   batch.Put("tombstones:blocks:" + block_id, block.dump());
   for (const auto& term : KnowledgeTextProcessor::TermsForBlock(block)) {
@@ -813,6 +822,7 @@ nlohmann::json KnowledgeStore::PurgeBlocks(const nlohmann::json& payload) {
     for (const auto& term : KnowledgeTextProcessor::TermsForBlock(*current)) {
       batch.Delete("terms:" + term + ":" + block_id);
     }
+    RemoveInteractionBlockIndex(batch, *current);
     for (const auto& scope_id : current->value("scope_ids", nlohmann::json::array())) {
       if (scope_id.is_string()) {
         batch.Delete("acl:" + scope_id.get<std::string>() + ":" + block_id);
@@ -1049,6 +1059,7 @@ nlohmann::json KnowledgeStore::Neighbors(const std::string& block_id) const {
 
 nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
   const std::string query = payload.value("query", std::string{});
+  const std::string plane_id = payload.value("plane_id", std::string{});
   const bool list_all = payload.value("list_all", false);
   const auto selected_knowledge_ids =
     payload.contains("selected_knowledge_ids")
@@ -1097,7 +1108,23 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
         candidate_block_ids.insert(block_id);
       }
     }
-    if (selected_filter.empty()) {
+    if (!plane_id.empty()) {
+      for (const auto& term : query_terms) {
+        const std::string prefix = RetrievalTermPrefix(plane_id, term);
+        const std::size_t remaining =
+          kMaximumIndexedCandidates - candidate_block_ids.size();
+        if (remaining == 0) {
+          break;
+        }
+        const std::size_t term_limit =
+          std::min(kMaximumCandidatesPerTerm, remaining);
+        for (const auto& key : repository_->ScanRetrievalKeys(prefix, term_limit)) {
+          if (key.size() > prefix.size()) {
+            candidate_block_ids.insert(key.substr(prefix.size()));
+          }
+        }
+      }
+    } else if (selected_filter.empty()) {
       for (const auto& term : query_terms) {
         const std::string prefix = "terms:" + term + ":";
         const std::size_t remaining =
@@ -1122,7 +1149,11 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
       return;
     }
     const std::string knowledge_id = block.value("knowledge_id", std::string{});
-    if (!StringSetContains(selected_filter, knowledge_id)) {
+    const bool explicitly_selected = selected_filter.contains(knowledge_id);
+    const bool owned_by_plane =
+      !plane_id.empty() && block.value("owner_plane_id", std::string{}) == plane_id;
+    if ((!plane_id.empty() && !explicitly_selected && !owned_by_plane) ||
+        (plane_id.empty() && !selected_filter.empty() && !explicitly_selected)) {
       return;
     }
     int score = query.empty() || list_all
@@ -1211,6 +1242,7 @@ nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
   auto request = naim::knowledge::KnowledgeJsonCodec::ContextRequestFromJson(payload);
   const auto search = Search(nlohmann::json{
                                             {"query", request.query},
+                                            {"plane_id", request.plane_id},
                                             {"scope_id", request.scope_id},
                                             {"selected_knowledge_ids", payload.value("selected_knowledge_ids", nlohmann::json::array())},
                                             {"limit", std::max(1, std::min(20, request.token_budget / 600))},
@@ -2836,6 +2868,50 @@ naim::knowledge::KnowledgeSequence KnowledgeStore::LatestEventSequence() const {
     return 0;
   }
   return value->empty() ? 0 : std::stoll(*value);
+}
+
+std::string KnowledgeStore::RetrievalTermPrefix(
+  const std::string& plane_id,
+  const std::string& term) {
+  return "p:" + naim::ComputeSha256Hex(plane_id) +
+         ":t:" + naim::ComputeSha256Hex(term) + ":";
+}
+
+void KnowledgeStore::IndexInteractionBlock(
+  rocksdb::WriteBatch& batch,
+  const nlohmann::json& block) const {
+  const std::string block_id = block.value("block_id", std::string{});
+  const std::string plane_id = block.value("owner_plane_id", std::string{});
+  const auto payload = block.value("payload", nlohmann::json::object());
+  const bool retrievable = block.value(
+    "interaction_retrievable",
+    payload.is_object() ? payload.value("interaction_retrievable", true) : true);
+  if (block_id.empty() || plane_id.empty() || !retrievable) {
+    return;
+  }
+  const std::string reference =
+    nlohmann::json{{"block_id", block_id}}.dump();
+  for (const auto& term : KnowledgeTextProcessor::TermsForBlock(block)) {
+    repository_->PutRetrieval(
+      batch,
+      RetrievalTermPrefix(plane_id, term) + block_id,
+      reference);
+  }
+}
+
+void KnowledgeStore::RemoveInteractionBlockIndex(
+  rocksdb::WriteBatch& batch,
+  const nlohmann::json& block) const {
+  const std::string block_id = block.value("block_id", std::string{});
+  const std::string plane_id = block.value("owner_plane_id", std::string{});
+  if (block_id.empty() || plane_id.empty()) {
+    return;
+  }
+  for (const auto& term : KnowledgeTextProcessor::TermsForBlock(block)) {
+    repository_->DeleteRetrieval(
+      batch,
+      RetrievalTermPrefix(plane_id, term) + block_id);
+  }
 }
 
 void KnowledgeStore::EnsureLineageMetadata() {

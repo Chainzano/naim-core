@@ -10,11 +10,15 @@
 #include <rocksdb/filter_policy.h>
 #include <rocksdb/iterator.h>
 #include <rocksdb/options.h>
+#include <rocksdb/slice_transform.h>
 #include <rocksdb/table.h>
 #include <rocksdb/write_batch.h>
 
 namespace naim::knowledge_runtime {
 namespace {
+
+constexpr const char* kRetrievalColumnFamily = "retrieval_v2";
+constexpr std::size_t kRetrievalPrefixLength = 134;
 
 int ReadMaxOpenFiles() {
   const char* raw_value = std::getenv("NAIM_KNOWLEDGE_ROCKSDB_MAX_OPEN_FILES");
@@ -34,12 +38,21 @@ int ReadMaxOpenFiles() {
 RocksDbJsonRepository::RocksDbJsonRepository(std::filesystem::path store_path)
     : store_path_(std::move(store_path)) {}
 
-RocksDbJsonRepository::~RocksDbJsonRepository() = default;
+RocksDbJsonRepository::~RocksDbJsonRepository() {
+  if (db_) {
+    for (auto* handle : column_family_handles_) {
+      if (handle != nullptr) {
+        db_->DestroyColumnFamilyHandle(handle);
+      }
+    }
+  }
+}
 
 void RocksDbJsonRepository::Open() {
   std::filesystem::create_directories(store_path_);
   rocksdb::Options options;
   options.create_if_missing = true;
+  options.create_missing_column_families = true;
   options.max_open_files = ReadMaxOpenFiles();
   options.IncreaseParallelism();
   options.OptimizeLevelStyleCompaction();
@@ -49,9 +62,47 @@ void RocksDbJsonRepository::Open() {
   table_options.cache_index_and_filter_blocks = true;
   table_options.pin_l0_filter_and_index_blocks_in_cache = true;
   options.table_factory.reset(rocksdb::NewBlockBasedTableFactory(table_options));
+  std::vector<std::string> column_family_names;
+  const auto list_status = rocksdb::DB::ListColumnFamilies(
+      rocksdb::DBOptions(options), store_path_.string(), &column_family_names);
+  if (!list_status.ok()) {
+    column_family_names = {rocksdb::kDefaultColumnFamilyName};
+  }
+  if (std::find(column_family_names.begin(), column_family_names.end(), kRetrievalColumnFamily) ==
+      column_family_names.end()) {
+    column_family_names.push_back(kRetrievalColumnFamily);
+  }
+
+  std::vector<rocksdb::ColumnFamilyDescriptor> descriptors;
+  descriptors.reserve(column_family_names.size());
+  for (const auto& name : column_family_names) {
+    rocksdb::ColumnFamilyOptions column_options(options);
+    if (name == kRetrievalColumnFamily) {
+      column_options.prefix_extractor.reset(
+          rocksdb::NewFixedPrefixTransform(kRetrievalPrefixLength));
+      column_options.memtable_prefix_bloom_size_ratio = 0.1;
+    }
+    descriptors.emplace_back(name, column_options);
+  }
+  rocksdb::DB* raw_db = nullptr;
   CheckStatus(
-      rocksdb::DB::Open(options, store_path_.string(), &db_),
+      rocksdb::DB::Open(
+          rocksdb::DBOptions(options),
+          store_path_.string(),
+          descriptors,
+          &column_family_handles_,
+          &raw_db),
       "open rocksdb knowledge store");
+  db_.reset(raw_db);
+  for (std::size_t index = 0; index < descriptors.size(); ++index) {
+    if (descriptors[index].name == kRetrievalColumnFamily) {
+      retrieval_column_family_ = column_family_handles_[index];
+      break;
+    }
+  }
+  if (retrieval_column_family_ == nullptr) {
+    throw std::runtime_error("open rocksdb knowledge store: retrieval column family is missing");
+  }
 }
 
 std::optional<std::string> RocksDbJsonRepository::GetRaw(const std::string& key) const {
@@ -210,6 +261,51 @@ std::vector<std::pair<std::string, nlohmann::json>> RocksDbJsonRepository::ScanJ
   }
   CheckStatus(iterator->status(), "rocksdb paged scan " + prefix);
   return rows;
+}
+
+std::vector<std::string> RocksDbJsonRepository::ScanRetrievalKeys(
+    const std::string& prefix,
+    std::size_t limit) const {
+  std::vector<std::string> keys;
+  if (limit == 0 || retrieval_column_family_ == nullptr) {
+    return keys;
+  }
+  keys.reserve(std::min<std::size_t>(limit, 1024));
+  rocksdb::ReadOptions options;
+  options.fill_cache = false;
+  options.prefix_same_as_start = true;
+  std::unique_ptr<rocksdb::Iterator> iterator(
+      db_->NewIterator(options, retrieval_column_family_));
+  for (iterator->Seek(prefix);
+       iterator->Valid() && keys.size() < limit;
+       iterator->Next()) {
+    const std::string key = iterator->key().ToString();
+    if (!HasPrefix(key, prefix)) {
+      break;
+    }
+    keys.push_back(key);
+  }
+  CheckStatus(iterator->status(), "rocksdb retrieval key scan " + prefix);
+  return keys;
+}
+
+void RocksDbJsonRepository::PutRetrieval(
+    rocksdb::WriteBatch& batch,
+    const std::string& key,
+    const std::string& value) const {
+  if (retrieval_column_family_ == nullptr) {
+    throw std::runtime_error("retrieval column family is unavailable");
+  }
+  batch.Put(retrieval_column_family_, key, value);
+}
+
+void RocksDbJsonRepository::DeleteRetrieval(
+    rocksdb::WriteBatch& batch,
+    const std::string& key) const {
+  if (retrieval_column_family_ == nullptr) {
+    throw std::runtime_error("retrieval column family is unavailable");
+  }
+  batch.Delete(retrieval_column_family_, key);
 }
 
 void RocksDbJsonRepository::CheckStatus(

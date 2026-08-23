@@ -19,6 +19,7 @@ nlohmann::json KnowledgeJsonCodec::ToJson(const KnowledgeBlock& value) {
   return nlohmann::json{
       {"block_id", value.block_id},
       {"knowledge_id", value.knowledge_id},
+      {"owner_plane_id", value.owner_plane_id},
       {"version_id", value.version_id},
       {"type", value.type},
       {"title", value.title},
@@ -226,6 +227,7 @@ KnowledgeBlock KnowledgeJsonCodec::BlockFromJson(const nlohmann::json& value) {
   KnowledgeBlock block;
   block.block_id = value.value("block_id", std::string{});
   block.knowledge_id = value.value("knowledge_id", std::string{});
+  block.owner_plane_id = value.value("owner_plane_id", value.value("plane_id", std::string{}));
   block.version_id = value.value("version_id", std::string{});
   block.type = value.value("type", std::string("note"));
   block.title = value.value("title", std::string{});
