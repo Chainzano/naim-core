@@ -17,7 +17,6 @@
 #include "naim/state/state_json.h"
 #include "knowledge/knowledge_vault_service.h"
 #include "skills/knowledge_vault_common_skills.h"
-#include "skills/maglev_workflow_skills.h"
 #include "skills/plane_skills_target_resolver.h"
 
 namespace naim::controller {
@@ -463,7 +462,6 @@ int BundleCliService::ApplyDesiredState(
   desired_state_policy_service_.ResolveDesiredStateDynamicPlacements(
       store, &effective_desired_state);
   EnsureKnowledgeVaultCommonSkills(store, &effective_desired_state);
-  MaglevWorkflowSkillCatalog::EnsureRecords(store);
   desired_state_policy_service_.ValidateDesiredStateForControllerAdmission(
       store,
       effective_desired_state);

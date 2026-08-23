@@ -13,7 +13,6 @@
 #include "plane/plane_mutation_service.h"
 #include "skills/code_agent_common_skills.h"
 #include "skills/knowledge_vault_common_skills.h"
-#include "skills/maglev_workflow_skills.h"
 #include "skills/plane_skill_catalog_service.h"
 #include "skills/skills_factory_service.h"
 
@@ -142,8 +141,7 @@ int skills_factory_service_tests() {
     const auto payload = factory_service.BuildListPayload(db_path.string());
     const auto expected_seeded_skill_count =
         1 + naim::controller::CodeAgentCommonSkillIds().size() +
-        naim::controller::KnowledgeVaultCommonSkillIds().size() +
-        naim::controller::MaglevWorkflowSkillCatalog::SkillIds().size();
+        naim::controller::KnowledgeVaultCommonSkillIds().size();
     Expect(payload.at("skills").size() == expected_seeded_skill_count,
            "factory list should contain seeded built-in skills");
     Expect(payload.at("groups").size() == 0,
@@ -183,80 +181,6 @@ int skills_factory_service_tests() {
                "a device name");
       }
     }
-    const auto &maglev_item =
-        FindSkillById(payload.at("skills"), "maglev-client-workflow");
-    Expect(maglev_item.at("group_path").get<std::string>() == "maglev",
-           "Maglev workflow skill should belong to the maglev group");
-    Expect(!maglev_item.at("internal").get<bool>(),
-           "Maglev workflow skill should be user-visible");
-    Expect(maglev_item.at("content").get<std::string>().find(
-               "/skill-add requires") != std::string::npos,
-           "Maglev workflow skill should document file-path skill import");
-    Expect(maglev_item.at("content").get<std::string>().find(
-               "pasted-JSON prompt flow") != std::string::npos,
-           "Maglev workflow skill should guard against pasted JSON prompt "
-           "guidance");
-    Expect(maglev_item.at("content").get<std::string>().find("plane_observe") !=
-               std::string::npos,
-           "Maglev workflow skill should document read-only plane observation");
-    Expect(maglev_item.at("content").get<std::string>().find(
-               "ci_latest_triage") != std::string::npos,
-           "Maglev workflow skill should document read-only CI triage");
-    Expect(maglev_item.at("content").get<std::string>().find(
-               "subordinate local capabilities") != std::string::npos,
-           "Maglev workflow skill should keep shortcuts subordinate to "
-           "AgentTask routing");
-    Expect(
-        store
-            .LoadSkillsFactorySkill("maglev-client-knowledge-vault-local-first")
-            .has_value(),
-        "Maglev Knowledge Vault skill record should be seeded");
-    const auto &maglev_kv_item = FindSkillById(
-        payload.at("skills"), "maglev-client-knowledge-vault-local-first");
-    Expect(maglev_kv_item.at("content").get<std::string>().find(
-               "kv_plane_export") != std::string::npos,
-           "Maglev Knowledge Vault skill should document plane export "
-           "read-only evidence");
-    Expect(maglev_kv_item.at("content").get<std::string>().find("kv_search") !=
-               std::string::npos,
-           "Maglev Knowledge Vault skill should document local read-only "
-           "search evidence");
-    Expect(store.LoadSkillsFactorySkill("maglev-secure-browsing-local-runtime")
-               .has_value(),
-           "Maglev Secure Browsing skill record should be seeded");
-    Expect(store.LoadSkillsFactorySkill("maglev-plane-voice-capability")
-               .has_value(),
-           "Maglev voice capability skill record should be seeded");
-    Expect(store.LoadSkillsFactorySkill("maglev-code-cicd-agent").has_value(),
-           "Maglev code and CI/CD skill record should be seeded");
-    Expect(
-        store.LoadSkillsFactorySkill("maglev-cicd-triage-shared").has_value(),
-        "Maglev CI/CD triage skill record should be seeded");
-    Expect(
-        store.LoadSkillsFactorySkill("maglev-text-output-with-reaction").has_value(),
-        "Maglev reactive text output skill record should be seeded");
-    const auto &reactive_text_item =
-        FindSkillById(payload.at("skills"), "maglev-text-output-with-reaction");
-    Expect(reactive_text_item.at("content").get<std::string>().find(
-               "[reaction]") != std::string::npos,
-           "Maglev reactive text skill should define the marker contract");
-    Expect(reactive_text_item.at("content").get<std::string>().find(
-               "embarrassed") != std::string::npos,
-           "Maglev reactive text skill should contain the complete reaction vocabulary");
-    Expect(
-        store.LoadSkillsFactorySkill("maglev-avatar-motion-planning").has_value(),
-        "Maglev avatar motion planning skill record should be seeded");
-    const auto &avatar_motion_item =
-        FindSkillById(payload.at("skills"), "maglev-avatar-motion-planning");
-    Expect(avatar_motion_item.at("content").get<std::string>().find(
-               "maglev.avatar.motion.v1") != std::string::npos,
-           "Maglev avatar motion skill should name the motion contract");
-    Expect(avatar_motion_item.at("content").get<std::string>().find(
-               "Knowledge Vault") != std::string::npos,
-           "Maglev avatar motion skill should use the capability block");
-    Expect(
-        store.LoadSkillsFactorySkill("maglev-avatar-motion-repair").has_value(),
-        "Maglev avatar motion repair skill record should be seeded");
     const auto &remote_ops_item =
         FindSkillById(payload.at("skills"), "code-agent-remote-ops");
     Expect(remote_ops_item.at("group_path").get<std::string>() ==
@@ -555,6 +479,44 @@ int skills_factory_service_tests() {
                std::vector<std::string>({reusable.id}),
            "catalog attach should be idempotent");
     std::cout << "ok: plane-catalog-create-and-detach" << '\n';
+  }
+
+  {
+    naim::controller::SkillsFactoryService factory_service(
+        MakeMutationService(),
+        [](const std::string &, const std::string &,
+           const std::string &fallback) { return fallback; });
+
+    bool rejected_oversized_name = false;
+    try {
+      (void)factory_service.CreateSkill(
+          db_path.string(),
+          json{{"name", std::string(161, 'n')},
+               {"description", "Bounded canonical skill"},
+               {"content", "Use the declared contract."},
+               {"match_terms", json::array({"bounded"})}});
+    } catch (const std::invalid_argument &) {
+      rejected_oversized_name = true;
+    }
+    Expect(rejected_oversized_name,
+           "factory create should reject an oversized skill name");
+
+    naim::ControllerStore store(db_path.string());
+    store.Initialize();
+    naim::SkillsFactorySkillRecord malformed;
+    malformed.id = "malformed-routing-contract";
+    malformed.name = "Malformed routing contract";
+    malformed.description = "Fixture with invalid persisted JSON";
+    malformed.content = "Remain listable even when one stored extension is corrupt.";
+    malformed.match_terms = {"malformed routing"};
+    malformed.routing_contract_json = "{invalid";
+    store.UpsertSkillsFactorySkill(malformed);
+    const auto payload =
+        factory_service.BuildSkillPayload(db_path.string(), malformed.id);
+    Expect(payload.at("routing_contract").is_object() &&
+               payload.at("routing_contract").empty(),
+           "invalid stored routing JSON should degrade to an empty object");
+    std::cout << "ok: skill-contract-validation-and-defensive-read" << '\n';
   }
 
   return 0;

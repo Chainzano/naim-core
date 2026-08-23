@@ -280,6 +280,18 @@ void InitializeSchema(
       "skills_factory_skills",
       "internal",
       "internal INTEGER NOT NULL DEFAULT 0");
+  EnsureColumn(db, "skills_factory_skills", "match_patterns_json",
+               "match_patterns_json TEXT NOT NULL DEFAULT '[]'");
+  EnsureColumn(db, "skills_factory_skills", "tool_groups_json",
+               "tool_groups_json TEXT NOT NULL DEFAULT '[]'");
+  EnsureColumn(db, "skills_factory_skills", "allowed_tools_json",
+               "allowed_tools_json TEXT NOT NULL DEFAULT '[]'");
+  EnsureColumn(db, "skills_factory_skills", "output_contract",
+               "output_contract TEXT NOT NULL DEFAULT ''");
+  EnsureColumn(db, "skills_factory_skills", "skill_execution_mode",
+               "skill_execution_mode TEXT NOT NULL DEFAULT ''");
+  EnsureColumn(db, "skills_factory_skills", "routing_contract_json",
+               "routing_contract_json TEXT NOT NULL DEFAULT '{}'");
   Exec(
       db,
       "CREATE TABLE IF NOT EXISTS host_session_nonces("

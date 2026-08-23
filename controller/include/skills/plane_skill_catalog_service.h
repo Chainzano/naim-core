@@ -50,6 +50,12 @@ private:
     std::string description;
     std::string content;
     std::vector<std::string> match_terms;
+    std::vector<std::string> match_patterns;
+    std::vector<std::string> tool_groups;
+    std::vector<std::string> allowed_tools;
+    std::string output_contract;
+    std::string execution_mode;
+    std::string routing_contract_json = "{}";
     bool internal = false;
     bool enabled = true;
     std::vector<std::string> session_ids;

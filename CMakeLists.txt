@@ -781,7 +781,6 @@ add_executable(
   controller/src/scheduler/scheduler_view_service.cpp
   controller/src/plane/plane_service.cpp
   controller/src/skills/plane_skill_contextual_resolver_service.cpp
-  controller/src/skills/maglev_workflow_skill_catalog.cpp
   controller/src/skills/plane_skill_catalog_service.cpp
   controller/src/skills/plane_skills_target_resolver.cpp
   controller/src/skills/plane_skills_service.cpp

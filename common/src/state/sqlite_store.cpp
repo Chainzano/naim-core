@@ -410,7 +410,13 @@ CREATE TABLE IF NOT EXISTS skills_factory_skills (
     match_terms_json TEXT NOT NULL DEFAULT '[]',
     internal INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    match_patterns_json TEXT NOT NULL DEFAULT '[]',
+    tool_groups_json TEXT NOT NULL DEFAULT '[]',
+    allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+    output_contract TEXT NOT NULL DEFAULT '',
+    skill_execution_mode TEXT NOT NULL DEFAULT '',
+    routing_contract_json TEXT NOT NULL DEFAULT '{}'
 );
 
 CREATE TABLE IF NOT EXISTS skills_factory_groups (
