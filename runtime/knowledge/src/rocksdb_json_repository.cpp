@@ -84,16 +84,16 @@ void RocksDbJsonRepository::Open() {
     }
     descriptors.emplace_back(name, column_options);
   }
-  rocksdb::DB* raw_db = nullptr;
+  std::unique_ptr<rocksdb::DB> opened_db;
   CheckStatus(
       rocksdb::DB::Open(
           rocksdb::DBOptions(options),
           store_path_.string(),
           descriptors,
           &column_family_handles_,
-          &raw_db),
+          &opened_db),
       "open rocksdb knowledge store");
-  db_.reset(raw_db);
+  db_ = std::move(opened_db);
   for (std::size_t index = 0; index < descriptors.size(); ++index) {
     if (descriptors[index].name == kRetrievalColumnFamily) {
       retrieval_column_family_ = column_family_handles_[index];
