@@ -757,6 +757,58 @@ void LogSegmentIdempotencyRestartTest() {
   }
 }
 
+void LegacyLineageBaselineMigrationTest() {
+  const auto store_path = TempStorePath();
+  constexpr naim::knowledge::KnowledgeSequence legacy_sequence = 25000000;
+  const std::string legacy_head_event =
+    R"({"event_id":"legacy-head","type":"legacy-import"})";
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+    repository.Open();
+    repository.PutRaw("meta:latest_event_sequence", std::to_string(legacy_sequence));
+    repository.PutRaw(
+      naim::knowledge_runtime::KnowledgeStoreKeys::EventKey(legacy_sequence),
+      legacy_head_event);
+  }
+
+  const auto started_at = std::chrono::steady_clock::now();
+  std::string imported_hash;
+  {
+    naim::knowledge_runtime::KnowledgeStore store(store_path);
+    store.Open();
+    const auto elapsed = std::chrono::steady_clock::now() - started_at;
+    Expect(elapsed < std::chrono::seconds(5),
+           "legacy lineage import should not scan the complete event range");
+    const auto status = store.Status("kv-legacy-import");
+    imported_hash = status.value("head_event_hash", std::string{});
+    Expect(status.value("latest_event_sequence", 0) == legacy_sequence,
+           "legacy lineage import should retain the latest sequence");
+    Expect(!imported_hash.empty(),
+           "legacy lineage import should create a cryptographic head baseline");
+    const auto baseline = status.value("lineage_baseline", nlohmann::json::object());
+    Expect(baseline.value("mode", std::string{}) == "imported-head" &&
+             baseline.value("event_sequence", 0) == legacy_sequence &&
+             baseline.value("verification_scope", std::string{}) == "head-event-only",
+           "legacy lineage status should disclose the imported-head verification scope");
+  }
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+    repository.Open();
+    Expect(repository.GetRaw("meta:lineage_verified_sequence") ==
+             std::optional<std::string>(std::to_string(legacy_sequence)),
+           "legacy lineage import should persist its checkpoint atomically");
+    Expect(!repository.GetRaw("meta:event_chain_hash:1").has_value(),
+           "legacy lineage import should not synthesize historical event hashes");
+  }
+  {
+    naim::knowledge_runtime::KnowledgeStore reopened(store_path);
+    reopened.Open();
+    Expect(reopened.Status("kv-legacy-reopen").value("head_event_hash", std::string{}) ==
+             imported_hash,
+           "legacy lineage baseline should remain stable after restart");
+  }
+}
+
 void LightweightIndexTest() {
   const auto store_path = TempStorePath();
   {
@@ -1036,6 +1088,7 @@ void RecalculatingUsageIndicesTest() {
 int knowledge_store_tests() {
   MainStoreTest();
   LogSegmentIdempotencyRestartTest();
+  LegacyLineageBaselineMigrationTest();
   LightweightIndexTest();
   PlaneScopedRetrievalTest();
   RecalculatingUsageIndicesTest();

@@ -124,6 +124,16 @@ nlohmann::json KnowledgeStore::Status(
   const auto effective_checkpoint = checkpoint_sequence > 0
       ? std::min(checkpoint_sequence, latest_sequence)
       : latest_sequence;
+  nlohmann::json lineage_baseline = nullptr;
+  if (const auto stored = repository_->GetRaw("meta:lineage_baseline");
+      stored.has_value()) {
+    lineage_baseline = nlohmann::json::parse(*stored, nullptr, false);
+    if (lineage_baseline.is_discarded()) {
+      lineage_baseline = nlohmann::json{
+        {"mode", "invalid-metadata"},
+      };
+    }
+  }
   return nlohmann::json{
                         {"service_id", service_id},
                         {"status", "ready"},
@@ -136,6 +146,7 @@ nlohmann::json KnowledgeStore::Status(
                         {"index_epoch", "idx_" + std::to_string(latest_sequence)},
                         {"latest_event_sequence", latest_sequence},
                         {"lineage_id", repository_->GetRaw("meta:lineage_id").value_or("")},
+                        {"lineage_baseline", lineage_baseline},
                         {"head_event_hash", EventChainHash(latest_sequence)},
                         {"checkpoint_sequence", effective_checkpoint},
                         {"checkpoint_event_hash", EventChainHash(effective_checkpoint)},
@@ -2932,6 +2943,26 @@ void KnowledgeStore::EnsureLineageMetadata() {
     if (latest_event.has_value() && !latest_hash.empty()) {
       verified = latest;
       previous = latest_hash;
+    } else if (latest_event.has_value()) {
+      const std::string baseline_hash = naim::ComputeSha256Hex(
+        "knowledge-lineage-imported-head-v1\n" + std::to_string(latest) + "\n" +
+        *latest_event);
+      const nlohmann::json baseline{
+        {"mode", "imported-head"},
+        {"event_sequence", latest},
+        {"event_hash", baseline_hash},
+        {"hash_algorithm", "sha256"},
+        {"verification_scope", "head-event-only"},
+        {"imported_at", UtcNow()},
+      };
+      rocksdb::WriteBatch baseline_batch;
+      baseline_batch.Put(
+        "meta:event_chain_hash:" + std::to_string(latest), baseline_hash);
+      baseline_batch.Put("meta:lineage_verified_sequence", std::to_string(latest));
+      baseline_batch.Put("meta:lineage_baseline", baseline.dump());
+      repository_->Write(baseline_batch, "import legacy knowledge lineage baseline");
+      verified = latest;
+      previous = baseline_hash;
     }
   }
   rocksdb::WriteBatch batch;
