@@ -2,6 +2,7 @@
 #include "knowledge/knowledge_store_keys.h"
 #include "knowledge/knowledge_text_processor.h"
 #include "knowledge/rocksdb_json_repository.h"
+#include "naim/security/crypto_utils.h"
 
 #include <algorithm>
 #include <chrono>
@@ -193,6 +194,16 @@ void MainStoreTest() {
   Expect(ingest.value("status", std::string{}) == "accepted", "source ingest should accept");
   Expect(!ingest.value("chunks", nlohmann::json::array()).empty(), "source ingest should chunk content");
   Expect(!ingest.value("claims", nlohmann::json::array()).empty(), "source ingest should extract claims");
+  const auto stored_source = store.ReadBlock(ingest.value("source_block_id", std::string{}));
+  const auto stored_source_payload =
+      stored_source.value("block", nlohmann::json::object())
+          .value("payload", nlohmann::json::object());
+  Expect(!stored_source_payload.contains("chunks") &&
+             !stored_source_payload.contains("claims") &&
+             !stored_source_payload.contains("relation_candidates") &&
+             stored_source_payload.value("chunk_count", 0) > 0 &&
+             stored_source_payload.value("claim_count", 0) > 0,
+         "source blocks should keep extraction counts without duplicate extracted content");
 
   const auto duplicate = store.IngestSource(nlohmann::json{
                                                            {"source_kind", "document"},
@@ -1418,6 +1429,70 @@ void RecalculatingUsageIndicesTest() {
 
 }
 
+void SourceIndexMaintenanceTest() {
+  const TempStoreDirectory temp_store;
+  const auto store_path = temp_store.StorePath();
+  const std::string source_key = "legacy-source-key";
+  const std::string source_hash = "legacy-content-hash";
+  const std::string source_ref = "doc://legacy-source";
+  const std::string block_id = "legacy-source-block";
+  const nlohmann::json source_record{
+    {"source_key", source_key},
+    {"source_kind", "document"},
+    {"source_ref", source_ref},
+    {"content_hash", source_hash},
+    {"block_id", block_id},
+    {"status", "accepted"},
+  };
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+    repository.Open();
+    repository.PutJson("sources:" + source_key, source_record);
+    repository.PutJson("source_hash:" + source_hash + ":" + source_key, source_record);
+    repository.PutJson(
+      "source_chunks:legacy-chunk",
+      nlohmann::json{{"source_key", source_key}, {"text", "duplicate chunk"}});
+    repository.PutJson(
+      "source_claims:legacy-claim",
+      nlohmann::json{{"source_key", source_key}, {"text", "duplicate claim"}});
+  }
+  {
+    naim::knowledge_runtime::KnowledgeStore store(store_path);
+    store.Open();
+    const auto sequence_before =
+      store.Status("source-maintenance").value("latest_event_sequence", 0ull);
+    const auto planned = store.Cleanup(nlohmann::json{{"apply", false}, {"limit", 10}});
+    Expect(planned.value("migrated_source_records", 0) == 1 &&
+               planned.value("removed_obsolete_chunks", 0) == 1 &&
+               planned.value("removed_obsolete_claims", 0) == 1 &&
+               store.Status("source-maintenance").value("latest_event_sequence", 0ull) ==
+                 sequence_before,
+           "source maintenance dry-run should report derived migration without lineage changes");
+    const auto applied = store.Cleanup(nlohmann::json{{"apply", true}, {"limit", 10}});
+    Expect(applied.value("migrated_source_records", 0) == 1 &&
+               applied.value("removed_obsolete_chunks", 0) == 1 &&
+               applied.value("removed_obsolete_claims", 0) == 1 &&
+               store.Status("source-maintenance").value("latest_event_sequence", 0ull) ==
+                 sequence_before,
+           "source maintenance should update only derived indexes");
+  }
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+    repository.Open();
+    Expect(repository.GetRaw("source_hash:" + source_hash + ":" + source_key) ==
+               std::optional<std::string>(source_key) &&
+               repository.GetRaw("source_by_block:" + block_id) ==
+                 std::optional<std::string>(source_key) &&
+               repository.GetRaw(
+                 "source_by_ref:" + naim::ComputeSha256Hex(source_ref) + ":" + source_key) ==
+                 std::optional<std::string>(source_key),
+           "source maintenance should create compact direct indexes");
+    Expect(repository.ScanRaw("source_chunks:").empty() &&
+               repository.ScanRaw("source_claims:").empty(),
+           "source maintenance should remove unused extracted-content copies");
+  }
+}
+
 }  // namespace
 
 int knowledge_store_tests() {
@@ -1428,6 +1503,7 @@ int knowledge_store_tests() {
   LightweightIndexTest();
   PlaneScopedRetrievalTest();
   RecalculatingUsageIndicesTest();
+  SourceIndexMaintenanceTest();
 
   return 0;
 }
