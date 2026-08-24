@@ -854,6 +854,39 @@ void MainStoreTest() {
              sequence_after_repair_plan == sequence_before_repair_plan,
          "repair dry-run should stay bounded and should not change canonical lineage");
 
+  for (int index = 1; index <= 2; ++index) {
+    store.WriteBlock(nlohmann::json{
+      {"block_id", "zz-markdown-page." + std::to_string(index)},
+      {"knowledge_id", "knowledge.zz-markdown-page." + std::to_string(index)},
+      {"title", "Bounded Markdown Page " + std::to_string(index)},
+      {"body", std::string(2048, static_cast<char>('a' + index))},
+      {"scope_ids", nlohmann::json::array({"scope.default"})},
+    });
+  }
+  const auto bounded_markdown = store.MarkdownExport(nlohmann::json{
+    {"scope_ids", nlohmann::json::array({"scope.default"})},
+    {"start_after", "blocks:zz-markdown-page.0"},
+    {"limit", 2},
+    {"max_output_bytes", 1024},
+  });
+  Expect(bounded_markdown.value("files", nlohmann::json::array()).size() == 1 &&
+             bounded_markdown.value("output_limit_reached", false) &&
+             bounded_markdown.value("output_bytes", std::size_t{0}) > 1024 &&
+             !bounded_markdown.value("complete", true) &&
+             bounded_markdown.value("next_cursor", std::string{}) ==
+               "blocks:zz-markdown-page.1",
+         "markdown export should stop before it exceeds the bounded response budget");
+  const auto continued_markdown = store.MarkdownExport(nlohmann::json{
+    {"scope_ids", nlohmann::json::array({"scope.default"})},
+    {"start_after", bounded_markdown.value("next_cursor", std::string{})},
+    {"limit", 2},
+    {"max_output_bytes", 1024},
+  });
+  Expect(continued_markdown.value("files", nlohmann::json::array()).size() == 1 &&
+             continued_markdown.value("next_cursor", std::string{}) ==
+               "blocks:zz-markdown-page.2",
+         "markdown export should resume from its continuation cursor");
+
   const auto markdown = store.MarkdownExport(nlohmann::json{
                                                             {"scope_ids", nlohmann::json::array({"scope.default"})},
                                                             });
