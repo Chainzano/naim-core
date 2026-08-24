@@ -1566,6 +1566,14 @@ void TermRangeRebuildTest() {
     naim::knowledge_runtime::KnowledgeStore store(store_path);
     store.Open();
     store.WriteBlock(nlohmann::json{
+      {"block_id", "term-range-excluded"},
+      {"knowledge_id", "knowledge.term-range-excluded"},
+      {"title", "Legacy Forbidden Telemetry Phrase"},
+      {"body", "This legacy exact record must not return to the text index."},
+      {"type", "legacy-exact"},
+      {"scope_ids", nlohmann::json::array({"scope.default"})},
+    });
+    store.WriteBlock(nlohmann::json{
       {"block_id", "term-range-retained"},
       {"knowledge_id", "knowledge.term-range-retained"},
       {"title", "Retained Range Search Marker"},
@@ -1575,15 +1583,24 @@ void TermRangeRebuildTest() {
     const auto repair = store.RunRepair(nlohmann::json{
       {"apply", true},
       {"full_rebuild", true},
+      {"tasks", nlohmann::json::array({"term_index"})},
+      {"excluded_text_index_types", nlohmann::json::array({"legacy-exact"})},
     });
-    Expect(repair.value("term_range_cleared", false),
-           "full repair should apply one range tombstone to the old term index");
+    Expect(repair.value("term_range_cleared", false) &&
+             repair.value("tasks", nlohmann::json::array()).size() == 1,
+           "term-only repair should apply one range tombstone without unrelated tasks");
     const auto search = store.Search(nlohmann::json{
       {"query", "retained range search marker"},
       {"scope_id", "scope.default"},
     });
     Expect(!search.value("results", nlohmann::json::array()).empty(),
            "range rebuild should restore permitted term entries");
+    const auto excluded_search = store.Search(nlohmann::json{
+      {"query", "legacy forbidden telemetry phrase"},
+      {"scope_id", "scope.default"},
+    });
+    Expect(excluded_search.value("results", nlohmann::json::array()).empty(),
+           "range rebuild should not restore configured legacy record types");
   }
   {
     naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);

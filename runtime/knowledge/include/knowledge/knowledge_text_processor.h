@@ -20,6 +20,10 @@ class KnowledgeTextProcessor final {
   static bool ShouldIndexTerms(const nlohmann::json& block);
   static std::vector<std::string> TermsForBlock(const nlohmann::json& block);
   static void IndexTerms(rocksdb::WriteBatch& batch, const nlohmann::json& block);
+  static void IndexTerms(
+      rocksdb::WriteBatch& batch,
+      const nlohmann::json& block,
+      const std::vector<std::string>& terms);
   static std::vector<nlohmann::json> ChunkSource(
       const std::string& source_key,
       const std::string& block_id,

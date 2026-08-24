@@ -2212,6 +2212,56 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
   constexpr std::size_t kPageSize = 1000;
   const auto max_findings = std::clamp<std::size_t>(
       payload.value("max_findings", std::size_t{1000}), 0, 10000);
+  const std::set<std::string> allowed_tasks{
+    "term_index",
+    "acl_index",
+    "relation_index",
+    "capsule_index",
+  };
+  std::set<std::string> repair_tasks = allowed_tasks;
+  if (payload.contains("tasks")) {
+    if (!payload.at("tasks").is_array() || payload.at("tasks").empty()) {
+      throw std::runtime_error("repair tasks must be a non-empty array");
+    }
+    repair_tasks.clear();
+    for (const auto& task : payload.at("tasks")) {
+      if (!task.is_string() || !allowed_tasks.contains(task.get<std::string>())) {
+        throw std::runtime_error("unsupported repair task");
+      }
+      repair_tasks.insert(task.get<std::string>());
+    }
+  }
+  const bool repair_terms = repair_tasks.contains("term_index");
+  const bool repair_acl = repair_tasks.contains("acl_index");
+  const bool repair_relations = repair_tasks.contains("relation_index");
+  const bool repair_capsules = repair_tasks.contains("capsule_index");
+  if (full_rebuild && !repair_terms) {
+    throw std::runtime_error("full_rebuild requires the term_index repair task");
+  }
+  std::set<std::string> excluded_text_index_types;
+  if (payload.contains("excluded_text_index_types")) {
+    if (!payload.at("excluded_text_index_types").is_array() ||
+        payload.at("excluded_text_index_types").size() > 256) {
+      throw std::runtime_error("excluded_text_index_types must contain at most 256 entries");
+    }
+    for (const auto& item : payload.at("excluded_text_index_types")) {
+      if (!item.is_string()) {
+        throw std::runtime_error("excluded text-index types must be strings");
+      }
+      const auto type = item.get<std::string>();
+      if (type.empty() || type.size() > 128 ||
+          std::ranges::any_of(type, [](unsigned char value) {
+            return value < 0x20 || value == 0x7f;
+          })) {
+        throw std::runtime_error("excluded text-index type is invalid");
+      }
+      excluded_text_index_types.insert(type);
+    }
+  }
+  if (!excluded_text_index_types.empty() && (!repair_terms || !full_rebuild)) {
+    throw std::runtime_error(
+      "excluded_text_index_types requires a full term_index rebuild");
+  }
   nlohmann::json findings = nlohmann::json::array();
   std::size_t finding_count = 0;
   const auto add_finding = [&](const std::string& severity,
@@ -2254,7 +2304,7 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
     }
   }
 
-  if (apply) {
+  if (apply && repair_acl) {
     // Older runtimes copied the complete canonical block into ACL values.
     // Rewrite those values in-place so repair also migrates legacy indexes to
     // the compact reference representation used by new writes.
@@ -2284,7 +2334,7 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
 
   std::size_t scanned_blocks = 0;
   std::string block_cursor;
-  while (true) {
+  while (repair_terms || repair_acl) {
     const auto blocks = repository_->ScanJsonPage("blocks:", block_cursor, kPageSize);
     if (blocks.empty()) {
       break;
@@ -2298,34 +2348,42 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
       if (block_id.empty()) {
         continue;
       }
-      const auto terms = KnowledgeTextProcessor::TermsForBlock(block);
-      const bool should_index = KnowledgeTextProcessor::ShouldIndexTerms(block);
-      bool has_any_term = !should_index || terms.empty();
-      if (!full_rebuild && should_index) {
-        for (const auto& term : terms) {
-          if (repository_->GetRaw("terms:" + term + ":" + block_id).has_value()) {
-            has_any_term = true;
-            break;
+      if (repair_terms) {
+        const bool should_index =
+          KnowledgeTextProcessor::ShouldIndexTerms(block) &&
+          !excluded_text_index_types.contains(block.value("type", std::string("note")));
+        const auto terms = should_index
+          ? KnowledgeTextProcessor::TermsForBlock(block)
+          : std::vector<std::string>{};
+        bool has_any_term = !should_index || terms.empty();
+        if (!full_rebuild && should_index) {
+          for (const auto& term : terms) {
+            if (repository_->GetRaw("terms:" + term + ":" + block_id).has_value()) {
+              has_any_term = true;
+              break;
+            }
+          }
+        }
+        if (should_index && (full_rebuild || !has_any_term)) {
+          add_finding("warning", "stale_text_index", block_id, "",
+                      apply ? "applied" : "queued");
+          if (apply) {
+            KnowledgeTextProcessor::IndexTerms(batch, block, terms);
           }
         }
       }
-      if (should_index && (full_rebuild || !has_any_term)) {
-        add_finding("warning", "stale_text_index", block_id, "",
-                    apply ? "applied" : "queued");
-        if (apply) {
-          KnowledgeTextProcessor::IndexTerms(batch, block);
-        }
-      }
-      for (const auto& scope_id : block.value("scope_ids", nlohmann::json::array())) {
-        if (!scope_id.is_string()) {
-          continue;
-        }
-        const std::string acl_key = "acl:" + scope_id.get<std::string>() + ":" + block_id;
-        if (!repository_->GetJson(acl_key).has_value()) {
-          add_finding("error", "acl_index_missing", block_id, "",
-                      apply ? "applied" : "queued");
-          if (apply) {
-            batch.Put(acl_key, nlohmann::json{{"block_id", block_id}}.dump());
+      if (repair_acl) {
+        for (const auto& scope_id : block.value("scope_ids", nlohmann::json::array())) {
+          if (!scope_id.is_string()) {
+            continue;
+          }
+          const std::string acl_key = "acl:" + scope_id.get<std::string>() + ":" + block_id;
+          if (!repository_->GetJson(acl_key).has_value()) {
+            add_finding("error", "acl_index_missing", block_id, "",
+                        apply ? "applied" : "queued");
+            if (apply) {
+              batch.Put(acl_key, nlohmann::json{{"block_id", block_id}}.dump());
+            }
           }
         }
       }
@@ -2339,7 +2397,7 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
 
   std::size_t scanned_relations = 0;
   std::string relation_cursor;
-  while (true) {
+  while (repair_relations) {
     const auto relations = repository_->ScanJsonPage("edges_out:", relation_cursor, kPageSize);
     if (relations.empty()) {
       break;
@@ -2381,7 +2439,7 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
 
   std::size_t scanned_capsules = 0;
   std::string capsule_cursor;
-  while (true) {
+  while (repair_capsules) {
     const auto capsules = repository_->ScanJsonPage("capsules:", capsule_cursor, kPageSize);
     if (capsules.empty()) {
       break;
@@ -2425,6 +2483,8 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
                               {"findings_truncated", finding_count > findings.size()},
                               {"term_cleanup_strategy", term_cleanup_strategy},
                               {"term_range_cleared", term_range_cleared},
+                              {"tasks", repair_tasks},
+                              {"excluded_text_index_types", excluded_text_index_types},
                               {"scanned_blocks", scanned_blocks},
                               {"scanned_relations", scanned_relations},
                               {"scanned_capsules", scanned_capsules},
@@ -2447,6 +2507,8 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
                         {"findings_truncated", finding_count > findings.size()},
                         {"term_cleanup_strategy", term_cleanup_strategy},
                         {"term_range_cleared", term_range_cleared},
+                        {"tasks", repair_tasks},
+                        {"excluded_text_index_types", excluded_text_index_types},
                         {"scanned_blocks", scanned_blocks},
                         {"scanned_relations", scanned_relations},
                         {"scanned_capsules", scanned_capsules},

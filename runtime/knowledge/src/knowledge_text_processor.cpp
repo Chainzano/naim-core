@@ -40,12 +40,19 @@ void KnowledgeTextProcessor::IndexTerms(
   if (!ShouldIndexTerms(block)) {
     return;
   }
+  IndexTerms(batch, block, TermsForBlock(block));
+}
+
+void KnowledgeTextProcessor::IndexTerms(
+    rocksdb::WriteBatch& batch,
+    const nlohmann::json& block,
+    const std::vector<std::string>& terms) {
   const std::string block_id = block.value("block_id", std::string{});
   if (block_id.empty()) {
     return;
   }
   const auto reference = nlohmann::json{{"block_id", block_id}}.dump();
-  for (const auto& term : TermsForBlock(block)) {
+  for (const auto& term : terms) {
     batch.Put("terms:" + term + ":" + block_id, reference);
   }
 }
