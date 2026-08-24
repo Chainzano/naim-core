@@ -20,16 +20,20 @@ namespace {
 constexpr const char* kRetrievalColumnFamily = "retrieval_v2";
 constexpr std::size_t kRetrievalPrefixLength = 134;
 
-int ReadMaxOpenFiles() {
-  const char* raw_value = std::getenv("NAIM_KNOWLEDGE_ROCKSDB_MAX_OPEN_FILES");
+int ReadBoundedInt(
+    const char* name,
+    int fallback,
+    int minimum,
+    int maximum) {
+  const char* raw_value = std::getenv(name);
   if (raw_value == nullptr || std::string(raw_value).empty()) {
-    return 1024;
+    return fallback;
   }
   try {
     const int value = std::stoi(raw_value);
-    return value > 0 ? value : 1024;
+    return std::clamp(value, minimum, maximum);
   } catch (...) {
-    return 1024;
+    return fallback;
   }
 }
 
@@ -53,11 +57,26 @@ void RocksDbJsonRepository::Open() {
   rocksdb::Options options;
   options.create_if_missing = true;
   options.create_missing_column_families = true;
-  options.max_open_files = ReadMaxOpenFiles();
-  options.IncreaseParallelism();
-  options.OptimizeLevelStyleCompaction();
+  options.max_open_files = ReadBoundedInt(
+      "NAIM_KNOWLEDGE_ROCKSDB_MAX_OPEN_FILES", 256, 64, 4096);
+  options.max_background_jobs = ReadBoundedInt(
+      "NAIM_KNOWLEDGE_ROCKSDB_BACKGROUND_JOBS", 2, 1, 16);
+  configured_write_buffer_bytes_ = static_cast<std::uint64_t>(ReadBoundedInt(
+      "NAIM_KNOWLEDGE_ROCKSDB_WRITE_BUFFER_MB", 16, 4, 256)) * 1024U * 1024U;
+  options.write_buffer_size = configured_write_buffer_bytes_;
+  options.max_write_buffer_number = 2;
+  options.min_write_buffer_number_to_merge = 1;
+  configured_wal_limit_bytes_ = static_cast<std::uint64_t>(ReadBoundedInt(
+      "NAIM_KNOWLEDGE_ROCKSDB_MAX_WAL_MB", 128, 32, 4096)) * 1024U * 1024U;
+  options.max_total_wal_size = configured_wal_limit_bytes_;
+  options.keep_log_file_num = 5;
+  options.max_log_file_size = 10U * 1024U * 1024U;
+  options.log_file_time_to_roll = 24U * 60U * 60U;
+  options.level_compaction_dynamic_level_bytes = true;
   rocksdb::BlockBasedTableOptions table_options;
-  table_options.block_cache = rocksdb::NewLRUCache(256U * 1024U * 1024U);
+  configured_block_cache_bytes_ = static_cast<std::uint64_t>(ReadBoundedInt(
+      "NAIM_KNOWLEDGE_ROCKSDB_BLOCK_CACHE_MB", 64, 8, 2048)) * 1024U * 1024U;
+  table_options.block_cache = rocksdb::NewLRUCache(configured_block_cache_bytes_);
   table_options.filter_policy.reset(rocksdb::NewBloomFilterPolicy(10, false));
   table_options.cache_index_and_filter_blocks = true;
   table_options.pin_l0_filter_and_index_blocks_in_cache = true;
@@ -103,6 +122,27 @@ void RocksDbJsonRepository::Open() {
   if (retrieval_column_family_ == nullptr) {
     throw std::runtime_error("open rocksdb knowledge store: retrieval column family is missing");
   }
+}
+
+nlohmann::json RocksDbJsonRepository::StorageMetrics() const {
+  nlohmann::json metrics = nlohmann::json::object();
+  const auto append_property = [&](const char* property, const char* output_name) {
+    std::uint64_t value = 0;
+    metrics[output_name] = db_->GetAggregatedIntProperty(property, &value) ? value : 0;
+  };
+  append_property("rocksdb.estimate-live-data-size", "estimated_live_data_bytes");
+  append_property("rocksdb.total-sst-files-size", "total_sst_bytes");
+  append_property("rocksdb.live-sst-files-size", "live_sst_bytes");
+  append_property("rocksdb.size-all-mem-tables", "memtable_bytes");
+  append_property("rocksdb.estimate-table-readers-mem", "table_reader_bytes");
+  append_property("rocksdb.block-cache-usage", "block_cache_usage_bytes");
+  append_property("rocksdb.block-cache-capacity", "block_cache_capacity_bytes");
+  append_property("rocksdb.num-live-versions", "live_versions");
+  append_property("rocksdb.estimate-num-keys", "estimated_key_count");
+  metrics["configured_block_cache_bytes"] = configured_block_cache_bytes_;
+  metrics["configured_write_buffer_bytes"] = configured_write_buffer_bytes_;
+  metrics["configured_wal_limit_bytes"] = configured_wal_limit_bytes_;
+  return metrics;
 }
 
 std::optional<std::string> RocksDbJsonRepository::GetRaw(const std::string& key) const {
@@ -212,6 +252,7 @@ std::vector<std::pair<std::string, std::string>> RocksDbJsonRepository::ScanRaw(
     const std::string& prefix) const {
   std::vector<std::pair<std::string, std::string>> rows;
   rocksdb::ReadOptions options;
+  options.fill_cache = false;
   std::unique_ptr<rocksdb::Iterator> iterator(db_->NewIterator(options));
   for (iterator->Seek(prefix); iterator->Valid(); iterator->Next()) {
     const std::string key = iterator->key().ToString();
@@ -227,9 +268,19 @@ std::vector<std::pair<std::string, std::string>> RocksDbJsonRepository::ScanRaw(
 std::vector<std::pair<std::string, nlohmann::json>> RocksDbJsonRepository::ScanJson(
     const std::string& prefix) const {
   std::vector<std::pair<std::string, nlohmann::json>> rows;
-  for (const auto& [key, value] : ScanRaw(prefix)) {
-    rows.emplace_back(key, ParseJsonOr(value, nlohmann::json::object()));
+  rocksdb::ReadOptions options;
+  options.fill_cache = false;
+  std::unique_ptr<rocksdb::Iterator> iterator(db_->NewIterator(options));
+  for (iterator->Seek(prefix); iterator->Valid(); iterator->Next()) {
+    const std::string key = iterator->key().ToString();
+    if (!HasPrefix(key, prefix)) {
+      break;
+    }
+    rows.emplace_back(
+        key,
+        ParseJsonOr(iterator->value().ToString(), nlohmann::json::object()));
   }
+  CheckStatus(iterator->status(), "rocksdb JSON scan " + prefix);
   return rows;
 }
 
