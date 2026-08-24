@@ -303,6 +303,7 @@ nlohmann::json KnowledgeStore::WriteLogSegments(const nlohmann::json& payload) {
       {"knowledge_id", block_id},
       {"version_id", "v1"},
       {"type", "sentinel-log-segment"},
+      {"text_index_mode", "none"},
       {"title", "Sentinel log segment " + segment_id},
       {"body", "Sentinel log segment from " + watcher_id + " source " + source},
       {"payload", segment},
