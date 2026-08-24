@@ -351,6 +351,62 @@ int hostd_bootstrap_model_support_factory_tests() {
   }
 
   {
+    const fs::path shared_root = temp_root / "shared-reference-prune";
+    const fs::path artifact_root = shared_root / "models" / "vllm";
+    fs::create_directories(artifact_root / "old-model");
+    fs::create_directories(artifact_root / "incomplete-model.partdir");
+    std::ofstream(artifact_root / "old-model" / "weights.bin") << "old";
+    std::ofstream(artifact_root / "incomplete-model.partdir" / "weights.part") << "partial";
+
+    auto state = BuildBootstrapState(shared_root.string(), source_model_path.string());
+    state.inference.runtime_engine = "vllm";
+    auto support = factory.Create();
+    support.BootstrapPlaneModelIfNeeded(state, "node-a", nullptr, std::nullopt);
+
+    Expect(
+      fs::is_empty(artifact_root),
+      "external reference mode should remove unused plane-owned model artifacts");
+  }
+
+  {
+    const fs::path shared_root = temp_root / "shared-reference-local";
+    const fs::path artifact_root = shared_root / "models" / "vllm";
+    const fs::path local_reference = artifact_root / "current-model";
+    fs::create_directories(local_reference);
+    fs::create_directories(artifact_root / "old-model");
+    std::ofstream(local_reference / "config.json") << "{}";
+    std::ofstream(artifact_root / "old-model" / "weights.bin") << "old";
+
+    auto state = BuildBootstrapState(shared_root.string(), local_reference.string());
+    state.inference.runtime_engine = "vllm";
+    auto support = factory.Create();
+    support.BootstrapPlaneModelIfNeeded(state, "node-a", nullptr, std::nullopt);
+
+    Expect(
+      fs::exists(local_reference / "config.json"),
+      "reference mode should preserve a referenced model inside the shared disk");
+    Expect(
+      !fs::exists(artifact_root / "old-model"),
+      "reference mode should remove only unused sibling artifacts");
+  }
+
+  {
+    const fs::path shared_root = temp_root / "shared-reference-root";
+    const fs::path artifact_root = shared_root / "models" / "vllm";
+    fs::create_directories(artifact_root);
+    std::ofstream(artifact_root / "config.json") << "{}";
+
+    auto state = BuildBootstrapState(shared_root.string(), artifact_root.string());
+    state.inference.runtime_engine = "vllm";
+    auto support = factory.Create();
+    support.BootstrapPlaneModelIfNeeded(state, "node-a", nullptr, std::nullopt);
+
+    Expect(
+      fs::exists(artifact_root / "config.json"),
+      "reference mode should preserve an artifact-root model");
+  }
+
+  {
     fs::create_directories(temp_root / "shared-remote");
     auto state = BuildBootstrapState(
       (temp_root / "shared-remote").string(),
@@ -546,6 +602,7 @@ int hostd_bootstrap_model_support_factory_tests() {
   fs::remove_all(temp_root, cleanup_error);
 
   std::cout << "ok: hostd-bootstrap-model-support-factory-reference-mode\n";
+  std::cout << "ok: hostd-bootstrap-model-support-factory-reference-prune\n";
   std::cout << "ok: hostd-bootstrap-model-support-factory-controller-relay\n";
   std::cout << "ok: hostd-bootstrap-model-support-factory-controller-relay-multipart\n";
   std::cout << "ok: hostd-bootstrap-model-support-factory-controller-relay-directory\n";

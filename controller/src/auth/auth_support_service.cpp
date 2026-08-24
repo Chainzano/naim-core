@@ -24,6 +24,29 @@ namespace {
 
 constexpr int kBrowserSessionLifetimeSeconds = 12 * 60 * 60;
 constexpr int kSshSessionLifetimeSeconds = 60 * 60;
+constexpr std::size_t kMaxPendingAuthFlows = 1024;
+
+template <typename PendingMap, typename PendingValue>
+void InsertBoundedPendingFlow(
+    PendingMap* values,
+    const std::string& key,
+    const PendingValue& value) {
+  if (values->find(key) == values->end() && values->size() >= kMaxPendingAuthFlows) {
+    const auto earliest = std::min_element(
+        values->begin(),
+        values->end(),
+        [](const auto& left, const auto& right) {
+          if (left.second.expires_at != right.second.expires_at) {
+            return left.second.expires_at < right.second.expires_at;
+          }
+          return left.first < right.first;
+        });
+    if (earliest != values->end()) {
+      values->erase(earliest);
+    }
+  }
+  values->insert_or_assign(key, value);
+}
 
 std::string TrimCopy(const std::string &value) {
   const auto begin = value.find_first_not_of(" \t\r\n");
@@ -533,7 +556,7 @@ AuthSupportService::LoadPendingWebAuthnFlow(const std::string &flow_id) const {
 void AuthSupportService::SavePendingWebAuthnFlow(
     const PendingWebAuthnFlow &flow) const {
   std::lock_guard<std::mutex> lock(pending_webauthn_mutex_);
-  pending_webauthn_flows_[flow.flow_id] = flow;
+  InsertBoundedPendingFlow(&pending_webauthn_flows_, flow.flow_id, flow);
 }
 
 void AuthSupportService::ErasePendingWebAuthnFlow(
@@ -555,7 +578,8 @@ std::optional<PendingSshChallenge> AuthSupportService::LoadPendingSshChallenge(
 void AuthSupportService::SavePendingSshChallenge(
     const PendingSshChallenge &challenge) const {
   std::lock_guard<std::mutex> lock(pending_ssh_mutex_);
-  pending_ssh_challenges_[challenge.challenge_id] = challenge;
+  InsertBoundedPendingFlow(
+      &pending_ssh_challenges_, challenge.challenge_id, challenge);
 }
 
 void AuthSupportService::ErasePendingSshChallenge(

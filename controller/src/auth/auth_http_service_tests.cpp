@@ -809,6 +809,31 @@ void TestInstallationGrantExchangeIsBoundEncryptedAndAudited() {
   std::cout << "ok: installation-grant-encrypted-lifecycle" << '\n';
 }
 
+void TestPendingAuthFlowCapacityIsBounded() {
+  AuthSupportService support;
+  for (int index = 0; index < 1025; ++index) {
+    PendingWebAuthnFlow flow;
+    flow.flow_id = "web-flow-" + std::to_string(index);
+    flow.expires_at = index == 0 ? "2000-01-01 00:00:00" : "2099-01-01 00:00:00";
+    support.SavePendingWebAuthnFlow(flow);
+
+    PendingSshChallenge challenge;
+    challenge.challenge_id = "ssh-flow-" + std::to_string(index);
+    challenge.expires_at = flow.expires_at;
+    support.SavePendingSshChallenge(challenge);
+  }
+
+  Expect(
+      !support.LoadPendingWebAuthnFlow("web-flow-0").has_value() &&
+          support.LoadPendingWebAuthnFlow("web-flow-1024").has_value(),
+      "pending WebAuthn flows should evict the earliest expiry at capacity");
+  Expect(
+      !support.LoadPendingSshChallenge("ssh-flow-0").has_value() &&
+          support.LoadPendingSshChallenge("ssh-flow-1024").has_value(),
+      "pending SSH challenges should evict the earliest expiry at capacity");
+  std::cout << "ok: bounded-pending-auth-flows" << '\n';
+}
+
 } // namespace
 
 int auth_http_service_tests() {
@@ -817,6 +842,7 @@ int auth_http_service_tests() {
   TestPlaneServiceSessionIsScopedAndAccepted();
   TestServiceAccountsAreHashedScopedAndRotatable();
   TestInstallationGrantExchangeIsBoundEncryptedAndAudited();
+  TestPendingAuthFlowCapacityIsBounded();
   std::cout << "auth_http_service_tests passed" << '\n';
   return 0;
 }

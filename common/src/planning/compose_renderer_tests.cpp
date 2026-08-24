@@ -16,9 +16,41 @@ void Expect(bool condition, const std::string& message) {
   }
 }
 
+std::size_t CountOccurrences(const std::string& text, const std::string& pattern) {
+  std::size_t count = 0;
+  std::size_t position = 0;
+  while ((position = text.find(pattern, position)) != std::string::npos) {
+    ++count;
+    position += pattern.size();
+  }
+  return count;
+}
+
 }  // namespace
 
 int compose_renderer_tests() {
+  const auto syslog = naim::ResolveContainerLoggingConfig(
+    {{"NAIM_CONTAINER_LOG_DRIVER", "syslog"},
+     {"NAIM_CONTAINER_LOG_MAX_SIZE", "1m"}});
+  const std::string syslog_yaml = naim::RenderContainerLoggingYaml(syslog, "    ");
+  Expect(
+    syslog_yaml.find("driver: \"syslog\"") != std::string::npos &&
+      syslog_yaml.find("max-size") == std::string::npos,
+    "non-file logging drivers should not receive file rotation options");
+  Expect(
+    naim::RenderContainerLoggingYaml(
+      naim::ResolveContainerLoggingConfig({{"NAIM_CONTAINER_LOG_DRIVER", "inherit"}}),
+      "    ")
+      .empty(),
+    "an explicit inherit driver should disable the generated logging block");
+  const std::string disabled_logging_yaml = naim::RenderContainerLoggingYaml(
+    naim::ResolveContainerLoggingConfig({{"NAIM_CONTAINER_LOG_DRIVER", "none"}}),
+    "    ");
+  Expect(
+    disabled_logging_yaml.find("driver: \"none\"") != std::string::npos &&
+      disabled_logging_yaml.find("options:") == std::string::npos,
+    "the Docker none driver should disable container output without file options");
+
   naim::NodeComposePlan plan;
   plan.plane_name = "plane-a";
   plan.node_name = "local-hostd";
@@ -87,6 +119,9 @@ int compose_renderer_tests() {
   plan.services.push_back(std::move(browsing_service));
 
   const std::string yaml_with_infer = naim::RenderComposeYaml(plan);
+  Expect(
+    CountOccurrences(yaml_with_infer, "logging:\n      driver: \"local\"\n") == 3,
+    "compose renderer should bound logs for every service by default");
   Expect(
     yaml_with_infer.find(
       R"(command: ["/runtime/bin/naim-inferctl", "container-boot", "--backend", "llama-rpc-head"])") !=

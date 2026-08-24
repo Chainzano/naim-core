@@ -799,12 +799,85 @@ bool HostdBootstrapModelSupport::TryUseReferenceBootstrapModel(
       72,
       state.plane_name,
       node_name);
+  PruneUnusedSharedBootstrapArtifactsForReference(
+      state,
+      node_name,
+      *bootstrap_model.local_path);
   active_model_support_.WriteBootstrapActiveModel(
       state,
       node_name,
       *bootstrap_model.local_path,
       *bootstrap_model.local_path);
   return true;
+}
+
+void HostdBootstrapModelSupport::PruneUnusedSharedBootstrapArtifactsForReference(
+    const naim::DesiredState& state,
+    const std::string& node_name,
+    const std::string& reference_path) const {
+  const auto artifacts = artifact_support_.BuildArtifacts(state, node_name);
+  if (artifacts.empty()) {
+    return;
+  }
+
+  const fs::path artifact_root = fs::path(artifacts.front().target_host_path).parent_path();
+  const auto& shared_disk = artifact_support_.RequirePlaneSharedDiskForNode(state, node_name);
+  std::error_code error;
+  const fs::path normalized_shared_root =
+      fs::weakly_canonical(fs::path(shared_disk.host_path), error);
+  if (error) {
+    throw std::runtime_error(
+        "failed to resolve the plane shared disk: " + error.message());
+  }
+  const fs::path normalized_artifact_root = fs::weakly_canonical(artifact_root, error);
+  if (error) {
+    throw std::runtime_error(
+        "failed to resolve the plane bootstrap artifact root: " + error.message());
+  }
+  const fs::path relative_root = normalized_artifact_root.lexically_relative(normalized_shared_root);
+  if (relative_root.empty() || relative_root == "." || relative_root.is_absolute() ||
+      *relative_root.begin() == "..") {
+    throw std::runtime_error(
+        "bootstrap model artifact root is outside the plane shared disk: " +
+        normalized_artifact_root.string());
+  }
+
+  if (!fs::exists(normalized_artifact_root, error)) {
+    if (error) {
+      throw std::runtime_error(
+          "failed to inspect plane bootstrap artifact root: " + error.message());
+    }
+    return;
+  }
+
+  const fs::path normalized_reference = fs::weakly_canonical(fs::path(reference_path), error);
+  if (error) {
+    throw std::runtime_error(
+        "failed to resolve the bootstrap model reference: " + error.message());
+  }
+  if (normalized_reference == normalized_artifact_root) {
+    return;
+  }
+  for (const auto& entry : fs::directory_iterator(normalized_artifact_root)) {
+    const fs::path entry_path = fs::weakly_canonical(entry.path(), error);
+    if (error) {
+      throw std::runtime_error(
+          "failed to resolve a plane bootstrap artifact: " + error.message());
+    }
+    const fs::path reference_relative = normalized_reference.lexically_relative(entry_path);
+    const bool entry_owns_reference =
+        !reference_relative.empty() && !reference_relative.is_absolute() &&
+        *reference_relative.begin() != "..";
+    if (entry_owns_reference) {
+      continue;
+    }
+    fs::remove_all(entry_path, error);
+    if (error) {
+      throw std::runtime_error(
+          "failed to remove unused plane bootstrap artifact '" + entry_path.string() +
+          "': " + error.message());
+    }
+  }
 }
 
 bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(

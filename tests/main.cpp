@@ -1,4 +1,7 @@
+#include <chrono>
+#include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <string>
@@ -91,10 +94,49 @@ int infer_readiness_policy_tests();
 int knowledge_store_tests();
 int bounded_http_socket_tests();
 
+namespace {
+
+void SetTestTemporaryRoot(const std::filesystem::path& path) {
+#if defined(_WIN32)
+  if (_putenv_s("TEMP", path.string().c_str()) != 0 ||
+      _putenv_s("TMP", path.string().c_str()) != 0) {
+    throw std::runtime_error("failed to set the native test temporary root");
+  }
+#else
+  if (::setenv("TMPDIR", path.string().c_str(), 1) != 0) {
+    throw std::runtime_error("failed to set the native test temporary root");
+  }
+#endif
+}
+
+class ScopedTestTemporaryRoot final {
+ public:
+  ScopedTestTemporaryRoot() {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    path_ = std::filesystem::temp_directory_path() /
+            ("naim-native-tests-" + std::to_string(stamp));
+    std::filesystem::create_directories(path_);
+    SetTestTemporaryRoot(path_);
+  }
+
+  ~ScopedTestTemporaryRoot() {
+    std::error_code error;
+    std::filesystem::remove_all(path_, error);
+  }
+
+  ScopedTestTemporaryRoot(const ScopedTestTemporaryRoot&) = delete;
+  ScopedTestTemporaryRoot& operator=(const ScopedTestTemporaryRoot&) = delete;
+
+ private:
+  std::filesystem::path path_;
+};
+
+}  // namespace
+
 int main(int argc, char** argv) {
 
-
   try {
+    const ScopedTestTemporaryRoot temporary_root;
     const std::map<std::string, int (*)()> named_tests = {
         {"auth_http_service_tests", auth_http_service_tests},
         {"controller_listener_policy_tests", controller_listener_policy_tests},

@@ -50,6 +50,10 @@ class HostdBootstrapModelSupport final {
       const naim::BootstrapModelSpec& bootstrap_model,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const;
+  void PruneUnusedSharedBootstrapArtifactsForReference(
+      const naim::DesiredState& state,
+      const std::string& node_name,
+      const std::string& reference_path) const;
   bool TryAcquireControllerRelayedBootstrapModel(
       const naim::DesiredState& state,
       const std::string& node_name,
