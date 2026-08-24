@@ -2259,9 +2259,35 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
       excluded_text_index_types.insert(type);
     }
   }
-  if (!excluded_text_index_types.empty() && (!repair_terms || !full_rebuild)) {
+  std::set<std::string> excluded_block_id_prefixes;
+  if (payload.contains("excluded_block_id_prefixes")) {
+    if (!payload.at("excluded_block_id_prefixes").is_array() ||
+        payload.at("excluded_block_id_prefixes").size() > 256) {
+      throw std::runtime_error("excluded_block_id_prefixes must contain at most 256 entries");
+    }
+    for (const auto& item : payload.at("excluded_block_id_prefixes")) {
+      if (!item.is_string()) {
+        throw std::runtime_error("excluded block-id prefixes must be strings");
+      }
+      const auto prefix = item.get<std::string>();
+      if (prefix.empty() || prefix.size() > 512 ||
+          std::ranges::any_of(prefix, [](unsigned char value) {
+            return value < 0x20 || value == 0x7f || value == 0xff;
+          })) {
+        throw std::runtime_error("excluded block-id prefix is invalid");
+      }
+      excluded_block_id_prefixes.insert(prefix);
+    }
+  }
+  if ((!excluded_text_index_types.empty() || !excluded_block_id_prefixes.empty()) &&
+      (!repair_terms || !full_rebuild)) {
     throw std::runtime_error(
-      "excluded_text_index_types requires a full term_index rebuild");
+      "term-index exclusions require a full term_index rebuild");
+  }
+  std::vector<std::string> excluded_block_storage_prefixes;
+  excluded_block_storage_prefixes.reserve(excluded_block_id_prefixes.size());
+  for (const auto& prefix : excluded_block_id_prefixes) {
+    excluded_block_storage_prefixes.push_back("blocks:" + prefix);
   }
   nlohmann::json findings = nlohmann::json::array();
   std::size_t finding_count = 0;
@@ -2341,7 +2367,15 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
       break;
     }
     scanned_blocks += blocks.size();
+    std::string excluded_range_cursor;
     for (const auto& [key, block] : blocks) {
+      const auto excluded_prefix = std::ranges::find_if(
+        excluded_block_storage_prefixes,
+        [&](const std::string& prefix) { return key.starts_with(prefix); });
+      if (excluded_prefix != excluded_block_storage_prefixes.end()) {
+        excluded_range_cursor = *excluded_prefix + static_cast<char>(0xff);
+        break;
+      }
       if (IsDeletedRecord(block)) {
         continue;
       }
@@ -2390,8 +2424,10 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
       }
     }
     flush_batch("repair block index page");
-    block_cursor = blocks.back().first;
-    if (blocks.size() < kPageSize) {
+    block_cursor = excluded_range_cursor.empty()
+      ? blocks.back().first
+      : excluded_range_cursor;
+    if (excluded_range_cursor.empty() && blocks.size() < kPageSize) {
       break;
     }
   }
@@ -2486,6 +2522,7 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
                               {"term_range_cleared", term_range_cleared},
                               {"tasks", repair_tasks},
                               {"excluded_text_index_types", excluded_text_index_types},
+                              {"excluded_block_id_prefixes", excluded_block_id_prefixes},
                               {"scanned_blocks", scanned_blocks},
                               {"scanned_relations", scanned_relations},
                               {"scanned_capsules", scanned_capsules},
@@ -2510,6 +2547,7 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
                         {"term_range_cleared", term_range_cleared},
                         {"tasks", repair_tasks},
                         {"excluded_text_index_types", excluded_text_index_types},
+                        {"excluded_block_id_prefixes", excluded_block_id_prefixes},
                         {"scanned_blocks", scanned_blocks},
                         {"scanned_relations", scanned_relations},
                         {"scanned_capsules", scanned_capsules},

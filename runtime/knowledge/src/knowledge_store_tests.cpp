@@ -1565,6 +1565,22 @@ void TermRangeRebuildTest() {
         "terms:legacy-range:" + std::to_string(index),
         nlohmann::json{{"block_id", "missing-" + std::to_string(index)}}.dump());
     }
+    for (int index = 0; index < 2500; ++index) {
+      const auto block_id = "legacy-raw." + std::to_string(index);
+      const auto reference = nlohmann::json{{"block_id", block_id}}.dump();
+      batch.Put(
+        "blocks:" + block_id,
+        nlohmann::json{
+          {"block_id", block_id},
+          {"knowledge_id", "knowledge." + block_id},
+          {"title", "Legacy bulk exact record"},
+          {"body", "legacybulktermmarker"},
+          {"type", "bulk-exact"},
+          {"text_index_mode", "full"},
+          {"scope_ids", nlohmann::json::array({"scope.default"})},
+        }.dump());
+      batch.Put("terms:legacybulktermmarker:" + block_id, reference);
+    }
     repository.Write(batch, "prepare legacy term range test");
   }
   {
@@ -1590,10 +1606,12 @@ void TermRangeRebuildTest() {
       {"full_rebuild", true},
       {"tasks", nlohmann::json::array({"term_index"})},
       {"excluded_text_index_types", nlohmann::json::array({"legacy-exact"})},
+      {"excluded_block_id_prefixes", nlohmann::json::array({"legacy-raw."})},
     });
     Expect(repair.value("term_range_cleared", false) &&
-             repair.value("tasks", nlohmann::json::array()).size() == 1,
-           "term-only repair should apply one range tombstone without unrelated tasks");
+             repair.value("tasks", nlohmann::json::array()).size() == 1 &&
+             repair.value("scanned_blocks", std::size_t{0}) < 1100,
+           "term-only repair should skip configured block ranges without unrelated tasks");
     const auto search = store.Search(nlohmann::json{
       {"query", "retained range search marker"},
       {"scope_id", "scope.default"},
@@ -1606,6 +1624,12 @@ void TermRangeRebuildTest() {
     });
     Expect(excluded_search.value("results", nlohmann::json::array()).empty(),
            "range rebuild should not restore configured legacy record types");
+    const auto excluded_prefix_search = store.Search(nlohmann::json{
+      {"query", "legacybulktermmarker"},
+      {"scope_id", "scope.default"},
+    });
+    Expect(excluded_prefix_search.value("results", nlohmann::json::array()).empty(),
+           "range rebuild should not restore configured legacy block ranges");
   }
   {
     naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
