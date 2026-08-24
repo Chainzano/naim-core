@@ -28,6 +28,7 @@ public:
   void Open();
   nlohmann::json Status(const std::string& service_id,
                         naim::knowledge::KnowledgeSequence checkpoint_sequence = 0) const;
+  nlohmann::json CompactStorage();
   nlohmann::json WriteBlock(const nlohmann::json& payload);
   nlohmann::json WriteLogSegments(const nlohmann::json& payload);
   nlohmann::json ReadBlock(const std::string& block_id) const;

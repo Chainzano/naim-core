@@ -19,6 +19,9 @@ namespace {
 
 constexpr const char* kRetrievalColumnFamily = "retrieval_v2";
 constexpr std::size_t kRetrievalPrefixLength = 134;
+constexpr const char* kStorageCompressionProfileKey =
+    "meta:storage_compression_profile";
+constexpr const char* kStorageCompressionProfile = "lz4-zstd1-v1";
 
 int ReadBoundedInt(
     const char* name,
@@ -73,6 +76,10 @@ void RocksDbJsonRepository::Open() {
   options.max_log_file_size = 10U * 1024U * 1024U;
   options.log_file_time_to_roll = 24U * 60U * 60U;
   options.level_compaction_dynamic_level_bytes = true;
+  options.compression = rocksdb::kLZ4Compression;
+  options.bottommost_compression = rocksdb::kZSTD;
+  options.bottommost_compression_opts.enabled = true;
+  options.bottommost_compression_opts.level = 1;
   rocksdb::BlockBasedTableOptions table_options;
   configured_block_cache_bytes_ = static_cast<std::uint64_t>(ReadBoundedInt(
       "NAIM_KNOWLEDGE_ROCKSDB_BLOCK_CACHE_MB", 64, 8, 2048)) * 1024U * 1024U;
@@ -142,7 +149,43 @@ nlohmann::json RocksDbJsonRepository::StorageMetrics() const {
   metrics["configured_block_cache_bytes"] = configured_block_cache_bytes_;
   metrics["configured_write_buffer_bytes"] = configured_write_buffer_bytes_;
   metrics["configured_wal_limit_bytes"] = configured_wal_limit_bytes_;
+  metrics["configured_compression"] = "lz4";
+  metrics["configured_bottommost_compression"] = "zstd-1";
   return metrics;
+}
+
+nlohmann::json RocksDbJsonRepository::CompactStorage() {
+  const std::lock_guard maintenance_lock(maintenance_mutex_);
+  if (GetRaw(kStorageCompressionProfileKey).value_or("") ==
+      kStorageCompressionProfile) {
+    return nlohmann::json{
+        {"status", "skipped"},
+        {"reason", "compression_profile_already_applied"},
+        {"storage", StorageMetrics()},
+    };
+  }
+  const auto before = StorageMetrics();
+  rocksdb::FlushOptions flush_options;
+  flush_options.wait = true;
+  CheckStatus(
+      db_->Flush(flush_options, column_family_handles_),
+      "flush rocksdb before storage compaction");
+
+  rocksdb::CompactRangeOptions compact_options;
+  compact_options.bottommost_level_compaction =
+      rocksdb::BottommostLevelCompaction::kForceOptimized;
+  compact_options.max_subcompactions = 2;
+  for (auto* handle : column_family_handles_) {
+    CheckStatus(
+        db_->CompactRange(compact_options, handle, nullptr, nullptr),
+        "compact rocksdb column family " + handle->GetName());
+  }
+  PutRaw(kStorageCompressionProfileKey, kStorageCompressionProfile);
+  return nlohmann::json{
+      {"status", "completed"},
+      {"before", before},
+      {"after", StorageMetrics()},
+  };
 }
 
 std::optional<std::string> RocksDbJsonRepository::GetRaw(const std::string& key) const {

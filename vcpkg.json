@@ -4,7 +4,13 @@
   "dependencies": [
     "libsodium",
     "nlohmann-json",
-    "rocksdb",
+    {
+      "name": "rocksdb",
+      "features": [
+        "lz4",
+        "zstd"
+      ]
+    },
     "sqlite3",
     "zstd"
   ]

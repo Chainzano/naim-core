@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -30,6 +31,7 @@ class RocksDbJsonRepository final {
   void Open();
   const std::filesystem::path& path() const { return store_path_; }
   nlohmann::json StorageMetrics() const;
+  nlohmann::json CompactStorage();
   std::optional<std::string> GetRaw(const std::string& key) const;
   std::vector<std::optional<std::string>> MultiGetRaw(
       const std::vector<std::string>& keys) const;
@@ -72,6 +74,7 @@ class RocksDbJsonRepository final {
   std::uint64_t configured_block_cache_bytes_ = 0;
   std::uint64_t configured_write_buffer_bytes_ = 0;
   std::uint64_t configured_wal_limit_bytes_ = 0;
+  std::mutex maintenance_mutex_;
 };
 
 }  // namespace naim::knowledge_runtime

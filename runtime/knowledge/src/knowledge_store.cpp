@@ -154,6 +154,10 @@ nlohmann::json KnowledgeStore::Status(
                         };
 }
 
+nlohmann::json KnowledgeStore::CompactStorage() {
+  return repository_->CompactStorage();
+}
+
 nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
   std::lock_guard lock(mutation_mutex_);
   auto block = naim::knowledge::KnowledgeJsonCodec::BlockFromJson(payload);
