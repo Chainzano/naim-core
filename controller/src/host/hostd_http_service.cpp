@@ -18,6 +18,7 @@
 
 #include "app/controller_time_support.h"
 
+#include "naim/core/host_protocol_limits.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/models.h"
@@ -1698,7 +1699,10 @@ HttpResponse HostdHttpService::HandleNextAssignment(
                     ? std::optional<std::string>(
                           decrypted.value("node_name", std::string{}))
                     : node_name;
-    wait_ms = std::clamp(decrypted.value("wait_ms", wait_ms), 1000, 30000);
+    wait_ms = std::clamp(
+        decrypted.value("wait_ms", wait_ms),
+        1000,
+        naim::host_protocol_limits::kAssignmentLongPollMaximumMs);
     preferred_control_transport = decrypted.value(
         "preferred_control_transport",
         preferred_control_transport);

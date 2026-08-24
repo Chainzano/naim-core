@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <netdb.h>
 
+#include "naim/core/host_protocol_limits.h"
 #include "naim/core/platform_compat.h"
 
 namespace naim::hostd::controller_transport_support {
@@ -27,7 +28,6 @@ using SocketAddressLength = int;
 using SocketAddressLength = socklen_t;
 #endif
 
-constexpr int kDefaultControllerHttpTimeoutSeconds = 30;
 constexpr int kMaximumControllerHttpTimeoutSeconds = 600;
 constexpr std::size_t kDefaultControllerHttpMaxResponseBytes =
     64U * 1024U * 1024U;
@@ -49,20 +49,23 @@ int ControllerHttpTimeoutSeconds() {
   const char* configured =
       std::getenv("NAIM_HOSTD_CONTROLLER_HTTP_TIMEOUT_SECONDS");
   if (configured == nullptr || *configured == '\0') {
-    return kDefaultControllerHttpTimeoutSeconds;
+    return naim::host_protocol_limits::
+        kControllerTransportDefaultTimeoutSeconds;
   }
   try {
     std::size_t parsed_characters = 0;
     const long parsed = std::stol(configured, &parsed_characters);
     if (configured[parsed_characters] != '\0') {
-      return kDefaultControllerHttpTimeoutSeconds;
+      return naim::host_protocol_limits::
+          kControllerTransportDefaultTimeoutSeconds;
     }
     return static_cast<int>(std::clamp(
         parsed,
         1L,
         static_cast<long>(kMaximumControllerHttpTimeoutSeconds)));
   } catch (const std::exception&) {
-    return kDefaultControllerHttpTimeoutSeconds;
+    return naim::host_protocol_limits::
+        kControllerTransportDefaultTimeoutSeconds;
   }
 }
 
