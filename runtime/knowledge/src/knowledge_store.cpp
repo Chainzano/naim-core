@@ -52,6 +52,8 @@ std::string JsonPayloadHash(const nlohmann::json& payload) {
 }
 
 std::vector<std::string> QueryTerms(const std::string& query) {
+  constexpr std::size_t kMaximumQueryTerms = 32;
+  constexpr std::size_t kMaximumTermBytes = 128;
   static const std::set<std::string> kIgnoredTerms = {
     "a", "an", "and", "are", "for", "in", "is", "of", "on", "or", "the",
     "to", "with",
@@ -59,18 +61,28 @@ std::vector<std::string> QueryTerms(const std::string& query) {
   std::vector<std::string> terms;
   std::set<std::string> seen;
   std::string current;
+  bool term_too_long = false;
   const auto flush = [&]() {
-    if (current.size() >= 2 && kIgnoredTerms.find(current) == kIgnoredTerms.end() &&
+    if (!term_too_long && current.size() >= 2 &&
+        kIgnoredTerms.find(current) == kIgnoredTerms.end() &&
         seen.insert(current).second) {
       terms.push_back(current);
     }
     current.clear();
+    term_too_long = false;
   };
   for (unsigned char ch : query) {
     if (std::isalnum(ch) || ch >= 0x80) {
-      current.push_back(static_cast<char>(std::tolower(ch)));
+      if (current.size() < kMaximumTermBytes) {
+        current.push_back(static_cast<char>(std::tolower(ch)));
+      } else {
+        term_too_long = true;
+      }
     } else {
       flush();
+      if (terms.size() >= kMaximumQueryTerms) {
+        return terms;
+      }
     }
   }
   flush();
@@ -1179,6 +1191,9 @@ nlohmann::json KnowledgeStore::Neighbors(const std::string& block_id) const {
 
 nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
   const std::string query = payload.value("query", std::string{});
+  if (query.size() > 64U * 1024U) {
+    throw std::runtime_error("knowledge search query exceeds the 64 KiB limit");
+  }
   const std::string plane_id = payload.value("plane_id", std::string{});
   const bool list_all = payload.value("list_all", false);
   const auto selected_knowledge_ids =

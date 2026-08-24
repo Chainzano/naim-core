@@ -1,5 +1,6 @@
 #include "knowledge/knowledge_store.h"
 #include "knowledge/knowledge_store_keys.h"
+#include "knowledge/knowledge_text_processor.h"
 #include "knowledge/rocksdb_json_repository.h"
 
 #include <algorithm>
@@ -1039,6 +1040,12 @@ void LegacyLineageBaselineMigrationTest() {
 void LightweightIndexTest() {
   const TempStoreDirectory temp_store;
   const auto store_path = temp_store.StorePath();
+  std::string many_terms;
+  many_terms.reserve(20000);
+  for (int index = 0; index < 2000; ++index) {
+    many_terms += "term" + std::to_string(index) + " ";
+  }
+  many_terms += std::string(1024, 'z');
   {
     naim::knowledge_runtime::KnowledgeStore store(store_path);
     store.Open();
@@ -1050,6 +1057,20 @@ void LightweightIndexTest() {
       {"payload", std::string(1024U * 1024U, 'x')},
       {"scope_ids", nlohmann::json::array({"scope.large"})},
     });
+    store.WriteBlock(nlohmann::json{
+      {"block_id", "bounded-index-test"},
+      {"knowledge_id", "knowledge.bounded-index-test"},
+      {"title", "Bounded searchable payload"},
+      {"body", many_terms},
+      {"scope_ids", nlohmann::json::array({"scope.large"})},
+    });
+    bool oversized_query_rejected = false;
+    try {
+      (void)store.Search(nlohmann::json{{"query", std::string(65U * 1024U, 'q')}});
+    } catch (const std::runtime_error&) {
+      oversized_query_rejected = true;
+    }
+    Expect(oversized_query_rejected, "search should reject queries above the fixed size limit");
   }
 
   naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
@@ -1066,6 +1087,16 @@ void LightweightIndexTest() {
          "bounded key scans should stop at the requested candidate limit");
   Expect(acl.has_value() && acl->size() < 256,
          "ACL indexes should store a lightweight block reference");
+  const auto bounded_terms =
+      naim::knowledge_runtime::KnowledgeTextProcessor::TermsForBlock(nlohmann::json{
+        {"title", "Bounded searchable payload"},
+        {"body", many_terms},
+      });
+  Expect(bounded_terms.size() <= 1024 &&
+             std::all_of(bounded_terms.begin(), bounded_terms.end(), [](const auto& term) {
+               return term.size() <= 128;
+             }),
+         "one block should not allocate or persist an unlimited term set");
 }
 
 void PlaneScopedRetrievalTest() {

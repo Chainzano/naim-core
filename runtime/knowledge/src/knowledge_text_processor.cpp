@@ -52,20 +52,37 @@ void KnowledgeTextProcessor::IndexTerms(
 
 std::vector<std::string> KnowledgeTextProcessor::TermsForBlock(
     const nlohmann::json& block) {
+  constexpr std::size_t kMaximumTermsPerBlock = 1024;
+  constexpr std::size_t kMaximumTermBytes = 128;
   std::set<std::string> terms;
   auto add_terms = [&](const std::string& text) {
+    if (terms.size() >= kMaximumTermsPerBlock) {
+      return;
+    }
     std::string current;
+    bool term_too_long = false;
+    const auto flush = [&]() {
+      if (!current.empty() && !term_too_long) {
+        terms.insert(current);
+      }
+      current.clear();
+      term_too_long = false;
+    };
     for (unsigned char ch : text) {
       if (std::isalnum(ch) || ch >= 0x80) {
-        current.push_back(static_cast<char>(std::tolower(ch)));
-      } else if (!current.empty()) {
-        terms.insert(current);
-        current.clear();
+        if (current.size() < kMaximumTermBytes) {
+          current.push_back(static_cast<char>(std::tolower(ch)));
+        } else {
+          term_too_long = true;
+        }
+      } else {
+        flush();
+        if (terms.size() >= kMaximumTermsPerBlock) {
+          return;
+        }
       }
     }
-    if (!current.empty()) {
-      terms.insert(current);
-    }
+    flush();
   };
 
   add_terms(block.value("title", std::string{}));
