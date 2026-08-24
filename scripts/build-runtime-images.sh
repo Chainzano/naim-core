@@ -452,7 +452,7 @@ try_pull_existing_voice_maker_deps_image() {
 }
 
 build_voice_maker_deps_image() {
-  local -a voice_maker_deps_build_args=(--build-arg "VOICE_MAKER_DEPS_BASE_IMAGE=${gpu_base_tag}")
+  local -a voice_maker_deps_build_args=(--build-arg "VOICE_MAKER_DEPS_BASE_IMAGE=${vllm_deps_tag}")
 
   if [ ! -f "${image_context}/runtime/voice-maker-deps/Dockerfile" ]; then
     return 1
