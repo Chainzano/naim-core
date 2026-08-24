@@ -1,5 +1,7 @@
 #include "web/web_ui_service.h"
 
+#include "naim/planning/compose_renderer.h"
+
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -136,6 +138,8 @@ std::string RenderComposeYaml(
   out << "    image: " << json(image).dump() << "\n";
   out << "    container_name: naim-web-ui\n";
   out << "    restart: unless-stopped\n";
+  out << naim::RenderContainerLoggingYaml(
+      naim::ResolveContainerLoggingConfig(), "    ");
   out << "    environment:\n";
   out << "      NAIM_CONTROLLER_UPSTREAM: " << json(controller_upstream).dump() << "\n";
   out << "    security_opt:\n";

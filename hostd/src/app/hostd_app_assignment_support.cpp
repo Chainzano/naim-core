@@ -1,8 +1,9 @@
 #include "app/hostd_app_assignment_support.h"
 
+#include "naim/planning/compose_renderer.h"
+
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -17,11 +18,6 @@
 namespace naim::hostd {
 
 namespace {
-
-std::string EnvironmentValue(const char* name) {
-  const char* value = std::getenv(name);
-  return value == nullptr ? std::string{} : std::string(value);
-}
 
 std::filesystem::path ResolveHostdSelfUpdateComposeFile(
     const nlohmann::json& payload,
@@ -614,6 +610,7 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
     throw std::runtime_error("failed to pull knowledge vault image: " + image);
   }
 
+  const auto container_logging = naim::ResolveContainerLoggingConfig();
   const std::string run_command = knowledge_vault_command_support_.BuildRunCommand(
       command_support_,
       docker,
@@ -625,10 +622,10 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
       node_name,
       image,
       payload.value("rocksdb_max_open_files", std::string("256")),
-      EnvironmentValue("NAIM_CONTAINER_LOG_DRIVER"),
-      EnvironmentValue("NAIM_CONTAINER_LOG_MAX_SIZE"),
-      EnvironmentValue("NAIM_CONTAINER_LOG_MAX_FILE"),
-      EnvironmentValue("NAIM_CONTAINER_LOG_COMPRESS"),
+      container_logging.driver,
+      container_logging.max_size,
+      container_logging.max_file,
+      container_logging.compress,
       payload.value("malloc_arena_max", std::string("4")),
       payload.value("malloc_trim_threshold_bytes", std::string("131072")));
   if (!command_support_.RunCommandOk(run_command)) {

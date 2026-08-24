@@ -47,6 +47,11 @@ int web_ui_service_tests() {
         "web UI compose materialization should succeed");
     const std::string compose = ReadText(root / "web-ui" / "docker-compose.yml");
     Expect(
+        compose.find("logging:\n      driver: \"local\"\n") != std::string::npos &&
+            compose.find("max-size: \"20m\"") != std::string::npos &&
+            compose.find("max-file: \"5\"") != std::string::npos,
+        "web UI should use bounded container logging by default");
+    Expect(
         compose.find("NAIM_CONTROLLER_UPSTREAM: \"http://127.0.0.1:18080\\n") !=
             std::string::npos,
         "controller upstream must be encoded as a single YAML scalar");

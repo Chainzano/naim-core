@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <sstream>
 #include <string_view>
 #include <vector>
@@ -168,34 +169,66 @@ void RenderCommand(
   out << "]\n";
 }
 
-void RenderLogging(std::ostringstream& out, const ComposeService& service) {
-  const auto driver = service.environment.find("NAIM_CONTAINER_LOG_DRIVER");
-  if (driver == service.environment.end() || driver->second.empty()) {
-    return;
+std::string ResolveLoggingValue(
+  const std::map<std::string, std::string>& overrides,
+  const char* name,
+  const std::string& fallback) {
+  if (const auto value = overrides.find(name); value != overrides.end()) {
+    return value->second;
   }
-  out << "    logging:\n";
-  out << "      driver: \"" << EscapeYamlDoubleQuoted(driver->second) << "\"\n";
-  const std::vector<std::pair<std::string, std::string>> options{
-      {"NAIM_CONTAINER_LOG_MAX_SIZE", "max-size"},
-      {"NAIM_CONTAINER_LOG_MAX_FILE", "max-file"},
-      {"NAIM_CONTAINER_LOG_COMPRESS", "compress"},
-  };
-  bool rendered_options = false;
-  for (const auto& [environment_key, option_key] : options) {
-    const auto value = service.environment.find(environment_key);
-    if (value == service.environment.end() || value->second.empty()) {
-      continue;
-    }
-    if (!rendered_options) {
-      out << "      options:\n";
-      rendered_options = true;
-    }
-    out << "        " << option_key << ": \"" << EscapeYamlDoubleQuoted(value->second)
-        << "\"\n";
+  if (const char* value = std::getenv(name); value != nullptr) {
+    return value;
   }
+  return fallback;
 }
 
 }  // namespace
+
+ContainerLoggingConfig ResolveContainerLoggingConfig() {
+  return ResolveContainerLoggingConfig({});
+}
+
+ContainerLoggingConfig ResolveContainerLoggingConfig(
+  const std::map<std::string, std::string>& overrides) {
+  ContainerLoggingConfig config;
+  config.driver = ResolveLoggingValue(overrides, "NAIM_CONTAINER_LOG_DRIVER", "local");
+  const bool supports_file_rotation = config.driver == "local" || config.driver == "json-file";
+  if (supports_file_rotation) {
+    config.max_size = ResolveLoggingValue(overrides, "NAIM_CONTAINER_LOG_MAX_SIZE", "20m");
+    config.max_file = ResolveLoggingValue(overrides, "NAIM_CONTAINER_LOG_MAX_FILE", "5");
+    config.compress = ResolveLoggingValue(overrides, "NAIM_CONTAINER_LOG_COMPRESS", "true");
+  }
+  return config;
+}
+
+std::string RenderContainerLoggingYaml(
+  const ContainerLoggingConfig& config,
+  const std::string& indent) {
+  if (config.driver.empty() || config.driver == "inherit") {
+    return {};
+  }
+  std::ostringstream out;
+  out << indent << "logging:\n";
+  out << indent << "  driver: \"" << EscapeYamlDoubleQuoted(config.driver) << "\"\n";
+  const std::vector<std::pair<std::string, std::string>> options{
+      {"max-size", config.max_size},
+      {"max-file", config.max_file},
+      {"compress", config.compress},
+  };
+  bool rendered_options = false;
+  for (const auto& [name, value] : options) {
+    if (value.empty()) {
+      continue;
+    }
+    if (!rendered_options) {
+      out << indent << "  options:\n";
+      rendered_options = true;
+    }
+    out << indent << "    " << name << ": \"" << EscapeYamlDoubleQuoted(value)
+        << "\"\n";
+  }
+  return out.str();
+}
 
 std::string RenderComposeYaml(const NodeComposePlan& plan) {
   std::ostringstream out;
@@ -210,7 +243,8 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
     out << "    image: " << service.image << "\n";
     RenderCommand(out, "    ", service.command);
     out << "    restart: unless-stopped\n";
-    RenderLogging(out, service);
+    out << RenderContainerLoggingYaml(
+      ResolveContainerLoggingConfig(service.environment), "    ");
 
     if (!service.depends_on.empty()) {
       out << "    depends_on:\n";
