@@ -972,14 +972,35 @@ nlohmann::json KnowledgeStore::DeleteSource(
 
   std::optional<std::string> source_key;
   std::optional<nlohmann::json> source_record;
-  for (const auto& [key, value] : repository_->ScanJson("sources:")) {
-    if (key == "sources:" + source_ref ||
-        value.value("source_key", std::string{}) == source_ref ||
-        value.value("block_id", std::string{}) == source_ref ||
-        value.value("source_ref", std::string{}) == source_ref) {
-      source_key = value.value("source_key", key.substr(std::string("sources:").size()));
-      source_record = value;
-      break;
+  const auto select_source = [&](const std::string& candidate_key) {
+    if (candidate_key.empty()) {
+      return false;
+    }
+    const auto candidate = repository_->GetJson("sources:" + candidate_key);
+    if (!candidate.has_value()) {
+      return false;
+    }
+    source_key = candidate_key;
+    source_record = *candidate;
+    return true;
+  };
+  if (!select_source(source_ref)) {
+    if (const auto by_block = repository_->GetRaw("source_by_block:" + source_ref);
+        by_block.has_value()) {
+      select_source(*by_block);
+    }
+  }
+  if (!source_record.has_value()) {
+    const auto reference_rows = repository_->ScanRawPage(
+      "source_by_ref:" + naim::ComputeSha256Hex(source_ref) + ":", "", 16);
+    for (const auto& row : reference_rows) {
+      const auto& candidate_key = row.second;
+      if (select_source(candidate_key) &&
+          source_record->value("source_ref", std::string{}) == source_ref) {
+        break;
+      }
+      source_key.reset();
+      source_record.reset();
     }
   }
   if (!source_key.has_value() || !source_record.has_value()) {
@@ -993,22 +1014,16 @@ nlohmann::json KnowledgeStore::DeleteSource(
 
   rocksdb::WriteBatch batch;
   batch.Delete("sources:" + *source_key);
-  for (const auto& [key, value] : repository_->ScanRaw("source_hash:")) {
-    if (key.find(":" + *source_key) != std::string::npos) {
-      batch.Delete(key);
-    }
+  const auto content_hash = source_record->value("content_hash", std::string{});
+  if (!content_hash.empty()) {
+    batch.Delete("source_hash:" + content_hash + ":" + *source_key);
   }
-  for (const auto& [key, chunk] : repository_->ScanJson("source_chunks:")) {
-    if (chunk.value("source_key", std::string{}) == *source_key ||
-        chunk.value("block_id", std::string{}) == block_id) {
-      batch.Delete(key);
-    }
+  if (!block_id.empty()) {
+    batch.Delete("source_by_block:" + block_id);
   }
-  for (const auto& [key, claim] : repository_->ScanJson("source_claims:")) {
-    if (claim.value("source_key", std::string{}) == *source_key ||
-        claim.value("block_id", std::string{}) == block_id) {
-      batch.Delete(key);
-    }
+  const auto canonical_ref = source_record->value("source_ref", std::string{});
+  if (!canonical_ref.empty()) {
+    batch.Delete("source_by_ref:" + naim::ComputeSha256Hex(canonical_ref) + ":" + *source_key);
   }
   auto tombstone = *source_record;
   tombstone["deleted"] = true;
@@ -1039,10 +1054,16 @@ nlohmann::json KnowledgeStore::Cleanup(const nlohmann::json& payload) {
   const auto block_start_after = payload.value("block_start_after", std::string{});
   const auto source_start_after = payload.value("source_start_after", std::string{});
   const auto relation_start_after = payload.value("relation_start_after", std::string{});
+  const auto source_record_start_after = payload.value("source_record_start_after", std::string{});
+  const auto obsolete_chunk_start_after = payload.value("obsolete_chunk_start_after", std::string{});
+  const auto obsolete_claim_start_after = payload.value("obsolete_claim_start_after", std::string{});
   std::size_t purged_blocks = 0;
   std::size_t purged_relations = 0;
   std::size_t purged_sources = 0;
   std::size_t purged_index_keys = 0;
+  std::size_t migrated_source_records = 0;
+  std::size_t removed_obsolete_chunks = 0;
+  std::size_t removed_obsolete_claims = 0;
   rocksdb::WriteBatch batch;
   const auto flush_batch = [&](const std::string& action) {
     if (apply && batch.Count() > 0) {
@@ -1097,13 +1118,28 @@ nlohmann::json KnowledgeStore::Cleanup(const nlohmann::json& payload) {
     const std::string source_key = source.value(
         "source_key", key.substr(std::string("tombstones:sources:").size()));
     const auto content_hash = source.value("content_hash", std::string{});
+    const auto block_id = source.value("block_id", std::string{});
+    const auto canonical_ref = source.value("source_ref", std::string{});
     if (!content_hash.empty()) {
+      ++purged_index_keys;
+    }
+    if (!block_id.empty()) {
+      ++purged_index_keys;
+    }
+    if (!canonical_ref.empty()) {
       ++purged_index_keys;
     }
     if (apply) {
       batch.Delete("sources:" + source_key);
       if (!content_hash.empty()) {
         batch.Delete("source_hash:" + content_hash + ":" + source_key);
+      }
+      if (!block_id.empty()) {
+        batch.Delete("source_by_block:" + block_id);
+      }
+      if (!canonical_ref.empty()) {
+        batch.Delete(
+          "source_by_ref:" + naim::ComputeSha256Hex(canonical_ref) + ":" + source_key);
       }
       batch.Delete(key);
       flush_batch("cleanup source tombstone");
@@ -1129,6 +1165,72 @@ nlohmann::json KnowledgeStore::Cleanup(const nlohmann::json& payload) {
     ++purged_relations;
   }
 
+  const auto source_records = repository_->ScanJsonPage(
+      "sources:", source_record_start_after, limit);
+  for (const auto& [key, source] : source_records) {
+    const auto source_key = source.value(
+        "source_key", key.substr(std::string("sources:").size()));
+    if (source_key.empty()) {
+      continue;
+    }
+    bool migrated = false;
+    const auto content_hash = source.value("content_hash", std::string{});
+    if (!content_hash.empty()) {
+      const auto hash_key = "source_hash:" + content_hash + ":" + source_key;
+      if (repository_->GetRaw(hash_key) != std::optional<std::string>(source_key)) {
+        migrated = true;
+        if (apply) {
+          batch.Put(hash_key, source_key);
+        }
+      }
+    }
+    const auto block_id = source.value("block_id", std::string{});
+    if (!block_id.empty()) {
+      const auto block_key = "source_by_block:" + block_id;
+      if (repository_->GetRaw(block_key) != std::optional<std::string>(source_key)) {
+        migrated = true;
+        if (apply) {
+          batch.Put(block_key, source_key);
+        }
+      }
+    }
+    const auto canonical_ref = source.value("source_ref", std::string{});
+    if (!canonical_ref.empty()) {
+      const auto ref_key =
+          "source_by_ref:" + naim::ComputeSha256Hex(canonical_ref) + ":" + source_key;
+      if (repository_->GetRaw(ref_key) != std::optional<std::string>(source_key)) {
+        migrated = true;
+        if (apply) {
+          batch.Put(ref_key, source_key);
+        }
+      }
+    }
+    if (migrated) {
+      ++migrated_source_records;
+    }
+  }
+  flush_batch("migrate source indexes");
+
+  const auto obsolete_chunks = repository_->ScanRawPage(
+      "source_chunks:", obsolete_chunk_start_after, limit);
+  removed_obsolete_chunks = obsolete_chunks.size();
+  if (apply) {
+    for (const auto& row : obsolete_chunks) {
+      batch.Delete(row.first);
+    }
+    flush_batch("remove obsolete source chunks");
+  }
+  const auto obsolete_claims = repository_->ScanRawPage(
+      "source_claims:", obsolete_claim_start_after, limit);
+  removed_obsolete_claims = obsolete_claims.size();
+  if (apply) {
+    for (const auto& row : obsolete_claims) {
+      batch.Delete(row.first);
+    }
+    flush_batch("remove obsolete source claims");
+  }
+  purged_index_keys += removed_obsolete_chunks + removed_obsolete_claims;
+
   const bool changed = purged_blocks > 0 || purged_relations > 0 || purged_sources > 0;
   const auto sequence = apply && changed
       ? AppendEvent(
@@ -1153,12 +1255,21 @@ nlohmann::json KnowledgeStore::Cleanup(const nlohmann::json& payload) {
                         {"purged_relations", purged_relations},
                         {"purged_sources", purged_sources},
                         {"purged_index_keys", purged_index_keys},
+                        {"migrated_source_records", migrated_source_records},
+                        {"removed_obsolete_chunks", removed_obsolete_chunks},
+                        {"removed_obsolete_claims", removed_obsolete_claims},
                         {"block_next_cursor", next_cursor(block_tombstones)},
                         {"source_next_cursor", next_cursor(source_tombstones)},
                         {"relation_next_cursor", next_cursor(relation_tombstones)},
+                        {"source_record_next_cursor", next_cursor(source_records)},
+                        {"obsolete_chunk_next_cursor", next_cursor(obsolete_chunks)},
+                        {"obsolete_claim_next_cursor", next_cursor(obsolete_claims)},
                         {"blocks_complete", block_tombstones.size() < limit},
                         {"sources_complete", source_tombstones.size() < limit},
                         {"relations_complete", relation_tombstones.size() < limit},
+                        {"source_records_complete", source_records.size() < limit},
+                        {"obsolete_chunks_complete", obsolete_chunks.size() < limit},
+                        {"obsolete_claims_complete", obsolete_claims.size() < limit},
                         {"event_sequence", sequence},
                         };
 }
@@ -1548,20 +1659,28 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
                           {"event_sequence", sequence},
                           };
   }
-  const auto hash_hits = repository_->ScanJson("source_hash:" + request.content_hash + ":");
-  if (!hash_hits.empty()) {
-    const auto existing = hash_hits.front().second;
-    const auto sequence = AppendEvent(
-      "source.duplicate",
-      {},
-      {existing.value("block_id", std::string{})},
-      nlohmann::json{{"source_key", source_key}, {"content_hash", request.content_hash}});
-    return nlohmann::json{
-                          {"status", "duplicate"},
-                          {"source_block_id", existing.value("block_id", std::string{})},
-                          {"source_event_id", existing.value("event_id", std::string{})},
-                          {"event_sequence", sequence},
-                          };
+  const auto hash_hits = repository_->ScanRawPage(
+      "source_hash:" + request.content_hash + ":", "", 16);
+  for (const auto& hash_hit : hash_hits) {
+    auto existing_source_key = hash_hit.second;
+    const auto legacy_value = nlohmann::json::parse(existing_source_key, nullptr, false);
+    if (legacy_value.is_object()) {
+      existing_source_key = legacy_value.value("source_key", std::string{});
+    }
+    const auto existing = repository_->GetJson("sources:" + existing_source_key);
+    if (existing.has_value()) {
+      const auto sequence = AppendEvent(
+        "source.duplicate",
+        {},
+        {existing->value("block_id", std::string{})},
+        nlohmann::json{{"source_key", source_key}, {"content_hash", request.content_hash}});
+      return nlohmann::json{
+                            {"status", "duplicate"},
+                            {"source_block_id", existing->value("block_id", std::string{})},
+                            {"source_event_id", existing->value("event_id", std::string{})},
+                            {"event_sequence", sequence},
+                            };
+    }
   }
 
   naim::knowledge::KnowledgeBlock block;
@@ -1594,9 +1713,8 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
                                  {"source_ref", request.source_ref},
                                  {"metadata", request.metadata},
                                  {"provenance", nlohmann::json{{"content_hash", request.content_hash}}},
-                                 {"chunks", chunks},
-                                 {"claims", claims},
-                                 {"relation_candidates", relation_candidates},
+                                 {"chunk_count", chunks.size()},
+                                 {"claim_count", claims.size()},
                                  };
 
   const auto written = WriteBlock(naim::knowledge::KnowledgeJsonCodec::ToJson(block));
@@ -1624,12 +1742,12 @@ nlohmann::json KnowledgeStore::IngestSource(const nlohmann::json& payload) {
                                };
   rocksdb::WriteBatch batch;
   batch.Put("sources:" + source_key, source_record.dump());
-  batch.Put("source_hash:" + request.content_hash + ":" + source_key, source_record.dump());
-  for (const auto& chunk : chunks) {
-    batch.Put("source_chunks:" + chunk.value("chunk_id", std::string{}), chunk.dump());
-  }
-  for (const auto& claim : claims) {
-    batch.Put("source_claims:" + claim.value("claim_id", std::string{}), claim.dump());
+  batch.Put("source_hash:" + request.content_hash + ":" + source_key, source_key);
+  batch.Put("source_by_block:" + block.block_id, source_key);
+  if (!request.source_ref.empty()) {
+    batch.Put(
+      "source_by_ref:" + naim::ComputeSha256Hex(request.source_ref) + ":" + source_key,
+      source_key);
   }
   repository_->Write(batch, "write source ingest records");
   return nlohmann::json{
