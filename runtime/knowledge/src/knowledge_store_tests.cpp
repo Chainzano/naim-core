@@ -386,6 +386,15 @@ void MainStoreTest() {
                                     {"scope_ids", nlohmann::json::array({"scope.noise"})},
                                     });
   }
+  const auto missing_graph_started = std::chrono::steady_clock::now();
+  const auto missing_graph = store.GraphNeighborhood(nlohmann::json{
+    {"knowledge_ids", nlohmann::json::array({"knowledge.missing-graph-center"})},
+  });
+  const auto missing_graph_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - missing_graph_started).count();
+  Expect(missing_graph.value("nodes", nlohmann::json::array()).empty() &&
+             missing_graph_ms < 100,
+         "a missing graph center should use direct head lookup without a global block scan");
   store.WriteBlock(nlohmann::json{
                                   {"block_id", "delete-target-block"},
                                   {"knowledge_id", "knowledge.delete-target"},
@@ -1368,7 +1377,9 @@ void RecalculatingUsageIndicesTest() {
   {
     std::cout << "[INFO] Start test when there is not enough memory" << std::endl;
 
-    store.SetRecomendetStorageSize(store.GetAvailableSpace() + 1);
+    const auto forced_reserve =
+      store.GetAvailableSpace() + 1ULL * 1024ULL * 1024ULL * 1024ULL;
+    store.SetRecomendetStorageSize(forced_reserve);
 
     // Step 3: Test the Re-indexing execution path
     std::cout << "[EXEC] Calling RecalculationUsageIndexs()..." << std::endl;
@@ -1392,7 +1403,7 @@ void RecalculatingUsageIndicesTest() {
     const auto sequence_before_cleanup =
       store.Status("kv-test").value("latest_event_sequence", 0ull);
     const auto cleanup_res = store.CleanUnusageData(nlohmann::json{
-      {"required_size", store.GetAvailableSpace() + 1},
+      {"required_size", forced_reserve},
       {"limit", 1},
       {"scan_limit", 1},
     });
@@ -1410,7 +1421,7 @@ void RecalculatingUsageIndicesTest() {
     Expect(status.value("status", "") == "deleted", "CleanUnusageData do nothing");
 
     const auto continued_cleanup = store.CleanUnusageData(nlohmann::json{
-      {"required_size", store.GetAvailableSpace() + 1},
+      {"required_size", forced_reserve},
       {"limit", 1},
       {"scan_limit", 1},
       {"start_after", cleanup_res.value("next_cursor", std::string{})},
