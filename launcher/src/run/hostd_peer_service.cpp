@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cctype>
 #include <cstdio>
@@ -9,6 +10,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -36,6 +38,13 @@ namespace {
 
 using json = nlohmann::json;
 
+constexpr std::size_t kMaxPeerHeaderBytes = 64U * 1024U;
+constexpr std::size_t kMaxPeerHealthResponseBytes = 128U * 1024U;
+constexpr std::size_t kMaxPeerTransferChunkBytes = 64U * 1024U * 1024U;
+constexpr std::size_t kMaxTicketSourcePaths = 256;
+constexpr std::size_t kMaxTicketSourcePathBytes = 64U * 1024U;
+constexpr std::chrono::seconds kPeerStateWriteInterval{1};
+
 bool EnvFlagEnabled(const char* name, bool fallback) {
   const char* raw = std::getenv(name);
   if (raw == nullptr || *raw == '\0') {
@@ -54,6 +63,19 @@ int EnvInt(const char* name, int fallback) {
     return fallback;
   }
   return std::stoi(raw);
+}
+
+std::size_t EnvSize(const char* name, std::size_t fallback, std::size_t maximum) {
+  const char* raw = std::getenv(name);
+  if (raw == nullptr || *raw == '\0') {
+    return fallback;
+  }
+  const unsigned long long parsed = std::stoull(raw);
+  if (parsed == 0 || parsed > maximum) {
+    throw std::invalid_argument(
+        std::string(name) + " must be between 1 and " + std::to_string(maximum));
+  }
+  return static_cast<std::size_t>(parsed);
 }
 
 std::string EnvString(const char* name, const std::string& fallback) {
@@ -138,6 +160,18 @@ std::string HttpReason(int status_code) {
   if (status_code == 404) {
     return "Not Found";
   }
+  if (status_code == 408) {
+    return "Request Timeout";
+  }
+  if (status_code == 413) {
+    return "Content Too Large";
+  }
+  if (status_code == 431) {
+    return "Request Header Fields Too Large";
+  }
+  if (status_code == 503) {
+    return "Service Unavailable";
+  }
   return "Internal Server Error";
 }
 
@@ -180,6 +214,56 @@ void ApplyHttpClientTimeouts(int fd) {
 #else
   (void)fd;
 #endif
+}
+
+std::size_t ExpectedPeerRequestBytes(const std::string& request_data) {
+  const std::size_t headers_end = request_data.find("\r\n\r\n");
+  if (headers_end == std::string::npos) {
+    return 0;
+  }
+  std::size_t content_length = 0;
+  bool content_length_seen = false;
+  std::istringstream headers(request_data.substr(0, headers_end));
+  std::string line;
+  std::getline(headers, line);
+  while (std::getline(headers, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    const std::size_t separator = line.find(':');
+    if (separator == std::string::npos) {
+      continue;
+    }
+    std::string name = line.substr(0, separator);
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) {
+      return static_cast<char>(std::tolower(ch));
+    });
+    const std::string value = TrimCopy(line.substr(separator + 1));
+    if (name == "transfer-encoding" && !value.empty() && value != "identity") {
+      throw std::invalid_argument("chunked peer requests are not supported");
+    }
+    if (name != "content-length") {
+      continue;
+    }
+    std::size_t parsed = 0;
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), parsed);
+    if (value.empty() || result.ec != std::errc{} || result.ptr != value.data() + value.size()) {
+      throw std::invalid_argument("invalid peer request content length");
+    }
+    if (content_length_seen && parsed != content_length) {
+      throw std::invalid_argument("conflicting peer request content lengths");
+    }
+    content_length = parsed;
+    content_length_seen = true;
+  }
+  const std::size_t header_bytes = headers_end + 4;
+  if (content_length > std::numeric_limits<std::size_t>::max() - header_bytes) {
+    throw std::invalid_argument("peer request content length overflows size limit");
+  }
+  if (content_length > kMaxPeerTransferChunkBytes) {
+    return kMaxPeerHeaderBytes + kMaxPeerTransferChunkBytes + 1;
+  }
+  return header_bytes + content_length;
 }
 
 class LauncherHostdBackendSupport final : public naim::hostd::IHttpHostdBackendSupport {
@@ -227,51 +311,16 @@ class LauncherHostdBackendSupport final : public naim::hostd::IHttpHostdBackendS
   }
 };
 
-std::string ReadAll(int fd) {
-  std::string data;
-  std::array<char, 8192> buffer{};
-  while (data.find("\r\n\r\n") == std::string::npos) {
-    const ssize_t count = recv(fd, buffer.data(), buffer.size(), 0);
-    if (count <= 0) {
-      return data;
-    }
-    data.append(buffer.data(), static_cast<std::size_t>(count));
-    if (data.size() > 1024 * 1024) {
-      return data;
-    }
-  }
-  const std::size_t header_end = data.find("\r\n\r\n");
-  std::size_t content_length = 0;
-  std::istringstream headers(data.substr(0, header_end));
-  std::string line;
-  while (std::getline(headers, line)) {
-    if (!line.empty() && line.back() == '\r') {
-      line.pop_back();
-    }
-    std::string lower = line;
-    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) {
-      return static_cast<char>(std::tolower(ch));
-    });
-    const std::string prefix = "content-length:";
-    if (lower.rfind(prefix, 0) == 0) {
-      content_length = static_cast<std::size_t>(std::stoull(line.substr(prefix.size())));
-    }
-  }
-  const std::size_t current_body = data.size() - header_end - 4;
-  while (current_body < content_length && data.size() < header_end + 4 + content_length) {
-    const ssize_t count = recv(fd, buffer.data(), buffer.size(), 0);
-    if (count <= 0) {
-      break;
-    }
-    data.append(buffer.data(), static_cast<std::size_t>(count));
-  }
-  return data;
-}
-
 }  // namespace
 
 HostdPeerService::HostdPeerService(HostdRunOptions options)
-    : options_(std::move(options)) {
+    : options_(std::move(options)),
+      max_discovered_peers_(
+          EnvSize("NAIM_HOSTD_PEER_MAX_DISCOVERED_NODES", 1024, 65536)),
+      peer_idle_ttl_(EnvSize("NAIM_HOSTD_PEER_IDLE_TTL_SECONDS", 300, 86400)),
+      max_transfer_tickets_(
+          EnvSize("NAIM_HOSTD_PEER_MAX_TRANSFER_TICKETS", 256, 65536)),
+      connection_limiter_(EnvSize("NAIM_HOSTD_PEER_MAX_CONNECTIONS", 8, 256)) {
   enabled_ = EnvFlagEnabled("NAIM_HOSTD_PEER_ENABLED", true);
   peer_port_ = EnvInt("NAIM_HOSTD_PEER_PORT", peer_port_);
   discovery_port_ = EnvInt("NAIM_HOSTD_DISCOVERY_PORT", discovery_port_);
@@ -329,6 +378,12 @@ void HostdPeerService::Stop() {
   if (http_thread_.joinable()) {
     http_thread_.join();
   }
+  {
+    std::unique_lock<std::mutex> lock(active_connections_mutex_);
+    active_connections_cv_.wait(
+        lock, [this]() { return connection_limiter_.active() == 0; });
+  }
+  WritePeerState(true);
 }
 
 std::string HostdPeerService::CurrentTimestamp() const {
@@ -502,6 +557,9 @@ void HostdPeerService::ListenLoop() {
         reinterpret_cast<sockaddr*>(&remote),
         &remote_len);
     if (count <= 0) {
+      if (!stop_requested_) {
+        WritePeerState();
+      }
       continue;
     }
     const auto parsed = json::parse(
@@ -574,15 +632,24 @@ bool HostdPeerService::ProbePeerHealth(const std::string& endpoint, int* rtt_ms)
         "GET /peer/v1/health HTTP/1.1\r\nHost: " + parsed.host +
         "\r\nConnection: close\r\n\r\n";
     send(fd, request.data(), request.size(), 0);
-    const std::string response = ReadAll(fd);
+    const auto response = naim::core::ReadBoundedHttpRequest(
+        fd,
+        naim::core::BoundedHttpReadLimits{
+            .max_header_bytes = kMaxPeerHeaderBytes,
+            .max_request_bytes = kMaxPeerHealthResponseBytes,
+            .idle_timeout = std::chrono::seconds(2),
+            .poll_interval_ms = 100,
+        },
+        ExpectedPeerRequestBytes);
     close(fd);
     const auto end = std::chrono::steady_clock::now();
     if (rtt_ms != nullptr) {
       *rtt_ms = static_cast<int>(
           std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count());
     }
-    return response.find(" 200 ") != std::string::npos &&
-           response.find("\"naim-peer\"") != std::string::npos;
+    return response.status == naim::core::BoundedHttpReadStatus::complete &&
+           response.request_data.find(" 200 ") != std::string::npos &&
+           response.request_data.find("\"naim-peer\"") != std::string::npos;
   } catch (const std::exception&) {
     return false;
   }
@@ -590,15 +657,61 @@ bool HostdPeerService::ProbePeerHealth(const std::string& endpoint, int* rtt_ms)
 }
 
 void HostdPeerService::RecordPeer(PeerRecord peer) {
+  const auto now = std::chrono::steady_clock::now();
+  peer.last_seen_monotonic = now;
   {
     std::lock_guard<std::mutex> lock(peers_mutex_);
+    PrunePeersLocked(now);
+    if (peers_.find(peer.peer_node_name) == peers_.end() &&
+        peers_.size() >= max_discovered_peers_) {
+      const auto oldest = std::min_element(
+          peers_.begin(), peers_.end(), [](const auto& left, const auto& right) {
+            return left.second.last_seen_monotonic < right.second.last_seen_monotonic;
+          });
+      if (oldest != peers_.end()) {
+        peers_.erase(oldest);
+      }
+    }
     peers_[peer.peer_node_name] = std::move(peer);
+    peer_state_dirty_ = true;
   }
   WritePeerState();
 }
 
-void HostdPeerService::WritePeerState() {
+#if defined(NAIM_HOSTD_PEER_SERVICE_TESTING)
+void HostdPeerService::RecordPeerForTesting(const std::string& peer_node_name) {
+  PeerRecord peer;
+  peer.peer_node_name = peer_node_name;
+  peer.last_seen_at = CurrentTimestamp();
+  RecordPeer(std::move(peer));
+}
+
+void HostdPeerService::FlushPeerStateForTesting() {
+  WritePeerState(true);
+}
+#endif
+
+void HostdPeerService::PrunePeersLocked(const std::chrono::steady_clock::time_point now) {
+  for (auto peer = peers_.begin(); peer != peers_.end();) {
+    if (peer->second.last_seen_monotonic.time_since_epoch().count() != 0 &&
+        now - peer->second.last_seen_monotonic >= peer_idle_ttl_) {
+      peer = peers_.erase(peer);
+      peer_state_dirty_ = true;
+    } else {
+      ++peer;
+    }
+  }
+}
+
+void HostdPeerService::WritePeerState(const bool force) {
   std::lock_guard<std::mutex> lock(peers_mutex_);
+  const auto now = std::chrono::steady_clock::now();
+  PrunePeersLocked(now);
+  if (!peer_state_dirty_ ||
+      (!force && last_peer_state_write_.time_since_epoch().count() != 0 &&
+       now - last_peer_state_write_ < kPeerStateWriteInterval)) {
+    return;
+  }
   json peers = json::array();
   for (const auto& [_, peer] : peers_) {
     peers.push_back(json{
@@ -620,10 +733,18 @@ void HostdPeerService::WritePeerState() {
   const std::filesystem::path target = options_.state_root / "peer-discovery.json";
   const std::filesystem::path temp = options_.state_root / "peer-discovery.json.tmp";
   std::ofstream output(temp, std::ios::trunc);
+  if (!output.is_open()) {
+    throw std::runtime_error("failed to open peer discovery state: " + temp.string());
+  }
   output << json{{"peers", peers}, {"updated_at", CurrentTimestamp()}}.dump(2)
          << "\n";
   output.close();
+  if (!output) {
+    throw std::runtime_error("failed to write peer discovery state: " + temp.string());
+  }
   std::filesystem::rename(temp, target);
+  peer_state_dirty_ = false;
+  last_peer_state_write_ = now;
 }
 
 void HostdPeerService::HttpLoop() {
@@ -654,7 +775,31 @@ void HostdPeerService::HttpLoop() {
       continue;
     }
     ApplyHttpClientTimeouts(client);
-    std::thread([this, client]() { HandleHttpClient(client); }).detach();
+    if (!connection_limiter_.TryAcquire()) {
+      const std::string body = json{{"status", "busy"},
+                                    {"message", "peer connection limit reached"}}
+                                   .dump();
+      const std::string response =
+          "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n" +
+          std::string("Content-Length: ") + std::to_string(body.size()) +
+          "\r\nConnection: close\r\n\r\n" + body;
+      SendAll(client, response.data(), response.size());
+      close(client);
+      continue;
+    }
+    try {
+      std::thread([this, client]() {
+        {
+          naim::core::ActiveConnectionScope connection_scope(&connection_limiter_);
+          HandleHttpClient(client);
+        }
+        active_connections_cv_.notify_all();
+      }).detach();
+    } catch (...) {
+      connection_limiter_.Release();
+      close(client);
+      throw;
+    }
   }
   close(fd);
 #endif
@@ -666,37 +811,57 @@ void HostdPeerService::HandleHttpClient(int client_fd) const {
   std::string response_body;
   std::map<std::string, std::string> response_headers;
   try {
-    const HttpPeerRequest request = ParseHttpPeerRequest(ReadAll(client_fd));
-    if (request.method == "GET" && request.path == "/peer/v1/health") {
-      response_body = json{
-          {"service", "naim-peer"},
-          {"node_name", options_.node_name},
-          {"peer_endpoint", BuildAdvertisedEndpoint()},
-      }.dump();
-    } else if (request.method == "POST" && request.path == "/peer/v1/files/manifest") {
-      response_body = HandlePeerJsonRequest(
-          request.path,
-          request.body,
-          &status_code,
-          &content_type);
-    } else if (request.method == "POST" && request.path == "/peer/v1/files/chunk") {
-      response_body = HandlePeerChunkRequest(request.body, &status_code, &content_type);
-      if (status_code == 200 && content_type == "application/octet-stream") {
-        response_headers["X-Naim-Chunk-Sha256"] =
-            naim::ComputeSha256Hex(response_body);
+    const auto read_result = naim::core::ReadBoundedHttpRequest(
+        client_fd,
+        naim::core::BoundedHttpReadLimits{
+            .max_header_bytes = kMaxPeerHeaderBytes,
+            .max_request_bytes = kMaxPeerHeaderBytes + kMaxPeerTransferChunkBytes,
+            .idle_timeout = std::chrono::seconds(30),
+            .poll_interval_ms = 250,
+        },
+        ExpectedPeerRequestBytes);
+    if (read_result.status != naim::core::BoundedHttpReadStatus::complete) {
+      status_code = naim::core::BoundedHttpReadStatusCode(read_result.status);
+      if (status_code == 0) {
+        close(client_fd);
+        return;
       }
-    } else if (request.method == "POST" && request.path == "/peer/v1/files/upload-start") {
-      response_body =
-          HandlePeerUploadStartRequest(request.body, &status_code, &content_type);
-    } else if (request.method == "POST" && request.path == "/peer/v1/files/upload-chunk") {
-      response_body =
-          HandlePeerUploadChunkRequest(request, &status_code, &content_type);
-    } else if (request.method == "POST" && request.path == "/peer/v1/files/upload-complete") {
-      response_body =
-          HandlePeerUploadCompleteRequest(request.body, &status_code, &content_type);
+      response_body = json{{"status", "invalid_request"},
+                           {"message", read_result.message}}
+                          .dump();
     } else {
-      status_code = 404;
-      response_body = json{{"status", "not_found"}}.dump();
+      const HttpPeerRequest request = ParseHttpPeerRequest(read_result.request_data);
+      if (request.method == "GET" && request.path == "/peer/v1/health") {
+        response_body = json{
+            {"service", "naim-peer"},
+            {"node_name", options_.node_name},
+            {"peer_endpoint", BuildAdvertisedEndpoint()},
+        }.dump();
+      } else if (request.method == "POST" && request.path == "/peer/v1/files/manifest") {
+        response_body = HandlePeerJsonRequest(
+            request.path,
+            request.body,
+            &status_code,
+            &content_type);
+      } else if (request.method == "POST" && request.path == "/peer/v1/files/chunk") {
+        response_body = HandlePeerChunkRequest(request.body, &status_code, &content_type);
+        if (status_code == 200 && content_type == "application/octet-stream") {
+          response_headers["X-Naim-Chunk-Sha256"] =
+              naim::ComputeSha256Hex(response_body);
+        }
+      } else if (request.method == "POST" && request.path == "/peer/v1/files/upload-start") {
+        response_body =
+            HandlePeerUploadStartRequest(request.body, &status_code, &content_type);
+      } else if (request.method == "POST" && request.path == "/peer/v1/files/upload-chunk") {
+        response_body =
+            HandlePeerUploadChunkRequest(request, &status_code, &content_type);
+      } else if (request.method == "POST" && request.path == "/peer/v1/files/upload-complete") {
+        response_body =
+            HandlePeerUploadCompleteRequest(request.body, &status_code, &content_type);
+      } else {
+        status_code = 404;
+        response_body = json{{"status", "not_found"}}.dump();
+      }
     }
   } catch (const std::exception& error) {
     status_code = 500;
@@ -1105,6 +1270,7 @@ bool HostdPeerService::ValidateTicketForPath(
   }
   std::lock_guard<std::mutex> lock(backend_mutex_);
   const std::time_t now = std::time(nullptr);
+  PruneTransferTicketsLocked(now);
   const auto cached = transfer_ticket_cache_.find(ticket_id);
   if (cached != transfer_ticket_cache_.end() && cached->second.expires_at_epoch > now) {
     if (!IsPathAllowed(source_path, cached->second.source_paths)) {
@@ -1115,7 +1281,7 @@ bool HostdPeerService::ValidateTicketForPath(
     }
     if (max_chunk_bytes != nullptr) {
       *max_chunk_bytes = cached->second.max_chunk_bytes == 0
-                             ? 64ULL * 1024ULL * 1024ULL
+                             ? kMaxPeerTransferChunkBytes
                              : cached->second.max_chunk_bytes;
     }
     return true;
@@ -1146,9 +1312,16 @@ bool HostdPeerService::ValidateTicketForPath(
     return false;
   }
   std::vector<std::string> paths;
+  std::size_t path_bytes = 0;
   for (const auto& path_value : response.value("source_paths", json::array())) {
     if (path_value.is_string()) {
-      paths.push_back(path_value.get<std::string>());
+      std::string path = path_value.get<std::string>();
+      if (path.size() > kMaxTicketSourcePathBytes - path_bytes ||
+          paths.size() >= kMaxTicketSourcePaths) {
+        return false;
+      }
+      path_bytes += path.size();
+      paths.push_back(std::move(path));
     }
   }
   if (!IsPathAllowed(source_path, paths)) {
@@ -1157,11 +1330,25 @@ bool HostdPeerService::ValidateTicketForPath(
   std::uintmax_t resolved_max_chunk_bytes =
       response.value("max_chunk_bytes", static_cast<std::uintmax_t>(0));
   if (resolved_max_chunk_bytes == 0) {
-    resolved_max_chunk_bytes = 64ULL * 1024ULL * 1024ULL;
+    resolved_max_chunk_bytes = kMaxPeerTransferChunkBytes;
   }
+  resolved_max_chunk_bytes =
+      std::min<std::uintmax_t>(resolved_max_chunk_bytes, kMaxPeerTransferChunkBytes);
   std::time_t expires_at_epoch = ParseSqlTimestampUtc(response.value("expires_at", std::string{}));
   if (expires_at_epoch <= now) {
     expires_at_epoch = now + 60;
+  }
+  if (transfer_ticket_cache_.find(ticket_id) == transfer_ticket_cache_.end() &&
+      transfer_ticket_cache_.size() >= max_transfer_tickets_) {
+    const auto earliest = std::min_element(
+        transfer_ticket_cache_.begin(),
+        transfer_ticket_cache_.end(),
+        [](const auto& left, const auto& right) {
+          return left.second.expires_at_epoch < right.second.expires_at_epoch;
+        });
+    if (earliest != transfer_ticket_cache_.end()) {
+      transfer_ticket_cache_.erase(earliest);
+    }
   }
   transfer_ticket_cache_[ticket_id] = CachedTransferTicket{
       paths,
@@ -1175,6 +1362,17 @@ bool HostdPeerService::ValidateTicketForPath(
     *max_chunk_bytes = resolved_max_chunk_bytes;
   }
   return true;
+}
+
+void HostdPeerService::PruneTransferTicketsLocked(const std::time_t now) const {
+  for (auto ticket = transfer_ticket_cache_.begin();
+       ticket != transfer_ticket_cache_.end();) {
+    if (ticket->second.expires_at_epoch <= now) {
+      ticket = transfer_ticket_cache_.erase(ticket);
+    } else {
+      ++ticket;
+    }
+  }
 }
 
 bool HostdPeerService::IsPathAllowed(
@@ -1269,8 +1467,10 @@ bool HostdPeerService::ValidateUploadTicket(
   if (max_chunk_bytes != nullptr) {
     *max_chunk_bytes = response.value("max_chunk_bytes", static_cast<std::uintmax_t>(0));
     if (*max_chunk_bytes == 0) {
-      *max_chunk_bytes = 64ULL * 1024ULL * 1024ULL;
+      *max_chunk_bytes = kMaxPeerTransferChunkBytes;
     }
+    *max_chunk_bytes =
+        std::min<std::uintmax_t>(*max_chunk_bytes, kMaxPeerTransferChunkBytes);
   }
   return true;
 }

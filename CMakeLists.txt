@@ -683,6 +683,7 @@ add_executable(
   controller/src/app/controller_scheduler_component_factory.cpp
   controller/src/app/controller_component_factory_support.cpp
   controller/src/app/controller_composition_support.cpp
+  controller/src/app/controller_knowledge_maintenance_service.cpp
   controller/src/app/controller_http_service_support.cpp
   controller/src/app/controller_listener_policy.cpp
   controller/src/app/controller_plane_support.cpp

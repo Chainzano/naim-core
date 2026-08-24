@@ -283,18 +283,10 @@ SkillsFactoryService::GroupMutationInput SkillsFactoryService::ParseGroupMutatio
   return GroupMutationInput{normalized};
 }
 
-std::vector<std::string> SkillsFactoryService::LoadPlanesUsingSkill(
-    naim::ControllerStore& store,
-    const std::string& skill_id) const {
-  return LoadPlaneNamesUsingSkill(store.LoadDesiredStates(), skill_id);
-}
-
 nlohmann::json SkillsFactoryService::BuildSkillPayload(
-    const std::string& db_path,
-    const naim::SkillsFactorySkillRecord& skill) const {
-  naim::ControllerStore store(db_path);
-  store.Initialize();
-  const auto plane_names = LoadPlanesUsingSkill(store, skill.id);
+    const naim::SkillsFactorySkillRecord& skill,
+    const std::vector<naim::DesiredState>& desired_states) const {
+  const auto plane_names = LoadPlaneNamesUsingSkill(desired_states, skill.id);
   return json{
       {"id", skill.id},
       {"name", skill.name},
@@ -321,9 +313,10 @@ nlohmann::json SkillsFactoryService::BuildListPayload(const std::string& db_path
   store.Initialize();
   EnsureCodeAgentCommonSkillRecords(store);
   EnsureKnowledgeVaultCommonSkillRecords(store);
+  const auto desired_states = store.LoadDesiredStates();
   json items = json::array();
   for (const auto& skill : store.LoadSkillsFactorySkills()) {
-    items.push_back(BuildSkillPayload(db_path, skill));
+    items.push_back(BuildSkillPayload(skill, desired_states));
   }
   json groups = json::array();
   for (const auto& group : store.LoadSkillsFactoryGroups()) {
@@ -343,7 +336,7 @@ nlohmann::json SkillsFactoryService::BuildSkillPayload(
   if (!skill.has_value()) {
     throw std::runtime_error("skill '" + skill_id + "' not found");
   }
-  return BuildSkillPayload(db_path, *skill);
+  return BuildSkillPayload(*skill, store.LoadDesiredStates());
 }
 
 nlohmann::json SkillsFactoryService::CreateSkill(

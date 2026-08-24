@@ -11,6 +11,7 @@ int interaction_browsing_service_tests();
 int bundle_cli_service_tests();
 int host_registry_service_tests();
 int hostd_http_service_tests();
+int hostd_peer_service_tests();
 int interaction_completion_policy_support_tests();
 int interaction_context_compression_service_tests();
 int interaction_continuation_payload_builder_tests();
@@ -73,6 +74,7 @@ int generated_config_loader_tests();
 int controller_http_server_support_tests();
 int controller_composition_support_tests();
 int controller_listener_policy_tests();
+int controller_knowledge_maintenance_service_tests();
 int web_ui_service_tests();
 int assignment_repository_tests();
 int compose_renderer_tests();
@@ -100,6 +102,7 @@ int main(int argc, char** argv) {
         {"knowledge_store_tests", knowledge_store_tests},
         {"training_service_tests", training_service_tests},
         {"browsing_server_tests", browsing_server_tests},
+        {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"hostd_training_runtime_command_support_tests", hostd_training_runtime_command_support_tests},
     };
     if (argc > 1) {
@@ -124,6 +127,7 @@ int main(int argc, char** argv) {
     controller_http_server_support_tests();
     controller_composition_support_tests();
     controller_listener_policy_tests();
+    controller_knowledge_maintenance_service_tests();
     web_ui_service_tests();
     auth_http_service_tests();
     webauthn_service_tests();
@@ -131,6 +135,7 @@ int main(int argc, char** argv) {
     bundle_cli_service_tests();
     host_registry_service_tests();
     hostd_http_service_tests();
+    hostd_peer_service_tests();
     interaction_completion_policy_support_tests();
     interaction_context_compression_service_tests();
     interaction_continuation_payload_builder_tests();

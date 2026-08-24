@@ -1,8 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
-#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -15,16 +15,21 @@ namespace naim::controller {
 
 class TelemetryPersistenceRepository final {
  public:
-  std::vector<naim::HostTelemetryFrame> Configure(
+  using FrameConsumer = std::function<void(naim::HostTelemetryFrame)>;
+
+  void Configure(
       TelemetryPersistenceState& state,
       const std::string& db_path,
-      std::size_t retention_capacity) const;
+      std::size_t retention_capacity,
+      std::size_t hot_history_capacity,
+      const FrameConsumer& consume_frame) const;
   void PersistFrame(
       TelemetryPersistenceState& state,
       const naim::HostTelemetryFrame& frame) const;
-  std::vector<naim::HostTelemetryFrame> LoadFrames(
+  std::size_t LoadRecentFramesPerNode(
       const std::string& db_path,
-      std::size_t retention_capacity) const;
+      std::size_t hot_history_capacity,
+      const FrameConsumer& consume_frame) const;
   nlohmann::json BuildStatus(const TelemetryPersistenceState& state) const;
 
  private:
