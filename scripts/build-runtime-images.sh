@@ -6,10 +6,23 @@ repo_root="$(cd -- "${script_dir}/.." && pwd)"
 source "${script_dir}/build-context.sh"
 
 skip_web_ui="no"
-if [[ "${1:-}" == "--skip-web-ui" ]]; then
-  skip_web_ui="yes"
-  shift
-fi
+skip_training="no"
+while [[ "${1:-}" == --* ]]; do
+  case "${1:-}" in
+    --skip-web-ui)
+      skip_web_ui="yes"
+      shift
+      ;;
+    --skip-training)
+      skip_training="yes"
+      shift
+      ;;
+    *)
+      echo "error: unknown option: ${1}" >&2
+      exit 1
+      ;;
+  esac
+done
 
 declare -a docker_cmd
 docker_probe_output=""
@@ -736,7 +749,9 @@ else
     echo "Skipping ${voice_maker_tag}: Dockerfile not found"
 fi
 
-if [ -f "${image_context}/runtime/training/Dockerfile" ]; then
+if [[ "${skip_training}" == "yes" ]]; then
+    echo "Skipping ${training_tag}: excluded from this architecture release"
+elif [ -f "${image_context}/runtime/training/Dockerfile" ]; then
     training_build_args=()
     if build_training_deps_image; then
       training_build_args+=(--build-arg "TRAINING_DEPS_IMAGE=${training_deps_tag}")
