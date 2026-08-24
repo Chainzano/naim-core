@@ -3,6 +3,9 @@ FROM ${BASE_IMAGE}
 ARG NAIM_ARTIFACT_OS=linux
 ARG NAIM_ARTIFACT_ARCH=x64
 
+ENV MALLOC_ARENA_MAX=4 \
+    MALLOC_TRIM_THRESHOLD_=131072
+
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 RUN apt-get update \

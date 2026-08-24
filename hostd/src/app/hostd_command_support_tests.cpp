@@ -50,6 +50,11 @@ int hostd_command_support_tests() {
           std::string::npos,
       "knowledge vault container should cap RocksDB open files");
   Expect(
+      kv_run_command.find("MALLOC_ARENA_MAX=4") != std::string::npos &&
+          kv_run_command.find("MALLOC_TRIM_THRESHOLD_=131072") !=
+              std::string::npos,
+      "knowledge vault container should bound allocator retention");
+  Expect(
       kv_run_command.find("--log-driver 'local'") != std::string::npos &&
           kv_run_command.find("--log-opt 'max-size=20m'") != std::string::npos &&
           kv_run_command.find("--log-opt 'max-file=5'") != std::string::npos &&
@@ -59,6 +64,31 @@ int hostd_command_support_tests() {
       kv_run_command.find("127.0.0.1:18200:18200") != std::string::npos &&
           kv_run_command.find("0.0.0.0:18200:18200") == std::string::npos,
       "knowledge vault host publication should honor the canonical loopback endpoint");
+  bool rejected_invalid_allocator_limit = false;
+  try {
+    kv_support.BuildRunCommand(
+        support,
+        "docker",
+        "naim-knowledge-vault-kv_default",
+        "127.0.0.1",
+        18200,
+        "/mnt/storage/knowledge-vault/kv_default",
+        "kv_default",
+        "store01",
+        "registry.example.org/naim/knowledge-runtime:test",
+        "256",
+        "local",
+        "20m",
+        "5",
+        "true",
+        "unbounded",
+        "131072");
+  } catch (const std::runtime_error&) {
+    rejected_invalid_allocator_limit = true;
+  }
+  Expect(
+      rejected_invalid_allocator_limit,
+      "knowledge vault container should reject an invalid allocator limit");
   const auto compose_up =
       naim::hostd::HostdComposeRuntimeSupport::EffectiveComposeSubcommand("up -d");
   Expect(compose_up == "up -d --remove-orphans",

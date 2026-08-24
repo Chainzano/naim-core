@@ -5,6 +5,8 @@ ARG NAIM_RUNTIME_BASE=ubuntu:24.04
 FROM ${NAIM_RUNTIME_BASE}
 ARG NAIM_ARTIFACT_OS=linux
 ARG NAIM_ARTIFACT_ARCH=x64
+ENV MALLOC_ARENA_MAX=4 \
+    MALLOC_TRIM_THRESHOLD_=131072
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-knowledged /runtime/bin/naim-knowledged
 RUN chmod +x /runtime/bin/naim-knowledged && mkdir -p /naim/knowledge
 WORKDIR /runtime
