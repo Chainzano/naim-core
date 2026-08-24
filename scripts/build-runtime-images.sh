@@ -573,10 +573,20 @@ verify_image_artifact() {
 
 build_web_ui_image() {
   local temp_root
+  local host_uid
+  local host_gid
   mkdir -p "${image_work_root}"
   temp_root="$(mktemp -d "${image_work_root}/web-ui-image.XXXXXX")"
+  host_uid="$(id -u)"
+  host_gid="$(id -g)"
   cleanup_web_ui_image() {
-    rm -rf "${temp_root}" 2>/dev/null || sudo -n rm -rf "${temp_root}" 2>/dev/null || true
+    if ! rm -rf "${temp_root}" 2>/dev/null; then
+      "${docker_cmd[@]}" run --rm \
+        -v "${temp_root}:/cleanup" \
+        node:20-bookworm-slim \
+        chown -R "${host_uid}:${host_gid}" /cleanup >/dev/null 2>&1 || true
+      rm -rf "${temp_root}" 2>/dev/null || true
+    fi
   }
   trap cleanup_web_ui_image RETURN
   mkdir -p "${temp_root}/dist"
@@ -591,7 +601,7 @@ build_web_ui_image() {
     node:20-bookworm-slim
     bash
     -lc
-    "cp /src/package.json /src/package-lock.json /src/index.html /src/vite.config.js . && cp -R /src/src /src/public /src/scripts . && npm ci && echo 'web ui build base=${NAIM_WEB_UI_BASE_PATH:-/}' && NAIM_WEB_UI_BASE_PATH='${NAIM_WEB_UI_BASE_PATH:-/}' npm run build -- --base '${NAIM_WEB_UI_BASE_PATH:-/}' && cp -R dist/. /out/"
+    "cp /src/package.json /src/package-lock.json /src/index.html /src/vite.config.js . && cp -R /src/src /src/public /src/scripts . && npm ci && echo 'web ui build base=${NAIM_WEB_UI_BASE_PATH:-/}' && NAIM_WEB_UI_BASE_PATH='${NAIM_WEB_UI_BASE_PATH:-/}' npm run build -- --base '${NAIM_WEB_UI_BASE_PATH:-/}' && cp -R dist/. /out/ && chown -R '${host_uid}:${host_gid}' /out/"
   )
   if [[ "$(uname -s)" == "Linux" ]]; then
     helper_args=(run --rm --security-opt apparmor=unconfined "${helper_args[@]:2}")
