@@ -34,7 +34,7 @@ struct HostdInstallOptions {
   std::string storage_root = "/var/lib/naim/storage";
   std::string compose_mode = "exec";
   int inventory_scan_interval_sec = 3600;
-  int managed_disk_trim_interval_sec = 86400;
+  int managed_disk_trim_interval_sec = 3600;
   std::string controller_internal_host;
   fs::path onboarding_key_file;
 };
@@ -73,7 +73,7 @@ struct HostdRunOptions {
   std::string compose_mode = "exec";
   int poll_interval_sec = 2;
   int inventory_scan_interval_sec = 3600;
-  int managed_disk_trim_interval_sec = 86400;
+  int managed_disk_trim_interval_sec = 3600;
   fs::path onboarding_key_file;
 };
 

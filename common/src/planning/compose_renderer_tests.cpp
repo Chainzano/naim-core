@@ -3,6 +3,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 
 #include "naim/planning/planner.h"
 #include "naim/planning/compose_renderer.h"
@@ -214,6 +216,49 @@ int compose_renderer_tests() {
   Expect(
     assigned_gpu != worker_it->environment.end() && assigned_gpu->second == "0",
     "planner should preserve assigned host gpu through NAIM_GPU_DEVICE");
+
+  constexpr std::string_view direct_model_path = "/models/reference.gguf";
+  auto reference_state = llama_rpc_state;
+  reference_state.bootstrap_model = naim::BootstrapModelSpec{};
+  reference_state.bootstrap_model->model_id = "reference-model";
+  reference_state.bootstrap_model->materialization_mode = "reference";
+  reference_state.bootstrap_model->local_path = std::string(direct_model_path);
+  auto app_instance = reference_state.instances.front();
+  app_instance.name = "app-reference-test";
+  app_instance.role = naim::InstanceRole::App;
+  app_instance.image = "naim/app-runtime:test";
+  app_instance.private_disk_name.clear();
+  reference_state.instances.push_back(std::move(app_instance));
+  const auto reference_plans = naim::BuildNodeComposePlans(reference_state);
+  const auto node_a_plan = std::find_if(
+    reference_plans.begin(),
+    reference_plans.end(),
+    [](const naim::NodeComposePlan& plan) { return plan.node_name == "node-a"; });
+  Expect(node_a_plan != reference_plans.end(),
+         "planner should include the reference-model node");
+  const auto has_direct_model_mount = [&](const std::string& service_name) {
+    const auto service = std::find_if(
+      node_a_plan->services.begin(),
+      node_a_plan->services.end(),
+      [&](const naim::ComposeService& candidate) {
+        return candidate.name == service_name;
+      });
+    Expect(service != node_a_plan->services.end(),
+           "planner should include service " + service_name);
+    return std::any_of(
+      service->volumes.begin(),
+      service->volumes.end(),
+      [&](const naim::ComposeVolume& volume) {
+        return volume.source == direct_model_path &&
+               volume.target == direct_model_path && volume.read_only;
+      });
+  };
+  Expect(has_direct_model_mount("infer-main"),
+         "reference-model infer should receive the direct model mount");
+  Expect(has_direct_model_mount("worker-a"),
+         "reference-model worker should receive the direct model mount");
+  Expect(!has_direct_model_mount("app-reference-test"),
+         "non-inference services must not pin the direct model file");
 
   auto vllm_state = naim::BuildDemoState();
   vllm_state.inference.runtime_engine = "vllm";
