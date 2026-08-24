@@ -153,6 +153,7 @@ void LauncherInstallService::InstallController(
         storage_root,
         options.compose_mode,
         3600,
+        86400,
         options.internal_listen_host,
         {},
     };
@@ -209,8 +210,9 @@ void LauncherInstallService::InstallController(
                 "",
                 storage_root,
                 options.compose_mode,
-				3600,
-				options.internal_listen_host,
+                3600,
+                86400,
+                options.internal_listen_host,
                 {},
             },
             options.layout.config_path));
@@ -284,6 +286,12 @@ void LauncherInstallService::InstallHostd(
       command_line.FindFlagValue("--storage-root").value_or(options.storage_root);
   options.compose_mode =
       command_line.FindFlagValue("--compose-mode").value_or(options.compose_mode);
+  options.inventory_scan_interval_sec = LauncherCommandLine::ParseIntValue(
+      command_line.FindFlagValue("--inventory-scan-interval-sec"),
+      options.inventory_scan_interval_sec);
+  options.managed_disk_trim_interval_sec = LauncherCommandLine::ParseIntValue(
+      command_line.FindFlagValue("--managed-disk-trim-interval-sec"),
+      options.managed_disk_trim_interval_sec);
   const bool skip_systemctl = command_line.HasFlag("--skip-systemctl");
 
   const auto keys_root = options.layout.state_root / "keys";
@@ -448,7 +456,9 @@ std::string LauncherInstallService::RenderConfigToml(
     out << "host_private_key = \"" << hostd_private_key.string() << "\"\n";
     out << "host_public_key = \"" << hostd_public_key.string() << "\"\n";
     out << "trusted_controller_fingerprint = \"" << controller_fingerprint << "\"\n\n";
-    out << "inventory_scan_interval_sec = " << hostd->inventory_scan_interval_sec << "\n\n";
+    out << "inventory_scan_interval_sec = " << hostd->inventory_scan_interval_sec << "\n";
+    out << "managed_disk_trim_interval_sec = "
+        << hostd->managed_disk_trim_interval_sec << "\n\n";
   }
   return out.str();
 }

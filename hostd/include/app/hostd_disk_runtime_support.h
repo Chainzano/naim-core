@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -13,6 +14,14 @@
 #include "naim/state/models.h"
 
 namespace naim::hostd {
+
+struct ManagedDiskTrimResult {
+  std::size_t candidates = 0;
+  std::size_t trimmed = 0;
+  std::size_t unsupported = 0;
+  std::size_t failed = 0;
+  std::uint64_t bytes = 0;
+};
 
 class HostdDiskRuntimeSupport final {
  public:
@@ -58,6 +67,13 @@ class HostdDiskRuntimeSupport final {
       const std::string& device_path);
   static std::uintmax_t RequestedImageSizeBytes(int size_gb);
   static bool ImageRequiresGrowth(std::uintmax_t current_size_bytes, int requested_size_gb);
+
+  bool IsManagedDiskMountCandidate(
+      const std::string& source,
+      const std::string& mount_point,
+      const std::optional<std::string>& runtime_root) const;
+  ManagedDiskTrimResult TrimManagedDisks(
+      const std::optional<std::string>& runtime_root) const;
 
  private:
   bool IsUnderRoot(

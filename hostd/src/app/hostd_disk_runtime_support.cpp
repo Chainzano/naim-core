@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
 #include <cctype>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -16,6 +18,7 @@
 
 #if defined(__linux__)
 #include <fcntl.h>
+#include <linux/fs.h>
 #include <linux/loop.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -23,6 +26,33 @@
 #endif
 
 namespace naim::hostd {
+
+namespace {
+
+#if defined(__linux__)
+std::string DecodeProcMountField(const std::string& value) {
+  std::string decoded;
+  decoded.reserve(value.size());
+  for (std::size_t index = 0; index < value.size(); ++index) {
+    if (value[index] == '\\' && index + 3 < value.size() &&
+        value[index + 1] >= '0' && value[index + 1] <= '7' &&
+        value[index + 2] >= '0' && value[index + 2] <= '7' &&
+        value[index + 3] >= '0' && value[index + 3] <= '7') {
+      const int decoded_value =
+          (value[index + 1] - '0') * 64 +
+          (value[index + 2] - '0') * 8 +
+          (value[index + 3] - '0');
+      decoded.push_back(static_cast<char>(decoded_value));
+      index += 3;
+      continue;
+    }
+    decoded.push_back(value[index]);
+  }
+  return decoded;
+}
+#endif
+
+}  // namespace
 
 HostdDiskRuntimeSupport::HostdDiskRuntimeSupport(
     const HostdCommandSupport& command_support,
@@ -379,6 +409,74 @@ bool HostdDiskRuntimeSupport::ImageRequiresGrowth(
     std::uintmax_t current_size_bytes,
     int requested_size_gb) {
   return current_size_bytes < RequestedImageSizeBytes(requested_size_gb);
+}
+
+bool HostdDiskRuntimeSupport::IsManagedDiskMountCandidate(
+    const std::string& source,
+    const std::string& mount_point,
+    const std::optional<std::string>& runtime_root) const {
+  std::error_code marker_error;
+  const bool marker_exists = std::filesystem::exists(
+      std::filesystem::path(mount_point) / ".naim-disk-info",
+      marker_error);
+  return source.rfind("/dev/loop", 0) == 0 &&
+         IsUnderRoot(mount_point, runtime_root) &&
+         marker_exists && !marker_error;
+}
+
+ManagedDiskTrimResult HostdDiskRuntimeSupport::TrimManagedDisks(
+    const std::optional<std::string>& runtime_root) const {
+  ManagedDiskTrimResult result;
+#if defined(__linux__)
+  if (!HostCanManageRealDisks() || !runtime_root.has_value()) {
+    return result;
+  }
+
+  std::ifstream mounts("/proc/self/mounts");
+  if (!mounts.is_open()) {
+    result.failed = 1;
+    return result;
+  }
+
+  std::string source;
+  std::string mount_point;
+  std::string filesystem_type;
+  while (mounts >> source >> mount_point >> filesystem_type) {
+    std::string rest_of_line;
+    std::getline(mounts, rest_of_line);
+    const std::string decoded_source = DecodeProcMountField(source);
+    const std::string decoded_mount_point = DecodeProcMountField(mount_point);
+    if (!IsManagedDiskMountCandidate(
+            decoded_source, decoded_mount_point, runtime_root)) {
+      continue;
+    }
+    ++result.candidates;
+
+    const int descriptor =
+        ::open(decoded_mount_point.c_str(), O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    if (descriptor < 0) {
+      ++result.failed;
+      continue;
+    }
+
+    fstrim_range range{};
+    range.start = 0;
+    range.len = std::numeric_limits<std::uint64_t>::max();
+    range.minlen = 0;
+    if (::ioctl(descriptor, FITRIM, &range) == 0) {
+      ++result.trimmed;
+      result.bytes += range.len;
+    } else if (errno == EOPNOTSUPP || errno == ENOTTY) {
+      ++result.unsupported;
+    } else {
+      ++result.failed;
+    }
+    ::close(descriptor);
+  }
+#else
+  (void)runtime_root;
+#endif
+  return result;
 }
 
 bool HostdDiskRuntimeSupport::CreateOrGrowSparseImageFile(

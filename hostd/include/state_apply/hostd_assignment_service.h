@@ -126,6 +126,8 @@ class IHostdAssignmentSupport {
       const std::string& storage_root,
       const std::optional<std::string>& runtime_root,
       const std::string& state_root) const = 0;
+  virtual nlohmann::json TrimManagedDisks(
+      const std::optional<std::string>& runtime_root) const = 0;
   virtual void AppendHostdEvent(
       HostdBackend& backend,
       const std::string& category,
@@ -208,6 +210,8 @@ class HostdAssignmentService {
       const std::optional<std::string>& runtime_root,
       const std::string& state_root,
       ComposeMode compose_mode) const;
+  nlohmann::json TrimManagedDisks(
+      const std::optional<std::string>& runtime_root) const;
 
  private:
   void ApplyClaimedAssignment(

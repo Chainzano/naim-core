@@ -38,6 +38,7 @@ struct GeneratedHostdConfig {
   std::optional<fs::path> host_public_key;
   std::optional<std::string> trusted_controller_fingerprint;
   std::optional<int> inventory_scan_interval_sec;
+  std::optional<int> managed_disk_trim_interval_sec;
 };
 
 struct GeneratedConfig {

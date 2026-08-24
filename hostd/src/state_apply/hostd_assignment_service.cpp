@@ -77,6 +77,11 @@ HostdAssignmentService::HostdAssignmentService(
       support_(support),
       observation_service_(observation_service) {}
 
+nlohmann::json HostdAssignmentService::TrimManagedDisks(
+    const std::optional<std::string>& runtime_root) const {
+  return support_.TrimManagedDisks(runtime_root);
+}
+
 void HostdAssignmentService::ShowDemoOps(
     const std::string& node_name,
     const std::string& storage_root,

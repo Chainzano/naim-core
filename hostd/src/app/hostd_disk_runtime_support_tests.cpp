@@ -1,5 +1,6 @@
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -119,11 +120,55 @@ int hostd_disk_runtime_support_tests() {
     fs::remove_all(temp_root, cleanup_error);
   }
 
+  {
+    namespace fs = std::filesystem;
+    const fs::path temp_root =
+      fs::temp_directory_path() /
+      ("naim-hostd-disk-trim-candidate-tests-" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path managed_mount = temp_root / "managed";
+    const fs::path unmarked_mount = temp_root / "unmarked";
+    fs::create_directories(managed_mount);
+    fs::create_directories(unmarked_mount);
+    std::ofstream marker(managed_mount / ".naim-disk-info");
+    marker << "managed_by=naim-hostd\n";
+    marker.close();
+
+    Expect(
+      support.IsManagedDiskMountCandidate(
+        "/dev/loop19",
+        managed_mount.string(),
+        temp_root.string()),
+      "a marked loop mount under runtime root should be trim eligible");
+    Expect(
+      !support.IsManagedDiskMountCandidate(
+        "/dev/nvme0n1p1",
+        managed_mount.string(),
+        temp_root.string()),
+      "a non-loop mount must not be trim eligible");
+    Expect(
+      !support.IsManagedDiskMountCandidate(
+        "/dev/loop20",
+        unmarked_mount.string(),
+        temp_root.string()),
+      "an unmarked mount must not be trim eligible");
+    Expect(
+      !support.IsManagedDiskMountCandidate(
+        "/dev/loop21",
+        managed_mount.string(),
+        (temp_root / "other-root").string()),
+      "a mount outside runtime root must not be trim eligible");
+
+    std::error_code cleanup_error;
+    fs::remove_all(temp_root, cleanup_error);
+  }
+
   std::cout << "ok: hostd-disk-runtime-support-split-key\n";
   std::cout << "ok: hostd-disk-runtime-support-loop-minor-parse\n";
   std::cout << "ok: hostd-disk-runtime-support-grow-only-capacity\n";
   std::cout << "ok: hostd-disk-runtime-support-find-disk\n";
   std::cout << "ok: hostd-disk-runtime-support-realize-disk\n";
+  std::cout << "ok: hostd-disk-runtime-support-trim-candidate-safety\n";
   return 0;
 
 }

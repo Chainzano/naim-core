@@ -18,17 +18,34 @@ void Expect(bool condition, const std::string& message) {
   }
 }
 
-std::filesystem::path TempStorePath() {
-  const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
-  auto root = std::filesystem::temp_directory_path() /
-              ("naim-knowledge-store-test-" + std::to_string(stamp));
-  std::filesystem::create_directories(root);
-  return root / "store";
-}
+class TempStoreDirectory final {
+ public:
+  TempStoreDirectory() {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    root_ = std::filesystem::temp_directory_path() /
+            ("naim-knowledge-store-test-" + std::to_string(stamp));
+    std::filesystem::create_directories(root_);
+  }
 
+  ~TempStoreDirectory() {
+    std::error_code error;
+    std::filesystem::remove_all(root_, error);
+  }
+
+  TempStoreDirectory(const TempStoreDirectory&) = delete;
+  TempStoreDirectory& operator=(const TempStoreDirectory&) = delete;
+  TempStoreDirectory(TempStoreDirectory&&) = delete;
+  TempStoreDirectory& operator=(TempStoreDirectory&&) = delete;
+
+  [[nodiscard]] std::filesystem::path StorePath() const { return root_ / "store"; }
+
+ private:
+  std::filesystem::path root_;
+};
 
 void MainStoreTest() {
-  const auto store_path = TempStorePath();
+  const TempStoreDirectory temp_store;
+  const auto store_path = temp_store.StorePath();
   naim::knowledge_runtime::KnowledgeStore store(store_path);
   store.Open();
   Expect(
@@ -620,7 +637,8 @@ void MainStoreTest() {
     !import.value("accepted_for_review", nlohmann::json::array()).empty(),
     "markdown import should create proposals");
 
-  const auto protected_store_path = TempStorePath();
+  const TempStoreDirectory protected_temp_store;
+  const auto protected_store_path = protected_temp_store.StorePath();
   naim::knowledge_runtime::KnowledgeStore protected_store(protected_store_path, true);
   protected_store.Open();
   protected_store.WriteOverlay(nlohmann::json{
@@ -650,7 +668,8 @@ void MainStoreTest() {
 }
 
 void LogSegmentIdempotencyRestartTest() {
-  const auto store_path = TempStorePath();
+  const TempStoreDirectory temp_store;
+  const auto store_path = temp_store.StorePath();
   const auto payload = nlohmann::json{
     {"scope_ids", nlohmann::json::array({"sentinel"})},
     {"segments", nlohmann::json::array({nlohmann::json{
@@ -758,7 +777,8 @@ void LogSegmentIdempotencyRestartTest() {
 }
 
 void LegacyLineageBaselineMigrationTest() {
-  const auto store_path = TempStorePath();
+  const TempStoreDirectory temp_store;
+  const auto store_path = temp_store.StorePath();
   constexpr naim::knowledge::KnowledgeSequence legacy_sequence = 25000000;
   const std::string legacy_head_event =
     R"({"event_id":"legacy-head","type":"legacy-import"})";
@@ -810,7 +830,8 @@ void LegacyLineageBaselineMigrationTest() {
 }
 
 void LightweightIndexTest() {
-  const auto store_path = TempStorePath();
+  const TempStoreDirectory temp_store;
+  const auto store_path = temp_store.StorePath();
   {
     naim::knowledge_runtime::KnowledgeStore store(store_path);
     store.Open();
@@ -841,7 +862,8 @@ void LightweightIndexTest() {
 }
 
 void PlaneScopedRetrievalTest() {
-  const auto store_path = TempStorePath();
+  const TempStoreDirectory temp_store;
+  const auto store_path = temp_store.StorePath();
   naim::knowledge_runtime::KnowledgeStore store(store_path);
   store.Open();
 
@@ -927,7 +949,8 @@ void RecalculatingUsageIndicesTest() {
 
   std::cout << "[RUN] Starting integration test for data indexing and compaction...\n";
 
-  const auto store_path = TempStorePath();
+  const TempStoreDirectory temp_store;
+  const auto store_path = temp_store.StorePath();
   std::filesystem::remove_all(store_path);
 
   naim::knowledge_runtime::KnowledgeStore store(store_path);
