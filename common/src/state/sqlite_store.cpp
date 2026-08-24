@@ -632,6 +632,9 @@ CREATE TABLE IF NOT EXISTS host_assignments (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE INDEX IF NOT EXISTS idx_host_assignments_node_status_updated
+    ON host_assignments(node_name, status, updated_at, id);
+
 CREATE TABLE IF NOT EXISTS node_availability_overrides (
     node_name TEXT PRIMARY KEY,
     availability TEXT NOT NULL,

@@ -1,6 +1,7 @@
 #include "browsing/browsing_server.h"
 #include "browsing/cef_support.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
@@ -41,6 +42,20 @@ int GetEnvIntAnyOr(std::initializer_list<const char*> names, int fallback) {
   return fallback;
 }
 
+std::size_t GetEnvSizeAnyOr(
+    std::initializer_list<const char*> names,
+    std::size_t fallback,
+    std::size_t minimum,
+    std::size_t maximum) {
+  for (const char* name : names) {
+    const char* value = std::getenv(name);
+    if (value != nullptr && *value != '\0') {
+      return std::clamp<std::size_t>(std::stoull(value), minimum, maximum);
+    }
+  }
+  return fallback;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -63,6 +78,24 @@ int main(int argc, char** argv) {
     config.state_root = GetEnvAnyOr(
         {"NAIM_WEBGATEWAY_STATE_ROOT", "NAIM_BROWSING_STATE_ROOT"},
         "/naim/private/sessions");
+    config.audit_log_max_bytes = GetEnvSizeAnyOr(
+        {"NAIM_WEBGATEWAY_AUDIT_LOG_MAX_BYTES", "NAIM_BROWSING_AUDIT_LOG_MAX_BYTES"},
+        config.audit_log_max_bytes,
+        1024U * 1024U,
+        1024ULL * 1024ULL * 1024ULL);
+    config.audit_log_archive_count = GetEnvSizeAnyOr(
+        {"NAIM_WEBGATEWAY_AUDIT_LOG_ARCHIVE_COUNT",
+         "NAIM_BROWSING_AUDIT_LOG_ARCHIVE_COUNT"},
+        config.audit_log_archive_count,
+        1,
+        64);
+    config.audit_log_compression_level = std::clamp(
+        GetEnvIntAnyOr(
+            {"NAIM_WEBGATEWAY_AUDIT_LOG_COMPRESSION_LEVEL",
+             "NAIM_BROWSING_AUDIT_LOG_COMPRESSION_LEVEL"},
+            config.audit_log_compression_level),
+        1,
+        19);
     const auto cef_cache_root = GetEnvAnyOr(
         {"NAIM_WEBGATEWAY_CEF_CACHE_ROOT", "NAIM_BROWSING_CEF_CACHE_ROOT"},
         DefaultCefCacheRoot(config.state_root).string().c_str());

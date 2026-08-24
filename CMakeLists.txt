@@ -622,6 +622,11 @@ target_include_directories(
   naim-webgateway-runtime PUBLIC common/include controller/include runtime/browsing/include)
 target_link_libraries(
   naim-webgateway-runtime PRIVATE naim-common Threads::Threads)
+if(TARGET zstd::libzstd_shared)
+  target_link_libraries(naim-webgateway-runtime PRIVATE zstd::libzstd_shared)
+elseif(TARGET zstd::libzstd_static)
+  target_link_libraries(naim-webgateway-runtime PRIVATE zstd::libzstd_static)
+endif()
 if(NAIM_WITH_CEF)
   target_link_libraries(naim-webgateway-runtime PRIVATE naim-cef naim-cef-wrapper)
   target_compile_definitions(

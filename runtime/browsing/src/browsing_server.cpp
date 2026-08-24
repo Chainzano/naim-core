@@ -25,6 +25,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <sodium.h>
+#include <zstd.h>
 
 #include "browsing/process_support.h"
 #include "browsing/cef_browser_backend.h"
@@ -127,6 +128,103 @@ std::string HashText(const std::string& value) {
   std::ostringstream out;
   out << std::hex << std::setw(16) << std::setfill('0') << hash;
   return out.str();
+}
+
+std::filesystem::path AuditArchivePath(
+    const std::filesystem::path& state_root,
+    std::size_t index) {
+  return state_root / ("audit.log." + std::to_string(index) + ".zst");
+}
+
+void CompressFileWithZstd(
+    const std::filesystem::path& source,
+    const std::filesystem::path& destination,
+    int compression_level) {
+  std::ifstream input(source, std::ios::binary);
+  std::ofstream output(destination, std::ios::binary | std::ios::trunc);
+  if (!input.is_open() || !output.is_open()) {
+    throw std::runtime_error("failed to open audit log archive files");
+  }
+
+  std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> context(
+      ZSTD_createCCtx(), &ZSTD_freeCCtx);
+  if (context == nullptr) {
+    throw std::runtime_error("failed to allocate Zstandard audit context");
+  }
+  const std::size_t level_result =
+      ZSTD_CCtx_setParameter(context.get(), ZSTD_c_compressionLevel, compression_level);
+  if (ZSTD_isError(level_result) != 0U) {
+    throw std::runtime_error("failed to set Zstandard audit compression level");
+  }
+
+  std::vector<char> input_buffer(ZSTD_CStreamInSize());
+  std::vector<char> output_buffer(ZSTD_CStreamOutSize());
+  bool finished = false;
+  while (!finished) {
+    input.read(input_buffer.data(), static_cast<std::streamsize>(input_buffer.size()));
+    const std::streamsize bytes_read = input.gcount();
+    if (input.bad()) {
+      throw std::runtime_error("failed to read audit log for compression");
+    }
+    const bool end_of_input = input.eof();
+    ZSTD_inBuffer source_buffer{
+        input_buffer.data(), static_cast<std::size_t>(bytes_read), 0};
+    const ZSTD_EndDirective directive = end_of_input ? ZSTD_e_end : ZSTD_e_continue;
+    do {
+      ZSTD_outBuffer destination_buffer{output_buffer.data(), output_buffer.size(), 0};
+      const std::size_t remaining = ZSTD_compressStream2(
+          context.get(), &destination_buffer, &source_buffer, directive);
+      if (ZSTD_isError(remaining) != 0U) {
+        throw std::runtime_error("failed to compress audit log");
+      }
+      output.write(
+          output_buffer.data(), static_cast<std::streamsize>(destination_buffer.pos));
+      if (!output.good()) {
+        throw std::runtime_error("failed to write compressed audit log");
+      }
+      finished = end_of_input && remaining == 0;
+    } while (source_buffer.pos < source_buffer.size || (end_of_input && !finished));
+  }
+  output.flush();
+  if (!output.good()) {
+    throw std::runtime_error("failed to flush compressed audit log");
+  }
+}
+
+void RotateAuditLog(
+    const std::filesystem::path& state_root,
+    std::size_t archive_count,
+    int compression_level) {
+  const std::filesystem::path active_path = state_root / "audit.log";
+  const std::filesystem::path temporary_path = state_root / "audit.log.rotate.tmp";
+  CompressFileWithZstd(active_path, temporary_path, compression_level);
+
+  std::error_code error;
+  std::filesystem::remove(AuditArchivePath(state_root, archive_count), error);
+  for (std::size_t index = archive_count; index > 1; --index) {
+    const auto source = AuditArchivePath(state_root, index - 1);
+    const auto destination = AuditArchivePath(state_root, index);
+    if (!std::filesystem::exists(source)) {
+      continue;
+    }
+    error.clear();
+    std::filesystem::rename(source, destination, error);
+    if (error) {
+      std::filesystem::remove(temporary_path, error);
+      throw std::runtime_error("failed to rotate compressed audit archives");
+    }
+  }
+  error.clear();
+  std::filesystem::rename(temporary_path, AuditArchivePath(state_root, 1), error);
+  if (error) {
+    std::filesystem::remove(temporary_path, error);
+    throw std::runtime_error("failed to publish compressed audit archive");
+  }
+  error.clear();
+  std::filesystem::resize_file(active_path, 0, error);
+  if (error) {
+    throw std::runtime_error("failed to reset active audit log after rotation");
+  }
 }
 
 std::string UrlEncode(const std::string& value) {
@@ -2696,9 +2794,27 @@ std::string BrowsingServer::UtcNow() const {
 }
 
 void BrowsingServer::AppendAuditLog(const nlohmann::json& payload) const {
+  const std::string line = payload.dump() + "\n";
+  std::lock_guard<std::mutex> lock(audit_log_mutex_);
   std::filesystem::create_directories(config_.state_root);
-  std::ofstream output(config_.state_root / "audit.log", std::ios::app);
-  output << payload.dump() << "\n";
+  const std::filesystem::path audit_path = config_.state_root / "audit.log";
+  std::error_code error;
+  const std::uintmax_t current_size = std::filesystem::file_size(audit_path, error);
+  if (!error && current_size > 0 &&
+      current_size + line.size() > config_.audit_log_max_bytes) {
+    try {
+      RotateAuditLog(
+          config_.state_root,
+          std::max<std::size_t>(1, config_.audit_log_archive_count),
+          std::clamp(config_.audit_log_compression_level, 1, 19));
+    } catch (const std::exception& rotation_error) {
+      std::filesystem::remove(config_.state_root / "audit.log.rotate.tmp", error);
+      std::cerr << "[naim-webgateway] audit rotation failed: "
+                << rotation_error.what() << "\n";
+    }
+  }
+  std::ofstream output(audit_path, std::ios::app);
+  output << line;
 }
 
 nlohmann::json BrowsingServer::BuildStatusPayload() const {
@@ -2728,6 +2844,9 @@ nlohmann::json BrowsingServer::BuildStatusPayload() const {
       {"max_browser_sessions", config_.policy.max_browser_sessions},
       {"browser_session_idle_timeout_seconds",
        config_.policy.browser_session_idle_timeout_seconds},
+      {"audit_log_max_bytes", config_.audit_log_max_bytes},
+      {"audit_log_archive_count", config_.audit_log_archive_count},
+      {"audit_log_compression_level", config_.audit_log_compression_level},
       {"webgateway",
        {{"ready", true},
         {"policy_version", "webgateway-v1"},

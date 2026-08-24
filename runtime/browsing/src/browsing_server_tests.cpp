@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -16,6 +17,7 @@
 #include <unordered_map>
 #include <unistd.h>
 #include <vector>
+#include <zstd.h>
 
 #define private public
 #include "browsing/browsing_server.h"
@@ -63,6 +65,31 @@ std::vector<nlohmann::json> ReadAuditLog(const std::filesystem::path& audit_path
     entries.push_back(nlohmann::json::parse(line));
   }
   return entries;
+}
+
+std::string ReadZstdText(const std::filesystem::path& path) {
+  std::ifstream input(path, std::ios::binary);
+  const std::string compressed{
+      std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+  Expect(!compressed.empty(), "compressed audit archive should not be empty");
+
+  std::unique_ptr<ZSTD_DCtx, decltype(&ZSTD_freeDCtx)> context(
+      ZSTD_createDCtx(), &ZSTD_freeDCtx);
+  Expect(context != nullptr, "Zstandard decompression context should be available");
+  ZSTD_inBuffer source{compressed.data(), compressed.size(), 0};
+  std::vector<char> buffer(ZSTD_DStreamOutSize());
+  std::string result;
+  std::size_t remaining = 1;
+  while (source.pos < source.size || remaining != 0) {
+    ZSTD_outBuffer destination{buffer.data(), buffer.size(), 0};
+    remaining = ZSTD_decompressStream(context.get(), &destination, &source);
+    Expect(ZSTD_isError(remaining) == 0U, "compressed audit archive should be valid");
+    result.append(buffer.data(), destination.pos);
+    if (source.pos == source.size && destination.pos == 0 && remaining != 0) {
+      throw std::runtime_error("compressed audit archive is incomplete");
+    }
+  }
+  return result;
 }
 
 
@@ -473,6 +500,71 @@ void TestSessionCleanupAndAuditLog() {
   Expect(audit_entries[2].at("kind").get<std::string>() == "browser_session_delete", "delete audit entry kind mismatch");
 }
 
+void TestAuditLogRotationIsCompressedAndBounded() {
+  TempDir temp_dir;
+
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp_dir.path();
+  config.status_path = temp_dir.path() / "status.json";
+  config.ready_path = temp_dir.path() / "ready";
+  config.audit_log_max_bytes = 180;
+  config.audit_log_archive_count = 2;
+  config.audit_log_compression_level = 1;
+
+  naim::browsing::BrowsingServer server(std::move(config));
+  for (int index = 0; index < 8; ++index) {
+    server.AppendAuditLog(
+        nlohmann::json{{"kind", "rotation_test"},
+                       {"index", index},
+                       {"detail", std::string(96, 'x')}});
+  }
+
+  const auto first_archive = temp_dir.path() / "audit.log.1.zst";
+  const auto second_archive = temp_dir.path() / "audit.log.2.zst";
+  Expect(std::filesystem::exists(first_archive), "latest audit archive should exist");
+  Expect(std::filesystem::exists(second_archive), "second audit archive should exist");
+  Expect(
+      !std::filesystem::exists(temp_dir.path() / "audit.log.3.zst"),
+      "audit archive retention should remain bounded");
+  Expect(
+      !std::filesystem::exists(temp_dir.path() / "audit.log.rotate.tmp"),
+      "audit rotation should not leave a temporary archive");
+
+  const std::string archived = ReadZstdText(first_archive);
+  const auto separator = archived.find('\n');
+  Expect(separator != std::string::npos, "audit archive should contain JSON lines");
+  const auto entry = nlohmann::json::parse(archived.substr(0, separator));
+  Expect(
+      entry.at("kind").get<std::string>() == "rotation_test",
+      "compressed audit entry should preserve its payload");
+}
+
+void TestAuditLogRotationStreamsLargeRecords() {
+  TempDir temp_dir;
+
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp_dir.path();
+  config.status_path = temp_dir.path() / "status.json";
+  config.ready_path = temp_dir.path() / "ready";
+  config.audit_log_max_bytes = 1024;
+  config.audit_log_archive_count = 1;
+  config.audit_log_compression_level = 1;
+
+  naim::browsing::BrowsingServer server(std::move(config));
+  server.AppendAuditLog(
+      nlohmann::json{{"kind", "large_rotation_test"},
+                     {"detail", std::string(384U * 1024U, 'y')}});
+  server.AppendAuditLog(nlohmann::json{{"kind", "rotation_trigger"}});
+
+  const std::string archived = ReadZstdText(temp_dir.path() / "audit.log.1.zst");
+  const auto separator = archived.find('\n');
+  Expect(separator != std::string::npos, "large audit archive should contain JSON lines");
+  const auto entry = nlohmann::json::parse(archived.substr(0, separator));
+  Expect(
+      entry.at("detail").get<std::string>().size() == 384U * 1024U,
+      "streaming audit compression should preserve a multi-buffer record");
+}
+
 void TestSessionCountIsBounded() {
   TempDir temp_dir;
 
@@ -840,6 +932,8 @@ int browsing_server_tests() {
   TestFetchSanitizationHandlesLargeActiveBlocks();
   TestFetchSanitizationKeepsTruncatedUtf8Valid();
   TestSessionCleanupAndAuditLog();
+  TestAuditLogRotationIsCompressedAndBounded();
+  TestAuditLogRotationStreamsLargeRecords();
   TestSessionCountIsBounded();
   TestIdleSessionResourcesExpire();
   TestIdleSessionsExpireWithoutIncomingRequests();
