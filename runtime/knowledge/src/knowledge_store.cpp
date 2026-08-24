@@ -2031,12 +2031,20 @@ nlohmann::json KnowledgeStore::DecideReviewItem(
 nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
   const bool apply = payload.value("apply", false);
   const bool full_rebuild = payload.value("full_rebuild", payload.value("rebuild", false));
+  constexpr std::size_t kPageSize = 1000;
+  const auto max_findings = std::clamp<std::size_t>(
+      payload.value("max_findings", std::size_t{1000}), 0, 10000);
   nlohmann::json findings = nlohmann::json::array();
+  std::size_t finding_count = 0;
   const auto add_finding = [&](const std::string& severity,
                                const std::string& type,
                                const std::string& block_id,
                                const std::string& relation_id,
                                const std::string& action) {
+    ++finding_count;
+    if (findings.size() >= max_findings) {
+      return;
+    }
     naim::knowledge::RepairFinding finding;
     finding.finding_id = NewId("repair");
     finding.severity = severity;
@@ -2050,109 +2058,199 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
   };
 
   rocksdb::WriteBatch batch;
-  std::set<std::string> blocks_with_terms;
-  if (full_rebuild) {
-    for (const auto& [key, value] : repository_->ScanRaw("terms:")) {
-      batch.Delete(key);
+  const auto flush_batch = [&](const std::string& action) {
+    if (apply && batch.Count() > 0) {
+      repository_->Write(batch, action);
+      batch.Clear();
     }
-  } else {
-    // Build the membership set once. Scanning the complete term index for every
-    // canonical block made repair quadratic and unusable on large vaults.
-    for (const auto& [key, value] : repository_->ScanRaw("terms:")) {
-      const auto separator = key.find(':', std::string("terms:").size());
-      if (separator != std::string::npos && separator + 1 < key.size()) {
-        blocks_with_terms.insert(key.substr(separator + 1));
+  };
+
+  std::size_t scanned_terms = 0;
+  if (full_rebuild) {
+    std::string start_after;
+    while (true) {
+      const auto rows = repository_->ScanRawPage("terms:", start_after, kPageSize);
+      if (rows.empty()) {
+        break;
+      }
+      scanned_terms += rows.size();
+      if (apply) {
+        for (const auto& [key, value] : rows) {
+          batch.Delete(key);
+        }
+        flush_batch("clear term index repair page");
+      }
+      start_after = rows.back().first;
+      if (rows.size() < kPageSize) {
+        break;
       }
     }
   }
-  if (apply || full_rebuild) {
+
+  if (apply) {
     // Older runtimes copied the complete canonical block into ACL values.
     // Rewrite those values in-place so repair also migrates legacy indexes to
     // the compact reference representation used by new writes.
-    for (const auto& [key, value] : repository_->ScanRaw("acl:")) {
-      const auto parsed = nlohmann::json::parse(value, nullptr, false);
-      if (!parsed.is_object()) {
-        continue;
+    std::string start_after;
+    while (true) {
+      const auto rows = repository_->ScanRawPage("acl:", start_after, kPageSize);
+      if (rows.empty()) {
+        break;
       }
-      const std::string block_id = parsed.value("block_id", std::string{});
-      if (!block_id.empty() && (parsed.size() != 1 || value.size() > 256)) {
-        batch.Put(key, nlohmann::json{{"block_id", block_id}}.dump());
-      }
-    }
-  }
-  for (const auto& [key, block] : repository_->ScanJson("blocks:")) {
-    if (IsDeletedRecord(block)) {
-      continue;
-    }
-    const std::string block_id = block.value("block_id", std::string{});
-    if (block_id.empty()) {
-      continue;
-    }
-    const bool has_any_term = blocks_with_terms.contains(block_id);
-    if (full_rebuild || !has_any_term) {
-      add_finding("warning", "stale_text_index", block_id, "", apply ? "applied" : "queued");
-      if (apply || full_rebuild) {
-        KnowledgeTextProcessor::IndexTerms(batch, block);
-      }
-    }
-    for (const auto& scope_id : block.value("scope_ids", nlohmann::json::array())) {
-      if (!scope_id.is_string()) {
-        continue;
-      }
-      const std::string acl_key = "acl:" + scope_id.get<std::string>() + ":" + block_id;
-      if (!repository_->GetJson(acl_key).has_value()) {
-        add_finding("error", "acl_index_missing", block_id, "", apply ? "applied" : "queued");
-        if (apply) {
-          batch.Put(acl_key, nlohmann::json{{"block_id", block_id}}.dump());
+      for (const auto& [key, value] : rows) {
+        const auto parsed = nlohmann::json::parse(value, nullptr, false);
+        if (!parsed.is_object()) {
+          continue;
+        }
+        const std::string block_id = parsed.value("block_id", std::string{});
+        if (!block_id.empty() && (parsed.size() != 1 || value.size() > 256)) {
+          batch.Put(key, nlohmann::json{{"block_id", block_id}}.dump());
         }
       }
-    }
-  }
-  for (const auto& [key, relation] : repository_->ScanJson("edges_out:")) {
-    const std::string from = relation.value("from_block_id", std::string{});
-    const std::string to = relation.value("to_block_id", std::string{});
-    const std::string type = relation.value("type", std::string{});
-    const std::string relation_id = relation.value("relation_id", std::string{});
-    if (ReadBlock(from).contains("error") || ReadBlock(to).contains("error")) {
-      add_finding("error", "edge_missing_block", from, relation_id, "manual_review");
-    }
-    const std::string inverse_key = "edges_in:" + to + ":" + type + ":" + from + ":" + relation_id;
-    if (!repository_->GetJson(inverse_key).has_value()) {
-      add_finding("error", "edge_symmetry_missing", from, relation_id, apply ? "applied" : "queued");
-      if (apply) {
-        batch.Put(inverse_key, relation.dump());
+      flush_batch("repair ACL index page");
+      start_after = rows.back().first;
+      if (rows.size() < kPageSize) {
+        break;
       }
     }
   }
-  for (const auto& [key, manifest] : repository_->ScanJson("capsules:")) {
-    const std::string capsule_id = manifest.value("capsule_id", std::string{});
-    for (const auto& item : manifest.value("included", nlohmann::json::array())) {
-      const std::string block_id =
-        item.is_string() ? item.get<std::string>() : item.value("block_id", std::string{});
+
+  std::size_t scanned_blocks = 0;
+  std::string block_cursor;
+  while (true) {
+    const auto blocks = repository_->ScanJsonPage("blocks:", block_cursor, kPageSize);
+    if (blocks.empty()) {
+      break;
+    }
+    scanned_blocks += blocks.size();
+    for (const auto& [key, block] : blocks) {
+      if (IsDeletedRecord(block)) {
+        continue;
+      }
+      const std::string block_id = block.value("block_id", std::string{});
       if (block_id.empty()) {
         continue;
       }
-      if (ReadBlock(block_id).contains("error")) {
-        add_finding("error", "missing_capsule_member", block_id, "", "manual_review");
+      const auto terms = KnowledgeTextProcessor::TermsForBlock(block);
+      const bool should_index = KnowledgeTextProcessor::ShouldIndexTerms(block);
+      bool has_any_term = !should_index || terms.empty();
+      if (!full_rebuild && should_index) {
+        for (const auto& term : terms) {
+          if (repository_->GetRaw("terms:" + term + ":" + block_id).has_value()) {
+            has_any_term = true;
+            break;
+          }
+        }
       }
-      const std::string member_key = "capsule_members:" + capsule_id + ":" + block_id;
-      if (!repository_->GetJson(member_key).has_value()) {
-        add_finding("warning", "capsule_membership_index_missing", block_id, "", apply ? "applied" : "queued");
+      if (should_index && (full_rebuild || !has_any_term)) {
+        add_finding("warning", "stale_text_index", block_id, "",
+                    apply ? "applied" : "queued");
         if (apply) {
-          batch.Put(member_key, manifest.dump());
+          KnowledgeTextProcessor::IndexTerms(batch, block);
+        }
+      }
+      for (const auto& scope_id : block.value("scope_ids", nlohmann::json::array())) {
+        if (!scope_id.is_string()) {
+          continue;
+        }
+        const std::string acl_key = "acl:" + scope_id.get<std::string>() + ":" + block_id;
+        if (!repository_->GetJson(acl_key).has_value()) {
+          add_finding("error", "acl_index_missing", block_id, "",
+                      apply ? "applied" : "queued");
+          if (apply) {
+            batch.Put(acl_key, nlohmann::json{{"block_id", block_id}}.dump());
+          }
         }
       }
     }
+    flush_batch("repair block index page");
+    block_cursor = blocks.back().first;
+    if (blocks.size() < kPageSize) {
+      break;
+    }
   }
-  if (apply || full_rebuild) {
-    repository_->Write(batch, "apply repair batch");
+
+  std::size_t scanned_relations = 0;
+  std::string relation_cursor;
+  while (true) {
+    const auto relations = repository_->ScanJsonPage("edges_out:", relation_cursor, kPageSize);
+    if (relations.empty()) {
+      break;
+    }
+    scanned_relations += relations.size();
+    for (const auto& [key, relation] : relations) {
+      const std::string from = relation.value("from_block_id", std::string{});
+      const std::string to = relation.value("to_block_id", std::string{});
+      const std::string type = relation.value("type", std::string{});
+      const std::string relation_id = relation.value("relation_id", std::string{});
+      if (ReadBlock(from).contains("error") || ReadBlock(to).contains("error")) {
+        add_finding("error", "edge_missing_block", from, relation_id, "manual_review");
+      }
+      const std::string inverse_key =
+          "edges_in:" + to + ":" + type + ":" + from + ":" + relation_id;
+      if (!repository_->GetJson(inverse_key).has_value()) {
+        add_finding("error", "edge_symmetry_missing", from, relation_id,
+                    apply ? "applied" : "queued");
+        if (apply) {
+          batch.Put(inverse_key, relation.dump());
+        }
+      }
+    }
+    flush_batch("repair relation index page");
+    relation_cursor = relations.back().first;
+    if (relations.size() < kPageSize) {
+      break;
+    }
   }
+
+  std::size_t scanned_capsules = 0;
+  std::string capsule_cursor;
+  while (true) {
+    const auto capsules = repository_->ScanJsonPage("capsules:", capsule_cursor, kPageSize);
+    if (capsules.empty()) {
+      break;
+    }
+    scanned_capsules += capsules.size();
+    for (const auto& [key, manifest] : capsules) {
+      const std::string capsule_id = manifest.value("capsule_id", std::string{});
+      for (const auto& item : manifest.value("included", nlohmann::json::array())) {
+        const std::string block_id =
+            item.is_string() ? item.get<std::string>() : item.value("block_id", std::string{});
+        if (block_id.empty()) {
+          continue;
+        }
+        if (ReadBlock(block_id).contains("error")) {
+          add_finding("error", "missing_capsule_member", block_id, "", "manual_review");
+        }
+        const std::string member_key = "capsule_members:" + capsule_id + ":" + block_id;
+        if (!repository_->GetJson(member_key).has_value()) {
+          add_finding("warning", "capsule_membership_index_missing", block_id, "",
+                      apply ? "applied" : "queued");
+          if (apply) {
+            batch.Put(member_key, manifest.dump());
+          }
+        }
+      }
+    }
+    flush_batch("repair capsule index page");
+    capsule_cursor = capsules.back().first;
+    if (capsules.size() < kPageSize) {
+      break;
+    }
+  }
+  flush_batch("apply final repair batch");
 
   const std::string report_id = NewId("rr");
   const nlohmann::json report{
                               {"report_id", report_id},
-                              {"status", findings.empty() ? "clean" : "findings"},
+                              {"status", finding_count == 0 ? "clean" : "findings"},
                               {"findings", findings},
+                              {"finding_count", finding_count},
+                              {"findings_truncated", finding_count > findings.size()},
+                              {"scanned_terms", scanned_terms},
+                              {"scanned_blocks", scanned_blocks},
+                              {"scanned_relations", scanned_relations},
+                              {"scanned_capsules", scanned_capsules},
                               {"created_at", UtcNow()},
                               };
   repository_->PutJson("repair_reports:" + report_id, report);
@@ -2160,11 +2258,17 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
     "repair.completed",
     {},
     {},
-    nlohmann::json{{"report_id", report_id}, {"finding_count", findings.size()}});
+    nlohmann::json{{"report_id", report_id}, {"finding_count", finding_count}});
   return nlohmann::json{
                         {"report_id", report_id},
-                        {"status", findings.empty() ? "clean" : "findings"},
+                        {"status", finding_count == 0 ? "clean" : "findings"},
                         {"findings", findings},
+                        {"finding_count", finding_count},
+                        {"findings_truncated", finding_count > findings.size()},
+                        {"scanned_terms", scanned_terms},
+                        {"scanned_blocks", scanned_blocks},
+                        {"scanned_relations", scanned_relations},
+                        {"scanned_capsules", scanned_capsules},
                         {"event_sequence", sequence},
                         {"index_epoch", "idx_" + std::to_string(LatestEventSequence())},
                         };

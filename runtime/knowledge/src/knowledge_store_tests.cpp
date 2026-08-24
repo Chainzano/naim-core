@@ -755,6 +755,16 @@ void MainStoreTest() {
 
   const auto repair = store.RunRepair(nlohmann::json{{"apply", true}, {"full_rebuild", true}});
   Expect(repair.contains("report_id"), "repair should persist a report");
+  const auto bounded_repair_plan = store.RunRepair(nlohmann::json{
+      {"apply", false},
+      {"full_rebuild", true},
+      {"max_findings", 1},
+  });
+  Expect(bounded_repair_plan.value("finding_count", 0) > 1 &&
+             bounded_repair_plan.value("findings_truncated", false) &&
+             bounded_repair_plan.value("findings", nlohmann::json::array()).size() == 1 &&
+             bounded_repair_plan.value("scanned_blocks", 0) > 1,
+         "repair should scan in pages and cap detailed findings without losing totals");
 
   const auto markdown = store.MarkdownExport(nlohmann::json{
                                                             {"scope_ids", nlohmann::json::array({"scope.default"})},

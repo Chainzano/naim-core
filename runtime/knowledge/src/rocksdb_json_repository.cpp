@@ -309,6 +309,34 @@ std::vector<std::pair<std::string, std::string>> RocksDbJsonRepository::ScanRaw(
   return rows;
 }
 
+std::vector<std::pair<std::string, std::string>> RocksDbJsonRepository::ScanRawPage(
+    const std::string& prefix,
+    const std::string& start_after,
+    std::size_t limit) const {
+  std::vector<std::pair<std::string, std::string>> rows;
+  if (limit == 0) {
+    return rows;
+  }
+  rows.reserve(limit);
+  rocksdb::ReadOptions options;
+  options.fill_cache = false;
+  std::unique_ptr<rocksdb::Iterator> iterator(db_->NewIterator(options));
+  iterator->Seek(start_after.empty() ? prefix : start_after);
+  if (!start_after.empty() && iterator->Valid() &&
+      iterator->key().ToString() == start_after) {
+    iterator->Next();
+  }
+  for (; iterator->Valid() && rows.size() < limit; iterator->Next()) {
+    const std::string key = iterator->key().ToString();
+    if (!HasPrefix(key, prefix)) {
+      break;
+    }
+    rows.emplace_back(key, iterator->value().ToString());
+  }
+  CheckStatus(iterator->status(), "rocksdb paged raw scan " + prefix);
+  return rows;
+}
+
 std::vector<std::pair<std::string, nlohmann::json>> RocksDbJsonRepository::ScanJson(
     const std::string& prefix) const {
   std::vector<std::pair<std::string, nlohmann::json>> rows;
