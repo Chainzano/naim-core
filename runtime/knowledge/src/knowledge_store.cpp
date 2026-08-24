@@ -2694,10 +2694,16 @@ nlohmann::json KnowledgeStore::ClientSyncExport(const nlohmann::json& payload) c
   }
   const bool include_blocks = payload.value("include_blocks", true);
   const bool include_relations = payload.value("include_relations", true);
+  const auto limit = std::clamp<std::size_t>(
+      payload.value("limit", std::size_t{500}), 1, 1000);
+  const auto block_start_after = payload.value("block_start_after", std::string{});
+  const auto relation_start_after = payload.value("relation_start_after", std::string{});
 
   nlohmann::json blocks = nlohmann::json::array();
+  std::vector<std::pair<std::string, nlohmann::json>> block_rows;
   if (include_blocks) {
-    for (const auto& [key, block] : repository_->ScanJson("blocks:")) {
+    block_rows = repository_->ScanJsonPage("blocks:", block_start_after, limit);
+    for (const auto& [key, block] : block_rows) {
       (void)key;
       if (!ScopeAllowed(block.value("scope_ids", nlohmann::json::array()), requested_scopes)) {
         continue;
@@ -2709,24 +2715,31 @@ nlohmann::json KnowledgeStore::ClientSyncExport(const nlohmann::json& payload) c
   }
 
   nlohmann::json relations = nlohmann::json::array();
-  std::set<std::string> seen_relations;
+  std::vector<std::pair<std::string, nlohmann::json>> relation_rows;
   if (include_relations) {
-    for (const auto& [key, relation] : repository_->ScanJson("edges_out:")) {
-      const std::string relation_id = relation.value("relation_id", key);
-      if (!seen_relations.insert(relation_id).second) {
-        continue;
-      }
+    relation_rows = repository_->ScanJsonPage("edges_out:", relation_start_after, limit);
+    for (const auto& [key, relation] : relation_rows) {
+      (void)key;
       nlohmann::json item = relation;
       item["_sync_hash"] = JsonPayloadHash(relation);
       relations.push_back(item);
     }
   }
 
+  const auto next_cursor = [](const auto& rows) {
+    return rows.empty() ? std::string{} : rows.back().first;
+  };
+
   return nlohmann::json{
                         {"status", "ok"},
                         {"revision", nlohmann::json{{"latest_event_sequence", LatestEventSequence()}}},
+                        {"limit", limit},
                         {"blocks", blocks},
                         {"relations", relations},
+                        {"block_next_cursor", next_cursor(block_rows)},
+                        {"relation_next_cursor", next_cursor(relation_rows)},
+                        {"blocks_complete", !include_blocks || block_rows.size() < limit},
+                        {"relations_complete", !include_relations || relation_rows.size() < limit},
                         };
 }
 
