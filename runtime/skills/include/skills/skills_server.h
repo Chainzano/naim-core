@@ -5,10 +5,11 @@
 #include <string>
 #include <thread>
 
+#include "http/controller_http_transport.h"
+#include "http/controller_http_types.h"
+#include "naim/core/bounded_http_socket.h"
 #include "naim/core/platform_compat.h"
 #include "naim/runtime/runtime_status.h"
-#include "http/controller_http_types.h"
-#include "http/controller_http_transport.h"
 #include "skills/skills_store.h"
 
 namespace naim::skills {
@@ -58,6 +59,7 @@ class SkillsServer final {
   SkillsRuntimeConfig config_;
   SkillsStore store_;
   std::atomic<bool> stop_requested_{false};
+  naim::core::ActiveConnectionLimiter connection_limiter_{64};
   std::thread controller_sync_thread_;
   naim::platform::SocketHandle listen_fd_ = naim::platform::kInvalidSocket;
 };

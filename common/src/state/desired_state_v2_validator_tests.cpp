@@ -1660,11 +1660,14 @@ int desired_state_v2_validator_tests() {
           {"model",
            {
                {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
-               {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+               {"materialization",
+                {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
                {"served_model_name", "qwen-browsing"},
            }},
           {"runtime",
-           {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+           {{"engine", "llama.cpp"},
+            {"distributed_backend", "llama_rpc"},
+            {"workers", 1}}},
           {"infer", {{"replicas", 1}}},
           {"browsing",
            {
@@ -1676,24 +1679,25 @@ int desired_state_v2_validator_tests() {
                 {{"browser_session_enabled", true},
                  {"rendered_browser_enabled", false},
                  {"login_enabled", false},
-                 {"allowed_domains", json::array({"example.com", "openai.com"})},
+                 {"allowed_domains",
+                  json::array({"example.com", "openai.com"})},
                  {"blocked_domains", json::array({"localhost", "internal"})},
                  {"max_search_results", 5},
-                 {"max_fetch_bytes", 16384}}},
-               {"publish",
-                json::array(
-                    {{{"host_ip", "127.0.0.1"}, {"host_port", 19130}, {"container_port", 18130}}})},
+                 {"max_fetch_bytes", 16384},
+                 {"max_browser_sessions", 12},
+                 {"browser_session_idle_timeout_seconds", 600}}},
+               {"publish", json::array({{{"host_ip", "127.0.0.1"},
+                                         {"host_port", 19130},
+                                         {"container_port", 18130}}})},
                {"storage", {{"size_gb", 7}, {"mount_path", "/srv/browsing"}}},
            }},
           {"topology",
-           {{"nodes",
-             json::array(
-                 {{{"name", "infer-hostd"},
-                   {"execution_mode", "mixed"},
-                   {"gpu_memory_mb", {{"0", 24576}}}},
-                  {{"name", "browse-hostd"},
-                   {"execution_mode", "mixed"},
-                   {"gpu_memory_mb", {{"1", 24576}}}}})}}},
+           {{"nodes", json::array({{{"name", "infer-hostd"},
+                                    {"execution_mode", "mixed"},
+                                    {"gpu_memory_mb", {{"0", 24576}}}},
+                                   {{"name", "browse-hostd"},
+                                    {"execution_mode", "mixed"},
+                                    {"gpu_memory_mb", {{"1", 24576}}}}})}}},
           {"app", {{"enabled", false}}},
       };
       const auto state = RenderValid(llm_with_browsing, "llm-with-browsing");
@@ -1711,6 +1715,13 @@ int desired_state_v2_validator_tests() {
              "llm-with-browsing: custom browsing env mismatch");
       Expect(browsing.environment.count("NAIM_WEBGATEWAY_POLICY_JSON") == 1,
              "llm-with-browsing: browsing policy env should be rendered");
+      const auto rendered_policy = nlohmann::json::parse(
+          browsing.environment.at("NAIM_WEBGATEWAY_POLICY_JSON"));
+      Expect(rendered_policy.at("max_browser_sessions").get<int>() == 12,
+             "llm-with-browsing: session limit should be rendered");
+      Expect(rendered_policy.at("browser_session_idle_timeout_seconds")
+                     .get<int>() == 600,
+             "llm-with-browsing: session timeout should be rendered");
       Expect(!browsing.published_ports.empty() &&
                  browsing.published_ports.front().host_port == 19130 &&
                  browsing.published_ports.front().container_port == 18130,

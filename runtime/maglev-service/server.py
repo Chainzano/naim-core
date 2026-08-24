@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import json
 import os
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,6 +35,19 @@ def csv_env(name, default):
 
 STATE_PATH = Path(env("MAGLEV_SERVICE_STATE_PATH", "/naim/private/discovery-state.json"))
 TTL_SECONDS = int_env("MAGLEV_SERVICE_DISCOVERY_TTL_SECONDS", 120)
+MAX_DISCOVERY_NODES = max(1, int_env("MAGLEV_SERVICE_MAX_DISCOVERY_NODES", 1024))
+MAX_ADVERTISEMENT_BYTES = max(
+    1024, int_env("MAGLEV_SERVICE_MAX_ADVERTISEMENT_BYTES", 64 * 1024)
+)
+MAX_REQUEST_BYTES = max(
+    MAX_ADVERTISEMENT_BYTES,
+    int_env("MAGLEV_SERVICE_MAX_REQUEST_BYTES", 1024 * 1024),
+)
+MAX_CONNECTIONS = max(1, int_env("MAGLEV_SERVICE_MAX_CONNECTIONS", 64))
+REQUEST_TIMEOUT_SECONDS = max(
+    1, int_env("MAGLEV_SERVICE_REQUEST_TIMEOUT_SECONDS", 15)
+)
+_state_lock = threading.Lock()
 
 
 def now_ms():
@@ -75,7 +89,50 @@ def prune_advertisements(items):
         except (TypeError, ValueError):
             pass
         pruned.append(item)
-    return pruned
+    return pruned[-MAX_DISCOVERY_NODES:]
+
+
+def advertisement_size(advertisement):
+    return len(
+        json.dumps(advertisement, separators=(",", ":"), sort_keys=True).encode(
+            "utf-8"
+        )
+    )
+
+
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, server_address, request_handler_class):
+        self._request_slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(server_address, request_handler_class)
+
+    def get_request(self):
+        request, client_address = super().get_request()
+        request.settimeout(REQUEST_TIMEOUT_SECONDS)
+        return request, client_address
+
+    def process_request(self, request, client_address):
+        if not self._request_slots.acquire(blocking=False):
+            try:
+                request.sendall(
+                    b"HTTP/1.1 503 Service Unavailable\r\n"
+                    b"Content-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            finally:
+                self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._request_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._request_slots.release()
 
 
 def discovery_payload():
@@ -134,12 +191,15 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def read_json(self):
-        length = int(self.headers.get("Content-Length", "0") or "0")
-        if length <= 0 or length > 1024 * 1024:
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            return None
+        if length <= 0 or length > MAX_REQUEST_BYTES:
             return None
         try:
             return json.loads(self.rfile.read(length).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             return None
 
     def do_GET(self):
@@ -157,11 +217,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, discovery_payload()["capabilities"])
             return
         if path == "/v1/discovery/nodes":
-            state = load_state()
-            advertisements = prune_advertisements(state.get("advertisements", []))
-            if advertisements != state.get("advertisements", []):
-                state["advertisements"] = advertisements
-                save_state(state)
+            with _state_lock:
+                state = load_state()
+                advertisements = prune_advertisements(state.get("advertisements", []))
+                if advertisements != state.get("advertisements", []):
+                    state["advertisements"] = advertisements
+                    save_state(state)
             self.send_json(200, {"schema": "maglev.discovery.nodes.v1", "devices": advertisements})
             return
         self.send_json(404, {"status": "not_found"})
@@ -182,21 +243,40 @@ class Handler(BaseHTTPRequestHandler):
         if not advertisement.get("deviceId") or not advertisement.get("publicKey"):
             self.send_json(400, {"status": "bad_request", "message": "deviceId and publicKey are required"})
             return
-        state = load_state()
-        advertisements = [
-            item for item in prune_advertisements(state.get("advertisements", []))
-            if item.get("deviceId") != advertisement.get("deviceId")
-        ]
-        advertisements.append(advertisement)
-        state["advertisements"] = advertisements
-        save_state(state)
+        if advertisement_size(advertisement) > MAX_ADVERTISEMENT_BYTES:
+            self.send_json(
+                413,
+                {"status": "request_too_large", "message": "advertisement is too large"},
+            )
+            return
+        with _state_lock:
+            state = load_state()
+            active = prune_advertisements(state.get("advertisements", []))
+            existing = any(
+                item.get("deviceId") == advertisement.get("deviceId")
+                for item in active
+            )
+            if not existing and len(active) >= MAX_DISCOVERY_NODES:
+                self.send_json(
+                    429,
+                    {"status": "capacity_reached", "message": "discovery node limit reached"},
+                )
+                return
+            advertisements = [
+                item
+                for item in active
+                if item.get("deviceId") != advertisement.get("deviceId")
+            ]
+            advertisements.append(advertisement)
+            state["advertisements"] = advertisements
+            save_state(state)
         self.send_json(200, {"status": "ok", "deviceId": advertisement.get("deviceId"), "ttlSeconds": TTL_SECONDS})
 
 
 def main():
     host = env("HOST", "0.0.0.0")
     port = int_env("PORT", 18160)
-    ThreadingHTTPServer((host, port), Handler).serve_forever()
+    BoundedThreadingHTTPServer((host, port), Handler).serve_forever()
 
 
 if __name__ == "__main__":

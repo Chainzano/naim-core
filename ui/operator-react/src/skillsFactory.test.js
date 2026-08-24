@@ -219,6 +219,8 @@ describe("planeV2Form SkillsFactory mapping", () => {
         login_enabled: false,
         max_search_results: 8,
         max_fetch_bytes: 262144,
+        max_browser_sessions: 16,
+        browser_session_idle_timeout_seconds: 900,
       },
     });
 
@@ -242,6 +244,8 @@ describe("planeV2Form SkillsFactory mapping", () => {
           login_enabled: true,
           max_search_results: 4,
           max_fetch_bytes: 65536,
+          max_browser_sessions: 6,
+          browser_session_idle_timeout_seconds: 300,
         },
       },
     });
@@ -251,6 +255,8 @@ describe("planeV2Form SkillsFactory mapping", () => {
     expect(reparsed.browsingLoginEnabled).toBe(true);
     expect(reparsed.browsingMaxSearchResults).toBe(4);
     expect(reparsed.browsingMaxFetchBytes).toBe(65536);
+    expect(reparsed.browsingMaxBrowserSessions).toBe(6);
+    expect(reparsed.browsingSessionIdleTimeoutSeconds).toBe(300);
   });
 
   it("round-trips knowledge base selection through desired state v2", () => {

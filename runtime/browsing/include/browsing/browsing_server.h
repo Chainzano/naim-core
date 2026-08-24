@@ -1,6 +1,8 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -14,9 +16,10 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/core/platform_compat.h"
-#include "http/controller_http_types.h"
 #include "http/controller_http_transport.h"
+#include "http/controller_http_types.h"
+#include "naim/core/bounded_http_socket.h"
+#include "naim/core/platform_compat.h"
 
 namespace naim::browsing {
 
@@ -34,6 +37,8 @@ struct BrowsingPolicy {
   std::string policy_version = "webgateway-v1";
   int max_search_results = 8;
   int max_fetch_bytes = 262144;
+  int max_browser_sessions = 16;
+  int browser_session_idle_timeout_seconds = 900;
 };
 
 struct SearchResult {
@@ -135,6 +140,8 @@ class BrowsingServer final {
     std::string created_at;
     std::string updated_at;
     std::set<std::string> visited_domains;
+    std::chrono::steady_clock::time_point last_accessed_at =
+        std::chrono::steady_clock::now();
   };
 
   void AcceptLoop();
@@ -157,9 +164,13 @@ class BrowsingServer final {
   nlohmann::json HandleWebGatewayResolvePayload(const nlohmann::json& payload);
   nlohmann::json HandleWebGatewayReviewPayload(const nlohmann::json& payload);
   nlohmann::json CreateSession(const nlohmann::json& payload);
-  nlohmann::json ReadSession(const std::string& session_id) const;
+  nlohmann::json ReadSession(const std::string &session_id);
   nlohmann::json ApplySessionAction(const std::string& session_id, const nlohmann::json& payload);
   nlohmann::json DeleteSession(const std::string& session_id);
+  void CleanupExpiredSessions();
+  void SessionCleanupLoop();
+  void StopSessionCleanup();
+  void ReleaseSessionResources(const SessionRecord &session);
 
   std::string NewSessionId() const;
   std::optional<FetchResult> FetchUrlViaBroker(
@@ -174,11 +185,15 @@ class BrowsingServer final {
   BrowsingRuntimeConfig config_;
   std::atomic<bool> stop_requested_{false};
   std::atomic<int> stop_signal_{0};
+  naim::core::ActiveConnectionLimiter connection_limiter_{64};
   std::string started_at_;
   naim::platform::SocketHandle listen_fd_ = naim::platform::kInvalidSocket;
   std::unique_ptr<CefBrowserBackend> cef_backend_;
   mutable std::mutex sessions_mutex_;
   std::unordered_map<std::string, SessionRecord> sessions_;
+  std::mutex session_cleanup_mutex_;
+  std::condition_variable session_cleanup_cv_;
+  std::thread session_cleanup_thread_;
 };
 
 }  // namespace naim::browsing

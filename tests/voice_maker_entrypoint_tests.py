@@ -1,6 +1,8 @@
 import importlib.util
 import pathlib
+import tempfile
 import unittest
+from unittest import mock
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -18,6 +20,40 @@ def load_entrypoint():
 
 
 class VoiceMakerEntrypointTests(unittest.TestCase):
+    def test_deploy_config_finds_package_without_importing_it(self):
+        module = load_entrypoint()
+        with tempfile.TemporaryDirectory() as directory:
+            package_root = pathlib.Path(directory) / "vllm_omni"
+            deploy_root = package_root / "deploy"
+            deploy_root.mkdir(parents=True)
+            (deploy_root / "qwen3_tts.yaml").write_text(
+                "stages:\n  - stage_id: 0\nconnectors:\n"
+                "  connector_of_shared_memory:\n    extra: {}\n",
+                encoding="utf-8",
+            )
+            package = mock.Mock(submodule_search_locations=[str(package_root)])
+            environment = {
+                "QWEN3_TTS_CODEC_CHUNK_RAMP": "[8]",
+                "QWEN3_TTS_ACTIVE_STREAM_WINDOW": "1",
+            }
+            yaml_module = mock.Mock()
+            yaml_module.safe_load.return_value = {
+                "stages": [{"stage_id": 0}],
+                "connectors": {
+                    "connector_of_shared_memory": {"extra": {}}
+                },
+            }
+            yaml_module.safe_dump.return_value = "rendered: true\n"
+            with mock.patch.object(
+                module.importlib.util, "find_spec", return_value=package
+            ), mock.patch.dict(module.os.environ, environment, clear=True), mock.patch.dict(
+                module.sys.modules, {"vllm_omni": None, "yaml": yaml_module}
+            ):
+                output = module._deploy_config()
+
+            self.assertTrue(output.is_file())
+            self.assertIsNone(module.sys.modules.get("vllm_omni"))
+
     def test_total_gpu_budget_is_shared_between_stages(self):
         module = load_entrypoint()
         config = {
@@ -87,7 +123,7 @@ class VoiceMakerEntrypointTests(unittest.TestCase):
         self.assertEqual(extra["codec_left_context_frames"], 72)
         self.assertEqual(
             extra["decode_cudagraph_capture_sizes"],
-            [8, 73, 74, 76, 80, 152, 325],
+            [8, 73, 74, 76, 80, 152],
         )
         self.assertNotIn("active_stream_window", result)
 
@@ -125,6 +161,52 @@ class VoiceMakerEntrypointTests(unittest.TestCase):
             module._apply_runtime_limits(
                 {"stages": [{"stage_id": 0}]},
                 {"QWEN3_TTS_STAGE_KV_CACHE_MEMORY_MB": "[]"},
+            )
+
+    def test_runtime_limits_size_default_stage_zero_cache_for_active_streams(self):
+        module = load_entrypoint()
+        config = {
+            "stages": [
+                {"stage_id": 0, "max_model_len": 4096},
+                {"stage_id": 1, "max_model_len": 65536},
+            ]
+        }
+
+        result = module._apply_runtime_limits(
+            config,
+            {
+                "QWEN3_TTS_ACTIVE_STREAM_WINDOW": "2",
+                "QWEN3_TTS_MAX_NUM_SEQS": "4",
+            },
+        )
+
+        self.assertEqual(
+            result["stages"][0]["kv_cache_memory_bytes"], 1280 * 1024 * 1024
+        )
+        self.assertNotIn("kv_cache_memory_bytes", result["stages"][1])
+
+    def test_runtime_limits_keep_capacity_for_four_active_streams(self):
+        module = load_entrypoint()
+        config = {"stages": [{"stage_id": 0, "max_model_len": 4096}]}
+
+        result = module._apply_runtime_limits(
+            config,
+            {
+                "QWEN3_TTS_ACTIVE_STREAM_WINDOW": "4",
+                "QWEN3_TTS_MAX_NUM_SEQS": "4",
+            },
+        )
+
+        self.assertEqual(
+            result["stages"][0]["kv_cache_memory_bytes"], 2304 * 1024 * 1024
+        )
+
+    def test_runtime_limits_reject_invalid_active_stream_window(self):
+        module = load_entrypoint()
+        with self.assertRaisesRegex(ValueError, "ACTIVE_STREAM_WINDOW"):
+            module._apply_runtime_limits(
+                {"stages": [{"stage_id": 0}]},
+                {"QWEN3_TTS_ACTIVE_STREAM_WINDOW": "0"},
             )
 
     def test_runtime_limits_reject_oversized_stage_batch_limit(self):

@@ -99,45 +99,39 @@ void LocalHttpServer::AcceptLoop() {
       }
       return;
     }
-    std::thread(&LocalHttpServer::HandleClient, this, client_fd).detach();
+    if (!connection_limiter_.TryAcquire()) {
+      runtime_support::SendErrorResponse(client_fd, 503,
+                                         "too many concurrent connections");
+      shutdown(client_fd, SHUT_RDWR);
+      close(client_fd);
+      continue;
+    }
+    std::thread([this, client_fd]() {
+      naim::core::ActiveConnectionScope connection_scope(&connection_limiter_);
+      HandleClient(client_fd);
+    }).detach();
   }
 }
 
 void LocalHttpServer::HandleClient(int client_fd) {
-  std::string request_data;
-  std::array<char, 8192> buffer{};
-  std::size_t content_length = 0;
-  bool headers_parsed = false;
-  while (true) {
-    const ssize_t read_count = recv(client_fd, buffer.data(), buffer.size(), 0);
-    if (read_count <= 0) {
-      break;
-    }
-    request_data.append(buffer.data(), static_cast<std::size_t>(read_count));
-    if (!headers_parsed) {
-      const std::size_t headers_end = request_data.find("\r\n\r\n");
-      if (headers_end != std::string::npos) {
-        headers_parsed = true;
-        const HttpRequest partial = runtime_support::ParseHttpRequest(request_data);
-        const auto it = partial.headers.find("content-length");
-        if (it != partial.headers.end()) {
-          content_length = static_cast<std::size_t>(std::max(0, std::stoi(it->second)));
+  const auto read_result = naim::core::ReadBoundedHttpRequest(
+      client_fd, naim::core::BoundedHttpReadLimits{},
+      [](const std::string &request_data) {
+        const std::size_t headers_end = request_data.find("\r\n\r\n");
+        if (headers_end == std::string::npos) {
+          return std::size_t{0};
         }
-        const std::size_t body_bytes = request_data.size() - (headers_end + 4);
-        if (body_bytes >= content_length) {
-          break;
-        }
-      }
-    } else {
-      const std::size_t headers_end = request_data.find("\r\n\r\n");
-      const std::size_t body_bytes =
-          headers_end == std::string::npos ? 0 : request_data.size() - (headers_end + 4);
-      if (body_bytes >= content_length) {
-        break;
-      }
-    }
-  }
-  if (!request_data.empty()) {
+        const HttpRequest partial =
+            runtime_support::ParseHttpRequest(request_data);
+        const auto content_length = partial.headers.find("content-length");
+        const std::size_t body_bytes =
+            content_length == partial.headers.end()
+                ? 0
+                : static_cast<std::size_t>(std::stoull(content_length->second));
+        return headers_end + 4 + body_bytes;
+      });
+  if (read_result.status == naim::core::BoundedHttpReadStatus::complete) {
+    const std::string &request_data = read_result.request_data;
     const HttpRequest request = runtime_support::ParseHttpRequest(request_data);
     if (dynamic_upstream_) {
       const auto upstream = runtime_support::ResolveRuntimeUpstreamTarget(config_);
@@ -168,6 +162,13 @@ void LocalHttpServer::HandleClient(int client_fd) {
             runtime_support::HandleLocalRequest(config_, request, service_name_, engine_);
         runtime_support::SendResponse(client_fd, response);
       }
+    }
+  } else {
+    const int status_code =
+        naim::core::BoundedHttpReadStatusCode(read_result.status);
+    if (status_code != 0) {
+      runtime_support::SendErrorResponse(client_fd, status_code,
+                                         read_result.message);
     }
   }
   shutdown(client_fd, SHUT_RDWR);

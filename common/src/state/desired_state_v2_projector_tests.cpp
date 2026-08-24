@@ -113,6 +113,14 @@ void ExpectRoundTrip(const json& source, const std::string& name) {
           rerendered.browsing->policy->max_fetch_bytes ==
               rendered.browsing->policy->max_fetch_bytes,
           name + ": browsing.policy.max_fetch_bytes mismatch");
+      Expect(rerendered.browsing->policy->max_browser_sessions ==
+                 rendered.browsing->policy->max_browser_sessions,
+             name + ": browsing.policy.max_browser_sessions mismatch");
+      Expect(
+          rerendered.browsing->policy->browser_session_idle_timeout_seconds ==
+              rendered.browsing->policy->browser_session_idle_timeout_seconds,
+          name + ": browsing.policy.browser_session_idle_timeout_seconds "
+                 "mismatch");
     }
   }
   if (rendered.knowledge.has_value()) {
@@ -689,11 +697,14 @@ int desired_state_v2_projector_tests() {
             {"model",
              {
                  {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
-                 {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+                 {"materialization",
+                  {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
                  {"served_model_name", "qwen-browsing"},
              }},
             {"runtime",
-             {{"engine", "llama.cpp"}, {"distributed_backend", "llama_rpc"}, {"workers", 1}}},
+             {{"engine", "llama.cpp"},
+              {"distributed_backend", "llama_rpc"},
+              {"workers", 1}}},
             {"infer", {{"replicas", 1}}},
             {"browsing",
              {
@@ -705,24 +716,25 @@ int desired_state_v2_projector_tests() {
                   {{"browser_session_enabled", true},
                    {"rendered_browser_enabled", false},
                    {"login_enabled", false},
-                   {"allowed_domains", json::array({"example.com", "openai.com"})},
+                   {"allowed_domains",
+                    json::array({"example.com", "openai.com"})},
                    {"blocked_domains", json::array({"localhost", "internal"})},
                    {"max_search_results", 5},
-                   {"max_fetch_bytes", 16384}}},
-                 {"publish",
-                  json::array(
-                      {{{"host_ip", "127.0.0.1"}, {"host_port", 19130}, {"container_port", 18130}}})},
+                   {"max_fetch_bytes", 16384},
+                   {"max_browser_sessions", 12},
+                   {"browser_session_idle_timeout_seconds", 600}}},
+                 {"publish", json::array({{{"host_ip", "127.0.0.1"},
+                                           {"host_port", 19130},
+                                           {"container_port", 18130}}})},
                  {"storage", {{"size_gb", 7}, {"mount_path", "/srv/browsing"}}},
              }},
             {"topology",
-             {{"nodes",
-               json::array(
-                   {{{"name", "infer-hostd"},
-                     {"execution_mode", "mixed"},
-                     {"gpu_memory_mb", {{"0", 24576}}}},
-                    {{"name", "browse-hostd"},
-                     {"execution_mode", "mixed"},
-                     {"gpu_memory_mb", {{"1", 24576}}}}})}}},
+             {{"nodes", json::array({{{"name", "infer-hostd"},
+                                      {"execution_mode", "mixed"},
+                                      {"gpu_memory_mb", {{"0", 24576}}}},
+                                     {{"name", "browse-hostd"},
+                                      {"execution_mode", "mixed"},
+                                      {"gpu_memory_mb", {{"1", 24576}}}}})}}},
             {"app", {{"enabled", false}}},
         },
         "llm-with-browsing");

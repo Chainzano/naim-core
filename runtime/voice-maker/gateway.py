@@ -116,11 +116,12 @@ async def proxy_http(request):
     session = request.app["client_session"]
     target = INTERNAL_URL + request.rel_url.path_qs
     try:
+        body = await request.read()
         async with session.request(
             request.method,
             target,
             headers=_forward_headers(request.headers),
-            data=request.content.iter_chunked(64 * 1024),
+            data=body,
             allow_redirects=False,
         ) as upstream:
             response = web.StreamResponse(

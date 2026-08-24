@@ -89,42 +89,44 @@ void KnowledgeServer::AcceptLoop() {
       throw std::runtime_error(
           "accept failed: " + naim::controller::ControllerNetworkManager::SocketErrorMessage());
     }
-    std::thread(&KnowledgeServer::HandleClient, this, client_fd).detach();
+    if (!connection_limiter_.TryAcquire()) {
+      naim::controller::ControllerNetworkManager::SendHttpResponse(
+          client_fd,
+          BuildJsonResponse(
+              503,
+              nlohmann::json{{"error", "connection_limit_reached"},
+                             {"message", "too many concurrent connections"}}));
+      naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(
+          client_fd);
+      continue;
+    }
+    std::thread([this, client_fd]() {
+      naim::core::ActiveConnectionScope connection_scope(&connection_limiter_);
+      HandleClient(client_fd);
+    }).detach();
   }
 }
 
 void KnowledgeServer::HandleClient(naim::platform::SocketHandle client_fd) {
-  std::string request_data;
-  std::array<char, 8192> buffer{};
-  std::size_t expected_request_bytes = 0;
-  bool expectation_checked = false;
-  while (true) {
-    const ssize_t read_count = recv(client_fd, buffer.data(), buffer.size(), 0);
-    if (read_count <= 0) {
-      break;
-    }
-    request_data.append(buffer.data(), static_cast<std::size_t>(read_count));
-    if (!expectation_checked && request_data.find("\r\n\r\n") != std::string::npos) {
-      expectation_checked = true;
-      if (naim::controller::ControllerHttpServerSupport::Expects100Continue(request_data) &&
-          !naim::controller::ControllerNetworkManager::SendAll(
-              client_fd, "HTTP/1.1 100 Continue\r\n\r\n")) {
-        break;
-      }
-    }
-    if (expected_request_bytes == 0) {
-      expected_request_bytes =
-          naim::controller::ControllerHttpServerSupport::ExpectedRequestBytes(request_data);
-    }
-    if (expected_request_bytes != 0 && request_data.size() >= expected_request_bytes) {
-      break;
-    }
-  }
+  const auto read_result = naim::core::ReadBoundedHttpRequest(
+      client_fd, naim::core::BoundedHttpReadLimits{},
+      [](const std::string &request_data) {
+        return naim::controller::ControllerHttpServerSupport::
+            ExpectedRequestBytes(request_data);
+      },
+      [](const naim::platform::SocketHandle socket,
+         const std::string &request_data) {
+        return !naim::controller::ControllerHttpServerSupport::
+                   Expects100Continue(request_data) ||
+               naim::controller::ControllerNetworkManager::SendAll(
+                   socket, "HTTP/1.1 100 Continue\r\n\r\n");
+      });
 
-  if (!request_data.empty()) {
+  if (read_result.status == naim::core::BoundedHttpReadStatus::complete) {
     try {
       const HttpRequest request =
-          naim::controller::ControllerHttpServerSupport::ParseHttpRequest(request_data);
+          naim::controller::ControllerHttpServerSupport::ParseHttpRequest(
+              read_result.request_data);
       naim::controller::ControllerNetworkManager::SendHttpResponse(
           client_fd,
           HandleRequest(request));
@@ -140,6 +142,16 @@ void KnowledgeServer::HandleClient(naim::platform::SocketHandle client_fd) {
           BuildJsonResponse(
               500,
               nlohmann::json{{"error", "internal_error"}, {"message", error.what()}}));
+    }
+  } else {
+    const int status_code =
+        naim::core::BoundedHttpReadStatusCode(read_result.status);
+    if (status_code != 0) {
+      naim::controller::ControllerNetworkManager::SendHttpResponse(
+          client_fd,
+          BuildJsonResponse(status_code,
+                            nlohmann::json{{"error", "invalid_http_request"},
+                                           {"message", read_result.message}}));
     }
   }
   naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
