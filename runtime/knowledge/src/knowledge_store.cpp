@@ -2243,25 +2243,14 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
     }
   };
 
-  std::size_t scanned_terms = 0;
+  bool term_range_cleared = false;
+  const std::string term_cleanup_strategy =
+      full_rebuild ? "range_tombstone" : "none";
   if (full_rebuild) {
-    std::string start_after;
-    while (true) {
-      const auto rows = repository_->ScanRawPage("terms:", start_after, kPageSize);
-      if (rows.empty()) {
-        break;
-      }
-      scanned_terms += rows.size();
-      if (apply) {
-        for (const auto& [key, value] : rows) {
-          batch.Delete(key);
-        }
-        flush_batch("clear term index repair page");
-      }
-      start_after = rows.back().first;
-      if (rows.size() < kPageSize) {
-        break;
-      }
+    if (apply) {
+      batch.DeleteRange("terms:", "terms;");
+      flush_batch("clear term index range");
+      term_range_cleared = true;
     }
   }
 
@@ -2434,7 +2423,8 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
                               {"findings", findings},
                               {"finding_count", finding_count},
                               {"findings_truncated", finding_count > findings.size()},
-                              {"scanned_terms", scanned_terms},
+                              {"term_cleanup_strategy", term_cleanup_strategy},
+                              {"term_range_cleared", term_range_cleared},
                               {"scanned_blocks", scanned_blocks},
                               {"scanned_relations", scanned_relations},
                               {"scanned_capsules", scanned_capsules},
@@ -2455,7 +2445,8 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
                         {"findings", findings},
                         {"finding_count", finding_count},
                         {"findings_truncated", finding_count > findings.size()},
-                        {"scanned_terms", scanned_terms},
+                        {"term_cleanup_strategy", term_cleanup_strategy},
+                        {"term_range_cleared", term_range_cleared},
                         {"scanned_blocks", scanned_blocks},
                         {"scanned_relations", scanned_relations},
                         {"scanned_capsules", scanned_capsules},

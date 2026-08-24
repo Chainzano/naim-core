@@ -4,6 +4,8 @@
 #include "knowledge/rocksdb_json_repository.h"
 #include "naim/security/crypto_utils.h"
 
+#include <rocksdb/write_batch.h>
+
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -835,7 +837,16 @@ void MainStoreTest() {
          "empty cleanup should not retain tombstones or append canonical events");
 
   const auto repair = store.RunRepair(nlohmann::json{{"apply", true}, {"full_rebuild", true}});
-  Expect(repair.contains("report_id"), "repair should persist a report");
+  Expect(repair.contains("report_id") &&
+             repair.value("term_cleanup_strategy", std::string{}) == "range_tombstone" &&
+             repair.value("term_range_cleared", false),
+         "repair should clear the old term index with one range tombstone");
+  const auto search_after_term_rebuild = store.Search(nlohmann::json{
+    {"query", "second version replace knowledge head"},
+    {"scope_id", "scope.default"},
+  });
+  Expect(!search_after_term_rebuild.value("results", nlohmann::json::array()).empty(),
+         "full repair should restore the searchable term index after range deletion");
   const auto sequence_before_repair_plan =
       store.Status("knowledge-store-test").value("latest_event_sequence", 0ull);
   const auto bounded_repair_plan = store.RunRepair(nlohmann::json{
@@ -1537,6 +1548,53 @@ void SourceIndexMaintenanceTest() {
   }
 }
 
+void TermRangeRebuildTest() {
+  const TempStoreDirectory temp_store;
+  const auto store_path = temp_store.StorePath();
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+    repository.Open();
+    rocksdb::WriteBatch batch;
+    for (int index = 0; index < 25000; ++index) {
+      batch.Put(
+        "terms:legacy-range:" + std::to_string(index),
+        nlohmann::json{{"block_id", "missing-" + std::to_string(index)}}.dump());
+    }
+    repository.Write(batch, "prepare legacy term range test");
+  }
+  {
+    naim::knowledge_runtime::KnowledgeStore store(store_path);
+    store.Open();
+    store.WriteBlock(nlohmann::json{
+      {"block_id", "term-range-retained"},
+      {"knowledge_id", "knowledge.term-range-retained"},
+      {"title", "Retained Range Search Marker"},
+      {"body", "The permitted index must remain searchable after the range rebuild."},
+      {"scope_ids", nlohmann::json::array({"scope.default"})},
+    });
+    const auto repair = store.RunRepair(nlohmann::json{
+      {"apply", true},
+      {"full_rebuild", true},
+    });
+    Expect(repair.value("term_range_cleared", false),
+           "full repair should apply one range tombstone to the old term index");
+    const auto search = store.Search(nlohmann::json{
+      {"query", "retained range search marker"},
+      {"scope_id", "scope.default"},
+    });
+    Expect(!search.value("results", nlohmann::json::array()).empty(),
+           "range rebuild should restore permitted term entries");
+  }
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(store_path);
+    repository.Open();
+    Expect(repository.ScanKeys("terms:legacy-range:", 1).empty(),
+           "range rebuild should remove the complete obsolete term range");
+    Expect(!repository.ScanKeys("terms:", 100).empty(),
+           "range rebuild should keep the restored searchable term index");
+  }
+}
+
 }  // namespace
 
 int knowledge_store_tests() {
@@ -1548,6 +1606,7 @@ int knowledge_store_tests() {
   PlaneScopedRetrievalTest();
   RecalculatingUsageIndicesTest();
   SourceIndexMaintenanceTest();
+  TermRangeRebuildTest();
 
   return 0;
 }
