@@ -294,6 +294,15 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "cleanup") {
     return BuildJsonResponse(200, store_.Cleanup(ParseJsonBody(request)));
   }
+  if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "storage" &&
+      parts[2] == "compact") {
+    const auto payload = ParseJsonBody(request);
+    if (!payload.value("confirm", false)) {
+      throw ApiError(400, "confirmation_required",
+                     "storage compaction requires confirm=true");
+    }
+    return BuildJsonResponse(200, store_.CompactStorage());
+  }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "markdown-export") {
     return BuildJsonResponse(200, store_.MarkdownExport(ParseJsonBody(request)));
   }

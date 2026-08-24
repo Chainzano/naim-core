@@ -681,6 +681,30 @@ void MainStoreTest() {
 
 }
 
+void StorageCompressionTest() {
+  const TempStoreDirectory temp_store;
+  naim::knowledge_runtime::RocksDbJsonRepository repository(temp_store.StorePath());
+  repository.Open();
+  const std::string repetitive_value(64U * 1024U, 'a');
+  for (std::size_t index = 0; index < 512; ++index) {
+    repository.PutRaw("compression-test:" + std::to_string(index), repetitive_value);
+  }
+  const auto result = repository.CompactStorage();
+  const auto after = result.value("after", nlohmann::json::object());
+  Expect(result.value("status", std::string{}) == "completed",
+         "knowledge storage compaction should complete");
+  Expect(after.value("configured_compression", std::string{}) == "lz4" &&
+             after.value("configured_bottommost_compression", std::string{}) == "zstd-1",
+         "knowledge storage should report its compression profile");
+  Expect(after.value("total_sst_bytes", 0ULL) < 4ULL * 1024ULL * 1024ULL,
+         "knowledge bottommost compaction should compress repetitive values");
+  const auto repeated = repository.CompactStorage();
+  Expect(repeated.value("status", std::string{}) == "skipped" &&
+             repeated.value("reason", std::string{}) ==
+                 "compression_profile_already_applied",
+         "knowledge storage should not repeat a completed compression migration");
+}
+
 void LogSegmentIdempotencyRestartTest() {
   const TempStoreDirectory temp_store;
   const auto store_path = temp_store.StorePath();
@@ -1124,6 +1148,7 @@ void RecalculatingUsageIndicesTest() {
 
 int knowledge_store_tests() {
   MainStoreTest();
+  StorageCompressionTest();
   LogSegmentIdempotencyRestartTest();
   LegacyLineageBaselineMigrationTest();
   LightweightIndexTest();
