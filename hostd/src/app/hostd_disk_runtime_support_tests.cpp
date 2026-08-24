@@ -85,6 +85,41 @@ int hostd_disk_runtime_support_tests() {
   }
 
   {
+    namespace fs = std::filesystem;
+    const fs::path temp_root =
+      fs::temp_directory_path() /
+      ("naim-hostd-disk-payload-tests-" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::error_code cleanup_error;
+    fs::remove_all(temp_root, cleanup_error);
+    fs::create_directories(temp_root);
+    Expect(
+      !naim::hostd::HostdDiskRuntimeSupport::DirectoryHasManagedDiskPayload(temp_root),
+      "an empty mount point should be safe for a managed disk");
+    std::ofstream(temp_root / ".naim-disk-info") << "managed_by=naim-hostd\n";
+    Expect(
+      !naim::hostd::HostdDiskRuntimeSupport::DirectoryHasManagedDiskPayload(temp_root),
+      "the managed disk marker should not be treated as hidden payload");
+    fs::remove(temp_root / ".naim-disk-info", cleanup_error);
+    fs::create_directories(temp_root / ".naim-disk-info");
+    Expect(
+      naim::hostd::HostdDiskRuntimeSupport::DirectoryHasManagedDiskPayload(temp_root),
+      "a directory named like the managed disk marker should block a mount");
+    fs::remove_all(temp_root / ".naim-disk-info", cleanup_error);
+    std::ofstream(temp_root / ".naim-disk-info") << "managed_by=naim-hostd\n";
+    std::ofstream(temp_root / "model.bin") << "payload";
+    Expect(
+      naim::hostd::HostdDiskRuntimeSupport::DirectoryHasManagedDiskPayload(temp_root),
+      "a regular file should block a managed disk mount");
+    fs::remove(temp_root / "model.bin", cleanup_error);
+    fs::create_directories(temp_root / "state");
+    Expect(
+      naim::hostd::HostdDiskRuntimeSupport::DirectoryHasManagedDiskPayload(temp_root),
+      "a subdirectory should block a managed disk mount");
+    fs::remove_all(temp_root, cleanup_error);
+  }
+
+  {
     naim::DesiredState state;
     state.plane_name = "plane-a";
     state.disks.push_back(BuildDisk("plane-a", "node-a", "shared", "/tmp/shared"));
@@ -166,6 +201,7 @@ int hostd_disk_runtime_support_tests() {
   std::cout << "ok: hostd-disk-runtime-support-split-key\n";
   std::cout << "ok: hostd-disk-runtime-support-loop-minor-parse\n";
   std::cout << "ok: hostd-disk-runtime-support-grow-only-capacity\n";
+  std::cout << "ok: hostd-disk-runtime-support-hidden-payload-guard\n";
   std::cout << "ok: hostd-disk-runtime-support-find-disk\n";
   std::cout << "ok: hostd-disk-runtime-support-realize-disk\n";
   std::cout << "ok: hostd-disk-runtime-support-trim-candidate-safety\n";

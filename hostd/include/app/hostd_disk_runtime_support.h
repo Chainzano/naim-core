@@ -67,6 +67,7 @@ class HostdDiskRuntimeSupport final {
       const std::string& device_path);
   static std::uintmax_t RequestedImageSizeBytes(int size_gb);
   static bool ImageRequiresGrowth(std::uintmax_t current_size_bytes, int requested_size_gb);
+  static bool DirectoryHasManagedDiskPayload(const std::filesystem::path& path);
 
   bool IsManagedDiskMountCandidate(
       const std::string& source,

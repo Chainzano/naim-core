@@ -28,7 +28,8 @@ std::optional<ComposeVolume> BuildDirectModelCacheVolume(
     const DesiredState& state,
     const InstanceSpec& instance) {
   if (!(UsesLlamaRpcRuntime(state) || UsesVllmRuntime(state)) ||
-      instance.role == InstanceRole::Browsing ||
+      (instance.role != InstanceRole::Infer &&
+       instance.role != InstanceRole::Worker) ||
       !state.bootstrap_model.has_value() || !state.bootstrap_model->local_path.has_value() ||
       state.bootstrap_model->materialization_mode != "reference") {
     return std::nullopt;

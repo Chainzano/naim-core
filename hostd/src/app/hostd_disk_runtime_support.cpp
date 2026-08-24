@@ -411,6 +411,22 @@ bool HostdDiskRuntimeSupport::ImageRequiresGrowth(
   return current_size_bytes < RequestedImageSizeBytes(requested_size_gb);
 }
 
+bool HostdDiskRuntimeSupport::DirectoryHasManagedDiskPayload(
+    const std::filesystem::path& path) {
+  if (!std::filesystem::exists(path)) {
+    return false;
+  }
+  if (!std::filesystem::is_directory(path)) {
+    return true;
+  }
+  return std::ranges::any_of(
+      std::filesystem::directory_iterator(path),
+      [](const auto& entry) {
+        return entry.path().filename() != ".naim-disk-info" ||
+               !entry.is_regular_file();
+      });
+}
+
 bool HostdDiskRuntimeSupport::IsManagedDiskMountCandidate(
     const std::string& source,
     const std::string& mount_point,
@@ -534,6 +550,15 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
   runtime_state.image_path = ManagedDiskImagePath(disk, storage_root, runtime_root);
   runtime_state.mount_point = disk.host_path;
 
+  std::filesystem::create_directories(runtime_state.mount_point);
+  if (!IsPathMounted(runtime_state.mount_point) &&
+      DirectoryHasManagedDiskPayload(runtime_state.mount_point)) {
+    throw std::runtime_error(
+        "refusing to mount managed disk over non-empty directory '" +
+        runtime_state.mount_point +
+        "'; migrate or remove the directory-backed payload first");
+  }
+
   const bool image_preexisting = std::filesystem::exists(runtime_state.image_path);
   const bool image_grew = CreateOrGrowSparseImageFile(runtime_state.image_path, disk.size_gb);
   runtime_state.runtime_state = "image-created";
@@ -588,7 +613,6 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
   }
   runtime_state.runtime_state = "formatted";
 
-  std::filesystem::create_directories(runtime_state.mount_point);
   if (IsPathMounted(runtime_state.mount_point)) {
     const auto current_source = CurrentMountSource(runtime_state.mount_point);
     if (!current_source.has_value() || *current_source != runtime_state.loop_device) {
