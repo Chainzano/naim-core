@@ -1,10 +1,16 @@
 #include "platform/process_runner.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
+#include <cerrno>
+#include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(_WIN32)
@@ -31,6 +37,18 @@ std::string ShellEscape(const std::string& value) {
   escaped += "'";
   return escaped;
 }
+
+#if !defined(_WIN32)
+int ExitCodeFromWaitStatus(const int status) {
+  if (WIFEXITED(status)) {
+    return WEXITSTATUS(status);
+  }
+  if (WIFSIGNALED(status)) {
+    return 128 + WTERMSIG(status);
+  }
+  return 1;
+}
+#endif
 
 }  // namespace
 
@@ -100,13 +118,109 @@ int ProcessRunner::RunCommand(const std::vector<std::string>& args) const {
   if (waitpid(pid, &status, 0) < 0) {
     throw std::runtime_error("waitpid failed");
   }
-  if (WIFEXITED(status)) {
-    return WEXITSTATUS(status);
+  return ExitCodeFromWaitStatus(status);
+#endif
+}
+
+int ProcessRunner::RunCommand(
+    const std::vector<std::string>& args,
+    const std::chrono::milliseconds timeout) const {
+  if (timeout.count() <= 0) {
+    return RunCommand(args);
   }
-  if (WIFSIGNALED(status)) {
-    return 128 + WTERMSIG(status);
+  if (args.empty()) {
+    return 1;
   }
-  return 1;
+
+  std::vector<const char*> raw_args;
+  raw_args.reserve(args.size() + 1);
+  for (const std::string& arg : args) {
+    raw_args.push_back(arg.c_str());
+  }
+  raw_args.push_back(nullptr);
+
+#if defined(_WIN32)
+  const intptr_t process =
+      _spawnv(_P_NOWAIT, raw_args.front(), raw_args.data());
+  if (process == -1) {
+    throw std::runtime_error("_spawnv failed");
+  }
+  const auto process_handle = reinterpret_cast<HANDLE>(process);
+  const auto timeout_ms = static_cast<DWORD>(std::min<int64_t>(
+      timeout.count(),
+      static_cast<int64_t>(INFINITE - 1)));
+  const DWORD wait_result = WaitForSingleObject(process_handle, timeout_ms);
+  if (wait_result == WAIT_TIMEOUT) {
+    TerminateProcess(process_handle, kTimeoutExitCode);
+    WaitForSingleObject(process_handle, INFINITE);
+    CloseHandle(process_handle);
+    return kTimeoutExitCode;
+  }
+  if (wait_result != WAIT_OBJECT_0) {
+    CloseHandle(process_handle);
+    throw std::runtime_error("WaitForSingleObject failed");
+  }
+  DWORD exit_code = 1;
+  if (GetExitCodeProcess(process_handle, &exit_code) == 0) {
+    CloseHandle(process_handle);
+    throw std::runtime_error("GetExitCodeProcess failed");
+  }
+  CloseHandle(process_handle);
+  return static_cast<int>(exit_code);
+#else
+  const pid_t pid = fork();
+  if (pid < 0) {
+    throw std::runtime_error("fork failed");
+  }
+  if (pid == 0) {
+    std::vector<char*> exec_args;
+    exec_args.reserve(args.size() + 1);
+    for (const std::string& arg : args) {
+      exec_args.push_back(const_cast<char*>(arg.c_str()));
+    }
+    exec_args.push_back(nullptr);
+    execv(exec_args.front(), exec_args.data());
+    std::perror("execv");
+    _exit(127);
+  }
+
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  int status = 0;
+  while (std::chrono::steady_clock::now() < deadline) {
+    const pid_t wait_result = waitpid(pid, &status, WNOHANG);
+    if (wait_result == pid) {
+      return ExitCodeFromWaitStatus(status);
+    }
+    if (wait_result < 0 && errno != EINTR) {
+      throw std::runtime_error("waitpid failed");
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
+
+  const pid_t final_wait_result = waitpid(pid, &status, WNOHANG);
+  if (final_wait_result == pid) {
+    return ExitCodeFromWaitStatus(status);
+  }
+  if (final_wait_result < 0 && errno != EINTR) {
+    throw std::runtime_error("waitpid failed");
+  }
+  kill(pid, SIGTERM);
+  const auto terminate_deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(1);
+  while (std::chrono::steady_clock::now() < terminate_deadline) {
+    const pid_t wait_result = waitpid(pid, &status, WNOHANG);
+    if (wait_result == pid) {
+      return kTimeoutExitCode;
+    }
+    if (wait_result < 0 && errno != EINTR) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
+  kill(pid, SIGKILL);
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  return kTimeoutExitCode;
 #endif
 }
 

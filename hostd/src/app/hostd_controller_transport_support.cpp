@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cstdlib>
 #include <map>
 #include <optional>
 #include <sstream>
@@ -20,6 +21,19 @@ namespace {
 
 using nlohmann::json;
 using SocketHandle = naim::platform::SocketHandle;
+#if defined(_WIN32)
+using SocketAddressLength = int;
+#else
+using SocketAddressLength = socklen_t;
+#endif
+
+constexpr int kDefaultControllerHttpTimeoutSeconds = 30;
+constexpr int kMaximumControllerHttpTimeoutSeconds = 600;
+constexpr std::size_t kDefaultControllerHttpMaxResponseBytes =
+    64U * 1024U * 1024U;
+constexpr std::size_t kMinimumControllerHttpMaxResponseBytes = 1024U * 1024U;
+constexpr std::size_t kMaximumControllerHttpMaxResponseBytes =
+    1024U * 1024U * 1024U;
 
 std::string SocketErrorMessage() {
   return naim::platform::LastSocketErrorMessage();
@@ -29,6 +43,127 @@ void CloseSocketHandle(const SocketHandle fd) {
   if (naim::platform::IsSocketValid(fd)) {
     naim::platform::CloseSocket(fd);
   }
+}
+
+int ControllerHttpTimeoutSeconds() {
+  const char* configured =
+      std::getenv("NAIM_HOSTD_CONTROLLER_HTTP_TIMEOUT_SECONDS");
+  if (configured == nullptr || *configured == '\0') {
+    return kDefaultControllerHttpTimeoutSeconds;
+  }
+  try {
+    std::size_t parsed_characters = 0;
+    const long parsed = std::stol(configured, &parsed_characters);
+    if (configured[parsed_characters] != '\0') {
+      return kDefaultControllerHttpTimeoutSeconds;
+    }
+    return static_cast<int>(std::clamp(
+        parsed,
+        1L,
+        static_cast<long>(kMaximumControllerHttpTimeoutSeconds)));
+  } catch (const std::exception&) {
+    return kDefaultControllerHttpTimeoutSeconds;
+  }
+}
+
+std::size_t ControllerHttpMaxResponseBytes() {
+  const char* configured =
+      std::getenv("NAIM_HOSTD_CONTROLLER_HTTP_MAX_RESPONSE_BYTES");
+  if (configured == nullptr || *configured == '\0') {
+    return kDefaultControllerHttpMaxResponseBytes;
+  }
+  if (*configured == '-') {
+    return kDefaultControllerHttpMaxResponseBytes;
+  }
+  try {
+    std::size_t parsed_characters = 0;
+    const auto parsed = std::stoull(configured, &parsed_characters);
+    if (configured[parsed_characters] != '\0') {
+      return kDefaultControllerHttpMaxResponseBytes;
+    }
+    return static_cast<std::size_t>(std::clamp(
+        parsed,
+        static_cast<unsigned long long>(
+            kMinimumControllerHttpMaxResponseBytes),
+        static_cast<unsigned long long>(
+            kMaximumControllerHttpMaxResponseBytes)));
+  } catch (const std::exception&) {
+    return kDefaultControllerHttpMaxResponseBytes;
+  }
+}
+
+void ApplyControllerSocketTimeouts(
+    const SocketHandle fd,
+    const int timeout_seconds) {
+#if defined(_WIN32)
+  const DWORD timeout_ms = static_cast<DWORD>(timeout_seconds * 1000);
+  setsockopt(
+      fd,
+      SOL_SOCKET,
+      SO_RCVTIMEO,
+      reinterpret_cast<const char*>(&timeout_ms),
+      sizeof(timeout_ms));
+  setsockopt(
+      fd,
+      SOL_SOCKET,
+      SO_SNDTIMEO,
+      reinterpret_cast<const char*>(&timeout_ms),
+      sizeof(timeout_ms));
+#else
+  timeval timeout{};
+  timeout.tv_sec = timeout_seconds;
+  timeout.tv_usec = 0;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+#endif
+}
+
+bool ConnectWithTimeout(
+    const SocketHandle fd,
+    const sockaddr* address,
+    const SocketAddressLength address_length,
+    const int timeout_seconds) {
+  if (!naim::platform::SetSocketNonBlocking(fd, true)) {
+    return false;
+  }
+  if (connect(fd, address, address_length) == 0) {
+    return naim::platform::SetSocketNonBlocking(fd, false);
+  }
+  if (!naim::platform::ConnectIsInProgress()) {
+    naim::platform::SetSocketNonBlocking(fd, false);
+    return false;
+  }
+
+  naim::platform::PollFd poll_fd{};
+  poll_fd.fd = fd;
+  poll_fd.events = POLLOUT;
+  int poll_result = 0;
+  do {
+    poll_result = naim::platform::Poll(
+        &poll_fd,
+        1,
+        timeout_seconds * 1000);
+  } while (poll_result < 0 && naim::platform::LastSocketErrorWasInterrupted());
+  if (poll_result <= 0) {
+    naim::platform::SetSocketNonBlocking(fd, false);
+    return false;
+  }
+
+  int socket_error = 0;
+#if defined(_WIN32)
+  int socket_error_size = sizeof(socket_error);
+#else
+  socklen_t socket_error_size = sizeof(socket_error);
+#endif
+  const bool connected =
+      getsockopt(
+          fd,
+          SOL_SOCKET,
+          SO_ERROR,
+          reinterpret_cast<char*>(&socket_error),
+          &socket_error_size) == 0 &&
+      socket_error == 0;
+  return naim::platform::SetSocketNonBlocking(fd, false) && connected;
 }
 
 struct HttpResponse {
@@ -143,13 +278,19 @@ HttpResponse SendControllerHttpRequest(
         "failed to resolve controller target '" + target.raw + "': " + gai_strerror(lookup));
   }
 
+  const int timeout_seconds = ControllerHttpTimeoutSeconds();
   SocketHandle fd = naim::platform::kInvalidSocket;
   for (addrinfo* candidate = results; candidate != nullptr; candidate = candidate->ai_next) {
     fd = socket(candidate->ai_family, candidate->ai_socktype, candidate->ai_protocol);
     if (!naim::platform::IsSocketValid(fd)) {
       continue;
     }
-    if (connect(fd, candidate->ai_addr, candidate->ai_addrlen) == 0) {
+    ApplyControllerSocketTimeouts(fd, timeout_seconds);
+    if (ConnectWithTimeout(
+            fd,
+            candidate->ai_addr,
+            candidate->ai_addrlen,
+            timeout_seconds)) {
       break;
     }
     CloseSocketHandle(fd);
@@ -191,6 +332,7 @@ HttpResponse SendControllerHttpRequest(
 
   std::string response_text;
   std::array<char, 8192> buffer{};
+  const std::size_t max_response_bytes = ControllerHttpMaxResponseBytes();
   while (true) {
     const ssize_t read_count = recv(fd, buffer.data(), buffer.size(), 0);
     if (read_count < 0) {
@@ -201,7 +343,14 @@ HttpResponse SendControllerHttpRequest(
     if (read_count == 0) {
       break;
     }
-    response_text.append(buffer.data(), static_cast<std::size_t>(read_count));
+    const auto bytes_read = static_cast<std::size_t>(read_count);
+    if (bytes_read > max_response_bytes ||
+        response_text.size() > max_response_bytes - bytes_read) {
+      CloseSocketHandle(fd);
+      throw std::runtime_error(
+          "controller HTTP response exceeded configured size limit");
+    }
+    response_text.append(buffer.data(), bytes_read);
   }
   CloseSocketHandle(fd);
   return ParseHttpResponse(response_text);
