@@ -644,16 +644,21 @@ nlohmann::json KnowledgeStore::WriteRelation(const nlohmann::json& payload) {
   if (relation.created_by.empty()) {
     relation.created_by = "naim-knowledged";
   }
+  const std::string primary_key = "relations:" + relation.relation_id;
+  if (repository_->GetRaw(primary_key).has_value()) {
+    throw std::runtime_error("relation_id already exists");
+  }
   const auto relation_json = naim::knowledge::KnowledgeJsonCodec::ToJson(relation);
+  const std::string outgoing_key =
+    "edges_out:" + relation.from_block_id + ":" + relation.type + ":" +
+    relation.to_block_id + ":" + relation.relation_id;
   rocksdb::WriteBatch batch;
-  batch.Put(
-    "edges_out:" + relation.from_block_id + ":" + relation.type + ":" + relation.to_block_id +
-      ":" + relation.relation_id,
-    relation_json.dump());
+  batch.Put(outgoing_key, relation_json.dump());
   batch.Put(
     "edges_in:" + relation.to_block_id + ":" + relation.type + ":" + relation.from_block_id +
       ":" + relation.relation_id,
     relation_json.dump());
+  batch.Put(primary_key, outgoing_key);
   repository_->Write(batch, "write relation");
   const auto sequence = AppendEvent(
     "relation.created",
@@ -670,29 +675,29 @@ nlohmann::json KnowledgeStore::DeleteRelation(
     throw std::runtime_error("relation_id is required");
   }
 
-  nlohmann::json deleted = nlohmann::json::array();
-  rocksdb::WriteBatch batch;
-  for (const auto& [key, relation] : repository_->ScanJson("edges_out:")) {
-    if (relation.value("relation_id", std::string{}) != relation_id) {
-      continue;
-    }
-    batch.Delete(key);
-    const std::string from = relation.value("from_block_id", std::string{});
-    const std::string to = relation.value("to_block_id", std::string{});
-    const std::string type = relation.value("type", std::string{});
-    batch.Delete("edges_in:" + to + ":" + type + ":" + from + ":" + relation_id);
-    auto tombstone = relation;
-    tombstone["deleted"] = true;
-    tombstone["deleted_at"] = UtcNow();
-    tombstone["deleted_by"] = payload.value("deleted_by", std::string("naim-knowledged"));
-    tombstone["delete_reason"] = payload.value("reason", std::string{});
-    batch.Put("tombstones:relations:" + relation_id, tombstone.dump());
-    deleted.push_back(tombstone);
-  }
-
-  if (deleted.empty()) {
+  const std::string primary_key = "relations:" + relation_id;
+  const auto outgoing_key = repository_->GetRaw(primary_key);
+  if (!outgoing_key.has_value()) {
     return nlohmann::json{{"error", "not_found"}, {"message", "relation not found"}};
   }
+  const auto relation = repository_->GetJson(*outgoing_key);
+  if (!relation.has_value()) {
+    throw std::runtime_error("relation primary index points to a missing record");
+  }
+
+  rocksdb::WriteBatch batch;
+  const std::string from = relation->value("from_block_id", std::string{});
+  const std::string to = relation->value("to_block_id", std::string{});
+  const std::string type = relation->value("type", std::string{});
+  batch.Delete(*outgoing_key);
+  batch.Delete("edges_in:" + to + ":" + type + ":" + from + ":" + relation_id);
+  batch.Delete(primary_key);
+  auto tombstone = *relation;
+  tombstone["deleted"] = true;
+  tombstone["deleted_at"] = UtcNow();
+  tombstone["deleted_by"] = payload.value("deleted_by", std::string("naim-knowledged"));
+  tombstone["delete_reason"] = payload.value("reason", std::string{});
+  batch.Put("tombstones:relations:" + relation_id, tombstone.dump());
 
   repository_->Write(batch, "delete knowledge relation");
   const auto sequence = AppendEvent(
@@ -703,7 +708,7 @@ nlohmann::json KnowledgeStore::DeleteRelation(
   return nlohmann::json{
                         {"status", "deleted"},
                         {"relation_id", relation_id},
-                        {"relations", deleted},
+                        {"relations", nlohmann::json::array({tombstone})},
                         {"event_sequence", sequence},
                         };
 }
@@ -744,6 +749,7 @@ nlohmann::json KnowledgeStore::DeleteBlock(
     batch.Delete(key);
     batch.Delete("edges_out:" + from + ":" + type + ":" + to + ":" + relation_id);
     batch.Delete("edges_in:" + to + ":" + type + ":" + from + ":" + relation_id);
+    batch.Delete("relations:" + relation_id);
     auto tombstone = relation;
     tombstone["deleted"] = true;
     tombstone["deleted_at"] = block["deleted_at"];
@@ -2247,6 +2253,15 @@ nlohmann::json KnowledgeStore::RunRepair(const nlohmann::json& payload) {
                     apply ? "applied" : "queued");
         if (apply) {
           batch.Put(inverse_key, relation.dump());
+        }
+      }
+      const std::string primary_key = "relations:" + relation_id;
+      const auto current_primary = repository_->GetRaw(primary_key);
+      if (!relation_id.empty() && current_primary != std::optional<std::string>(key)) {
+        add_finding("warning", "relation_primary_index_missing", from, relation_id,
+                    apply ? "applied" : "queued");
+        if (apply) {
+          batch.Put(primary_key, key);
         }
       }
     }
