@@ -46,6 +46,7 @@ int plane_deletion_support_tests();
 int plane_desired_state_request_parser_tests();
 int desired_state_v2_validator_tests();
 int plane_registry_service_tests();
+int process_runner_tests();
 int read_model_service_tests();
 int runtime_status_tests();
 int plane_skills_service_tests();
@@ -57,6 +58,7 @@ int hostd_bootstrap_model_artifact_support_tests();
 int hostd_bootstrap_model_support_factory_tests();
 int hostd_bootstrap_transfer_support_tests();
 int hostd_command_support_tests();
+int hostd_controller_transport_support_tests();
 int hostd_desired_state_apply_plan_support_tests();
 int hostd_desired_state_apply_support_tests();
 int hostd_desired_state_display_support_tests();
@@ -144,8 +146,10 @@ int main(int argc, char** argv) {
         {"knowledge_store_tests", knowledge_store_tests},
         {"training_service_tests", training_service_tests},
         {"browsing_server_tests", browsing_server_tests},
+        {"hostd_controller_transport_support_tests", hostd_controller_transport_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"hostd_training_runtime_command_support_tests", hostd_training_runtime_command_support_tests},
+        {"process_runner_tests", process_runner_tests},
     };
     if (argc > 1) {
       const auto test = named_tests.find(argv[1]);
@@ -209,6 +213,7 @@ int main(int argc, char** argv) {
     plane_desired_state_request_parser_tests();
     desired_state_v2_validator_tests();
     plane_registry_service_tests();
+    process_runner_tests();
     read_model_service_tests();
     runtime_status_tests();
     plane_skills_service_tests();
@@ -220,6 +225,7 @@ int main(int argc, char** argv) {
     hostd_bootstrap_model_support_factory_tests();
     hostd_bootstrap_transfer_support_tests();
     hostd_command_support_tests();
+    hostd_controller_transport_support_tests();
     hostd_desired_state_apply_plan_support_tests();
     hostd_desired_state_apply_support_tests();
     hostd_desired_state_display_support_tests();

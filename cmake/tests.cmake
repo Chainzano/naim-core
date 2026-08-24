@@ -201,6 +201,8 @@ if (NAIM_ENABLE_TESTS)
     launcher/src/config/generated_config_loader.cpp
     launcher/src/config/install_layout.cpp
     launcher/src/config/generated_config_loader_tests.cpp
+    launcher/src/platform/process_runner.cpp
+    launcher/src/platform/process_runner_tests.cpp
     launcher/src/run/hostd_peer_service.cpp
     launcher/src/run/hostd_peer_service_tests.cpp
 
@@ -244,6 +246,7 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/app/hostd_observed_state_snapshot_builder.cpp
     hostd/src/app/hostd_reporting_support.cpp
     hostd/src/app/hostd_controller_transport_support.cpp
+    hostd/src/app/hostd_controller_transport_support_tests.cpp
     hostd/src/app/hostd_bootstrap_transfer_support_tests.cpp
     hostd/src/app/hostd_bootstrap_model_support.cpp
     hostd/src/app/hostd_bootstrap_model_support_factory.cpp

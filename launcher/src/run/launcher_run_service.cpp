@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -40,6 +41,27 @@
 namespace naim::launcher {
 
 namespace {
+
+int InventoryCommandTimeoutSeconds() {
+  constexpr int kDefaultSeconds = 120;
+  constexpr int kMinimumSeconds = 5;
+  constexpr int kMaximumSeconds = 600;
+  const char* configured =
+      std::getenv("NAIM_HOSTD_INVENTORY_COMMAND_TIMEOUT_SECONDS");
+  if (configured == nullptr || *configured == '\0') {
+    return kDefaultSeconds;
+  }
+  char* end = nullptr;
+  errno = 0;
+  const long parsed = std::strtol(configured, &end, 10);
+  if (errno != 0 || end == configured || *end != '\0') {
+    return kDefaultSeconds;
+  }
+  return static_cast<int>(std::clamp(
+      parsed,
+      static_cast<long>(kMinimumSeconds),
+      static_cast<long>(kMaximumSeconds)));
+}
 
 bool IsIpv4Address(const std::string &candidate) {
   int octet_count = 0;
@@ -694,6 +716,8 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
   constexpr std::chrono::milliseconds kApplySessionHandoffGap(1500);
   constexpr std::chrono::seconds kInventoryRetryWhenApplyActive(5);
   constexpr std::chrono::seconds kInventoryRetryAfterFailure(10);
+  const auto inventory_command_timeout =
+      std::chrono::seconds(InventoryCommandTimeoutSeconds());
   auto next_inventory_report_at = std::chrono::steady_clock::now();
   const auto managed_disk_trim_interval = std::chrono::seconds(
       options.managed_disk_trim_interval_sec <= 0
@@ -873,7 +897,8 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
     if (!options.controller_url.empty()) {
       std::unique_lock session_owner_lock(remote_session_owner_mutex);
       apply_session_owner_active.store(true);
-      const int report_code = process_runner_.RunCommand(build_report_args());
+      const int report_code = process_runner_.RunCommand(
+          build_report_args(), inventory_command_timeout);
       remote_session_generation.fetch_add(1);
       apply_session_owner_active.store(false);
       if (report_code != 0) {
@@ -887,7 +912,8 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
                     std::max(1, options.inventory_scan_interval_sec));
       return;
     }
-    const int report_code = process_runner_.RunCommand(build_report_args());
+    const int report_code = process_runner_.RunCommand(
+        build_report_args(), inventory_command_timeout);
     if (report_code != 0) {
       std::cerr << "naim-node: hostd report-observed-state exit=" << report_code
                 << "\n";
