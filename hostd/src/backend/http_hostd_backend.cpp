@@ -6,13 +6,12 @@
 #include <stdexcept>
 #include <thread>
 
+#include "naim/core/host_protocol_limits.h"
 #include "naim/security/crypto_utils.h"
 
 namespace naim::hostd {
 
 namespace {
-
-constexpr int kAssignmentLongPollWaitMs = 30000;
 
 std::string JsonNullableStringOrEmpty(const nlohmann::json &payload,
                                       const char *key) {
@@ -50,7 +49,8 @@ HttpHostdBackend::ClaimNextHostAssignment(const std::string &node_name) {
       nlohmann::json{
           {"node_name", node_name},
           {"preferred_control_transport", "http-long-poll"},
-          {"wait_ms", kAssignmentLongPollWaitMs},
+          {"wait_ms",
+           naim::host_protocol_limits::kAssignmentLongPollMaximumMs},
       },
       "assignments/next");
   if (!payload.contains("assignment") || payload["assignment"].is_null()) {
