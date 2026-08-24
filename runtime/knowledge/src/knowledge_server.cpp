@@ -248,6 +248,10 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
       parts[2] == "purge-batch") {
     return BuildJsonResponse(200, store_.PurgeBlocks(ParseJsonBody(request)));
   }
+  if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "blocks" &&
+      parts[2] == "purge-prefix") {
+    return BuildJsonResponse(200, store_.PurgeBlocksByPrefix(ParseJsonBody(request)));
+  }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "log-segments") {
     return BuildJsonResponse(202, store_.WriteLogSegments(ParseJsonBody(request)));
   }
@@ -301,7 +305,7 @@ HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
       throw ApiError(400, "confirmation_required",
                      "storage compaction requires confirm=true");
     }
-    return BuildJsonResponse(200, store_.CompactStorage());
+    return BuildJsonResponse(200, store_.CompactStorage(payload.value("force", false)));
   }
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "markdown-export") {
     return BuildJsonResponse(200, store_.MarkdownExport(ParseJsonBody(request)));

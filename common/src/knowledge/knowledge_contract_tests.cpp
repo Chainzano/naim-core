@@ -31,11 +31,13 @@ int knowledge_contract_tests() {
   block.version_id = "v1";
   block.title = "Test";
   block.body = "Body";
+  block.text_index_mode = "none";
   block.scope_ids = {"scope.default"};
 
   const auto round_trip = naim::knowledge::KnowledgeJsonCodec::BlockFromJson(naim::knowledge::KnowledgeJsonCodec::ToJson(block));
   Expect(round_trip.block_id == block.block_id, "block_id should round-trip");
   Expect(round_trip.knowledge_id == block.knowledge_id, "knowledge_id should round-trip");
+  Expect(round_trip.text_index_mode == "none", "text_index_mode should round-trip");
   Expect(round_trip.scope_ids.size() == 1, "scope_ids should round-trip");
 
   naim::knowledge::KnowledgeRelation relation;

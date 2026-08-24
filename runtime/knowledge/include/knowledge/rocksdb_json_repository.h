@@ -31,7 +31,7 @@ class RocksDbJsonRepository final {
   void Open();
   const std::filesystem::path& path() const { return store_path_; }
   nlohmann::json StorageMetrics() const;
-  nlohmann::json CompactStorage();
+  nlohmann::json CompactStorage(bool force = false);
   std::optional<std::string> GetRaw(const std::string& key) const;
   std::vector<std::optional<std::string>> MultiGetRaw(
       const std::vector<std::string>& keys) const;

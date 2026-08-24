@@ -24,6 +24,7 @@ nlohmann::json KnowledgeJsonCodec::ToJson(const KnowledgeBlock& value) {
       {"type", value.type},
       {"title", value.title},
       {"body", value.body},
+      {"text_index_mode", value.text_index_mode},
       {"payload", value.payload},
       {"content_hash", value.content_hash},
       {"created_at", value.created_at},
@@ -232,6 +233,7 @@ KnowledgeBlock KnowledgeJsonCodec::BlockFromJson(const nlohmann::json& value) {
   block.type = value.value("type", std::string("note"));
   block.title = value.value("title", std::string{});
   block.body = value.value("body", std::string{});
+  block.text_index_mode = value.value("text_index_mode", std::string("full"));
   block.payload = value.value("payload", nlohmann::json::object());
   block.content_hash = value.value("content_hash", std::string{});
   block.created_at = value.value("created_at", std::string{});

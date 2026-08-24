@@ -284,6 +284,75 @@ void MainStoreTest() {
     unicode_search.dump().find("unicode-search-block") != std::string::npos,
     "UTF-8 terms should be searchable through the inverted index");
 
+  store.WriteBlock(nlohmann::json{
+      {"block_id", "exact-only-observation"},
+      {"knowledge_id", "knowledge.exact-only-observation"},
+      {"title", "Sentinel exact observation"},
+      {"body", "Telemetry content must not expand the inverted term index."},
+      {"text_index_mode", "none"},
+      {"scope_ids", nlohmann::json::array({"scope.default"})},
+  });
+  const auto exact_only_term_search = store.Search(nlohmann::json{
+      {"query", "Telemetry content expand"},
+      {"scope_id", "scope.default"},
+  });
+  Expect(
+    exact_only_term_search.dump().find("exact-only-observation") == std::string::npos,
+    "blocks with text indexing disabled should not enter the inverted term index");
+  const auto exact_only_selected_search = store.Search(nlohmann::json{
+      {"query", ""},
+      {"scope_id", "scope.default"},
+      {"selected_knowledge_ids",
+       nlohmann::json::array({"knowledge.exact-only-observation"})},
+  });
+  Expect(
+    exact_only_selected_search.dump().find("exact-only-observation") != std::string::npos,
+    "blocks with text indexing disabled should remain available by knowledge id");
+
+  store.WriteBlock(nlohmann::json{
+      {"block_id", "mutable-term-block"},
+      {"knowledge_id", "knowledge.mutable-term-block"},
+      {"title", "Mutable term block"},
+      {"body", "obsoleteuniqueterm"},
+      {"scope_ids", nlohmann::json::array({"scope.default"})},
+  });
+  store.WriteBlock(nlohmann::json{
+      {"block_id", "mutable-term-block"},
+      {"knowledge_id", "knowledge.mutable-term-block"},
+      {"title", "Mutable term block"},
+      {"body", "replacementuniqueterm"},
+      {"scope_ids", nlohmann::json::array({"scope.default"})},
+  });
+  const auto obsolete_term_search = store.Search(nlohmann::json{
+      {"query", "obsoleteuniqueterm"},
+      {"scope_id", "scope.default"},
+  });
+  Expect(
+    obsolete_term_search.dump().find("mutable-term-block") == std::string::npos,
+    "updating a block should remove stale term index entries");
+  const auto replacement_term_search = store.Search(nlohmann::json{
+      {"query", "replacementuniqueterm"},
+      {"scope_id", "scope.default"},
+  });
+  Expect(
+    replacement_term_search.dump().find("mutable-term-block") != std::string::npos,
+    "updating a block should index its current terms");
+
+  bool rejected_invalid_text_index_mode = false;
+  try {
+    store.WriteBlock(nlohmann::json{
+        {"block_id", "invalid-index-mode"},
+        {"knowledge_id", "knowledge.invalid-index-mode"},
+        {"text_index_mode", "unexpected"},
+        {"scope_ids", nlohmann::json::array({"scope.default"})},
+    });
+  } catch (const std::exception& error) {
+    rejected_invalid_text_index_mode =
+        std::string(error.what()).find("text_index_mode") != std::string::npos;
+  }
+  Expect(rejected_invalid_text_index_mode,
+         "write block should reject an unsupported text index mode");
+
   const auto selected_search = store.Search(nlohmann::json{
                                                            {"query", ""},
                                                            {"scope_id", "scope.default"},
@@ -389,6 +458,71 @@ void MainStoreTest() {
                      {"reason", "sentinel.synthetic.retention"}});
   Expect(repeated_purge.at("already_absent").size() == 2,
          "batch purge should be idempotent for already removed blocks");
+
+  for (int index = 0; index < 3; ++index) {
+    store.WriteBlock(nlohmann::json{
+        {"block_id", "prefix-purge-target." + std::to_string(index)},
+        {"knowledge_id", "knowledge.prefix-purge-target." + std::to_string(index)},
+        {"title", "Prefix purge target"},
+        {"body", "Bounded retention migration target."},
+        {"scope_ids", nlohmann::json::array({"scope.default"})},
+    });
+  }
+  store.WriteBlock(nlohmann::json{
+      {"block_id", "prefix-purge-unrelated"},
+      {"knowledge_id", "knowledge.prefix-purge-unrelated"},
+      {"title", "Unrelated block"},
+      {"body", "This block must remain."},
+      {"scope_ids", nlohmann::json::array({"scope.default"})},
+  });
+  const auto prefix_purge_first = store.PurgeBlocksByPrefix(nlohmann::json{
+      {"block_id_prefix", "prefix-purge-target."},
+      {"limit", 2},
+      {"reason", "test retention migration"},
+  });
+  Expect(prefix_purge_first.value("processed", 0) == 2 &&
+             !prefix_purge_first.value("complete", true),
+         "prefix purge should process a bounded page");
+  const auto prefix_purge_second = store.PurgeBlocksByPrefix(nlohmann::json{
+      {"block_id_prefix", "prefix-purge-target."},
+      {"start_after", prefix_purge_first.value("next_cursor", std::string{})},
+      {"limit", 2},
+      {"reason", "test retention migration"},
+  });
+  Expect(prefix_purge_second.value("processed", 0) == 1 &&
+             prefix_purge_second.value("complete", false),
+         "prefix purge should finish from the returned cursor");
+  Expect(store.ReadBlock("prefix-purge-target.0").value("error", "") == "not_found" &&
+             store.ReadBlock("prefix-purge-target.1").value("error", "") == "not_found" &&
+             store.ReadBlock("prefix-purge-target.2").value("error", "") == "not_found",
+         "prefix purge should remove only matching blocks across pages");
+  Expect(store.ReadBlock("prefix-purge-unrelated").contains("block"),
+         "prefix purge should retain blocks outside the requested prefix");
+
+  store.WriteBlock(nlohmann::json{
+      {"block_id", "prefix-age-target.old"},
+      {"knowledge_id", "knowledge.prefix-age-target.old"},
+      {"version_id", "2026-08-01T00:00:00.000Z"},
+      {"title", "Expired prefix target"},
+      {"scope_ids", nlohmann::json::array({"scope.default"})},
+  });
+  store.WriteBlock(nlohmann::json{
+      {"block_id", "prefix-age-target.current"},
+      {"knowledge_id", "knowledge.prefix-age-target.current"},
+      {"version_id", "2026-08-24T00:00:00.000Z"},
+      {"title", "Current prefix target"},
+      {"scope_ids", nlohmann::json::array({"scope.default"})},
+  });
+  const auto age_filtered_purge = store.PurgeBlocksByPrefix(nlohmann::json{
+      {"block_id_prefix", "prefix-age-target."},
+      {"version_id_before", "2026-08-17T00:00:00.000Z"},
+  });
+  Expect(age_filtered_purge.value("processed", 0) == 2 &&
+             age_filtered_purge.value("purged", 0) == 1,
+         "prefix purge should apply the optional version cutoff inside a bounded page");
+  Expect(store.ReadBlock("prefix-age-target.old").value("error", "") == "not_found" &&
+             store.ReadBlock("prefix-age-target.current").contains("block"),
+         "prefix purge should preserve blocks at or after the version cutoff");
 
   const auto client_export = store.ClientSyncExport(nlohmann::json{
                                                                    {"scope_ids", nlohmann::json::array({"scope.default"})},
@@ -703,6 +837,10 @@ void StorageCompressionTest() {
              repeated.value("reason", std::string{}) ==
                  "compression_profile_already_applied",
          "knowledge storage should not repeat a completed compression migration");
+  const auto forced = repository.CompactStorage(true);
+  Expect(forced.value("status", std::string{}) == "completed" &&
+             forced.value("forced", false),
+         "confirmed maintenance should be able to reclaim deleted storage after migration");
 }
 
 void LogSegmentIdempotencyRestartTest() {

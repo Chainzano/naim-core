@@ -30,9 +30,16 @@ std::string KnowledgeTextProcessor::Lowercase(std::string value) {
   return value;
 }
 
+bool KnowledgeTextProcessor::ShouldIndexTerms(const nlohmann::json& block) {
+  return block.value("text_index_mode", std::string("full")) == "full";
+}
+
 void KnowledgeTextProcessor::IndexTerms(
     rocksdb::WriteBatch& batch,
     const nlohmann::json& block) {
+  if (!ShouldIndexTerms(block)) {
+    return;
+  }
   const std::string block_id = block.value("block_id", std::string{});
   if (block_id.empty()) {
     return;

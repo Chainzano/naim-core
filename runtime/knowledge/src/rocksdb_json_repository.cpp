@@ -154,9 +154,9 @@ nlohmann::json RocksDbJsonRepository::StorageMetrics() const {
   return metrics;
 }
 
-nlohmann::json RocksDbJsonRepository::CompactStorage() {
+nlohmann::json RocksDbJsonRepository::CompactStorage(bool force) {
   const std::lock_guard maintenance_lock(maintenance_mutex_);
-  if (GetRaw(kStorageCompressionProfileKey).value_or("") ==
+  if (!force && GetRaw(kStorageCompressionProfileKey).value_or("") ==
       kStorageCompressionProfile) {
     return nlohmann::json{
         {"status", "skipped"},
@@ -183,6 +183,7 @@ nlohmann::json RocksDbJsonRepository::CompactStorage() {
   PutRaw(kStorageCompressionProfileKey, kStorageCompressionProfile);
   return nlohmann::json{
       {"status", "completed"},
+      {"forced", force},
       {"before", before},
       {"after", StorageMetrics()},
   };

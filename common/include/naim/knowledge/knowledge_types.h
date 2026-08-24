@@ -19,6 +19,7 @@ struct KnowledgeBlock {
   std::string type = "note";
   std::string title;
   std::string body;
+  std::string text_index_mode = "full";
   nlohmann::json payload = nlohmann::json::object();
   std::string content_hash;
   std::string created_at;
