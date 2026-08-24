@@ -616,7 +616,9 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
       EnvironmentValue("NAIM_CONTAINER_LOG_DRIVER"),
       EnvironmentValue("NAIM_CONTAINER_LOG_MAX_SIZE"),
       EnvironmentValue("NAIM_CONTAINER_LOG_MAX_FILE"),
-      EnvironmentValue("NAIM_CONTAINER_LOG_COMPRESS"));
+      EnvironmentValue("NAIM_CONTAINER_LOG_COMPRESS"),
+      payload.value("malloc_arena_max", std::string("4")),
+      payload.value("malloc_trim_threshold_bytes", std::string("131072")));
   if (!command_support_.RunCommandOk(run_command)) {
     throw std::runtime_error("failed to start knowledge vault container: " + container_name);
   }

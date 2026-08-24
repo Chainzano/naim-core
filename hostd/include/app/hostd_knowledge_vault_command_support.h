@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 
 #include "app/hostd_command_support.h"
@@ -28,7 +29,16 @@ class HostdKnowledgeVaultCommandSupport final {
       const std::string& log_driver = {},
       const std::string& log_max_size = {},
       const std::string& log_max_file = {},
-      const std::string& log_compress = {}) const {
+      const std::string& log_compress = {},
+      const std::string& malloc_arena_max = "4",
+      const std::string& malloc_trim_threshold_bytes = "131072") const {
+    const std::string effective_malloc_arena_max = BoundedDecimal(
+        malloc_arena_max, "malloc_arena_max", 1, 64);
+    const std::string effective_malloc_trim_threshold_bytes = BoundedDecimal(
+        malloc_trim_threshold_bytes,
+        "malloc_trim_threshold_bytes",
+        4096,
+        1024ULL * 1024ULL * 1024ULL);
     const auto quote = [&](const std::string& value) {
       return command_support.ShellQuote(value);
     };
@@ -64,8 +74,38 @@ class HostdKnowledgeVaultCommandSupport final {
         << " -e " << quote("NAIM_KNOWLEDGE_STORE_PATH=/naim/knowledge/store")
         << " -e " << quote("NAIM_KNOWLEDGE_STATUS_PATH=/naim/knowledge/runtime-status.json")
         << " -e " << quote("NAIM_KNOWLEDGE_ROCKSDB_MAX_OPEN_FILES=" + rocksdb_max_open_files)
+        << " -e " << quote("MALLOC_ARENA_MAX=" + effective_malloc_arena_max)
+        << " -e "
+        << quote("MALLOC_TRIM_THRESHOLD_=" + effective_malloc_trim_threshold_bytes)
         << " " << quote(image);
     return run_command.str();
+  }
+
+ private:
+  static std::string BoundedDecimal(
+      const std::string& value,
+      const std::string& name,
+      unsigned long long minimum,
+      unsigned long long maximum) {
+    if (value.empty()) {
+      throw std::runtime_error(name + " must be a positive decimal value");
+    }
+    unsigned long long parsed = 0;
+    for (const char character : value) {
+      if (character < '0' || character > '9') {
+        throw std::runtime_error(name + " must be a positive decimal value");
+      }
+      const unsigned long long digit =
+          static_cast<unsigned long long>(character - '0');
+      if (parsed > (maximum - digit) / 10ULL) {
+        throw std::runtime_error(name + " is outside the supported range");
+      }
+      parsed = parsed * 10ULL + digit;
+    }
+    if (parsed < minimum || parsed > maximum) {
+      throw std::runtime_error(name + " is outside the supported range");
+    }
+    return value;
   }
 };
 
