@@ -1,5 +1,8 @@
 #include "cli/hostd_cli_command_dispatcher.h"
 
+#include <iostream>
+#include <stdexcept>
+
 #include "observation/hostd_observation_service.h"
 #include "state_apply/hostd_assignment_service.h"
 
@@ -21,9 +24,27 @@ bool HostdCliCommandDispatcher::Dispatch(
          DispatchShowRuntimeStatus(command_line, node_name) ||
          DispatchReportObservedState(command_line, node_config, node_name) ||
          DispatchReportTelemetry(command_line, node_config, node_name) ||
+         DispatchTrimManagedDisks(command_line, node_config, node_name) ||
          DispatchApplyStateOps(command_line, node_config, node_name) ||
          DispatchAdoptStateOps(command_line, node_config, node_name) ||
          DispatchApplyNextAssignment(command_line, node_config, node_name);
+}
+
+bool HostdCliCommandDispatcher::DispatchTrimManagedDisks(
+    const HostdCommandLine& command_line,
+    const NaimNodeConfig& node_config,
+    const std::string& node_name) const {
+  if (command_line.command() != "trim-managed-disks") {
+    return false;
+  }
+  const auto request =
+      resolution_support_.ResolveCommonRequest(command_line, node_config, node_name);
+  const auto result = assignment_service_.TrimManagedDisks(request.runtime_root);
+  std::cout << result.dump() << "\n";
+  if (result.value("failed", 0U) > 0U) {
+    throw std::runtime_error("one or more managed disks could not be trimmed");
+  }
+  return true;
 }
 
 bool HostdCliCommandDispatcher::DispatchShowDemoOps(

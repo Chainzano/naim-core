@@ -587,6 +587,12 @@ int LauncherRunService::RunHostd(
               loaded_config->hostd.inventory_scan_interval_sec.has_value()
           ? *loaded_config->hostd.inventory_scan_interval_sec
           : options.inventory_scan_interval_sec);
+  options.managed_disk_trim_interval_sec = LauncherCommandLine::ParseIntValue(
+      command_line.FindFlagValue("--managed-disk-trim-interval-sec"),
+      loaded_config &&
+              loaded_config->hostd.managed_disk_trim_interval_sec.has_value()
+          ? *loaded_config->hostd.managed_disk_trim_interval_sec
+          : options.managed_disk_trim_interval_sec);
   if (options.onboarding_key_file.empty() &&
       !options.onboarding_key.empty()) {
     options.onboarding_key_file =
@@ -650,6 +656,12 @@ int LauncherRunService::RunHostd(
                         {"--storage-root", options.storage_root});
     install_args.insert(install_args.end(),
                         {"--compose-mode", options.compose_mode});
+    install_args.insert(
+        install_args.end(),
+        {"--inventory-scan-interval-sec",
+         std::to_string(options.inventory_scan_interval_sec),
+         "--managed-disk-trim-interval-sec",
+         std::to_string(options.managed_disk_trim_interval_sec)});
     install_service_.InstallHostd(self_path,
                                   LauncherCommandLine(std::move(install_args)));
     std::cout << "service_mode=systemd\n";
@@ -683,6 +695,18 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
   constexpr std::chrono::seconds kInventoryRetryWhenApplyActive(5);
   constexpr std::chrono::seconds kInventoryRetryAfterFailure(10);
   auto next_inventory_report_at = std::chrono::steady_clock::now();
+  const auto managed_disk_trim_interval = std::chrono::seconds(
+      options.managed_disk_trim_interval_sec <= 0
+          ? 0
+          : std::max(300, options.managed_disk_trim_interval_sec));
+  auto next_managed_disk_trim_at =
+      managed_disk_trim_interval.count() > 0
+          ? std::chrono::steady_clock::now() +
+                std::min(
+                    managed_disk_trim_interval,
+                    std::chrono::duration_cast<std::chrono::seconds>(
+                        std::chrono::minutes(5)))
+          : std::chrono::steady_clock::time_point::max();
 #if defined(_WIN32)
   auto next_telemetry_report_at = std::chrono::steady_clock::now();
 #endif
@@ -762,6 +786,33 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
       args.insert(args.end(), {"--db", options.db_path.string()});
     }
     return args;
+  };
+
+  const auto build_trim_managed_disks_args = [&]() {
+    return std::vector<std::string>{
+        hostd_binary.string(),
+        "trim-managed-disks",
+        "--node",
+        options.node_name,
+        "--runtime-root",
+        options.runtime_root.string(),
+    };
+  };
+
+  const auto run_managed_disk_trim_if_due = [&]() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_managed_disk_trim_at) {
+      return;
+    }
+    const int trim_code =
+        process_runner_.RunCommand(build_trim_managed_disks_args());
+    if (trim_code != 0) {
+      std::cerr << "naim-node: hostd trim-managed-disks exit=" << trim_code
+                << "\n";
+      next_managed_disk_trim_at = now + std::chrono::minutes(10);
+      return;
+    }
+    next_managed_disk_trim_at = now + managed_disk_trim_interval;
   };
 
   std::atomic_bool apply_session_owner_active{false};
@@ -1088,6 +1139,7 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
 
   while (!signal_manager.stop_requested()) {
 #if defined(_WIN32)
+    run_managed_disk_trim_if_due();
     const int apply_code = process_runner_.RunCommand(build_apply_args());
     if (apply_code != 0) {
       std::cerr << "naim-node: hostd apply-next-assignment exit=" << apply_code
@@ -1102,6 +1154,9 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
 #else
     if (reap_apply_if_finished()) {
       return wait_for_self_update_recreate();
+    }
+    if (apply_pid <= 0) {
+      run_managed_disk_trim_if_due();
     }
     if (apply_pid <= 0 &&
         std::chrono::steady_clock::now() >= next_apply_spawn_at) {

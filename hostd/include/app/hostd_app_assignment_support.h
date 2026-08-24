@@ -150,6 +150,8 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const std::string& storage_root,
       const std::optional<std::string>& runtime_root,
       const std::string& state_root) const override;
+  nlohmann::json TrimManagedDisks(
+      const std::optional<std::string>& runtime_root) const override;
   void AppendHostdEvent(
       HostdBackend& backend,
       const std::string& category,

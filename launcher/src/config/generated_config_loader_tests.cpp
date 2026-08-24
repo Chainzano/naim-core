@@ -28,6 +28,7 @@ int generated_config_loader_tests() {
     output << "runtime_root = \"/tmp/naim-runtime\"\n";
     output << "state_root = \"/tmp/naim-state\"\n";
     output << "onboarding_key_file = \"/tmp/naim-onboarding.key\"\n";
+    output << "managed_disk_trim_interval_sec = 43200\n";
   }
 
   const naim::launcher::InstallLayoutResolver install_layout_resolver;
@@ -44,6 +45,9 @@ int generated_config_loader_tests() {
              config.hostd.onboarding_key_file->string() ==
                  "/tmp/naim-onboarding.key",
          "generated hostd config should preserve onboarding_key_file");
+  Expect(config.hostd.managed_disk_trim_interval_sec.has_value() &&
+             *config.hostd.managed_disk_trim_interval_sec == 43200,
+         "generated hostd config should preserve managed disk trim interval");
 
   std::error_code cleanup_error;
   fs::remove(temp_path, cleanup_error);

@@ -98,6 +98,18 @@ HostdAppAssignmentSupport::HostdAppAssignmentSupport()
           bootstrap_model_support_),
       observation_support_() {}
 
+nlohmann::json HostdAppAssignmentSupport::TrimManagedDisks(
+    const std::optional<std::string>& runtime_root) const {
+  const auto result = disk_runtime_support_.TrimManagedDisks(runtime_root);
+  return nlohmann::json{
+      {"candidates", result.candidates},
+      {"trimmed", result.trimmed},
+      {"unsupported", result.unsupported},
+      {"failed", result.failed},
+      {"bytes", result.bytes},
+  };
+}
+
 naim::DesiredState HostdAppAssignmentSupport::RebaseStateForRuntimeRoot(
     naim::DesiredState state,
     const std::string& storage_root,

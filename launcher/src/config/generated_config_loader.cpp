@@ -136,6 +136,8 @@ GeneratedConfig GeneratedConfigLoader::Load(const fs::path& path) const {
         config.hostd.trusted_controller_fingerprint = UnquoteTomlValue(raw_value);
       } else if (key == "inventory_scan_interval_sec") {
         config.hostd.inventory_scan_interval_sec = std::stoi(raw_value);
+      } else if (key == "managed_disk_trim_interval_sec") {
+        config.hostd.managed_disk_trim_interval_sec = std::stoi(raw_value);
       }
     }
   }
