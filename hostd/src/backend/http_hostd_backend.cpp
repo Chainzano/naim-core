@@ -12,6 +12,8 @@ namespace naim::hostd {
 
 namespace {
 
+constexpr int kAssignmentLongPollWaitMs = 30000;
+
 std::string JsonNullableStringOrEmpty(const nlohmann::json &payload,
                                       const char *key) {
   const auto it = payload.find(key);
@@ -48,7 +50,7 @@ HttpHostdBackend::ClaimNextHostAssignment(const std::string &node_name) {
       nlohmann::json{
           {"node_name", node_name},
           {"preferred_control_transport", "http-long-poll"},
-          {"wait_ms", 1000},
+          {"wait_ms", kAssignmentLongPollWaitMs},
       },
       "assignments/next");
   if (!payload.contains("assignment") || payload["assignment"].is_null()) {

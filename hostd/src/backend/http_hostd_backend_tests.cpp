@@ -48,6 +48,17 @@ public:
     }
     const std::lock_guard lock(requests_mutex);
     requests.push_back(Request{method, path, headers});
+    if (path == "/api/v1/hostd/assignments/next") {
+      const auto sequence = payload.value("sequence_number", std::uint64_t{0});
+      const naim::EncryptedEnvelope envelope{
+          payload.value("nonce", std::string{}),
+          payload.value("ciphertext", std::string{}),
+      };
+      const auto decrypted = naim::DecryptEnvelopeBase64(
+          envelope, session_token,
+          "request\nassignments/next\nbuildhost\n" + std::to_string(sequence));
+      assignment_wait_ms = nlohmann::json::parse(decrypted).value("wait_ms", 0);
+    }
     if (path == "/api/v1/hostd/register") {
       if (payload.value("onboarding_key", "") != expected_onboarding_key)
         throw std::runtime_error("unexpected onboarding key");
@@ -112,6 +123,7 @@ public:
   std::chrono::milliseconds request_delay{0};
   mutable std::atomic_int active_requests{0};
   mutable std::atomic_int max_active_requests{0};
+  mutable int assignment_wait_ms = 0;
   mutable std::mutex requests_mutex;
   mutable std::vector<Request> requests;
 };
@@ -138,6 +150,19 @@ void TestTransitionOpensSessionWhenNeeded() {
          "transition should post the assignment status");
   Expect(support.requests[2].headers.count("X-Naim-Host-Session") == 1,
          "assignment transition should include host session header");
+}
+
+void TestAssignmentClaimUsesLongPollWindow() {
+  const auto keypair = naim::GenerateSigningKeypair();
+  FakeHttpHostdBackendSupport support;
+  naim::hostd::HttpHostdBackend backend("http://controller",
+                                        keypair.private_key_base64, "", "", "",
+                                        "buildhost", "/storage", support);
+
+  Expect(!backend.ClaimNextHostAssignment("buildhost").has_value(),
+         "empty assignment response should remain empty");
+  Expect(support.assignment_wait_ms == 30000,
+         "hostd should keep one assignment request open for 30 seconds");
 }
 
 void TestTransitionReopensSessionWhenPostOpenHeartbeatFails() {
@@ -233,6 +258,8 @@ void TestOnboardingFileIsConsumedAfterRegistration() {
 } // namespace
 
 int http_hostd_backend_tests() {
+  TestAssignmentClaimUsesLongPollWindow();
+  std::cout << "ok: http-hostd-backend-assignment-long-poll\n";
   TestTransitionOpensSessionWhenNeeded();
   std::cout << "ok: http-hostd-backend-transition-opens-session\n";
   TestTransitionReopensSessionWhenPostOpenHeartbeatFails();
