@@ -51,6 +51,20 @@ void MainStoreTest() {
   Expect(
     store.Status("kv-test").value("storage_engine", std::string{}) == "rocksdb",
     "canonical store should report rocksdb storage");
+  const auto storage_metrics =
+    store.Status("kv-test").value("storage_metrics", nlohmann::json::object());
+  Expect(
+    storage_metrics.value("configured_wal_limit_bytes", 0ULL) ==
+      128ULL * 1024ULL * 1024ULL,
+    "knowledge status should expose the bounded WAL profile");
+  Expect(
+    storage_metrics.value("configured_block_cache_bytes", 0ULL) ==
+      64ULL * 1024ULL * 1024ULL,
+    "knowledge status should expose the bounded block-cache profile");
+  Expect(
+    storage_metrics.contains("total_sst_bytes") &&
+      storage_metrics.contains("block_cache_usage_bytes"),
+    "knowledge status should expose RocksDB storage and memory metrics");
 
   const auto log_ingest = store.WriteLogSegments(nlohmann::json{
     {"scope_ids", nlohmann::json::array({"sentinel"})},

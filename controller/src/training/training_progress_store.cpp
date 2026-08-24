@@ -6,8 +6,10 @@
 #include <stdexcept>
 
 #include <rocksdb/db.h>
+#include <rocksdb/cache.h>
 #include <rocksdb/iterator.h>
 #include <rocksdb/options.h>
+#include <rocksdb/table.h>
 #include <rocksdb/write_batch.h>
 
 namespace naim::controller {
@@ -34,8 +36,18 @@ void TrainingProgressStore::Open() {
   rocksdb::Options options;
   options.create_if_missing = true;
   options.max_open_files = 128;
-  options.IncreaseParallelism();
-  options.OptimizeLevelStyleCompaction();
+  options.max_background_jobs = 1;
+  options.write_buffer_size = 4U * 1024U * 1024U;
+  options.max_write_buffer_number = 2;
+  options.min_write_buffer_number_to_merge = 1;
+  options.max_total_wal_size = 32U * 1024U * 1024U;
+  options.keep_log_file_num = 3;
+  options.max_log_file_size = 2U * 1024U * 1024U;
+  options.log_file_time_to_roll = 24U * 60U * 60U;
+  rocksdb::BlockBasedTableOptions table_options;
+  table_options.block_cache = rocksdb::NewLRUCache(8U * 1024U * 1024U);
+  table_options.cache_index_and_filter_blocks = true;
+  options.table_factory.reset(rocksdb::NewBlockBasedTableFactory(table_options));
   CheckStatus(
       rocksdb::DB::Open(options, store_path_.string(), &db_),
       "open training progress store");

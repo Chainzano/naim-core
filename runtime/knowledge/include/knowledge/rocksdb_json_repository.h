@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -28,6 +29,7 @@ class RocksDbJsonRepository final {
 
   void Open();
   const std::filesystem::path& path() const { return store_path_; }
+  nlohmann::json StorageMetrics() const;
   std::optional<std::string> GetRaw(const std::string& key) const;
   std::vector<std::optional<std::string>> MultiGetRaw(
       const std::vector<std::string>& keys) const;
@@ -67,6 +69,9 @@ class RocksDbJsonRepository final {
   std::unique_ptr<rocksdb::DB> db_;
   std::vector<rocksdb::ColumnFamilyHandle*> column_family_handles_;
   rocksdb::ColumnFamilyHandle* retrieval_column_family_ = nullptr;
+  std::uint64_t configured_block_cache_bytes_ = 0;
+  std::uint64_t configured_write_buffer_bytes_ = 0;
+  std::uint64_t configured_wal_limit_bytes_ = 0;
 };
 
 }  // namespace naim::knowledge_runtime

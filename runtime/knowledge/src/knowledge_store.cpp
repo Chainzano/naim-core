@@ -140,6 +140,7 @@ nlohmann::json KnowledgeStore::Status(
                         {"store_profile", "canonical-shard"},
                         {"storage_engine", "rocksdb"},
                         {"store_path", repository_->path().string()},
+                        {"storage_metrics", repository_->StorageMetrics()},
                         {"schema_version", "knowledge.v2"},
                         {"retrieval_index_version", 2},
                         {"retrieval_index_state", repository_->GetRaw("meta:retrieval_index_state").value_or("unknown")},
