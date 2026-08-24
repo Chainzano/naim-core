@@ -195,7 +195,12 @@ std::time_t ParseSqlTimestampUtc(const std::string& value) {
 bool SendAll(int fd, const char* data, std::size_t size) {
   std::size_t sent = 0;
   while (sent < size) {
-    const ssize_t count = send(fd, data + sent, size - sent, 0);
+#if defined(MSG_NOSIGNAL)
+    constexpr int kSendFlags = MSG_NOSIGNAL;
+#else
+    constexpr int kSendFlags = 0;
+#endif
+    const ssize_t count = send(fd, data + sent, size - sent, kSendFlags);
     if (count <= 0) {
       return false;
     }
@@ -631,7 +636,10 @@ bool HostdPeerService::ProbePeerHealth(const std::string& endpoint, int* rtt_ms)
     const std::string request =
         "GET /peer/v1/health HTTP/1.1\r\nHost: " + parsed.host +
         "\r\nConnection: close\r\n\r\n";
-    send(fd, request.data(), request.size(), 0);
+    if (!SendAll(fd, request.data(), request.size())) {
+      close(fd);
+      return false;
+    }
     const auto response = naim::core::ReadBoundedHttpRequest(
         fd,
         naim::core::BoundedHttpReadLimits{
