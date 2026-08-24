@@ -2669,18 +2669,6 @@ nlohmann::json KnowledgeStore::GraphNeighborhood(const nlohmann::json& payload) 
       const std::string head_block_id = head.value("head_block_id", std::string{});
       if (!head_block_id.empty()) {
         centers.push_back(head_block_id);
-        continue;
-      }
-    }
-    for (const auto& [key, block] : repository_->ScanJson("blocks:")) {
-      if (IsDeletedRecord(block)) {
-        continue;
-      }
-      if (block.value("knowledge_id", std::string{}) == knowledge_id) {
-        const std::string block_id = block.value("block_id", std::string{});
-        if (!block_id.empty()) {
-          centers.push_back(block_id);
-        }
       }
     }
   }
