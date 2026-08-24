@@ -7,13 +7,13 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
-#include <iomanip>
 #include <map>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
+#include <iomanip>
 
 #include <nlohmann/json.hpp>
 
@@ -71,11 +71,15 @@ struct BlockDeviceIoStats {
 };
 
 #if defined(__APPLE__)
-void PopulateDarwinMemoryTelemetry(naim::CpuTelemetrySnapshot &snapshot) {
+void PopulateDarwinMemoryTelemetry(naim::CpuTelemetrySnapshot& snapshot) {
   std::uint64_t total_memory_bytes = 0;
   std::size_t total_memory_size = sizeof(total_memory_bytes);
-  if (sysctlbyname("hw.memsize", &total_memory_bytes, &total_memory_size,
-                   nullptr, 0) == 0) {
+  if (sysctlbyname(
+          "hw.memsize",
+          &total_memory_bytes,
+          &total_memory_size,
+          nullptr,
+          0) == 0) {
     snapshot.total_memory_bytes = total_memory_bytes;
   }
 
@@ -87,17 +91,18 @@ void PopulateDarwinMemoryTelemetry(naim::CpuTelemetrySnapshot &snapshot) {
 
   vm_statistics64_data_t stats{};
   mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-  if (host_statistics64(host, HOST_VM_INFO64,
-                        reinterpret_cast<host_info64_t>(&stats),
-                        &count) != KERN_SUCCESS) {
+  if (host_statistics64(
+          host,
+          HOST_VM_INFO64,
+          reinterpret_cast<host_info64_t>(&stats),
+          &count) != KERN_SUCCESS) {
     return;
   }
 
   const std::uint64_t available_pages =
       static_cast<std::uint64_t>(stats.free_count) +
       static_cast<std::uint64_t>(stats.inactive_count);
-  snapshot.available_memory_bytes =
-      available_pages * static_cast<std::uint64_t>(page_size);
+  snapshot.available_memory_bytes = available_pages * static_cast<std::uint64_t>(page_size);
   snapshot.used_memory_bytes =
       snapshot.total_memory_bytes >= snapshot.available_memory_bytes
           ? (snapshot.total_memory_bytes - snapshot.available_memory_bytes)
@@ -105,8 +110,7 @@ void PopulateDarwinMemoryTelemetry(naim::CpuTelemetrySnapshot &snapshot) {
 }
 #endif
 
-std::optional<std::string>
-BlockDeviceNameFromPath(const std::string &device_path) {
+std::optional<std::string> BlockDeviceNameFromPath(const std::string& device_path) {
   if (device_path.empty()) {
     return std::nullopt;
   }
@@ -117,7 +121,7 @@ BlockDeviceNameFromPath(const std::string &device_path) {
   return device_name;
 }
 
-std::optional<bool> ReadBlockDeviceReadOnly(const std::string &device_path) {
+std::optional<bool> ReadBlockDeviceReadOnly(const std::string& device_path) {
   const auto device_name = BlockDeviceNameFromPath(device_path);
   if (!device_name.has_value()) {
     return std::nullopt;
@@ -133,8 +137,7 @@ std::optional<bool> ReadBlockDeviceReadOnly(const std::string &device_path) {
   return value != 0;
 }
 
-std::optional<std::uint64_t>
-ReadBlockDeviceIoErrorCount(const std::string &device_path) {
+std::optional<std::uint64_t> ReadBlockDeviceIoErrorCount(const std::string& device_path) {
   const auto device_name = BlockDeviceNameFromPath(device_path);
   if (!device_name.has_value()) {
     return std::nullopt;
@@ -143,7 +146,7 @@ ReadBlockDeviceIoErrorCount(const std::string &device_path) {
       fs::path("/sys/class/block") / *device_name / "ioerr_cnt",
       fs::path("/sys/class/block") / *device_name / "device" / "ioerr_cnt",
   };
-  for (const auto &candidate : candidates) {
+  for (const auto& candidate : candidates) {
     std::ifstream input(candidate);
     if (!input.is_open()) {
       continue;
@@ -156,8 +159,7 @@ ReadBlockDeviceIoErrorCount(const std::string &device_path) {
   return std::nullopt;
 }
 
-std::optional<BlockDeviceIoStats>
-ReadBlockDeviceIoStats(const std::string &device_path) {
+std::optional<BlockDeviceIoStats> ReadBlockDeviceIoStats(const std::string& device_path) {
   const auto device_name = BlockDeviceNameFromPath(device_path);
   if (!device_name.has_value()) {
     return std::nullopt;
@@ -172,10 +174,9 @@ ReadBlockDeviceIoStats(const std::string &device_path) {
   std::uint64_t read_time_ms = 0;
   std::uint64_t writes_merged = 0;
   std::uint64_t write_time_ms = 0;
-  if (!(input >> stats.read_ios >> reads_merged >> stats.read_sectors >>
-        read_time_ms >> stats.write_ios >> writes_merged >>
-        stats.write_sectors >> write_time_ms >> stats.io_in_progress >>
-        stats.io_time_ms >> stats.weighted_io_time_ms)) {
+  if (!(input >> stats.read_ios >> reads_merged >> stats.read_sectors >> read_time_ms >>
+        stats.write_ios >> writes_merged >> stats.write_sectors >> write_time_ms >>
+        stats.io_in_progress >> stats.io_time_ms >> stats.weighted_io_time_ms)) {
     return std::nullopt;
   }
   return stats;
@@ -192,28 +193,28 @@ struct NvmlUtilizationInfo {
   unsigned int memory = 0;
 };
 
-std::optional<std::string> ReadTrimmedFile(const fs::path &path) {
+std::optional<std::string> ReadTrimmedFile(const fs::path& path) {
   std::ifstream input(path);
   if (!input.is_open()) {
     return std::nullopt;
   }
   std::string value;
   std::getline(input, value);
-  while (!value.empty() && (value.back() == '\n' || value.back() == '\r' ||
-                            value.back() == ' ')) {
+  while (!value.empty() &&
+         (value.back() == '\n' || value.back() == '\r' || value.back() == ' ')) {
     value.pop_back();
   }
   return value;
 }
 
-std::map<std::string, std::vector<std::string>>
-LoadInterfaceAddresses(const HostdCommandSupport &command_support) {
+std::map<std::string, std::vector<std::string>> LoadInterfaceAddresses(
+    const HostdCommandSupport& command_support) {
   std::map<std::string, std::vector<std::string>> addresses_by_interface;
 #if defined(_WIN32)
   (void)command_support;
 #else
-  const std::string output = command_support.RunCommandCapture(
-      "ip -o -4 addr show 2>/dev/null || true");
+  const std::string output =
+      command_support.RunCommandCapture("ip -o -4 addr show 2>/dev/null || true");
   std::istringstream lines(output);
   std::string line;
   while (std::getline(lines, line)) {
@@ -235,8 +236,8 @@ LoadInterfaceAddresses(const HostdCommandSupport &command_support) {
   return addresses_by_interface;
 }
 
-std::vector<naim::PeerDiscoveryTelemetry>
-LoadPeerDiscoveryTelemetry(const std::string &state_root) {
+std::vector<naim::PeerDiscoveryTelemetry> LoadPeerDiscoveryTelemetry(
+    const std::string& state_root) {
   std::vector<naim::PeerDiscoveryTelemetry> peers;
   if (state_root.empty()) {
     return peers;
@@ -250,7 +251,7 @@ LoadPeerDiscoveryTelemetry(const std::string &state_root) {
   if (payload.is_discarded() || !payload.is_object()) {
     return peers;
   }
-  for (const auto &value : payload.value("peers", nlohmann::json::array())) {
+  for (const auto& value : payload.value("peers", nlohmann::json::array())) {
     if (!value.is_object()) {
       continue;
     }
@@ -271,7 +272,7 @@ LoadPeerDiscoveryTelemetry(const std::string &state_root) {
   return peers;
 }
 
-std::uint64_t ReadUint64FileOrZero(const fs::path &path) {
+std::uint64_t ReadUint64FileOrZero(const fs::path& path) {
   std::ifstream input(path);
   std::uint64_t value = 0;
   if (!input.is_open()) {
@@ -283,14 +284,15 @@ std::uint64_t ReadUint64FileOrZero(const fs::path &path) {
 
 std::string Lowercase(std::string value) {
   std::transform(
-      value.begin(), value.end(), value.begin(),
+      value.begin(),
+      value.end(),
+      value.begin(),
       [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
   return value;
 }
 
-bool ContainsAnyToken(const std::string &text,
-                      const std::initializer_list<const char *> tokens) {
-  for (const char *token : tokens) {
+bool ContainsAnyToken(const std::string& text, const std::initializer_list<const char*> tokens) {
+  for (const char* token : tokens) {
     if (text.find(token) != std::string::npos) {
       return true;
     }
@@ -298,7 +300,7 @@ bool ContainsAnyToken(const std::string &text,
   return false;
 }
 
-std::optional<double> ReadTemperatureCelsius(const fs::path &path) {
+std::optional<double> ReadTemperatureCelsius(const fs::path& path) {
   std::ifstream input(path);
   if (!input.is_open()) {
     return std::nullopt;
@@ -323,27 +325,29 @@ std::vector<double> CollectCpuTemperatureSamples() {
   std::error_code error;
   if (fs::exists(hwmon_root, error)) {
     for (fs::directory_iterator iterator(
-             hwmon_root, fs::directory_options::skip_permission_denied, error);
+             hwmon_root,
+             fs::directory_options::skip_permission_denied,
+             error);
          !error && iterator != fs::directory_iterator();
          iterator.increment(error)) {
-      const auto &hwmon_entry = *iterator;
+      const auto& hwmon_entry = *iterator;
       std::error_code entry_error;
-      if (!hwmon_entry.is_directory(entry_error) &&
-          !hwmon_entry.is_symlink(entry_error)) {
+      if (!hwmon_entry.is_directory(entry_error) && !hwmon_entry.is_symlink(entry_error)) {
         continue;
       }
-      const std::string hwmon_name = Lowercase(
-          ReadTrimmedFile(hwmon_entry.path() / "name").value_or(std::string{}));
-      const bool hwmon_cpu_related =
-          ContainsAnyToken(hwmon_name, {"coretemp", "k10temp", "zenpower",
-                                        "cpu", "package", "acpitz", "soc"});
+      const std::string hwmon_name =
+          Lowercase(ReadTrimmedFile(hwmon_entry.path() / "name").value_or(std::string{}));
+      const bool hwmon_cpu_related = ContainsAnyToken(
+          hwmon_name,
+          {"coretemp", "k10temp", "zenpower", "cpu", "package", "acpitz", "soc"});
       std::error_code sensor_error;
       for (fs::directory_iterator sensor_iterator(
                hwmon_entry.path(),
-               fs::directory_options::skip_permission_denied, sensor_error);
+               fs::directory_options::skip_permission_denied,
+               sensor_error);
            !sensor_error && sensor_iterator != fs::directory_iterator();
            sensor_iterator.increment(sensor_error)) {
-        const auto &sensor_entry = *sensor_iterator;
+        const auto& sensor_entry = *sensor_iterator;
         const std::string file_name = sensor_entry.path().filename().string();
         if (file_name.rfind("temp", 0) != 0 ||
             file_name.find("_input") == std::string::npos) {
@@ -351,11 +355,11 @@ std::vector<double> CollectCpuTemperatureSamples() {
         }
         const std::string label_file =
             file_name.substr(0, file_name.find("_input")) + "_label";
-        const std::string label =
-            Lowercase(ReadTrimmedFile(hwmon_entry.path() / label_file)
-                          .value_or(std::string{}));
+        const std::string label = Lowercase(
+            ReadTrimmedFile(hwmon_entry.path() / label_file).value_or(std::string{}));
         const bool label_cpu_related = ContainsAnyToken(
-            label, {"package", "cpu", "core", "tctl", "tdie", "ccd", "soc"});
+            label,
+            {"package", "cpu", "core", "tctl", "tdie", "ccd", "soc"});
         if (!hwmon_cpu_related && !label_cpu_related) {
           continue;
         }
@@ -375,19 +379,19 @@ std::vector<double> CollectCpuTemperatureSamples() {
   error.clear();
   if (fs::exists(thermal_root, error)) {
     for (fs::directory_iterator iterator(
-             thermal_root, fs::directory_options::skip_permission_denied,
+             thermal_root,
+             fs::directory_options::skip_permission_denied,
              error);
          !error && iterator != fs::directory_iterator();
          iterator.increment(error)) {
-      const auto &zone_entry = *iterator;
+      const auto& zone_entry = *iterator;
       const std::string zone_name = zone_entry.path().filename().string();
       if (zone_name.rfind("thermal_zone", 0) != 0) {
         continue;
       }
       const std::string zone_type = Lowercase(
           ReadTrimmedFile(zone_entry.path() / "type").value_or(std::string{}));
-      if (!ContainsAnyToken(zone_type,
-                            {"cpu", "pkg", "x86", "acpitz", "soc"})) {
+      if (!ContainsAnyToken(zone_type, {"cpu", "pkg", "x86", "acpitz", "soc"})) {
         continue;
       }
       const auto sample = ReadTemperatureCelsius(zone_entry.path() / "temp");
@@ -416,8 +420,7 @@ std::optional<HostdCpuCounterSample> ReadCpuSample() {
   std::uint64_t irq = 0;
   std::uint64_t softirq = 0;
   std::uint64_t steal = 0;
-  input >> cpu_label >> user >> nice >> system >> idle >> iowait >> irq >>
-      softirq >> steal;
+  input >> cpu_label >> user >> nice >> system >> idle >> iowait >> irq >> softirq >> steal;
   if (!input.good() || cpu_label != "cpu") {
     return std::nullopt;
   }
@@ -439,25 +442,23 @@ std::optional<std::array<double, 3>> ReadLoadAverage() {
   return load;
 }
 
-} // namespace
+}  // namespace
 
 naim::GpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectGpuTelemetry(
-    [[maybe_unused]] const naim::DesiredState &state,
-    [[maybe_unused]] const std::string &node_name,
-    [[maybe_unused]] const std::vector<naim::RuntimeProcessStatus>
-        &instance_statuses) const {
+  [[maybe_unused]] const naim::DesiredState& state,
+  [[maybe_unused]] const std::string& node_name,
+  [[maybe_unused]] const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const {
 
   naim::GpuTelemetrySnapshot snapshot;
 
 #ifdef NAIM_RUNTIME_CUDA
 
   const bool disable_nvml =
-      std::getenv("NAIM_DISABLE_NVML") != nullptr &&
-      std::string(std::getenv("NAIM_DISABLE_NVML")) != "0";
+    std::getenv("NAIM_DISABLE_NVML") != nullptr &&
+    std::string(std::getenv("NAIM_DISABLE_NVML")) != "0";
 
   if (!disable_nvml) {
-    if (const auto nvml_snapshot =
-            collectGpuTelemetryWithNVML(state, node_name);
+    if (const auto nvml_snapshot = collectGpuTelemetryWithNVML(state, node_name);
         nvml_snapshot.has_value()) {
       snapshot = *nvml_snapshot;
       populateGpuProcessesFromNvidiaSMI(&snapshot, instance_statuses);
@@ -468,8 +469,9 @@ naim::GpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectGpuTelemetry(
   }
 #endif
 
-  if (const auto smi_snapshot =
-          collectGpuTelemetryWithNvidiaSMI(state, node_name, instance_statuses);
+  if (const auto smi_snapshot = collectGpuTelemetryWithNvidiaSMI(state,
+                                                                 node_name,
+                                                                 instance_statuses);
       smi_snapshot.has_value()) {
     snapshot = *smi_snapshot;
     snapshot.contract_version = 1;
@@ -505,28 +507,23 @@ naim::GpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectGpuTelemetry(
   snapshot.contract_version = 1;
   snapshot.collected_at = CurrentTimestampString();
   return snapshot;
+
 }
 
 #ifdef _WIN32
-std::wstring ToWString(const std::string &str) {
-  if (str.empty())
-    return L"";
-  int size_needed =
-      MultiByteToWideChar(CP_UTF8, 0, &str[0], (int)str.size(), NULL, 0);
+std::wstring ToWString(const std::string& str) {
+  if (str.empty()) return L"";
+  int size_needed = MultiByteToWideChar(CP_UTF8, 0, &str[0], (int)str.size(), NULL, 0);
   std::wstring wstrTo(size_needed, 0);
-  MultiByteToWideChar(CP_UTF8, 0, &str[0], (int)str.size(), &wstrTo[0],
-                      size_needed);
+  MultiByteToWideChar(CP_UTF8, 0, &str[0], (int)str.size(), &wstrTo[0], size_needed);
   return wstrTo;
 }
 
-std::string FromWString(const std::wstring &wstr) {
-  if (wstr.empty())
-    return "";
-  int size_needed = WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(),
-                                        NULL, 0, NULL, NULL);
+std::string FromWString(const std::wstring& wstr) {
+  if (wstr.empty()) return "";
+  int size_needed = WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), NULL, 0, NULL, NULL);
   std::string strTo(size_needed, 0);
-  WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), &strTo[0],
-                      size_needed, NULL, NULL);
+  WideCharToMultiByte(CP_UTF8, 0, &wstr[0], (int)wstr.size(), &strTo[0], size_needed, NULL, NULL);
   return strTo;
 }
 #endif
@@ -536,7 +533,7 @@ struct MountInfo {
   std::string fs_type;
 };
 
-std::optional<MountInfo> GetMountInfo(const std::string &mount_point) {
+std::optional<MountInfo> GetMountInfo(const std::string& mount_point) {
 #if defined(_WIN32)
   std::wstring wpath = ToWString(path);
   if (!wpath.empty() && wpath.back() != L'\\' && wpath.back() != L'/') {
@@ -548,16 +545,19 @@ std::optional<MountInfo> GetMountInfo(const std::string &mount_point) {
   DWORD serial_number, max_component_len, file_system_flags;
 
   // GetVolumeInformation получает имя файловой системы (NTFS/FAT32)
-  if (GetVolumeInformationW(wpath.c_str(), NULL,
-                            0, // Нам не нужна метка тома (Volume Label)
-                            &serial_number, &max_component_len,
-                            &file_system_flags, file_system_name, MAX_PATH)) {
+  if (GetVolumeInformationW(
+        wpath.c_str(),
+        NULL, 0, // Нам не нужна метка тома (Volume Label)
+        &serial_number,
+        &max_component_len,
+        &file_system_flags,
+        file_system_name,
+        MAX_PATH)) {
 
     MountInfo info;
     info.fs_type = FromWString(file_system_name);
 
-    if (GetVolumeNameForVolumeMountPointW(wpath.c_str(), volume_name,
-                                          MAX_PATH)) {
+    if (GetVolumeNameForVolumeMountPointW(wpath.c_str(), volume_name, MAX_PATH)) {
       info.source = FromWString(volume_name);
     } else {
       info.source = "Local Disk";
@@ -568,8 +568,7 @@ std::optional<MountInfo> GetMountInfo(const std::string &mount_point) {
   return std::nullopt;
 #else
   std::ifstream input("/proc/self/mounts");
-  if (!input.is_open())
-    return std::nullopt;
+  if (!input.is_open()) return std::nullopt;
 
   std::string src, target, type;
   while (input >> src >> target >> type) {
@@ -583,7 +582,7 @@ std::optional<MountInfo> GetMountInfo(const std::string &mount_point) {
 #endif
 }
 
-bool IsPathMounted(const std::string &path) {
+bool IsPathMounted(const std::string& path) {
 #if defined(_WIN32)
   std::wstring wpath = ToWString(path);
 
@@ -599,14 +598,15 @@ bool IsPathMounted(const std::string &path) {
 }
 
 naim::DiskTelemetrySnapshot HostdSystemTelemetryCollector::CollectDiskTelemetry(
-    const naim::DesiredState &state, const std::string &node_name) const {
+  const naim::DesiredState& state,
+  const std::string& node_name) const {
 
   naim::DiskTelemetrySnapshot snapshot;
   snapshot.contract_version = 1;
   snapshot.source = "std::filesystem::space";
   snapshot.collected_at = CurrentTimestampString();
 
-  for (const auto &disk : state.disks) {
+  for (const auto& disk : state.disks) {
     if (disk.node_name != node_name) {
       continue;
     }
@@ -642,8 +642,7 @@ naim::DiskTelemetrySnapshot HostdSystemTelemetryCollector::CollectDiskTelemetry(
       } else {
         record.warning_count += 1;
         record.fault_reasons.push_back("mount-source-unavailable");
-        if (record.health == "ok")
-          record.health = "degraded";
+        if (record.health == "ok") record.health = "degraded";
       }
     }
 
@@ -652,23 +651,18 @@ naim::DiskTelemetrySnapshot HostdSystemTelemetryCollector::CollectDiskTelemetry(
       record.total_bytes = space.capacity;
       record.free_bytes = space.available;
       record.used_bytes = (space.capacity >= space.available)
-                              ? (space.capacity - space.available)
-                              : 0;
+                            ? (space.capacity - space.available) : 0;
 
-      if (record.health == "missing")
-        record.health = "ok";
-      if (record.runtime_state == "missing")
-        record.runtime_state = "available";
+      if (record.health == "missing") record.health = "ok";
+      if (record.runtime_state == "missing") record.runtime_state = "available";
     } else {
-      record.status_message =
-          record.status_message.empty()
-              ? "fs::space failed"
-              : record.status_message + "; fs::space failed";
+      record.status_message = record.status_message.empty()
+      ? "fs::space failed"
+      : record.status_message + "; fs::space failed";
 
       record.fault_count += 1;
       record.fault_reasons.push_back("filesystem-space-unavailable");
-      if (record.health == "ok")
-        record.health = "degraded";
+      if (record.health == "ok") record.health = "degraded";
     }
 
     snapshot.items.push_back(std::move(record));
@@ -678,7 +672,8 @@ naim::DiskTelemetrySnapshot HostdSystemTelemetryCollector::CollectDiskTelemetry(
 }
 
 void HostdSystemTelemetryCollector::CollectBlockDeviceStats(
-    naim::DiskTelemetryRecord &record, const std::string &source) const {
+  naim::DiskTelemetryRecord& record,
+  const std::string& source) const {
 
   // ReadBlockDeviceReadOnly
   if (auto ro = ReadBlockDeviceReadOnly(source)) {
@@ -686,8 +681,7 @@ void HostdSystemTelemetryCollector::CollectBlockDeviceStats(
     if (*ro) {
       record.warning_count += 1;
       record.fault_reasons.push_back("read-only-device");
-      if (record.health == "ok")
-        record.health = "degraded";
+      if (record.health == "ok") record.health = "degraded";
     }
   }
 
@@ -710,15 +704,14 @@ void HostdSystemTelemetryCollector::CollectBlockDeviceStats(
     if (*errors > 0) {
       record.fault_count += 1;
       record.fault_reasons.push_back("io-error-count-nonzero");
-      if (record.health == "ok")
-        record.health = "degraded";
+      if (record.health == "ok") record.health = "degraded";
     }
   }
 }
 
-naim::DiskTelemetryRecord
-HostdSystemTelemetryCollector::BuildStorageRootTelemetry(
-    const std::string &node_name, const std::string &storage_root) const {
+naim::DiskTelemetryRecord HostdSystemTelemetryCollector::BuildStorageRootTelemetry(
+    const std::string& node_name,
+    const std::string& storage_root) const {
   naim::DiskTelemetryRecord record;
   record.disk_name = "storage-root";
   record.node_name = node_name;
@@ -742,8 +735,7 @@ HostdSystemTelemetryCollector::BuildStorageRootTelemetry(
             read_only.has_value()) {
           record.read_only = *read_only;
         }
-        if (const auto io_stats = ReadBlockDeviceIoStats(mount_info->source);
-            io_stats.has_value()) {
+        if (const auto io_stats = ReadBlockDeviceIoStats(mount_info->source); io_stats.has_value()) {
           record.perf_counters_available = true;
           record.read_ios = io_stats->read_ios;
           record.write_ios = io_stats->write_ios;
@@ -753,8 +745,7 @@ HostdSystemTelemetryCollector::BuildStorageRootTelemetry(
           record.io_time_ms = io_stats->io_time_ms;
           record.weighted_io_time_ms = io_stats->weighted_io_time_ms;
         }
-        if (const auto io_error_count =
-                ReadBlockDeviceIoErrorCount(mount_info->source);
+        if (const auto io_error_count = ReadBlockDeviceIoErrorCount(mount_info->source);
             io_error_count.has_value()) {
           record.io_error_counters_available = true;
           record.io_error_count = *io_error_count;
@@ -768,16 +759,14 @@ HostdSystemTelemetryCollector::BuildStorageRootTelemetry(
   if (!space_error) {
     record.total_bytes = space_info.capacity;
     record.free_bytes = space_info.available;
-    record.used_bytes = record.total_bytes >= record.free_bytes
-                            ? (record.total_bytes - record.free_bytes)
-                            : 0;
+    record.used_bytes =
+      record.total_bytes >= record.free_bytes ? (record.total_bytes - record.free_bytes) : 0;
   }
 
   return record;
 }
 
-naim::CpuTelemetrySnapshot
-HostdSystemTelemetryCollector::CollectCpuTelemetry() const {
+naim::CpuTelemetrySnapshot HostdSystemTelemetryCollector::CollectCpuTelemetry() const {
   naim::CpuTelemetrySnapshot snapshot;
   snapshot.contract_version = 1;
   snapshot.source = "procfs";
@@ -787,14 +776,10 @@ HostdSystemTelemetryCollector::CollectCpuTelemetry() const {
   const auto first = ReadCpuSample();
   if (first.has_value() && last_cpu_sample_.has_value() &&
       first->total > last_cpu_sample_->total) {
-    const auto total_delta =
-        static_cast<double>(first->total - last_cpu_sample_->total);
-    const auto idle_delta =
-        static_cast<double>(first->idle - last_cpu_sample_->idle);
+    const auto total_delta = static_cast<double>(first->total - last_cpu_sample_->total);
+    const auto idle_delta = static_cast<double>(first->idle - last_cpu_sample_->idle);
     snapshot.utilization_pct =
-        total_delta > 0.0
-            ? std::max(0.0, 100.0 * (1.0 - (idle_delta / total_delta)))
-            : 0.0;
+        total_delta > 0.0 ? std::max(0.0, 100.0 * (1.0 - (idle_delta / total_delta))) : 0.0;
     last_cpu_sample_ = first;
   } else if (first.has_value()) {
     last_cpu_sample_ = first;
@@ -857,9 +842,8 @@ HostdSystemTelemetryCollector::CollectCpuTelemetry() const {
   return snapshot;
 }
 
-naim::NetworkTelemetrySnapshot
-HostdSystemTelemetryCollector::CollectNetworkTelemetry(
-    const std::string &state_root) const {
+naim::NetworkTelemetrySnapshot HostdSystemTelemetryCollector::CollectNetworkTelemetry(
+    const std::string& state_root) const {
   naim::NetworkTelemetrySnapshot snapshot;
   snapshot.contract_version = 1;
   snapshot.source = "sysfs";
@@ -874,42 +858,39 @@ HostdSystemTelemetryCollector::CollectNetworkTelemetry(
   }
 
   const auto addresses_by_interface = LoadInterfaceAddresses(command_support_);
-  for (const auto &entry : fs::directory_iterator(net_root)) {
+  for (const auto& entry : fs::directory_iterator(net_root)) {
     if (!entry.is_directory() && !entry.is_symlink()) {
       continue;
     }
     naim::NetworkInterfaceTelemetry interface;
     interface.interface_name = entry.path().filename().string();
-    interface.oper_state = ReadTrimmedFile(entry.path() / "operstate")
-                               .value_or(std::string{"unknown"});
+    interface.oper_state =
+        ReadTrimmedFile(entry.path() / "operstate").value_or(std::string{"unknown"});
     const auto carrier = ReadTrimmedFile(entry.path() / "carrier");
     if (carrier.has_value()) {
       interface.link_state = (*carrier == "1") ? "up" : "down";
     } else {
       interface.link_state = interface.oper_state;
     }
-    interface.rx_bytes =
-        ReadUint64FileOrZero(entry.path() / "statistics" / "rx_bytes");
-    interface.tx_bytes =
-        ReadUint64FileOrZero(entry.path() / "statistics" / "tx_bytes");
+    interface.rx_bytes = ReadUint64FileOrZero(entry.path() / "statistics" / "rx_bytes");
+    interface.tx_bytes = ReadUint64FileOrZero(entry.path() / "statistics" / "tx_bytes");
     interface.loopback = interface.interface_name == "lo";
-    if (const auto address_it =
-            addresses_by_interface.find(interface.interface_name);
+    if (const auto address_it = addresses_by_interface.find(interface.interface_name);
         address_it != addresses_by_interface.end()) {
       interface.addresses = address_it->second;
     }
     snapshot.interfaces.push_back(std::move(interface));
   }
 
-  std::sort(snapshot.interfaces.begin(), snapshot.interfaces.end(),
-            [](const auto &left, const auto &right) {
-              return left.interface_name < right.interface_name;
-            });
+  std::sort(
+      snapshot.interfaces.begin(),
+      snapshot.interfaces.end(),
+      [](const auto& left, const auto& right) { return left.interface_name < right.interface_name; });
   return snapshot;
 }
 
-std::vector<std::string>
-HostdSystemTelemetryCollector::splitCsvRow(const std::string &line) const {
+std::vector<std::string> HostdSystemTelemetryCollector::splitCsvRow(
+  const std::string &line) const{
 
   std::vector<std::string> result;
   std::stringstream stream(line);
@@ -931,7 +912,7 @@ std::string getCurrentTimestamp() {
   return ss.str();
 }
 
-int ParseNullableIntMetric(const std::string &value) {
+int ParseNullableIntMetric(const std::string& value) {
   const std::string trimmed = HostdCommandSupport{}.Trim(value);
   if (trimmed.empty() || trimmed == "[N/A]" || trimmed == "N/A") {
     return 0;
@@ -939,14 +920,13 @@ int ParseNullableIntMetric(const std::string &value) {
   return std::stoi(trimmed);
 }
 
-bool IsUnavailableMetric(const std::string &value) {
+bool IsUnavailableMetric(const std::string& value) {
   const std::string trimmed = HostdCommandSupport{}.Trim(value);
   return trimmed.empty() || trimmed == "[N/A]" || trimmed == "N/A";
 }
 
 #ifdef NAIM_RUNTIME_ROCM
-std::optional<GpuTelemetrySnapshot>
-HostdSystemTelemetryCollector::collectGpuTelemetryWithROCm() const {
+std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTelemetryWithROCm() const {
   GpuTelemetrySnapshot snapshot;
   snapshot.source = "ROCm AMDSMI";
   snapshot.collected_at = getCurrentTimestamp();
@@ -972,39 +952,31 @@ HostdSystemTelemetryCollector::collectGpuTelemetryWithROCm() const {
 
       processor_type_t type;
       amdsmi_get_processor_type(dev, &type);
-      if (type != AMDSMI_PROCESSOR_TYPE_AMD_GPU)
-        continue;
+      if (type != AMDSMI_PROCESSOR_TYPE_AMD_GPU) continue;
 
       GpuDeviceTelemetry deviceData;
 
       amdsmi_board_info_t board_info;
-      if (amdsmi_get_gpu_board_info(dev, &board_info) ==
-          AMDSMI_STATUS_SUCCESS) {
+      if (amdsmi_get_gpu_board_info(dev, &board_info) == AMDSMI_STATUS_SUCCESS) {
         deviceData.gpu_device = board_info.product_name;
       }
 
       amdsmi_vram_usage_t vram_usage;
-      if (amdsmi_get_gpu_vram_usage(dev, &vram_usage) ==
-          AMDSMI_STATUS_SUCCESS) {
+      if (amdsmi_get_gpu_vram_usage(dev, &vram_usage) == AMDSMI_STATUS_SUCCESS) {
         deviceData.total_vram_mb = static_cast<int>(vram_usage.vram_total);
         deviceData.used_vram_mb = static_cast<int>(vram_usage.vram_used);
-        deviceData.free_vram_mb =
-            deviceData.total_vram_mb - deviceData.used_vram_mb;
+        deviceData.free_vram_mb = deviceData.total_vram_mb - deviceData.used_vram_mb;
       }
 
       int64_t temp = 0;
-      if (amdsmi_get_temp_metric(dev, AMDSMI_TEMPERATURE_TYPE_EDGE,
-                                 AMDSMI_TEMP_CURRENT,
-                                 &temp) == AMDSMI_STATUS_SUCCESS) {
+      if (amdsmi_get_temp_metric(dev, AMDSMI_TEMPERATURE_TYPE_EDGE, AMDSMI_TEMP_CURRENT, &temp) == AMDSMI_STATUS_SUCCESS) {
         deviceData.temperature_c = static_cast<int>(temp);
         deviceData.temperature_available = true;
       }
 
       amdsmi_engine_usage_t engine_usage;
-      if (amdsmi_get_gpu_activity(dev, &engine_usage) ==
-          AMDSMI_STATUS_SUCCESS) {
-        deviceData.gpu_utilization_pct =
-            static_cast<int>(engine_usage.gfx_activity);
+      if (amdsmi_get_gpu_activity(dev, &engine_usage) == AMDSMI_STATUS_SUCCESS) {
+        deviceData.gpu_utilization_pct = static_cast<int>(engine_usage.gfx_activity);
       }
 
       snapshot.devices.push_back(deviceData);
@@ -1013,15 +985,13 @@ HostdSystemTelemetryCollector::collectGpuTelemetryWithROCm() const {
 
   amdsmi_shut_down();
 
-  if (snapshot.devices.empty())
-    return std::nullopt;
+  if (snapshot.devices.empty()) return std::nullopt;
   return snapshot;
 }
 #endif
 
 #ifdef NAIM_RUNTIME_VULKAN
-std::optional<GpuTelemetrySnapshot>
-HostdSystemTelemetryCollector::collectGpuTelemetryWithVulkanAPI() const {
+std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTelemetryWithVulkanAPI() const {
   GpuTelemetrySnapshot snapshot;
   snapshot.source = "Vulkan API (VK_EXT_memory_budget)";
   snapshot.collected_at = getCurrentTimestamp();
@@ -1046,7 +1016,7 @@ HostdSystemTelemetryCollector::collectGpuTelemetryWithVulkanAPI() const {
   std::vector<VkPhysicalDevice> physDevices(deviceCount);
   vkEnumeratePhysicalDevices(instance, &deviceCount, physDevices.data());
 
-  for (auto &physDevice : physDevices) {
+  for (auto& physDevice : physDevices) {
     GpuDeviceTelemetry deviceData;
 
     // Get device name and properties
@@ -1054,19 +1024,16 @@ HostdSystemTelemetryCollector::collectGpuTelemetryWithVulkanAPI() const {
     vkGetPhysicalDeviceProperties(physDevice, &deviceProps);
 
     // collect only discret GPU cards
-    if (deviceProps.deviceType !=
-        VkPhysicalDeviceType::VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
+    if (deviceProps.deviceType != VkPhysicalDeviceType::VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) {
       continue;
     }
 
     deviceData.gpu_device = deviceProps.deviceName;
 
     // 3. Query Memory Budget
-    // Check if extension is supported (in production you'd check extension
-    // strings)
+    // Check if extension is supported (in production you'd check extension strings)
     VkPhysicalDeviceMemoryBudgetPropertiesEXT memBudgetProps = {};
-    memBudgetProps.sType =
-        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
+    memBudgetProps.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT;
 
     VkPhysicalDeviceMemoryProperties2 memProps2 = {};
     memProps2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
@@ -1080,8 +1047,7 @@ HostdSystemTelemetryCollector::collectGpuTelemetryWithVulkanAPI() const {
     // Vulkan divides memory into heaps (VRAM, GTT/RAM)
     for (uint32_t i = 0; i < memProps2.memoryProperties.memoryHeapCount; ++i) {
       // VK_MEMORY_HEAP_DEVICE_LOCAL_BIT indicates VRAM
-      if (memProps2.memoryProperties.memoryHeaps[i].flags &
-          VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+      if (memProps2.memoryProperties.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
         totalUsage += memBudgetProps.heapUsage[i];
         totalBudget += memBudgetProps.heapBudget[i];
       }
@@ -1090,11 +1056,9 @@ HostdSystemTelemetryCollector::collectGpuTelemetryWithVulkanAPI() const {
     // Convert bytes to MB
     deviceData.total_vram_mb = static_cast<int>(totalBudget / (1024 * 1024));
     deviceData.used_vram_mb = static_cast<int>(totalUsage / (1024 * 1024));
-    deviceData.free_vram_mb =
-        std::max(0, deviceData.total_vram_mb - deviceData.used_vram_mb);
+    deviceData.free_vram_mb = std::max(0, deviceData.total_vram_mb - deviceData.used_vram_mb);
 
-    // Vulkan standard API doesn't provide temperature/utilization without
-    // vendor-specific extensions
+    // Vulkan standard API doesn't provide temperature/utilization without vendor-specific extensions
     deviceData.temperature_available = false;
     deviceData.gpu_utilization_pct = 0;
 
@@ -1111,18 +1075,16 @@ HostdSystemTelemetryCollector::collectGpuTelemetryWithVulkanAPI() const {
 }
 #endif
 
-std::optional<GpuTelemetrySnapshot>
-HostdSystemTelemetryCollector::collectGpuTelemetryWithNvidiaSMI(
-    const naim::DesiredState &state, const std::string &node_name,
-    const std::vector<naim::RuntimeProcessStatus> &instance_statuses) const {
+std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTelemetryWithNvidiaSMI(
+  const naim::DesiredState& state,
+  const std::string& node_name,
+  const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const{
 
   (void)state;
   (void)node_name;
   const std::string output = command_support_.RunCommandCapture(
-      "nvidia-smi "
-      "--query-gpu=index,memory.total,memory.used,memory.free,utilization.gpu,"
-      "temperature.gpu "
-      "--format=csv,noheader,nounits 2>/dev/null");
+    "nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu "
+    "--format=csv,noheader,nounits 2>/dev/null");
   auto snapshot = ParseNvidiaSmiQueryOutput(output);
   if (!snapshot.has_value()) {
     return std::nullopt;
@@ -1133,7 +1095,7 @@ HostdSystemTelemetryCollector::collectGpuTelemetryWithNvidiaSMI(
 
 std::optional<GpuTelemetrySnapshot>
 HostdSystemTelemetryCollector::ParseNvidiaSmiQueryOutput(
-    const std::string &output) {
+    const std::string& output) {
   if (output.empty()) {
     return std::nullopt;
   }
@@ -1163,16 +1125,17 @@ HostdSystemTelemetryCollector::ParseNvidiaSmiQueryOutput(
         device.temperature_c = ParseNullableIntMetric(columns[5]);
         device.temperature_available = true;
       }
-      const bool memory_available = !IsUnavailableMetric(columns[1]) ||
-                                    !IsUnavailableMetric(columns[2]) ||
-                                    !IsUnavailableMetric(columns[3]);
+      const bool memory_available =
+          !IsUnavailableMetric(columns[1]) ||
+          !IsUnavailableMetric(columns[2]) ||
+          !IsUnavailableMetric(columns[3]);
       const bool utilization_available = !IsUnavailableMetric(columns[4]);
       if (!memory_available && !utilization_available &&
           !device.temperature_available) {
         snapshot.degraded = true;
       }
       snapshot.devices.push_back(std::move(device));
-    } catch (const std::exception &) {
+    } catch (const std::exception&) {
       continue;
     }
   }
@@ -1183,9 +1146,9 @@ HostdSystemTelemetryCollector::ParseNvidiaSmiQueryOutput(
 }
 
 #ifdef NAIM_RUNTIME_CUDA
-std::optional<GpuTelemetrySnapshot>
-HostdSystemTelemetryCollector::collectGpuTelemetryWithNVML(
-    const naim::DesiredState &state, const std::string &node_name) const {
+std::optional<GpuTelemetrySnapshot> HostdSystemTelemetryCollector::collectGpuTelemetryWithNVML(
+  const naim::DesiredState& state,
+  const std::string& node_name) const{
 
 #if defined(_WIN32)
   (void)state;
@@ -1195,21 +1158,19 @@ HostdSystemTelemetryCollector::collectGpuTelemetryWithNVML(
   (void)state;
   (void)node_name;
   using nvmlReturn_t = int;
-  using nvmlDevice_t = void *;
+  using nvmlDevice_t = void*;
   constexpr nvmlReturn_t kNvmlSuccess = 0;
   using NvmlInitFn = nvmlReturn_t (*)();
   using NvmlShutdownFn = nvmlReturn_t (*)();
-  using NvmlGetCountFn = nvmlReturn_t (*)(unsigned int *);
-  using NvmlGetHandleFn = nvmlReturn_t (*)(unsigned int, nvmlDevice_t *);
-  using NvmlMemoryInfoFn = nvmlReturn_t (*)(nvmlDevice_t, NvmlMemoryInfo *);
-  using NvmlUtilizationFn =
-      nvmlReturn_t (*)(nvmlDevice_t, NvmlUtilizationInfo *);
-  using NvmlTemperatureFn =
-      nvmlReturn_t (*)(nvmlDevice_t, unsigned int, unsigned int *);
+  using NvmlGetCountFn = nvmlReturn_t (*)(unsigned int*);
+  using NvmlGetHandleFn = nvmlReturn_t (*)(unsigned int, nvmlDevice_t*);
+  using NvmlMemoryInfoFn = nvmlReturn_t (*)(nvmlDevice_t, NvmlMemoryInfo*);
+  using NvmlUtilizationFn = nvmlReturn_t (*)(nvmlDevice_t, NvmlUtilizationInfo*);
+  using NvmlTemperatureFn = nvmlReturn_t (*)(nvmlDevice_t, unsigned int, unsigned int*);
   constexpr unsigned int kNvmlTemperatureGpu = 0;
 
   struct NvmlBindings {
-    void *lib = nullptr;
+    void* lib = nullptr;
     NvmlShutdownFn shutdown = nullptr;
     NvmlGetCountFn get_count = nullptr;
     NvmlGetHandleFn get_handle = nullptr;
@@ -1225,19 +1186,17 @@ HostdSystemTelemetryCollector::collectGpuTelemetryWithNVML(
       }
       const auto init = reinterpret_cast<NvmlInitFn>(dlsym(lib, "nvmlInit_v2"));
       shutdown = reinterpret_cast<NvmlShutdownFn>(dlsym(lib, "nvmlShutdown"));
-      get_count =
-          reinterpret_cast<NvmlGetCountFn>(dlsym(lib, "nvmlDeviceGetCount_v2"));
-      get_handle = reinterpret_cast<NvmlGetHandleFn>(
-          dlsym(lib, "nvmlDeviceGetHandleByIndex_v2"));
-      get_memory = reinterpret_cast<NvmlMemoryInfoFn>(
-          dlsym(lib, "nvmlDeviceGetMemoryInfo"));
-      get_utilization = reinterpret_cast<NvmlUtilizationFn>(
-          dlsym(lib, "nvmlDeviceGetUtilizationRates"));
-      get_temperature = reinterpret_cast<NvmlTemperatureFn>(
-          dlsym(lib, "nvmlDeviceGetTemperature"));
+      get_count = reinterpret_cast<NvmlGetCountFn>(dlsym(lib, "nvmlDeviceGetCount_v2"));
+      get_handle =
+        reinterpret_cast<NvmlGetHandleFn>(dlsym(lib, "nvmlDeviceGetHandleByIndex_v2"));
+      get_memory = reinterpret_cast<NvmlMemoryInfoFn>(dlsym(lib, "nvmlDeviceGetMemoryInfo"));
+      get_utilization =
+        reinterpret_cast<NvmlUtilizationFn>(dlsym(lib, "nvmlDeviceGetUtilizationRates"));
+      get_temperature =
+        reinterpret_cast<NvmlTemperatureFn>(dlsym(lib, "nvmlDeviceGetTemperature"));
       if (init == nullptr || shutdown == nullptr || get_count == nullptr ||
-          get_handle == nullptr || get_memory == nullptr ||
-          get_utilization == nullptr || init() != kNvmlSuccess) {
+          get_handle == nullptr || get_memory == nullptr || get_utilization == nullptr ||
+          init() != kNvmlSuccess) {
         dlclose(lib);
         lib = nullptr;
         return;
@@ -1274,10 +1233,9 @@ HostdSystemTelemetryCollector::collectGpuTelemetryWithNVML(
     }
     NvmlMemoryInfo memory{};
     NvmlUtilizationInfo utilization{};
-    const bool memory_available =
-        nvml.get_memory(handle, &memory) == kNvmlSuccess;
+    const bool memory_available = nvml.get_memory(handle, &memory) == kNvmlSuccess;
     const bool utilization_available =
-        nvml.get_utilization(handle, &utilization) == kNvmlSuccess;
+      nvml.get_utilization(handle, &utilization) == kNvmlSuccess;
     naim::GpuDeviceTelemetry device;
     device.gpu_device = std::to_string(index);
     if (memory_available) {
@@ -1290,8 +1248,7 @@ HostdSystemTelemetryCollector::collectGpuTelemetryWithNVML(
     }
     unsigned int temperature_c = 0;
     if (nvml.get_temperature != nullptr &&
-        nvml.get_temperature(handle, kNvmlTemperatureGpu, &temperature_c) ==
-            kNvmlSuccess) {
+        nvml.get_temperature(handle, kNvmlTemperatureGpu, &temperature_c) == kNvmlSuccess) {
       device.temperature_c = static_cast<int>(temperature_c);
       device.temperature_available = true;
     }
@@ -1304,14 +1261,14 @@ HostdSystemTelemetryCollector::collectGpuTelemetryWithNVML(
 #endif
 
 void HostdSystemTelemetryCollector::populateGpuProcessesFromNvidiaSMI(
-    GpuTelemetrySnapshot *snapshot,
-    const std::vector<naim::RuntimeProcessStatus> &instance_statuses) const {
+  GpuTelemetrySnapshot *snapshot,
+  const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const{
 
   if (snapshot == nullptr) {
     return;
   }
   std::map<int, std::string> pid_to_instance_name;
-  for (const auto &status : instance_statuses) {
+  for (const auto& status : instance_statuses) {
     if (status.engine_pid > 0) {
       pid_to_instance_name[status.engine_pid] = status.instance_name;
     }
@@ -1333,8 +1290,7 @@ void HostdSystemTelemetryCollector::populateGpuProcessesFromNvidiaSMI(
     }
     if (!cache_current) {
       const std::string output = command_support_.RunCommandCapture(
-          "nvidia-smi --query-gpu=index,uuid --format=csv,noheader,nounits "
-          "2>/dev/null");
+        "nvidia-smi --query-gpu=index,uuid --format=csv,noheader,nounits 2>/dev/null");
       std::istringstream input(output);
       std::string line;
       while (std::getline(input, line)) {
@@ -1346,14 +1302,14 @@ void HostdSystemTelemetryCollector::populateGpuProcessesFromNvidiaSMI(
       std::lock_guard lock(gpu_identity_cache_mutex_);
       gpu_identity_cache_ = uuid_to_gpu_device;
       gpu_identity_cache_expires_at_ =
-          now + (uuid_to_gpu_device.empty() ? std::chrono::seconds(30)
-                                            : std::chrono::minutes(5));
+        now + (uuid_to_gpu_device.empty() ? std::chrono::seconds(30)
+                                          : std::chrono::minutes(5));
     }
   }
 
   const std::string output = command_support_.RunCommandCapture(
-      "nvidia-smi --query-compute-apps=gpu_uuid,pid,used_gpu_memory "
-      "--format=csv,noheader,nounits 2>/dev/null");
+    "nvidia-smi --query-compute-apps=gpu_uuid,pid,used_gpu_memory "
+    "--format=csv,noheader,nounits 2>/dev/null");
   std::istringstream input(output);
   std::string line;
   while (std::getline(input, line)) {
@@ -1370,10 +1326,10 @@ void HostdSystemTelemetryCollector::populateGpuProcessesFromNvidiaSMI(
     try {
       pid = std::stoi(columns[1]);
       used_vram_mb = std::stoi(columns[2]);
-    } catch (const std::exception &) {
+    } catch (const std::exception&) {
       continue;
     }
-    for (auto &device : snapshot->devices) {
+    for (auto& device : snapshot->devices) {
       if (device.gpu_device != gpu_it->second) {
         continue;
       }
@@ -1389,4 +1345,4 @@ void HostdSystemTelemetryCollector::populateGpuProcessesFromNvidiaSMI(
     }
   }
 }
-} // namespace naim::hostd
+}  // namespace naim::hostd

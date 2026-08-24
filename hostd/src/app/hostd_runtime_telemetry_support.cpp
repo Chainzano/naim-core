@@ -22,52 +22,52 @@ namespace fs = std::filesystem;
 
 namespace {
 
-const HostdLocalStatePathSupport &LocalStatePathSupport() {
+const HostdLocalStatePathSupport& LocalStatePathSupport() {
   static const HostdLocalStatePathSupport path_support;
   return path_support;
 }
 
-const HostdLocalStateRepository &LocalStateRepository() {
+const HostdLocalStateRepository& LocalStateRepository() {
   static const HostdLocalStateRepository repository(LocalStatePathSupport());
   return repository;
 }
 
-} // namespace
+}  // namespace
 
-std::vector<naim::RuntimeProcessStatus>
-HostdRuntimeTelemetrySupport::LoadLocalInstanceRuntimeStatuses(
-    const std::string &state_root, const std::string &node_name,
-    const std::optional<std::string> &plane_name) const {
+std::vector<naim::RuntimeProcessStatus> HostdRuntimeTelemetrySupport::LoadLocalInstanceRuntimeStatuses(
+    const std::string& state_root,
+    const std::string& node_name,
+    const std::optional<std::string>& plane_name) const {
   std::vector<naim::RuntimeProcessStatus> result;
-  const auto local_states =
-      plane_name.has_value()
-          ? [&]() {
-              std::vector<naim::DesiredState> states;
-              const auto state = LocalStateRepository().LoadLocalAppliedState(
-                  state_root, node_name, plane_name);
-              if (state.has_value()) {
-                states.push_back(*state);
-              }
-              return states;
-            }()
-          : LocalStateRepository().LoadAllLocalAppliedStates(state_root, node_name);
-  for (const auto &local_state : local_states) {
-    for (const auto &instance : local_state.instances) {
+  const auto local_states = plane_name.has_value()
+                                ? [&]() {
+                                    std::vector<naim::DesiredState> states;
+                                    const auto state = LocalStateRepository().LoadLocalAppliedState(
+                                        state_root,
+                                        node_name,
+                                        plane_name);
+                                    if (state.has_value()) {
+                                      states.push_back(*state);
+                                    }
+                                    return states;
+                                  }()
+                                : LocalStateRepository().LoadAllLocalAppliedStates(
+                                      state_root,
+                                      node_name);
+  for (const auto& local_state : local_states) {
+    for (const auto& instance : local_state.instances) {
       if (instance.node_name != node_name) {
         continue;
       }
-      const auto status_path =
-          WorkerRuntimeStatusPathForInstance(local_state, instance);
+      const auto status_path = WorkerRuntimeStatusPathForInstance(local_state, instance);
       const auto infer_status_path =
           instance.role == naim::InstanceRole::Infer
-              ? path_support_.InferRuntimeStatusPathForInstance(local_state,
-                                                                instance)
+              ? path_support_.InferRuntimeStatusPathForInstance(local_state, instance)
               : std::nullopt;
       const auto selected_path =
           infer_status_path.has_value() ? infer_status_path : status_path;
       if (!selected_path.has_value() || !fs::exists(*selected_path)) {
-        if (const auto container_status =
-                BuildContainerRuntimeStatusForInstance(instance);
+        if (const auto container_status = BuildContainerRuntimeStatusForInstance(instance);
             container_status.has_value()) {
           result.push_back(*container_status);
         }
@@ -83,9 +83,9 @@ HostdRuntimeTelemetrySupport::LoadLocalInstanceRuntimeStatuses(
   return result;
 }
 
-std::vector<std::string>
-HostdRuntimeTelemetrySupport::ParseTaggedCsv(const std::string &text,
-                                             const std::string &key) const {
+std::vector<std::string> HostdRuntimeTelemetrySupport::ParseTaggedCsv(
+    const std::string& text,
+    const std::string& key) const {
   const auto value = ParseTaggedValue(text, key);
   if (!value.has_value()) {
     return {};
@@ -103,9 +103,9 @@ HostdRuntimeTelemetrySupport::ParseTaggedCsv(const std::string &text,
 }
 
 std::map<std::string, int> HostdRuntimeTelemetrySupport::CaptureServiceHostPids(
-    const std::vector<std::string> &service_names) const {
+    const std::vector<std::string>& service_names) const {
   std::map<std::string, int> result;
-  for (const auto &service_name : service_names) {
+  for (const auto& service_name : service_names) {
     const auto pid = ResolveServiceHostPid(service_name);
     if (pid.has_value()) {
       result.emplace(service_name, *pid);
@@ -115,51 +115,49 @@ std::map<std::string, int> HostdRuntimeTelemetrySupport::CaptureServiceHostPids(
 }
 
 bool HostdRuntimeTelemetrySupport::VerifyEvictionAssignment(
-    const naim::DesiredState &local_state, const std::string &node_name,
-    const std::string &state_root, const std::string &status_message,
-    const std::map<std::string, int> &victim_host_pids) const {
+    const naim::DesiredState& local_state,
+    const std::string& node_name,
+    const std::string& state_root,
+    const std::string& status_message,
+    const std::map<std::string, int>& victim_host_pids) const {
   const auto victim_names = ParseTaggedCsv(status_message, "victims");
   const auto target_gpu = ParseTaggedValue(status_message, "target_gpu");
   const int required_memory_cap_mb =
       ParseTaggedValue(status_message, "required_memory_cap_mb").has_value()
-          ? std::stoi(
-                *ParseTaggedValue(status_message, "required_memory_cap_mb"))
+          ? std::stoi(*ParseTaggedValue(status_message, "required_memory_cap_mb"))
           : 0;
   constexpr int kReserveMemoryMb = 1024;
   constexpr int kStableSamples = 3;
-  const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(30);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
   int stable_samples = 0;
   const HostdSystemTelemetryCollector system_telemetry_collector;
 
   while (std::chrono::steady_clock::now() < deadline) {
     bool victims_gone = true;
-    for (const auto &victim_name : victim_names) {
+    for (const auto& victim_name : victim_names) {
       if (!IsContainerAbsentForService(victim_name)) {
         victims_gone = false;
         break;
       }
     }
 
-    auto instance_statuses =
-        LoadLocalInstanceRuntimeStatuses(state_root, node_name);
+    auto instance_statuses = LoadLocalInstanceRuntimeStatuses(state_root, node_name);
     ResolveInstanceHostPids(&instance_statuses);
-    const auto telemetry = system_telemetry_collector.CollectGpuTelemetry(
-        local_state, node_name, instance_statuses);
+    const auto telemetry =
+        system_telemetry_collector.CollectGpuTelemetry(local_state, node_name, instance_statuses);
 
     bool victims_released_gpu = true;
     bool memory_ready = target_gpu.has_value() ? false : true;
-    for (const auto &device : telemetry.devices) {
+    for (const auto& device : telemetry.devices) {
       if (target_gpu.has_value() && device.gpu_device == *target_gpu) {
-        memory_ready =
-            device.free_vram_mb >= required_memory_cap_mb + kReserveMemoryMb;
+        memory_ready = device.free_vram_mb >= required_memory_cap_mb + kReserveMemoryMb;
       }
-      for (const auto &process : device.processes) {
-        if (std::find(victim_names.begin(), victim_names.end(),
-                      process.instance_name) != victim_names.end()) {
+      for (const auto& process : device.processes) {
+        if (std::find(victim_names.begin(), victim_names.end(), process.instance_name) !=
+            victim_names.end()) {
           victims_released_gpu = false;
         }
-        for (const auto &[victim_name, victim_pid] : victim_host_pids) {
+        for (const auto& [victim_name, victim_pid] : victim_host_pids) {
           (void)victim_name;
           if (process.pid == victim_pid) {
             victims_released_gpu = false;
@@ -183,11 +181,11 @@ bool HostdRuntimeTelemetrySupport::VerifyEvictionAssignment(
 }
 
 void HostdRuntimeTelemetrySupport::ResolveInstanceHostPids(
-    std::vector<naim::RuntimeProcessStatus> *statuses) const {
+    std::vector<naim::RuntimeProcessStatus>* statuses) const {
   if (statuses == nullptr) {
     return;
   }
-  for (auto &status : *statuses) {
+  for (auto& status : *statuses) {
     const auto host_pid = ResolveServiceHostPidCached(status.instance_name);
     if (host_pid.has_value()) {
       status.runtime_pid = *host_pid;
@@ -196,9 +194,9 @@ void HostdRuntimeTelemetrySupport::ResolveInstanceHostPids(
   }
 }
 
-std::optional<std::string>
-HostdRuntimeTelemetrySupport::WorkerRuntimeStatusPathForInstance(
-    const naim::DesiredState &state, const naim::InstanceSpec &instance) const {
+std::optional<std::string> HostdRuntimeTelemetrySupport::WorkerRuntimeStatusPathForInstance(
+    const naim::DesiredState& state,
+    const naim::InstanceSpec& instance) const {
   if (instance.role != naim::InstanceRole::Worker &&
       instance.role != naim::InstanceRole::Skills &&
       instance.role != naim::InstanceRole::Browsing &&
@@ -206,7 +204,7 @@ HostdRuntimeTelemetrySupport::WorkerRuntimeStatusPathForInstance(
       instance.role != naim::InstanceRole::Interaction) {
     return std::nullopt;
   }
-  for (const auto &disk : state.disks) {
+  for (const auto& disk : state.disks) {
     const bool matching_disk_kind =
         (instance.role == naim::InstanceRole::Worker &&
          disk.kind == naim::DiskKind::WorkerPrivate) ||
@@ -223,12 +221,12 @@ HostdRuntimeTelemetrySupport::WorkerRuntimeStatusPathForInstance(
       return (fs::path(disk.host_path) /
               (instance.role == naim::InstanceRole::Skills
                    ? "skills-runtime-status.json"
-               : instance.role == naim::InstanceRole::Browsing
-                   ? "webgateway-runtime-status.json"
-               : instance.role == naim::InstanceRole::VoiceModule
-                   ? "voice-module-runtime-status.json"
-               : instance.role == naim::InstanceRole::Interaction
-                   ? "interaction-runtime-status.json"
+                   : instance.role == naim::InstanceRole::Browsing
+                         ? "webgateway-runtime-status.json"
+                   : instance.role == naim::InstanceRole::VoiceModule
+                         ? "voice-module-runtime-status.json"
+                   : instance.role == naim::InstanceRole::Interaction
+                         ? "interaction-runtime-status.json"
                    : "worker-runtime-status.json"))
           .string();
     }
@@ -237,7 +235,8 @@ HostdRuntimeTelemetrySupport::WorkerRuntimeStatusPathForInstance(
 }
 
 naim::RuntimeProcessStatus HostdRuntimeTelemetrySupport::ToProcessStatus(
-    naim::RuntimeStatus status, const naim::InstanceSpec &instance) const {
+    naim::RuntimeStatus status,
+    const naim::InstanceSpec& instance) const {
   if (status.instance_name.empty()) {
     status.instance_name = instance.name;
   }
@@ -257,9 +256,7 @@ naim::RuntimeProcessStatus HostdRuntimeTelemetrySupport::ToProcessStatus(
   process.instance_name = status.instance_name;
   process.instance_role = status.instance_role;
   process.node_name = status.node_name;
-  process.model_path = status.model_path.empty()
-                           ? status.cached_local_model_path
-                           : status.model_path;
+  process.model_path = status.model_path.empty() ? status.cached_local_model_path : status.model_path;
   process.gpu_device = status.gpu_device;
   process.runtime_phase = status.runtime_phase;
   process.started_at = status.started_at;
@@ -273,7 +270,7 @@ naim::RuntimeProcessStatus HostdRuntimeTelemetrySupport::ToProcessStatus(
 
 std::optional<naim::RuntimeProcessStatus>
 HostdRuntimeTelemetrySupport::BuildContainerRuntimeStatusForInstance(
-    const naim::InstanceSpec &instance) const {
+    const naim::InstanceSpec& instance) const {
   if (instance.role != naim::InstanceRole::VoiceModule) {
     return std::nullopt;
   }
@@ -297,9 +294,9 @@ HostdRuntimeTelemetrySupport::BuildContainerRuntimeStatusForInstance(
   return ToProcessStatus(std::move(status), instance);
 }
 
-std::optional<std::string>
-HostdRuntimeTelemetrySupport::ParseTaggedValue(const std::string &text,
-                                               const std::string &key) const {
+std::optional<std::string> HostdRuntimeTelemetrySupport::ParseTaggedValue(
+    const std::string& text,
+    const std::string& key) const {
   const std::string needle = key + "=";
   const std::size_t begin = text.find(needle);
   if (begin == std::string::npos) {
@@ -312,8 +309,8 @@ HostdRuntimeTelemetrySupport::ParseTaggedValue(const std::string &text,
   return text.substr(begin + needle.size(), end - (begin + needle.size()));
 }
 
-std::vector<std::string>
-HostdRuntimeTelemetrySupport::SplitCsvRow(const std::string &line) const {
+std::vector<std::string> HostdRuntimeTelemetrySupport::SplitCsvRow(
+    const std::string& line) const {
   std::vector<std::string> result;
   std::stringstream stream(line);
   std::string current;
@@ -323,9 +320,8 @@ HostdRuntimeTelemetrySupport::SplitCsvRow(const std::string &line) const {
   return result;
 }
 
-std::optional<std::string>
-HostdRuntimeTelemetrySupport::ResolveComposeContainerIdForService(
-    const std::string &service_name) const {
+std::optional<std::string> HostdRuntimeTelemetrySupport::ResolveComposeContainerIdForService(
+    const std::string& service_name) const {
   const std::string output = command_support_.RunCommandCapture(
       command_support_.ResolvedDockerCommand() +
       " ps --filter label=com.docker.compose.service=" + service_name +
@@ -342,7 +338,7 @@ HostdRuntimeTelemetrySupport::ResolveComposeContainerIdForService(
 }
 
 std::optional<int> HostdRuntimeTelemetrySupport::ResolveServiceHostPid(
-    const std::string &service_name) const {
+    const std::string& service_name) const {
   const auto container_id = ResolveComposeContainerIdForService(service_name);
   if (!container_id.has_value()) {
     return std::nullopt;
@@ -377,8 +373,7 @@ std::optional<int> HostdRuntimeTelemetrySupport::ResolveServiceHostPid(
         args.find("naim-inferctl") != std::string::npos) {
       return pid;
     }
-    if (comm != "tini" && comm != "bash" && comm != "sh" &&
-        !fallback_pid.has_value()) {
+    if (comm != "tini" && comm != "bash" && comm != "sh" && !fallback_pid.has_value()) {
       fallback_pid = pid;
     }
   }
@@ -386,7 +381,7 @@ std::optional<int> HostdRuntimeTelemetrySupport::ResolveServiceHostPid(
 }
 
 std::optional<int> HostdRuntimeTelemetrySupport::ResolveServiceHostPidCached(
-    const std::string &service_name) const {
+    const std::string& service_name) const {
   const auto now = std::chrono::steady_clock::now();
   {
     std::lock_guard lock(host_pid_cache_mutex_);
@@ -400,20 +395,19 @@ std::optional<int> HostdRuntimeTelemetrySupport::ResolveServiceHostPidCached(
   constexpr auto kResolvedHostPidCacheTtl = std::chrono::seconds(30);
   constexpr auto kMissingHostPidCacheTtl = std::chrono::seconds(5);
   const auto refreshed_at = std::chrono::steady_clock::now();
-  const auto cache_ttl =
-      pid.has_value() ? kResolvedHostPidCacheTtl : kMissingHostPidCacheTtl;
+  const auto cache_ttl = pid.has_value() ? kResolvedHostPidCacheTtl : kMissingHostPidCacheTtl;
   {
     std::lock_guard lock(host_pid_cache_mutex_);
     host_pid_cache_.insert_or_assign(
         service_name, CachedHostPid{pid, refreshed_at + cache_ttl});
     if (host_pid_cache_.size() > 256) {
-      std::erase_if(host_pid_cache_, [refreshed_at](const auto &item) {
+      std::erase_if(host_pid_cache_, [refreshed_at](const auto& item) {
         return item.second.expires_at <= refreshed_at;
       });
       while (host_pid_cache_.size() > 256) {
         const auto oldest = std::min_element(
             host_pid_cache_.begin(), host_pid_cache_.end(),
-            [](const auto &left, const auto &right) {
+            [](const auto& left, const auto& right) {
               return left.second.expires_at < right.second.expires_at;
             });
         host_pid_cache_.erase(oldest);
@@ -424,8 +418,8 @@ std::optional<int> HostdRuntimeTelemetrySupport::ResolveServiceHostPidCached(
 }
 
 bool HostdRuntimeTelemetrySupport::IsContainerAbsentForService(
-    const std::string &service_name) const {
+    const std::string& service_name) const {
   return !ResolveComposeContainerIdForService(service_name).has_value();
 }
 
-} // namespace naim::hostd
+}  // namespace naim::hostd

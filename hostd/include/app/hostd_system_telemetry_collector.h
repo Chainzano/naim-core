@@ -20,54 +20,60 @@ struct HostdCpuCounterSample {
 };
 
 class HostdSystemTelemetryCollector final {
-public:
+ public:
   naim::GpuTelemetrySnapshot CollectGpuTelemetry(
-      const naim::DesiredState &state, const std::string &node_name,
-      const std::vector<naim::RuntimeProcessStatus> &instance_statuses) const;
+      const naim::DesiredState& state,
+      const std::string& node_name,
+      const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const;
 
   static std::optional<naim::GpuTelemetrySnapshot>
-  ParseNvidiaSmiQueryOutput(const std::string &output);
+  ParseNvidiaSmiQueryOutput(const std::string& output);
 
-  naim::DiskTelemetrySnapshot
-  CollectDiskTelemetry(const naim::DesiredState &state,
-                       const std::string &node_name) const;
+  naim::DiskTelemetrySnapshot CollectDiskTelemetry(
+      const naim::DesiredState& state,
+      const std::string& node_name) const;
 
-  naim::DiskTelemetryRecord
-  BuildStorageRootTelemetry(const std::string &node_name,
-                            const std::string &storage_root) const;
+  naim::DiskTelemetryRecord BuildStorageRootTelemetry(
+      const std::string& node_name,
+      const std::string& storage_root) const;
 
   naim::CpuTelemetrySnapshot CollectCpuTelemetry() const;
-  naim::NetworkTelemetrySnapshot
-  CollectNetworkTelemetry(const std::string &state_root) const;
+  naim::NetworkTelemetrySnapshot CollectNetworkTelemetry(
+      const std::string& state_root) const;
 
-private:
-  void CollectBlockDeviceStats(naim::DiskTelemetryRecord &record,
-                               const std::string &source) const;
+ private:
 
-  std::vector<std::string> splitCsvRow(const std::string &line) const;
+  void CollectBlockDeviceStats(
+    naim::DiskTelemetryRecord& record,
+    const std::string& source) const;
+
+
+  std::vector<std::string> splitCsvRow(
+    const std::string& line) const;
 
   void populateGpuProcessesFromNvidiaSMI(
-      naim::GpuTelemetrySnapshot *snapshot,
-      const std::vector<RuntimeProcessStatus> &instance_statuses) const;
+    naim::GpuTelemetrySnapshot* snapshot,
+    const std::vector<RuntimeProcessStatus> &instance_statuses) const;
 
   std::optional<naim::GpuTelemetrySnapshot> collectGpuTelemetryWithNvidiaSMI(
-      const naim::DesiredState &state, const std::string &node_name,
-      const std::vector<naim::RuntimeProcessStatus> &instance_statuses) const;
+    const naim::DesiredState& state,
+    const std::string& node_name,
+    const std::vector<naim::RuntimeProcessStatus>& instance_statuses) const;
 
 #ifdef NAIM_RUNTIME_CUDA
-  std::optional<naim::GpuTelemetrySnapshot>
-  collectGpuTelemetryWithNVML(const naim::DesiredState &state,
-                              const std::string &node_name) const;
+  std::optional<naim::GpuTelemetrySnapshot> collectGpuTelemetryWithNVML(
+    const naim::DesiredState& state,
+    const std::string& node_name) const;
 #endif
 
 #ifdef NAIM_RUNTIME_VULKAN
-  std::optional<naim::GpuTelemetrySnapshot>
-  collectGpuTelemetryWithVulkanAPI() const;
+  std::optional<naim::GpuTelemetrySnapshot> collectGpuTelemetryWithVulkanAPI() const;
 #endif
 
 #ifdef NAIM_RUNTIME_ROCM
   std::optional<naim::GpuTelemetrySnapshot> collectGpuTelemetryWithROCm() const;
 #endif
+
 
   HostdCommandSupport command_support_;
   mutable std::optional<HostdCpuCounterSample> last_cpu_sample_;
@@ -76,4 +82,4 @@ private:
   mutable std::chrono::steady_clock::time_point gpu_identity_cache_expires_at_;
 };
 
-} // namespace naim::hostd
+}  // namespace naim::hostd
