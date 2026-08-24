@@ -747,24 +747,45 @@ void MainStoreTest() {
   Expect(
     deleted_graph.value("nodes", nlohmann::json::array()).empty(),
     "deleted source block should not appear in graph");
+  const auto sequence_before_cleanup_plan =
+      store.Status("knowledge-store-test").value("latest_event_sequence", 0ull);
   const auto cleanup_plan = store.Cleanup(nlohmann::json{{"apply", false}});
   Expect(cleanup_plan.value("status", std::string{}) == "planned", "cleanup dry-run should plan");
+  Expect(store.Status("knowledge-store-test").value("latest_event_sequence", 0ull) ==
+             sequence_before_cleanup_plan,
+         "cleanup dry-run should not append canonical events");
   const auto cleanup = store.Cleanup(nlohmann::json{{"apply", true}});
   Expect(cleanup.value("status", std::string{}) == "completed", "cleanup should complete");
   Expect(store.ReadBlock(source_block_id).contains("error"), "cleanup should physically purge deleted block");
+  const auto sequence_before_repeated_cleanup =
+      store.Status("knowledge-store-test").value("latest_event_sequence", 0ull);
+  const auto repeated_cleanup = store.Cleanup(nlohmann::json{{"apply", true}});
+  Expect(repeated_cleanup.value("purged_blocks", 1) == 0 &&
+             repeated_cleanup.value("purged_sources", 1) == 0 &&
+             repeated_cleanup.value("purged_relations", 1) == 0 &&
+             repeated_cleanup.value("event_sequence", 0ull) ==
+                 sequence_before_repeated_cleanup,
+         "empty cleanup should not retain tombstones or append canonical events");
 
   const auto repair = store.RunRepair(nlohmann::json{{"apply", true}, {"full_rebuild", true}});
   Expect(repair.contains("report_id"), "repair should persist a report");
+  const auto sequence_before_repair_plan =
+      store.Status("knowledge-store-test").value("latest_event_sequence", 0ull);
   const auto bounded_repair_plan = store.RunRepair(nlohmann::json{
       {"apply", false},
       {"full_rebuild", true},
       {"max_findings", 1},
   });
+  const auto sequence_after_repair_plan =
+      store.Status("knowledge-store-test").value("latest_event_sequence", 0ull);
   Expect(bounded_repair_plan.value("finding_count", 0) > 1 &&
              bounded_repair_plan.value("findings_truncated", false) &&
              bounded_repair_plan.value("findings", nlohmann::json::array()).size() == 1 &&
-             bounded_repair_plan.value("scanned_blocks", 0) > 1,
-         "repair should scan in pages and cap detailed findings without losing totals");
+             bounded_repair_plan.value("scanned_blocks", 0) > 1 &&
+             bounded_repair_plan.value("event_sequence", 0ull) ==
+                 sequence_before_repair_plan &&
+             sequence_after_repair_plan == sequence_before_repair_plan,
+         "repair dry-run should stay bounded and should not change canonical lineage");
 
   const auto markdown = store.MarkdownExport(nlohmann::json{
                                                             {"scope_ids", nlohmann::json::array({"scope.default"})},
