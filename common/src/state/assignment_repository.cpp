@@ -46,6 +46,24 @@ int ProxyAssignmentRetentionCapacity() {
 
 constexpr int kProxyAssignmentPruneBatchSize = 5000;
 
+bool HasClaimableOrExpiredHostAssignment(
+    sqlite3* db,
+    const std::string& node_name) {
+  Statement statement(
+      db,
+      "SELECT 1 FROM host_assignments "
+      "WHERE node_name = ?1 AND status IN ('pending', 'claimed') AND ("
+      "  (status = 'pending' AND attempt_count < max_attempts) "
+      "  OR (status = 'pending' "
+      "      AND assignment_type = 'runtime-http-proxy' "
+      "      AND updated_at <= datetime('now', '-120 seconds')) "
+      "  OR (status = 'claimed' "
+      "      AND updated_at <= datetime('now', '-60 seconds'))"
+      ") LIMIT 1;");
+  statement.BindText(1, node_name);
+  return statement.StepRow();
+}
+
 }  // namespace
 
 AssignmentRepository::AssignmentRepository(sqlite3* db) : db_(db) {}
@@ -204,6 +222,10 @@ std::vector<HostAssignment> AssignmentRepository::LoadHostAssignments(
 
 std::optional<HostAssignment> AssignmentRepository::ClaimNextHostAssignment(
     const std::string& node_name) {
+  if (!HasClaimableOrExpiredHostAssignment(db_, node_name)) {
+    return std::nullopt;
+  }
+
   Exec(db_, "BEGIN IMMEDIATE TRANSACTION;");
 
   try {

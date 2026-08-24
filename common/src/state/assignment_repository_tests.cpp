@@ -1,3 +1,4 @@
+#include "naim/state/assignment_repository.h"
 #include "naim/state/interaction_direct_proxy_secret.h"
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
@@ -67,6 +68,54 @@ void ExecSql(const std::filesystem::path& db_path, const std::string& sql) {
     throw std::runtime_error("test sqlite exec failed: " + message);
   }
   sqlite3_close(db);
+}
+
+int TraceSqlStatement(
+    unsigned trace_type,
+    void* context,
+    void* statement_pointer,
+    void*) {
+  if (trace_type != SQLITE_TRACE_STMT || context == nullptr ||
+      statement_pointer == nullptr) {
+    return 0;
+  }
+  const char* sql = sqlite3_sql(static_cast<sqlite3_stmt*>(statement_pointer));
+  if (sql != nullptr) {
+    static_cast<std::vector<std::string>*>(context)->emplace_back(sql);
+  }
+  return 0;
+}
+
+void EmptyAssignmentClaimDoesNotStartWriteTransaction() {
+  const auto db_path = TempDbPath("naim-assignment-empty-claim-test");
+  {
+    naim::ControllerStore store(db_path.string());
+    store.Initialize();
+  }
+
+  sqlite3* db = nullptr;
+  Expect(
+      sqlite3_open(db_path.string().c_str(), &db) == SQLITE_OK,
+      "expected assignment test database to open");
+  std::vector<std::string> statements;
+  sqlite3_trace_v2(db, SQLITE_TRACE_STMT, TraceSqlStatement, &statements);
+  const auto claimed =
+      naim::AssignmentRepository(db).ClaimNextHostAssignment("idle-node");
+  sqlite3_trace_v2(db, 0, nullptr, nullptr);
+  sqlite3_close(db);
+
+  Expect(!claimed.has_value(), "empty assignment queue should return no work");
+  for (const auto& statement : statements) {
+    Expect(
+        statement.find("BEGIN IMMEDIATE") == std::string::npos,
+        "empty assignment queue must not start a write transaction");
+    Expect(
+        statement.rfind("UPDATE host_assignments", 0) != 0,
+        "empty assignment queue must not update assignment rows");
+  }
+
+  std::filesystem::remove(db_path);
+  std::cout << "ok: empty-assignment-claim-read-only\n";
 }
 
 void RuntimeProxyInteractionClaimsAheadOfWebGatewayStatus() {
@@ -440,6 +489,7 @@ void InteractionProxySecretIsPrivateStableAndRotatable() {
 }  // namespace
 
 int assignment_repository_tests() {
+  EmptyAssignmentClaimDoesNotStartWriteTransaction();
   RuntimeProxyInteractionClaimsAheadOfWebGatewayStatus();
   RuntimeProxyInteractionClaimsAheadOfFreshRollout();
   RuntimeProxySkillsClaimsAheadOfBulkKnowledge();

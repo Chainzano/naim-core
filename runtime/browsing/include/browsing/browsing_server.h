@@ -77,6 +77,9 @@ struct BrowsingRuntimeConfig {
   std::filesystem::path status_path = "/naim/private/webgateway-runtime-status.json";
   std::filesystem::path state_root = "/naim/private/sessions";
   std::filesystem::path ready_path = "/tmp/naim-ready";
+  std::size_t audit_log_max_bytes = 32U * 1024U * 1024U;
+  std::size_t audit_log_archive_count = 8;
+  int audit_log_compression_level = 9;
   std::string listen_host = "0.0.0.0";
   int port = 18130;
   BrowsingPolicy policy;
@@ -190,6 +193,7 @@ class BrowsingServer final {
   naim::platform::SocketHandle listen_fd_ = naim::platform::kInvalidSocket;
   std::unique_ptr<CefBrowserBackend> cef_backend_;
   mutable std::mutex sessions_mutex_;
+  mutable std::mutex audit_log_mutex_;
   std::unordered_map<std::string, SessionRecord> sessions_;
   std::mutex session_cleanup_mutex_;
   std::condition_variable session_cleanup_cv_;
