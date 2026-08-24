@@ -7,9 +7,10 @@
 
 #include <nlohmann/json.hpp>
 
-#include "http/controller_http_types.h"
 #include "http/controller_http_transport.h"
+#include "http/controller_http_types.h"
 #include "interaction/interaction_types.h"
+#include "naim/core/bounded_http_socket.h"
 #include "naim/core/platform_compat.h"
 
 namespace naim::interaction_runtime {
@@ -92,6 +93,7 @@ class InteractionRuntimeServer final {
 
   InteractionRuntimeConfig config_;
   std::atomic<bool> stop_requested_{false};
+  naim::core::ActiveConnectionLimiter connection_limiter_{64};
   naim::platform::SocketHandle listen_fd_ = naim::platform::kInvalidSocket;
 };
 

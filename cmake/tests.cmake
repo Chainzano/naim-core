@@ -12,6 +12,7 @@ if (NAIM_ENABLE_TESTS)
     tests/main.cpp
     # common
     common/src/knowledge/knowledge_contract_tests.cpp
+    common/src/core/bounded_http_socket_tests.cpp
     common/src/runtime/model_adapter_tests.cpp
     common/src/runtime/runtime_status_tests.cpp
     common/src/state/desired_state_v2_validator_tests.cpp

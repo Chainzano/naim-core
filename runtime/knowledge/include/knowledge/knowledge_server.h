@@ -6,8 +6,9 @@
 
 #include "http/controller_http_transport.h"
 #include "http/controller_http_types.h"
-#include "naim/core/platform_compat.h"
 #include "knowledge/knowledge_store.h"
+#include "naim/core/bounded_http_socket.h"
+#include "naim/core/platform_compat.h"
 
 namespace naim::knowledge_runtime {
 
@@ -61,6 +62,7 @@ class KnowledgeServer final {
   KnowledgeRuntimeConfig config_;
   KnowledgeStore store_;
   std::atomic<bool> stop_requested_{false};
+  naim::core::ActiveConnectionLimiter connection_limiter_{64};
   naim::platform::SocketHandle listen_fd_ = naim::platform::kInvalidSocket;
 };
 

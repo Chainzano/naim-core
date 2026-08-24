@@ -749,6 +749,9 @@ void DesiredStateV2Projector::ProjectBrowsing() {
         {"login_enabled", policy.login_enabled},
         {"max_search_results", policy.max_search_results},
         {"max_fetch_bytes", policy.max_fetch_bytes},
+        {"max_browser_sessions", policy.max_browser_sessions},
+        {"browser_session_idle_timeout_seconds",
+         policy.browser_session_idle_timeout_seconds},
     };
     if (!policy.cef_enabled) {
       policy_json["cef_enabled"] = policy.cef_enabled;

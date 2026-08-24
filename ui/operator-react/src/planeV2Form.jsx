@@ -47,6 +47,8 @@ const VOICE_MAKER_DEFAULT_MAX_NUM_SEQS = 4;
 const VOICE_MAKER_DEFAULT_PREWARM_PROFILE = "representative";
 const WEBGATEWAY_DEFAULT_MAX_SEARCH_RESULTS = 8;
 const WEBGATEWAY_DEFAULT_MAX_FETCH_BYTES = 262144;
+const WEBGATEWAY_DEFAULT_MAX_BROWSER_SESSIONS = 16;
+const WEBGATEWAY_DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS = 900;
 const LT_CYPHER_PLANE_NAME = "lt-cypher-ai";
 const LT_CYPHER_HARBOR_IMAGE_PREFIX = "registry.example.org/demoexchange/lt-cypher-ai:";
 const LT_CYPHER_DEFAULT_IMAGE = `${LT_CYPHER_HARBOR_IMAGE_PREFIX}<git-sha>`;
@@ -126,6 +128,8 @@ const FIELD_INFO = {
   browsingLoginEnabled: "Allow login-capable browser sessions for this plane WebGateway. Keep disabled unless the plane needs authenticated browsing.",
   browsingMaxSearchResults: "Maximum number of web search results returned by one WebGateway search request.",
   browsingMaxFetchBytes: "Maximum sanitized fetch response size returned by WebGateway.",
+  browsingMaxBrowserSessions: "Maximum number of browser sessions kept by one WebGateway runtime.",
+  browsingSessionIdleTimeoutSeconds: "Seconds before WebGateway closes an idle browser session and removes its temporary data.",
   webgatewayImage: "Optional WebGateway runtime image override. Leave blank to use the controller default.",
   turboquantEnabled: "Enable KV-cache quantization. For llama.cpp this selects TurboQuant cache types; for vLLM this maps to the safest vLLM TurboQuant KV preset unless a KV cache dtype is set explicitly.",
   turboquantCacheTypeK: "KV cache type used for K cache pages. Defaults to turbo4 when TurboQuant is enabled.",
@@ -843,6 +847,8 @@ export function buildNewPlaneFormState() {
     browsingLoginEnabled: false,
     browsingMaxSearchResults: WEBGATEWAY_DEFAULT_MAX_SEARCH_RESULTS,
     browsingMaxFetchBytes: WEBGATEWAY_DEFAULT_MAX_FETCH_BYTES,
+    browsingMaxBrowserSessions: WEBGATEWAY_DEFAULT_MAX_BROWSER_SESSIONS,
+    browsingSessionIdleTimeoutSeconds: WEBGATEWAY_DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS,
     webgatewayImage: "",
     turboquantEnabled: false,
     turboquantCacheTypeK: TURBOQUANT_DEFAULT_CACHE_TYPE_K,
@@ -1072,6 +1078,11 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
       browsingPolicy?.max_search_results || defaults.browsingMaxSearchResults,
     browsingMaxFetchBytes:
       browsingPolicy?.max_fetch_bytes || defaults.browsingMaxFetchBytes,
+    browsingMaxBrowserSessions:
+      browsingPolicy?.max_browser_sessions || defaults.browsingMaxBrowserSessions,
+    browsingSessionIdleTimeoutSeconds:
+      browsingPolicy?.browser_session_idle_timeout_seconds ||
+      defaults.browsingSessionIdleTimeoutSeconds,
     webgatewayImage: browsing?.image || defaults.webgatewayImage,
     turboquantEnabled: Boolean(turboquant?.enabled),
     turboquantCacheTypeK: normalizeTurboQuantCacheType(
@@ -1529,6 +1540,14 @@ export function buildDesiredStateV2FromForm(form) {
           max_fetch_bytes: parseNumber(
             form.browsingMaxFetchBytes,
             WEBGATEWAY_DEFAULT_MAX_FETCH_BYTES,
+          ),
+          max_browser_sessions: parseNumber(
+            form.browsingMaxBrowserSessions,
+            WEBGATEWAY_DEFAULT_MAX_BROWSER_SESSIONS,
+          ),
+          browser_session_idle_timeout_seconds: parseNumber(
+            form.browsingSessionIdleTimeoutSeconds,
+            WEBGATEWAY_DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS,
           ),
         },
       };
@@ -3483,6 +3502,28 @@ export function PlaneV2FormBuilder({
                 min="1"
                 value={form.browsingMaxFetchBytes}
                 onChange={bindNumber("browsingMaxFetchBytes")}
+              />
+            </label>
+            <label className="field-label">
+              <InfoLabel info={FIELD_INFO.browsingMaxBrowserSessions}>Max browser sessions</InfoLabel>
+              <input
+                className="text-input"
+                type="number"
+                min="1"
+                max="256"
+                value={form.browsingMaxBrowserSessions}
+                onChange={bindNumber("browsingMaxBrowserSessions")}
+              />
+            </label>
+            <label className="field-label">
+              <InfoLabel info={FIELD_INFO.browsingSessionIdleTimeoutSeconds}>Session idle timeout, seconds</InfoLabel>
+              <input
+                className="text-input"
+                type="number"
+                min="30"
+                max="86400"
+                value={form.browsingSessionIdleTimeoutSeconds}
+                onChange={bindNumber("browsingSessionIdleTimeoutSeconds")}
               />
             </label>
             <label className="field-label">

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import importlib.util
 import json
 import os
 import signal
@@ -32,6 +33,11 @@ def _apply_runtime_limits(config, environ=None):
     max_num_seqs = int(environ.get("QWEN3_TTS_MAX_NUM_SEQS", "4"))
     if max_num_seqs < 1:
         raise ValueError("QWEN3_TTS_MAX_NUM_SEQS must be at least 1")
+    active_stream_window = int(
+        environ.get("QWEN3_TTS_ACTIVE_STREAM_WINDOW", "2")
+    )
+    if active_stream_window < 1:
+        raise ValueError("QWEN3_TTS_ACTIVE_STREAM_WINDOW must be at least 1")
 
     raw_stage_kv_limits = environ.get(
         "QWEN3_TTS_STAGE_KV_CACHE_MEMORY_MB", "{}"
@@ -44,6 +50,9 @@ def _apply_runtime_limits(config, environ=None):
         ) from error
     if not isinstance(stage_kv_limits, dict):
         raise ValueError("QWEN3_TTS_STAGE_KV_CACHE_MEMORY_MB must be a JSON object")
+    if "0" not in stage_kv_limits:
+        active_stage_sequences = min(active_stream_window, max_num_seqs)
+        stage_kv_limits["0"] = max(1024, 256 + 512 * active_stage_sequences)
 
     raw_stage_batch_limits = environ.get(
         "QWEN3_TTS_STAGE_MAX_NUM_BATCHED_TOKENS", '{"0": 512}'
@@ -170,7 +179,6 @@ def _apply_streaming_tuning(config, environ=None):
             *(left_context_frames + frames for frames in chunk_ramp),
             left_context_frames + chunk_frames,
             2 * left_context_frames + chunk_frames,
-            325,
         }
     )
     config["async_chunk"] = True
@@ -195,9 +203,14 @@ def _wait_until_ready(url, process, timeout_seconds):
 
 def _deploy_config():
     import yaml
-    import vllm_omni
 
-    source = Path(vllm_omni.__file__).resolve().parent / "deploy" / "qwen3_tts.yaml"
+    package = importlib.util.find_spec("vllm_omni")
+    if package is None or not package.submodule_search_locations:
+        raise RuntimeError("vllm_omni package is not installed")
+    package_root = Path(next(iter(package.submodule_search_locations))).resolve()
+    source = package_root / "deploy" / "qwen3_tts.yaml"
+    if not source.is_file():
+        raise RuntimeError("Qwen3-TTS deploy config is missing: " + str(source))
     config = yaml.safe_load(source.read_text(encoding="utf-8"))
     custom_voice_dir = os.environ.get("QWEN3_TTS_CUSTOM_VOICE_DIR", "").strip()
     if custom_voice_dir:

@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "http/infer_http_types.h"
+#include "naim/core/bounded_http_socket.h"
 #include "platform/infer_signal_service.h"
 #include "runtime/infer_runtime_types.h"
 #include "runtime/llama_library_engine.h"
@@ -45,6 +46,7 @@ class LocalHttpServer final {
   std::optional<UpstreamTarget> upstream_;
   std::thread worker_;
   std::atomic<bool> running_{false};
+  naim::core::ActiveConnectionLimiter connection_limiter_{64};
   int listen_fd_ = -1;
 };
 

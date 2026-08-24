@@ -87,6 +87,7 @@ int hostd_disk_runtime_support_tests();
 int worker_group_topology_tests();
 int infer_readiness_policy_tests();
 int knowledge_store_tests();
+int bounded_http_socket_tests();
 
 int main(int argc, char** argv) {
 
@@ -111,6 +112,7 @@ int main(int argc, char** argv) {
     }
 
     knowledge_store_tests();
+    bounded_http_socket_tests();
     knowledge_contract_tests();
     compose_renderer_tests();
     model_adapter_tests();

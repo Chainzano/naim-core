@@ -68,12 +68,16 @@ std::vector<nlohmann::json> ReadAuditLog(const std::filesystem::path& audit_path
 
 void TestPolicyParsing() {
   const auto policy = naim::browsing::BrowsingServer::ParsePolicyJson(
-      R"({"browser_session_enabled":true,"allowed_domains":["example.com"],"blocked_domains":["evil.com"],"max_search_results":5,"max_fetch_bytes":4096})");
+      R"({"browser_session_enabled":true,"allowed_domains":["example.com"],"blocked_domains":["evil.com"],"max_search_results":5,"max_fetch_bytes":4096,"max_browser_sessions":7,"browser_session_idle_timeout_seconds":120})");
   Expect(policy.browser_session_enabled, "policy should parse browser_session_enabled");
   Expect(policy.allowed_domains.size() == 1, "policy should parse allowed domains");
   Expect(policy.blocked_domains.size() == 1, "policy should parse blocked domains");
   Expect(policy.max_search_results == 5, "policy should parse max_search_results");
   Expect(policy.max_fetch_bytes == 4096, "policy should parse max_fetch_bytes");
+  Expect(policy.max_browser_sessions == 7,
+         "policy should parse max_browser_sessions");
+  Expect(policy.browser_session_idle_timeout_seconds == 120,
+         "policy should parse browser_session_idle_timeout_seconds");
 }
 
 void TestSafeUrlValidation() {
@@ -469,6 +473,98 @@ void TestSessionCleanupAndAuditLog() {
   Expect(audit_entries[2].at("kind").get<std::string>() == "browser_session_delete", "delete audit entry kind mismatch");
 }
 
+void TestSessionCountIsBounded() {
+  TempDir temp_dir;
+
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp_dir.path();
+  config.status_path = temp_dir.path() / "status.json";
+  config.ready_path = temp_dir.path() / "ready";
+  config.policy.browser_session_enabled = true;
+  config.policy.rendered_browser_enabled = false;
+  config.policy.max_browser_sessions = 1;
+
+  naim::browsing::BrowsingServer server(std::move(config));
+  (void)server.CreateSession(nlohmann::json{{"confirmed", true}});
+
+  bool rejected = false;
+  try {
+    (void)server.CreateSession(nlohmann::json{{"confirmed", true}});
+  } catch (const std::exception &error) {
+    rejected = true;
+    Expect(std::string(error.what()).find("session limit") != std::string::npos,
+           "session limit should have an explicit error");
+  }
+  Expect(rejected, "session creation must stop at the configured limit");
+  Expect(server.sessions_.size() == 1, "session map must remain bounded");
+}
+
+void TestIdleSessionResourcesExpire() {
+  TempDir temp_dir;
+
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp_dir.path();
+  config.status_path = temp_dir.path() / "status.json";
+  config.ready_path = temp_dir.path() / "ready";
+  config.policy.browser_session_enabled = true;
+  config.policy.rendered_browser_enabled = false;
+  config.policy.browser_session_idle_timeout_seconds = 30;
+
+  naim::browsing::BrowsingServer server(std::move(config));
+  const auto created =
+      server.CreateSession(nlohmann::json{{"confirmed", true}});
+  const std::string session_id = created.at("session_id").get<std::string>();
+  const auto session_root = temp_dir.path() / session_id;
+  server.sessions_.at(session_id).last_accessed_at =
+      std::chrono::steady_clock::now() - std::chrono::seconds(31);
+
+  server.CleanupExpiredSessions();
+
+  Expect(server.sessions_.empty(),
+         "expired session must leave the session map");
+  Expect(!std::filesystem::exists(session_root),
+         "expired session root must be removed");
+  const auto audit_entries = ReadAuditLog(temp_dir.path() / "audit.log");
+  Expect(audit_entries.back().at("kind").get<std::string>() ==
+             "browser_session_expire",
+         "expired session cleanup must be in the audit log");
+}
+
+void TestIdleSessionsExpireWithoutIncomingRequests() {
+  TempDir temp_dir;
+
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp_dir.path();
+  config.status_path = temp_dir.path() / "status.json";
+  config.ready_path = temp_dir.path() / "ready";
+  config.policy.browser_session_enabled = true;
+  config.policy.rendered_browser_enabled = false;
+  config.policy.browser_session_idle_timeout_seconds = 2;
+
+  naim::browsing::BrowsingServer server(std::move(config));
+  const auto created =
+      server.CreateSession(nlohmann::json{{"confirmed", true}});
+  const std::string session_id = created.at("session_id").get<std::string>();
+  server.sessions_.at(session_id).last_accessed_at =
+      std::chrono::steady_clock::now() - std::chrono::seconds(3);
+  server.session_cleanup_thread_ =
+      std::thread([&server]() { server.SessionCleanupLoop(); });
+
+  const auto sessions_empty = [&server]() {
+    std::lock_guard<std::mutex> lock(server.sessions_mutex_);
+    return server.sessions_.empty();
+  };
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (!sessions_empty() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  server.StopSessionCleanup();
+
+  Expect(sessions_empty(),
+         "idle session cleanup must run without an incoming HTTP request");
+}
+
 void TestUnsupportedBrowserActionFailsSafely() {
   TempDir temp_dir;
 
@@ -744,6 +840,9 @@ int browsing_server_tests() {
   TestFetchSanitizationHandlesLargeActiveBlocks();
   TestFetchSanitizationKeepsTruncatedUtf8Valid();
   TestSessionCleanupAndAuditLog();
+  TestSessionCountIsBounded();
+  TestIdleSessionResourcesExpire();
+  TestIdleSessionsExpireWithoutIncomingRequests();
   TestUnsupportedBrowserActionFailsSafely();
   TestWebGatewayDisabledContextDefaults();
   TestWebGatewayResolveBlocksRestrictedTargets();

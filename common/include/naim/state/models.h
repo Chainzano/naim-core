@@ -343,6 +343,8 @@ struct BrowsingPolicySettings {
   std::string policy_version = "webgateway-v1";
   int max_search_results = 8;
   int max_fetch_bytes = 262144;
+  int max_browser_sessions = 16;
+  int browser_session_idle_timeout_seconds = 900;
 };
 
 struct BrowsingSettings {

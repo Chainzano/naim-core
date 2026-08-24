@@ -1702,6 +1702,24 @@ void DesiredStateV2Validator::ValidateBrowsing() const {
       throw std::runtime_error(
           "desired-state v2 webgateway.policy.max_fetch_bytes must be a positive integer");
     }
+    if (policy.contains("max_browser_sessions") &&
+        (!policy.at("max_browser_sessions").is_number_integer() ||
+         policy.at("max_browser_sessions").get<int>() < 1 ||
+         policy.at("max_browser_sessions").get<int>() > 256)) {
+      throw std::runtime_error(
+          "desired-state v2 webgateway.policy.max_browser_sessions must be in "
+          "the range [1, 256]");
+    }
+    if (policy.contains("browser_session_idle_timeout_seconds") &&
+        (!policy.at("browser_session_idle_timeout_seconds")
+              .is_number_integer() ||
+         policy.at("browser_session_idle_timeout_seconds").get<int>() < 30 ||
+         policy.at("browser_session_idle_timeout_seconds").get<int>() >
+             86400)) {
+      throw std::runtime_error("desired-state v2 "
+                               "webgateway.policy.browser_session_idle_timeout_"
+                               "seconds must be in the range [30, 86400]");
+    }
   }
   ValidateStartBlock(*browsing, "webgateway");
 }

@@ -1871,6 +1871,7 @@ BrowsingServer::BrowsingServer(BrowsingRuntimeConfig config) : config_(std::move
 
 BrowsingServer::~BrowsingServer() {
   RequestStop();
+  StopSessionCleanup();
 }
 
 BrowsingPolicy BrowsingServer::ParsePolicyJson(const std::string& json_text) {
@@ -1895,6 +1896,20 @@ BrowsingPolicy BrowsingServer::ParsePolicyJson(const std::string& json_text) {
       payload.value("policy_version", policy.policy_version);
   policy.max_search_results = payload.value("max_search_results", policy.max_search_results);
   policy.max_fetch_bytes = payload.value("max_fetch_bytes", policy.max_fetch_bytes);
+  policy.max_browser_sessions =
+      payload.value("max_browser_sessions", policy.max_browser_sessions);
+  policy.browser_session_idle_timeout_seconds =
+      payload.value("browser_session_idle_timeout_seconds",
+                    policy.browser_session_idle_timeout_seconds);
+  if (policy.max_browser_sessions < 1 || policy.max_browser_sessions > 256) {
+    throw std::invalid_argument(
+        "max_browser_sessions must be in the range [1, 256]");
+  }
+  if (policy.browser_session_idle_timeout_seconds < 30 ||
+      policy.browser_session_idle_timeout_seconds > 86400) {
+    throw std::invalid_argument("browser_session_idle_timeout_seconds must be "
+                                "in the range [30, 86400]");
+  }
   if (payload.contains("allowed_domains") && payload.at("allowed_domains").is_array()) {
     for (const auto& item : payload.at("allowed_domains")) {
       if (item.is_string()) {
@@ -2402,6 +2417,7 @@ int BrowsingServer::Run() {
   listen_fd_ = naim::controller::ControllerNetworkManager::CreateListenSocket(
       config_.listen_host,
       config_.port);
+  session_cleanup_thread_ = std::thread([this]() { SessionCleanupLoop(); });
   WriteRuntimeStatus("running", true);
   SetReadyFile(true);
   AppendAuditLog(nlohmann::json{{"ts", UtcNow()},
@@ -2413,6 +2429,7 @@ int BrowsingServer::Run() {
   try {
     AcceptLoop();
   } catch (const std::exception& error) {
+    StopSessionCleanup();
     AppendAuditLog(nlohmann::json{{"ts", UtcNow()},
                                   {"kind", "webgateway_lifecycle"},
                                   {"phase", "failed"},
@@ -2427,6 +2444,7 @@ int BrowsingServer::Run() {
     throw;
   }
 
+  StopSessionCleanup();
   WriteRuntimeStatus("stopped", false);
   SetReadyFile(false);
   const int signal_number = stop_signal_.load();
@@ -2444,6 +2462,7 @@ int BrowsingServer::Run() {
 
 void BrowsingServer::RequestStop() {
   const bool was_requested = stop_requested_.exchange(true);
+  session_cleanup_cv_.notify_all();
   if (!was_requested && naim::platform::IsSocketValid(listen_fd_)) {
     WriteRuntimeStatus("stopping", false);
     SetReadyFile(false);
@@ -2461,33 +2480,36 @@ void BrowsingServer::AcceptLoop() {
       throw std::runtime_error(
           "accept failed: " + naim::controller::ControllerNetworkManager::SocketErrorMessage());
     }
-    std::thread(&BrowsingServer::HandleClient, this, client_fd).detach();
+    if (!connection_limiter_.TryAcquire()) {
+      naim::controller::ControllerNetworkManager::SendHttpResponse(
+          client_fd,
+          BuildJsonResponse(
+              503,
+              nlohmann::json{{"error", "connection_limit_reached"},
+                             {"message", "too many concurrent connections"}}));
+      naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(
+          client_fd);
+      continue;
+    }
+    std::thread([this, client_fd]() {
+      naim::core::ActiveConnectionScope connection_scope(&connection_limiter_);
+      HandleClient(client_fd);
+    }).detach();
   }
 }
 
 void BrowsingServer::HandleClient(naim::platform::SocketHandle client_fd) {
-  std::string request_data;
-  std::array<char, 8192> buffer{};
-  std::size_t expected_request_bytes = 0;
-  while (true) {
-    const ssize_t read_count = recv(client_fd, buffer.data(), buffer.size(), 0);
-    if (read_count <= 0) {
-      break;
-    }
-    request_data.append(buffer.data(), static_cast<std::size_t>(read_count));
-    if (expected_request_bytes == 0) {
-      expected_request_bytes =
-          naim::controller::ControllerHttpServerSupport::ExpectedRequestBytes(request_data);
-    }
-    if (expected_request_bytes != 0 && request_data.size() >= expected_request_bytes) {
-      break;
-    }
-  }
-
-  if (!request_data.empty()) {
+  const auto read_result = naim::core::ReadBoundedHttpRequest(
+      client_fd, naim::core::BoundedHttpReadLimits{},
+      [](const std::string &request_data) {
+        return naim::controller::ControllerHttpServerSupport::
+            ExpectedRequestBytes(request_data);
+      });
+  if (read_result.status == naim::core::BoundedHttpReadStatus::complete) {
     try {
       const HttpRequest request =
-          naim::controller::ControllerHttpServerSupport::ParseHttpRequest(request_data);
+          naim::controller::ControllerHttpServerSupport::ParseHttpRequest(
+              read_result.request_data);
       naim::controller::ControllerNetworkManager::SendHttpResponse(
           client_fd,
           HandleRequest(request));
@@ -2506,11 +2528,24 @@ void BrowsingServer::HandleClient(naim::platform::SocketHandle client_fd) {
               nlohmann::json{{"status", "error"},
                              {"error", {{"code", "internal_error"}, {"message", error.what()}}}}));
     }
+  } else {
+    const int status_code =
+        naim::core::BoundedHttpReadStatusCode(read_result.status);
+    if (status_code != 0) {
+      naim::controller::ControllerNetworkManager::SendHttpResponse(
+          client_fd, BuildJsonResponse(
+                         status_code,
+                         nlohmann::json{{"status", "error"},
+                                        {"error",
+                                         {{"code", "invalid_http_request"},
+                                          {"message", read_result.message}}}}));
+    }
   }
   naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
 }
 
 HttpResponse BrowsingServer::HandleRequest(const HttpRequest& request) {
+  CleanupExpiredSessions();
   if (request.method == "GET") {
     return HandleGet(request);
   }
@@ -2690,6 +2725,9 @@ nlohmann::json BrowsingServer::BuildStatusPayload() const {
       {"session_backend", rendered_browser_ready ? "cef" : "broker_fallback"},
       {"browser_session_enabled", config_.policy.browser_session_enabled},
       {"active_session_count", sessions_.size()},
+      {"max_browser_sessions", config_.policy.max_browser_sessions},
+      {"browser_session_idle_timeout_seconds",
+       config_.policy.browser_session_idle_timeout_seconds},
       {"webgateway",
        {{"ready", true},
         {"policy_version", "webgateway-v1"},
@@ -3339,6 +3377,14 @@ nlohmann::json BrowsingServer::CreateSession(const nlohmann::json& payload) {
   if (!payload.value("confirmed", false)) {
     throw ApiError(409, "approval_required", "opening a browser session requires confirmed=true");
   }
+  {
+    std::lock_guard<std::mutex> lock(sessions_mutex_);
+    if (sessions_.size() >=
+        static_cast<std::size_t>(config_.policy.max_browser_sessions)) {
+      throw ApiError(429, "session_limit_reached",
+                     "browser session limit reached");
+    }
+  }
   SessionRecord session;
   session.id = NewSessionId();
   session.root = config_.state_root / session.id;
@@ -3407,9 +3453,20 @@ nlohmann::json BrowsingServer::CreateSession(const nlohmann::json& payload) {
     }
   }
 
+  bool session_limit_reached = false;
   {
     std::lock_guard<std::mutex> lock(sessions_mutex_);
-    sessions_[session.id] = session;
+    if (sessions_.size() >=
+        static_cast<std::size_t>(config_.policy.max_browser_sessions)) {
+      session_limit_reached = true;
+    } else {
+      sessions_[session.id] = session;
+    }
+  }
+  if (session_limit_reached) {
+    ReleaseSessionResources(session);
+    throw ApiError(429, "session_limit_reached",
+                   "browser session limit reached");
   }
   AppendAuditLog(
       nlohmann::json{{"ts", UtcNow()},
@@ -3428,12 +3485,14 @@ nlohmann::json BrowsingServer::CreateSession(const nlohmann::json& payload) {
   };
 }
 
-nlohmann::json BrowsingServer::ReadSession(const std::string& session_id) const {
+nlohmann::json BrowsingServer::ReadSession(const std::string &session_id) {
   std::lock_guard<std::mutex> lock(sessions_mutex_);
   const auto it = sessions_.find(session_id);
   if (it == sessions_.end()) {
     throw ApiError(404, "session_not_found", "session not found");
   }
+  it->second.last_accessed_at = std::chrono::steady_clock::now();
+  it->second.updated_at = UtcNow();
   return nlohmann::json{
       {"session_id", it->second.id},
       {"current_url", it->second.current_url.empty() ? nlohmann::json(nullptr)
@@ -3463,6 +3522,8 @@ nlohmann::json BrowsingServer::ApplySessionAction(
     if (it == sessions_.end()) {
       throw ApiError(404, "session_not_found", "session not found");
     }
+    it->second.last_accessed_at = std::chrono::steady_clock::now();
+    it->second.updated_at = UtcNow();
     session = it->second;
   }
 
@@ -3700,14 +3761,68 @@ nlohmann::json BrowsingServer::DeleteSession(const std::string& session_id) {
     session = it->second;
     sessions_.erase(it);
   }
-  if (config_.policy.rendered_browser_enabled && cef_backend_ != nullptr && cef_backend_->IsAvailable()) {
-    cef_backend_->DeleteSession(session_id);
-  }
-  std::error_code error;
-  std::filesystem::remove_all(session.root, error);
+  ReleaseSessionResources(session);
   AppendAuditLog(
       nlohmann::json{{"ts", UtcNow()}, {"kind", "browser_session_delete"}, {"session_id", session_id}});
   return nlohmann::json{{"deleted", true}, {"session_id", session_id}};
+}
+
+void BrowsingServer::CleanupExpiredSessions() {
+  const auto timeout =
+      std::chrono::seconds(config_.policy.browser_session_idle_timeout_seconds);
+  const auto now = std::chrono::steady_clock::now();
+  std::vector<SessionRecord> expired;
+  {
+    std::lock_guard<std::mutex> lock(sessions_mutex_);
+    for (auto it = sessions_.begin(); it != sessions_.end();) {
+      if (now - it->second.last_accessed_at < timeout) {
+        ++it;
+        continue;
+      }
+      expired.push_back(it->second);
+      it = sessions_.erase(it);
+    }
+  }
+  for (const auto &session : expired) {
+    ReleaseSessionResources(session);
+    AppendAuditLog(nlohmann::json{{"ts", UtcNow()},
+                                  {"kind", "browser_session_expire"},
+                                  {"session_id", session.id}});
+  }
+}
+
+void BrowsingServer::SessionCleanupLoop() {
+  const auto cleanup_interval = std::chrono::seconds(std::max(
+      1,
+      std::min(60, config_.policy.browser_session_idle_timeout_seconds / 2)));
+  std::unique_lock<std::mutex> lock(session_cleanup_mutex_);
+  while (!stop_requested_.load()) {
+    if (session_cleanup_cv_.wait_for(lock, cleanup_interval, [this]() {
+          return stop_requested_.load();
+        })) {
+      break;
+    }
+    lock.unlock();
+    CleanupExpiredSessions();
+    lock.lock();
+  }
+}
+
+void BrowsingServer::StopSessionCleanup() {
+  stop_requested_.store(true);
+  session_cleanup_cv_.notify_all();
+  if (session_cleanup_thread_.joinable()) {
+    session_cleanup_thread_.join();
+  }
+}
+
+void BrowsingServer::ReleaseSessionResources(const SessionRecord &session) {
+  if (config_.policy.rendered_browser_enabled && cef_backend_ != nullptr &&
+      cef_backend_->IsAvailable()) {
+    cef_backend_->DeleteSession(session.id);
+  }
+  std::error_code error;
+  std::filesystem::remove_all(session.root, error);
 }
 
 std::string BrowsingServer::NewSessionId() const {

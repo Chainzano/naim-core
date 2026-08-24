@@ -176,6 +176,9 @@ json StateJsonSettingsCodecs::ToJson(const BrowsingPolicySettings& policy) {
       {"login_enabled", policy.login_enabled},
       {"max_search_results", policy.max_search_results},
       {"max_fetch_bytes", policy.max_fetch_bytes},
+      {"max_browser_sessions", policy.max_browser_sessions},
+      {"browser_session_idle_timeout_seconds",
+       policy.browser_session_idle_timeout_seconds},
   };
   if (!policy.cef_enabled) {
     result["cef_enabled"] = policy.cef_enabled;
@@ -383,6 +386,11 @@ BrowsingSettings StateJsonSettingsCodecs::BrowsingSettingsFromJson(
         policy_json.value("max_search_results", policy.max_search_results);
     policy.max_fetch_bytes =
         policy_json.value("max_fetch_bytes", policy.max_fetch_bytes);
+    policy.max_browser_sessions =
+        policy_json.value("max_browser_sessions", policy.max_browser_sessions);
+    policy.browser_session_idle_timeout_seconds =
+        policy_json.value("browser_session_idle_timeout_seconds",
+                          policy.browser_session_idle_timeout_seconds);
     if (policy_json.contains("allowed_domains") &&
         policy_json.at("allowed_domains").is_array()) {
       for (const auto& item : policy_json.at("allowed_domains")) {
