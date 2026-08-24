@@ -758,6 +758,20 @@ void MainStoreTest() {
                                                            {"type", "related"},
                                                            });
   Expect(relation.at("relation").value("relation_id", std::string{}) == "rel-delete-test", "relation should be written");
+  bool rejected_duplicate_relation_id = false;
+  try {
+    store.WriteRelation(nlohmann::json{
+      {"relation_id", "rel-delete-test"},
+      {"from_block_id", "delete-linked-block"},
+      {"to_block_id", source_block_id},
+      {"type", "conflicts_with"},
+    });
+  } catch (const std::exception& error) {
+    rejected_duplicate_relation_id =
+      std::string(error.what()).find("relation_id already exists") != std::string::npos;
+  }
+  Expect(rejected_duplicate_relation_id,
+         "relation writes should reject a duplicate primary identifier");
   Expect(
     !store.Neighbors(source_block_id).value("neighbors", nlohmann::json::array()).empty(),
     "relation should be visible before delete");
