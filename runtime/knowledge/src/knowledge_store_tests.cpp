@@ -1347,6 +1347,8 @@ void RecalculatingUsageIndicesTest() {
 
     // Step 3: Test the Re-indexing execution path
     std::cout << "[EXEC] Calling RecalculationUsageIndexs()..." << std::endl;
+    const auto sequence_before_pressure_reindex =
+      store.Status("kv-test").value("latest_event_sequence", 0ull);
     const auto reindex_res = store.RecalculationUsageIndexs();
     // Ensure the underlying RocksDbJsonRepository returns a structural JSON response rather than failing
     Expect(!reindex_res.is_null(), "RecalculationUsageIndexs returned an invalid null state");
@@ -1354,6 +1356,10 @@ void RecalculatingUsageIndicesTest() {
            "RecalculationUsageIndexs should run when the reserve is not available");
     Expect(reindex_res.value("scanned_heads", 0) > 0,
            "RecalculationUsageIndexs should scan heads under storage pressure");
+    Expect(reindex_res.value("lineage_events_written", 1) == 0 &&
+           store.Status("kv-test").value("latest_event_sequence", 0ull) ==
+             sequence_before_pressure_reindex,
+           "derived usage-index maintenance should not append canonical events");
 
     // Step 4: Test Data Cleanup execution path
     std::cout << "[EXEC] Calling CleanUnusageData()..." << std::endl;

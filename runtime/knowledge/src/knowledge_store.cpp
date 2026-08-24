@@ -2901,6 +2901,8 @@ nlohmann::json KnowledgeStore::RecalculationUsageIndexs() {
     if (heads.empty()) {
       break;
     }
+    std::vector<std::pair<std::string, std::string>> candidates;
+    candidates.reserve(heads.size());
     for (const auto& [key, blockHead] : heads) {
       auto [base_weight, pruno_flag] = RecalculationUsageIndexImpl(
         blockHead,
@@ -2919,16 +2921,42 @@ nlohmann::json KnowledgeStore::RecalculationUsageIndexs() {
           std::abs(old_index - base_weight) < kMinimumIndexChange) {
         continue;
       }
-
-      auto new_payload = blockHead;
-      new_payload["obsolescence_index"] = base_weight;
-      new_payload["prune_flag"] = pruno_flag;
-      std::string knowledge_id = blockHead.value("knowledge_id", std::string{});
-      if (knowledge_id.empty() && key.rfind("heads:", 0) == 0) {
-        knowledge_id = key.substr(6);
+      candidates.emplace_back(
+          key,
+          blockHead.value("head_block_id", std::string{}));
+    }
+    if (!candidates.empty()) {
+      std::lock_guard lock(mutation_mutex_);
+      rocksdb::WriteBatch batch;
+      for (const auto& [key, head_block_id] : candidates) {
+        const auto current = repository_->GetJson(key);
+        if (!current.has_value() ||
+            current->value("head_block_id", std::string{}) !=
+                head_block_id) {
+          continue;
+        }
+        const auto [base_weight, prune_flag] = RecalculationUsageIndexImpl(
+            *current,
+            available_size,
+            alpha,
+            beta,
+            gamma,
+            recomendet_size,
+            extra_weigth);
+        if (current->value("prune_flag", false) == prune_flag &&
+            std::abs(current->value("obsolescence_index", 0.0) - base_weight) <
+                kMinimumIndexChange) {
+          continue;
+        }
+        auto updated = *current;
+        updated["obsolescence_index"] = base_weight;
+        updated["prune_flag"] = prune_flag;
+        batch.Put(key, updated.dump());
+        ++updated_heads;
       }
-      UpdateHead(knowledge_id, new_payload);
-      ++updated_heads;
+      if (batch.Count() > 0) {
+        repository_->Write(batch, "update derived knowledge usage indexes");
+      }
     }
     start_after = heads.back().first;
   }
@@ -2937,6 +2965,7 @@ nlohmann::json KnowledgeStore::RecalculationUsageIndexs() {
     {"status", "ok"},
     {"scanned_heads", scanned_heads},
     {"updated_heads", updated_heads},
+    {"lineage_events_written", 0},
     {"available_size", available_size},
     {"recommended_size_reserve", recomendet_size},
   };
