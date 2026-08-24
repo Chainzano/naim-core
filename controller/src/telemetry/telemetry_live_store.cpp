@@ -169,15 +169,15 @@ bool TelemetryLiveStore::UpsertInMemoryLocked(naim::HostTelemetryFrame frame) {
 void TelemetryLiveStore::ConfigurePersistenceLocked(
     const std::string& db_path,
     const std::size_t retention_capacity) {
-  const auto frames =
-      services_->persistence_repository.Configure(
-          state_->persistence,
-          db_path,
-          retention_capacity);
-  for (auto frame : frames) {
-    frame = services_->frame_normalizer.Normalize(std::move(frame));
-    UpsertInMemoryLocked(std::move(frame));
-  }
+  services_->persistence_repository.Configure(
+      state_->persistence,
+      db_path,
+      retention_capacity,
+      state_->retention.hot_history_capacity,
+      [this](naim::HostTelemetryFrame frame) {
+        frame = services_->frame_normalizer.Normalize(std::move(frame));
+        UpsertInMemoryLocked(std::move(frame));
+      });
 }
 
 }  // namespace naim::controller

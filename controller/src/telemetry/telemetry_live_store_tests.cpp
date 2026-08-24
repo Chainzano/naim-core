@@ -346,6 +346,45 @@ void TestSqlitePersistenceReplayAndHealth() {
   std::cout << "ok: telemetry-live-store-sqlite-persistence-health\n";
 }
 
+void TestPersistenceRestoresOnlyHotHistoryPerNode() {
+  auto& store = naim::controller::TelemetryLiveStore::Instance();
+  const auto db_path =
+      std::filesystem::temp_directory_path() /
+      ("naim-telemetry-bounded-replay-" + std::to_string(CurrentMillis()) + ".sqlite");
+  naim::controller::TelemetryLiveStore::RetentionConfig retention;
+  retention.hot_history_capacity = 2;
+  retention.durable_history_capacity = 8;
+  naim::controller::TelemetryLiveStore::AlertThresholds thresholds;
+
+  store.ResetForTests();
+  store.ConfigureOperationalPolicy(retention, thresholds);
+  store.ConfigurePersistence(db_path.string(), retention.durable_history_capacity);
+  for (std::uint64_t index = 0; index < 4; ++index) {
+    Expect(
+        store.Upsert(MakeFrame("node-replay-a", "plane-replay", 5000 + index * 2)),
+        "node A durable frame should update");
+    Expect(
+        store.Upsert(MakeFrame("node-replay-b", "plane-replay", 5001 + index * 2)),
+        "node B durable frame should update");
+  }
+
+  store.ResetForTests();
+  store.ConfigureOperationalPolicy(retention, thresholds);
+  store.ConfigurePersistence(db_path.string(), retention.durable_history_capacity);
+  const auto snapshot = store.BuildSnapshot(std::string("plane-replay"), 60);
+  Expect(
+      snapshot.at("persistence").at("loaded_frames_total").get<std::uint64_t>() == 4,
+      "replay should load only the hot history window for each node");
+  const auto frames = store.LoadFramesAfter(0, std::string("plane-replay"));
+  Expect(frames.size() == 4, "replay should retain two recent frames for each node");
+  Expect(frames.front().sequence == 5004, "replay should discard older node history");
+  Expect(frames.back().sequence == 5007, "replay should retain the latest sequence");
+
+  store.ResetForTests();
+  std::filesystem::remove(db_path);
+  std::cout << "ok: telemetry-live-store-bounded-per-node-replay\n";
+}
+
 void TestFastFramePreservesSlowDiskTelemetry() {
   auto& store = naim::controller::TelemetryLiveStore::Instance();
   store.ResetForTests();
@@ -666,6 +705,7 @@ int telemetry_live_store_tests() {
     TestPlaneAggregatesAndDownsampling();
     TestMultiPlaneNodeTelemetryIsPlaneScoped();
     TestSqlitePersistenceReplayAndHealth();
+    TestPersistenceRestoresOnlyHotHistoryPerNode();
     TestFastFramePreservesSlowDiskTelemetry();
     TestConfigurableRetentionAndMetrics();
     TestRecoveredTelemetryCountersDoNotDegradeHealth();

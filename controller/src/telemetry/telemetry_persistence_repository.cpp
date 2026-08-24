@@ -8,24 +8,24 @@
 
 namespace naim::controller {
 
-std::vector<naim::HostTelemetryFrame> TelemetryPersistenceRepository::Configure(
+void TelemetryPersistenceRepository::Configure(
     TelemetryPersistenceState& state,
     const std::string& db_path,
-    const std::size_t retention_capacity) const {
+    const std::size_t retention_capacity,
+    const std::size_t hot_history_capacity,
+    const FrameConsumer& consume_frame) const {
   state.enabled = false;
   state.db_path = db_path;
   state.retention_capacity = std::max<std::size_t>(1, retention_capacity);
   try {
-    const auto frames = LoadFrames(db_path, state.retention_capacity);
-    state.loaded_frames_total += frames.size();
+    state.loaded_frames_total +=
+        LoadRecentFramesPerNode(db_path, hot_history_capacity, consume_frame);
     state.enabled = true;
     state.last_error.clear();
-    return frames;
   } catch (const std::exception& error) {
     state.error_count += 1;
     state.last_error = error.what();
   }
-  return {};
 }
 
 void TelemetryPersistenceRepository::PersistFrame(
@@ -61,9 +61,9 @@ void TelemetryPersistenceRepository::PersistFrame(
       naim::SqliteStatement prune(
           connection.get(),
           "DELETE FROM telemetry_ring_buffer "
-          "WHERE sequence NOT IN ("
+          "WHERE sequence <= ("
           "SELECT sequence FROM telemetry_ring_buffer "
-          "ORDER BY sequence DESC LIMIT ?)");
+          "ORDER BY sequence DESC LIMIT 1 OFFSET ?)");
       prune.BindInt64(1, static_cast<std::int64_t>(state.retention_capacity));
       prune.StepDone();
       const int changed = sqlite3_changes(connection.get());
@@ -79,28 +79,43 @@ void TelemetryPersistenceRepository::PersistFrame(
   }
 }
 
-std::vector<naim::HostTelemetryFrame> TelemetryPersistenceRepository::LoadFrames(
+std::size_t TelemetryPersistenceRepository::LoadRecentFramesPerNode(
     const std::string& db_path,
-    const std::size_t retention_capacity) const {
+    const std::size_t hot_history_capacity,
+    const FrameConsumer& consume_frame) const {
   TelemetrySqliteConnection connection(db_path);
   schema_.Ensure(connection.get());
-  naim::SqliteStatement statement(
+  naim::SqliteStatement node_statement(
       connection.get(),
-      "SELECT frame_json FROM telemetry_ring_buffer "
-      "ORDER BY sequence DESC LIMIT ?");
-  statement.BindInt64(1, static_cast<std::int64_t>(retention_capacity));
-  std::vector<std::string> payloads;
-  while (statement.StepRow()) {
-    const unsigned char* text = sqlite3_column_text(statement.raw(), 0);
-    if (text != nullptr) {
-      payloads.emplace_back(reinterpret_cast<const char*>(text));
+      "SELECT DISTINCT node_name FROM telemetry_ring_buffer ORDER BY node_name");
+  std::size_t loaded_frames = 0;
+  while (node_statement.StepRow()) {
+    const unsigned char* node_text = sqlite3_column_text(node_statement.raw(), 0);
+    if (node_text == nullptr) {
+      continue;
+    }
+    const std::string node_name(reinterpret_cast<const char*>(node_text));
+    naim::SqliteStatement frame_statement(
+        connection.get(),
+        "SELECT frame_json FROM ("
+        "SELECT sequence, frame_json FROM telemetry_ring_buffer "
+        "WHERE node_name = ? ORDER BY sequence DESC LIMIT ?) "
+        "ORDER BY sequence ASC");
+    frame_statement.BindText(1, node_name);
+    frame_statement.BindInt64(
+        2,
+        static_cast<std::int64_t>(std::max<std::size_t>(1, hot_history_capacity)));
+    while (frame_statement.StepRow()) {
+      const unsigned char* frame_text = sqlite3_column_text(frame_statement.raw(), 0);
+      if (frame_text == nullptr) {
+        continue;
+      }
+      consume_frame(naim::DeserializeHostTelemetryFrameJson(
+          reinterpret_cast<const char*>(frame_text)));
+      ++loaded_frames;
     }
   }
-  std::vector<naim::HostTelemetryFrame> frames;
-  for (auto it = payloads.rbegin(); it != payloads.rend(); ++it) {
-    frames.push_back(naim::DeserializeHostTelemetryFrameJson(*it));
-  }
-  return frames;
+  return loaded_frames;
 }
 
 nlohmann::json TelemetryPersistenceRepository::BuildStatus(

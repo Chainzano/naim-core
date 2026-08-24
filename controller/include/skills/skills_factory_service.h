@@ -80,11 +80,8 @@ class SkillsFactoryService final {
   static std::string GenerateSkillId();
 
   nlohmann::json BuildSkillPayload(
-      const std::string& db_path,
-      const naim::SkillsFactorySkillRecord& skill) const;
-  std::vector<std::string> LoadPlanesUsingSkill(
-      naim::ControllerStore& store,
-      const std::string& skill_id) const;
+      const naim::SkillsFactorySkillRecord& skill,
+      const std::vector<naim::DesiredState>& desired_states) const;
 
   PlaneMutationService plane_mutation_service_;
   ResolveArtifactsRootFn resolve_artifacts_root_;

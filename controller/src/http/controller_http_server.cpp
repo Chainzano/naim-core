@@ -558,7 +558,9 @@ int ControllerHttpServer::Serve(const Config& config) {
 
   naim::ControllerStore store(config.db_path);
   store.Initialize();
-  TelemetryLiveStore::Instance().ConfigureFromEnvironment(config.db_path);
+  if (config.restore_telemetry) {
+    TelemetryLiveStore::Instance().ConfigureFromEnvironment(config.db_path);
+  }
 
   const SocketHandle listen_fd = ControllerNetworkManager::CreateListenSocket(
       config.listen_host,

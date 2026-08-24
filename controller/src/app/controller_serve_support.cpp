@@ -1,6 +1,7 @@
 #include "app/controller_serve_support.h"
 
 #include "app/controller_composition_support.h"
+#include "app/controller_knowledge_maintenance_service.h"
 #include "app/controller_listener_policy.h"
 #include "app/controller_request_context.h"
 #include "app/controller_route_summary_builder.h"
@@ -115,23 +116,28 @@ int ServeControllerHttp(
       },
   });
 
-  // run auto clean aand auto reindex knowlable database see https://github.com/Chainzano/naim-node/issues/327
-    std::thread([db_path]() {
-    while (true) {
-      std::this_thread::sleep_for(std::chrono::hours(1));
-
-      try {
-        KnowledgeVaultService service;
-        service.RecalculationUsageIndexs(db_path);
-
-        std::this_thread::sleep_for(std::chrono::minutes(5));
-        service.CleanUnusageData(db_path);
-
-      } catch (const std::exception& e) {
-        std::cerr << "Failed to recalculate usage indexes: " << e.what() << "\n";
-      }
-    }
-  }).detach();
+  ControllerKnowledgeMaintenanceService knowledge_maintenance(
+      db_path,
+      [db_path]() {
+        const auto response = KnowledgeVaultService{}.RecalculationUsageIndexs(db_path);
+        if (response.status_code >= 400) {
+          throw std::runtime_error(
+              "usage-index recalculation returned HTTP " +
+              std::to_string(response.status_code));
+        }
+      },
+      [db_path]() {
+        const auto response = KnowledgeVaultService{}.CleanUnusageData(db_path);
+        if (response.status_code >= 400) {
+          throw std::runtime_error(
+              "unused-data cleanup returned HTTP " +
+              std::to_string(response.status_code));
+        }
+      },
+      ControllerKnowledgeMaintenanceService::Schedule{});
+  const bool maintenance_owner = knowledge_maintenance.Start();
+  std::cout << "controller_knowledge_maintenance="
+            << (maintenance_owner ? "owner" : "follower") << '\n';
 
   return server.Serve({
       db_path,
@@ -140,6 +146,7 @@ int ServeControllerHttp(
       listen_port,
       ui_root,
       route_summary_builder.BuildControllerRoutesSummary(webgateway_routes_enabled),
+      true,
   });
 }
 

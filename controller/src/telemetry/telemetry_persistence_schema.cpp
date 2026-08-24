@@ -19,6 +19,10 @@ void TelemetryPersistenceSchema::Ensure(sqlite3* db) const {
       db,
       "CREATE INDEX IF NOT EXISTS idx_telemetry_ring_buffer_plane_sequence "
       "ON telemetry_ring_buffer(plane_name, sequence)");
+  Execute(
+      db,
+      "CREATE INDEX IF NOT EXISTS idx_telemetry_ring_buffer_node_sequence "
+      "ON telemetry_ring_buffer(node_name, sequence DESC)");
 }
 
 void TelemetryPersistenceSchema::Execute(sqlite3* db, const std::string& sql) const {

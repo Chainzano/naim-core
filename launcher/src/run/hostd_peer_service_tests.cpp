@@ -1,0 +1,267 @@
+#include "run/hostd_peer_service.h"
+
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+#if !defined(_WIN32)
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
+
+namespace {
+
+using namespace std::chrono_literals;
+
+void Expect(const bool condition, const std::string& message) {
+  if (!condition) {
+    throw std::runtime_error(message);
+  }
+}
+
+#if !defined(_WIN32)
+
+class ScopedEnvironment final {
+ public:
+  ScopedEnvironment(std::string name, const std::string& value)
+      : name_(std::move(name)) {
+    if (const char* current = std::getenv(name_.c_str()); current != nullptr) {
+      previous_ = current;
+      had_previous_ = true;
+    }
+    setenv(name_.c_str(), value.c_str(), 1);
+  }
+
+  ~ScopedEnvironment() {
+    if (had_previous_) {
+      setenv(name_.c_str(), previous_.c_str(), 1);
+    } else {
+      unsetenv(name_.c_str());
+    }
+  }
+
+ private:
+  std::string name_;
+  std::string previous_;
+  bool had_previous_ = false;
+};
+
+class TemporaryDirectory final {
+ public:
+  TemporaryDirectory() {
+    path_ = std::filesystem::temp_directory_path() /
+            ("naim-hostd-peer-tests-" +
+             std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(path_);
+  }
+
+  ~TemporaryDirectory() {
+    std::error_code error;
+    std::filesystem::remove_all(path_, error);
+  }
+
+  const std::filesystem::path& path() const { return path_; }
+
+ private:
+  std::filesystem::path path_;
+};
+
+int ReservePort(const int socket_type) {
+  const int fd = socket(AF_INET, socket_type, 0);
+  Expect(fd >= 0, "failed to create port reservation socket");
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port = 0;
+  Expect(
+      bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0,
+      "failed to reserve a local port");
+  socklen_t address_size = sizeof(address);
+  Expect(
+      getsockname(fd, reinterpret_cast<sockaddr*>(&address), &address_size) == 0,
+      "failed to read a reserved local port");
+  const int port = ntohs(address.sin_port);
+  close(fd);
+  return port;
+}
+
+int Connect(const int port) {
+  const int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return -1;
+  }
+  timeval timeout{};
+  timeout.tv_sec = 2;
+  setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+  setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_port = htons(static_cast<uint16_t>(port));
+  inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+  if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+    close(fd);
+    return -1;
+  }
+  return fd;
+}
+
+void SendText(const int fd, const std::string& value) {
+  std::size_t sent = 0;
+  while (sent < value.size()) {
+    const ssize_t count = send(fd, value.data() + sent, value.size() - sent, 0);
+    Expect(count > 0, "failed to send peer test request");
+    sent += static_cast<std::size_t>(count);
+  }
+}
+
+std::string ReadResponse(const int fd) {
+  std::string response;
+  char buffer[4096];
+  while (true) {
+    const ssize_t count = recv(fd, buffer, sizeof(buffer), 0);
+    if (count <= 0) {
+      break;
+    }
+    response.append(buffer, static_cast<std::size_t>(count));
+  }
+  return response;
+}
+
+void WaitForListener(const int port) {
+  for (int attempt = 0; attempt < 100; ++attempt) {
+    const int fd = Connect(port);
+    if (fd >= 0) {
+      SendText(fd, "GET /peer/v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+      const std::string response = ReadResponse(fd);
+      close(fd);
+      if (response.find(" 200 ") != std::string::npos) {
+        return;
+      }
+    }
+    std::this_thread::sleep_for(20ms);
+  }
+  throw std::runtime_error("peer test listener did not become ready");
+}
+
+nlohmann::json ReadStateFile(const std::filesystem::path& path) {
+  std::ifstream input(path);
+  if (!input.is_open()) {
+    throw std::runtime_error("peer discovery state is not readable: " + path.string());
+  }
+  std::string value(
+      (std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+  if (value.empty()) {
+    throw std::runtime_error("peer discovery state is empty: " + path.string());
+  }
+  const auto parsed = nlohmann::json::parse(value, nullptr, false);
+  if (parsed.is_discarded()) {
+    throw std::runtime_error(
+        "peer discovery state is invalid JSON: " + path.string());
+  }
+  return parsed;
+}
+
+void TestPeerResourceBounds() {
+  TemporaryDirectory temporary;
+  const int peer_port = ReservePort(SOCK_STREAM);
+  const int discovery_port = ReservePort(SOCK_DGRAM);
+  ScopedEnvironment peer_port_env("NAIM_HOSTD_PEER_PORT", std::to_string(peer_port));
+  ScopedEnvironment discovery_port_env(
+      "NAIM_HOSTD_DISCOVERY_PORT", std::to_string(discovery_port));
+  ScopedEnvironment group_env("NAIM_HOSTD_DISCOVERY_GROUP", "239.255.42.61");
+  ScopedEnvironment connection_env("NAIM_HOSTD_PEER_MAX_CONNECTIONS", "2");
+  ScopedEnvironment peer_limit_env("NAIM_HOSTD_PEER_MAX_DISCOVERED_NODES", "3");
+  ScopedEnvironment peer_ttl_env("NAIM_HOSTD_PEER_IDLE_TTL_SECONDS", "1");
+  ScopedEnvironment ticket_limit_env("NAIM_HOSTD_PEER_MAX_TRANSFER_TICKETS", "2");
+
+  naim::launcher::HostdRunOptions options;
+  options.controller_url = "http://127.0.0.1:1";
+  options.node_name = "peer-test-local";
+  options.state_root = temporary.path() / "state";
+  options.storage_root = (temporary.path() / "storage").string();
+  std::filesystem::create_directories(options.storage_root);
+
+  naim::launcher::HostdPeerService service(std::move(options));
+  service.Start();
+  WaitForListener(peer_port);
+  std::this_thread::sleep_for(250ms);
+
+  std::vector<int> held_connections;
+  for (int index = 0; index < 2; ++index) {
+    const int fd = Connect(peer_port);
+    Expect(fd >= 0, "failed to open held peer connection");
+    SendText(fd, "GET /peer/v1/health HTTP/1.1\r\nHost: localhost\r\n");
+    held_connections.push_back(fd);
+  }
+  std::this_thread::sleep_for(100ms);
+  const int excess = Connect(peer_port);
+  Expect(excess >= 0, "failed to open excess peer connection");
+  SendText(excess, "GET /peer/v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  const std::string excess_response = ReadResponse(excess);
+  close(excess);
+  Expect(
+      excess_response.find(" 503 ") != std::string::npos,
+      "peer service must reject connections above its active limit");
+  for (const int fd : held_connections) {
+    close(fd);
+  }
+  std::this_thread::sleep_for(100ms);
+
+  const int oversized = Connect(peer_port);
+  Expect(oversized >= 0, "failed to open oversized peer request connection");
+  SendText(
+      oversized,
+      "POST /peer/v1/files/upload-chunk HTTP/1.1\r\nHost: localhost\r\n"
+      "Content-Length: 67108865\r\n\r\n");
+  const std::string oversized_response = ReadResponse(oversized);
+  close(oversized);
+  Expect(
+      oversized_response.find(" 413 ") != std::string::npos,
+      "peer service must reject a body above the model-transfer chunk limit");
+
+  for (int index = 0; index < 5; ++index) {
+    service.RecordPeerForTesting("peer-test-" + std::to_string(index));
+  }
+  service.FlushPeerStateForTesting();
+  const auto state_path = temporary.path() / "state" / "peer-discovery.json";
+  {
+    const auto state = ReadStateFile(state_path);
+    Expect(
+        state.at("peers").size() == 3,
+        "peer discovery state must remain within its configured capacity");
+  }
+
+  std::this_thread::sleep_for(1500ms);
+  service.FlushPeerStateForTesting();
+  {
+    const auto state = ReadStateFile(state_path);
+    Expect(
+        state.at("peers").empty(),
+        "peer discovery state must evict entries after the idle TTL");
+  }
+  service.Stop();
+}
+
+#endif
+
+}  // namespace
+
+int hostd_peer_service_tests() {
+#if !defined(_WIN32)
+  TestPeerResourceBounds();
+  std::cout << "ok: hostd-peer-resource-bounds\n";
+#else
+  std::cout << "ok: hostd-peer-resource-bounds-skipped-on-windows\n";
+#endif
+  return 0;
+}

@@ -1,11 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <ctime>
 #include <filesystem>
 #include <map>
-#include <mutex>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -13,6 +15,7 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include "config/launcher_options.h"
+#include "naim/core/bounded_http_socket.h"
 
 namespace naim::hostd {
 class HttpHostdBackend;
@@ -31,6 +34,10 @@ class HostdPeerService final {
   bool enabled() const { return enabled_; }
   void Start();
   void Stop();
+#if defined(NAIM_HOSTD_PEER_SERVICE_TESTING)
+  void RecordPeerForTesting(const std::string& peer_node_name);
+  void FlushPeerStateForTesting();
+#endif
 
  private:
   struct PeerRecord {
@@ -46,6 +53,7 @@ class HostdPeerService final {
     int rtt_ms = 0;
     std::string last_seen_at;
     std::string last_probe_at;
+    std::chrono::steady_clock::time_point last_seen_monotonic;
   };
   struct HttpPeerRequest {
     std::string method;
@@ -63,7 +71,9 @@ class HostdPeerService final {
   void ListenLoop();
   void HttpLoop();
   void RecordPeer(PeerRecord peer);
-  void WritePeerState();
+  void WritePeerState(bool force = false);
+  void PrunePeersLocked(std::chrono::steady_clock::time_point now);
+  void PruneTransferTicketsLocked(std::time_t now) const;
   bool ProbePeerHealth(const std::string& endpoint, int* rtt_ms) const;
   std::string BuildBeaconPayload() const;
   std::string PeerClusterId() const;
@@ -122,12 +132,20 @@ class HostdPeerService final {
   int discovery_port_ = 29998;
   std::string discovery_group_ = "239.255.42.42";
   std::string peer_cluster_id_;
+  std::size_t max_discovered_peers_ = 1024;
+  std::chrono::seconds peer_idle_ttl_{300};
+  std::size_t max_transfer_tickets_ = 256;
+  naim::core::ActiveConnectionLimiter connection_limiter_;
   std::atomic<bool> stop_requested_{false};
   std::thread beacon_thread_;
   std::thread listen_thread_;
   std::thread http_thread_;
+  mutable std::mutex active_connections_mutex_;
+  mutable std::condition_variable active_connections_cv_;
   mutable std::mutex peers_mutex_;
   std::map<std::string, PeerRecord> peers_;
+  bool peer_state_dirty_ = false;
+  std::chrono::steady_clock::time_point last_peer_state_write_{};
   mutable std::mutex backend_mutex_;
   mutable std::unique_ptr<naim::hostd::HttpHostdBackend> cached_backend_;
   mutable std::map<std::string, CachedTransferTicket> transfer_ticket_cache_;

@@ -45,6 +45,7 @@ class ControllerHttpServer {
     int listen_port = 0;
     std::optional<std::filesystem::path> ui_root;
     std::string routes_summary;
+    bool restore_telemetry = false;
   };
 
   explicit ControllerHttpServer(Deps deps);

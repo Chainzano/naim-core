@@ -37,6 +37,8 @@ if (NAIM_ENABLE_TESTS)
     controller/src/plane/plane_desired_state_request_parser_tests.cpp
     controller/src/app/controller_composition_support.cpp
     controller/src/app/controller_composition_support_tests.cpp
+    controller/src/app/controller_knowledge_maintenance_service.cpp
+    controller/src/app/controller_knowledge_maintenance_service_tests.cpp
     controller/src/app/controller_listener_policy.cpp
     controller/src/app/controller_listener_policy_tests.cpp
     controller/src/app/controller_request_context.cpp
@@ -199,6 +201,8 @@ if (NAIM_ENABLE_TESTS)
     launcher/src/config/generated_config_loader.cpp
     launcher/src/config/install_layout.cpp
     launcher/src/config/generated_config_loader_tests.cpp
+    launcher/src/run/hostd_peer_service.cpp
+    launcher/src/run/hostd_peer_service_tests.cpp
 
     # hostd
     hostd/src/app/hostd_command_support.cpp
@@ -307,6 +311,7 @@ target_compile_definitions(
   PRIVATE
   NAIM_LLAMA_CPP_SOURCE_TREE="${llama_cpp_SOURCE_DIR}"
   NAIM_LLAMA_CPP_RUNTIME_OUTPUT_DIR="${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+  NAIM_HOSTD_PEER_SERVICE_TESTING
   NAIM_HOSTD_RUNTIME_HTTP_PROXY_TESTING
 )
 
