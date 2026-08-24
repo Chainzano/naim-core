@@ -28,7 +28,7 @@ public:
   void Open();
   nlohmann::json Status(const std::string& service_id,
                         naim::knowledge::KnowledgeSequence checkpoint_sequence = 0) const;
-  nlohmann::json CompactStorage();
+  nlohmann::json CompactStorage(bool force = false);
   nlohmann::json WriteBlock(const nlohmann::json& payload);
   nlohmann::json WriteLogSegments(const nlohmann::json& payload);
   nlohmann::json ReadBlock(const std::string& block_id) const;
@@ -42,6 +42,7 @@ public:
   nlohmann::json WriteRelation(const nlohmann::json& payload);
   nlohmann::json DeleteBlock(const std::string& block_id, const nlohmann::json& payload);
   nlohmann::json PurgeBlocks(const nlohmann::json& payload);
+  nlohmann::json PurgeBlocksByPrefix(const nlohmann::json& payload);
   nlohmann::json DeleteRelation(const std::string& relation_id, const nlohmann::json& payload);
   nlohmann::json DeleteSource(const std::string& source_ref, const nlohmann::json& payload);
   nlohmann::json Cleanup(const nlohmann::json& payload);

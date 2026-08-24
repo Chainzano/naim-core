@@ -745,7 +745,8 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
           };
           const bool destructive_knowledge_request =
               request.method == "DELETE" ||
-              request.path.ends_with("/knowledge-vault/blocks/purge-batch");
+              request.path.ends_with("/knowledge-vault/blocks/purge-batch") ||
+              request.path.ends_with("/knowledge-vault/blocks/purge-prefix");
           const bool mutating_knowledge_request = request.method != "GET";
           if (destructive_knowledge_request && !has_scope("knowledge:delete")) {
             return deps_.build_json_response(

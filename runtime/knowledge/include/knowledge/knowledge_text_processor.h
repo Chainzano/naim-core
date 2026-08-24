@@ -17,6 +17,7 @@ class KnowledgeTextProcessor final {
       const nlohmann::json& values,
       const std::string& expected);
   static std::string Lowercase(std::string value);
+  static bool ShouldIndexTerms(const nlohmann::json& block);
   static std::vector<std::string> TermsForBlock(const nlohmann::json& block);
   static void IndexTerms(rocksdb::WriteBatch& batch, const nlohmann::json& block);
   static std::vector<nlohmann::json> ChunkSource(

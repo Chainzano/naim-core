@@ -154,13 +154,16 @@ nlohmann::json KnowledgeStore::Status(
                         };
 }
 
-nlohmann::json KnowledgeStore::CompactStorage() {
-  return repository_->CompactStorage();
+nlohmann::json KnowledgeStore::CompactStorage(bool force) {
+  return repository_->CompactStorage(force);
 }
 
 nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
   std::lock_guard lock(mutation_mutex_);
   auto block = naim::knowledge::KnowledgeJsonCodec::BlockFromJson(payload);
+  if (block.text_index_mode != "full" && block.text_index_mode != "none") {
+    throw std::runtime_error("text_index_mode must be full or none");
+  }
   if (block.owner_plane_id.empty()) {
     block.owner_plane_id = payload.value("plane_id", std::string{});
   }
@@ -211,6 +214,9 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
   if (const auto existing = repository_->GetJson("blocks:" + block.block_id);
       existing.has_value()) {
     RemoveInteractionBlockIndex(batch, *existing);
+    for (const auto& term : KnowledgeTextProcessor::TermsForBlock(*existing)) {
+      batch.Delete("terms:" + term + ":" + block.block_id);
+    }
   }
   batch.Put("blocks:" + block.block_id, block_json.dump());
   batch.Put("heads:" + block.knowledge_id, head_json.dump());
@@ -876,6 +882,72 @@ nlohmann::json KnowledgeStore::PurgeBlocks(const nlohmann::json& payload) {
                         {"purged", purged},
                         {"already_absent", already_absent},
                         {"event_sequence", sequence}};
+}
+
+nlohmann::json KnowledgeStore::PurgeBlocksByPrefix(const nlohmann::json& payload) {
+  const auto block_id_prefix = payload.value("block_id_prefix", std::string{});
+  const auto start_after = payload.value("start_after", std::string{});
+  const auto version_id_before = payload.value("version_id_before", std::string{});
+  const auto limit = std::clamp<std::size_t>(
+      payload.value("limit", std::size_t{500}), 1, 1000);
+  const auto valid_identifier = [](const std::string& value) {
+    return !value.empty() && value.size() <= 512 &&
+           std::ranges::none_of(value, [](unsigned char item) {
+             return item < 0x20 || item == 0x7f;
+           });
+  };
+  if (!valid_identifier(block_id_prefix)) {
+    throw std::runtime_error("block_id_prefix is required and must be a safe identifier");
+  }
+  if (!start_after.empty() && !valid_identifier(start_after)) {
+    throw std::runtime_error("start_after must be a safe block id");
+  }
+  if (!version_id_before.empty() && !valid_identifier(version_id_before)) {
+    throw std::runtime_error("version_id_before must be a safe version id");
+  }
+
+  const std::string storage_prefix = "blocks:" + block_id_prefix;
+  const std::string storage_cursor =
+      start_after.empty() ? std::string{} : "blocks:" + start_after;
+  const auto rows = repository_->ScanJsonPage(storage_prefix, storage_cursor, limit);
+  std::size_t purged_count = 0;
+  std::size_t already_absent_count = 0;
+  for (std::size_t offset = 0; offset < rows.size(); offset += 100) {
+    nlohmann::json block_ids = nlohmann::json::array();
+    const auto end = std::min(rows.size(), offset + 100);
+    for (std::size_t index = offset; index < end; ++index) {
+      const auto version_id = rows[index].second.value("version_id", std::string{});
+      if (!version_id_before.empty() &&
+          (version_id.empty() || version_id >= version_id_before)) {
+        continue;
+      }
+      block_ids.push_back(rows[index].first.substr(std::string("blocks:").size()));
+    }
+    if (block_ids.empty()) {
+      continue;
+    }
+    const auto result = PurgeBlocks(nlohmann::json{
+      {"block_ids", std::move(block_ids)},
+      {"reason", payload.value("reason", std::string("retention"))},
+      {"purged_by", payload.value("purged_by", std::string("naim-maintenance"))},
+    });
+    purged_count += result.value("purged", nlohmann::json::array()).size();
+    already_absent_count += result.value("already_absent", nlohmann::json::array()).size();
+  }
+  const auto next_cursor = rows.empty()
+      ? std::string{}
+      : rows.back().first.substr(std::string("blocks:").size());
+  return nlohmann::json{
+    {"schema", "knowledge.block-prefix-purge.v1"},
+    {"status", "completed"},
+    {"block_id_prefix", block_id_prefix},
+    {"version_id_before", version_id_before},
+    {"processed", rows.size()},
+    {"purged", purged_count},
+    {"already_absent", already_absent_count},
+    {"next_cursor", next_cursor},
+    {"complete", rows.size() < limit},
+  };
 }
 
 nlohmann::json KnowledgeStore::DeleteSource(
