@@ -533,6 +533,22 @@ void MainStoreTest() {
   Expect(
     client_export.at("blocks").front().contains("_sync_hash"),
     "client sync export should include block sync hashes");
+  const auto first_sync_page = store.ClientSyncExport(nlohmann::json{
+      {"limit", 1},
+      {"include_relations", false},
+  });
+  const auto second_sync_page = store.ClientSyncExport(nlohmann::json{
+      {"limit", 1},
+      {"include_relations", false},
+      {"block_start_after", first_sync_page.value("block_next_cursor", std::string{})},
+  });
+  Expect(first_sync_page.value("blocks", nlohmann::json::array()).size() == 1 &&
+             !first_sync_page.value("blocks_complete", true) &&
+             !first_sync_page.value("block_next_cursor", std::string{}).empty() &&
+             second_sync_page.value("blocks", nlohmann::json::array()).size() == 1 &&
+             first_sync_page.at("blocks").front().value("block_id", std::string{}) !=
+                 second_sync_page.at("blocks").front().value("block_id", std::string{}),
+         "client sync export should advance through bounded pages");
 
   const auto client_push = store.ClientSyncPush(nlohmann::json{
                                                                {"writes",
