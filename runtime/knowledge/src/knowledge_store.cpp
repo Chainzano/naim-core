@@ -1339,8 +1339,11 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
                                                       }});
     }
   };
+  std::vector<std::pair<std::string, nlohmann::json>> list_rows;
   if (list_all) {
-    for (const auto& [key, block] : repository_->ScanJson("blocks:")) {
+    list_rows = repository_->ScanJsonPage(
+        "blocks:", payload.value("start_after", std::string{}), limit);
+    for (const auto& [key, block] : list_rows) {
       (void)key;
       score_block(block);
     }
@@ -1370,7 +1373,11 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
       break;
     }
   }
-  return nlohmann::json{{"results", results}};
+  return nlohmann::json{
+    {"results", results},
+    {"next_cursor", list_rows.empty() ? std::string{} : list_rows.back().first},
+    {"complete", !list_all || list_rows.size() < static_cast<std::size_t>(limit)},
+  };
 }
 
 nlohmann::json KnowledgeStore::Context(const nlohmann::json& payload) const {
@@ -2953,49 +2960,77 @@ nlohmann::json KnowledgeStore::CleanUnusageData(const nlohmann::json &payload) {
 
   required_to_clean -= available_size;
 
-  bool need_to_update = false;
-  for (const auto& [key, blockHead] : repository_->ScanJson("heads:")) {
-    if (blockHead.value("prune_flag", false) && required_to_clean > 0) {
-
-      double obsolescence_index = blockHead.value("obsolescence_index", 0.0);
+  constexpr std::size_t kPageSize = 512;
+  const auto limit = std::clamp<std::size_t>(
+      payload.value("limit", std::size_t{100}), 1, 1000);
+  const auto scan_limit = std::clamp<std::size_t>(
+      payload.value("scan_limit", std::size_t{4096}), 1, 10000);
+  std::string start_after = payload.value("start_after", std::string{});
+  std::size_t scanned_heads = 0;
+  std::size_t deleted_blocks = 0;
+  unsigned long long estimated_bytes = 0;
+  bool reached_end = false;
+  while (required_to_clean > 0 && deleted_blocks < limit &&
+         scanned_heads < scan_limit) {
+    const auto page_size = std::min(kPageSize, scan_limit - scanned_heads);
+    const auto heads = repository_->ScanJsonPage("heads:", start_after, page_size);
+    if (heads.empty()) {
+      reached_end = true;
+      break;
+    }
+    std::size_t page_scanned = 0;
+    for (const auto& [key, blockHead] : heads) {
+      ++scanned_heads;
+      ++page_scanned;
+      start_after = key;
+      if (!blockHead.value("prune_flag", false)) {
+        continue;
+      }
+      const double obsolescence_index = blockHead.value("obsolescence_index", 0.0);
       if (obsolescence_index < 1.0) {
         throw std::runtime_error("obsolescence_index is less then 1.0. Please report to a bug");
       }
 
-      auto payland_with_delete_resoan = payload;
-      payland_with_delete_resoan["deleted_by"] = "clean data system";
-      payland_with_delete_resoan["delete_reason"] = "this data was marked to clean with obsolescence_index: "
-                                                    + std::to_string(obsolescence_index);
-
-
-      auto updatedHead = blockHead;
-      updatedHead["prune_flag"] = false;
-      updatedHead["obsolescence_index"] = 0.0;
-      updatedHead["size"] = 0;
-
-      std::string knowledge_id = blockHead.value("knowledge_id", std::string{});
-      if (knowledge_id.empty() && key.rfind("heads:", 0) == 0) {
-        knowledge_id = key.substr(6);
+      auto payload_with_delete_reason = payload;
+      payload_with_delete_reason["deleted_by"] = "clean data system";
+      payload_with_delete_reason["reason"] =
+          "this data was marked to clean with obsolescence_index: " +
+          std::to_string(obsolescence_index);
+      const auto delete_result = DeleteBlock(
+          blockHead.value("head_block_id", std::string{}),
+          payload_with_delete_reason);
+      if (delete_result.value("status", std::string{}) != "deleted") {
+        continue;
       }
-      UpdateHead(knowledge_id, updatedHead);
 
-      DeleteBlock(blockHead.value("head_block_id", std::string{}),
-                  payland_with_delete_resoan);
-
-
-      required_to_clean -= blockHead.value("size", 0ull);
-      need_to_update = true;
-
+      const auto block_size = blockHead.value("size", 0ull);
+      estimated_bytes += block_size;
+      required_to_clean -= static_cast<long long>(
+          std::min<unsigned long long>(
+              block_size,
+              static_cast<unsigned long long>(required_to_clean)));
+      ++deleted_blocks;
+      if (required_to_clean <= 0 || deleted_blocks >= limit) {
+        break;
+      }
+    }
+    if (page_scanned == heads.size() && heads.size() < page_size) {
+      reached_end = true;
+      break;
     }
   }
 
-  if (need_to_update) {
-    return RecalculationUsageIndexs();
-  }
-
   return nlohmann::json{
-                        {"status", "clean is required, but skipped"},
-                        };
+    {"status", deleted_blocks > 0 ? "cleaned" : "clean is required, but skipped"},
+    {"scanned_heads", scanned_heads},
+    {"deleted_blocks", deleted_blocks},
+    {"estimated_bytes", estimated_bytes},
+    {"remaining_required_bytes", std::max(0ll, required_to_clean)},
+    {"limit", limit},
+    {"scan_limit", scan_limit},
+    {"next_cursor", start_after},
+    {"complete", required_to_clean <= 0 || reached_end},
+  };
 
 }
 

@@ -525,6 +525,22 @@ void MainStoreTest() {
              store.ReadBlock("prefix-age-target.current").contains("block"),
          "prefix purge should preserve blocks at or after the version cutoff");
 
+  const auto first_list_page = store.Search(nlohmann::json{
+      {"list_all", true},
+      {"limit", 1},
+  });
+  const auto second_list_page = store.Search(nlohmann::json{
+      {"list_all", true},
+      {"limit", 1},
+      {"start_after", first_list_page.value("next_cursor", std::string{})},
+  });
+  Expect(first_list_page.value("results", nlohmann::json::array()).size() == 1 &&
+             !first_list_page.value("complete", true) &&
+             second_list_page.value("results", nlohmann::json::array()).size() == 1 &&
+             first_list_page.at("results").front().value("block_id", std::string{}) !=
+                 second_list_page.at("results").front().value("block_id", std::string{}),
+         "list-all search should advance through bounded pages");
+
   const auto client_export = store.ClientSyncExport(nlohmann::json{
                                                                    {"scope_ids", nlohmann::json::array({"scope.default"})},
                                                                    });
@@ -1232,6 +1248,7 @@ void RecalculatingUsageIndicesTest() {
   // Step 1: Bloat the database with heavy payload blocks
   // Generate about 50 MiB of incompressible data across 100 discrete blocks.
   const std::string oldBlockId = "heavy.load.block.0";
+  const std::string secondOldBlockId = "heavy.load.block.1";
 
   {
     const std::size_t total_heavy_blocks = 100;
@@ -1260,7 +1277,7 @@ void RecalculatingUsageIndicesTest() {
                                       });
 
       // make super old block and deprecated
-      if (i == 0) {
+      if (i <= 1) {
 
         store.UpdateHead("knowledge.heavy.load." + std::to_string(i),
                          nlohmann::json{
@@ -1341,14 +1358,35 @@ void RecalculatingUsageIndicesTest() {
     // Step 4: Test Data Cleanup execution path
     std::cout << "[EXEC] Calling CleanUnusageData()..." << std::endl;
     // Passing options matching your payload structures seen in the plane configurations
+    const auto sequence_before_cleanup =
+      store.Status("kv-test").value("latest_event_sequence", 0ull);
     const auto cleanup_res = store.CleanUnusageData(nlohmann::json{
-      {"required_size", store.GetAvailableSpace() + 1}
+      {"required_size", store.GetAvailableSpace() + 1},
+      {"limit", 1},
+      {"scan_limit", 1},
     });
     Expect(!cleanup_res.is_null(), "CleanUnusageData returned an invalid null state");
+    Expect(cleanup_res.value("deleted_blocks", 0) == 1 &&
+           store.Status("kv-test").value("latest_event_sequence", 0ull) ==
+             sequence_before_cleanup + 1,
+           "emergency cleanup should delete one selected block without redundant head events");
+    Expect(!cleanup_res.value("complete", true) &&
+           !cleanup_res.value("next_cursor", std::string{}).empty(),
+           "bounded emergency cleanup should return a continuation cursor");
 
     // the old block should be removed
     auto status = store.ReadBlock(oldBlockId);
     Expect(status.value("status", "") == "deleted", "CleanUnusageData do nothing");
+
+    const auto continued_cleanup = store.CleanUnusageData(nlohmann::json{
+      {"required_size", store.GetAvailableSpace() + 1},
+      {"limit", 1},
+      {"scan_limit", 1},
+      {"start_after", cleanup_res.value("next_cursor", std::string{})},
+    });
+    Expect(continued_cleanup.value("deleted_blocks", 0) == 1 &&
+           store.ReadBlock(secondOldBlockId).value("status", std::string{}) == "deleted",
+           "emergency cleanup should resume from its continuation cursor");
 
   }
 
