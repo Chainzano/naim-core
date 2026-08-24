@@ -85,6 +85,11 @@ void MainStoreTest() {
   Expect(
     store.ReadBlock("sentinel.log-segment.seg-test-1").contains("block"),
     "log segment ingest should persist a searchable Knowledge Vault block");
+  Expect(
+    store.ReadBlock("sentinel.log-segment.seg-test-1")
+        .value("block", nlohmann::json::object())
+        .value("text_index_mode", std::string{}) == "none",
+    "log segment ingest should not add exact evidence to the term index");
   const auto first_status = store.Status("kv-test");
   Expect(!first_status.value("lineage_id", std::string{}).empty(),
          "knowledge store should expose persistent lineage identity");
