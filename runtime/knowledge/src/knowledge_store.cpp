@@ -2470,18 +2470,30 @@ nlohmann::json KnowledgeStore::MarkdownExport(const nlohmann::json& payload) con
     requested_scopes = JsonStringArray(payload.at("scope_ids"));
   }
   const bool strict = payload.value("strict", false);
+  const auto limit = std::clamp<std::size_t>(
+      payload.value("limit", std::size_t{32}), 1, 100);
+  const auto max_output_bytes = std::clamp<std::size_t>(
+      payload.value("max_output_bytes", std::size_t{16U * 1024U * 1024U}),
+      1024U,
+      64U * 1024U * 1024U);
+  std::string cursor = payload.value("start_after", std::string{});
   nlohmann::json files = nlohmann::json::array();
   nlohmann::json warnings = nlohmann::json::array();
-  std::map<std::string, std::string> titles;
-  for (const auto& [key, block] : repository_->ScanJson("blocks:")) {
-    if (IsDeletedRecord(block)) {
-      continue;
+  std::size_t scanned = 0;
+  std::size_t output_bytes = 0;
+  bool complete = false;
+  bool output_limit_reached = false;
+  while (scanned < limit) {
+    const auto rows = repository_->ScanJsonPage("blocks:", cursor, 1);
+    if (rows.empty()) {
+      complete = true;
+      break;
     }
-    titles[block.value("block_id", std::string{})] =
-      block.value("title", block.value("knowledge_id", std::string{}));
-  }
-  for (const auto& [key, block] : repository_->ScanJson("blocks:")) {
+    const auto& key = rows.front().first;
+    const auto& block = rows.front().second;
     if (IsDeletedRecord(block)) {
+      cursor = key;
+      ++scanned;
       continue;
     }
     const auto scope_ids = block.value("scope_ids", nlohmann::json::array());
@@ -2489,6 +2501,8 @@ nlohmann::json KnowledgeStore::MarkdownExport(const nlohmann::json& payload) con
       warnings.push_back(nlohmann::json{
                                         {"warning", "restricted_export_skipped"},
                                         });
+      cursor = key;
+      ++scanned;
       continue;
     }
     const std::string block_id = block.value("block_id", std::string{});
@@ -2506,12 +2520,14 @@ nlohmann::json KnowledgeStore::MarkdownExport(const nlohmann::json& payload) con
         relation.value("from_block_id", std::string{}) == block_id
           ? relation.value("to_block_id", std::string{})
           : relation.value("from_block_id", std::string{});
-      const auto title_it = titles.find(other);
-      if (title_it == titles.end()) {
+      const auto related_block = repository_->GetJson("blocks:" + other);
+      if (!related_block.has_value() || IsDeletedRecord(*related_block)) {
         continue;
       }
-      related.push_back("[[" + title_it->second + "]]");
-      link_section << "- [[" << MarkdownEscape(title_it->second) << "]]";
+      const auto related_title = related_block->value(
+        "title", related_block->value("knowledge_id", std::string{}));
+      related.push_back("[[" + related_title + "]]");
+      link_section << "- [[" << MarkdownEscape(related_title) << "]]";
       const std::string type = relation.value("type", std::string{});
       if (!type.empty()) {
         link_section << " (" << MarkdownEscape(type) << ")";
@@ -2539,12 +2555,41 @@ nlohmann::json KnowledgeStore::MarkdownExport(const nlohmann::json& payload) con
     if (!related.empty()) {
       markdown << "\n## Related\n\n" << link_section.str();
     }
-    files.push_back(nlohmann::json{{"path", slug + ".md"}, {"block_id", block_id}, {"content", markdown.str()}});
+    auto file = nlohmann::json{
+      {"path", slug + ".md"},
+      {"block_id", block_id},
+      {"content", markdown.str()},
+    };
+    const auto file_bytes = file.dump().size();
+    if (!files.empty() && output_bytes + file_bytes > max_output_bytes) {
+      output_limit_reached = true;
+      break;
+    }
+    if (file_bytes > max_output_bytes) {
+      output_limit_reached = true;
+    }
+    output_bytes += file_bytes;
+    files.push_back(std::move(file));
+    cursor = key;
+    ++scanned;
   }
+  const auto status = strict && !warnings.empty() ? "rejected" : "generated";
+  nlohmann::json result{
+    {"files", files},
+    {"warnings", warnings},
+    {"status", status},
+    {"limit", limit},
+    {"max_output_bytes", max_output_bytes},
+    {"output_bytes", output_bytes},
+    {"output_limit_reached", output_limit_reached},
+    {"scanned", scanned},
+    {"next_cursor", cursor},
+    {"complete", complete},
+  };
   if (strict && !warnings.empty()) {
-    return nlohmann::json{{"files", files}, {"warnings", warnings}, {"status", "rejected"}};
+    return result;
   }
-  return nlohmann::json{{"files", files}, {"warnings", warnings}, {"status", "generated"}};
+  return result;
 }
 
 nlohmann::json KnowledgeStore::MarkdownImport(const nlohmann::json& payload) {
