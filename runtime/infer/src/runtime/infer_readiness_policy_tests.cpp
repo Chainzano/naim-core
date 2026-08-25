@@ -97,6 +97,23 @@ void VllmLaunchArgumentsAreUnique() {
   std::cout << "ok: infer-vllm-launch-arguments-unique\n";
 }
 
+void VllmPrefixCachingCanBeDisabled() {
+  naim::infer::RuntimeConfig config;
+  config.runtime_engine = "vllm";
+  config.distributed_backend = "mp";
+  config.enable_prefix_caching = false;
+  const auto args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
+      config,
+      "/models/qwen",
+      std::optional<std::string>("qwen"),
+      false,
+      false);
+  Expect(
+      std::find(args.begin(), args.end(), "--enable-prefix-caching") == args.end(),
+      "vLLM prefix caching flag must be omitted when disabled");
+  std::cout << "ok: infer-vllm-prefix-caching-disabled\n";
+}
+
 void VllmRuntimeHookPathIsAlwaysPrepended() {
   Expect(
       naim::infer::BuildVllmRuntimePythonPath("/runtime/hooks", "") ==
@@ -127,6 +144,7 @@ int infer_readiness_policy_tests() {
   LocalRuntimeRequiresReplicaTopologyByDefault();
   VllmMpRuntimeDoesNotRequireNaimReplicaTopology();
   VllmLaunchArgumentsAreUnique();
+  VllmPrefixCachingCanBeDisabled();
   VllmRuntimeHookPathIsAlwaysPrepended();
   return 0;
 }

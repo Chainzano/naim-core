@@ -150,6 +150,7 @@ const FIELD_INFO = {
   vllmToolCallParser: "Optional vLLM tool-call parser used with automatic tool choice.",
   vllmEnableAutoToolChoice: "Enable vLLM automatic tool selection. Requires a tool-call parser.",
   vllmLanguageModelOnly: "Start multimodal-capable models in language-model-only mode for text-first deployments.",
+  vllmPrefixCachingEnabled: "Reuse matching prompt prefixes. Disable this when a hybrid or Mamba model uses MTP and its aligned cache block exceeds the scheduler token limit.",
   vllmTunedConfigEnabled: "Enable a plane-managed vLLM MoE tuned config folder. Use this for hardware-specific fused-MoE JSON configs generated on the target GPU.",
   vllmTunedConfigFolder: "Folder mounted into the vLLM runtime as VLLM_TUNED_CONFIG_FOLDER. The tuner writes device-specific JSON files here.",
   vllmMtpEnabled: "Use the model multi-token prediction layer for verified speculative decoding. Enable this only when the model contains MTP weights.",
@@ -651,6 +652,7 @@ function applyLtCypherPresetToForm(form, modelLibraryItems, hostdHosts = []) {
     vllmToolCallParser: "",
     vllmEnableAutoToolChoice: false,
     vllmLanguageModelOnly: false,
+    vllmPrefixCachingEnabled: true,
     workers: 1,
     inferReplicas: 1,
     maxModelLen: 8192,
@@ -934,6 +936,7 @@ export function buildNewPlaneFormState() {
     vllmToolCallParser: "",
     vllmEnableAutoToolChoice: false,
     vllmLanguageModelOnly: false,
+    vllmPrefixCachingEnabled: true,
     vllmTunedConfigEnabled: false,
     vllmTunedConfigFolder: "",
     vllmMtpEnabled: false,
@@ -1218,6 +1221,7 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     vllmToolCallParser: runtime.tool_call_parser || defaults.vllmToolCallParser,
     vllmEnableAutoToolChoice: Boolean(runtime.enable_auto_tool_choice),
     vllmLanguageModelOnly: Boolean(runtime.language_model_only),
+    vllmPrefixCachingEnabled: runtime.enable_prefix_caching ?? true,
     vllmTunedConfigEnabled: Boolean(runtime.vllm_tuned_config_folder),
     vllmTunedConfigFolder: runtime.vllm_tuned_config_folder || "",
     vllmMtpEnabled: runtime.speculative_config?.method === "mtp",
@@ -1451,6 +1455,9 @@ export function buildDesiredStateV2FromForm(form) {
       if (form.vllmLanguageModelOnly) {
         desiredState.runtime.language_model_only = true;
       }
+      desiredState.runtime.enable_prefix_caching = Boolean(
+        form.vllmPrefixCachingEnabled,
+      );
       if (
         form.vllmTunedConfigEnabled &&
         String(form.vllmTunedConfigFolder || "").trim()
@@ -4422,6 +4429,16 @@ export function PlaneV2FormBuilder({
                   />
                   <InfoLabel info={FIELD_INFO.vllmLanguageModelOnly} className="field-label-inline">
                     Language-model-only
+                  </InfoLabel>
+                </label>
+                <label className="field-label plane-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={form.vllmPrefixCachingEnabled}
+                    onChange={bindCheck("vllmPrefixCachingEnabled")}
+                  />
+                  <InfoLabel info={FIELD_INFO.vllmPrefixCachingEnabled} className="field-label-inline">
+                    Prefix caching
                   </InfoLabel>
                 </label>
                 <label className="field-label plane-checkbox">

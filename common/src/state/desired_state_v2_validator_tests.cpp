@@ -370,6 +370,7 @@ int desired_state_v2_validator_tests() {
             {"quantization", "fp8"},
             {"quantization_config", "/naim/shared/control/vllm/fp8-config.json"},
             {"calculate_kv_scales", true},
+            {"enable_prefix_caching", false},
             {"speculative_config", {{"method", "mtp"}, {"num_speculative_tokens", 1}}},
             {"reasoning_parser", "qwen3"},
             {"tool_call_parser", "qwen3_coder"},
@@ -391,6 +392,8 @@ int desired_state_v2_validator_tests() {
              "vllm-turboquant: TurboQuant should select vLLM TurboQuant KV cache");
       Expect(!state.inference.calculate_kv_scales,
              "vllm-turboquant: TurboQuant should disable FP8 KV scale calculation");
+      Expect(!state.inference.enable_prefix_caching,
+             "vllm-turboquant: renderer should preserve disabled prefix caching");
       Expect(state.inference.vllm_fp8_scale_artifact.empty(),
              "vllm-turboquant: TurboQuant should clear FP8 scale artifact");
       Expect(state.inference.vllm_fp8_scale_policy == "disabled",
@@ -425,6 +428,8 @@ int desired_state_v2_validator_tests() {
              "vllm-turboquant: runtime config should keep speculative decoding config");
       Expect(!runtime_config.at("inference").at("calculate_kv_scales").get<bool>(),
              "vllm-turboquant: runtime config should disable calculate_kv_scales");
+      Expect(!runtime_config.at("inference").at("enable_prefix_caching").get<bool>(),
+             "vllm-turboquant: runtime config should disable prefix caching");
       Expect(runtime_config.at("inference").at("reasoning_parser").get<std::string>() == "qwen3",
              "vllm-turboquant: runtime config should keep reasoning parser");
       Expect(runtime_config.at("inference").at("tool_call_parser").get<std::string>() == "qwen3_coder",

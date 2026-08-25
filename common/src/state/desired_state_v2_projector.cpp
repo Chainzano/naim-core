@@ -402,6 +402,9 @@ void DesiredStateV2Projector::ProjectRuntime() {
   if (state_.inference.calculate_kv_scales) {
     runtime["calculate_kv_scales"] = true;
   }
+  if (state_.inference.runtime_engine == "vllm") {
+    runtime["enable_prefix_caching"] = state_.inference.enable_prefix_caching;
+  }
   if (!state_.inference.speculative_config_json.empty()) {
     runtime["speculative_config"] = nlohmann::json::parse(
         state_.inference.speculative_config_json);
