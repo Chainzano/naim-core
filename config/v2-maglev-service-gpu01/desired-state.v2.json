@@ -42,7 +42,7 @@
     "quantization": "auto",
     "kv_cache_dtype": "turboquant_k8v4",
     "calculate_kv_scales": false,
-    "enable_prefix_caching": true,
+    "enable_prefix_caching": false,
     "speculative_config": {
       "method": "mtp",
       "num_speculative_tokens": 1
