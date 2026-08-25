@@ -339,6 +339,7 @@ describe("planeV2Form SkillsFactory mapping", () => {
     form.vllmMtpEnabled = true;
     form.vllmMtpTokens = 1;
     form.vllmPrefixCachingEnabled = false;
+    form.maxNumBatchedTokens = 4096;
 
     const desiredState = buildDesiredStateV2FromForm(form);
     expect(desiredState.runtime.speculative_config).toEqual({
@@ -346,11 +347,13 @@ describe("planeV2Form SkillsFactory mapping", () => {
       num_speculative_tokens: 1,
     });
     expect(desiredState.runtime.enable_prefix_caching).toBe(false);
+    expect(desiredState.runtime.max_num_batched_tokens).toBe(4096);
 
     const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
     expect(reparsed.vllmMtpEnabled).toBe(true);
     expect(reparsed.vllmMtpTokens).toBe(1);
     expect(reparsed.vllmPrefixCachingEnabled).toBe(false);
+    expect(reparsed.maxNumBatchedTokens).toBe(4096);
   });
 
   it("round-trips context compression capability through desired state v2", () => {

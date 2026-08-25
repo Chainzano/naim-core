@@ -885,6 +885,17 @@ void DesiredStateV2Validator::ValidateRuntime() const {
     throw std::runtime_error(
         "desired-state v2 runtime.pipeline_parallel_size must be a positive integer");
   }
+  if (runtime.contains("max_num_batched_tokens")) {
+    if (!runtime.at("max_num_batched_tokens").is_number_integer() ||
+        runtime.at("max_num_batched_tokens").get<int>() <= 0) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.max_num_batched_tokens must be a positive integer");
+    }
+    if (engine != "vllm") {
+      throw std::runtime_error(
+          "desired-state v2 runtime.max_num_batched_tokens is supported only for vLLM");
+    }
+  }
   if (runtime.contains("gpu_memory_utilization")) {
     if (!runtime.at("gpu_memory_utilization").is_number()) {
       throw std::runtime_error(

@@ -737,6 +737,8 @@ void DesiredStateV2Renderer::RenderRuntime() {
       runtime_json.value("llama_ctx_size", state_.inference.llama_ctx_size);
   state_.inference.max_num_seqs =
       runtime_json.value("max_num_seqs", state_.inference.max_num_seqs);
+  state_.inference.max_num_batched_tokens = runtime_json.value(
+      "max_num_batched_tokens", state_.inference.max_num_batched_tokens);
   state_.inference.gpu_memory_utilization =
       runtime_json.value("gpu_memory_utilization", state_.inference.gpu_memory_utilization);
   state_.inference.kv_cache_memory_bytes =

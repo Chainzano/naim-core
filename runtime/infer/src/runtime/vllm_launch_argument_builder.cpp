@@ -64,6 +64,11 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
       "--pipeline-parallel-size",
       std::to_string(std::max(1, config.pipeline_parallel_size)));
   add_option("--max-num-seqs", std::to_string(std::max(1, config.max_num_seqs)));
+  if (config.max_num_batched_tokens > 0) {
+    add_option(
+        "--max-num-batched-tokens",
+        std::to_string(config.max_num_batched_tokens));
+  }
   add_option("--gpu-memory-utilization", std::to_string(config.gpu_memory_utilization));
   if (config.kv_cache_memory_bytes > 0) {
     add_option(

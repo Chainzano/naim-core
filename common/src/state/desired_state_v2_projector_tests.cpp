@@ -37,6 +37,9 @@ void ExpectRoundTrip(const json& source, const std::string& name) {
   Expect(rerendered.inference.enable_prefix_caching ==
              rendered.inference.enable_prefix_caching,
          name + ": enable_prefix_caching mismatch");
+  Expect(rerendered.inference.max_num_batched_tokens ==
+             rendered.inference.max_num_batched_tokens,
+         name + ": max_num_batched_tokens mismatch");
   if (rendered.bootstrap_model.has_value()) {
     Expect(rerendered.bootstrap_model.has_value(), name + ": bootstrap_model missing after rerender");
     Expect(rerendered.bootstrap_model->model_id == rendered.bootstrap_model->model_id,

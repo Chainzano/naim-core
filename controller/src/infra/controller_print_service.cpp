@@ -54,6 +54,7 @@ void ControllerPrintService::PrintStateSummary(const naim::DesiredState& state) 
             << " max_model_len=" << state.inference.max_model_len
             << " llama_ctx_size=" << state.inference.llama_ctx_size
             << " max_num_seqs=" << state.inference.max_num_seqs
+            << " max_num_batched_tokens=" << state.inference.max_num_batched_tokens
             << " gpu_memory_utilization=" << state.inference.gpu_memory_utilization
             << "\n";
   std::cout << "gateway:\n";

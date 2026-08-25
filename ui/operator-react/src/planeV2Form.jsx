@@ -159,6 +159,8 @@ const FIELD_INFO = {
   inferReplicas: "How many leaf infer replicas should be created behind the aggregator head.",
   maxModelLen: "Maximum context window exposed by the serving runtime.",
   maxNumSeqs: "Maximum number of sequences the runtime will batch concurrently.",
+  maxNumBatchedTokens:
+    "Maximum number of prompt and generation tokens that vLLM can schedule in one iteration.",
   gpuMemoryUtilization: "Target fraction of GPU memory reserved by the runtime for model weights and KV cache.",
   servedModelName: "Public model name returned by OpenAI-compatible endpoints for this plane.",
   modelSourceType: "Where the model definition comes from: model library, local storage, Hugging Face, catalog, or direct URL.",
@@ -657,6 +659,7 @@ function applyLtCypherPresetToForm(form, modelLibraryItems, hostdHosts = []) {
     inferReplicas: 1,
     maxModelLen: 8192,
     maxNumSeqs: 4,
+    maxNumBatchedTokens: 0,
     gpuMemoryUtilization: 0.85,
     vllmKvCacheMemoryBytes: 0,
     executionNode,
@@ -945,6 +948,7 @@ export function buildNewPlaneFormState() {
     inferReplicas: 1,
     maxModelLen: 8192,
     maxNumSeqs: 8,
+    maxNumBatchedTokens: 0,
     gpuMemoryUtilization: 0.85,
     vllmKvCacheMemoryBytes: 0,
     gatewayPort: 18084,
@@ -1230,6 +1234,9 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     inferReplicas: Number(infer.replicas ?? defaults.inferReplicas),
     maxModelLen: Number(runtime.max_model_len ?? defaults.maxModelLen),
     maxNumSeqs: Number(runtime.max_num_seqs ?? defaults.maxNumSeqs),
+    maxNumBatchedTokens: Number(
+      runtime.max_num_batched_tokens ?? defaults.maxNumBatchedTokens,
+    ),
     gpuMemoryUtilization: Number(
       runtime.gpu_memory_utilization ?? defaults.gpuMemoryUtilization,
     ),
@@ -1430,6 +1437,11 @@ export function buildDesiredStateV2FromForm(form) {
 
   if (form.planeMode === "llm") {
     if (form.runtimeEngine === "vllm") {
+      if (Number(form.maxNumBatchedTokens) > 0) {
+        desiredState.runtime.max_num_batched_tokens = Math.trunc(
+          Number(form.maxNumBatchedTokens),
+        );
+      }
       desiredState.runtime.tensor_parallel_size = parseNumber(form.tensorParallelSize, 1);
       desiredState.runtime.pipeline_parallel_size = parseNumber(form.pipelineParallelSize, 1);
       desiredState.runtime.dtype = String(form.vllmDtype || "auto").trim() || "auto";
@@ -4327,6 +4339,20 @@ export function PlaneV2FormBuilder({
                   onChange={bindNumber("maxNumSeqs")}
                 />
               </label>
+              {form.runtimeEngine === "vllm" ? (
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.maxNumBatchedTokens}>
+                    Max batched tokens
+                  </InfoLabel>
+                  <input
+                    className="text-input"
+                    type="number"
+                    min="0"
+                    value={form.maxNumBatchedTokens}
+                    onChange={bindNumber("maxNumBatchedTokens")}
+                  />
+                </label>
+              ) : null}
             </div>
             {form.runtimeEngine === "vllm" ? (
               <div className="plane-form-grid">
