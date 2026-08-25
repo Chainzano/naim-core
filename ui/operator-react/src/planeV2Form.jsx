@@ -152,6 +152,8 @@ const FIELD_INFO = {
   vllmLanguageModelOnly: "Start multimodal-capable models in language-model-only mode for text-first deployments.",
   vllmTunedConfigEnabled: "Enable a plane-managed vLLM MoE tuned config folder. Use this for hardware-specific fused-MoE JSON configs generated on the target GPU.",
   vllmTunedConfigFolder: "Folder mounted into the vLLM runtime as VLLM_TUNED_CONFIG_FOLDER. The tuner writes device-specific JSON files here.",
+  vllmMtpEnabled: "Use the model multi-token prediction layer for verified speculative decoding. Enable this only when the model contains MTP weights.",
+  vllmMtpTokens: "Maximum number of MTP draft tokens. One token is the stable setting for models with one MTP layer.",
   workers: "How many worker instances should be created for this plane.",
   inferReplicas: "How many leaf infer replicas should be created behind the aggregator head.",
   maxModelLen: "Maximum context window exposed by the serving runtime.",
@@ -934,6 +936,8 @@ export function buildNewPlaneFormState() {
     vllmLanguageModelOnly: false,
     vllmTunedConfigEnabled: false,
     vllmTunedConfigFolder: "",
+    vllmMtpEnabled: false,
+    vllmMtpTokens: 1,
     workers: 1,
     inferReplicas: 1,
     maxModelLen: 8192,
@@ -1216,6 +1220,8 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     vllmLanguageModelOnly: Boolean(runtime.language_model_only),
     vllmTunedConfigEnabled: Boolean(runtime.vllm_tuned_config_folder),
     vllmTunedConfigFolder: runtime.vllm_tuned_config_folder || "",
+    vllmMtpEnabled: runtime.speculative_config?.method === "mtp",
+    vllmMtpTokens: Number(runtime.speculative_config?.num_speculative_tokens ?? 1),
     workers: Number(runtime.workers ?? defaults.workers),
     inferReplicas: Number(infer.replicas ?? defaults.inferReplicas),
     maxModelLen: Number(runtime.max_model_len ?? defaults.maxModelLen),
@@ -1451,6 +1457,12 @@ export function buildDesiredStateV2FromForm(form) {
       ) {
         desiredState.runtime.vllm_tuned_config_folder =
           String(form.vllmTunedConfigFolder || "").trim();
+      }
+      if (form.vllmMtpEnabled) {
+        desiredState.runtime.speculative_config = {
+          method: "mtp",
+          num_speculative_tokens: parseNumber(form.vllmMtpTokens, 1),
+        };
       }
     }
     desiredState.model = {
@@ -2063,6 +2075,13 @@ export function validatePlaneV2Form(form) {
       !String(form?.vllmTunedConfigFolder || "").trim()
     ) {
       errors.push("vLLM MoE tuned config folder is required when MoE tuning is enabled.");
+    }
+    if (
+      form?.runtimeEngine === "vllm" &&
+      form?.vllmMtpEnabled &&
+      parseNumber(form?.vllmMtpTokens, 0) < 1
+    ) {
+      errors.push("vLLM MTP token count must be at least 1.");
     }
     if (
       form?.runtimeEngine === "vllm" &&
@@ -4404,6 +4423,29 @@ export function PlaneV2FormBuilder({
                   <InfoLabel info={FIELD_INFO.vllmLanguageModelOnly} className="field-label-inline">
                     Language-model-only
                   </InfoLabel>
+                </label>
+                <label className="field-label plane-checkbox">
+                  <input
+                    type="checkbox"
+                    checked={form.vllmMtpEnabled}
+                    onChange={bindCheck("vllmMtpEnabled")}
+                  />
+                  <InfoLabel info={FIELD_INFO.vllmMtpEnabled} className="field-label-inline">
+                    MTP speculative decoding
+                  </InfoLabel>
+                </label>
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.vllmMtpTokens}>MTP draft tokens</InfoLabel>
+                  <input
+                    className={inputClassName(Boolean(fieldError("vLLM MTP token count must be at least 1")))}
+                    type="number"
+                    min="1"
+                    step="1"
+                    value={form.vllmMtpTokens}
+                    onChange={bindText("vllmMtpTokens")}
+                    disabled={!form.vllmMtpEnabled}
+                  />
+                  <FieldHint message={fieldError("vLLM MTP token count must be at least 1")} />
                 </label>
                 <label className="field-label plane-checkbox">
                   <input

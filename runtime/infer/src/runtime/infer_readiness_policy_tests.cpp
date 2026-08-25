@@ -67,6 +67,10 @@ void VllmLaunchArgumentsAreUnique() {
   config.language_model_only = true;
   config.enable_auto_tool_choice = true;
   config.tool_call_parser = "qwen3_xml";
+  config.speculative_config = {
+      {"method", "mtp"},
+      {"num_speculative_tokens", 1},
+  };
   const auto args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
       config,
       "/models/qwen",
@@ -82,6 +86,14 @@ void VllmLaunchArgumentsAreUnique() {
   Expect(
       std::count(args.begin(), args.end(), "--tool-call-parser") == 1,
       "vLLM launch arguments should contain tool-call-parser once");
+  Expect(
+      std::count(args.begin(), args.end(), "--speculative-config") == 1,
+      "vLLM launch arguments should contain speculative-config once");
+  const auto speculative = std::find(args.begin(), args.end(), "--speculative-config");
+  Expect(
+      speculative != args.end() && std::next(speculative) != args.end() &&
+          nlohmann::json::parse(*std::next(speculative)) == config.speculative_config,
+      "vLLM speculative config should preserve its JSON contract");
   std::cout << "ok: infer-vllm-launch-arguments-unique\n";
 }
 
