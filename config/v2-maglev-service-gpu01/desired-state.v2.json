@@ -217,6 +217,27 @@
       }
     }
   },
+  "apps": [
+    {
+      "name": "maglev-service",
+      "primary": true,
+      "enabled": true,
+      "image": "naim/maglev-service:dev",
+      "start": {
+        "type": "command",
+        "command": "python3 /runtime/maglev-service/server.py"
+      },
+      "volumes": [
+        {
+          "name": "private-data",
+          "type": "persistent",
+          "mount_path": "/naim/private",
+          "access": "rw",
+          "size_gb": 1
+        }
+      ]
+    }
+  ],
   "browsing": {
     "enabled": true,
     "policy": {
