@@ -43,7 +43,7 @@
     "quantization": "auto",
     "kv_cache_dtype": "turboquant_k8v4",
     "calculate_kv_scales": false,
-    "enable_prefix_caching": true,
+    "enable_prefix_caching": false,
     "vllm_fp8_scale_policy": "disabled",
     "vllm_tuned_config_folder": "/naim/shared/control/maglev-service/vllm-tuned-configs",
     "trust_remote_code": true,
@@ -189,8 +189,8 @@
       "voice_profile": "female-bright-v2",
       "supported_languages": ["ru", "en", "de"],
       "codec_chunk_frames": 8,
-      "initial_codec_chunk_frames": 8,
-      "codec_chunk_ramp": [8, 8],
+      "initial_codec_chunk_frames": 1,
+      "codec_chunk_ramp": [1, 2, 4, 8],
       "codec_left_context_frames": 72,
       "active_stream_window": 2,
       "max_num_seqs": 4,
@@ -213,6 +213,27 @@
       }
     }
   },
+  "apps": [
+    {
+      "name": "maglev-service",
+      "primary": true,
+      "enabled": true,
+      "image": "naim/maglev-service:dev",
+      "start": {
+        "type": "command",
+        "command": "python3 /runtime/maglev-service/server.py"
+      },
+      "volumes": [
+        {
+          "name": "private-data",
+          "type": "persistent",
+          "mount_path": "/naim/private",
+          "access": "rw",
+          "size_gb": 1
+        }
+      ]
+    }
+  ],
   "browsing": {
     "enabled": true,
     "policy": {

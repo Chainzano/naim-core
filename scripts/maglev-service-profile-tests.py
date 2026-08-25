@@ -79,6 +79,9 @@ def main():
     assert single["features"]["maglev_service"]["modalities"] == "text"
     assert single["features"]["maglev_service"]["vision_available"] is False
     assert single["features"]["voice_maker"]["enabled"] is True
+    voice_maker = single["features"]["voice_maker"]
+    assert voice_maker["codec_chunk_ramp"][-1] == voice_maker["codec_chunk_frames"]
+    assert voice_maker["initial_codec_chunk_frames"] == voice_maker["codec_chunk_ramp"][0]
     assert single["features"]["voice_listener"]["model"]["source"]["path"].startswith(
         "/srv/naim/storage/"
     )
