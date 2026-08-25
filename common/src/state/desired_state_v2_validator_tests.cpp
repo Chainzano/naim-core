@@ -380,6 +380,7 @@ int desired_state_v2_validator_tests() {
             {"vllm_fp8_scale_policy", "required"},
             {"vllm_tuned_config_folder", "/naim/shared/control/vllm-tuned-configs"},
             {"max_model_len", 8192},
+            {"max_num_batched_tokens", 4096},
             {"kv_cache_memory_bytes", 6442450944LL}}},
           {"app", {{"enabled", false}}},
       };
@@ -394,6 +395,8 @@ int desired_state_v2_validator_tests() {
              "vllm-turboquant: TurboQuant should disable FP8 KV scale calculation");
       Expect(!state.inference.enable_prefix_caching,
              "vllm-turboquant: renderer should preserve disabled prefix caching");
+      Expect(state.inference.max_num_batched_tokens == 4096,
+             "vllm-turboquant: renderer should preserve batched token limit");
       Expect(state.inference.vllm_fp8_scale_artifact.empty(),
              "vllm-turboquant: TurboQuant should clear FP8 scale artifact");
       Expect(state.inference.vllm_fp8_scale_policy == "disabled",
@@ -418,6 +421,8 @@ int desired_state_v2_validator_tests() {
       Expect(runtime_config.at("inference").at("kv_cache_memory_bytes").get<long long>() ==
                  6442450944LL,
              "vllm-turboquant: runtime config should keep explicit KV cache memory cap");
+      Expect(runtime_config.at("inference").at("max_num_batched_tokens").get<int>() == 4096,
+             "vllm-turboquant: runtime config should keep batched token limit");
       Expect(runtime_config.at("inference").at("quantization").get<std::string>() == "fp8",
              "vllm-turboquant: runtime config should keep fp8 weight quantization");
       Expect(runtime_config.at("inference").at("quantization_config").get<std::string>() ==

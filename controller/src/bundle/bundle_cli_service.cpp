@@ -89,6 +89,7 @@ std::string RenderInferenceKnobs(const naim::InferenceRuntimeSettings& inference
   output << "max_model_len=" << inference.max_model_len
          << " llama_ctx_size=" << inference.llama_ctx_size
          << " max_num_seqs=" << inference.max_num_seqs
+         << " max_num_batched_tokens=" << inference.max_num_batched_tokens
          << " gpu_memory_utilization=" << inference.gpu_memory_utilization;
   return output.str();
 }
@@ -108,6 +109,7 @@ void VerifyStoredDesiredStateInference(
   if (expected.max_model_len != actual.max_model_len ||
       expected.llama_ctx_size != actual.llama_ctx_size ||
       expected.max_num_seqs != actual.max_num_seqs ||
+      expected.max_num_batched_tokens != actual.max_num_batched_tokens ||
       std::abs(expected.gpu_memory_utilization - actual.gpu_memory_utilization) > 1e-9) {
     throw std::runtime_error(
         "stored desired state inference mismatch after apply for plane '" +

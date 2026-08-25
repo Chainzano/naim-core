@@ -67,6 +67,7 @@ void VllmLaunchArgumentsAreUnique() {
   config.language_model_only = true;
   config.enable_auto_tool_choice = true;
   config.tool_call_parser = "qwen3_xml";
+  config.max_num_batched_tokens = 4096;
   config.speculative_config = {
       {"method", "mtp"},
       {"num_speculative_tokens", 1},
@@ -89,6 +90,12 @@ void VllmLaunchArgumentsAreUnique() {
   Expect(
       std::count(args.begin(), args.end(), "--speculative-config") == 1,
       "vLLM launch arguments should contain speculative-config once");
+  const auto batched_tokens =
+      std::find(args.begin(), args.end(), "--max-num-batched-tokens");
+  Expect(
+      batched_tokens != args.end() && std::next(batched_tokens) != args.end() &&
+          *std::next(batched_tokens) == "4096",
+      "vLLM launch arguments should preserve max-num-batched-tokens");
   const auto speculative = std::find(args.begin(), args.end(), "--speculative-config");
   Expect(
       speculative != args.end() && std::next(speculative) != args.end() &&

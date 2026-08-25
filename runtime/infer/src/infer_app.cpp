@@ -316,6 +316,8 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
   config.pipeline_parallel_size =
       inference.value("pipeline_parallel_size", config.pipeline_parallel_size);
   config.max_num_seqs = inference.value("max_num_seqs", config.max_num_seqs);
+  config.max_num_batched_tokens = inference.value(
+      "max_num_batched_tokens", config.max_num_batched_tokens);
   config.gpu_memory_utilization =
       inference.value("gpu_memory_utilization", config.gpu_memory_utilization);
   config.kv_cache_memory_bytes =
