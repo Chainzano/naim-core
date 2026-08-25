@@ -959,6 +959,16 @@ void DesiredStateV2Validator::ValidateRuntime() const {
           "desired-state v2 runtime.calculate_kv_scales is currently supported only for vLLM");
     }
   }
+  if (runtime.contains("enable_prefix_caching")) {
+    if (!runtime.at("enable_prefix_caching").is_boolean()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.enable_prefix_caching must be a boolean");
+    }
+    if (engine != "vllm") {
+      throw std::runtime_error(
+          "desired-state v2 runtime.enable_prefix_caching is currently supported only for vLLM");
+    }
+  }
   if (runtime.contains("speculative_config")) {
     const auto& speculative = runtime.at("speculative_config");
     if (!speculative.is_object()) {

@@ -34,6 +34,9 @@ void ExpectRoundTrip(const json& source, const std::string& name) {
          name + ": runtime_engine mismatch");
   Expect(rerendered.inference.data_parallel_mode == rendered.inference.data_parallel_mode,
          name + ": data_parallel_mode mismatch");
+  Expect(rerendered.inference.enable_prefix_caching ==
+             rendered.inference.enable_prefix_caching,
+         name + ": enable_prefix_caching mismatch");
   if (rendered.bootstrap_model.has_value()) {
     Expect(rerendered.bootstrap_model.has_value(), name + ": bootstrap_model missing after rerender");
     Expect(rerendered.bootstrap_model->model_id == rendered.bootstrap_model->model_id,
@@ -336,6 +339,26 @@ int desired_state_v2_projector_tests() {
             {"app", {{"enabled", false}}},
         },
         "llm-backend-only");
+
+    ExpectRoundTrip(
+        json{
+            {"version", 2},
+            {"plane_name", "vllm-prefix-cache-disabled"},
+            {"plane_mode", "llm"},
+            {"model",
+             {
+                 {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+                 {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+                 {"served_model_name", "qwen-vllm"},
+             }},
+            {"runtime",
+             {{"engine", "vllm"},
+              {"distributed_backend", "mp"},
+              {"workers", 1},
+              {"enable_prefix_caching", false}}},
+            {"app", {{"enabled", false}}},
+        },
+        "vllm-prefix-cache-disabled");
 
     ExpectRoundTrip(
         json{
