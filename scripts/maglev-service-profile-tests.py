@@ -69,6 +69,13 @@ def main():
     assert single["runtime"]["quantization"] == "auto"
     assert single["runtime"]["tool_call_parser"] == "qwen3_coder"
     assert single["runtime"]["enable_auto_tool_choice"] is True
+    assert single["runtime"]["kv_cache_dtype"] == "auto"
+    assert single["runtime"]["attention_backend"] == "TRITON_ATTN"
+    assert single["runtime"]["speculative_config"] == {
+        "method": "mtp",
+        "num_speculative_tokens": 1,
+    }
+    assert single["features"]["turboquant"]["enabled"] is False
     assert single["model"]["source"]["ref"] == MODULE.MODEL_REPO
     assert single["model"]["served_model_name"] == MODULE.MODEL_REPO
     assert single["model"]["source"]["path"] == (

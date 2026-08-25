@@ -36,14 +36,18 @@
     "kv_cache_memory_bytes": 5368709120,
     "dtype": "auto",
     "moe_backend": "triton",
-    "attention_backend": "auto",
+    "attention_backend": "TRITON_ATTN",
     "gdn_prefill_backend": "triton",
     "flashinfer_sampler": "disabled",
     "flashinfer_autotune": false,
     "quantization": "auto",
-    "kv_cache_dtype": "turboquant_k8v4",
+    "kv_cache_dtype": "auto",
     "calculate_kv_scales": false,
     "enable_prefix_caching": false,
+    "speculative_config": {
+      "method": "mtp",
+      "num_speculative_tokens": 1
+    },
     "vllm_fp8_scale_policy": "disabled",
     "vllm_tuned_config_folder": "/naim/shared/control/maglev-service/vllm-tuned-configs",
     "trust_remote_code": true,
@@ -146,9 +150,7 @@
   },
   "features": {
     "turboquant": {
-      "enabled": true,
-      "cache_type_k": "turbo4",
-      "cache_type_v": "turbo4"
+      "enabled": false
     },
     "maglev_service": {
       "enabled": true,

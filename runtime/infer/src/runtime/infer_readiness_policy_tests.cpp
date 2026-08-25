@@ -7,7 +7,7 @@
 
 namespace {
 
-void Expect(bool condition, const std::string& message) {
+void Expect(bool condition, const std::string &message) {
   if (!condition) {
     throw std::runtime_error(message);
   }
@@ -18,11 +18,9 @@ void LlamaRpcLeafDoesNotRequireReplicaTopology() {
   config.runtime_engine = "llama.cpp";
   config.distributed_backend = "llama_rpc";
 
-  Expect(
-      !naim::infer::RuntimeStatusRequiresReplicaTopologyReady(
-          config,
-          "llama-rpc-head"),
-      "llama-rpc leaf should not gate its own status on replica topology");
+  Expect(!naim::infer::RuntimeStatusRequiresReplicaTopologyReady(
+             config, "llama-rpc-head"),
+         "llama-rpc leaf should not gate its own status on replica topology");
   std::cout << "ok: infer-readiness-llama-rpc-leaf\n";
 }
 
@@ -32,11 +30,9 @@ void LlamaRpcGatewayRequiresReplicaTopology() {
   config.distributed_backend = "llama_rpc";
   config.replica_upstreams.push_back("http://infer-a:18087");
 
-  Expect(
-      naim::infer::RuntimeStatusRequiresReplicaTopologyReady(
-          config,
-          "llama-rpc-gateway"),
-      "llama-rpc gateway should gate status on replica topology");
+  Expect(naim::infer::RuntimeStatusRequiresReplicaTopologyReady(
+             config, "llama-rpc-gateway"),
+         "llama-rpc gateway should gate status on replica topology");
   std::cout << "ok: infer-readiness-llama-rpc-gateway\n";
 }
 
@@ -56,7 +52,8 @@ void VllmMpRuntimeDoesNotRequireNaimReplicaTopology() {
 
   Expect(
       !naim::infer::RuntimeStatusRequiresReplicaTopologyReady(config, "vllm"),
-      "vLLM mp runtime should use gateway health rather than NAIM worker topology");
+      "vLLM mp runtime should use gateway health rather than NAIM worker "
+      "topology");
   std::cout << "ok: infer-readiness-vllm-mp\n";
 }
 
@@ -73,34 +70,27 @@ void VllmLaunchArgumentsAreUnique() {
       {"num_speculative_tokens", 1},
   };
   const auto args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
-      config,
-      "/models/qwen",
-      std::optional<std::string>("qwen"),
-      false,
-      false);
-  Expect(
-      std::count(args.begin(), args.end(), "--enable-prefix-caching") == 1,
-      "vLLM prefix caching must be enabled by default");
-  Expect(
-      std::count(args.begin(), args.end(), "--language-model-only") == 1,
-      "vLLM launch arguments should contain language-model-only once");
-  Expect(
-      std::count(args.begin(), args.end(), "--tool-call-parser") == 1,
-      "vLLM launch arguments should contain tool-call-parser once");
-  Expect(
-      std::count(args.begin(), args.end(), "--speculative-config") == 1,
-      "vLLM launch arguments should contain speculative-config once");
+      config, "/models/qwen", std::optional<std::string>("qwen"), false, false);
+  Expect(std::count(args.begin(), args.end(), "--enable-prefix-caching") == 1,
+         "vLLM prefix caching must be enabled by default");
+  Expect(std::count(args.begin(), args.end(), "--language-model-only") == 1,
+         "vLLM launch arguments should contain language-model-only once");
+  Expect(std::count(args.begin(), args.end(), "--tool-call-parser") == 1,
+         "vLLM launch arguments should contain tool-call-parser once");
+  Expect(std::count(args.begin(), args.end(), "--speculative-config") == 1,
+         "vLLM launch arguments should contain speculative-config once");
   const auto batched_tokens =
       std::find(args.begin(), args.end(), "--max-num-batched-tokens");
-  Expect(
-      batched_tokens != args.end() && std::next(batched_tokens) != args.end() &&
-          *std::next(batched_tokens) == "4096",
-      "vLLM launch arguments should preserve max-num-batched-tokens");
-  const auto speculative = std::find(args.begin(), args.end(), "--speculative-config");
-  Expect(
-      speculative != args.end() && std::next(speculative) != args.end() &&
-          nlohmann::json::parse(*std::next(speculative)) == config.speculative_config,
-      "vLLM speculative config should preserve its JSON contract");
+  Expect(batched_tokens != args.end() &&
+             std::next(batched_tokens) != args.end() &&
+             *std::next(batched_tokens) == "4096",
+         "vLLM launch arguments should preserve max-num-batched-tokens");
+  const auto speculative =
+      std::find(args.begin(), args.end(), "--speculative-config");
+  Expect(speculative != args.end() && std::next(speculative) != args.end() &&
+             nlohmann::json::parse(*std::next(speculative)) ==
+                 config.speculative_config,
+         "vLLM speculative config should preserve its JSON contract");
   std::cout << "ok: infer-vllm-launch-arguments-unique\n";
 }
 
@@ -110,40 +100,59 @@ void VllmPrefixCachingCanBeDisabled() {
   config.distributed_backend = "mp";
   config.enable_prefix_caching = false;
   const auto args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
-      config,
-      "/models/qwen",
-      std::optional<std::string>("qwen"),
-      false,
-      false);
-  Expect(
-      std::find(args.begin(), args.end(), "--enable-prefix-caching") == args.end(),
-      "vLLM prefix caching flag must be omitted when disabled");
+      config, "/models/qwen", std::optional<std::string>("qwen"), false, false);
+  Expect(std::find(args.begin(), args.end(), "--enable-prefix-caching") ==
+             args.end(),
+         "vLLM prefix caching flag must be omitted when disabled");
   std::cout << "ok: infer-vllm-prefix-caching-disabled\n";
 }
 
+void VllmTurboQuantModeFollowsKvCacheDtype() {
+  Expect(naim::infer::IsVllmTurboQuantKvCacheDtype("turboquant_k8v4"),
+         "vLLM TurboQuant K8V4 should enable the TurboQuant runtime path");
+  Expect(!naim::infer::IsVllmTurboQuantKvCacheDtype("fp8"),
+         "ordinary FP8 KV cache should disable the TurboQuant runtime path");
+  Expect(!naim::infer::IsVllmTurboQuantKvCacheDtype("auto"),
+         "automatic KV cache selection should disable the TurboQuant runtime "
+         "path");
+  std::cout << "ok: infer-vllm-turboquant-runtime-mode\n";
+}
+
 void VllmRuntimeHookPathIsAlwaysPrepended() {
-  Expect(
-      naim::infer::BuildVllmRuntimePythonPath("/runtime/hooks", "") ==
-          "/runtime/hooks",
-      "vLLM hook path should work without an existing Python path");
-  Expect(
-      naim::infer::BuildVllmRuntimePythonPath(
-          "/runtime/hooks",
-          "/operator/extensions") ==
-          "/runtime/hooks:/operator/extensions",
-      "vLLM hook path should preserve operator Python extensions");
+  Expect(naim::infer::BuildVllmRuntimePythonPath("/runtime/hooks", "") ==
+             "/runtime/hooks",
+         "vLLM hook path should work without an existing Python path");
+  Expect(naim::infer::BuildVllmRuntimePythonPath("/runtime/hooks",
+                                                 "/operator/extensions") ==
+             "/runtime/hooks:/operator/extensions",
+         "vLLM hook path should preserve operator Python extensions");
   bool rejected_empty_hook_path = false;
   try {
     static_cast<void>(
         naim::infer::BuildVllmRuntimePythonPath("", "/operator/extensions"));
-  } catch (const std::invalid_argument&) {
+  } catch (const std::invalid_argument &) {
     rejected_empty_hook_path = true;
   }
   Expect(rejected_empty_hook_path, "vLLM hook path should not be empty");
   std::cout << "ok: infer-vllm-runtime-hook-path\n";
 }
 
-}  // namespace
+void VllmFlashInferWorkspaceUsesPersistentModelCache() {
+  naim::infer::RuntimeConfig config;
+  config.model_cache_dir = "/naim/shared/models/cache";
+  Expect(naim::infer::ResolveVllmFlashInferWorkspaceBase(config) ==
+             "/naim/shared/models/cache/flashinfer-workspace",
+         "FlashInfer workspace should use the persistent model cache");
+
+  config.model_cache_dir.clear();
+  config.models_root = "/operator/models";
+  Expect(naim::infer::ResolveVllmFlashInferWorkspaceBase(config) ==
+             "/operator/models/cache/flashinfer-workspace",
+         "FlashInfer workspace should follow the configured models root");
+  std::cout << "ok: infer-vllm-flashinfer-workspace\n";
+}
+
+} // namespace
 
 int infer_readiness_policy_tests() {
   LlamaRpcLeafDoesNotRequireReplicaTopology();
@@ -152,6 +161,8 @@ int infer_readiness_policy_tests() {
   VllmMpRuntimeDoesNotRequireNaimReplicaTopology();
   VllmLaunchArgumentsAreUnique();
   VllmPrefixCachingCanBeDisabled();
+  VllmTurboQuantModeFollowsKvCacheDtype();
   VllmRuntimeHookPathIsAlwaysPrepended();
+  VllmFlashInferWorkspaceUsesPersistentModelCache();
   return 0;
 }
