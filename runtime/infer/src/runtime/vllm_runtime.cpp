@@ -98,11 +98,6 @@ std::string ShellJoin(const std::vector<std::string> &args) {
   return command;
 }
 
-bool IsVllmTurboQuantKvCacheDtype(const std::string &value) {
-  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
-         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
-}
-
 } // namespace
 
 VllmRuntime::VllmRuntime(const RuntimeConfig &config, std::string started_at,

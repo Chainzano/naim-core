@@ -121,6 +121,19 @@ void VllmPrefixCachingCanBeDisabled() {
   std::cout << "ok: infer-vllm-prefix-caching-disabled\n";
 }
 
+void VllmTurboQuantModeFollowsKvCacheDtype() {
+  Expect(
+      naim::infer::IsVllmTurboQuantKvCacheDtype("turboquant_k8v4"),
+      "vLLM TurboQuant K8V4 should enable the TurboQuant runtime path");
+  Expect(
+      !naim::infer::IsVllmTurboQuantKvCacheDtype("fp8"),
+      "ordinary FP8 KV cache should disable the TurboQuant runtime path");
+  Expect(
+      !naim::infer::IsVllmTurboQuantKvCacheDtype("auto"),
+      "automatic KV cache selection should disable the TurboQuant runtime path");
+  std::cout << "ok: infer-vllm-turboquant-runtime-mode\n";
+}
+
 void VllmRuntimeHookPathIsAlwaysPrepended() {
   Expect(
       naim::infer::BuildVllmRuntimePythonPath("/runtime/hooks", "") ==
@@ -152,6 +165,7 @@ int infer_readiness_policy_tests() {
   VllmMpRuntimeDoesNotRequireNaimReplicaTopology();
   VllmLaunchArgumentsAreUnique();
   VllmPrefixCachingCanBeDisabled();
+  VllmTurboQuantModeFollowsKvCacheDtype();
   VllmRuntimeHookPathIsAlwaysPrepended();
   return 0;
 }

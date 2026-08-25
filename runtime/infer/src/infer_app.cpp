@@ -15,6 +15,7 @@
 #include "runtime/llama_library_engine.h"
 #include "runtime/llama_rpc_runtime.h"
 #include "runtime/local_runtime.h"
+#include "runtime/vllm_launch_argument_builder.h"
 #include "runtime/vllm_runtime.h"
 #include "naim/runtime/model_adapter.h"
 #include "naim/runtime/runtime_status.h"
@@ -70,6 +71,7 @@ using LlamaLibraryEngine = naim::infer::LlamaLibraryEngine;
 using LlamaRpcRuntime = naim::infer::LlamaRpcRuntime;
 using RuntimeConfig = naim::infer::RuntimeConfig;
 using VllmRuntime = naim::infer::VllmRuntime;
+using naim::infer::IsVllmTurboQuantKvCacheDtype;
 using RuntimeProfile = naim::infer::control_support::RuntimeProfile;
 using HttpRequest = naim::infer::HttpRequest;
 using LocalRuntime = naim::infer::LocalRuntime;
@@ -93,11 +95,6 @@ std::string JsonString(const json& object, const char* key);
 std::string Lowercase(std::string value);
 
 void SendResponse(int client_fd, const SimpleResponse& response);
-
-bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
-  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
-         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
-}
 
 [[noreturn]] void Throw(const std::string& message) {
   throw std::runtime_error(message);
@@ -631,15 +628,18 @@ naim::RuntimeStatus BuildRuntimeStatus(
   status.tool_call_parser = config.tool_call_parser;
   status.enable_auto_tool_choice = config.enable_auto_tool_choice;
   status.language_model_only = config.language_model_only;
-  status.turboquant_enabled = active_model.value("turboquant_enabled", false);
-  status.active_cache_type_k =
-      active_model.value("active_cache_type_k", std::string{});
-  status.active_cache_type_v =
-      active_model.value("active_cache_type_v", std::string{});
-  if (config.runtime_engine == "vllm" && status.turboquant_enabled &&
-      IsVllmTurboQuantKvCacheDtype(config.kv_cache_dtype)) {
-    status.active_cache_type_k = config.kv_cache_dtype;
-    status.active_cache_type_v = config.kv_cache_dtype;
+  if (config.runtime_engine == "vllm") {
+    status.turboquant_enabled = IsVllmTurboQuantKvCacheDtype(config.kv_cache_dtype);
+    if (status.turboquant_enabled) {
+      status.active_cache_type_k = config.kv_cache_dtype;
+      status.active_cache_type_v = config.kv_cache_dtype;
+    }
+  } else {
+    status.turboquant_enabled = active_model.value("turboquant_enabled", false);
+    status.active_cache_type_k =
+        active_model.value("active_cache_type_k", std::string{});
+    status.active_cache_type_v =
+        active_model.value("active_cache_type_v", std::string{});
   }
   status.cached_local_model_path =
       active_model.value(

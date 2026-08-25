@@ -18,6 +18,11 @@ std::string BuildVllmRuntimePythonPath(
   return hook_path + ":" + existing_python_path;
 }
 
+bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
+  return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
+         value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
+}
+
 std::vector<std::string> VllmLaunchArgumentBuilder::Build(
     const RuntimeConfig& config,
     const std::string& model_ref,
