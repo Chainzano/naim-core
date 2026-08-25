@@ -210,6 +210,7 @@ struct InferenceRuntimeSettings {
   std::string quantization_config;
   std::string kv_cache_dtype = "auto";
   bool calculate_kv_scales = false;
+  std::string speculative_config_json;
   std::string reasoning_parser;
   std::string tool_call_parser;
   bool enable_auto_tool_choice = false;

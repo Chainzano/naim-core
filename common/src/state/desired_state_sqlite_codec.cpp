@@ -40,6 +40,7 @@ std::string DesiredStateSqliteCodec::SerializeInferenceSettings(
       {"quantization_config", settings.quantization_config},
       {"kv_cache_dtype", settings.kv_cache_dtype},
       {"calculate_kv_scales", settings.calculate_kv_scales},
+      {"speculative_config_json", settings.speculative_config_json},
       {"reasoning_parser", settings.reasoning_parser},
       {"tool_call_parser", settings.tool_call_parser},
       {"enable_auto_tool_choice", settings.enable_auto_tool_choice},
@@ -335,6 +336,8 @@ InferenceRuntimeSettings DesiredStateSqliteCodec::DeserializeInferenceSettings(
   settings.kv_cache_dtype = value.value("kv_cache_dtype", settings.kv_cache_dtype);
   settings.calculate_kv_scales =
       value.value("calculate_kv_scales", settings.calculate_kv_scales);
+  settings.speculative_config_json =
+      value.value("speculative_config_json", settings.speculative_config_json);
   settings.reasoning_parser = value.value("reasoning_parser", settings.reasoning_parser);
   settings.tool_call_parser = value.value("tool_call_parser", settings.tool_call_parser);
   settings.enable_auto_tool_choice =

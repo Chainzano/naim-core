@@ -370,6 +370,7 @@ int desired_state_v2_validator_tests() {
             {"quantization", "fp8"},
             {"quantization_config", "/naim/shared/control/vllm/fp8-config.json"},
             {"calculate_kv_scales", true},
+            {"speculative_config", {{"method", "mtp"}, {"num_speculative_tokens", 1}}},
             {"reasoning_parser", "qwen3"},
             {"tool_call_parser", "qwen3_coder"},
             {"enable_auto_tool_choice", true},
@@ -419,6 +420,9 @@ int desired_state_v2_validator_tests() {
       Expect(runtime_config.at("inference").at("quantization_config").get<std::string>() ==
                  "/naim/shared/control/vllm/fp8-config.json",
              "vllm-turboquant: runtime config should keep quantization config");
+      Expect(runtime_config.at("inference").at("speculative_config") ==
+                 json{{"method", "mtp"}, {"num_speculative_tokens", 1}},
+             "vllm-turboquant: runtime config should keep speculative decoding config");
       Expect(!runtime_config.at("inference").at("calculate_kv_scales").get<bool>(),
              "vllm-turboquant: runtime config should disable calculate_kv_scales");
       Expect(runtime_config.at("inference").at("reasoning_parser").get<std::string>() == "qwen3",

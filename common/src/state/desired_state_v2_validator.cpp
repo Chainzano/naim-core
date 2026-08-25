@@ -959,6 +959,25 @@ void DesiredStateV2Validator::ValidateRuntime() const {
           "desired-state v2 runtime.calculate_kv_scales is currently supported only for vLLM");
     }
   }
+  if (runtime.contains("speculative_config")) {
+    const auto& speculative = runtime.at("speculative_config");
+    if (!speculative.is_object()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.speculative_config must be an object");
+    }
+    if (engine != "vllm" && !speculative.empty()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.speculative_config is supported only for vLLM");
+    }
+    if (!speculative.empty()) {
+      const auto method = speculative.value("method", std::string{});
+      const auto token_count = speculative.value("num_speculative_tokens", 0);
+      if (method.empty() || token_count < 1) {
+        throw std::runtime_error(
+            "desired-state v2 runtime.speculative_config requires method and positive num_speculative_tokens");
+      }
+    }
+  }
   for (const auto* field : {"reasoning_parser", "tool_call_parser"}) {
     if (runtime.contains(field)) {
       if (!runtime.at(field).is_string() && !runtime.at(field).is_null()) {

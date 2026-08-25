@@ -378,6 +378,9 @@ std::string RenderInferRuntimeConfigJsonForInstance(
            {"quantization_config", state.inference.quantization_config},
            {"kv_cache_dtype", state.inference.kv_cache_dtype},
            {"calculate_kv_scales", state.inference.calculate_kv_scales},
+           {"speculative_config", state.inference.speculative_config_json.empty()
+                ? nlohmann::json::object()
+                : nlohmann::json::parse(state.inference.speculative_config_json)},
            {"reasoning_parser", state.inference.reasoning_parser},
            {"tool_call_parser", state.inference.tool_call_parser},
            {"enable_auto_tool_choice", state.inference.enable_auto_tool_choice},

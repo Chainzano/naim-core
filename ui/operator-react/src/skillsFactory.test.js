@@ -330,6 +330,26 @@ describe("planeV2Form SkillsFactory mapping", () => {
     );
   });
 
+  it("round-trips vLLM MTP speculative decoding through desired state v2", () => {
+    const form = buildNewPlaneFormState();
+    form.planeName = "mtp-plane";
+    form.modelPath = "/models/qwen";
+    form.runtimeEngine = "vllm";
+    form.distributedBackend = "mp";
+    form.vllmMtpEnabled = true;
+    form.vllmMtpTokens = 1;
+
+    const desiredState = buildDesiredStateV2FromForm(form);
+    expect(desiredState.runtime.speculative_config).toEqual({
+      method: "mtp",
+      num_speculative_tokens: 1,
+    });
+
+    const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
+    expect(reparsed.vllmMtpEnabled).toBe(true);
+    expect(reparsed.vllmMtpTokens).toBe(1);
+  });
+
   it("round-trips context compression capability through desired state v2", () => {
     const form = buildNewPlaneFormState();
     form.planeName = "compression-plane";
