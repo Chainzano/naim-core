@@ -398,9 +398,9 @@ struct VoiceMakerFeatureSpec {
   std::string language = "ru";
   std::string voice_profile = "female-neutral-v1";
   std::vector<std::string> supported_languages = {"ru", "en", "de"};
-  int codec_chunk_frames = 8;
+  int codec_chunk_frames = 4;
   int initial_codec_chunk_frames = 1;
-  std::vector<int> codec_chunk_ramp = {1, 2, 4, 8};
+  std::vector<int> codec_chunk_ramp = {1, 2, 4};
   int codec_left_context_frames = 72;
   int active_stream_window = 2;
   int max_num_seqs = 4;

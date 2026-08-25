@@ -33,7 +33,7 @@ class VoiceMakerEntrypointTests(unittest.TestCase):
             )
             package = mock.Mock(submodule_search_locations=[str(package_root)])
             environment = {
-                "QWEN3_TTS_CODEC_CHUNK_RAMP": "[8]",
+                "QWEN3_TTS_CODEC_CHUNK_RAMP": "[4]",
                 "QWEN3_TTS_ACTIVE_STREAM_WINDOW": "1",
             }
             yaml_module = mock.Mock()
@@ -136,9 +136,13 @@ class VoiceMakerEntrypointTests(unittest.TestCase):
         result = module._apply_streaming_tuning(config, {})
 
         extra = result["connectors"]["connector_of_shared_memory"]["extra"]
-        self.assertEqual(extra["codec_chunk_frames"], 8)
-        self.assertEqual(extra["initial_codec_chunk_frames"], 8)
-        self.assertEqual(extra["codec_chunk_ramp"], [8, 8])
+        self.assertEqual(extra["codec_chunk_frames"], 4)
+        self.assertEqual(extra["initial_codec_chunk_frames"], 1)
+        self.assertEqual(extra["codec_chunk_ramp"], [1, 2, 4])
+        self.assertEqual(
+            extra["decode_cudagraph_capture_sizes"],
+            [4, 73, 74, 76, 148],
+        )
 
     def test_streaming_tuning_rejects_initial_chunk_larger_than_steady_chunk(self):
         module = load_entrypoint()
