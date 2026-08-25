@@ -42,7 +42,7 @@
     "quantization": "auto",
     "kv_cache_dtype": "turboquant_k8v4",
     "calculate_kv_scales": false,
-    "enable_prefix_caching": true,
+    "enable_prefix_caching": false,
     "vllm_fp8_scale_policy": "disabled",
     "vllm_tuned_config_folder": "/naim/shared/control/maglev-service/vllm-tuned-configs",
     "trust_remote_code": true,
