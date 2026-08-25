@@ -106,7 +106,7 @@ def _apply_runtime_limits(config, environ=None):
 
 def _apply_streaming_tuning(config, environ=None):
     environ = os.environ if environ is None else environ
-    chunk_frames = int(environ.get("QWEN3_TTS_CODEC_CHUNK_FRAMES", "4"))
+    chunk_frames = int(environ.get("QWEN3_TTS_CODEC_CHUNK_FRAMES", "8"))
     initial_frames = int(
         environ.get("QWEN3_TTS_INITIAL_CODEC_CHUNK_FRAMES", "1")
     )
@@ -114,7 +114,7 @@ def _apply_streaming_tuning(config, environ=None):
         environ.get("QWEN3_TTS_CODEC_LEFT_CONTEXT_FRAMES", "72")
     )
     raw_chunk_ramp = environ.get(
-        "QWEN3_TTS_CODEC_CHUNK_RAMP", "[1, 2, 4]"
+        "QWEN3_TTS_CODEC_CHUNK_RAMP", "[1, 2, 4, 8]"
     ).strip()
     try:
         chunk_ramp = json.loads(raw_chunk_ramp or "[]")
