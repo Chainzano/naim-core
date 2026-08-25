@@ -1,14 +1,15 @@
 #include "runtime/vllm_launch_argument_builder.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <set>
 #include <stdexcept>
 
 namespace naim::infer {
 
-std::string BuildVllmRuntimePythonPath(
-    const std::string& hook_path,
-    const std::string& existing_python_path) {
+std::string
+BuildVllmRuntimePythonPath(const std::string &hook_path,
+                           const std::string &existing_python_path) {
   if (hook_path.empty()) {
     throw std::invalid_argument("vLLM runtime hook path must not be empty");
   }
@@ -18,17 +19,31 @@ std::string BuildVllmRuntimePythonPath(
   return hook_path + ":" + existing_python_path;
 }
 
-bool IsVllmTurboQuantKvCacheDtype(const std::string& value) {
+bool IsVllmTurboQuantKvCacheDtype(const std::string &value) {
   return value == "turboquant_3bit_nc" || value == "turboquant_4bit_nc" ||
          value == "turboquant_k3v4_nc" || value == "turboquant_k8v4";
 }
 
+std::string ResolveVllmFlashInferWorkspaceBase(const RuntimeConfig &config) {
+  if (!config.model_cache_dir.empty()) {
+    return (std::filesystem::path(config.model_cache_dir) /
+            "flashinfer-workspace")
+        .string();
+  }
+  if (!config.models_root.empty()) {
+    return (std::filesystem::path(config.models_root) / "cache" /
+            "flashinfer-workspace")
+        .string();
+  }
+  return (std::filesystem::path("/tmp") / "naim-vllm-cache" /
+          "flashinfer-workspace")
+      .string();
+}
+
 std::vector<std::string> VllmLaunchArgumentBuilder::Build(
-    const RuntimeConfig& config,
-    const std::string& model_ref,
-    const std::optional<std::string>& served_model_name,
-    bool use_fp8_scale_artifact,
-    bool use_turboquant_kv_cache) const {
+    const RuntimeConfig &config, const std::string &model_ref,
+    const std::optional<std::string> &served_model_name,
+    bool use_fp8_scale_artifact, bool use_turboquant_kv_cache) const {
   std::vector<std::string> args = {"python3"};
   if (use_fp8_scale_artifact) {
     args.push_back("/runtime/infer/vllm/naim_vllm_entrypoint.py");
@@ -38,7 +53,8 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
   }
 
   std::set<std::string> options;
-  const auto add_option = [&](const std::string& key, const std::string& value) {
+  const auto add_option = [&](const std::string &key,
+                              const std::string &value) {
     if (value.empty()) {
       return;
     }
@@ -48,7 +64,7 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
     args.push_back(key);
     args.push_back(value);
   };
-  const auto add_flag = [&](const std::string& key, bool enabled) {
+  const auto add_flag = [&](const std::string &key, bool enabled) {
     if (!enabled) {
       return;
     }
@@ -61,24 +77,23 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
   add_option("--host", "127.0.0.1");
   add_option("--port", std::to_string(config.llama_port));
   add_option("--model", model_ref);
-  add_option("--max-model-len", std::to_string(std::max(1, config.max_model_len)));
-  add_option(
-      "--tensor-parallel-size",
-      std::to_string(std::max(1, config.tensor_parallel_size)));
-  add_option(
-      "--pipeline-parallel-size",
-      std::to_string(std::max(1, config.pipeline_parallel_size)));
-  add_option("--max-num-seqs", std::to_string(std::max(1, config.max_num_seqs)));
+  add_option("--max-model-len",
+             std::to_string(std::max(1, config.max_model_len)));
+  add_option("--tensor-parallel-size",
+             std::to_string(std::max(1, config.tensor_parallel_size)));
+  add_option("--pipeline-parallel-size",
+             std::to_string(std::max(1, config.pipeline_parallel_size)));
+  add_option("--max-num-seqs",
+             std::to_string(std::max(1, config.max_num_seqs)));
   if (config.max_num_batched_tokens > 0) {
-    add_option(
-        "--max-num-batched-tokens",
-        std::to_string(config.max_num_batched_tokens));
+    add_option("--max-num-batched-tokens",
+               std::to_string(config.max_num_batched_tokens));
   }
-  add_option("--gpu-memory-utilization", std::to_string(config.gpu_memory_utilization));
+  add_option("--gpu-memory-utilization",
+             std::to_string(config.gpu_memory_utilization));
   if (config.kv_cache_memory_bytes > 0) {
-    add_option(
-        "--kv-cache-memory-bytes",
-        std::to_string(config.kv_cache_memory_bytes));
+    add_option("--kv-cache-memory-bytes",
+               std::to_string(config.kv_cache_memory_bytes));
   }
   if (config.distributed_backend == "mp" ||
       config.distributed_backend == "ray") {
@@ -96,10 +111,9 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
   add_option("--tool-call-parser", config.tool_call_parser);
   add_flag("--enable-auto-tool-choice", config.enable_auto_tool_choice);
   add_flag("--language-model-only", config.language_model_only);
-  add_flag(
-      "--calculate-kv-scales",
-      config.calculate_kv_scales && !use_fp8_scale_artifact &&
-          !use_turboquant_kv_cache);
+  add_flag("--calculate-kv-scales", config.calculate_kv_scales &&
+                                        !use_fp8_scale_artifact &&
+                                        !use_turboquant_kv_cache);
   add_flag("--enable-prefix-caching", config.enable_prefix_caching);
   if (!config.speculative_config.empty()) {
     add_option("--speculative-config", config.speculative_config.dump());
@@ -122,4 +136,4 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
   return args;
 }
 
-}  // namespace naim::infer
+} // namespace naim::infer

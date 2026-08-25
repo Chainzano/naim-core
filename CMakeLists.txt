@@ -184,6 +184,14 @@ set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "gpu")
 set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
     "python3 -c \"print('NAIM Voice Maker GPU dependencies are not installed for this backend; real synthesis requires CUDA, ROCm, or explicit Vulkan packages.')\"")
 set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND "")
+set(NAIM_VLLM_JIT_SYSTEM_PACKAGES
+    "g++ gcc python3-dev"
+    CACHE STRING
+    "System packages needed by vLLM and runtime JIT compilation")
+set(NAIM_VLLM_CUDA_JIT_SYSTEM_PACKAGES
+    "cuda-nvcc-13-0 cuda-cudart-dev-13-0"
+    CACHE STRING
+    "Additional CUDA packages needed by FlashInfer runtime JIT compilation")
 set(NAIM_VOICE_MAKER_VLLM_OMNI_REVISION "v0.26.0" CACHE STRING
     "Pinned vLLM-Omni revision used by the Qwen3-TTS Voice Maker runtime")
 set(NAIM_VOICE_MAKER_VLLM_OMNI_VERSION "0.26.0" CACHE STRING
@@ -368,6 +376,8 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     message(STATUS "Naim CUDA explicit architectures: ${NAIM_CUDA_ARCHITECTURES}")
     add_definitions(-DNAIM_RUNTIME_CUDA)
     set(DOCKER_GPU_BASE_IMAGE "nvidia/cuda:13.0.1-runtime-ubuntu24.04")
+    string(APPEND NAIM_VLLM_JIT_SYSTEM_PACKAGES
+           " ${NAIM_VLLM_CUDA_JIT_SYSTEM_PACKAGES}")
     set(BACK_END_DEPENDS_LIST libibverbs1)
     set(NAIM_RUNTIME_BACKEND "cuda")
     naim_is_amd64(_naim_voice_maker_amd64)

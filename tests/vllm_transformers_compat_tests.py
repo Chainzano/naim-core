@@ -119,6 +119,15 @@ class TransformersCompatibilityTests(unittest.TestCase):
         self.assertIn("export_kv_cache_dtype()", sitecustomize)
         self.assertIn("install_language_model_only_weight_filter", entrypoint)
 
+    def test_vllm_runtime_image_can_compile_and_reuse_flashinfer_kernels(self):
+        cmake = (REPOSITORY_ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        dockerfile = (
+            REPOSITORY_ROOT / "runtime" / "vllm" / "Dockerfile.in"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("cuda-nvcc-13-0 cuda-cudart-dev-13-0", cmake)
+        self.assertIn("@NAIM_VLLM_JIT_SYSTEM_PACKAGES@", dockerfile)
+
     def test_installs_named_fast_tokenizer_compatibility_class(self):
         class FakeFastTokenizer:
             pass

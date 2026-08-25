@@ -41,14 +41,15 @@ struct HttpEndpoint {
   int port = 80;
 };
 
-std::string JsonString(const json& object, const char* key) {
-  if (!object.is_object() || !object.contains(key) || !object.at(key).is_string()) {
+std::string JsonString(const json &object, const char *key) {
+  if (!object.is_object() || !object.contains(key) ||
+      !object.at(key).is_string()) {
     return {};
   }
   return object.at(key).get<std::string>();
 }
 
-json LoadJsonOrDefault(const fs::path& path, json fallback) {
+json LoadJsonOrDefault(const fs::path &path, json fallback) {
   if (!fs::exists(path)) {
     return fallback;
   }
@@ -60,7 +61,7 @@ json LoadJsonOrDefault(const fs::path& path, json fallback) {
   return value.is_discarded() ? fallback : value;
 }
 
-void SaveJsonFile(const fs::path& path, const json& value) {
+void SaveJsonFile(const fs::path &path, const json &value) {
   if (!path.parent_path().empty()) {
     fs::create_directories(path.parent_path());
   }
@@ -71,11 +72,12 @@ void SaveJsonFile(const fs::path& path, const json& value) {
   output << value.dump(2) << "\n";
 }
 
-std::set<std::string> LoadPrewarmedBaseUrlSet(const RuntimeConfig& config) {
+std::set<std::string> LoadPrewarmedBaseUrlSet(const RuntimeConfig &config) {
   std::set<std::string> base_urls;
-  const json payload =
-      LoadJsonOrDefault(BuildControlPaths(config).prewarmed_replicas_path, json::object());
-  for (const auto& entry : payload.value("prewarmed_base_urls", json::array())) {
+  const json payload = LoadJsonOrDefault(
+      BuildControlPaths(config).prewarmed_replicas_path, json::object());
+  for (const auto &entry :
+       payload.value("prewarmed_base_urls", json::array())) {
     if (entry.is_string()) {
       base_urls.insert(entry.get<std::string>());
     }
@@ -83,15 +85,13 @@ std::set<std::string> LoadPrewarmedBaseUrlSet(const RuntimeConfig& config) {
   return base_urls;
 }
 
-void SavePrewarmedBaseUrls(
-    const RuntimeConfig& config,
-    const std::vector<std::string>& base_urls) {
-  SaveJsonFile(
-      BuildControlPaths(config).prewarmed_replicas_path,
-      json{{"version", 1}, {"prewarmed_base_urls", base_urls}});
+void SavePrewarmedBaseUrls(const RuntimeConfig &config,
+                           const std::vector<std::string> &base_urls) {
+  SaveJsonFile(BuildControlPaths(config).prewarmed_replicas_path,
+               json{{"version", 1}, {"prewarmed_base_urls", base_urls}});
 }
 
-std::optional<HttpEndpoint> ParseHttpBaseUrl(const std::string& base_url) {
+std::optional<HttpEndpoint> ParseHttpBaseUrl(const std::string &base_url) {
   if (base_url.rfind(std::string(kHttpPrefix), 0) != 0) {
     return std::nullopt;
   }
@@ -119,19 +119,20 @@ std::optional<HttpEndpoint> ParseHttpBaseUrl(const std::string& base_url) {
   }
   try {
     endpoint.port = std::stoi(port_text);
-  } catch (const std::exception&) {
+  } catch (const std::exception &) {
     return std::nullopt;
   }
-  return endpoint.port > 0 ? std::optional<HttpEndpoint>(endpoint) : std::nullopt;
+  return endpoint.port > 0 ? std::optional<HttpEndpoint>(endpoint)
+                           : std::nullopt;
 }
 
-int ConnectTcpHost(const std::string& host, int port) {
+int ConnectTcpHost(const std::string &host, int port) {
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
   hints.ai_protocol = IPPROTO_TCP;
 
-  addrinfo* results = nullptr;
+  addrinfo *results = nullptr;
   const std::string service = std::to_string(port);
   const int rc = getaddrinfo(host.c_str(), service.c_str(), &hints, &results);
   if (rc != 0) {
@@ -139,7 +140,8 @@ int ConnectTcpHost(const std::string& host, int port) {
   }
 
   int fd = -1;
-  for (addrinfo* current = results; current != nullptr; current = current->ai_next) {
+  for (addrinfo *current = results; current != nullptr;
+       current = current->ai_next) {
     fd = socket(current->ai_family, current->ai_socktype, current->ai_protocol);
     if (fd < 0) {
       continue;
@@ -158,8 +160,8 @@ int ConnectTcpHost(const std::string& host, int port) {
   return fd;
 }
 
-bool SendAll(int fd, const std::string& data) {
-  const char* cursor = data.c_str();
+bool SendAll(int fd, const std::string &data) {
+  const char *cursor = data.c_str();
   std::size_t remaining = data.size();
   while (remaining > 0) {
     const ssize_t written = send(fd, cursor, remaining, 0);
@@ -194,11 +196,12 @@ std::optional<std::string> ReceiveAll(int fd) {
   return response;
 }
 
-bool IsHttp200(const std::string& response) {
-  return response.rfind("HTTP/1.1 200", 0) == 0 || response.rfind("HTTP/1.0 200", 0) == 0;
+bool IsHttp200(const std::string &response) {
+  return response.rfind("HTTP/1.1 200", 0) == 0 ||
+         response.rfind("HTTP/1.0 200", 0) == 0;
 }
 
-std::optional<json> ParseJsonBody(const std::string& response) {
+std::optional<json> ParseJsonBody(const std::string &response) {
   const std::size_t body_pos = response.find("\r\n\r\n");
   if (body_pos == std::string::npos) {
     return std::nullopt;
@@ -210,11 +213,10 @@ std::optional<json> ParseJsonBody(const std::string& response) {
   return payload;
 }
 
-std::optional<json> PerformJsonRequest(
-    const std::string& base_url,
-    const std::string& method,
-    const std::string& path,
-    const std::optional<std::string>& body = std::nullopt) {
+std::optional<json>
+PerformJsonRequest(const std::string &base_url, const std::string &method,
+                   const std::string &path,
+                   const std::optional<std::string> &body = std::nullopt) {
   const auto endpoint = ParseHttpBaseUrl(base_url);
   if (!endpoint.has_value()) {
     return std::nullopt;
@@ -224,7 +226,8 @@ std::optional<json> PerformJsonRequest(
     return std::nullopt;
   }
 
-  std::string request = method + " " + path + " HTTP/1.1\r\nHost: " + endpoint->host +
+  std::string request = method + " " + path +
+                        " HTTP/1.1\r\nHost: " + endpoint->host +
                         "\r\nConnection: close\r\n";
   if (body.has_value()) {
     request += "Content-Type: application/json\r\n";
@@ -244,11 +247,13 @@ std::optional<json> PerformJsonRequest(
   return ParseJsonBody(*response);
 }
 
-std::string ResolveModelIdForPrewarm(const RuntimeConfig& config, const std::string& base_url) {
-  if (const auto models_payload = PerformJsonRequest(base_url, "GET", "/v1/models")) {
+std::string ResolveModelIdForPrewarm(const RuntimeConfig &config,
+                                     const std::string &base_url) {
+  if (const auto models_payload =
+          PerformJsonRequest(base_url, "GET", "/v1/models")) {
     const json data = models_payload->value("data", json::array());
     if (data.is_array()) {
-      for (const auto& entry : data) {
+      for (const auto &entry : data) {
         const std::string model_id = JsonString(entry, "id");
         if (!model_id.empty()) {
           return model_id;
@@ -266,7 +271,8 @@ std::string ResolveModelIdForPrewarm(const RuntimeConfig& config, const std::str
   return active_model.value("model_id", std::string{});
 }
 
-bool PrewarmBaseUrl(const RuntimeConfig& config, const std::string& base_url) {
+bool PrewarmBaseUrlImpl(const RuntimeConfig &config,
+                        const std::string &base_url) {
   const std::string model_id = ResolveModelIdForPrewarm(config, base_url);
   if (model_id.empty()) {
     return false;
@@ -275,23 +281,22 @@ bool PrewarmBaseUrl(const RuntimeConfig& config, const std::string& base_url) {
   const json payload = {
       {"model", model_id},
       {"messages",
-       json::array(
-           {{{"role", "user"}, {"content", "Warm up this replica. Reply with ok."}}})},
+       json::array({{{"role", "user"},
+                     {"content", "Warm up this replica. Reply with ok."}}})},
       {"max_tokens", 8},
       {"temperature", 0},
       {"stream", false},
   };
-  const auto response =
-      PerformJsonRequest(base_url, "POST", "/v1/chat/completions", payload.dump());
-  return response.has_value() &&
-         response->contains("choices") &&
-         response->at("choices").is_array() &&
-         !response->at("choices").empty();
+  const auto response = PerformJsonRequest(
+      base_url, "POST", "/v1/chat/completions", payload.dump());
+  return response.has_value() && response->contains("choices") &&
+         response->at("choices").is_array() && !response->at("choices").empty();
 }
 
-}  // namespace
+} // namespace
 
-std::vector<std::string> ObservedReadyReplicaLeaderBaseUrls(const RuntimeConfig& config) {
+std::vector<std::string>
+ObservedReadyReplicaLeaderBaseUrls(const RuntimeConfig &config) {
   const auto topology = replica_support::InspectReplicaTopology(config);
   if (!topology.ready_replica_base_urls.empty()) {
     return topology.ready_replica_base_urls;
@@ -301,12 +306,12 @@ std::vector<std::string> ObservedReadyReplicaLeaderBaseUrls(const RuntimeConfig&
 }
 
 std::vector<std::string> FilterPrewarmedReplicaBaseUrls(
-    const RuntimeConfig& config,
-    const std::vector<std::string>& candidate_base_urls) {
+    const RuntimeConfig &config,
+    const std::vector<std::string> &candidate_base_urls) {
   const std::set<std::string> prewarmed = LoadPrewarmedBaseUrlSet(config);
   std::vector<std::string> filtered;
   filtered.reserve(candidate_base_urls.size());
-  for (const auto& base_url : candidate_base_urls) {
+  for (const auto &base_url : candidate_base_urls) {
     if (prewarmed.count(base_url) > 0) {
       filtered.push_back(base_url);
     }
@@ -314,12 +319,17 @@ std::vector<std::string> FilterPrewarmedReplicaBaseUrls(
   return filtered;
 }
 
-void ResetPrewarmState(const RuntimeConfig& config) {
+bool PrewarmRuntimeBaseUrl(const RuntimeConfig &config,
+                           const std::string &base_url) {
+  return PrewarmBaseUrlImpl(config, base_url);
+}
+
+void ResetPrewarmState(const RuntimeConfig &config) {
   std::error_code error;
   fs::remove(BuildControlPaths(config).prewarmed_replicas_path, error);
 }
 
-PrewarmState PrewarmReadyReplicaLeaders(const RuntimeConfig& config) {
+PrewarmState PrewarmReadyReplicaLeaders(const RuntimeConfig &config) {
   PrewarmState state;
   state.ready_base_urls = ObservedReadyReplicaLeaderBaseUrls(config);
   state.ready_upstreams = static_cast<int>(state.ready_base_urls.size());
@@ -331,8 +341,9 @@ PrewarmState PrewarmReadyReplicaLeaders(const RuntimeConfig& config) {
   std::set<std::string> prewarmed = LoadPrewarmedBaseUrlSet(config);
   std::vector<std::string> updated_base_urls;
   updated_base_urls.reserve(state.ready_base_urls.size());
-  for (const auto& base_url : state.ready_base_urls) {
-    if (prewarmed.count(base_url) == 0 && !PrewarmBaseUrl(config, base_url)) {
+  for (const auto &base_url : state.ready_base_urls) {
+    if (prewarmed.count(base_url) == 0 &&
+        !PrewarmRuntimeBaseUrl(config, base_url)) {
       continue;
     }
     prewarmed.insert(base_url);
@@ -345,4 +356,4 @@ PrewarmState PrewarmReadyReplicaLeaders(const RuntimeConfig& config) {
   return state;
 }
 
-}  // namespace naim::infer::prewarm_support
+} // namespace naim::infer::prewarm_support

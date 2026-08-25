@@ -14,11 +14,14 @@ struct PrewarmState {
   std::vector<std::string> prewarmed_base_urls;
 };
 
-std::vector<std::string> ObservedReadyReplicaLeaderBaseUrls(const RuntimeConfig& config);
+std::vector<std::string>
+ObservedReadyReplicaLeaderBaseUrls(const RuntimeConfig &config);
 std::vector<std::string> FilterPrewarmedReplicaBaseUrls(
-    const RuntimeConfig& config,
-    const std::vector<std::string>& candidate_base_urls);
-void ResetPrewarmState(const RuntimeConfig& config);
-PrewarmState PrewarmReadyReplicaLeaders(const RuntimeConfig& config);
+    const RuntimeConfig &config,
+    const std::vector<std::string> &candidate_base_urls);
+bool PrewarmRuntimeBaseUrl(const RuntimeConfig &config,
+                           const std::string &base_url);
+void ResetPrewarmState(const RuntimeConfig &config);
+PrewarmState PrewarmReadyReplicaLeaders(const RuntimeConfig &config);
 
-}  // namespace naim::infer::prewarm_support
+} // namespace naim::infer::prewarm_support

@@ -23,6 +23,7 @@
 #include <nlohmann/json.hpp>
 
 #include "runtime/infer_control_support.h"
+#include "runtime/infer_prewarm_support.h"
 #include "runtime/local_runtime.h"
 #include "runtime/vllm_launch_argument_builder.h"
 
@@ -113,8 +114,11 @@ int VllmRuntime::Run() {
     throw std::runtime_error("vllm backend requires an active model");
   }
   const std::filesystem::path cache_root = ResolveCacheRoot(config_);
+  const std::filesystem::path flashinfer_workspace_base =
+      ResolveVllmFlashInferWorkspaceBase(config_);
   const std::string model_ref = ResolveModelRef();
   std::filesystem::create_directories(cache_root);
+  std::filesystem::create_directories(flashinfer_workspace_base);
 
   const bool use_turboquant_kv_cache =
       IsVllmTurboQuantKvCacheDtype(config_.kv_cache_dtype);
@@ -122,11 +126,8 @@ int VllmRuntime::Run() {
       !use_turboquant_kv_cache && config_.vllm_fp8_scale_policy != "disabled" &&
       !config_.vllm_fp8_scale_artifact.empty();
   std::vector<std::string> args = VllmLaunchArgumentBuilder{}.Build(
-      config_,
-      model_ref,
-      OptionalString(active_model, "served_model_name"),
-      use_fp8_scale_artifact,
-      use_turboquant_kv_cache);
+      config_, model_ref, OptionalString(active_model, "served_model_name"),
+      use_fp8_scale_artifact, use_turboquant_kv_cache);
 
   const pid_t child = fork();
   if (child < 0) {
@@ -134,6 +135,8 @@ int VllmRuntime::Run() {
   }
   if (child == 0) {
     setenv("XDG_CACHE_HOME", cache_root.string().c_str(), 1);
+    setenv("FLASHINFER_WORKSPACE_BASE",
+           flashinfer_workspace_base.string().c_str(), 1);
     const char *configured_hook_path = std::getenv("NAIM_VLLM_HOOK_PATH");
     const std::string hook_path =
         configured_hook_path != nullptr && configured_hook_path[0] != '\0'
@@ -141,8 +144,7 @@ int VllmRuntime::Run() {
             : "/runtime/infer/vllm";
     const char *existing_python_path = std::getenv("PYTHONPATH");
     const std::string python_path = BuildVllmRuntimePythonPath(
-        hook_path,
-        existing_python_path != nullptr ? existing_python_path : "");
+        hook_path, existing_python_path != nullptr ? existing_python_path : "");
     setenv("PYTHONPATH", python_path.c_str(), 1);
     if (!config_.vllm_tuned_config_folder.empty()) {
       setenv("VLLM_TUNED_CONFIG_FOLDER",
@@ -179,6 +181,12 @@ int VllmRuntime::Run() {
     StopServer();
     throw std::runtime_error("timed out waiting for vLLM on 127.0.0.1:" +
                              std::to_string(config_.llama_port));
+  }
+  const std::string local_base_url =
+      "http://127.0.0.1:" + std::to_string(config_.llama_port);
+  if (!prewarm_support::PrewarmRuntimeBaseUrl(config_, local_base_url)) {
+    StopServer();
+    throw std::runtime_error("failed to prewarm vLLM on " + local_base_url);
   }
 
   LocalRuntime runtime(config_, "vllm", started_at_, nullptr, signal_service_,
