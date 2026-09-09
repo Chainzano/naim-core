@@ -18,6 +18,11 @@ std::string HostdComposeRuntimeSupport::EffectiveComposeSubcommand(
     // turns an app-only rollout into a full model/runtime outage.
     return subcommand + " --remove-orphans";
   }
+  if (subcommand == "down") {
+    // After hostd replacement, the recovered plan can have no services.
+    // Stop all containers owned by this Compose project, including old services.
+    return "down --remove-orphans";
+  }
   return subcommand;
 }
 
