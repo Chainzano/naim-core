@@ -222,7 +222,7 @@ void ExpectRoundTrip(const json& source, const std::string& name) {
       Expect(projected.at("skills").at("image") == source.at("skills").at("image"),
              name + ": skills.image mismatch");
     }
-    if (source.at("skills").contains("env") && projected.at("skills").contains("env")) {
+    if (source.at("skills").contains("env")) {
       Expect(projected.at("skills").at("env") == source.at("skills").at("env"),
              name + ": skills.env mismatch");
     }
@@ -669,7 +669,8 @@ int desired_state_v2_projector_tests() {
                  {"factory_skill_ids", json::array({"skill-alpha", "skill-beta"})},
                  {"node", "skills-hostd"},
                  {"image", "example/skills:dev"},
-                 {"env", {{"SKILLS_CUSTOM_FLAG", "enabled"}}},
+                 {"env", {{"SKILLS_CUSTOM_FLAG", "enabled"},
+                          {"NAIM_CONTROLLER_URL", "http://controller.example.test:19080"}}},
                  {"storage", {{"size_gb", 9}, {"mount_path", "/srv/skills"}}},
              }},
             {"topology",

@@ -277,13 +277,14 @@ void RefreshCachedStatusFromMutationResponse(
 
 }  // namespace
 
-nlohmann::json KnowledgeVaultService::BuildStatus(const std::string& db_path) const {
+nlohmann::json KnowledgeVaultService::BuildStatus(
+    const std::string& db_path, const std::string& service_id) const {
   const KnowledgeVaultServiceRepository repository;
-  const auto record = repository.LoadService(db_path, "kv_default");
+  const auto record = repository.LoadService(db_path, service_id);
   if (!record.has_value()) {
     return nlohmann::json{
-        {"service_id", "kv_default"},
-        {"status", "stopped"},
+        {"service_id", service_id},
+        {"status", service_id == "kv_default" ? "stopped" : "not_found"},
         {"managed_by", "naim-controller"},
         {"runtime_entity", "separate-container"},
     };
