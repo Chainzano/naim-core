@@ -1540,7 +1540,7 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
           92,
           plane_name,
           node_name);
-      apply_plan_support_.StopAndRemoveComposeArtifactIfPresent(
+      apply_plan_support_.StopAndRemoveComposeArtifact(
           artifacts_root,
           plane_name,
           node_name,
@@ -1606,7 +1606,7 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
         92,
         plane_name,
         node_name);
-    apply_plan_support_.StopAndRemoveComposeArtifactIfPresent(
+    apply_plan_support_.StopAndRemoveComposeArtifact(
         artifacts_root,
         plane_name,
         node_name,

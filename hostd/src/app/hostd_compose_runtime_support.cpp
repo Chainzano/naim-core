@@ -31,15 +31,6 @@ std::string HostdComposeRuntimeSupport::PlaneMeshNetworkName(
   return "naim-" + plane_name + "-mesh";
 }
 
-bool HostdComposeRuntimeSupport::ComposeProjectHasContainers(
-    const std::string& compose_file_path) const {
-  const std::string command =
-      command_support_.ResolvedDockerComposeCommand() + " -f " +
-      command_support_.ShellQuote(compose_file_path) + " ps -a --quiet 2>/dev/null";
-  const std::string output = command_support_.RunCommandCapture(command);
-  return output.find_first_not_of(" \t\r\n") != std::string::npos;
-}
-
 void HostdComposeRuntimeSupport::EnsureComposeMeshNetworkAvailable(
     const naim::NodeComposePlan& compose_plan,
     ComposeMode compose_mode) const {
@@ -103,9 +94,6 @@ void HostdComposeRuntimeSupport::RunComposeCommand(
       command_support_.ShellQuote(compose_file_path) + " " + effective_subcommand;
   const int rc = std::system(command.c_str());
   if (rc != 0) {
-    if (subcommand == "down" && !ComposeProjectHasContainers(compose_file_path)) {
-      return;
-    }
     throw std::runtime_error(
         "compose command failed with exit code " + std::to_string(rc) + ": " + command);
   }
