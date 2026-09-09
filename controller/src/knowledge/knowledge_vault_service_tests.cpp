@@ -355,6 +355,31 @@ void TestEnsureServiceReassignsUnavailableStorageToWorker() {
       "failover should supersede the previous Storage apply assignment");
 }
 
+void TestStatusUsesSelectedVault() {
+  const auto db_path = MakeTempDbPath("selected-vault-status");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  naim::controller::KnowledgeVaultServiceRepository repository;
+  auto record = BuildReadyServiceRecord();
+  record.service_id = "kv_company_test";
+  record.endpoint_host = "192.0.2.19";
+  record.lineage_id = "lineage-test";
+  record.head_event_hash = "hash-test";
+  repository.UpsertService(db_path, record);
+  naim::controller::KnowledgeVaultHttpService service;
+  HttpRequest request;
+  request.method = "GET";
+  request.path = "/api/v1/knowledge-vault/status";
+  request.query_params["service_id"] = record.service_id;
+  const auto response = service.HandleRequest(db_path, request);
+  Expect(response.has_value() && response->status_code == 200, "selected vault status failed");
+  const auto body = nlohmann::json::parse(response->body);
+  Expect(body.at("service_id") == record.service_id, "selected vault was replaced by default");
+  request.query_params["service_id"] = "missing";
+  const auto missing = service.HandleRequest(db_path, request);
+  Expect(missing.has_value() && missing->status_code == 404, "unknown vault must return 404");
+}
+
 void TestStatusUsesApplyStateWhileApplyIsPending() {
   const std::string db_path = MakeTempDbPath("pending");
   SeedStorageHost(
@@ -973,6 +998,7 @@ int knowledge_vault_service_tests() {
   TestEnsureServiceIgnoresExpiredStorageHost();
   TestEnsureServiceFallsBackToWorker();
   TestEnsureServiceReassignsUnavailableStorageToWorker();
+  TestStatusUsesSelectedVault();
   TestStatusUsesApplyStateWhileApplyIsPending();
   TestStatusReportsApplyFailureWithoutExtraRequests();
   TestReadyStatusUsesCacheWithoutExtraRequests();
