@@ -56,6 +56,10 @@ int compose_renderer_tests() {
   naim::NodeComposePlan plan;
   plan.plane_name = "plane-a";
   plan.node_name = "local-hostd";
+  const auto empty_yaml = naim::RenderComposeYaml(plan);
+  Expect(empty_yaml.find("services: {}\n") != std::string::npos &&
+             empty_yaml.find("name: naim-plane-a-local-hostd\n") != std::string::npos,
+         "empty stop plans must preserve the project identity and an empty services map");
 
   naim::ComposeService service;
   service.name = "worker-a";

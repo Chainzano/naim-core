@@ -236,7 +236,7 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
   const std::string mesh_network_name = "naim-" + plan.plane_name + "-mesh";
 
   out << "name: naim-" << plan.plane_name << "-" << plan.node_name << "\n";
-  out << "services:\n";
+  out << (plan.services.empty() ? "services: {}\n" : "services:\n");
 
   for (const auto& service : plan.services) {
     out << "  " << service.name << ":\n";
