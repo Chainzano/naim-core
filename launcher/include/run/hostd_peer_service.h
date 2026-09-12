@@ -131,6 +131,10 @@ class HostdPeerService final {
   int peer_port_ = 29999;
   int discovery_port_ = 29998;
   std::string discovery_group_ = "239.255.42.42";
+  std::string bind_address_ = "0.0.0.0";
+  std::string advertised_address_;
+  std::string discovery_mode_ = "udp-multicast";
+  std::vector<std::string> discovery_peers_;
   std::string peer_cluster_id_;
   std::size_t max_discovered_peers_ = 1024;
   std::chrono::seconds peer_idle_ttl_{300};

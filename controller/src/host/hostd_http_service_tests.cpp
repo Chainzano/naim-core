@@ -11,6 +11,7 @@
 #include "host/hostd_http_service.h"
 #include "host/hostd_http_support.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/runtime/runtime_status.h"
 #include "naim/state/sqlite_store.h"
 
 namespace fs = std::filesystem;
@@ -262,10 +263,50 @@ void TestLongPollResponseUsesOriginalSessionToken() {
     "legacy hosts without session-resume capability must receive a fresh sequence space");
 }
 
+void TestObservationUpdatesStoredStorageRoot() {
+  const auto db_path = MakeTempDbPath("storage-root-update");
+  const std::string node = "storage-test";
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = node;
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.session_state = "disconnected";
+  host.transport_mode = "out";
+  host.execution_mode = "mixed";
+  host.public_key_base64 = keys.public_key_base64;
+  host.capabilities_json = json{{"storage_root", "/srv/previous"}}.dump();
+  store.UpsertRegisteredHost(host);
+  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  const auto token = OpenSession(service, db_path, node, keys.private_key_base64, "test");
+  naim::DiskTelemetrySnapshot disks;
+  disks.source = "test";
+  naim::DiskTelemetryRecord disk;
+  disk.node_name = node;
+  disk.disk_name = "storage-root";
+  disk.mount_point = "/srv/current";
+  disk.total_bytes = 1000ULL << 30;
+  disk.free_bytes = 800ULL << 30;
+  disks.items.push_back(disk);
+  const auto response = Send(service, db_path, EncryptedHostRequest(
+      "/api/v1/hostd/observations", node, token, "observations/upsert", 1,
+      json{{"node_name", node}, {"status", "idle"},
+           {"disk_telemetry_json", naim::SerializeDiskTelemetryJson(disks)}}));
+  (void)DecryptResponse(response, node, token, "observations/upsert");
+  const auto updated = store.LoadRegisteredHost(node);
+  Expect(updated.has_value(), "registered host must remain present");
+  Expect(json::parse(updated->capabilities_json).at("storage_root") == "/srv/current",
+         "authenticated inventory must update the persisted storage root for model placement");
+  Expect(updated->derived_role == "storage", "updated inventory must preserve eligibility");
+}
+
 }  // namespace
 
 int hostd_http_service_tests() {
   naim::InitializeCrypto();
+  TestObservationUpdatesStoredStorageRoot();
   TestLongPollResponseUsesOriginalSessionToken();
   std::cout << "ok: long-poll-response-uses-original-session-token\n";
   return 0;

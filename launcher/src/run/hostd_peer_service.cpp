@@ -2,9 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <charconv>
 #include <chrono>
-#include <cctype>
 #include <cstdio>
 #include <ctime>
 #include <fstream>
@@ -13,18 +13,21 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <nlohmann/json.hpp>
 #include <set>
 #include <sstream>
 #include <stdexcept>
-
-#include <nlohmann/json.hpp>
 
 #if !defined(_WIN32)
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#else
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #endif
 
 #include "app/hostd_controller_transport_support.h"
@@ -331,6 +334,42 @@ HostdPeerService::HostdPeerService(HostdRunOptions options)
   discovery_port_ = EnvInt("NAIM_HOSTD_DISCOVERY_PORT", discovery_port_);
   discovery_group_ = EnvString("NAIM_HOSTD_DISCOVERY_GROUP", discovery_group_);
   peer_cluster_id_ = TrimCopy(EnvString("NAIM_HOSTD_PEER_CLUSTER_ID", {}));
+  bind_address_ = EnvString("NAIM_HOSTD_PEER_BIND_ADDRESS", bind_address_);
+  advertised_address_ = EnvString("NAIM_HOSTD_PEER_ADVERTISE_ADDRESS", {});
+  discovery_mode_ = EnvString("NAIM_HOSTD_DISCOVERY_MODE", discovery_mode_);
+  const auto valid_address = [](const std::string& text, bool allow_any) {
+    in_addr address{};
+    const bool parsed = inet_pton(AF_INET, text.c_str(), &address) == 1;
+    const auto host = ntohl(address.s_addr);
+    if (!parsed || (host & 0xf0000000U) == 0xe0000000U ||
+        (!allow_any && host == 0) || host == 0xffffffffU) {
+      throw std::runtime_error("invalid hostd peer IPv4 configuration");
+    }
+  };
+  valid_address(bind_address_, true);
+  if (advertised_address_.empty() && bind_address_ != "0.0.0.0") {
+    advertised_address_ = bind_address_;
+  }
+  if (!advertised_address_.empty()) {
+    valid_address(advertised_address_, false);
+  }
+  if (discovery_mode_ != "udp-multicast" && discovery_mode_ != "udp-unicast" &&
+      discovery_mode_ != "off") {
+    throw std::runtime_error("unsupported hostd peer discovery mode");
+  }
+  std::istringstream peers(EnvString("NAIM_HOSTD_DISCOVERY_PEERS", {}));
+  std::string peer;
+  while (std::getline(peers, peer, ',')) {
+    peer = TrimCopy(peer);
+    valid_address(peer, false);
+    if (discovery_peers_.size() >= 128) {
+      throw std::runtime_error("too many hostd discovery peers");
+    }
+    discovery_peers_.push_back(peer);
+  }
+  if (discovery_mode_ == "udp-unicast" && discovery_peers_.empty()) {
+    throw std::runtime_error("unicast discovery requires configured peers");
+  }
 }
 
 HostdPeerService::~HostdPeerService() {
@@ -342,8 +381,10 @@ void HostdPeerService::Start() {
     return;
   }
   stop_requested_ = false;
-  beacon_thread_ = std::thread([this]() { BeaconLoop(); });
-  listen_thread_ = std::thread([this]() { ListenLoop(); });
+  if (discovery_mode_ != "off") {
+    beacon_thread_ = std::thread([this]() { BeaconLoop(); });
+    listen_thread_ = std::thread([this]() { ListenLoop(); });
+  }
   http_thread_ = std::thread([this]() { HttpLoop(); });
 }
 
@@ -351,23 +392,15 @@ void HostdPeerService::Stop() {
   stop_requested_ = true;
 #if !defined(_WIN32)
   {
-    const int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd >= 0) {
-      sockaddr_in addr{};
-      addr.sin_family = AF_INET;
-      addr.sin_port = htons(static_cast<uint16_t>(peer_port_));
-      inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
-      connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-      close(fd);
-    }
-  }
-  {
     const int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd >= 0) {
       sockaddr_in addr{};
       addr.sin_family = AF_INET;
       addr.sin_port = htons(static_cast<uint16_t>(discovery_port_));
-      inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+      inet_pton(
+          AF_INET,
+          bind_address_ == "0.0.0.0" ? "127.0.0.1" : bind_address_.c_str(),
+          &addr.sin_addr);
       const char wake = '\n';
       sendto(fd, &wake, 1, 0, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
       close(fd);
@@ -438,7 +471,10 @@ std::string HostdPeerService::BestLanAddress() const {
 }
 
 std::string HostdPeerService::BuildAdvertisedEndpoint() const {
-  return "http://" + BestLanAddress() + ":" + std::to_string(peer_port_);
+  return "http://" +
+         (advertised_address_.empty() ? BestLanAddress()
+                                      : advertised_address_) +
+         ":" + std::to_string(peer_port_);
 }
 
 std::string HostdPeerService::PeerClusterId() const {
@@ -509,13 +545,33 @@ void HostdPeerService::BeaconLoop() {
   }
   int ttl = 1;
   setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof(ttl));
+  if (bind_address_ != "0.0.0.0") {
+    sockaddr_in local{};
+    local.sin_family = AF_INET;
+    inet_pton(AF_INET, bind_address_.c_str(), &local.sin_addr);
+    if (bind(fd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) != 0) {
+      close(fd);
+      return;
+    }
+    setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &local.sin_addr,
+               sizeof(local.sin_addr));
+  }
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(static_cast<uint16_t>(discovery_port_));
   inet_pton(AF_INET, discovery_group_.c_str(), &addr.sin_addr);
   while (!stop_requested_) {
     const std::string payload = BuildBeaconPayload();
-    sendto(fd, payload.data(), payload.size(), 0, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    if (discovery_mode_ == "udp-unicast") {
+      for (const auto& peer : discovery_peers_) {
+        inet_pton(AF_INET, peer.c_str(), &addr.sin_addr);
+        sendto(fd, payload.data(), payload.size(), 0,
+               reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+      }
+    } else {
+      sendto(fd, payload.data(), payload.size(), 0,
+             reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    }
     for (int i = 0; i < 5 && !stop_requested_; ++i) {
       std::this_thread::sleep_for(std::chrono::seconds(1));
     }
@@ -539,16 +595,19 @@ void HostdPeerService::ListenLoop() {
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
   sockaddr_in bind_addr{};
   bind_addr.sin_family = AF_INET;
-  bind_addr.sin_addr.s_addr = htonl(INADDR_ANY);
+  inet_pton(AF_INET, bind_address_.c_str(), &bind_addr.sin_addr);
   bind_addr.sin_port = htons(static_cast<uint16_t>(discovery_port_));
   if (bind(fd, reinterpret_cast<sockaddr*>(&bind_addr), sizeof(bind_addr)) != 0) {
     close(fd);
     return;
   }
-  ip_mreq membership{};
-  inet_pton(AF_INET, discovery_group_.c_str(), &membership.imr_multiaddr);
-  membership.imr_interface.s_addr = htonl(INADDR_ANY);
-  setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership, sizeof(membership));
+  if (discovery_mode_ == "udp-multicast") {
+    ip_mreq membership{};
+    inet_pton(AF_INET, discovery_group_.c_str(), &membership.imr_multiaddr);
+    inet_pton(AF_INET, bind_address_.c_str(), &membership.imr_interface);
+    setsockopt(fd, IPPROTO_IP, IP_ADD_MEMBERSHIP, &membership,
+               sizeof(membership));
+  }
 
   std::array<char, 4096> buffer{};
   while (!stop_requested_) {
@@ -571,7 +630,17 @@ void HostdPeerService::ListenLoop() {
         std::string(buffer.data(), static_cast<std::size_t>(count)),
         nullptr,
         false);
-    if (parsed.is_discarded() || parsed.value("service", std::string{}) != "naim-peer-v1") {
+    if (!parsed.is_object()) {
+      continue;
+    }
+    bool invalid = false;
+    for (const auto* field :
+         {"service", "node_name", "peer_endpoint", "cluster_id",
+          "controller_url", "controller_fingerprint"}) {
+      if (parsed.contains(field) && !parsed.at(field).is_string())
+        invalid = true;
+    }
+    if (invalid || parsed.value("service", std::string{}) != "naim-peer-v1") {
       continue;
     }
     const std::string peer_node_name = parsed.value("node_name", std::string{});
@@ -583,9 +652,25 @@ void HostdPeerService::ListenLoop() {
     }
     char remote_text[INET_ADDRSTRLEN] = {};
     inet_ntop(AF_INET, &remote.sin_addr, remote_text, sizeof(remote_text));
+    if (discovery_mode_ == "udp-unicast" &&
+        std::find(discovery_peers_.begin(), discovery_peers_.end(),
+                  remote_text) == discovery_peers_.end()) {
+      continue;
+    }
     PeerRecord peer;
     peer.peer_node_name = peer_node_name;
     peer.peer_endpoint = parsed.value("peer_endpoint", std::string{});
+    if (discovery_mode_ == "udp-unicast") {
+      try {
+        const auto endpoint = ParseHttpUrl(peer.peer_endpoint);
+        if (endpoint.host != remote_text || endpoint.port < 1 ||
+            endpoint.port > 65535) {
+          continue;
+        }
+      } catch (const std::exception&) {
+        continue;
+      }
+    }
     peer.cluster_id = parsed.value("cluster_id", std::string{});
     peer.controller_url = parsed.value("controller_url", std::string{});
     peer.controller_fingerprint = parsed.value("controller_fingerprint", std::string{});
@@ -770,7 +855,7 @@ void HostdPeerService::HttpLoop() {
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
   sockaddr_in addr{};
   addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = htonl(INADDR_ANY);
+  inet_pton(AF_INET, bind_address_.c_str(), &addr.sin_addr);
   addr.sin_port = htons(static_cast<uint16_t>(peer_port_));
   if (bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
       listen(fd, 16) != 0) {
@@ -778,6 +863,8 @@ void HostdPeerService::HttpLoop() {
     return;
   }
   while (!stop_requested_) {
+    pollfd ready{fd, POLLIN, 0};
+    if (poll(&ready, 1, 500) <= 0 || stop_requested_) continue;
     const int client = accept(fd, nullptr, nullptr);
     if (client < 0) {
       continue;
@@ -844,6 +931,9 @@ void HostdPeerService::HandleHttpClient(int client_fd) const {
             {"service", "naim-peer"},
             {"node_name", options_.node_name},
             {"peer_endpoint", BuildAdvertisedEndpoint()},
+            {"network_config_version", 1},
+            {"bind_address", bind_address_},
+            {"discovery_mode", discovery_mode_},
         }.dump();
       } else if (request.method == "POST" && request.path == "/peer/v1/files/manifest") {
         response_body = HandlePeerJsonRequest(

@@ -1,6 +1,7 @@
 FROM ubuntu:26.04
 ARG NAIM_ARTIFACT_OS=linux
 ARG NAIM_ARTIFACT_ARCH=x64
+ARG NAIM_HUGGING_FACE_CLIENT_VERSION=1.26.0
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -12,11 +13,17 @@ RUN apt-get update \
       docker.io \
       e2fsprogs \
       iproute2 \
+      python3-venv \
       tini \
       util-linux \
     && (DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker-compose-v2 \
         || DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker-compose-plugin) \
     && rm -rf /var/lib/apt/lists/*
+
+COPY runtime/common/install-huggingface-client.sh /tmp/install-huggingface-client.sh
+RUN sh /tmp/install-huggingface-client.sh /opt/naim/huggingface "${NAIM_HUGGING_FACE_CLIENT_VERSION}" \
+    && rm /tmp/install-huggingface-client.sh
+ENV NAIM_HF_CLI_PATH=/opt/naim/huggingface/bin/hf
 
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-hostd /runtime/bin/naim-hostd
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-node /runtime/bin/naim-node

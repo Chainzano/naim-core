@@ -103,6 +103,13 @@ HostInventorySummary BuildInventorySummary(
     }
     if (!observation->disk_telemetry_json.empty()) {
       const auto disk = naim::DeserializeDiskTelemetryJson(observation->disk_telemetry_json);
+      // The authenticated current inventory overrides the initial registration path.
+      for (const auto& item : disk.items) {
+        if (item.disk_name == "storage-root" && !item.mount_point.empty()) {
+          summary.storage_root = item.mount_point;
+          break;
+        }
+      }
       for (const auto& item : disk.items) {
         if (item.disk_name == "storage-root" ||
             (!summary.storage_root.empty() && item.mount_point == summary.storage_root)) {
