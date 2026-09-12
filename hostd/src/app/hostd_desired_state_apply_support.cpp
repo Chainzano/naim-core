@@ -1437,12 +1437,6 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
             << (compose_mode == ComposeMode::Exec ? "exec" : "skip") << "\n";
 
   ValidateDesiredNodeStateForCurrentHost(desired_node_state, compose_mode);
-  WriteDesiredStateSnapshot(
-      path_support_,
-      desired_node_state,
-      node_name,
-      storage_root,
-      runtime_root);
 
   auto maybe_publish_progress =
       [&](const std::string& phase,
@@ -1476,6 +1470,22 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
     }
   };
 
+  // A cold start can leave a managed image detached while its mount point is
+  // an empty directory. Mount every desired disk before writing control files.
+  // Otherwise the snapshot itself becomes directory-backed payload and blocks
+  // the managed image from being mounted.
+  disk_runtime_support_.EnsureDesiredDisksReady(
+      backend,
+      desired_node_state,
+      storage_root,
+      runtime_root);
+  WriteDesiredStateSnapshot(
+      path_support_,
+      desired_node_state,
+      node_name,
+      storage_root,
+      runtime_root);
+
   if (execution_plan.operations.empty()) {
     std::cout << "no local changes for node=" << node_name << "\n";
     const HostdFileSupport file_support;
@@ -1486,11 +1496,6 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
         runtime_root,
         "disk runtime verified by hostd");
     if (!desired_node_state.instances.empty()) {
-      disk_runtime_support_.EnsureDesiredDisksReady(
-          backend,
-          desired_node_state,
-          storage_root,
-          runtime_root);
       bootstrap_model_support_.BootstrapPlaneModelIfNeeded(
           desired_node_state,
           node_name,
@@ -1572,11 +1577,6 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
     return;
   }
 
-  disk_runtime_support_.EnsureDesiredDisksReady(
-      backend,
-      desired_node_state,
-      storage_root,
-      runtime_root);
   bootstrap_model_support_.BootstrapPlaneModelIfNeeded(
       desired_node_state,
       node_name,

@@ -149,6 +149,8 @@ int main(int argc, char** argv) {
         {"hostd_controller_transport_support_tests", hostd_controller_transport_support_tests},
         {"host_registry_service_tests", host_registry_service_tests},
         {"hostd_http_service_tests", hostd_http_service_tests},
+        {"hostd_desired_state_apply_support_tests", hostd_desired_state_apply_support_tests},
+        {"hostd_disk_runtime_support_tests", hostd_disk_runtime_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"hostd_training_runtime_command_support_tests", hostd_training_runtime_command_support_tests},
         {"process_runner_tests", process_runner_tests},
