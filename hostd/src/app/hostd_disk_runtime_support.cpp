@@ -254,6 +254,23 @@ void HostdDiskRuntimeSupport::EnsureLoopDeviceNodeExists(
 }
 
 void HostdDiskRuntimeSupport::EnsureNextLoopDeviceNodeExists() const {
+#if defined(__linux__)
+  if (HostCanManageRealDisks()) {
+    // losetup -f can fail when the kernel allocates a loop number that has no
+    // device node in the container's private /dev. Ask the kernel first.
+    const int control = ::open("/dev/loop-control", O_RDWR | O_CLOEXEC);
+    if (control < 0) {
+      throw std::runtime_error("cannot open loop-control to prepare a managed disk");
+    }
+    const int minor = ::ioctl(control, LOOP_CTL_GET_FREE);
+    ::close(control);
+    if (minor < 0) {
+      throw std::runtime_error("cannot obtain a free loop device for a managed disk");
+    }
+    EnsureLoopDeviceNodeExists("/dev/loop" + std::to_string(minor));
+    return;
+  }
+#endif
   const std::string next_device = command_support_.Trim(
       command_support_.RunCommandCapture("/usr/sbin/losetup -f 2>/dev/null || true"));
   if (!next_device.empty()) {
