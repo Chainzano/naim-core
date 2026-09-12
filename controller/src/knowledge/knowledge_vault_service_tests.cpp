@@ -604,6 +604,29 @@ void TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge() {
   Expect(body.value("query", std::string{}) == "what is known", "request body should be preserved");
 }
 
+void TestPlaneScopedStatusUsesSelectedVault() {
+  const auto db_path = MakeTempDbPath("selected-status");
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
+      db_path, BuildServiceRecord());
+  auto desired_state = BuildKnowledgePlaneState();
+  desired_state.knowledge->service_id = "kv_selected";
+  HttpRequest request;
+  request.method = "GET";
+  request.path = "/api/v1/planes/knowledge-plane/knowledge-vault/status";
+  request.query_params["service_id"] = "kv_default";
+  naim::controller::KnowledgeVaultHttpService http{
+      naim::controller::KnowledgeVaultService{}};
+  const auto response = http.HandlePlaneRequest(
+      db_path, request, desired_state, desired_state.plane_name);
+  Expect(response.has_value() && response->status_code == 200,
+         "selected vault status should have a response");
+  const auto body = nlohmann::json::parse(response->body);
+  Expect(body.at("service_id") == "kv_selected" && body.at("status") == "stopped",
+         "plane status must not use the default vault or a caller-selected vault");
+  Expect(CountAssignments(db_path) == 0,
+         "a missing selected vault must not probe another vault");
+}
+
 void TestPlaneScopedGraphRequestDefaultsToSelectedKnowledge() {
   HttpRequest request;
   request.method = "POST";
@@ -982,6 +1005,7 @@ int knowledge_vault_service_tests() {
   TestProxyFailsFastWhenHostdIsStale();
   TestProxyTimeoutSupersedesQueuedAssignment();
   TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge();
+  TestPlaneScopedStatusUsesSelectedVault();
   TestPlaneScopedGraphRequestDefaultsToSelectedKnowledge();
   TestPlaneScopedSearchRequestKeepsExplicitBody();
   TestPlaneScopedMutationRequestsCarryProtectedPlane();

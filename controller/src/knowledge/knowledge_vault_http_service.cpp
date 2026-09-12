@@ -65,7 +65,12 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
   }
   try {
     if (request.path == std::string(kPrefix) + "/status" && request.method == "GET") {
-      return KnowledgeVaultService::BuildJsonResponse(200, service_.BuildStatus(db_path));
+      const auto selected = request.query_params.find("service_id");
+      const auto service_id = selected == request.query_params.end() || selected->second.empty()
+                                  ? std::string("kv_default")
+                                  : selected->second;
+      return KnowledgeVaultService::BuildJsonResponse(
+          200, service_.BuildStatus(db_path, service_id));
     }
     if (request.path == std::string(kPrefix) + "/candidates" && request.method == "GET") {
       return service_.ListCandidates(db_path, request);
