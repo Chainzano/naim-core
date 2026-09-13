@@ -14,7 +14,9 @@
 
 #if !defined(_WIN32)
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -95,7 +97,7 @@ int ReservePort(const int socket_type) {
   return port;
 }
 
-int Connect(const int port) {
+int Connect(const int port, const char* host = "127.0.0.1") {
   const int fd = socket(AF_INET, SOCK_STREAM, 0);
   if (fd < 0) {
     return -1;
@@ -107,11 +109,22 @@ int Connect(const int port) {
   sockaddr_in address{};
   address.sin_family = AF_INET;
   address.sin_port = htons(static_cast<uint16_t>(port));
-  inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
-  if (connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
+  inet_pton(AF_INET, host, &address.sin_addr);
+  const int flags = fcntl(fd, F_GETFL, 0);
+  fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  const int connected =
+      connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+  pollfd ready{fd, POLLOUT, 0};
+  int error = 0;
+  socklen_t error_size = sizeof(error);
+  if ((connected != 0 && errno != EINPROGRESS) ||
+      (connected != 0 && poll(&ready, 1, 500) <= 0) ||
+      getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &error_size) != 0 ||
+      error != 0) {
     close(fd);
     return -1;
   }
+  fcntl(fd, F_SETFL, flags);
   return fd;
 }
 
@@ -179,6 +192,11 @@ void TestPeerResourceBounds() {
   ScopedEnvironment discovery_port_env(
       "NAIM_HOSTD_DISCOVERY_PORT", std::to_string(discovery_port));
   ScopedEnvironment group_env("NAIM_HOSTD_DISCOVERY_GROUP", "239.255.42.61");
+  ScopedEnvironment bind_env("NAIM_HOSTD_PEER_BIND_ADDRESS", "127.0.0.1");
+  ScopedEnvironment advertise_env("NAIM_HOSTD_PEER_ADVERTISE_ADDRESS",
+                                  "127.0.0.1");
+  ScopedEnvironment mode_env("NAIM_HOSTD_DISCOVERY_MODE", "udp-unicast");
+  ScopedEnvironment peers_env("NAIM_HOSTD_DISCOVERY_PEERS", "127.0.0.1");
   ScopedEnvironment connection_env("NAIM_HOSTD_PEER_MAX_CONNECTIONS", "2");
   ScopedEnvironment peer_limit_env("NAIM_HOSTD_PEER_MAX_DISCOVERED_NODES", "3");
   ScopedEnvironment peer_ttl_env("NAIM_HOSTD_PEER_IDLE_TTL_SECONDS", "1");
@@ -195,6 +213,39 @@ void TestPeerResourceBounds() {
   service.Start();
   WaitForListener(peer_port);
   std::this_thread::sleep_for(250ms);
+
+  const int wrong_interface = Connect(peer_port, "127.0.0.2");
+  if (wrong_interface >= 0) close(wrong_interface);
+  Expect(wrong_interface < 0,
+         "peer HTTP must bind only the configured address");
+  const int udp = socket(AF_INET, SOCK_DGRAM, 0);
+  Expect(udp >= 0, "cannot open UDP test socket");
+  sockaddr_in destination{};
+  destination.sin_family = AF_INET;
+  destination.sin_port = htons(static_cast<uint16_t>(discovery_port));
+  inet_pton(AF_INET, "127.0.0.1", &destination.sin_addr);
+  for (const std::string malformed :
+       {"[]", "null", "{\"service\":1}",
+        "{\"service\":\"naim-peer-v1\",\"node_name\":false}"}) {
+    sendto(udp, malformed.data(), malformed.size(), 0,
+           reinterpret_cast<sockaddr*>(&destination), sizeof(destination));
+  }
+  close(udp);
+  std::this_thread::sleep_for(100ms);
+  const int healthy = Connect(peer_port);
+  Expect(healthy >= 0,
+         "peer service must survive malformed UDP discovery fields");
+  SendText(healthy, "GET /peer/v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n");
+  const auto health = ReadResponse(healthy);
+  close(healthy);
+  Expect(health.find(" 200 ") != std::string::npos,
+         "peer health must remain available");
+  const auto health_body = nlohmann::json::parse(health.substr(health.find("\r\n\r\n") + 4));
+  Expect(health_body.at("network_config_version") == 1 &&
+             health_body.at("bind_address") == "127.0.0.1" &&
+             health_body.at("discovery_mode") == "udp-unicast" &&
+             health_body.at("peer_endpoint") == "http://127.0.0.1:" + std::to_string(peer_port),
+         "health must report the applied network contract");
 
   std::vector<int> held_connections;
   for (int index = 0; index < 2; ++index) {
@@ -252,6 +303,24 @@ void TestPeerResourceBounds() {
   service.Stop();
 }
 
+void TestPeerConfiguration() {
+  for (const auto& setting : std::vector<std::pair<std::string, std::string>>{
+           {"NAIM_HOSTD_PEER_BIND_ADDRESS", "not-an-address"},
+           {"NAIM_HOSTD_PEER_ADVERTISE_ADDRESS", "0.0.0.0"},
+           {"NAIM_HOSTD_DISCOVERY_MODE", "unknown"},
+           {"NAIM_HOSTD_DISCOVERY_PEERS", "127.0.0.1,invalid"}}) {
+    ScopedEnvironment value(setting.first, setting.second);
+    bool rejected = false;
+    try {
+      naim::launcher::HostdPeerService service({});
+    } catch (const std::exception&) {
+      rejected = true;
+    }
+    Expect(rejected,
+           "invalid peer configuration must fail before opening sockets");
+  }
+}
+
 #endif
 
 }  // namespace
@@ -259,6 +328,7 @@ void TestPeerResourceBounds() {
 int hostd_peer_service_tests() {
 #if !defined(_WIN32)
   TestPeerResourceBounds();
+  TestPeerConfiguration();
   std::cout << "ok: hostd-peer-resource-bounds\n";
 #else
   std::cout << "ok: hostd-peer-resource-bounds-skipped-on-windows\n";

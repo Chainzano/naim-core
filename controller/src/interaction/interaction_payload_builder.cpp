@@ -91,7 +91,7 @@ std::string BuildInteractionUpstreamBodyPayload(
         *resolution.desired_state.interaction->analysis_system_prompt);
   }
   system_instruction_parts.push_back(
-      ControllerLanguageSupport::BuildLanguageInstruction(
+      ControllerLanguageSupport::BuildLanguageContext(
           resolution.desired_state,
           preferred_language));
   if (policy.require_completion_marker) {
@@ -174,6 +174,7 @@ std::string BuildInteractionUpstreamBodyPayload(
   // validation below remains the final contract boundary.
   payload.erase("session_id");
   payload.erase("skill_ids");
+  payload.erase("knowledge_scope_id");
   payload.erase("__naim_policy_user_message");
   payload.erase(PlaneSkillsService::kSystemInstructionPayloadKey);
   payload.erase(PlaneSkillsService::kAppliedSkillsPayloadKey);

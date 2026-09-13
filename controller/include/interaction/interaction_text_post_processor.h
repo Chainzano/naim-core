@@ -1,7 +1,6 @@
 #pragma once
 
 #include <string>
-#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -11,8 +10,6 @@ namespace naim::controller {
 
 class InteractionTextPostProcessor {
  public:
-  bool StartsWithReasoningPreamble(const std::string& text) const;
-
   std::string SanitizeInteractionText(std::string text) const;
 
   std::string Utf8SafeSuffix(
@@ -37,10 +34,7 @@ class InteractionTextPostProcessor {
   bool IsUtf8ContinuationByte(unsigned char value) const;
   std::size_t Utf8SequenceLength(unsigned char lead) const;
   std::size_t ValidUtf8PrefixLength(const std::string& value) const;
-  std::string TrimCopy(const std::string& value) const;
-  std::string LowercaseCopy(const std::string& value) const;
-  std::string RemoveThinkBlocks(std::string value) const;
-  std::vector<std::string> SplitParagraphs(const std::string& value) const;
+
 };
 
 }  // namespace naim::controller

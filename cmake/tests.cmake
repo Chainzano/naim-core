@@ -22,6 +22,9 @@ if (NAIM_ENABLE_TESTS)
     common/src/planning/compose_renderer_tests.cpp
     common/src/state/worker_group_topology_tests.cpp
     runtime/infer/src/runtime/infer_readiness_policy_tests.cpp
+    runtime/infer/src/runtime/infer_prewarm_profile.cpp
+    runtime/infer/src/runtime/infer_prewarm_profile_tests.cpp
+    controller/src/app/controller_language_support_tests.cpp
     runtime/infer/src/runtime/vllm_launch_argument_builder.cpp
 
     # runtime/knowledge

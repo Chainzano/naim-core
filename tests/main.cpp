@@ -93,6 +93,8 @@ int interaction_runtime_server_tests();
 int hostd_disk_runtime_support_tests();
 int worker_group_topology_tests();
 int infer_readiness_policy_tests();
+int infer_prewarm_profile_tests();
+int controller_language_support_tests();
 int knowledge_store_tests();
 int bounded_http_socket_tests();
 
@@ -140,6 +142,11 @@ int main(int argc, char** argv) {
   try {
     const ScopedTestTemporaryRoot temporary_root;
     const std::map<std::string, int (*)()> named_tests = {
+        {"interaction_text_post_processor_tests", interaction_text_post_processor_tests},
+        {"interaction_http_support_tests", interaction_http_support_tests},
+        {"infer_prewarm_profile_tests", infer_prewarm_profile_tests},
+        {"controller_language_support_tests", controller_language_support_tests},
+        {"infer_readiness_policy_tests", infer_readiness_policy_tests},
         {"auth_http_service_tests", auth_http_service_tests},
         {"controller_listener_policy_tests", controller_listener_policy_tests},
         {"knowledge_vault_service_tests", knowledge_vault_service_tests},
@@ -147,6 +154,10 @@ int main(int argc, char** argv) {
         {"training_service_tests", training_service_tests},
         {"browsing_server_tests", browsing_server_tests},
         {"hostd_controller_transport_support_tests", hostd_controller_transport_support_tests},
+        {"host_registry_service_tests", host_registry_service_tests},
+        {"hostd_http_service_tests", hostd_http_service_tests},
+        {"hostd_desired_state_apply_support_tests", hostd_desired_state_apply_support_tests},
+        {"hostd_disk_runtime_support_tests", hostd_disk_runtime_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"hostd_training_runtime_command_support_tests", hostd_training_runtime_command_support_tests},
         {"process_runner_tests", process_runner_tests},
@@ -249,6 +260,8 @@ int main(int argc, char** argv) {
     hostd_disk_runtime_support_tests();
     worker_group_topology_tests();
     infer_readiness_policy_tests();
+    infer_prewarm_profile_tests();
+    controller_language_support_tests();
 
   } catch (const std::exception& e) {
     std::cerr << "THE TESTs IS FAILED" << std::endl;

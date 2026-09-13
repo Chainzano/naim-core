@@ -545,9 +545,22 @@ void TestStartManagedReleaseRollout() {
   Expect(found_knowledge_assignment, "expected knowledge-vault-apply assignment");
 }
 
+void TestCurrentStorageRootOverridesRegistration() {
+  const auto db_path = MakeTempDbPath("storage-root-change");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  SeedHost(store, "storage-test", "/srv/previous");
+  SeedObservation(store, "storage-test", "/srv/current", 0, 64ULL << 30, 1000ULL << 30, 800ULL << 30);
+  const naim::controller::HostRegistryService service(db_path, TestEventSink());
+  const auto payload = service.BuildPayload("storage-test");
+  Expect(payload.at("items").at(0).at("capacity_summary").at("storage_root") == "/srv/current",
+         "current storage inventory must override the registration root");
+}
+
 }  // namespace
 
 int host_registry_service_tests() {
+  TestCurrentStorageRootOverridesRegistration();
   TestDerivesStorageRole();
   TestDerivesWorkerRole();
   TestDerivesWorkerRoleWhenGpuMemoryMetricsUnavailable();

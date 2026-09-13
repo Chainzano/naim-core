@@ -1,6 +1,7 @@
 #include "interaction/interaction_request_payload_support.h"
 
 #include <cctype>
+#include <stdexcept>
 
 namespace naim::controller {
 
@@ -37,6 +38,23 @@ std::string InteractionRequestPayloadSupport::CanonicalResponseMode(
     }
   }
   return normalized;
+}
+
+nlohmann::json InteractionRequestPayloadSupport::ApplyKnowledgeScope(
+    const nlohmann::json& payload, nlohmann::json request) const {
+  if (!payload.contains("knowledge_scope_id")) {
+    return request;
+  }
+  const auto& scope = payload.at("knowledge_scope_id");
+  if (!scope.is_string() || scope.get_ref<const std::string&>().empty() ||
+      scope.get_ref<const std::string&>().size() > 200 ||
+      scope.get_ref<const std::string&>().find_first_not_of(
+          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != std::string::npos) {
+    throw std::invalid_argument("knowledge_scope_id must be a nonempty scope identifier");
+  }
+  request["scope_id"] = scope;
+  request["include_graph"] = false;
+  return request;
 }
 
 }  // namespace naim::controller

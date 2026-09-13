@@ -1,6 +1,7 @@
 FROM ubuntu:26.04
 ARG NAIM_ARTIFACT_OS=linux
 ARG NAIM_ARTIFACT_ARCH=x64
+ARG NAIM_HUGGING_FACE_CLIENT_VERSION=1.26.0
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -11,8 +12,14 @@ RUN apt-get update \
       curl \
       libssl3t64 \
       openssh-client \
+      python3-venv \
       tini \
     && rm -rf /var/lib/apt/lists/*
+
+COPY runtime/common/install-huggingface-client.sh /tmp/install-huggingface-client.sh
+RUN sh /tmp/install-huggingface-client.sh /opt/naim/huggingface "${NAIM_HUGGING_FACE_CLIENT_VERSION}" \
+    && rm /tmp/install-huggingface-client.sh
+ENV NAIM_HF_CLI_PATH=/opt/naim/huggingface/bin/hf
 
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-controller /runtime/bin/naim-controller
 
