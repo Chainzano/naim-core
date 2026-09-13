@@ -18,21 +18,17 @@ std::string HostdComposeRuntimeSupport::EffectiveComposeSubcommand(
     // turns an app-only rollout into a full model/runtime outage.
     return subcommand + " --remove-orphans";
   }
+  if (subcommand == "down") {
+    // After hostd replacement, the recovered plan can have no services.
+    // Stop all containers owned by this Compose project, including old services.
+    return "down --remove-orphans";
+  }
   return subcommand;
 }
 
 std::string HostdComposeRuntimeSupport::PlaneMeshNetworkName(
     const std::string& plane_name) const {
   return "naim-" + plane_name + "-mesh";
-}
-
-bool HostdComposeRuntimeSupport::ComposeProjectHasContainers(
-    const std::string& compose_file_path) const {
-  const std::string command =
-      command_support_.ResolvedDockerComposeCommand() + " -f " +
-      command_support_.ShellQuote(compose_file_path) + " ps -a --quiet 2>/dev/null";
-  const std::string output = command_support_.RunCommandCapture(command);
-  return output.find_first_not_of(" \t\r\n") != std::string::npos;
 }
 
 void HostdComposeRuntimeSupport::EnsureComposeMeshNetworkAvailable(
@@ -98,9 +94,6 @@ void HostdComposeRuntimeSupport::RunComposeCommand(
       command_support_.ShellQuote(compose_file_path) + " " + effective_subcommand;
   const int rc = std::system(command.c_str());
   if (rc != 0) {
-    if (subcommand == "down" && !ComposeProjectHasContainers(compose_file_path)) {
-      return;
-    }
     throw std::runtime_error(
         "compose command failed with exit code " + std::to_string(rc) + ": " + command);
   }

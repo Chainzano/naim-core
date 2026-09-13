@@ -66,11 +66,10 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
   try {
     if (request.path == std::string(kPrefix) + "/status" && request.method == "GET") {
       const auto selected = request.query_params.find("service_id");
-      const auto service_id = selected == request.query_params.end() || selected->second.empty()
-                                  ? std::string("kv_default")
-                                  : selected->second;
+      const auto status = service_.BuildStatus(
+          db_path, selected == request.query_params.end() ? "kv_default" : selected->second);
       return KnowledgeVaultService::BuildJsonResponse(
-          200, service_.BuildStatus(db_path, service_id));
+          status.value("status", "") == "not_found" ? 404 : 200, status);
     }
     if (request.path == std::string(kPrefix) + "/candidates" && request.method == "GET") {
       return service_.ListCandidates(db_path, request);

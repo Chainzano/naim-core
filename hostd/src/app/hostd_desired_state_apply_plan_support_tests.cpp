@@ -135,6 +135,13 @@ int hostd_desired_state_apply_plan_support_tests() {
       std::find(phases.begin(), phases.end(), "starting-runtime") != phases.end(),
       "ApplyNodePlan should publish startup progress");
 
+    fs::remove(execution_plan.compose_file_path);
+    Expect(support.StopAndRemoveComposeArtifact(
+               artifacts_root.string(), node_state.plane_name, "node-a",
+               naim::hostd::ComposeMode::Skip),
+           "lost compose artifact must be reconstructed for a stop operation");
+    Expect(!fs::exists(execution_plan.compose_file_path),
+           "reconstructed stop artifact must be removed after the operation");
     fs::remove_all(temp_root, cleanup_error);
   }
 

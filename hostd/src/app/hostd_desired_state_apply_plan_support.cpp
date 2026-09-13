@@ -194,7 +194,9 @@ void HostdDesiredStateApplyPlanSupport::ApplyNodePlan(
             compose_mode == ComposeMode::Exec ? "applied" : "skipped");
         break;
       case naim::HostOperationKind::ComposeDown:
-        compose_runtime_support_.RunComposeCommand(operation.target, "down", compose_mode);
+        StopAndRemoveComposeArtifact(
+            std::filesystem::path(operation.target).parent_path().parent_path().parent_path().string(),
+            plan.plane_name, plan.node_name, compose_mode);
         PrintOperationApplied(
             operation,
             compose_mode == ComposeMode::Exec ? "applied" : "skipped");
@@ -242,7 +244,7 @@ std::size_t HostdDesiredStateApplyPlanSupport::ExpectedRuntimeStatusCountForComp
   return count;
 }
 
-bool HostdDesiredStateApplyPlanSupport::StopAndRemoveComposeArtifactIfPresent(
+bool HostdDesiredStateApplyPlanSupport::StopAndRemoveComposeArtifact(
     const std::string& artifacts_root,
     const std::string& plane_name,
     const std::string& node_name,
@@ -251,7 +253,10 @@ bool HostdDesiredStateApplyPlanSupport::StopAndRemoveComposeArtifactIfPresent(
       std::filesystem::path(artifacts_root) / plane_name / node_name /
       "docker-compose.yml";
   if (!std::filesystem::exists(compose_file_path)) {
-    return false;
+    naim::NodeComposePlan stopped_plan;
+    stopped_plan.plane_name = plane_name;
+    stopped_plan.node_name = node_name;
+    file_support_.WriteTextFile(compose_file_path.string(), naim::RenderComposeYaml(stopped_plan));
   }
   compose_runtime_support_.RunComposeCommand(
       compose_file_path.string(),
