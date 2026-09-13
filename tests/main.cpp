@@ -93,6 +93,7 @@ int interaction_runtime_server_tests();
 int hostd_disk_runtime_support_tests();
 int worker_group_topology_tests();
 int infer_readiness_policy_tests();
+int infer_prewarm_profile_tests();
 int knowledge_store_tests();
 int bounded_http_socket_tests();
 
@@ -253,6 +254,7 @@ int main(int argc, char** argv) {
     hostd_disk_runtime_support_tests();
     worker_group_topology_tests();
     infer_readiness_policy_tests();
+    infer_prewarm_profile_tests();
 
   } catch (const std::exception& e) {
     std::cerr << "THE TESTs IS FAILED" << std::endl;

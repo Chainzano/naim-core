@@ -165,9 +165,6 @@ InteractionHttpExecutorFactory::MakeStreamSegmentExecutor() const {
             response.headers,
         };
       },
-      [](const std::string& text) {
-        return InteractionTextPostProcessor{}.StartsWithReasoningPreamble(text);
-      },
       [](std::string text) {
         return InteractionTextPostProcessor{}.SanitizeInteractionText(
             std::move(text));

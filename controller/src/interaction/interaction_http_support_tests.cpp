@@ -238,7 +238,6 @@ void TestStreamSegmentMergesToolCallDeltas() {
       [](const auto&, const auto&, const auto&, const auto&) {
         return naim::controller::InteractionUpstreamResponse{500, "", {}};
       },
-      [](const std::string&) { return false; },
       [&](std::string text) { return text_processor.SanitizeInteractionText(std::move(text)); },
       [&](const auto& payload) { return parser.ExtractInteractionUsage(payload); },
       [&](const auto& payload) { return text_processor.ExtractInteractionText(payload); },

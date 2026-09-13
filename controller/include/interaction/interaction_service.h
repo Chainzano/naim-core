@@ -304,8 +304,6 @@ class InteractionStreamSegmentExecutor {
       const ControllerEndpointTarget&,
       const std::string&,
       const std::string&)>;
-  using StartsWithReasoningPreambleFn =
-      std::function<bool(const std::string&)>;
   using SanitizeInteractionTextFn =
       std::function<std::string(std::string)>;
   using ExtractInteractionUsageFn =
@@ -323,7 +321,6 @@ class InteractionStreamSegmentExecutor {
       BuildInteractionUpstreamBodyFn build_interaction_upstream_body,
       OpenStreamingRequestFn open_streaming_request,
       SendFallbackRequestFn send_fallback_request,
-      StartsWithReasoningPreambleFn starts_with_reasoning_preamble,
       SanitizeInteractionTextFn sanitize_interaction_text,
       ExtractInteractionUsageFn extract_interaction_usage,
       ExtractInteractionTextFn extract_interaction_text,
@@ -344,7 +341,6 @@ class InteractionStreamSegmentExecutor {
   BuildInteractionUpstreamBodyFn build_interaction_upstream_body_;
   OpenStreamingRequestFn open_streaming_request_;
   SendFallbackRequestFn send_fallback_request_;
-  StartsWithReasoningPreambleFn starts_with_reasoning_preamble_;
   SanitizeInteractionTextFn sanitize_interaction_text_;
   ExtractInteractionUsageFn extract_interaction_usage_;
   ExtractInteractionTextFn extract_interaction_text_;

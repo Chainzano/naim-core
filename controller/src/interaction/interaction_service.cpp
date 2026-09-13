@@ -1896,7 +1896,6 @@ InteractionStreamSegmentExecutor::InteractionStreamSegmentExecutor(
     BuildInteractionUpstreamBodyFn build_interaction_upstream_body,
     OpenStreamingRequestFn open_streaming_request,
     SendFallbackRequestFn send_fallback_request,
-    StartsWithReasoningPreambleFn starts_with_reasoning_preamble,
     SanitizeInteractionTextFn sanitize_interaction_text,
     ExtractInteractionUsageFn extract_interaction_usage,
     ExtractInteractionTextFn extract_interaction_text,
@@ -1905,8 +1904,6 @@ InteractionStreamSegmentExecutor::InteractionStreamSegmentExecutor(
           std::move(build_interaction_upstream_body)),
       open_streaming_request_(std::move(open_streaming_request)),
       send_fallback_request_(std::move(send_fallback_request)),
-      starts_with_reasoning_preamble_(
-          std::move(starts_with_reasoning_preamble)),
       sanitize_interaction_text_(std::move(sanitize_interaction_text)),
       extract_interaction_usage_(std::move(extract_interaction_usage)),
       extract_interaction_text_(std::move(extract_interaction_text)),
@@ -2171,23 +2168,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
 
       const auto emit_openai_stream_progress =
           [&](const std::string& model_name, bool final_flush) {
-            std::string visible_text;
-            const std::size_t think_close =
-                openai_stream_raw_text.rfind("</think>");
-            if (think_close != std::string::npos) {
-              visible_text = openai_stream_raw_text.substr(
-                  think_close + std::string("</think>").size());
-            } else {
-              const std::string trimmed =
-                  runtime_text_support.TrimCopy(openai_stream_raw_text);
-              if (!final_flush &&
-                  (openai_stream_raw_text.find("<think>") !=
-                       std::string::npos ||
-                   starts_with_reasoning_preamble_(trimmed))) {
-                return;
-              }
-              visible_text = openai_stream_raw_text;
-            }
+            std::string visible_text = openai_stream_raw_text;
             if (!request_context.structured_output_json) {
               bool marker_seen = false;
               visible_text = text_post_processor.RemoveCompletionMarkers(

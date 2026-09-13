@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <iostream>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -22,6 +24,7 @@
 #include <nlohmann/json.hpp>
 
 #include "runtime/infer_control_support.h"
+#include "runtime/infer_prewarm_profile.h"
 #include "runtime/infer_replica_support.h"
 
 namespace naim::infer::prewarm_support {
@@ -278,19 +281,32 @@ bool PrewarmBaseUrlImpl(const RuntimeConfig &config,
     return false;
   }
 
-  const json payload = {
-      {"model", model_id},
-      {"messages",
-       json::array({{{"role", "user"},
-                     {"content", "Warm up this replica. Reply with ok."}}})},
-      {"max_tokens", 8},
-      {"temperature", 0},
-      {"stream", false},
-  };
-  const auto response = PerformJsonRequest(
-      base_url, "POST", "/v1/chat/completions", payload.dump());
-  return response.has_value() && response->contains("choices") &&
-         response->at("choices").is_array() && !response->at("choices").empty();
+  try {
+    const char* configured_path = std::getenv("NAIM_INFER_PREWARM_PROFILE");
+    const fs::path profile_path = configured_path && *configured_path
+        ? configured_path : "/runtime/infer/prewarm.json";
+    std::ifstream input(profile_path);
+    if (!input)
+      throw std::runtime_error("inference prewarm profile is unavailable");
+    const auto requests = BuildPrewarmRequests(json::parse(input), model_id);
+    std::size_t index = 0;
+    for (const auto& request : requests) {
+      const auto started = std::chrono::steady_clock::now();
+      const auto response = PerformJsonRequest(base_url, "POST",
+          request.at("path").get<std::string>(), request.at("body").dump());
+      const bool ok = response && IsSuccessfulPrewarmResponse(*response);
+      const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - started).count();
+      std::cerr << "[prewarm] case=" << ++index << " elapsed_ms=" << elapsed
+                << " success=" << ok << '\n';
+      if (!ok)
+        return false;
+    }
+    return true;
+  } catch (const std::exception&) {
+    std::cerr << "[prewarm] invalid profile or response; readiness withheld\n";
+    return false;
+  }
 }
 
 } // namespace
