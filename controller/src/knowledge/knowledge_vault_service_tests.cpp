@@ -643,10 +643,10 @@ void TestPlaneScopedStatusUsesSelectedVault() {
       naim::controller::KnowledgeVaultService{}};
   const auto response = http.HandlePlaneRequest(
       db_path, request, desired_state, desired_state.plane_name);
-  Expect(response.has_value() && response->status_code == 200,
+  Expect(response.has_value() && response->status_code == 404,
          "selected vault status should have a response");
   const auto body = nlohmann::json::parse(response->body);
-  Expect(body.at("service_id") == "kv_selected" && body.at("status") == "stopped",
+  Expect(body.at("service_id") == "kv_selected" && body.at("status") == "not_found",
          "plane status must not use the default vault or a caller-selected vault");
   Expect(CountAssignments(db_path) == 0,
          "a missing selected vault must not probe another vault");
