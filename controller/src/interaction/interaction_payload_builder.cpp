@@ -174,6 +174,7 @@ std::string BuildInteractionUpstreamBodyPayload(
   // validation below remains the final contract boundary.
   payload.erase("session_id");
   payload.erase("skill_ids");
+  payload.erase("knowledge_scope_id");
   payload.erase("__naim_policy_user_message");
   payload.erase(PlaneSkillsService::kSystemInstructionPayloadKey);
   payload.erase(PlaneSkillsService::kAppliedSkillsPayloadKey);

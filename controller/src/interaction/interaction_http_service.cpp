@@ -1,3 +1,4 @@
+#include "interaction/interaction_request_payload_support.h"
 #include "interaction/interaction_http_service.h"
 
 #include <chrono>
@@ -15,6 +16,7 @@
 using nlohmann::json;
 using naim::controller::InteractionConversationService;
 using naim::controller::InteractionRequestContext;
+using naim::controller::InteractionRequestPayloadSupport;
 using naim::controller::PlaneInteractionResolution;
 using naim::controller::ResolvedInteractionPolicy;
 
@@ -153,6 +155,12 @@ InteractionHttpService::ResolveRequestKnowledge(
       {"max_graph_depth", knowledge.context_policy.max_graph_depth},
       {"selected_knowledge_ids", knowledge.selected_knowledge_ids},
   };
+  try {
+    body = InteractionRequestPayloadSupport{}.ApplyKnowledgeScope(
+        request_context->payload, std::move(body));
+  } catch (const std::invalid_argument& error) {
+    return naim::controller::InteractionValidationError{"invalid_knowledge_scope", error.what()};
+  }
   HttpRequest proxy_request;
   proxy_request.method = "POST";
   proxy_request.path = "/api/v1/knowledge-vault/context";

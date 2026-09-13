@@ -53,5 +53,18 @@ int interaction_request_payload_support_tests() {
   TestLastUserMessage();
   TestRawPolicyUserMessage();
   TestCanonicalResponseMode();
+  const naim::controller::InteractionRequestPayloadSupport support;
+  const nlohmann::json request={{"plane_id","company"},{"query","balance"},{"include_graph",true}};
+  Expect(support.ApplyKnowledgeScope(nlohmann::json::object(),request)==request,"unscoped callers retain plane context policy");
+  auto scoped=support.ApplyKnowledgeScope({{"knowledge_scope_id","casi.company.test.work"}},request);
+  Expect(scoped["scope_id"]=="casi.company.test.work" && scoped["include_graph"]==false && scoped["query"]=="balance",
+      "scope must reach the vault without cross-scope graph metadata");
+  for(const auto& invalid:nlohmann::json::array({"", "../management", "*", 42, nullptr, nlohmann::json::array({"x"})})) {
+    bool rejected=false;
+    try { support.ApplyKnowledgeScope({{"knowledge_scope_id",invalid}},request); }
+    catch(const std::invalid_argument&) {rejected=true;}
+    Expect(rejected,"invalid knowledge scope must not become unrestricted retrieval");
+  }
+  std::cout<<"ok: interaction-knowledge-scope-boundary\n";
   return 0;
 }
