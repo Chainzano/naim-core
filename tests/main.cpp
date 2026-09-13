@@ -94,6 +94,7 @@ int hostd_disk_runtime_support_tests();
 int worker_group_topology_tests();
 int infer_readiness_policy_tests();
 int infer_prewarm_profile_tests();
+int controller_language_support_tests();
 int knowledge_store_tests();
 int bounded_http_socket_tests();
 
@@ -144,6 +145,7 @@ int main(int argc, char** argv) {
         {"interaction_text_post_processor_tests", interaction_text_post_processor_tests},
         {"interaction_http_support_tests", interaction_http_support_tests},
         {"infer_prewarm_profile_tests", infer_prewarm_profile_tests},
+        {"controller_language_support_tests", controller_language_support_tests},
         {"infer_readiness_policy_tests", infer_readiness_policy_tests},
         {"auth_http_service_tests", auth_http_service_tests},
         {"controller_listener_policy_tests", controller_listener_policy_tests},
@@ -259,6 +261,7 @@ int main(int argc, char** argv) {
     worker_group_topology_tests();
     infer_readiness_policy_tests();
     infer_prewarm_profile_tests();
+    controller_language_support_tests();
 
   } catch (const std::exception& e) {
     std::cerr << "THE TESTs IS FAILED" << std::endl;

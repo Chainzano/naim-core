@@ -91,7 +91,7 @@ std::string BuildInteractionUpstreamBodyPayload(
         *resolution.desired_state.interaction->analysis_system_prompt);
   }
   system_instruction_parts.push_back(
-      ControllerLanguageSupport::BuildLanguageInstruction(
+      ControllerLanguageSupport::BuildLanguageContext(
           resolution.desired_state,
           preferred_language));
   if (policy.require_completion_marker) {

@@ -24,6 +24,7 @@ if (NAIM_ENABLE_TESTS)
     runtime/infer/src/runtime/infer_readiness_policy_tests.cpp
     runtime/infer/src/runtime/infer_prewarm_profile.cpp
     runtime/infer/src/runtime/infer_prewarm_profile_tests.cpp
+    controller/src/app/controller_language_support_tests.cpp
     runtime/infer/src/runtime/vllm_launch_argument_builder.cpp
 
     # runtime/knowledge
