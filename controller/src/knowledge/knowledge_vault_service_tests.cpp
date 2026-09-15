@@ -629,6 +629,36 @@ void TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge() {
   Expect(body.value("query", std::string{}) == "what is known", "request body should be preserved");
 }
 
+void TestMaintenanceSkipsMissingDefaultWithoutSelectingPlaneVault() {
+  const auto db_path = MakeTempDbPath("maintenance-without-default");
+  auto record = BuildServiceRecord();
+  record.service_id = "kv_company";
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(db_path, record);
+  const naim::controller::KnowledgeVaultService service;
+  for (const auto& response : {service.RecalculationUsageIndexs(db_path),
+                               service.CleanUnusageData(db_path)}) {
+    Expect(response.status_code == 200, "optional default vault must not fail maintenance");
+    Expect(nlohmann::json::parse(response.body).at("status") == "skipped",
+           "maintenance must explicitly report that no default vault is configured");
+  }
+  Expect(CountAssignments(db_path) == 0, "maintenance must not clean a plane vault implicitly");
+}
+
+void TestMaintenanceReportsUnavailableConfiguredDefault() {
+  const auto db_path = MakeTempDbPath("maintenance-stale-default");
+  SeedStorageHost(db_path, "store01", "10.0.0.12", "/srv/naim-storage", false);
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
+      db_path, BuildReadyServiceRecord());
+  const naim::controller::KnowledgeVaultService service;
+  for (const auto& response : {service.RecalculationUsageIndexs(db_path),
+                               service.CleanUnusageData(db_path)}) {
+    Expect(response.status_code == 503, "configured unavailable vault must remain an error");
+    Expect(nlohmann::json::parse(response.body).at("code") == "knowledge_vault_hostd_unavailable",
+           "maintenance must preserve the unavailable host diagnostic");
+  }
+  Expect(CountAssignments(db_path) == 0, "stale host must not receive maintenance assignments");
+}
+
 void TestPlaneScopedStatusUsesSelectedVault() {
   const auto db_path = MakeTempDbPath("selected-status");
   naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
@@ -1031,6 +1061,8 @@ int knowledge_vault_service_tests() {
   TestProxyFailsFastWhenHostdIsStale();
   TestProxyTimeoutSupersedesQueuedAssignment();
   TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge();
+  TestMaintenanceSkipsMissingDefaultWithoutSelectingPlaneVault();
+  TestMaintenanceReportsUnavailableConfiguredDefault();
   TestPlaneScopedStatusUsesSelectedVault();
   TestPlaneScopedGraphRequestDefaultsToSelectedKnowledge();
   TestPlaneScopedSearchRequestKeepsExplicitBody();
