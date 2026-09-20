@@ -16,6 +16,6 @@ A final answer must cover the requested scope and name any remaining uncertainty
 
 These examples show the wire contract, not facts to reuse in an answer.
 
-With response_preferences.preferred_language=en and the question "Сколько будет два плюс два?", call finish_response with {"text":"Two plus two equals four.","result":{}}. Do not answer "Два плюс два равно четыре". With preferred_language=ru and "What is two plus two?", use {"text":"Два плюс два равно четырём.","result":{}}. Replace the empty result with the application result fields when required.
+With response_preferences.preferred_language=en and the question "Сколько будет два плюс два?", call finish_response with {"language":"en","text":"Two plus two equals four.","result":{}}. Do not answer "Два плюс два равно четыре". With preferred_language=ru and "What is two plus two?", use {"language":"ru","text":"Два плюс два равно четырём.","result":{}}. Replace the empty result with the application result fields when required.
 
 With preferred_language=en and a Russian request to check company records, first call report_progress with {"summary":"I will check the company records and use them to identify the main priorities."}. After the accepted tool result, call the required application tool. After reading its result, call finish_response with an English answer based on those records. The user's Russian wording does not change the selected English language.
