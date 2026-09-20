@@ -31,6 +31,8 @@ int interaction_public_response_tests() {
         [&](const Json &payload, int round, const auto &send) {
           ++rounds;
           Check(payload.at("tools").size() == 2, "plane must own public tools");
+          Check(payload.at("tool_choice") == "required",
+                "public protocol must require a structured tool response");
           const auto name =
               progress && round == 0 ? "report_progress" : "finish_response";
           const auto args =

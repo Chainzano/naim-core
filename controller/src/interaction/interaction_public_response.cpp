@@ -202,7 +202,8 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
     tools.push_back(Function("report_progress", ProgressSchema()));
   payload["tools"] = tools;
   payload["parallel_tool_calls"] = false;
-  payload["tool_choice"] = "auto";
+  // Every public-v1 turn must use a schema-checked response or application tool.
+  payload["tool_choice"] = "required";
   std::uint64_t seq = 0;
   const auto started = Clock::now();
   auto emit = [&](const std::string &name, Json value) {
