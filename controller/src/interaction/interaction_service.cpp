@@ -2658,9 +2658,10 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
       ready_replica_groups = expected_replica_groups > 0 ? 1 : 0;
     }
   }
+  // Use the same current topology for all three counters. The cached runtime
+  // can still contain a startup failure after its replicas have become ready.
   int degraded_replica_groups =
-      resolution.runtime_status.has_value() ? resolution.runtime_status->replica_groups_degraded
-                                            : std::max(0, expected_replica_groups - ready_replica_groups);
+      std::max(0, expected_replica_groups - ready_replica_groups);
   if (hybrid_data_parallel && resolution.runtime_status.has_value()) {
     if (resolution.runtime_status->api_endpoints_expected > 0) {
       expected_worker_members = resolution.runtime_status->api_endpoints_expected;
