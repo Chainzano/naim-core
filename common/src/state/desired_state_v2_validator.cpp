@@ -336,6 +336,7 @@ void DesiredStateV2Validator::Validate() {
   ValidateVoiceModuleResources();
   ValidateApp();
   ValidateSkills();
+  ValidateInteraction();
   ValidateBrowsing();
   ValidateHooks();
 }
@@ -1577,6 +1578,22 @@ void DesiredStateV2Validator::ValidateSingleAppSpec(
       }
     }
   }
+}
+
+void DesiredStateV2Validator::ValidateInteraction() const {
+  if (!value_.contains("interaction")) return;
+  RequireObject("interaction");
+  const auto& interaction = value_.at("interaction");
+  const auto protocol = interaction.value("response_protocol", std::string("default"));
+  if (protocol != "default" && protocol != "public-v1")
+    throw std::runtime_error("interaction.response_protocol must be default or public-v1");
+  if (protocol == "default") return;
+  const auto id = interaction.value("response_skill_id", std::string{});
+  const auto skills = value_.value("skills", nlohmann::json::object());
+  const auto ids = skills.value("factory_skill_ids", nlohmann::json::array());
+  if (id.empty() || !skills.value("enabled", false) ||
+      std::find(ids.begin(), ids.end(), id) == ids.end())
+    throw std::runtime_error("public-v1 requires an enabled Skills service and an attached response Skill");
 }
 
 void DesiredStateV2Validator::ValidateSkills() const {

@@ -318,6 +318,8 @@ struct InteractionSettings {
   std::optional<std::string> analysis_system_prompt;
   bool thinking_enabled = false;
   bool intermediate_output_enabled = false;
+  std::string response_protocol = "default";
+  std::string response_skill_id;
   std::optional<double> default_temperature;
   std::optional<double> default_top_p;
   std::string default_response_language = "en";

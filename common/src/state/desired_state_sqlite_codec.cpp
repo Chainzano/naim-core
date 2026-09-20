@@ -170,6 +170,8 @@ std::optional<InteractionSettings> DesiredStateSqliteCodec::DeserializeInteracti
     interaction.analysis_system_prompt =
         value.at("analysis_system_prompt").get<std::string>();
   }
+  interaction.response_protocol = value.value("response_protocol", std::string("default"));
+  interaction.response_skill_id = value.value("response_skill_id", std::string{});
   interaction.thinking_enabled =
       value.value("thinking_enabled", interaction.thinking_enabled);
   interaction.intermediate_output_enabled = value.value(
