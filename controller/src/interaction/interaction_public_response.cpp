@@ -1,4 +1,5 @@
 #include "interaction/interaction_public_response.h"
+#include "app/controller_language_support.h"
 #include "naim/state/sqlite_store.h"
 #include <algorithm>
 #include <boost/json/basic_parser_impl.hpp>
@@ -190,9 +191,17 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                           : context.conversation_session_id;
   Json continuation = Json::array();
   auto payload = context.payload;
-  const auto schema = FinishSchema(
+  auto schema = FinishSchema(
       payload.value("application_result_schema",
                     Json{{"type", "object"}, {"maxProperties", 0}}));
+  const auto language =
+      ControllerLanguageSupport::ResolveInteractionPreferredLanguage(
+          resolution.desired_state, payload);
+  if (language) {
+    schema["properties"]["language"] = {{"type", "string"},
+                                        {"const", *language}};
+    schema["required"].push_back("language");
+  }
   payload.erase("application_result_schema");
   auto tools = payload.value("tools", Json::array());
   tools.push_back(Function("finish_response", schema));
