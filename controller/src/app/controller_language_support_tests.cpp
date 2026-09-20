@@ -16,8 +16,9 @@ int controller_language_support_tests() {
     expect(preferred && *preferred == Support::NormalizeLanguageCode(code));
     const auto context = json::parse(Support::BuildLanguageContext(state, preferred));
     expect(context.at("response_preferences").at("preferred_language") == *preferred);
-    expect(context.at("response_preferences").at("supported_languages") ==
-           state.interaction->supported_response_languages);
+    expect(context.at("response_preferences").size() == 1);
+    expect(!context.at("response_preferences").contains("default_language"));
+    expect(!context.at("response_preferences").contains("follow_user_language"));
   }
   expect(Support::ResolveInteractionPreferredLanguage(state, json::object()) == "en");
   state.interaction->follow_user_language = true;

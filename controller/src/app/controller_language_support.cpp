@@ -31,7 +31,7 @@ std::string ControllerLanguageSupport::BuildLanguageContext(
     const std::optional<std::string>& preferred_language) {
   nlohmann::json preferences = {
       {"preferred_language", preferred_language ? nlohmann::json(*preferred_language) : nullptr}};
-  if (desired_state.interaction) {
+  if (!preferred_language.has_value() && desired_state.interaction) {
     const auto& settings = *desired_state.interaction;
     preferences["default_language"] = settings.default_response_language;
     preferences["follow_user_language"] = settings.follow_user_language;
