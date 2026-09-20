@@ -296,9 +296,8 @@ class InteractionStreamSegmentExecutor {
       bool)>;
   using OpenStreamingRequestFn =
       std::function<InteractionStreamingUpstreamConnection(
-          const ControllerEndpointTarget&,
-          const std::string&,
-          const std::string&)>;
+          const PlaneInteractionResolution&, const ControllerEndpointTarget&,
+          const std::string&, const std::string&)>;
   using SendFallbackRequestFn = std::function<InteractionUpstreamResponse(
       const PlaneInteractionResolution&,
       const ControllerEndpointTarget&,

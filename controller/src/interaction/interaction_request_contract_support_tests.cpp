@@ -251,9 +251,9 @@ void TestBuildsHostdProxyTransportMetadata() {
   Expect(
       !transport.value("supports_direct_routing", true),
       "metadata should not claim direct routing for remote loopback proxy");
-  Expect(
-      !transport.value("supports_sse", true),
-      "metadata should not claim upstream SSE support for assignment proxy");
+  Expect(transport.value("supports_sse", false),
+         "metadata should expose bounded upstream SSE support for assignment "
+         "proxy");
   Expect(
       transport.value("node_name", std::string{}) == "buildhost",
       "metadata should expose proxy node");

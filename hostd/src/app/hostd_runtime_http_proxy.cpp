@@ -85,13 +85,11 @@ std::map<std::string, std::string> HostdRuntimeHttpProxy::ParseProxyHeaders(
 }
 
 HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
-    const std::string& host,
-    int port,
-    const std::string& method,
-    const std::string& path,
-    const std::string& body,
+    const std::string& host, int port, const std::string& method,
+    const std::string& path, const std::string& body,
     const std::map<std::string, std::string>& headers,
-    HostdRuntimeProxyPolicy policy) const {
+    HostdRuntimeProxyPolicy policy,
+    const std::function<void(std::string_view)>& on_chunk) const {
   const std::string proxy_label = PolicyLabel(policy);
   if (!IsLoopbackRuntimeHost(host)) {
     throw std::runtime_error(proxy_label + " target host must be loopback");
@@ -150,6 +148,10 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
   request << "\r\n";
   request << body;
 
+  struct SocketGuard {
+    naim::platform::SocketHandle fd;
+    ~SocketGuard() { naim::platform::CloseSocket(fd); }
+  } guard{fd};
   const std::string request_text = request.str();
   const char* data = request_text.c_str();
   std::size_t remaining = request_text.size();
@@ -157,7 +159,6 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
     const ssize_t written = send(fd, data, remaining, 0);
     if (written <= 0) {
       const std::string error = naim::platform::LastSocketErrorMessage();
-      naim::platform::CloseSocket(fd);
       throw std::runtime_error("failed to write " + proxy_label + " request: " + error);
     }
     data += written;
@@ -170,15 +171,21 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
     const ssize_t read_count = recv(fd, buffer.data(), buffer.size(), 0);
     if (read_count < 0) {
       const std::string error = naim::platform::LastSocketErrorMessage();
-      naim::platform::CloseSocket(fd);
       throw std::runtime_error("failed to read " + proxy_label + " response: " + error);
     }
     if (read_count == 0) {
       break;
     }
+    if (on_chunk &&
+        response_text.size() + static_cast<std::size_t>(read_count) >
+            4 * 1024 * 1024)
+      throw std::runtime_error("runtime HTTP stream exceeds its byte limit");
     response_text.append(buffer.data(), static_cast<std::size_t>(read_count));
+    if (on_chunk)
+      on_chunk(std::string_view(buffer.data(),
+                                static_cast<std::size_t>(read_count)));
   }
-  naim::platform::CloseSocket(fd);
+
   return ParseHttpResponse(response_text);
 }
 

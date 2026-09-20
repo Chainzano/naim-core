@@ -83,6 +83,10 @@ class InteractionHttpSupport final {
       const std::string& body,
       const std::string& request_id,
       const std::vector<std::pair<std::string, std::string>>& headers) const;
+  naim::controller::InteractionStreamingUpstreamConnection OpenRuntimeStream(
+      const naim::controller::PlaneInteractionResolution& resolution,
+      const naim::controller::ControllerEndpointTarget& target,
+      const std::string& request_id, const std::string& body) const;
   void SendHttpResponse(
       naim::platform::SocketHandle client_fd,
       const HttpResponse& response) const;
