@@ -6,6 +6,7 @@ output with the normal validated NAIM desired-state operation after review.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 
 
@@ -30,7 +31,7 @@ def main():
     args = parser.parse_args()
     result = migrate(json.loads(args.source.read_text()))
     # Never replace an existing configuration or backup.
-    with args.output.open("x") as output:
+    with os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as output:
         output.write(json.dumps(result, indent=2) + "\n")
 
 

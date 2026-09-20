@@ -442,6 +442,8 @@ void TestRuntimePreservesPlaneThinking() {
     state.interaction = naim::InteractionSettings{};
     state.interaction->thinking_enabled = thinking_enabled;
     state.interaction->response_protocol = "public-v1";
+    state.interaction->response_skill_id = "test-public-response";
+    state.skills->factory_skill_ids = {"test-public-response"};
     state.inference.reasoning_parser = "configured-parser";
     WriteSnapshot(temp.path(), state);
     auto server = BuildServer(temp.path());
