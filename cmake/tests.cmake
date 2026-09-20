@@ -14,6 +14,24 @@ if (NAIM_ENABLE_TESTS)
   add_test(NAME canonical-skills-storage COMMAND naim-skills-factory-storage-tests)
   set_tests_properties(canonical-skills-storage PROPERTIES TIMEOUT 120)
 
+  if(UNIX AND NAIM_ENABLE_LLAMA_RUNTIME AND TARGET naim-inferctl)
+    # Link the real infer implementation, including ProxyHttpRequest. Reuse the
+    # production source/dependency lists without adding infer/llama to naim-tests.
+    get_target_property(_infer_proxy_sources naim-inferctl SOURCES)
+    list(FILTER _infer_proxy_sources EXCLUDE REGEX "/main\\.cpp$")
+    get_target_property(_infer_proxy_includes naim-inferctl INCLUDE_DIRECTORIES)
+    get_target_property(_infer_proxy_libraries naim-inferctl LINK_LIBRARIES)
+    add_executable(naim-infer-http-proxy-tests
+      runtime/infer/src/runtime/infer_http_proxy_tests.cpp
+      ${_infer_proxy_sources})
+    target_include_directories(naim-infer-http-proxy-tests PRIVATE ${_infer_proxy_includes})
+    target_link_libraries(naim-infer-http-proxy-tests PRIVATE
+      ${_infer_proxy_libraries} Threads::Threads)
+    naim_enable_strict_warnings(naim-infer-http-proxy-tests)
+    add_test(NAME infer-http-proxy-thinking-authority COMMAND naim-infer-http-proxy-tests)
+    set_tests_properties(infer-http-proxy-thinking-authority PROPERTIES TIMEOUT 30)
+  endif()
+
   # Add a single executable for all tests
   add_executable(
     naim-tests
