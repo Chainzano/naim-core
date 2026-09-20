@@ -150,6 +150,7 @@ int main(int argc, char** argv) {
         {"interaction_public_response_tests", interaction_public_response_tests},
         {"interaction_text_post_processor_tests", interaction_text_post_processor_tests},
         {"interaction_http_support_tests", interaction_http_support_tests},
+        {"interaction_request_contract_support_tests", interaction_request_contract_support_tests},
         {"infer_prewarm_profile_tests", infer_prewarm_profile_tests},
         {"controller_language_support_tests", controller_language_support_tests},
         {"infer_readiness_policy_tests", infer_readiness_policy_tests},

@@ -241,8 +241,18 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       continue;
     for (const auto &call : message.value("tool_calls", Json::array()))
       if (call.value("function", Json::object()).value("name", "") ==
-          "report_progress")
-        progress_reported = true;
+          "report_progress") {
+        const auto args = Json::parse(
+            call.at("function").value("arguments", std::string{}), nullptr, false);
+        if (!args.is_object())
+          continue;
+        try {
+          Validate(ProgressSchema(true, false), args);
+          progress_reported = true;
+        } catch (const std::exception &) {
+          // Only a valid action explanation satisfies the required phase.
+        }
+      }
   }
   const bool start_with_progress =
       explanations && !progress_reported &&
@@ -266,9 +276,8 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
   try {
     emit("response.started",
          {{"source", "runtime"}, {"response_features", features}});
-    if (explanations)
-      emit("response.progress",
-           {{"source", "runtime"}, {"phase", "context_ready"}});
+    emit("response.progress",
+         {{"source", "runtime"}, {"phase", "context_ready"}});
     const int max_rounds =
         std::min(16, std::max(1, policy.policy.max_continuations + 1));
     for (int round = 0; round < max_rounds; ++round) {
@@ -282,8 +291,13 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                             result.total_completion_tokens;
       if (remaining <= 0)
         throw ResponseError("response_budget");
+      const bool require_action = start_with_progress && round == 0;
+      const auto round_progress_schema =
+          require_action ? ProgressSchema(true, false) : progress_schema;
+      if (explanations || summaries)
+        payload["tools"].back() = Function("report_progress", round_progress_schema);
       payload["tool_choice"] =
-          start_with_progress && round == 0
+          require_action
               ? Json{{"type", "function"},
                      {"function", {{"name", "report_progress"}}}}
               : Json("required");
@@ -302,6 +316,8 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       auto parse_args = [&](bool more) {
         if (tool_name != "finish_response")
           return;
+        if (require_action)
+          throw ResponseError("response_action_explanation_required");
         boost::system::error_code ec;
         auto used = parser.write_some(more, arguments.data() + parsed_bytes,
                                       arguments.size() - parsed_bytes, ec);
@@ -312,7 +328,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       };
       const auto segment =
           run(payload, round, [&](const std::string &event, const Json &value) {
-            if (event == "progress" && explanations &&
+            if (event == "progress" &&
                 value.value("phase", "") == "model")
               emit("response.progress",
                    {{"source", "runtime"}, {"phase", "model"}});
@@ -351,6 +367,8 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       if (raw.size() > kArgumentLimit)
         throw ResponseError("response_limit");
       const auto args = Json::parse(raw);
+      if (require_action && name != "report_progress")
+        throw ResponseError("response_action_explanation_required");
       if (name == "finish_response") {
         Validate(schema, args);
         if (tool_name.empty()) {
@@ -384,7 +402,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       continuation.push_back(message);
       payload["messages"].push_back(message);
       if (name == "report_progress" && (explanations || summaries)) {
-        Validate(progress_schema, args);
+        Validate(round_progress_schema, args);
         const auto kind = args.at("kind").get<std::string>();
         Json update = {{"source", "assistant"},
                        {"kind", kind},

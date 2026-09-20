@@ -9,6 +9,7 @@
 #include "browsing/interaction_browsing_service.h"
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_model_identity_builder.h"
+#include "interaction/interaction_response_features.h"
 #include "interaction/interaction_utf8_payload_sanitizer.h"
 #include "naim/runtime/model_adapter.h"
 #include "skills/plane_skills_service.h"
@@ -42,11 +43,7 @@ std::string BuildInteractionUpstreamBodyPayload(
 
   std::vector<std::string> system_instruction_parts;
   const bool thinking_enabled =
-      resolution.desired_state.interaction.has_value() &&
-      resolution.desired_state.interaction->thinking_enabled;
-  const bool public_response_protocol =
-      resolution.desired_state.interaction.has_value() &&
-      resolution.desired_state.interaction->response_protocol == "public-v1";
+      InteractionThinkingEnabled(resolution.desired_state);
   if (resolution.desired_state.interaction.has_value() &&
       resolution.desired_state.interaction->system_prompt.has_value() &&
       !resolution.desired_state.interaction->system_prompt->empty()) {
@@ -130,16 +127,6 @@ std::string BuildInteractionUpstreamBodyPayload(
       combined_system_instruction += "\n\n";
     }
     combined_system_instruction += system_content;
-  }
-
-  if (thinking_enabled && !public_response_protocol) {
-    if (!combined_system_instruction.empty()) {
-      combined_system_instruction += "\n\n";
-    }
-    combined_system_instruction +=
-        "Thinking mode is enabled. Keep all reasoning hidden. "
-        "Your visible assistant content must contain only the final answer for the user. "
-        "Do not output <think> blocks, reasoning preambles, or an empty final answer.";
   }
 
   if (!combined_system_instruction.empty()) {

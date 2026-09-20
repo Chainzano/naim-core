@@ -1,16 +1,28 @@
 #pragma once
 
-#include "interaction/interaction_service.h"
+#include "interaction/interaction_types.h"
 
 namespace naim::controller {
-// Capabilities use explicit runtime configuration, never a model-name guess.
+// Default planes support the template thinking switch. Public-v1 also needs
+// a parser for the structured private channel. Template support does not
+// promise public reasoning summaries or prove model behavior.
+inline bool InteractionThinkingSupported(const DesiredState &state) {
+  return !state.interaction || state.interaction->response_protocol == "default" ||
+         !state.inference.reasoning_parser.empty();
+}
+
+inline bool InteractionThinkingEnabled(const DesiredState &state) {
+  return state.interaction && state.interaction->thinking_enabled &&
+         InteractionThinkingSupported(state);
+}
+
 // The resolution is captured once for a request, including all tool rounds.
 inline nlohmann::json ResponseFeatures(const PlaneInteractionResolution &r) {
   const auto settings =
       r.desired_state.interaction.value_or(InteractionSettings{});
   const bool public_protocol = settings.response_protocol == "public-v1";
   const bool thinking_supported =
-      !r.desired_state.inference.reasoning_parser.empty();
+      InteractionThinkingSupported(r.desired_state);
   auto feature = [](bool enabled, bool supported, const std::string &reason) {
     return nlohmann::json{{"enabled", enabled},
                           {"supported", supported},
@@ -20,8 +32,7 @@ inline nlohmann::json ResponseFeatures(const PlaneInteractionResolution &r) {
                                                 : ""}};
   };
   return {{"response_streaming",
-           feature(settings.response_streaming_enabled, public_protocol,
-                   "public_protocol_required")},
+           feature(settings.response_streaming_enabled, true, "")},
           {"action_explanations",
            feature(settings.action_explanations_enabled, public_protocol,
                    "public_protocol_required")},

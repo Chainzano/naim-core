@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -17,6 +18,13 @@ class AuthSupportService;
 class InteractionHttpService {
  public:
   explicit InteractionHttpService(InteractionHttpSupport support);
+
+  using StreamEventSender =
+      std::function<bool(const std::string&, const nlohmann::json&)>;
+  static StreamEventSender MakeDefaultStreamEventSender(
+      const naim::controller::PlaneInteractionResolution& resolution,
+      StreamEventSender send);
+
 
   naim::controller::PlaneInteractionResolution ResolvePlane(
       const std::string& db_path,

@@ -4,6 +4,8 @@
 
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_payload_builder.h"
+#include "interaction/interaction_public_response.h"
+#include "interaction/interaction_response_features.h"
 
 namespace {
 
@@ -261,9 +263,8 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
                  "alternate client thinking controls must not reach inference");
           const bool has_thinking_prose = upstream.at("messages").dump().find(
               "Thinking mode is enabled") != std::string::npos;
-          Expect(has_thinking_prose ==
-                     (plane_thinking && std::string(protocol) == "default"),
-                 "public-v1 should leave hidden-thinking prose to the Skill");
+          Expect(!has_thinking_prose,
+                 "all protocols should leave hidden-thinking prose to the Skill");
         }
       }
     }
@@ -280,6 +281,46 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
   Expect(!upstream.at("chat_template_kwargs").at("enable_thinking").get<bool>(),
          "missing interaction settings must not allow a client override");
   std::cout << "ok: interaction-plane-owns-thinking-policy-and-payload" << '\n';
+}
+
+void TestThinkingCapabilityMatchesExecution() {
+  const naim::controller::InteractionCompletionPolicySupport support;
+  for (const auto* protocol : {"default", "public-v1"}) {
+    for (const bool parser : {false, true}) {
+      for (const bool enabled : {false, true}) {
+        naim::controller::PlaneInteractionResolution resolution;
+        resolution.desired_state.interaction.emplace();
+        auto& settings = *resolution.desired_state.interaction;
+        settings.response_protocol = protocol;
+        settings.thinking_enabled = enabled;
+        settings.reasoning_summaries_enabled = true;
+        resolution.desired_state.inference.reasoning_parser = parser ? "configured-parser" : "";
+        const bool supported = std::string(protocol) == "default" || parser;
+        const auto features = naim::controller::ResponseFeatures(resolution);
+        const auto policy = support.ResolvePolicy(resolution.desired_state, nlohmann::json::object());
+        const auto payload = nlohmann::json::parse(
+            naim::controller::BuildInteractionUpstreamBodyPayload(
+                resolution, nlohmann::json::object(), false, policy, false));
+        Expect(features.at("thinking").at("supported") == supported &&
+                   features.at("thinking").at("effective") == (enabled && supported) &&
+                   policy.policy.thinking_enabled == (enabled && supported) &&
+                   payload.at("chat_template_kwargs").at("enable_thinking") == (enabled && supported),
+               "thinking status, completion policy and payload must agree");
+        Expect(features.at("response_streaming").at("supported") == true,
+               "both protocols must support response streaming");
+        Expect(features.at("reasoning_summaries").at("effective") ==
+                   (std::string(protocol) == "public-v1" && parser && enabled),
+               "default template thinking must not promise public summaries");
+        if (std::string(protocol) == "public-v1" && enabled && !parser) {
+          naim::controller::InteractionRequestContext context;
+          const auto error = naim::controller::PreparePublicResponse(resolution, &context);
+          Expect(error && error->code == "response_feature_unavailable",
+                 "public-v1 must reject thinking without a parser before execution");
+        }
+      }
+    }
+  }
+  std::cout << "ok: interaction-thinking-capability-matches-execution" << '\n';
 }
 
 void TestNaturalStopRules() {
@@ -331,6 +372,7 @@ int interaction_completion_policy_support_tests() {
   TestResolvesExplicitLongPolicy();
   TestBuildsSemanticAndContinuationPrompts();
   TestPlaneOwnsThinkingPolicyAndPayload();
+  TestThinkingCapabilityMatchesExecution();
   TestNaturalStopRules();
   return 0;
 }

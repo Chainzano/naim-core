@@ -222,10 +222,16 @@ void TestBuildsContractMetadataPreferringRuntimeIdentity() {
          "metadata should include intermediate output flag");
   const auto &features = metadata.at("response_features");
   Expect(features.at("thinking").at("enabled") == true &&
-             features.at("thinking").at("effective") == false &&
-             features.at("thinking").at("reason") == "reasoning_parser_required",
-         "status must distinguish configured thinking from unsupported runtime");
+             features.at("thinking").at("supported") == true &&
+             features.at("thinking").at("effective") == true &&
+             features.at("thinking").at("reason") == "" &&
+             features.at("response_streaming").at("supported") == true,
+         "default protocol status must include template thinking and streaming support");
   resolution.desired_state.interaction->response_protocol = "public-v1";
+  const auto unsupported = support.BuildInteractionContractMetadata(resolution, "req-parser");
+  Expect(unsupported.at("response_features").at("thinking").at("effective") == false &&
+             unsupported.at("response_features").at("thinking").at("reason") == "reasoning_parser_required",
+         "public-v1 thinking must require a structured private channel parser");
   resolution.desired_state.inference.reasoning_parser = "configured-parser";
   resolution.desired_state.interaction->reasoning_summaries_enabled = true;
   resolution.desired_state.interaction->response_streaming_enabled = false;

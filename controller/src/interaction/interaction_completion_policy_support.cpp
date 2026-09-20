@@ -6,6 +6,7 @@
 #include <sstream>
 
 #include "interaction/interaction_request_payload_support.h"
+#include "interaction/interaction_response_features.h"
 
 namespace naim::controller {
 
@@ -196,8 +197,7 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
         current.policy.target_completion_tokens.has_value() ||
         !current.policy.semantic_goal.empty();
     current.policy.thinking_enabled =
-        desired_state.interaction.has_value() &&
-        desired_state.interaction->thinking_enabled;
+        InteractionThinkingEnabled(desired_state);
     if (current.policy.thinking_enabled) {
       current.policy.max_continuations =
           std::max(current.policy.max_continuations, 6);
