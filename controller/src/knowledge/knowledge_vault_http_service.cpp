@@ -1,9 +1,31 @@
 #include "knowledge/knowledge_vault_http_service.h"
 
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace naim::controller {
+bool KnowledgeVaultHttpService::IsReadOnlyRequest(const HttpRequest& request) {
+  if (request.method == "GET") {
+    return true;
+  }
+  if (request.method != "POST") {
+    return false;
+  }
+  std::string path = request.path;
+  constexpr std::string_view planes = "/api/v1/planes/";
+  if (path.starts_with(planes)) {
+    const auto end = path.find('/', planes.size());
+    if (end == std::string::npos || end == planes.size()) {
+      return false;
+    }
+    path = "/api/v1" + path.substr(end);
+  }
+  return path == "/api/v1/knowledge-vault/search" ||
+         path == "/api/v1/knowledge-vault/context" ||
+         path == "/api/v1/knowledge-vault/query-route";
+}
+
 namespace {
 
 bool IsPlaneScopedKnowledgeRoute(const std::string& path) {
