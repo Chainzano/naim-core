@@ -51,31 +51,31 @@ struct TextHandler {
   std::string key, pending_key, text;
   std::set<std::string> root_keys;
   std::function<void(const std::string &)> emit;
-  bool on_document_begin(boost::json::error_code &) { return true; }
-  bool on_document_end(boost::json::error_code &) { return true; }
-  bool on_object_begin(boost::json::error_code &) {
+  bool on_document_begin(boost::system::error_code &) { return true; }
+  bool on_document_end(boost::system::error_code &) { return true; }
+  bool on_object_begin(boost::system::error_code &) {
     ++depth;
     return depth <= 32;
   }
-  bool on_object_end(std::size_t, boost::json::error_code &) {
+  bool on_object_end(std::size_t, boost::system::error_code &) {
     --depth;
     return true;
   }
-  bool on_array_begin(boost::json::error_code &) {
+  bool on_array_begin(boost::system::error_code &) {
     ++depth;
     return depth <= 32;
   }
-  bool on_array_end(std::size_t, boost::json::error_code &) {
+  bool on_array_end(std::size_t, boost::system::error_code &) {
     --depth;
     return true;
   }
   bool on_key_part(boost::json::string_view part, std::size_t,
-                   boost::json::error_code &) {
+                   boost::system::error_code &) {
     pending_key.append(part.data(), part.size());
     return true;
   }
   bool on_key(boost::json::string_view part, std::size_t,
-              boost::json::error_code &ec) {
+              boost::system::error_code &ec) {
     on_key_part(part, 0, ec);
     if (depth == 1) {
       key = pending_key;
@@ -86,7 +86,7 @@ struct TextHandler {
     return true;
   }
   bool on_string_part(boost::json::string_view part, std::size_t,
-                      boost::json::error_code &) {
+                      boost::system::error_code &) {
     if (depth == 1 && key == "text") {
       if (text.size() + part.size() > kTextLimit)
         return false;
@@ -97,29 +97,29 @@ struct TextHandler {
     return true;
   }
   bool on_string(boost::json::string_view p, std::size_t n,
-                 boost::json::error_code &ec) {
+                 boost::system::error_code &ec) {
     return on_string_part(p, n, ec);
   }
-  bool on_number_part(boost::json::string_view, boost::json::error_code &) {
+  bool on_number_part(boost::json::string_view, boost::system::error_code &) {
     return true;
   }
   bool on_int64(std::int64_t, boost::json::string_view,
-                boost::json::error_code &) {
+                boost::system::error_code &) {
     return true;
   }
   bool on_uint64(std::uint64_t, boost::json::string_view,
-                 boost::json::error_code &) {
+                 boost::system::error_code &) {
     return true;
   }
-  bool on_double(double, boost::json::string_view, boost::json::error_code &) {
+  bool on_double(double, boost::json::string_view, boost::system::error_code &) {
     return true;
   }
-  bool on_bool(bool, boost::json::error_code &) { return true; }
-  bool on_null(boost::json::error_code &) { return true; }
-  bool on_comment_part(boost::json::string_view, boost::json::error_code &) {
+  bool on_bool(bool, boost::system::error_code &) { return true; }
+  bool on_null(boost::system::error_code &) { return true; }
+  bool on_comment_part(boost::json::string_view, boost::system::error_code &) {
     return false;
   }
-  bool on_comment(boost::json::string_view, boost::json::error_code &) {
+  bool on_comment(boost::json::string_view, boost::system::error_code &) {
     return false;
   }
 };
@@ -250,7 +250,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       auto parse_args = [&](bool more) {
         if (tool_name != "finish_response")
           return;
-        boost::json::error_code ec;
+        boost::system::error_code ec;
         auto used = parser.write_some(more, arguments.data() + parsed_bytes,
                                       arguments.size() - parsed_bytes, ec);
         parsed_bytes += used;
