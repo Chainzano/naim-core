@@ -440,6 +440,188 @@ void TestRecovery(const fs::path& root) {
          "replayed delete removes ID");
 }
 
+bool HasRocksKey(const fs::path& path, const std::string& key) {
+  auto rocks = Rocks(path);
+  std::string value;
+  const auto status = rocks->Get(rocksdb::ReadOptions{}, key, &value);
+  Expect(status.ok() || status.IsNotFound(), "read durable migration/recovery marker");
+  return status.ok();
+}
+
+void TestReadOnlyRecovery(const fs::path& root) {
+  const auto path = root / "read-recovery.sqlite";
+  SeedLegacy(path);
+  {
+    ControllerStore store(path.string());
+    store.Initialize();
+    Sql sql(path);
+    Exec(sql.get(),
+         "CREATE TRIGGER fail_id_delete BEFORE DELETE ON skills_factory_skills "
+         "BEGIN SELECT RAISE(ABORT,'injected ID deletion failure'); END;");
+    ExpectFailure([&] { store.DeleteSkillsFactorySkill("legacy"); },
+                  "interrupt canonical deletion");
+    Expect(sql.Count("SELECT count(*) FROM plane_skill_bindings") == 1,
+           "binding removal rolls back when ID deletion fails");
+    Expect(HasRocksKey(path, "meta:pending"), "failed deletion keeps durable pending operation");
+    Exec(sql.get(),
+         "DROP TRIGGER fail_id_delete;"
+         "CREATE TRIGGER fail_binding_delete BEFORE DELETE ON plane_skill_bindings "
+         "BEGIN SELECT RAISE(ABORT,'injected binding failure'); END;");
+  }
+  {
+    // This is the response-preparation path: a fresh connection, no Initialize.
+    ControllerStore reader(path.string());
+    ExpectFailure([&] { reader.LoadSkillsFactorySkill("legacy"); },
+                  "read recovery must fail if binding deletion fails");
+    Sql sql(path);
+    Expect(sql.Count("SELECT count(*) FROM skills_factory_skills") == 1 &&
+               sql.Count("SELECT count(*) FROM plane_skill_bindings") == 1,
+           "failed recovery preserves both SQL tables");
+    Expect(HasRocksKey(path, "meta:pending"), "binding failure cannot clear pending operation");
+    Exec(sql.get(), "DROP TRIGGER fail_binding_delete;");
+  }
+  {
+    ControllerStore reader(path.string());
+    Expect(!reader.LoadSkillsFactorySkill("legacy"), "fresh read completes pending deletion");
+    Sql sql(path);
+    Expect(sql.Count("SELECT count(*) FROM skills_factory_skills") == 0 &&
+               sql.Count("SELECT count(*) FROM plane_skill_bindings") == 0,
+           "read recovery removes ID and binding");
+    Expect(sql.Count("SELECT count(*) FROM pragma_foreign_key_check") == 0,
+           "read recovery leaves no foreign-key violations");
+    Expect(!HasRocksKey(path, "meta:pending"), "completed recovery clears pending operation");
+  }
+  ControllerStore restarted(path.string());
+  restarted.Initialize();
+  Expect(restarted.LoadPlaneSkillBindings().empty(), "no orphan binding after initialization");
+
+  // Retry must repair bindings even when a previous faulty writer removed the ID.
+  {
+    Sql sql(path);
+    Exec(sql.get(),
+         "INSERT INTO plane_skill_bindings(plane_name,skill_id) VALUES('plane','legacy');");
+    auto rocks = Rocks(path);
+    rocksdb::WriteOptions options;
+    options.sync = true;
+    Expect(rocks->Put(options, "meta:pending", R"({"id":"legacy","deleted":true})").ok(),
+           "stage deletion retry with absent ID");
+  }
+  ControllerStore reader(path.string());
+  Expect(!reader.LoadSkillsFactorySkill("legacy"), "retry absent ID deletion");
+  Sql sql(path);
+  Expect(sql.Count("SELECT count(*) FROM pragma_foreign_key_check") == 0 &&
+             sql.Count("SELECT count(*) FROM plane_skill_bindings") == 0,
+         "absent ID retry also removes dependent bindings");
+}
+
+bool FileContains(const fs::path& path, const std::string& marker) {
+  if (!fs::exists(path)) return false;
+  std::ifstream file(path, std::ios::binary);
+  Expect(file.good(), "open active database file for byte scan");
+  const std::string bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+  return bytes.find(marker) != std::string::npos;
+}
+
+void ExpectCleanSqlFiles(const fs::path& path, const std::string& marker) {
+  for (const auto* suffix : {"", "-wal", "-journal", "-shm"}) {
+    Expect(!FileContains(path.string() + suffix, marker),
+           "legacy content marker remains in active SQLite file: " + std::string(suffix));
+  }
+  Sql sql(path);
+  Expect(sql.Count("PRAGMA freelist_count") == 0, "cleanup removes free pages");
+}
+
+void TestSqlContentCleanup(const fs::path& root) {
+  const std::string marker = "PRIVATE_CANONICAL_CONTENT_837bc19e_LONG_SENTINEL";
+  std::string content;
+  for (int i = 0; i < 1600; ++i) content += marker;
+  for (const bool block_reader : {false, true}) {
+    const auto path = root / (block_reader ? "cleanup-reader.sqlite" : "cleanup.sqlite");
+    SeedLegacy(path, false);
+    Sql sql(path);  // Keep the WAL open while checking active files.
+    Exec(sql.get(),
+         "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA secure_delete=OFF;");
+    {
+      naim::SqliteStatement update(sql.get(), "UPDATE skills_factory_skills SET content=?1");
+      update.BindText(1, content);
+      update.StepDone();
+    }
+    Expect(sqlite3_wal_checkpoint_v2(sql.get(), "main", SQLITE_CHECKPOINT_TRUNCATE, nullptr,
+                                     nullptr) == SQLITE_OK,
+           "seed content in main SQL file");
+    Exec(sql.get(), "UPDATE skills_factory_skills SET content=content || 'tail'");
+    Expect(FileContains(path, marker), "test main SQL file contains sentinel before migration");
+    Expect(FileContains(path.string() + "-wal", marker),
+           "test WAL contains sentinel before migration");
+    auto pinned = std::make_unique<Sql>(path);
+    if (block_reader) {
+      Exec(pinned->get(), "BEGIN");
+      Expect(pinned->Count("SELECT count(*) FROM skills_factory_skills") == 1,
+             "pin old reader snapshot");
+    }
+    ControllerStore store(path.string());
+    if (block_reader) {
+      ExpectFailure([&] { store.Initialize(); }, "reader must prevent cleanup completion");
+      Expect(!HasRocksKey(path, "meta:sqlite_cleanup"), "blocked cleanup has no completion marker");
+      Expect(sql.Count("SELECT count(*) FROM pragma_table_info('skills_factory_skills')") == 1,
+             "logical migration can commit before physical cleanup");
+      {
+        auto rocks = Rocks(path);
+        std::string copied;
+        Expect(rocks->Get(rocksdb::ReadOptions{}, "skill:legacy", &copied).ok() &&
+                   nlohmann::json::parse(copied).at("content") == content + "tail",
+               "blocked cleanup retains complete canonical copy");
+      }
+      ControllerStore reader(path.string());
+      ExpectFailure([&] { reader.LoadSkillsFactorySkill("legacy"); },
+                    "fresh read cannot bypass pending cleanup");
+      Expect(!HasRocksKey(path, "meta:sqlite_cleanup"),
+             "failed retry still leaves cleanup pending");
+      Exec(pinned->get(), "COMMIT");
+    }
+    pinned.reset();
+    store.Initialize();
+    ExpectCleanSqlFiles(path, marker);
+    Expect(HasRocksKey(path, "meta:sqlite_cleanup"),
+           "cleanup marker follows successful truncation");
+    Expect(store.LoadSkillsFactorySkill("legacy")->content == content + "tail",
+           "cleanup preserves canonical content");
+    ExpectCleanSqlFiles(path, marker);
+    {
+      ControllerStore restarted(path.string());
+      Expect(restarted.LoadSkillsFactorySkill("legacy")->content == content + "tail",
+             "direct read after restart preserves canonical content");
+      restarted.Initialize();
+      ExpectCleanSqlFiles(path, marker);
+    }
+
+    // Reproduce 69b89c5's already-migrated state: ID-only schema, stale content
+    // on free pages, and no cleanup marker. Recovery must work without Initialize.
+    Exec(sql.get(), "PRAGMA secure_delete=OFF; CREATE TABLE retired_skill_copy(content TEXT);");
+    {
+      naim::SqliteStatement insert(sql.get(), "INSERT INTO retired_skill_copy VALUES(?1)");
+      insert.BindText(1, content);
+      insert.StepDone();
+    }
+    Exec(sql.get(), "DROP TABLE retired_skill_copy;");
+    Expect(sqlite3_wal_checkpoint_v2(sql.get(), "main", SQLITE_CHECKPOINT_TRUNCATE, nullptr,
+                                     nullptr) == SQLITE_OK,
+           "persist old free-page bytes");
+    Expect(FileContains(path, marker), "pre-fix fixture retains retired content bytes");
+    {
+      auto rocks = Rocks(path);
+      rocksdb::WriteOptions options;
+      options.sync = true;
+      Expect(rocks->Delete(options, "meta:sqlite_cleanup").ok(),
+             "simulate old migration marker state");
+    }
+    ControllerStore old_store_reader(path.string());
+    Expect(old_store_reader.LoadSkillsFactorySkill("legacy")->content == content + "tail",
+           "old migration cleanup through direct read");
+    ExpectCleanSqlFiles(path, marker);
+  }
+}
+
 void TestMemory() {
   ControllerStore first(":memory:");
   first.Initialize();
@@ -592,6 +774,16 @@ int main(int argc, char** argv) {
       return 0;
     }
     Temp temp;
+    if (argc == 2 && std::string(argv[1]) == "--recovery-regression") {
+      TestReadOnlyRecovery(temp.path);
+      return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--cleanup-regression") {
+      TestSqlContentCleanup(temp.path);
+      return 0;
+    }
+    TestReadOnlyRecovery(temp.path);
+    TestSqlContentCleanup(temp.path);
     TestCrud(temp.path);
     TestMigration(temp.path);
     TestMigrationFailure(temp.path);

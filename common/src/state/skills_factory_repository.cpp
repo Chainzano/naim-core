@@ -32,6 +32,7 @@ using sqlite_store_support::Exec;
 constexpr const char* kRecordPrefix = "skill:";
 constexpr const char* kVersionKey = "meta:version";
 constexpr const char* kPendingKey = "meta:pending";
+constexpr const char* kSqlCleanupKey = "meta:sqlite_cleanup";
 constexpr const char* kLegacySelect =
     "SELECT id, name, group_path, description, content, match_terms_json, "
     "internal, "
@@ -179,21 +180,78 @@ SkillsFactorySkillRecord Decode(const std::string& value) {
   return skill;
 }
 
+void PrepareSqlRecovery(sqlite3* sql) {
+  if (!sqlite3_get_autocommit(sql)) {
+    throw std::runtime_error("canonical skills operation requires SQLite autocommit");
+  }
+  // Reads can recover pending writes without ControllerStore::Initialize.
+  // Foreign-key enforcement is connection-local and is off by default.
+  Exec(sql, "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL;");
+  Statement check(sql, "PRAGMA foreign_keys");
+  if (!check.StepRow() || sqlite3_column_int(check.raw(), 0) != 1) {
+    throw std::runtime_error("canonical skills recovery requires SQLite foreign keys");
+  }
+}
+
+void FinishSqlCleanup(sqlite3* sql, rocksdb::DB& rocks) {
+  const auto completed = Get(rocks, kSqlCleanupKey);
+  if (completed == std::optional<std::string>("1")) return;
+  if (completed) {
+    throw std::runtime_error("unsupported canonical skills SQL cleanup version");
+  }
+  if (sqlite_store_support::TableHasColumn(sql, "skills_factory_skills", "content")) {
+    throw std::runtime_error("canonical skills SQL migration requires initialization");
+  }
+  // Also cleans databases already migrated by versions that only dropped the
+  // content table. VACUUM removes old bytes in free pages and page slack.
+  // The zero journal limit applies if this connection uses a rollback journal.
+  Exec(sql, "PRAGMA secure_delete=ON; PRAGMA journal_size_limit=0; VACUUM main;");
+  int log_frames = -1;
+  int checkpointed_frames = -1;
+  const int result = sqlite3_wal_checkpoint_v2(sql, "main", SQLITE_CHECKPOINT_TRUNCATE, &log_frames,
+                                               &checkpointed_frames);
+  if (result != SQLITE_OK) {
+    throw std::runtime_error("canonical skills SQL cleanup is pending: WAL truncation failed: " +
+                             std::string(sqlite3_errmsg(sql)));
+  }
+  // TRUNCATE reports zero frames after success; -1 is used for non-WAL stores
+  // such as :memory:. Never clear the requirement after a partial checkpoint.
+  if (log_frames > 0 || checkpointed_frames > 0) {
+    throw std::runtime_error("canonical skills SQL cleanup is pending: WAL is not empty");
+  }
+  Check(rocks.Put(DurableWrite(), kSqlCleanupKey, "1"));
+}
+
 void RecoverIndex(sqlite3* sql, rocksdb::DB& rocks) {
+  PrepareSqlRecovery(sql);
   if (Get(rocks, kVersionKey) != std::optional<std::string>("1")) {
     throw std::runtime_error("canonical skills store has no supported migration marker");
   }
+  FinishSqlCleanup(sql, rocks);
   const auto pending = Get(rocks, kPendingKey);
-  if (!pending) {
-    return;
-  }
+  if (!pending) return;
   const auto operation = json::parse(*pending);
   const auto id = operation.at("id").get<std::string>();
-  Statement statement(sql, operation.at("deleted").get<bool>()
-                               ? "DELETE FROM skills_factory_skills WHERE id = ?1"
-                               : "INSERT OR IGNORE INTO skills_factory_skills(id) VALUES(?1)");
-  statement.BindText(1, id);
-  statement.StepDone();
+  const bool deleted = operation.at("deleted").get<bool>();
+  Exec(sql, "BEGIN IMMEDIATE");
+  try {
+    if (deleted) {
+      // Explicit removal also repairs a retried deletion whose ID is already
+      // absent. Both statements and all binding effects must commit together.
+      Statement bindings(sql, "DELETE FROM plane_skill_bindings WHERE skill_id = ?1");
+      bindings.BindText(1, id);
+      bindings.StepDone();
+    }
+    Statement statement(sql, deleted
+                                 ? "DELETE FROM skills_factory_skills WHERE id = ?1"
+                                 : "INSERT OR IGNORE INTO skills_factory_skills(id) VALUES(?1)");
+    statement.BindText(1, id);
+    statement.StepDone();
+    Exec(sql, "COMMIT");
+  } catch (...) {
+    sqlite3_exec(sql, "ROLLBACK", nullptr, nullptr, nullptr);
+    throw;
+  }
   Check(rocks.Delete(DurableWrite(), kPendingKey));
 }
 
@@ -201,9 +259,6 @@ class StoreSession final {
  public:
   StoreSession(sqlite3* sql, const std::filesystem::path& path)
       : lock_(path), db_(OpenStore(path, false)) {
-    if (!sqlite3_get_autocommit(sql)) {
-      throw std::runtime_error("canonical skills operation requires SQLite autocommit");
-    }
     RecoverIndex(sql, *db_);
   }
   rocksdb::DB& db() { return *db_; }
@@ -278,7 +333,8 @@ void SkillsFactoryRepository::Initialize(const std::function<void()>& initialize
   // Rebuild the parent table without firing binding cascades. All DDL and ID
   // copies commit together; a failed copy or verification leaves legacy rows
   // intact.
-  Exec(db_, "PRAGMA foreign_keys=OFF");
+  PrepareSqlRecovery(db_);
+  Exec(db_, "PRAGMA secure_delete=ON; PRAGMA foreign_keys=OFF;");
   try {
     Exec(db_, "BEGIN IMMEDIATE");
     {
@@ -346,6 +402,7 @@ void SkillsFactoryRepository::Initialize(const std::function<void()>& initialize
     throw;
   }
   Exec(db_, "PRAGMA foreign_keys=ON");
+  RecoverIndex(db_, *rocks);
 }
 
 void SkillsFactoryRepository::UpsertSkillsFactorySkill(const SkillsFactorySkillRecord& skill) {
