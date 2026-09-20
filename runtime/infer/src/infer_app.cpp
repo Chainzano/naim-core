@@ -1036,36 +1036,6 @@ std::string BuildUpstreamRequest(
   return out.str();
 }
 
-bool ActiveModelDisablesReasoning(const naim::runtime::ModelIdentity& identity) {
-  for (std::size_t index = 0; index < identity.llama_args.size(); ++index) {
-    if (identity.llama_args[index] != "--reasoning") {
-      continue;
-    }
-    return index + 1 < identity.llama_args.size() &&
-           Lowercase(identity.llama_args[index + 1]) == "off";
-  }
-  return false;
-}
-
-HttpRequest AdaptUpstreamChatRequest(const RuntimeConfig& config, HttpRequest request) {
-  if (request.method != "POST" || request.path != "/v1/chat/completions" ||
-      request.body.empty()) {
-    return request;
-  }
-  const naim::runtime::ModelIdentity identity =
-      naim::runtime::ModelAdapter::IdentityFromActiveModelJson(LoadActiveModel(config));
-  if (!ActiveModelDisablesReasoning(identity)) {
-    return request;
-  }
-  json payload = json::parse(request.body);
-  naim::runtime::ModelAdapter::AdaptInteractionPayload(
-      &payload,
-      identity,
-      naim::runtime::ModelAdapterPolicy{false});
-  request.body = payload.dump();
-  return request;
-}
-
 std::optional<SimpleResponse> ParseUpstreamResponse(const std::string& response) {
   const std::size_t line_end = response.find("\r\n");
   if (line_end == std::string::npos) {
@@ -1115,10 +1085,12 @@ bool ProxyHttpRequest(
     const std::string& request_data,
     const UpstreamTarget& upstream) {
   const HttpRequest request = naim::infer::runtime_support::ParseHttpRequest(request_data);
+  // The interaction layer has applied the plane policy for this request.
+  // Model launch metadata must not replace that per-request decision here.
   if (request.method == "POST" && request.path == "/v1/chat/completions" &&
       !RequestWantsStream(request)) {
     auto response = naim::infer::runtime_support::ForwardHttpRequest(
-        AdaptUpstreamChatRequest(config, request),
+        request,
         upstream);
     if (!response.has_value()) {
       return false;
@@ -1147,7 +1119,7 @@ bool ProxyHttpRequest(
 
   std::string proxied_request = ForceConnectionClose(request_data);
   if (request.method == "POST" && request.path == "/v1/chat/completions") {
-    proxied_request = BuildUpstreamRequest(AdaptUpstreamChatRequest(config, request), upstream);
+    proxied_request = BuildUpstreamRequest(request, upstream);
   }
   if (!SendAll(upstream_fd, proxied_request)) {
     std::cerr << "[naim-infer] proxy send failed upstream="
