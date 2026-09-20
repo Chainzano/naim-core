@@ -40,6 +40,27 @@ json ParseStoredObject(const std::string& value) {
   return parsed.is_object() ? parsed : json::object();
 }
 
+std::vector<naim::SkillsFactorySkillRecord> BuiltInSkillRecords() {
+  std::vector<naim::SkillsFactorySkillRecord> records;
+  const auto append = [&](const auto& definition, const std::string& group_path) {
+    naim::SkillsFactorySkillRecord skill;
+    skill.id = definition.id;
+    skill.name = definition.name;
+    skill.group_path = group_path;
+    skill.description = definition.description;
+    skill.content = definition.content;
+    skill.match_terms = definition.match_terms;
+    records.push_back(std::move(skill));
+  };
+  for (const auto& definition : CodeAgentCommonSkillDefinitions()) {
+    append(definition, definition.group_path);
+  }
+  for (const auto& definition : KnowledgeVaultCommonSkillDefinitions()) {
+    append(definition, "");
+  }
+  return records;
+}
+
 std::vector<std::string> LoadPlaneNamesUsingSkill(
     const std::vector<naim::DesiredState>& states,
     const std::string& skill_id) {
@@ -311,11 +332,10 @@ nlohmann::json SkillsFactoryService::BuildSkillPayload(
 nlohmann::json SkillsFactoryService::BuildListPayload(const std::string& db_path) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
-  EnsureCodeAgentCommonSkillRecords(store);
-  EnsureKnowledgeVaultCommonSkillRecords(store);
+  const auto skills = store.UpsertAndLoadSkillsFactorySkills(BuiltInSkillRecords());
   const auto desired_states = store.LoadDesiredStates();
   json items = json::array();
-  for (const auto& skill : store.LoadSkillsFactorySkills()) {
+  for (const auto& skill : skills) {
     items.push_back(BuildSkillPayload(skill, desired_states));
   }
   json groups = json::array();
