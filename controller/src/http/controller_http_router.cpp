@@ -6,6 +6,7 @@
 
 #include "http/controller_http_server_support.h"
 #include "infra/controller_action.h"
+#include "knowledge/knowledge_vault_http_service.h"
 #include "interaction/interaction_conversation_service.h"
 #include "interaction/interaction_request_contract_support.h"
 #include "interaction/interaction_request_identity_support.h"
@@ -747,7 +748,8 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
               request.method == "DELETE" ||
               request.path.ends_with("/knowledge-vault/blocks/purge-batch") ||
               request.path.ends_with("/knowledge-vault/blocks/purge-prefix");
-          const bool mutating_knowledge_request = request.method != "GET";
+          const bool mutating_knowledge_request =
+              !KnowledgeVaultHttpService::IsReadOnlyRequest(request);
           if (destructive_knowledge_request && !has_scope("knowledge:delete")) {
             return deps_.build_json_response(
                 403,

@@ -1045,6 +1045,27 @@ void TestRepositoryWaitsForConcurrentWriter() {
 }  // namespace
 
 int knowledge_vault_service_tests() {
+  for (const auto* prefix : {"/api/v1/knowledge-vault/",
+                            "/api/v1/planes/company/knowledge-vault/"}) {
+    for (const auto* route : {"search", "context", "query-route"}) {
+      HttpRequest request;
+      request.method = "POST";
+      request.path = std::string(prefix) + route;
+      Expect(naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(request),
+             "knowledge query POST must not require write access");
+      request.method = "DELETE";
+      Expect(!naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(request),
+             "query name must not authorize a destructive HTTP method");
+    }
+    for (const auto* route : {"blocks", "blocks/purge-prefix", "source-ingest", "repair",
+                              "search/extra", "blocks/search", "unknown"}) {
+      HttpRequest request;
+      request.method = "POST";
+      request.path = std::string(prefix) + route;
+      Expect(!naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(request),
+             "mutation and unknown routes must retain write checks");
+    }
+  }
   TestApplyUsesLoopbackEndpointByDefault();
   TestEnsureServiceForKnowledgeDesiredState();
   TestEnsureServiceReportsMissingStorageWithoutThrowing();
