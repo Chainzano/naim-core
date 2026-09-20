@@ -351,7 +351,6 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       bool allowed = false;
       for (const auto &tool : context.payload.value("tools", Json::array()))
         if (tool.at("function").value("name", "") == name) {
-          Validate(tool.at("function").at("parameters"), args);
           allowed = true;
         }
       if (!allowed)

@@ -689,6 +689,22 @@ int desired_state_v2_validator_tests() {
           {"infer", {{"replicas", 1}}},
           {"app", {{"enabled", false}}},
       };
+      auto public_state = state_file_v2;
+      public_state["interaction"]["response_protocol"] = "public-v1";
+      public_state["interaction"]["response_skill_id"] = "response-skill";
+      ExpectInvalid(public_state, "public-response-missing-skills");
+      public_state["skills"] = {{"enabled", true}, {"factory_skill_ids", {"response-skill"}}};
+      const auto rendered = RenderValid(public_state, "public-response-attached-skill");
+      Expect(rendered.interaction->response_protocol == "public-v1" &&
+                 rendered.interaction->response_skill_id == "response-skill",
+             "public response configuration must survive rendering");
+      auto public_projected = naim::DesiredStateV2Projector::Project(rendered);
+      Expect(public_projected.at("interaction").at("response_protocol") == "public-v1",
+             "public response configuration must survive projection");
+      public_state["interaction"]["response_skill_id"] = "detached";
+      ExpectInvalid(public_state, "public-response-detached-skill");
+      public_state["interaction"]["response_protocol"] = "unknown";
+      ExpectInvalid(public_state, "public-response-unknown-protocol");
       const auto temp_path =
           std::filesystem::temp_directory_path() /
           ("naim-state-v2-thinking-flag-" +
