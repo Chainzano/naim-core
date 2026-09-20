@@ -1,15 +1,18 @@
 #include <algorithm>
+#include <atomic>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "interaction/interaction_http_support.h"
 #include "interaction/interaction_service.h"
 #include "interaction/interaction_text_post_processor.h"
 #include "interaction/interaction_upstream_event_parser.h"
-
 #include "naim/runtime/runtime_status.h"
+#include "naim/security/crypto_utils.h"
 
 namespace {
 
@@ -223,8 +226,10 @@ void TestStreamSegmentMergesToolCallDeltas() {
   const naim::controller::InteractionUpstreamEventParser parser;
   const naim::controller::InteractionTextPostProcessor text_processor;
   const naim::controller::InteractionStreamSegmentExecutor executor(
-      [](const auto&, auto, bool, const auto&, bool) { return std::string("{}"); },
-      [](const auto&, const auto&, const auto&) {
+      [](const auto&, auto, bool, const auto&, bool) {
+        return std::string("{}");
+      },
+      [](const auto&, const auto&, const auto&, const auto&) {
         naim::controller::InteractionStreamingUpstreamConnection stream;
         stream.initial_body =
             "data: {\"model\":\"qwen\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"type\":\"function\",\"function\":{\"name\":\"weather\",\"arguments\":\"{\\\"city\\\":\"}}]}}]}\n\n"
@@ -238,10 +243,18 @@ void TestStreamSegmentMergesToolCallDeltas() {
       [](const auto&, const auto&, const auto&, const auto&) {
         return naim::controller::InteractionUpstreamResponse{500, "", {}};
       },
-      [&](std::string text) { return text_processor.SanitizeInteractionText(std::move(text)); },
-      [&](const auto& payload) { return parser.ExtractInteractionUsage(payload); },
-      [&](const auto& payload) { return text_processor.ExtractInteractionText(payload); },
-      [&](const auto& payload) { return parser.ExtractInteractionFinishReason(payload); });
+      [&](std::string text) {
+        return text_processor.SanitizeInteractionText(std::move(text));
+      },
+      [&](const auto& payload) {
+        return parser.ExtractInteractionUsage(payload);
+      },
+      [&](const auto& payload) {
+        return text_processor.ExtractInteractionText(payload);
+      },
+      [&](const auto& payload) {
+        return parser.ExtractInteractionFinishReason(payload);
+      });
   naim::controller::InteractionRequestContext context;
   context.payload = nlohmann::json{{"messages", nlohmann::json::array()}};
   naim::controller::ResolvedInteractionPolicy policy;
@@ -322,9 +335,119 @@ void TestStreamSessionDoesNotCompareFirstSegmentWithItself() {
   std::cout << "ok: interaction-stream-first-segment-is-not-duplicate" << '\n';
 }
 
+void TestHostdStreamArrivesBeforeCompletion(bool sequence_gap = false) {
+  const auto root = std::filesystem::temp_directory_path() /
+                    ("naim-stream-" + naim::RandomTokenBase64(8));
+  std::filesystem::create_directories(root);
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() {
+      std::error_code ec;
+      std::filesystem::remove_all(path, ec);
+    }
+  } cleanup{root};
+  const auto db = (root / "state.sqlite").string();
+  {
+    naim::ControllerStore store(db);
+    store.Initialize();
+  }
+  const naim::controller::ControllerRuntimeSupportService runtime;
+  const naim::controller::DesiredStatePolicyService policy;
+  const naim::controller::InteractionRuntimeSupportService interaction;
+  const InteractionHttpSupport support(runtime, policy, interaction);
+  auto resolution = BuildToolTestResolution();
+  resolution.db_path = db;
+  resolution.target->route_via_hostd_proxy = true;
+  resolution.target->node_name = "test-node";
+  resolution.target->host = "127.0.0.1";
+  std::atomic_bool opened{false};
+  std::exception_ptr error;
+  std::jthread host([&] {
+    try {
+      naim::ControllerStore store(db);
+      store.Initialize();
+      const auto deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      std::optional<naim::HostAssignment> assignment;
+      while (!assignment && std::chrono::steady_clock::now() < deadline) {
+        assignment = store.ClaimNextHostAssignment("test-node");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+      Expect(assignment.has_value(), "stream assignment should be queued");
+      const auto request =
+          nlohmann::json::parse(assignment->desired_state_json);
+      Expect(request.at("stream") == true, "proxy must request streaming");
+      auto encode = [](const std::string& text) {
+        return naim::EncodeBytesBase64(
+            std::vector<unsigned char>(text.begin(), text.end()));
+      };
+      auto chunks = nlohmann::json::array(
+          {{{"seq", 1},
+            {"bytes",
+             encode(
+                 "HTTP/1.1 200 OK\r\nContent-Type: "
+                 "text/event-stream\r\n\r\nevent: progress\ndata: {}\n\n")}}});
+      auto publish = [&](bool done) {
+        store.UpdateHostAssignmentProgress(
+            assignment->id, nlohmann::json{{"stream",
+                                            {{"version", 1},
+                                             {"chunks", chunks},
+                                             {"last_sequence", chunks.size()},
+                                             {"complete", done}}}}
+                                .dump());
+      };
+      publish(false);
+      while (!opened && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      Expect(
+          opened,
+          "controller must receive headers and first frame before completion");
+      chunks.push_back({{"seq", sequence_gap ? 3 : 2},
+                        {"bytes", encode("data: [DONE]\n\n")}});
+      publish(true);
+      store.TransitionClaimedHostAssignment(
+          assignment->id, naim::HostAssignmentStatus::Applied);
+    } catch (...) {
+      error = std::current_exception();
+    }
+  });
+  auto stream = support.OpenRuntimeStream(resolution, *resolution.target,
+                                          "request-test", "{}");
+  Expect(stream.initial_body.find("event: progress") != std::string::npos,
+         "first progress frame should arrive early");
+  opened = true;
+  if (sequence_gap) {
+    bool rejected = false;
+    try {
+      (void)stream.read_next_chunk();
+    } catch (const std::exception&) {
+      rejected = true;
+    }
+    Expect(rejected,
+           "sequence gap must fail instead of silently truncating the stream");
+  } else {
+    Expect(stream.read_next_chunk() == "data: [DONE]\n\n",
+           "stream cursor must not duplicate prior bytes");
+    Expect(stream.read_next_chunk().empty(),
+           "completed stream should return EOF");
+  }
+  host.join();
+  stream.close();
+  if (error) std::rethrow_exception(error);
+  naim::ControllerStore store(db);
+  const auto assignments =
+      store.LoadHostAssignments("test-node", std::nullopt, std::nullopt);
+  Expect(nlohmann::json::parse(assignments.back().progress_json)
+             .value("compacted", false),
+         "completed stream payload must be released");
+  std::cout << "ok: hostd-stream-early-progress-and-compaction\n";
+}
+
 }  // namespace
 
 int interaction_http_support_tests() {
+  TestHostdStreamArrivesBeforeCompletion();
+  TestHostdStreamArrivesBeforeCompletion(true);
   TestInteractionSupportMatchesRuntimeOnlyPlaneObservation();
   TestInteractionUpstreamErrorPreservesTypedPolicyDenial();
   TestInteractionUpstreamErrorNormalizesServerFailure();

@@ -860,8 +860,46 @@ void HostdAppAssignmentSupport::ExecuteRuntimeHttpProxy(
           {"path", path},
           {"policy", policy_name}});
 
-  const HostdRuntimeHttpResponse response =
-      runtime_http_proxy_.Send(host, port, method, path, body, headers, policy);
+  // Forward bounded batches while the runtime is still producing its response.
+  // Sequence gaps are detected by the controller; partial results are never
+  // accepted.
+  const bool streaming = payload.value("stream", false);
+  if (streaming && (policy != HostdRuntimeProxyPolicy::Runtime ||
+                    method != "POST" || path != "/v1/chat/completions"))
+    throw std::runtime_error("streaming is limited to runtime completions");
+  nlohmann::json chunks = nlohmann::json::array();
+  std::uint64_t sequence = 0;
+  auto published = std::chrono::steady_clock::time_point{};
+  const auto publish_stream = [&](bool complete) {
+    if (!backend->UpdateHostAssignmentProgress(
+        *assignment_id,
+        nlohmann::json{{"phase", complete ? "completed" : "streaming"},
+                       {"stream",
+                        {{"version", 1},
+                         {"chunks", chunks},
+                         {"last_sequence", sequence},
+                         {"complete", complete}}}}))
+      throw std::runtime_error("runtime stream assignment is no longer active");
+    published = std::chrono::steady_clock::now();
+  };
+  std::function<void(std::string_view)> receive;
+  if (streaming)
+    receive = [&](std::string_view bytes) {
+      chunks.push_back(
+          {{"seq", ++sequence},
+           {"bytes", naim::EncodeBytesBase64(std::vector<unsigned char>(
+                         bytes.begin(), bytes.end()))}});
+      if (chunks.size() > 128) chunks.erase(chunks.begin());
+      if (sequence == 1 || std::chrono::steady_clock::now() - published >=
+                               std::chrono::milliseconds(100))
+        publish_stream(false);
+    };
+  const HostdRuntimeHttpResponse response = runtime_http_proxy_.Send(
+      host, port, method, path, body, headers, policy, receive);
+  if (streaming) {
+    publish_stream(true);
+    return;
+  }
   nlohmann::json response_headers = nlohmann::json::object();
   for (const auto& [key, value] : response.headers) {
     response_headers[key] = value;

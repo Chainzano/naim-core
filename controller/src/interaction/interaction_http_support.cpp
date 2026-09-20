@@ -1,15 +1,18 @@
 #include "interaction/interaction_http_support.h"
 
-#include <chrono>
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <limits>
+#include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 
 #include "app/controller_composition_support.h"
 #include "interaction/interaction_payload_builder.h"
 #include "interaction/interaction_runtime_request_codec.h"
+#include "naim/security/crypto_utils.h"
 #include "skills/plane_skills_service.h"
 
 using nlohmann::json;
@@ -434,6 +437,162 @@ HttpResponse InteractionHttpSupport::SendHostdRuntimeProxyRequest(
       504,
       "runtime_proxy_timeout",
       "timed out waiting for hostd runtime proxy response");
+}
+
+naim::controller::InteractionStreamingUpstreamConnection
+InteractionHttpSupport::OpenRuntimeStream(
+    const naim::controller::PlaneInteractionResolution& resolution,
+    const naim::controller::ControllerEndpointTarget& target,
+    const std::string& request_id, const std::string& body) const {
+  std::vector<std::pair<std::string, std::string>> headers{
+      {"Accept", "text/event-stream"}, {"X-Naim-Request-Id", request_id}};
+  if (!target.direct_proxy_token.empty())
+    headers.emplace_back("X-Naim-Interaction-Direct-Proxy-Token",
+                         target.direct_proxy_token);
+  if (!target.route_via_hostd_proxy)
+    return ::OpenInteractionStreamRequest(target, request_id, body,
+                                          "/v1/chat/completions", headers);
+  if (resolution.db_path.empty() || target.node_name.empty() ||
+      !IsLoopbackHost(target.host))
+    throw std::runtime_error("invalid hostd streaming route");
+
+  auto store = std::make_shared<naim::ControllerStore>(resolution.db_path);
+  store->Initialize();
+  naim::HostAssignment assignment;
+  assignment.node_name = target.node_name;
+  assignment.plane_name =
+      "runtime-http-proxy:" + resolution.desired_state.plane_name + ":" +
+      request_id;
+  assignment.max_attempts = 1;
+  assignment.assignment_type = "runtime-http-proxy";
+  assignment.status = naim::HostAssignmentStatus::Pending;
+  assignment.desired_state_json = json{
+      {"target_host", target.host},
+      {"target_port", target.port},
+      {"method", "POST"},
+      {"path", "/v1/chat/completions"},
+      {"body", body},
+      {"headers", BuildHeaderArray(headers)},
+      {"request_id", request_id},
+      {"policy", "runtime"},
+      {"stream", true}}.dump();
+  store->EnqueueHostAssignments({assignment}, "superseded runtime stream");
+  const auto assignments = store->LoadHostAssignments(
+      target.node_name, std::nullopt, assignment.plane_name);
+  if (assignments.empty())
+    throw std::runtime_error("failed to queue runtime stream");
+  const auto id = assignments.back().id;
+  struct Cursor {
+    std::uint64_t sequence = 0;
+    std::size_t bytes = 0;
+    bool closed = false;
+    std::string last_progress;
+    std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::now() + kHostdRuntimeProxyWait;
+  };
+  auto cursor = std::make_shared<Cursor>();
+  auto close = [store, cursor, id] {
+    if (cursor->closed) return;
+    cursor->closed = true;
+    // Allow hostd to commit its terminal state after the final SSE frame.
+    auto current = store->LoadHostAssignment(id);
+    const auto settle =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+    while (current && current->status == naim::HostAssignmentStatus::Claimed &&
+           std::chrono::steady_clock::now() < settle) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      current = store->LoadHostAssignment(id);
+    }
+    if (current && (current->status == naim::HostAssignmentStatus::Claimed ||
+                    current->status == naim::HostAssignmentStatus::Pending))
+      store->UpdateHostAssignmentStatus(id, naim::HostAssignmentStatus::Failed,
+                                        "runtime stream closed");
+    store->CompactCompletedProxyAssignmentPayload(id);
+  };
+  auto read = [store, cursor, id]() -> std::string {
+    while (!cursor->closed &&
+           std::chrono::steady_clock::now() < cursor->deadline) {
+      const auto current = store->LoadHostAssignment(id);
+      if (!current || current->status == naim::HostAssignmentStatus::Failed)
+        throw std::runtime_error("hostd runtime stream failed");
+      if (current->progress_json == cursor->last_progress &&
+          current->status != naim::HostAssignmentStatus::Applied) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        continue;
+      }
+      cursor->last_progress = current->progress_json;
+      auto progress = json::parse(current->progress_json, nullptr, false);
+      if (progress.is_object() && progress.contains("stream")) {
+        const auto& stream = progress.at("stream");
+        if (stream.at("version") != 1 || !stream.at("chunks").is_array() ||
+            stream.at("chunks").size() > 128)
+          throw std::runtime_error("invalid hostd stream envelope");
+        std::string result;
+        for (const auto& chunk : stream.at("chunks")) {
+          const auto sequence = chunk.at("seq").get<std::uint64_t>();
+          if (sequence <= cursor->sequence) continue;
+          if (sequence != cursor->sequence + 1)
+            throw std::runtime_error("hostd stream sequence gap");
+          const auto encoded = chunk.at("bytes").get<std::string>();
+          if (encoded.size() > 11000)
+            throw std::runtime_error("hostd stream chunk exceeds limit");
+          const auto bytes = naim::DecodeBytesBase64(encoded);
+          cursor->bytes += bytes.size();
+          if (cursor->bytes > 4 * 1024 * 1024)
+            throw std::runtime_error("hostd stream exceeds limit");
+          result.append(bytes.begin(), bytes.end());
+          cursor->sequence = sequence;
+        }
+        if (!result.empty()) return result;
+        if (stream.value("complete", false)) {
+          if (stream.at("last_sequence") != cursor->sequence)
+            throw std::runtime_error("incomplete hostd runtime stream");
+          return {};
+        }
+      }
+      if (current->status == naim::HostAssignmentStatus::Applied)
+        throw std::runtime_error(
+            "hostd runtime did not return a complete stream");
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    throw std::runtime_error("timed out waiting for hostd runtime stream");
+  };
+  try {
+    std::string wire;
+    std::size_t end = std::string::npos;
+    while ((end = wire.find("\r\n\r\n")) == std::string::npos) {
+      if (wire.size() > 65536)
+        throw std::runtime_error("runtime response headers exceed limit");
+      auto chunk = read();
+      if (chunk.empty())
+        throw std::runtime_error("runtime stream ended before headers");
+      wire += chunk;
+    }
+    // Parse only transport headers. SSE decoding remains in the shared
+    // interaction parser.
+    std::istringstream input(wire.substr(0, end));
+    std::string protocol, line;
+    int status = 0;
+    input >> protocol >> status;
+    std::getline(input, line);
+    std::map<std::string, std::string> response_headers;
+    while (std::getline(input, line)) {
+      auto colon = line.find(':');
+      if (colon != line.npos)
+        response_headers[LowercaseAscii(TrimAscii(line.substr(0, colon)))] =
+            TrimAscii(line.substr(colon + 1));
+    }
+    if (status != 200 || response_headers["content-type"].find(
+                             "text/event-stream") == std::string::npos)
+      throw naim::controller::InteractionUpstreamHttpError(
+          status ? status : 502, "{}");
+    return {HeaderValueContainsChunkedTransfer(
+                response_headers["transfer-encoding"]),
+            std::move(response_headers), wire.substr(end + 4), read, close};
+  } catch (...) {
+    close();
+    throw;
+  }
 }
 
 void InteractionHttpSupport::SendHttpResponse(

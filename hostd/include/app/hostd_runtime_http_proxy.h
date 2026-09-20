@@ -1,9 +1,9 @@
 #pragma once
 
+#include <functional>
 #include <map>
-#include <string>
-
 #include <nlohmann/json.hpp>
+#include <string>
 
 namespace naim::hostd {
 
@@ -29,13 +29,11 @@ class HostdRuntimeHttpProxy final {
   std::map<std::string, std::string> ParseProxyHeaders(
       const nlohmann::json& headers_json) const;
   HostdRuntimeHttpResponse Send(
-      const std::string& host,
-      int port,
-      const std::string& method,
-      const std::string& path,
-      const std::string& body,
+      const std::string& host, int port, const std::string& method,
+      const std::string& path, const std::string& body,
       const std::map<std::string, std::string>& headers,
-      HostdRuntimeProxyPolicy policy) const;
+      HostdRuntimeProxyPolicy policy,
+      const std::function<void(std::string_view)>& on_chunk = {}) const;
 
  private:
   static std::string TrimAscii(std::string value);

@@ -2085,15 +2085,14 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
     return fallback_result;
   };
 
-  if (resolution.target.has_value() && resolution.target->route_via_hostd_proxy) {
-    if (const auto fallback = run_non_stream_fallback();
-        fallback.has_value()) {
-      return *fallback;
-    }
-    throw std::runtime_error("hostd runtime proxy interaction request failed");
-  }
 
   try {
+    if (!send_event("progress",
+                    nlohmann::json{{"request_id", request_id},
+                                   {"source", "runtime"},
+                                   {"phase", "model"},
+                                   {"segment_index", segment_index}}))
+      throw std::runtime_error("public progress delivery failed");
     emit_trace(
         "upstream",
         "started",
@@ -2112,11 +2111,8 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
             prompt_build_finished_at - prompt_build_started_at)
             .count());
     const auto upstream_request_started_at = std::chrono::steady_clock::now();
-    InteractionStreamingUpstreamConnection stream =
-        open_streaming_request_(
-            *resolution.target,
-            request_id,
-            upstream_body);
+    InteractionStreamingUpstreamConnection stream = open_streaming_request_(
+        resolution, *resolution.target, request_id, upstream_body);
     const auto upstream_request_finished_at = std::chrono::steady_clock::now();
     result.summary.upstream_request_ms += static_cast<int>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2403,7 +2399,8 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
       }
 
       if (!saw_complete) {
-        if (runtime_text_support.IsBlank(result.cleaned_text)) {
+        if (!resolution.target->route_via_hostd_proxy &&
+            runtime_text_support.IsBlank(result.cleaned_text)) {
           if (const auto fallback = run_non_stream_fallback();
               fallback.has_value()) {
             close_stream();
@@ -2482,7 +2479,8 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
       throw;
     }
   } catch (...) {
-    if (runtime_text_support.IsBlank(result.cleaned_text)) {
+    if (!resolution.target->route_via_hostd_proxy &&
+        runtime_text_support.IsBlank(result.cleaned_text)) {
       try {
         if (const auto fallback = run_non_stream_fallback();
             fallback.has_value()) {
@@ -3125,7 +3123,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
                  {"mode", resolution.target->route_mode.empty()
                               ? "direct-runtime"
                               : resolution.target->route_mode},
-                 {"supports_sse", !resolution.target->route_via_hostd_proxy},
+                 {"supports_sse", true},
                  {"supports_rpc", false},
                  {"supports_keep_alive", !resolution.target->route_via_hostd_proxy},
                  {"supports_direct_routing", !resolution.target->route_via_hostd_proxy},

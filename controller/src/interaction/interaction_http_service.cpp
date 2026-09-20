@@ -308,6 +308,15 @@ void InteractionHttpService::StreamPlaneInteractionSse(
     return;
   }
 
+  const naim::controller::InteractionSseFrameBuilder public_frames;
+  if (!support_.SendAll(client_fd,
+                        public_frames.BuildEventFrame(
+                            "progress", json{{"request_id", request_id},
+                                             {"phase", "context_ready"},
+                                             {"source", "runtime"}}))) {
+    support_.ShutdownAndCloseSocket(client_fd);
+    return;
+  }
   const auto stream_session_executor =
       executor_factory.MakeStreamSessionExecutor();
   const auto stream_segment_executor =

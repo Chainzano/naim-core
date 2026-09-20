@@ -177,7 +177,7 @@ nlohmann::json InteractionRequestContractSupport::BuildInteractionContractMetada
     transport["target"] = target.raw.empty() ? nlohmann::json(nullptr)
                                              : nlohmann::json(target.raw);
     transport["supports_direct_routing"] = !target.route_via_hostd_proxy;
-    transport["supports_sse"] = !target.route_via_hostd_proxy;
+    transport["supports_sse"] = true;
     transport["supports_hostd_proxy"] = target.route_via_hostd_proxy;
     transport["mode"] =
         target.route_mode.empty() ? "direct-runtime" : target.route_mode;
