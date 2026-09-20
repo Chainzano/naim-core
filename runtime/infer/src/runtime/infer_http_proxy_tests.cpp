@@ -1,0 +1,258 @@
+#include "runtime/infer_control_support.h"
+#include "runtime/infer_runtime_support.h"
+
+#include <arpa/inet.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <array>
+#include <chrono>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+namespace {
+
+using nlohmann::json;
+using Clock = std::chrono::steady_clock;
+
+void Check(bool condition, const char* message) {
+  if (!condition) throw std::runtime_error(message);
+}
+
+class Socket final {
+ public:
+  explicit Socket(int fd) : fd_(fd) { Check(fd >= 0, "socket creation failed"); }
+  ~Socket() { close(fd_); }
+  Socket(const Socket&) = delete;
+  Socket& operator=(const Socket&) = delete;
+  int get() const { return fd_; }
+
+ private:
+  int fd_;
+};
+
+class TempDir final {
+ public:
+  TempDir() {
+    auto pattern = (std::filesystem::temp_directory_path() / "infer-proxy-test-XXXXXX").string();
+    const auto* created = mkdtemp(pattern.data());
+    Check(created != nullptr, "temporary directory creation failed");
+    path_ = created;
+  }
+  ~TempDir() {
+    std::error_code error;
+    std::filesystem::remove_all(path_, error);
+  }
+  const std::filesystem::path& path() const { return path_; }
+
+ private:
+  std::filesystem::path path_;
+};
+
+void WaitReadable(int fd, Clock::time_point deadline) {
+  const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+      deadline - Clock::now()).count();
+  Check(remaining > 0, "mock HTTP read timed out");
+  pollfd event{fd, POLLIN, 0};
+  Check(poll(&event, 1, static_cast<int>(remaining)) > 0, "mock HTTP read timed out");
+}
+
+void SendAll(int fd, const std::string& text) {
+  std::size_t offset = 0;
+  while (offset < text.size()) {
+    const auto count = send(fd, text.data() + offset, text.size() - offset, 0);
+    Check(count > 0, "mock HTTP send failed");
+    offset += static_cast<std::size_t>(count);
+  }
+}
+
+std::string ReadRequest(int fd) {
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  std::string text;
+  std::array<char, 4096> buffer{};
+  while (text.size() < 16384) {
+    WaitReadable(fd, deadline);
+    const auto count = recv(fd, buffer.data(), buffer.size(), 0);
+    Check(count > 0, "mock received an incomplete HTTP request");
+    text.append(buffer.data(), static_cast<std::size_t>(count));
+    const auto headers_end = text.find("\r\n\r\n");
+    if (headers_end == std::string::npos) continue;
+    const auto parsed = naim::infer::runtime_support::ParseHttpRequest(text);
+    const auto length = parsed.headers.find("content-length");
+    Check(length != parsed.headers.end(), "forwarded request needs Content-Length");
+    const auto expected = headers_end + 4 + std::stoul(length->second);
+    if (text.size() >= expected) {
+      Check(text.size() == expected, "forwarded Content-Length does not match the body");
+      return text;
+    }
+  }
+  throw std::runtime_error("mock request exceeded size limit");
+}
+
+std::string ReadResponse(int fd) {
+  const auto deadline = Clock::now() + std::chrono::seconds(2);
+  std::string text;
+  std::array<char, 4096> buffer{};
+  while (text.size() < 16384) {
+    WaitReadable(fd, deadline);
+    const auto count = recv(fd, buffer.data(), buffer.size(), 0);
+    Check(count >= 0, "downstream response read failed");
+    if (count == 0) return text;
+    text.append(buffer.data(), static_cast<std::size_t>(count));
+  }
+  throw std::runtime_error("mock response exceeded size limit");
+}
+
+void TestProxyPreservesThinking(const std::filesystem::path& root,
+                               bool thinking, bool stream) {
+  naim::infer::RuntimeConfig config;
+  config.control_root = root.string();
+  config.runtime_engine = "vllm";
+  config.reasoning_parser = "qwen3";
+  const json active_model{{"model_id", "Qwen/test-model"},
+                          {"llama_args", {"--reasoning", "off"}}};
+  {
+    std::ofstream output(root / "active-model.json");
+    output << active_model.dump();
+    Check(output.good(), "active-model fixture write failed");
+  }
+  Check(naim::infer::control_support::LoadActiveModel(config) == active_model,
+        "test must load the legacy reasoning-off model fixture");
+
+  const Socket listener(socket(AF_INET, SOCK_STREAM, 0));
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port = 0;
+  Check(bind(listener.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0,
+        "mock bind failed");
+  Check(listen(listener.get(), 1) == 0, "mock listen failed");
+  socklen_t address_size = sizeof(address);
+  Check(getsockname(listener.get(), reinterpret_cast<sockaddr*>(&address), &address_size) == 0,
+        "mock address lookup failed");
+
+  // This is the already-normalized request received from interaction runtime.
+  // Keep a public-v1 style required function call in the forwarding fixture.
+  const json payload{
+      {"model", "test-model"}, {"stream", stream},
+      {"messages", json::array({{{"role", "user"}, {"content", "Test fixture"}}})},
+      {"chat_template_kwargs", {{"enable_thinking", thinking}}},
+      {"tool_choice", "required"},
+      {"tools", json::array({{{"type", "function"},
+          {"function", {{"name", "finish_response"},
+                        {"parameters", {{"type", "object"}}}}}}})}};
+  const auto body = payload.dump();
+  const auto request = "POST /v1/chat/completions HTTP/1.1\r\nHost: infer.test\r\n"
+      "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
+      "\r\nConnection: close\r\n\r\n" + body;
+  const std::string response_body = stream
+      ? "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n"
+      : R"({"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]})";
+  const std::string content_type = stream ? "text/event-stream" : "application/json";
+
+  int pair[2];
+  Check(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0, "downstream socketpair failed");
+  const Socket proxy_client(pair[0]);
+  const Socket client(pair[1]);
+  std::string captured;
+  std::exception_ptr server_error;
+  std::jthread mock([&] {
+    try {
+      WaitReadable(listener.get(), Clock::now() + std::chrono::seconds(2));
+      const Socket peer(accept(listener.get(), nullptr, nullptr));
+      captured = ReadRequest(peer.get());
+      SendAll(peer.get(), "HTTP/1.1 200 OK\r\nContent-Type: " + content_type +
+          "\r\nContent-Length: " + std::to_string(response_body.size()) +
+          "\r\nConnection: close\r\n\r\n" + response_body);
+    } catch (...) {
+      server_error = std::current_exception();
+    }
+  });
+
+  // Exercise the production function and both forwarding branches, not a copy
+  // of its adaptation logic. The parent process enforces a hard case deadline.
+  const bool proxied = naim::infer::runtime_support::ProxyHttpRequest(
+      config, proxy_client.get(), request,
+      naim::infer::UpstreamTarget{"127.0.0.1", ntohs(address.sin_port)});
+  shutdown(proxy_client.get(), SHUT_WR);
+  mock.join();
+  if (server_error) std::rethrow_exception(server_error);
+  Check(proxied, "production HTTP proxy failed");
+  const auto forwarded = naim::infer::runtime_support::ParseHttpRequest(captured);
+  Check(forwarded.method == "POST" && forwarded.path == "/v1/chat/completions",
+        "proxy changed the upstream request route");
+  const auto received = json::parse(forwarded.body);
+  Check(received.at("chat_template_kwargs").at("enable_thinking") == thinking,
+        "infer proxy overrode the interaction runtime thinking value");
+  Check(received == payload, "infer proxy changed the normalized request payload");
+
+  const auto response = ReadResponse(client.get());
+  Check(response.starts_with("HTTP/1.1 200"), "proxy lost the successful response");
+  Check(response.find(content_type) != std::string::npos, "proxy changed response content type");
+  const auto boundary = response.find("\r\n\r\n");
+  Check(boundary != std::string::npos, "proxy response headers are incomplete");
+  const auto actual_body = response.substr(boundary + 4);
+  if (stream) {
+    Check(actual_body == response_body, "proxy lost SSE data or its terminal marker");
+  } else {
+    Check(json::parse(actual_body) == json::parse(response_body), "proxy changed the completion");
+  }
+}
+
+bool RunBoundedCase(bool thinking, bool stream) {
+  TempDir temp;
+  const auto pid = fork();
+  Check(pid >= 0, "test process fork failed");
+  if (pid == 0) {
+    signal(SIGPIPE, SIG_IGN);
+    try {
+      TestProxyPreservesThinking(temp.path(), thinking, stream);
+      _exit(0);
+    } catch (const std::exception& error) {
+      std::cerr << "thinking=" << thinking << " stream=" << stream << ": "
+                << error.what() << std::endl;
+      _exit(1);
+    }
+  }
+  const auto deadline = Clock::now() + std::chrono::seconds(5);
+  int status = 0;
+  while (Clock::now() < deadline) {
+    const auto result = waitpid(pid, &status, WNOHANG);
+    if (result == pid) return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (result < 0) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  kill(pid, SIGKILL);
+  waitpid(pid, &status, 0);
+  std::cerr << "thinking=" << thinking << " stream=" << stream << ": case timed out\n";
+  return false;
+}
+
+}  // namespace
+
+int main() {
+  try {
+    bool passed = true;
+    for (const bool stream : {false, true}) {
+      for (const bool thinking : {false, true}) {
+        const bool ok = RunBoundedCase(thinking, stream);
+        std::cout << (ok ? "PASS" : "FAIL") << " infer-proxy-thinking-"
+                  << thinking << "-stream-" << stream << std::endl;
+        passed = passed && ok;
+      }
+    }
+    return passed ? 0 : 1;
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}
