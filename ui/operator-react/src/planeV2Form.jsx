@@ -2215,6 +2215,10 @@ export function validatePlaneV2Form(form) {
   if (form?.workerAssignmentsEnabled && !form?.topologyEnabled) {
     warnings.push("Per-worker assignments are easier to reason about when custom topology is enabled.");
   }
+  if (form?.responseProtocol === "public-v1" && (!form.skillsEnabled ||
+      !form.responseSkillId || !(form.factorySkillIds || []).includes(form.responseSkillId))) {
+    errors.push("Public responses require Skills and an attached response Skill.");
+  }
   if (!form?.skillsEnabled && Array.isArray(form?.factorySkillIds) && form.factorySkillIds.length > 0) {
     warnings.push("Selected Skills Factory records are ignored until Skills is enabled.");
   }
@@ -4266,8 +4270,13 @@ export function PlaneV2FormBuilder({
             </label>
             {form.responseProtocol === "public-v1" ? (
               <label className="field-label">
-                Response Skill ID
-                <input value={form.responseSkillId} onChange={bindText("responseSkillId")} required />
+                Response Skill
+                <select value={form.responseSkillId} onChange={bindText("responseSkillId")} required>
+                  <option value="">Select a response Skill</option>
+                  {(form.factorySkillIds || []).map((id) => (
+                    <option key={id} value={id}>{skillsFactoryItems.find((item) => item.id === id)?.name || id}</option>
+                  ))}
+                </select>
                 <span className="muted">Select an enabled response Skill attached to this plane.</span>
               </label>
             ) : null}

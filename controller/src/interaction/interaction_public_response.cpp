@@ -12,6 +12,9 @@ namespace naim::controller {
 namespace {
 using Json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
+struct ResponseError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 constexpr std::size_t kArgumentLimit = 256 * 1024;
 constexpr std::size_t kTextLimit = 96000;
 Json Function(const std::string &name, const Json &schema) {
@@ -111,7 +114,8 @@ struct TextHandler {
                  boost::system::error_code &) {
     return true;
   }
-  bool on_double(double, boost::json::string_view, boost::system::error_code &) {
+  bool on_double(double, boost::json::string_view,
+                 boost::system::error_code &) {
     return true;
   }
   bool on_bool(bool, boost::system::error_code &) { return true; }
@@ -218,7 +222,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
             std::chrono::system_clock::now().time_since_epoch())
             .count();
     if (send && !send(name, value))
-      throw std::runtime_error("response_delivery_failed");
+      throw ResponseError("response_delivery_failed");
   };
   try {
     emit("response.started", {{"source", "runtime"}});
@@ -233,12 +237,14 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                                                                 started)
               .count();
       if (elapsed >= policy.policy.max_elapsed_time_ms)
-        throw std::runtime_error("response_deadline");
+        throw ResponseError("response_deadline");
       const int remaining = policy.policy.max_total_completion_tokens -
                             result.total_completion_tokens;
       if (remaining <= 0)
-        throw std::runtime_error("response_budget");
+        throw ResponseError("response_budget");
       payload["max_tokens"] = std::min(policy.policy.max_tokens, remaining);
+      payload["max_elapsed_time_ms"] =
+          policy.policy.max_elapsed_time_ms - elapsed;
       std::string tool_name, arguments;
       boost::json::parse_options options;
       options.max_depth = 32;
@@ -256,7 +262,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         parsed_bytes += used;
         if (ec ||
             (!more && (!parser.done() || parsed_bytes != arguments.size())))
-          throw std::runtime_error("response_json_invalid");
+          throw ResponseError("response_json_invalid");
       };
       const auto segment =
           run(payload, round, [&](const std::string &event, const Json &value) {
@@ -267,12 +273,12 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
             if (event == "delta" && value.contains("tool_calls")) {
               for (const auto &call : value.at("tool_calls")) {
                 if (call.value("index", 0) != 0)
-                  throw std::runtime_error("parallel_response_tools");
+                  throw ResponseError("parallel_response_tools");
                 const auto function = call.value("function", Json::object());
                 tool_name += function.value("name", std::string{});
                 arguments += function.value("arguments", std::string{});
                 if (arguments.size() > kArgumentLimit || tool_name.size() > 128)
-                  throw std::runtime_error("response_limit");
+                  throw ResponseError("response_limit");
                 parse_args(true);
               }
             }
@@ -289,15 +295,15 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                       {"tool_calls", segment.assistant_message.value(
                                          "tool_calls", Json::array())}};
       if (segment.summary.finish_reason == "length")
-        throw std::runtime_error("response_truncated");
+        throw ResponseError("response_truncated");
       const auto calls = message.value("tool_calls", Json::array());
       if (!calls.is_array() || calls.size() != 1)
-        throw std::runtime_error("response_tool_contract");
+        throw ResponseError("response_tool_contract");
       const auto &call = calls.at(0);
       const auto name = call.at("function").at("name").get<std::string>();
       const auto raw = call.at("function").at("arguments").get<std::string>();
       if (raw.size() > kArgumentLimit)
-        throw std::runtime_error("response_limit");
+        throw ResponseError("response_limit");
       const auto args = Json::parse(raw);
       if (name == "finish_response") {
         Validate(schema, args);
@@ -306,11 +312,11 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
           arguments = raw;
         }
         if (tool_name != name || arguments != raw)
-          throw std::runtime_error("response_stream_mismatch");
+          throw ResponseError("response_stream_mismatch");
         parse_args(false);
         result.content = args.at("text").get<std::string>();
         if (result.content != parser.handler().text)
-          throw std::runtime_error("response_text_mismatch");
+          throw ResponseError("response_text_mismatch");
         result.assistant_message = {{"role", "assistant"},
                                     {"content", result.content}};
         result.completion_status = "completed";
@@ -326,7 +332,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         return result;
       }
       if (!tool_name.empty() && (tool_name != name || arguments != raw))
-        throw std::runtime_error("response_stream_mismatch");
+        throw ResponseError("response_stream_mismatch");
       continuation.push_back(message);
       payload["messages"].push_back(message);
       if (name == "report_progress" && explanations) {
@@ -341,7 +347,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         continue;
       }
       if (name == "report_progress")
-        throw std::runtime_error("response_progress_disabled");
+        throw ResponseError("response_progress_disabled");
       bool allowed = false;
       for (const auto &tool : context.payload.value("tools", Json::array()))
         if (tool.at("function").value("name", "") == name) {
@@ -349,7 +355,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
           allowed = true;
         }
       if (!allowed)
-        throw std::runtime_error("response_tool_not_allowed");
+        throw ResponseError("response_tool_not_allowed");
       result.assistant_message = message;
       result.completion_status = "tool_required";
       result.stop_reason = "tool_calls";
@@ -361,10 +367,12 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       emit("response.tool_required", result.public_response);
       return result;
     }
-    throw std::runtime_error("response_budget");
-  } catch (const std::exception &) {
+    throw ResponseError("response_budget");
+  } catch (const std::exception &error) {
     result.completion_status = "failed";
-    result.stop_reason = "public_response_failed";
+    result.stop_reason = dynamic_cast<const ResponseError *>(&error)
+                             ? error.what()
+                             : "public_response_failed";
     result.public_response = {{"protocol", "public-v1"},
                               {"request_id", context.request_id},
                               {"completion_status", "failed"},
@@ -382,8 +390,12 @@ InteractionSessionResult ExecutePublicResponse(
   return ExecutePublicResponseWithRunner(
       resolution, context, policy,
       [&](const Json &payload, int round, const auto &events) {
+        auto segment_policy = policy;
+        segment_policy.policy.max_tokens = payload.at("max_tokens").get<int>();
+        segment_policy.policy.max_elapsed_time_ms =
+            payload.at("max_elapsed_time_ms").get<int>();
         return executor.Execute(
-            resolution, context, policy,
+            resolution, context, segment_policy,
             context.conversation_session_id.empty()
                 ? context.request_id
                 : context.conversation_session_id,

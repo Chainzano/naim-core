@@ -118,7 +118,8 @@ naim::controller::InteractionSessionResult InteractionHttpService::ExecuteSessio
     const naim::controller::PlaneInteractionResolution& resolution,
     const naim::controller::InteractionRequestContext& request_context) const {
   if (naim::controller::PublicResponseEnabled(resolution)) {
-    const auto executor = naim::controller::InteractionHttpExecutorFactory(support_).MakeStreamSegmentExecutor();
+    const auto factory = naim::controller::InteractionHttpExecutorFactory(support_);
+    const auto executor = factory.MakeStreamSegmentExecutor();
     return naim::controller::ExecutePublicResponse(resolution, request_context,
         naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(resolution.desired_state, request_context.payload), executor, {});
   }

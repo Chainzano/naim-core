@@ -2017,6 +2017,11 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
 
   const auto run_non_stream_fallback = [&](bool assign_only = false)
       -> std::optional<StreamedInteractionSegmentResult> {
+    // A public stream is one attempt. A retry could duplicate a delivered draft or tool call.
+    if (resolution.desired_state.interaction &&
+        resolution.desired_state.interaction->response_protocol == "public-v1")
+      return std::nullopt;
+
     emit_trace(
         "upstream",
         "fallback",
