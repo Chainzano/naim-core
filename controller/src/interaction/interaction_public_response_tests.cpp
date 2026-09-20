@@ -114,6 +114,53 @@ int interaction_public_response_tests() {
     disconnected = true;
   }
   Check(disconnected, "delivery failure accepted");
+  resolution.desired_state.interaction->intermediate_output_enabled = false;
+  context.payload["tools"] = Json::array(
+      {{{"type", "function"},
+        {"function",
+         {{"name", "read_company"}, {"parameters", {{"type", "object"}}}}}}});
+  int emitted = 0;
+  auto tool_result = ExecutePublicResponseWithRunner(
+      resolution, context, policy,
+      [&](const Json &payload, int, const auto &) {
+        Check(payload.at("tools").size() == 2,
+              "disabled explanation tool must be absent");
+        Check(!payload.contains("application_result_schema"),
+              "internal schema leaked to runtime");
+        StreamedInteractionSegmentResult segment;
+        segment.assistant_message = {
+            {"reasoning_content", "PRIVATE"},
+            {"content", "PRIVATE"},
+            {"tool_calls", Json::array({{{"id", "read-1"},
+                                         {"type", "function"},
+                                         {"function",
+                                          {{"name", "read_company"},
+                                           {"arguments", "{}"}}}}})}};
+        return segment;
+      },
+      [&](const std::string &event, const Json &value) {
+        Check(event != "response.explanation" && event != "response.progress",
+              "disabled progress leaked");
+        Check(value.dump().find("PRIVATE") == std::string::npos,
+              "tool continuation leaked reasoning");
+        ++emitted;
+        return true;
+      });
+  Check(tool_result.completion_status == "tool_required" && emitted == 2,
+        "domain tool must be delegated, not executed by NAIM");
+  Check(tool_result.public_response.at("continuation_messages").back() ==
+            tool_result.assistant_message,
+        "tool continuation lost");
+  auto deadline = policy;
+  deadline.policy.max_elapsed_time_ms = 0;
+  auto timed_out = ExecutePublicResponseWithRunner(
+      resolution, context, deadline,
+      [](const Json &, int, const auto &) -> StreamedInteractionSegmentResult {
+        throw std::runtime_error("expired request reached the model");
+      },
+      {});
+  Check(timed_out.stop_reason == "response_deadline", "deadline not enforced");
+
   std::cout << "ok: public response streaming, Unicode, isolation, truncation, "
                "schema and disconnect\n";
   return 0;
