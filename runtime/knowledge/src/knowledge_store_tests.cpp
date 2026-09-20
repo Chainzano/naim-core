@@ -1319,10 +1319,12 @@ void ScopedCandidateIsolationTest() {
     auto other = query; other["scope_id"] = "absent";
     Expect(store.Search(other).at("results").empty(),
            "plane scope search must not expose other scopes through redacted identifiers");
+    target["version_id"] = "v2";
     target["scope_ids"] = nlohmann::json::array({"other"});
     store.WriteBlock(target);
     Expect(store.Search(query).at("results").empty(),
            "scope change must remove old scoped retrieval keys");
+    target["version_id"] = "v3";
     target["scope_ids"] = nlohmann::json::array({"allowed"});
     store.WriteBlock(target);
   }
