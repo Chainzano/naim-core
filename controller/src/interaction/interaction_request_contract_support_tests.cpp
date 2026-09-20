@@ -220,6 +220,19 @@ void TestBuildsContractMetadataPreferringRuntimeIdentity() {
          "metadata should include thinking flag");
   Expect(metadata.at("intermediate_output_enabled").get<bool>(),
          "metadata should include intermediate output flag");
+  const auto &features = metadata.at("response_features");
+  Expect(features.at("thinking").at("enabled") == true &&
+             features.at("thinking").at("effective") == false &&
+             features.at("thinking").at("reason") == "reasoning_parser_required",
+         "status must distinguish configured thinking from unsupported runtime");
+  resolution.desired_state.interaction->response_protocol = "public-v1";
+  resolution.desired_state.inference.reasoning_parser = "configured-parser";
+  resolution.desired_state.interaction->reasoning_summaries_enabled = true;
+  resolution.desired_state.interaction->response_streaming_enabled = false;
+  const auto enabled = support.BuildInteractionContractMetadata(resolution, "req-2");
+  Expect(enabled.at("response_features").at("reasoning_summaries").at("effective") == true &&
+             enabled.at("response_features").at("response_streaming").at("effective") == false,
+         "status must expose independent effective functions");
   std::cout << "ok: interaction-request-contract-builds-metadata" << '\n';
 }
 

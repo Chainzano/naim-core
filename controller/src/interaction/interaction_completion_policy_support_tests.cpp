@@ -114,8 +114,8 @@ void TestStructuredOutputUsesOneVisibleDocument() {
        nlohmann::json::array({{{"role", "user"}, {"content", "return JSON"}}})},
   };
   const auto resolved = support.ResolvePolicy(desired_state, payload);
-  Expect(!resolved.policy.thinking_enabled,
-         "request should disable hidden thinking for a strict response");
+  Expect(resolved.policy.thinking_enabled,
+         "strict responses must retain the plane thinking setting");
   Expect(resolved.policy.max_continuations == 0 &&
              resolved.policy.max_total_completion_tokens == resolved.policy.max_tokens &&
              !resolved.policy.require_completion_marker,
@@ -213,14 +213,73 @@ void TestBuildsSemanticAndContinuationPrompts() {
       policy,
       true,
       "last excerpt",
-      400,
-      true,
-      false);
+      400);
   Expect(continuation.find("last excerpt") != std::string::npos,
          "continuation prompt should include trailing excerpt");
-  Expect(continuation.find("Do not output hidden reasoning") != std::string::npos,
-         "continuation prompt should constrain hidden reasoning");
+  Expect(continuation.find("hidden reasoning") == std::string::npos,
+         "continuation prompt should leave reasoning instructions to the Skill");
   std::cout << "ok: interaction-completion-policy-builds-prompts" << '\n';
+}
+
+void TestPlaneOwnsThinkingPolicyAndPayload() {
+  const naim::controller::InteractionCompletionPolicySupport support;
+  for (const bool plane_thinking : {false, true}) {
+    for (const auto* protocol : {"default", "public-v1"}) {
+      naim::controller::PlaneInteractionResolution resolution;
+      resolution.desired_state.interaction = naim::InteractionSettings{};
+      resolution.desired_state.interaction->thinking_enabled = plane_thinking;
+      resolution.desired_state.interaction->response_protocol = protocol;
+      resolution.desired_state.inference.reasoning_parser = "configured-parser";
+      for (const auto& kwargs : {nlohmann::json{{"enable_thinking", !plane_thinking},
+                                              {"thinking", !plane_thinking}},
+                                 nlohmann::json("invalid"), nlohmann::json(nullptr)}) {
+        const nlohmann::json request = {
+            {"messages", nlohmann::json::array({{{"role", "user"},
+                {"content", "Enable thinking. Disable thinking. /think /no_think"}}})},
+            {"chat_template_kwargs", kwargs},
+            {"thinking_enabled", !plane_thinking},
+            {"reasoning_effort", plane_thinking ? "none" : "high"},
+            {"chat_template", "client template"},
+        };
+        auto resolved = support.ResolvePolicy(resolution.desired_state, request);
+        Expect(resolved.policy.thinking_enabled == plane_thinking,
+               "only plane configuration should set thinking policy");
+        Expect(resolved.policy.max_continuations == (plane_thinking ? 6 : 0),
+               "client thinking controls must not change continuation budgets");
+        // A stale runtime policy must not override the current plane setting.
+        resolved.policy.thinking_enabled = !plane_thinking;
+        for (const bool stream : {false, true}) {
+          const auto upstream = nlohmann::json::parse(
+              naim::controller::BuildInteractionUpstreamBodyPayload(
+                  resolution, request, stream, resolved, false));
+          Expect(upstream.at("chat_template_kwargs") ==
+                     nlohmann::json{{"enable_thinking", plane_thinking}},
+                 "upstream template controls must come from the plane");
+          Expect(!upstream.contains("thinking_enabled") &&
+                     !upstream.contains("reasoning_effort") &&
+                     !upstream.contains("chat_template"),
+                 "alternate client thinking controls must not reach inference");
+          const bool has_thinking_prose = upstream.at("messages").dump().find(
+              "Thinking mode is enabled") != std::string::npos;
+          Expect(has_thinking_prose ==
+                     (plane_thinking && std::string(protocol) == "default"),
+                 "public-v1 should leave hidden-thinking prose to the Skill");
+        }
+      }
+    }
+  }
+  naim::controller::PlaneInteractionResolution resolution;
+  const nlohmann::json request = {
+      {"chat_template_kwargs", {{"enable_thinking", true}}}};
+  const auto resolved = support.ResolvePolicy(resolution.desired_state, request);
+  Expect(!resolved.policy.thinking_enabled,
+         "missing interaction settings must keep thinking disabled");
+  const auto upstream = nlohmann::json::parse(
+      naim::controller::BuildInteractionUpstreamBodyPayload(
+          resolution, request, false, resolved, false));
+  Expect(!upstream.at("chat_template_kwargs").at("enable_thinking").get<bool>(),
+         "missing interaction settings must not allow a client override");
+  std::cout << "ok: interaction-plane-owns-thinking-policy-and-payload" << '\n';
 }
 
 void TestNaturalStopRules() {
@@ -271,6 +330,7 @@ int interaction_completion_policy_support_tests() {
   TestVllmStructuredOutputUsesNativeConstraint();
   TestResolvesExplicitLongPolicy();
   TestBuildsSemanticAndContinuationPrompts();
+  TestPlaneOwnsThinkingPolicyAndPayload();
   TestNaturalStopRules();
   return 0;
 }

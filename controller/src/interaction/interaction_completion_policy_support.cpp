@@ -35,19 +35,6 @@ bool JsonBoolOr(const nlohmann::json& payload, const std::string& key, bool fall
              : fallback;
 }
 
-std::optional<bool> JsonNestedBool(const nlohmann::json& payload,
-                                   const std::string& object_key,
-                                   const std::string& value_key) {
-  if (!payload.contains(object_key) || !payload.at(object_key).is_object()) {
-    return std::nullopt;
-  }
-  const auto& object = payload.at(object_key);
-  if (!object.contains(value_key) || !object.at(value_key).is_boolean()) {
-    return std::nullopt;
-  }
-  return object.at(value_key).get<bool>();
-}
-
 std::optional<std::string> JsonString(const nlohmann::json& payload, const std::string& key) {
   if (!payload.contains(key) || !payload.at(key).is_string()) {
     return std::nullopt;
@@ -198,8 +185,6 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
       payload.contains("response_format") && payload.at("response_format").is_object() &&
       (payload.at("response_format").value("type", std::string{}) == "json_object" ||
        payload.at("response_format").value("type", std::string{}) == "json_schema");
-  const auto request_thinking =
-      JsonNestedBool(payload, "chat_template_kwargs", "enable_thinking");
   resolved.repository_analysis = explicit_repository_analysis;
   resolved.long_form = explicit_long_form;
   const auto finalize_resolved = [&](ResolvedInteractionPolicy current) {
@@ -210,12 +195,9 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
         current.policy.response_mode == "very_long" ||
         current.policy.target_completion_tokens.has_value() ||
         !current.policy.semantic_goal.empty();
-    if (request_thinking.has_value()) {
-      current.policy.thinking_enabled = *request_thinking;
-    } else if (desired_state.interaction.has_value()) {
-      current.policy.thinking_enabled =
-          desired_state.interaction->thinking_enabled;
-    }
+    current.policy.thinking_enabled =
+        desired_state.interaction.has_value() &&
+        desired_state.interaction->thinking_enabled;
     if (current.policy.thinking_enabled) {
       current.policy.max_continuations =
           std::max(current.policy.max_continuations, 6);
@@ -317,14 +299,9 @@ std::string InteractionCompletionPolicySupport::BuildContinuationPrompt(
     const InteractionCompletionPolicy& policy,
     bool natural_stop_without_marker,
     const std::string& trailing_excerpt,
-    int remaining_completion_tokens,
-    bool hidden_thinking_mode,
-    bool visible_output_started) const {
+    int remaining_completion_tokens) const {
   std::ostringstream prompt;
-  if (hidden_thinking_mode && !visible_output_started) {
-    prompt << "Your hidden reasoning is not shown to the user. Stop reasoning now and "
-           << "reply with only the final user-visible answer.";
-  } else if (natural_stop_without_marker) {
+  if (natural_stop_without_marker) {
     prompt << "Your previous segment stopped before you proved the task was complete. "
            << "If the task is already complete, reply with only "
            << policy.completion_marker
@@ -336,10 +313,6 @@ std::string InteractionCompletionPolicySupport::BuildContinuationPrompt(
     prompt << " The last visible excerpt from your previous segment was:\n"
            << trailing_excerpt
            << "\nContinue immediately after that excerpt.";
-  }
-  if (hidden_thinking_mode) {
-    prompt << " Do not output hidden reasoning, <think> blocks, or reasoning preambles."
-           << " The next segment must contain only the final answer that the user should read.";
   }
   if (remaining_completion_tokens > 0) {
     prompt << " You have approximately " << remaining_completion_tokens

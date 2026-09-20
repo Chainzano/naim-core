@@ -174,6 +174,9 @@ std::optional<InteractionSettings> DesiredStateSqliteCodec::DeserializeInteracti
   interaction.response_skill_id = value.value("response_skill_id", std::string{});
   interaction.thinking_enabled =
       value.value("thinking_enabled", interaction.thinking_enabled);
+  interaction.response_streaming_enabled = value.value("response_streaming_enabled", true);
+  interaction.action_explanations_enabled = value.value("action_explanations_enabled", false);
+  interaction.reasoning_summaries_enabled = value.value("reasoning_summaries_enabled", false);
   interaction.intermediate_output_enabled = value.value(
       "intermediate_output_enabled", interaction.intermediate_output_enabled);
   if (value.contains("default_temperature") &&

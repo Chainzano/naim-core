@@ -1,3 +1,4 @@
+#include "interaction/interaction_response_features.h"
 #include "interaction/interaction_request_contract_support.h"
 
 #include <cctype>
@@ -186,6 +187,7 @@ nlohmann::json InteractionRequestContractSupport::BuildInteractionContractMetada
     }
   }
   metadata["transport"] = std::move(transport);
+  metadata["response_features"] = ResponseFeatures(resolution);
   if (session_id.has_value()) {
     metadata["session_id"] = *session_id;
   }

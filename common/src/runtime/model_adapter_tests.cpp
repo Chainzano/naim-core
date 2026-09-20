@@ -52,16 +52,30 @@ void TestGemmaLaunchArgs() {
 }
 
 void TestInteractionPayloadAdaptation() {
-  json payload = {
-      {"messages", json::array({json{{"role", "user"}, {"content", "Hello"}}})},
-  };
-  ModelAdapter::AdaptInteractionPayload(
-      &payload,
-      Id("Qwen/Qwen3.6-35B-A3B"),
-      naim::runtime::ModelAdapterPolicy{false});
-  Expect(
-      payload["chat_template_kwargs"]["enable_thinking"].get<bool>() == false,
-      "expected qwen thinking disable chat template kwarg");
+  for (const auto* model : {"Qwen/Qwen3.6-35B-A3B", "gemma-4", "generic-model"}) {
+    for (const bool thinking_enabled : {false, true}) {
+      json payload = {
+          {"messages", json::array({json{{"role", "user"}, {"content", "Hello"}}})},
+          {"chat_template_kwargs", {{"enable_thinking", !thinking_enabled},
+                                     {"thinking", !thinking_enabled}}},
+          {"chat_template", "client template"},
+          {"thinking_enabled", !thinking_enabled},
+          {"reasoning_effort", thinking_enabled ? "none" : "high"},
+          {"temperature", 0.7},
+      };
+      ModelAdapter::AdaptInteractionPayload(
+          &payload, Id(model), naim::runtime::ModelAdapterPolicy{thinking_enabled});
+      Expect(payload.at("chat_template_kwargs") ==
+                 json{{"enable_thinking", thinking_enabled}},
+             "all model families must use the operator thinking setting");
+      Expect(!payload.contains("chat_template") &&
+                 !payload.contains("thinking_enabled") &&
+                 !payload.contains("reasoning_effort"),
+             "client template and reasoning controls must be removed");
+      Expect(payload.at("temperature") == 0.7 && payload.at("messages").size() == 1,
+             "unrelated request settings must remain intact");
+    }
+  }
 }
 
 void TestPromptBuilder() {

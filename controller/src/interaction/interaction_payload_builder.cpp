@@ -7,10 +7,10 @@
 #include "app/controller_composition_support.h"
 #include "app/controller_language_support.h"
 #include "browsing/interaction_browsing_service.h"
-#include "naim/runtime/model_adapter.h"
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_model_identity_builder.h"
 #include "interaction/interaction_utf8_payload_sanitizer.h"
+#include "naim/runtime/model_adapter.h"
 #include "skills/plane_skills_service.h"
 
 namespace naim::controller {
@@ -41,18 +41,12 @@ std::string BuildInteractionUpstreamBodyPayload(
   const InteractionCompletionPolicySupport completion_policy_support;
 
   std::vector<std::string> system_instruction_parts;
-  bool thinking_enabled =
+  const bool thinking_enabled =
       resolution.desired_state.interaction.has_value() &&
       resolution.desired_state.interaction->thinking_enabled;
-  if (!payload.contains("chat_template_kwargs") ||
-      !payload.at("chat_template_kwargs").is_object()) {
-    payload["chat_template_kwargs"] = nlohmann::json::object();
-  }
-  if (payload.at("chat_template_kwargs").contains("enable_thinking") &&
-      payload.at("chat_template_kwargs").at("enable_thinking").is_boolean()) {
-    thinking_enabled =
-        payload.at("chat_template_kwargs").at("enable_thinking").get<bool>();
-  }
+  const bool public_response_protocol =
+      resolution.desired_state.interaction.has_value() &&
+      resolution.desired_state.interaction->response_protocol == "public-v1";
   if (resolution.desired_state.interaction.has_value() &&
       resolution.desired_state.interaction->system_prompt.has_value() &&
       !resolution.desired_state.interaction->system_prompt->empty()) {
@@ -138,7 +132,7 @@ std::string BuildInteractionUpstreamBodyPayload(
     combined_system_instruction += system_content;
   }
 
-  if (thinking_enabled) {
+  if (thinking_enabled && !public_response_protocol) {
     if (!combined_system_instruction.empty()) {
       combined_system_instruction += "\n\n";
     }
@@ -188,7 +182,6 @@ std::string BuildInteractionUpstreamBodyPayload(
   payload.erase(kKnowledgeSystemInstructionPayloadKey);
   payload.erase(kKnowledgeContextPayloadKey);
   payload.erase(kKnowledgeWarningPayloadKey);
-  payload["chat_template_kwargs"]["enable_thinking"] = thinking_enabled;
   // vLLM 0.11+ exposes its native constrained-decoding contract through
   // structured_outputs. Keep the OpenAI-compatible response_format as the
   // public contract, and mirror its validated schema into the engine-native

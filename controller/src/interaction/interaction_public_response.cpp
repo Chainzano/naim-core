@@ -1,5 +1,6 @@
 #include "interaction/interaction_public_response.h"
 #include "app/controller_language_support.h"
+#include "interaction/interaction_response_features.h"
 #include "naim/state/sqlite_store.h"
 #include <algorithm>
 #include <boost/json/basic_parser_impl.hpp>
@@ -31,12 +32,18 @@ Json FinishSchema(const Json &result_schema) {
        {{"text", {{"type", "string"}, {"minLength", 1}, {"maxLength", 24000}}},
         {"result", result_schema}}}};
 }
-Json ProgressSchema() {
+Json ProgressSchema(bool explanations, bool summaries) {
+  Json kinds = Json::array();
+  if (explanations)
+    kinds.push_back("action_explanation");
+  if (summaries)
+    kinds.push_back("reasoning_summary");
   return {{"type", "object"},
           {"additionalProperties", false},
-          {"required", {"summary"}},
+          {"required", {"kind", "summary"}},
           {"properties",
-           {{"summary",
+           {{"kind", {{"type", "string"}, {"enum", kinds}}},
+            {"summary",
              {{"type", "string"}, {"minLength", 1}, {"maxLength", 240}}}}}};
 }
 void Validate(const Json &schema, const Json &value) {
@@ -141,6 +148,14 @@ PreparePublicResponse(const PlaneInteractionResolution &r,
   if (!PublicResponseEnabled(r))
     return std::nullopt;
   try {
+    const auto features = ResponseFeatures(r);
+    for (const auto *name :
+         {"action_explanations", "thinking", "reasoning_summaries"})
+      if (features.at(name).at("enabled") == true &&
+          features.at(name).at("supported") == false)
+        return InteractionValidationError{
+            "response_feature_unavailable",
+            features.at(name).at("reason").get<std::string>()};
     const auto &id = r.desired_state.interaction->response_skill_id;
     if (!r.desired_state.skills || !r.desired_state.skills->enabled ||
         std::find(r.desired_state.skills->factory_skill_ids.begin(),
@@ -205,10 +220,14 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
   payload.erase("application_result_schema");
   auto tools = payload.value("tools", Json::array());
   tools.push_back(Function("finish_response", schema));
-  const bool explanations =
-      resolution.desired_state.interaction->intermediate_output_enabled;
-  if (explanations)
-    tools.push_back(Function("report_progress", ProgressSchema()));
+  const auto features = ResponseFeatures(resolution);
+  const bool streaming = features.at("response_streaming").at("effective");
+  const bool explanations = features.at("action_explanations").at("effective");
+  const bool summaries = features.at("reasoning_summaries").at("effective");
+  const auto progress_schema = ProgressSchema(explanations, summaries);
+  if (explanations || summaries)
+    tools.push_back(Function("report_progress", progress_schema));
+  Json public_updates = Json::array();
   payload["tools"] = tools;
   payload["parallel_tool_calls"] = false;
   // Every public-v1 turn must use a schema-checked response or application
@@ -245,7 +264,8 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       throw ResponseError("response_delivery_failed");
   };
   try {
-    emit("response.started", {{"source", "runtime"}});
+    emit("response.started",
+         {{"source", "runtime"}, {"response_features", features}});
     if (explanations)
       emit("response.progress",
            {{"source", "runtime"}, {"phase", "context_ready"}});
@@ -275,7 +295,8 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       options.max_depth = 32;
       boost::json::basic_parser<TextHandler> parser(options);
       parser.handler().emit = [&](const std::string &text) {
-        emit("response.delta", {{"source", "assistant"}, {"delta", text}});
+        if (streaming)
+          emit("response.delta", {{"source", "assistant"}, {"delta", text}});
       };
       std::size_t parsed_bytes = 0;
       auto parse_args = [&](bool more) {
@@ -353,6 +374,8 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                                   {"result", args.at("result")},
                                   {"message", result.assistant_message},
                                   {"continuation_messages", continuation}};
+        result.public_response["response_features"] = features;
+        result.public_response["public_updates"] = public_updates;
         emit("response.completed", result.public_response);
         return result;
       }
@@ -360,10 +383,16 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         throw ResponseError("response_stream_mismatch");
       continuation.push_back(message);
       payload["messages"].push_back(message);
-      if (name == "report_progress" && explanations) {
-        Validate(ProgressSchema(), args);
-        emit("response.explanation",
-             {{"source", "assistant"}, {"summary", args.at("summary")}});
+      if (name == "report_progress" && (explanations || summaries)) {
+        Validate(progress_schema, args);
+        const auto kind = args.at("kind").get<std::string>();
+        Json update = {{"source", "assistant"},
+                       {"kind", kind},
+                       {"summary", args.at("summary")}};
+        public_updates.push_back(update);
+        emit(kind == "action_explanation" ? "response.explanation"
+                                          : "response.reasoning_summary",
+             update);
         Json accepted = {{"role", "tool"},
                          {"tool_call_id", call.at("id")},
                          {"content", "{\"accepted\":true}"}};
@@ -388,6 +417,8 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                                 {"completion_status", "tool_required"},
                                 {"message", message},
                                 {"continuation_messages", continuation}};
+      result.public_response["response_features"] = features;
+      result.public_response["public_updates"] = public_updates;
       emit("response.tool_required", result.public_response);
       return result;
     }
@@ -401,6 +432,8 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                               {"request_id", context.request_id},
                               {"completion_status", "failed"},
                               {"error", {{"code", result.stop_reason}}}};
+    result.public_response["response_features"] = features;
+    result.public_response["public_updates"] = public_updates;
     emit("response.failed", result.public_response);
     return result;
   }

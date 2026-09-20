@@ -120,6 +120,9 @@ json StateJsonSettingsCodecs::ToJson(
 json StateJsonSettingsCodecs::ToJson(const InteractionSettings& interaction) {
   json result = {
       {"thinking_enabled", interaction.thinking_enabled},
+      {"response_streaming_enabled", interaction.response_streaming_enabled},
+      {"action_explanations_enabled", interaction.action_explanations_enabled},
+      {"reasoning_summaries_enabled", interaction.reasoning_summaries_enabled},
       {"intermediate_output_enabled", interaction.intermediate_output_enabled},
       {"response_protocol", interaction.response_protocol},
       {"response_skill_id", interaction.response_skill_id},
@@ -330,6 +333,9 @@ InteractionSettings StateJsonSettingsCodecs::InteractionSettingsFromJson(
     throw std::invalid_argument("public-v1 requires interaction.response_skill_id");
   interaction.thinking_enabled =
       value.value("thinking_enabled", interaction.thinking_enabled);
+  interaction.response_streaming_enabled = value.value("response_streaming_enabled", true);
+  interaction.action_explanations_enabled = value.value("action_explanations_enabled", false);
+  interaction.reasoning_summaries_enabled = value.value("reasoning_summaries_enabled", false);
   interaction.intermediate_output_enabled = value.value(
       "intermediate_output_enabled", interaction.intermediate_output_enabled);
   if (value.contains("default_temperature") &&

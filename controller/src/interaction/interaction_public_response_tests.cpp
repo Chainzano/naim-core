@@ -13,7 +13,7 @@ int interaction_public_response_tests() {
   PlaneInteractionResolution resolution;
   resolution.desired_state.interaction.emplace();
   resolution.desired_state.interaction->response_protocol = "public-v1";
-  resolution.desired_state.interaction->intermediate_output_enabled = true;
+  resolution.desired_state.interaction->action_explanations_enabled = true;
   InteractionRequestContext context;
   context.request_id = "request-1";
   context.payload = {
@@ -37,7 +37,8 @@ int interaction_public_response_tests() {
               progress && round == 0 ? "report_progress" : "finish_response";
           const auto args =
               progress && round == 0
-                  ? std::string(R"({"summary":"Checking the source."})")
+                  ? std::string(
+                        R"({"kind":"action_explanation","summary":"Checking the source."})")
                   : raw;
           send("trace", {{"reasoning", "PRIVATE"}});
           send("delta",
@@ -126,7 +127,7 @@ int interaction_public_response_tests() {
     disconnected = true;
   }
   Check(disconnected, "delivery failure accepted");
-  resolution.desired_state.interaction->intermediate_output_enabled = false;
+  resolution.desired_state.interaction->action_explanations_enabled = false;
   context.payload["tools"] = Json::array(
       {{{"type", "function"},
         {"function",
@@ -163,7 +164,7 @@ int interaction_public_response_tests() {
   Check(tool_result.public_response.at("continuation_messages").back() ==
             tool_result.assistant_message,
         "tool continuation lost");
-  resolution.desired_state.interaction->intermediate_output_enabled = true;
+  resolution.desired_state.interaction->action_explanations_enabled = true;
   auto check_progress_phase = [&](bool continued) {
     auto input = context;
     if (continued)
@@ -193,8 +194,9 @@ int interaction_public_response_tests() {
                      {"function",
                       {{"name", first ? "report_progress" : "read_company"},
                        {"arguments",
-                        first ? R"({"summary":"Check company records."})"
-                              : "{}"}}}}})}};
+                        first
+                            ? R"({"kind":"action_explanation","summary":"Check company records."})"
+                            : "{}"}}}}})}};
           return segment;
         },
         {});
@@ -212,6 +214,89 @@ int interaction_public_response_tests() {
       },
       {});
   Check(timed_out.stop_reason == "response_deadline", "deadline not enforced");
+
+  // Exhaust all valid public feature combinations, including JSON-only
+  // delivery.
+  context.payload["tools"] = Json::array();
+  for (bool streaming : {false, true})
+    for (bool actions : {false, true})
+      for (bool thinking : {false, true})
+        for (bool summaries : {false, true}) {
+          if (summaries && !thinking)
+            continue;
+          auto &settings = *resolution.desired_state.interaction;
+          settings.response_streaming_enabled = streaming;
+          settings.action_explanations_enabled = actions;
+          settings.thinking_enabled = thinking;
+          settings.reasoning_summaries_enabled = summaries;
+          // The old diagnostic switch must not enable any public feature.
+          settings.intermediate_output_enabled = !actions;
+          resolution.desired_state.inference.reasoning_parser =
+              thinking ? "configured-parser" : "";
+          Json updates = Json::array();
+          if (actions)
+            updates.push_back({{"kind", "action_explanation"},
+                               {"summary", "Check the records."}});
+          if (summaries)
+            updates.push_back({{"kind", "reasoning_summary"},
+                               {"summary", "The records support this result; "
+                                           "missing dates limit certainty."}});
+          auto runner = [&](const Json &payload, int round, const auto &send) {
+            Check(payload.at("tools").size() == (actions || summaries ? 2 : 1),
+                  "public tool availability must match plane functions");
+            const bool update = round < static_cast<int>(updates.size());
+            const auto name = update ? "report_progress" : "finish_response";
+            const auto args =
+                update ? updates.at(round)
+                       : Json{{"text", text}, {"result", Json::object()}};
+            send("delta", {{"reasoning_content", "PRIVATE"}});
+            send("delta",
+                 {{"tool_calls",
+                   Json::array(
+                       {{{"index", 0},
+                         {"function",
+                          {{"name", name}, {"arguments", args.dump()}}}}})}});
+            StreamedInteractionSegmentResult segment;
+            segment.assistant_message = {
+                {"tool_calls",
+                 Json::array(
+                     {{{"id", "typed-progress"},
+                       {"type", "function"},
+                       {"function",
+                        {{"name", name}, {"arguments", args.dump()}}}}})}};
+            return segment;
+          };
+          std::string delivered;
+          auto response = ExecutePublicResponseWithRunner(
+              resolution, context, policy, runner,
+              [&](const std::string &event, const Json &value) {
+                Check(value.dump().find("PRIVATE") == std::string::npos,
+                      "raw reasoning must remain private");
+                if (event == "response.delta")
+                  delivered += value.at("delta").get<std::string>();
+                if (event == "response.started")
+                  Check(value.at("response_features")
+                                .at("response_streaming")
+                                .at("effective") == streaming,
+                        "request must expose effective snapshot");
+                Check(event != "response.explanation" || actions,
+                      "disabled actions leaked");
+                Check(event != "response.reasoning_summary" || summaries,
+                      "disabled reasoning summary leaked");
+                return true;
+              });
+          Check(response.completion_status == "completed",
+                "feature matrix did not complete");
+          Check(delivered == (streaming ? text : ""),
+                "streaming switch did not govern text delivery");
+          Check(response.public_response.at("public_updates").size() ==
+                    updates.size(),
+                "JSON lost typed public updates");
+          auto json_response = ExecutePublicResponseWithRunner(
+              resolution, context, policy, runner, {});
+          Check(json_response.public_response == response.public_response,
+                "JSON and SSE final results differ");
+        }
 
   std::cout << "ok: public response streaming, Unicode, isolation, truncation, "
                "schema and disconnect\n";

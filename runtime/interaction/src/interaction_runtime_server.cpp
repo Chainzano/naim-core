@@ -941,6 +941,9 @@ InteractionRuntimeServer::TryBuildWrappedRuntimeExecution(
     execution.request_context.payload = request.payload;
     execution.request_context.structured_output_json = request.structured_output_json;
     execution.resolved_policy = request.resolved_policy;
+    execution.resolved_policy.policy.thinking_enabled =
+        request.desired_state.interaction.has_value() &&
+        request.desired_state.interaction->thinking_enabled;
     execution.force_stream = request.force_stream;
     execution.structured_output_json = request.structured_output_json;
     return std::optional<RuntimeExecution>(std::move(execution));

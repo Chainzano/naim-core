@@ -262,19 +262,20 @@ ModelFamily ModelAdapter::DetectFamily(const ModelIdentity& identity) {
 
 void ModelAdapter::AdaptInteractionPayload(
     json* payload,
-    const ModelIdentity& identity,
+    const ModelIdentity&,
     const ModelAdapterPolicy& policy) {
   if (payload == nullptr || !payload->is_object()) {
     return;
   }
-  if (!payload->contains("chat_template_kwargs") ||
-      !payload->at("chat_template_kwargs").is_object()) {
-    (*payload)["chat_template_kwargs"] = json::object();
+  // Template and reasoning controls belong to the plane, for every model family.
+  // Client template variables can provide alternate switches for thinking.
+  for (const auto* key : {"chat_template", "reasoning", "reasoning_effort",
+                          "thinking", "thinking_enabled", "enable_thinking",
+                          "thinking_budget", "reasoning_budget",
+                          "add_generation_prompt", "continue_final_message"}) {
+    payload->erase(key);
   }
-  const ModelFamily family = DetectFamily(identity);
-  if (family == ModelFamily::Gemma4 || family == ModelFamily::QwenLegacyChat) {
-    (*payload)["chat_template_kwargs"]["enable_thinking"] = policy.thinking_enabled;
-  }
+  (*payload)["chat_template_kwargs"] = {{"enable_thinking", policy.thinking_enabled}};
 }
 
 void ModelAdapter::AdaptLaunchArgs(
