@@ -4,12 +4,14 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
 #include "http/controller_http_transport.h"
 #include "http/controller_http_types.h"
 #include "interaction/interaction_http_support.h"
+#include "interaction/interaction_response_features.h"
 #include "interaction/interaction_types.h"
 #include "naim/core/platform_compat.h"
 
@@ -23,8 +25,17 @@ class InteractionHttpService {
       std::function<bool(const std::string&, const nlohmann::json&)>;
   static StreamEventSender MakeDefaultStreamEventSender(
       const naim::controller::PlaneInteractionResolution& resolution,
-      StreamEventSender send);
-
+      StreamEventSender send) {
+    const bool streaming = naim::controller::ResponseFeatures(resolution)
+                               .at("response_streaming").at("effective").get<bool>();
+    return [streaming, send = std::move(send)](
+               const std::string& event, const nlohmann::json& payload) {
+      if (!streaming && event == "delta") {
+        return true;
+      }
+      return send(event, payload);
+    };
+  }
 
   naim::controller::PlaneInteractionResolution ResolvePlane(
       const std::string& db_path,

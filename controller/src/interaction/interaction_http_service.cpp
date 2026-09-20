@@ -12,7 +12,6 @@
 #include "interaction/interaction_http_executor_factory.h"
 #include "interaction/interaction_request_contract_support.h"
 #include "interaction/interaction_request_identity_support.h"
-#include "interaction/interaction_response_features.h"
 #include "interaction/interaction_sse_frame_builder.h"
 #include "knowledge/knowledge_vault_service.h"
 #include "skills/plane_skills_service.h"
@@ -273,21 +272,6 @@ HttpResponse InteractionHttpService::ProxyJson(
   upstream.body = result.upstream.body;
   upstream.headers = result.upstream.headers;
   return upstream;
-}
-
-InteractionHttpService::StreamEventSender
-InteractionHttpService::MakeDefaultStreamEventSender(
-    const PlaneInteractionResolution& resolution,
-    StreamEventSender send) {
-  const bool streaming = naim::controller::ResponseFeatures(resolution)
-                             .at("response_streaming").at("effective").get<bool>();
-  return [streaming, send = std::move(send)](
-             const std::string& event, const json& payload) {
-    if (!streaming && event == "delta") {
-      return true;
-    }
-    return send(event, payload);
-  };
 }
 
 void InteractionHttpService::StreamPlaneInteractionSse(
