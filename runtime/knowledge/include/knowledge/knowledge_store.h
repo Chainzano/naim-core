@@ -129,6 +129,8 @@ private:
   static std::string RetrievalTermPrefix(
     const std::string& plane_id,
     const std::string& term);
+  static std::string ScopedRetrievalTermPrefix(
+    const std::string& plane_id, const std::string& scope_id, const std::string& term);
   void IndexInteractionBlock(
     rocksdb::WriteBatch& batch,
     const nlohmann::json& block) const;
