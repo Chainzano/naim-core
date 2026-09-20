@@ -139,6 +139,8 @@ int skills_factory_service_tests() {
         [](const std::string &, const std::string &,
            const std::string &fallback) { return fallback; });
     const auto payload = factory_service.BuildListPayload(db_path.string());
+    Expect(payload.at("storage_backend") == "rocksdb",
+           "factory catalog should identify canonical RocksDB storage");
     const auto expected_seeded_skill_count =
         1 + naim::controller::CodeAgentCommonSkillIds().size() +
         naim::controller::KnowledgeVaultCommonSkillIds().size();

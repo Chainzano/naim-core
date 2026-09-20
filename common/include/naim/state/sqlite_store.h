@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -9,6 +10,8 @@
 #include "naim/state/models.h"
 
 namespace naim {
+
+class SkillsFactoryRepository;
 
 enum class HostAssignmentStatus {
   Pending,
@@ -834,6 +837,7 @@ public:
 private:
   std::string db_path_;
   void *db_ = nullptr;
+  std::unique_ptr<SkillsFactoryRepository> skills_factory_repository_;
 };
 
 std::string ToString(HostAssignmentStatus status);
