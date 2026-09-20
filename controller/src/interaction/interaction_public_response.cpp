@@ -202,8 +202,23 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
     tools.push_back(Function("report_progress", ProgressSchema()));
   payload["tools"] = tools;
   payload["parallel_tool_calls"] = false;
-  // Every public-v1 turn must use a schema-checked response or application tool.
+  // Every public-v1 turn must use a schema-checked response or application
+  // tool.
   payload["tool_choice"] = "required";
+  // Public progress is a protocol phase for tool-capable requests. Continuation
+  // messages carry its acknowledgement across application-owned tool rounds.
+  bool progress_reported = false;
+  for (const auto &message : payload.value("messages", Json::array())) {
+    if (message.value("role", "") != "assistant")
+      continue;
+    for (const auto &call : message.value("tool_calls", Json::array()))
+      if (call.value("function", Json::object()).value("name", "") ==
+          "report_progress")
+        progress_reported = true;
+  }
+  const bool start_with_progress =
+      explanations && !progress_reported &&
+      !context.payload.value("tools", Json::array()).empty();
   std::uint64_t seq = 0;
   const auto started = Clock::now();
   auto emit = [&](const std::string &name, Json value) {
@@ -238,6 +253,11 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                             result.total_completion_tokens;
       if (remaining <= 0)
         throw ResponseError("response_budget");
+      payload["tool_choice"] =
+          start_with_progress && round == 0
+              ? Json{{"type", "function"},
+                     {"function", {{"name", "report_progress"}}}}
+              : Json("required");
       payload["max_tokens"] = std::min(policy.policy.max_tokens, remaining);
       payload["max_elapsed_time_ms"] =
           policy.policy.max_elapsed_time_ms - elapsed;

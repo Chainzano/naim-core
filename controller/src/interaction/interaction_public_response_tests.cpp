@@ -153,6 +153,46 @@ int interaction_public_response_tests() {
   Check(tool_result.public_response.at("continuation_messages").back() ==
             tool_result.assistant_message,
         "tool continuation lost");
+  resolution.desired_state.interaction->intermediate_output_enabled = true;
+  auto check_progress_phase = [&](bool continued) {
+    auto input = context;
+    if (continued)
+      input.payload["messages"].push_back(
+          {{"role", "assistant"},
+           {"tool_calls", Json::array({{{"function",
+                                         {{"name", "report_progress"},
+                                          {"arguments", "{}"}}}}})}});
+    auto result = ExecutePublicResponseWithRunner(
+        resolution, input, policy,
+        [&](const Json &payload, int round, const auto &) {
+          const bool first = !continued && round == 0;
+          Check(
+              first ? payload.at("tool_choice").is_object()
+                    : payload.at("tool_choice") == "required",
+              "progress phase must run once across application continuations");
+          if (first)
+            Check(payload.at("tool_choice").at("function").at("name") ==
+                      "report_progress",
+                  "first tool-capable turn must explain its purpose");
+          StreamedInteractionSegmentResult segment;
+          segment.assistant_message = {
+              {"tool_calls",
+               Json::array(
+                   {{{"id", "step"},
+                     {"type", "function"},
+                     {"function",
+                      {{"name", first ? "report_progress" : "read_company"},
+                       {"arguments",
+                        first ? R"({"summary":"Check company records."})"
+                              : "{}"}}}}})}};
+          return segment;
+        },
+        {});
+    Check(result.completion_status == "tool_required",
+          "progress must continue to the application");
+  };
+  check_progress_phase(false);
+  check_progress_phase(true);
   auto deadline = policy;
   deadline.policy.max_elapsed_time_ms = 0;
   auto timed_out = ExecutePublicResponseWithRunner(
