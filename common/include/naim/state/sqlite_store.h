@@ -460,6 +460,11 @@ struct PlaneSkillBindingRecord {
   std::string updated_at;
 };
 
+struct PlaneSkillCatalogRecord {
+  SkillsFactorySkillRecord skill;
+  std::optional<PlaneSkillBindingRecord> binding;
+};
+
 struct InteractionSessionRecord {
   std::string session_id;
   std::string plane_name;
@@ -689,6 +694,10 @@ public:
   std::optional<SkillsFactorySkillRecord>
   LoadSkillsFactorySkill(const std::string &skill_id) const;
   std::vector<SkillsFactorySkillRecord> LoadSkillsFactorySkills() const;
+  std::vector<SkillsFactorySkillRecord> UpsertAndLoadSkillsFactorySkills(
+      const std::vector<SkillsFactorySkillRecord>& seed_skills);
+  std::vector<PlaneSkillCatalogRecord> LoadPlaneSkillCatalog(
+      const std::string& plane_name, const std::vector<std::string>& skill_ids) const;
   bool DeleteSkillsFactorySkill(const std::string &skill_id);
   void UpsertSkillsFactoryGroup(const SkillsFactoryGroupRecord &group);
   std::vector<SkillsFactoryGroupRecord> LoadSkillsFactoryGroups() const;

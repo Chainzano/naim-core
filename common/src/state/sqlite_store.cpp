@@ -1559,6 +1559,16 @@ ControllerStore::LoadSkillsFactorySkills() const {
   return skills_factory_repository_->LoadSkillsFactorySkills();
 }
 
+std::vector<SkillsFactorySkillRecord> ControllerStore::UpsertAndLoadSkillsFactorySkills(
+    const std::vector<SkillsFactorySkillRecord>& seed_skills) {
+  return skills_factory_repository_->UpsertAndLoadSkillsFactorySkills(seed_skills);
+}
+
+std::vector<PlaneSkillCatalogRecord> ControllerStore::LoadPlaneSkillCatalog(
+    const std::string& plane_name, const std::vector<std::string>& skill_ids) const {
+  return skills_factory_repository_->LoadPlaneSkillCatalog(plane_name, skill_ids);
+}
+
 bool ControllerStore::DeleteSkillsFactorySkill(const std::string &skill_id) {
   return skills_factory_repository_->DeleteSkillsFactorySkill(skill_id);
 }

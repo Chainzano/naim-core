@@ -255,6 +255,49 @@ void RecoverIndex(sqlite3* sql, rocksdb::DB& rocks) {
   Check(rocks.Delete(DurableWrite(), kPendingKey));
 }
 
+void UpsertSkill(sqlite3* sql, rocksdb::DB& rocks, const SkillsFactorySkillRecord& skill) {
+  if (skill.id.find('\0') != std::string::npos) {
+    throw std::invalid_argument("canonical skill ID must not contain a null byte");
+  }
+  auto normalized = skill;
+  if (normalized.routing_contract_json.empty()) {
+    normalized.routing_contract_json = "{}";
+  }
+  const auto key = kRecordPrefix + skill.id;
+  const auto value = Encode(normalized);
+  // Catalog reads seed built-in records repeatedly. Avoid durable writes when
+  // the complete record is unchanged; pending ID work was already recovered.
+  if (Get(rocks, key) == std::optional<std::string>(value)) {
+    return;
+  }
+  rocksdb::WriteBatch batch;
+  batch.Put(key, value);
+  batch.Put(kPendingKey, json{{"id", skill.id}, {"deleted", false}}.dump());
+  Check(rocks.Write(DurableWrite(), &batch));
+  RecoverIndex(sql, rocks);
+}
+
+std::vector<SkillsFactorySkillRecord> ReadSkills(rocksdb::DB& rocks) {
+  std::vector<SkillsFactorySkillRecord> skills;
+  std::unique_ptr<rocksdb::Iterator> iterator(rocks.NewIterator(rocksdb::ReadOptions{}));
+  for (iterator->Seek(kRecordPrefix);
+       iterator->Valid() && iterator->key().starts_with(kRecordPrefix); iterator->Next()) {
+    auto skill = Decode(iterator->value().ToString());
+    if (iterator->key().ToString() != kRecordPrefix + skill.id) {
+      throw std::runtime_error("canonical skills record ID mismatch");
+    }
+    skills.push_back(std::move(skill));
+  }
+  Check(iterator->status());
+  std::sort(skills.begin(), skills.end(), [](const auto& left, const auto& right) {
+    if (left.group_path != right.group_path) return left.group_path < right.group_path;
+    if (left.updated_at != right.updated_at) return left.updated_at > right.updated_at;
+    if (left.name != right.name) return left.name < right.name;
+    return left.id < right.id;
+  });
+  return skills;
+}
+
 class StoreSession final {
  public:
   StoreSession(sqlite3* sql, const std::filesystem::path& path)
@@ -406,26 +449,8 @@ void SkillsFactoryRepository::Initialize(const std::function<void()>& initialize
 }
 
 void SkillsFactoryRepository::UpsertSkillsFactorySkill(const SkillsFactorySkillRecord& skill) {
-  if (skill.id.find('\0') != std::string::npos) {
-    throw std::invalid_argument("canonical skill ID must not contain a null byte");
-  }
   StoreSession session(db_, store_path_);
-  auto normalized = skill;
-  if (normalized.routing_contract_json.empty()) {
-    normalized.routing_contract_json = "{}";
-  }
-  const auto key = kRecordPrefix + skill.id;
-  const auto value = Encode(normalized);
-  // Catalog reads seed built-in records repeatedly. Avoid durable writes when
-  // the complete record is unchanged; pending ID work was already recovered.
-  if (Get(session.db(), key) == std::optional<std::string>(value)) {
-    return;
-  }
-  rocksdb::WriteBatch batch;
-  batch.Put(key, value);
-  batch.Put(kPendingKey, json{{"id", skill.id}, {"deleted", false}}.dump());
-  Check(session.db().Write(DurableWrite(), &batch));
-  RecoverIndex(db_, session.db());
+  UpsertSkill(db_, session.db(), skill);
 }
 
 std::optional<SkillsFactorySkillRecord> SkillsFactoryRepository::LoadSkillsFactorySkill(
@@ -444,24 +469,36 @@ std::optional<SkillsFactorySkillRecord> SkillsFactoryRepository::LoadSkillsFacto
 
 std::vector<SkillsFactorySkillRecord> SkillsFactoryRepository::LoadSkillsFactorySkills() const {
   StoreSession session(db_, store_path_);
-  std::vector<SkillsFactorySkillRecord> skills;
-  std::unique_ptr<rocksdb::Iterator> iterator(session.db().NewIterator(rocksdb::ReadOptions{}));
-  for (iterator->Seek(kRecordPrefix);
-       iterator->Valid() && iterator->key().starts_with(kRecordPrefix); iterator->Next()) {
-    auto skill = Decode(iterator->value().ToString());
-    if (iterator->key().ToString() != kRecordPrefix + skill.id) {
-      throw std::runtime_error("canonical skills record ID mismatch");
-    }
-    skills.push_back(std::move(skill));
+  return ReadSkills(session.db());
+}
+
+std::vector<SkillsFactorySkillRecord> SkillsFactoryRepository::UpsertAndLoadSkillsFactorySkills(
+    const std::vector<SkillsFactorySkillRecord>& seed_skills) {
+  StoreSession session(db_, store_path_);
+  for (const auto& skill : seed_skills) UpsertSkill(db_, session.db(), skill);
+  return ReadSkills(session.db());
+}
+
+std::vector<PlaneSkillCatalogRecord> SkillsFactoryRepository::LoadPlaneSkillCatalog(
+    const std::string& plane_name, const std::vector<std::string>& skill_ids) const {
+  StoreSession session(db_, store_path_);
+  std::vector<PlaneSkillCatalogRecord> records;
+  records.reserve(skill_ids.size());
+  for (const auto& id : skill_ids) {
+    const auto value = Get(session.db(), kRecordPrefix + id);
+    if (!value) throw std::runtime_error("skill '" + id + "' not found");
+    auto skill = Decode(*value);
+    if (skill.id != id) throw std::runtime_error("canonical skills record ID mismatch");
+    Statement binding(db_,
+        "SELECT plane_name, skill_id, enabled, session_ids_json, naim_links_json, created_at, "
+        "updated_at FROM plane_skill_bindings WHERE plane_name = ?1 AND skill_id = ?2");
+    binding.BindText(1, plane_name);
+    binding.BindText(2, id);
+    std::optional<PlaneSkillBindingRecord> record;
+    if (binding.StepRow()) record = ReadPlaneSkillBinding(binding.raw());
+    records.push_back({std::move(skill), std::move(record)});
   }
-  Check(iterator->status());
-  std::sort(skills.begin(), skills.end(), [](const auto& left, const auto& right) {
-    if (left.group_path != right.group_path) return left.group_path < right.group_path;
-    if (left.updated_at != right.updated_at) return left.updated_at > right.updated_at;
-    if (left.name != right.name) return left.name < right.name;
-    return left.id < right.id;
-  });
-  return skills;
+  return records;
 }
 
 bool SkillsFactoryRepository::DeleteSkillsFactorySkill(const std::string& skill_id) {

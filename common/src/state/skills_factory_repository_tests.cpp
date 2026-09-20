@@ -622,6 +622,41 @@ void TestSqlContentCleanup(const fs::path& root) {
   }
 }
 
+void TestCatalogBatchRecovery(const fs::path& root) {
+  const auto path = root / "catalog-batch-recovery.sqlite";
+  ControllerStore store(path.string());
+  store.Initialize();
+  const auto first = Record("seed-a");
+  const auto second = Record("seed-b");
+  const auto third = Record("seed-c");
+  Sql sql(path);
+  Exec(sql.get(), "CREATE TRIGGER fail_seed BEFORE INSERT ON skills_factory_skills "
+                 "WHEN NEW.id='seed-b' BEGIN SELECT RAISE(ABORT,'injected seed failure'); END;");
+  ExpectFailure([&] { store.UpsertAndLoadSkillsFactorySkills({first, second, third}); },
+                "partial seed batch reports SQL index failure");
+  Expect(HasRocksKey(path, "meta:pending"), "partial seed batch keeps durable recovery work");
+  Exec(sql.get(), "DROP TRIGGER fail_seed;");
+  ControllerStore fresh(path.string());
+  const auto recovered = fresh.UpsertAndLoadSkillsFactorySkills({first, second, third});
+  Expect(recovered.size() == 3, "seed batch retry restores all records without duplicates");
+  Equal(recovered[0], first);
+  Equal(recovered[1], second);
+  Equal(recovered[2], third);
+  Expect(!HasRocksKey(path, "meta:pending"), "seed batch completes index recovery");
+  const auto unchanged = fresh.UpsertAndLoadSkillsFactorySkills({first, second, third});
+  for (std::size_t i = 0; i < unchanged.size(); ++i) Equal(unchanged[i], recovered[i]);
+  ExpectFailure([&] { fresh.LoadPlaneSkillCatalog("plane", {first.id, "missing"}); },
+                "selected catalog does not silently omit missing records");
+  const auto moved = root / "catalog-batch-saved-rocks";
+  fs::rename(RocksPath(path), moved);
+  ExpectFailure([&] { fresh.UpsertAndLoadSkillsFactorySkills({first}); },
+                "seed batch cannot recreate missing canonical database");
+  ExpectFailure([&] { fresh.LoadPlaneSkillCatalog("plane", {first.id}); },
+                "selected catalog fails closed if canonical database disappears");
+  Expect(!fs::exists(RocksPath(path)), "batch APIs do not recreate missing storage");
+  fs::rename(moved, RocksPath(path));
+}
+
 void TestMemory() {
   ControllerStore first(":memory:");
   first.Initialize();
@@ -672,12 +707,15 @@ void Worker(const fs::path& path, const std::string& index) {
   store.Initialize();
   for (int i = 0; i < 12; ++i) {
     auto skill = Record(index + "-" + std::to_string(i));
-    store.UpsertSkillsFactorySkill(skill);
+    const auto seeded = store.UpsertAndLoadSkillsFactorySkills({skill});
+    Expect(!seeded.empty(), "concurrent seed-and-list result");
     Equal(*store.LoadSkillsFactorySkill(skill.id), skill);
     skill.content = "updated by " + index;
     store.UpsertSkillsFactorySkill(skill);
     Equal(*store.LoadSkillsFactorySkill(skill.id), skill);
-    Expect(!store.LoadSkillsFactorySkills().empty(), "concurrent listing");
+    const auto selected = store.LoadPlaneSkillCatalog("unbound-plane", {skill.id});
+    Expect(selected.size() == 1 && !selected[0].binding, "concurrent selected catalog");
+    Equal(selected[0].skill, skill);
     if (i % 2 == 0) {
       Expect(store.DeleteSkillsFactorySkill(skill.id), "concurrent delete");
       Expect(!store.LoadSkillsFactorySkill(skill.id), "concurrent missing read");
@@ -720,6 +758,52 @@ void TestThreads(const fs::path& root) {
          "same-process connections serialize RocksDB handles");
 }
 
+void CatalogWriter(const fs::path& path) {
+  ControllerStore store(path.string());
+  auto skill = Record("legacy");
+  skill.content = "changed by another process";
+  store.UpsertSkillsFactorySkill(skill);
+  store.UpsertPlaneSkillBinding({"plane", "legacy", true, {"new-session"}, {"new-link"}, "", "new-time"});
+  store.DeleteSkillsFactorySkill("obsolete");
+  store.UpsertSkillsFactorySkill(Record("new-record"));
+}
+
+void TestCatalogProcessFreshness(const fs::path& root, const std::string& executable) {
+  const auto path = root / "catalog-process-freshness.sqlite";
+  SeedLegacy(path);
+  ControllerStore reader(path.string());
+  reader.Initialize();
+  reader.UpsertSkillsFactorySkill(Record("obsolete"));
+  const auto seed = Record("builtin-seed");
+  const auto before = reader.UpsertAndLoadSkillsFactorySkills({seed});
+  const auto selected_before = reader.LoadPlaneSkillCatalog("plane", {"obsolete", "legacy", "legacy"});
+  Expect(selected_before.size() == 3 && selected_before[0].skill.id == "obsolete" &&
+         !selected_before[0].binding && selected_before[1].skill.id == "legacy" &&
+         selected_before[2].skill.id == "legacy" && !selected_before[1].binding->enabled,
+         "selected batch preserves requested order, duplicates and binding defaults");
+  // The reader object and returned data stay alive while a different process
+  // writes. A retained RocksDB handle or lock would block this writer.
+  Wait(Spawn(executable, "--catalog-writer", path, "0"));
+  const auto after = reader.UpsertAndLoadSkillsFactorySkills({seed});
+  bool found_new = false;
+  bool found_updated = false;
+  for (const auto& skill : after) {
+    Expect(skill.id != "obsolete", "next catalog observes cross-process deletion");
+    if (skill.id == "new-record") found_new = true;
+    if (skill.id == "legacy") found_updated = skill.content == "changed by another process";
+  }
+  Expect(found_new && found_updated && before.size() == after.size(),
+         "next catalog observes cross-process create and update");
+  const auto selected_after = reader.LoadPlaneSkillCatalog("plane", {"legacy"});
+  Expect(selected_after[0].skill.content == "changed by another process" &&
+         selected_after[0].binding->enabled &&
+         selected_after[0].binding->session_ids == std::vector<std::string>{"new-session"} &&
+         selected_after[0].binding->naim_links == std::vector<std::string>{"new-link"},
+         "next selected catalog observes current canonical and binding fields");
+  Expect(selected_before[1].skill.content == "# Legacy skill",
+         "previous result remains a value snapshot after its handle is closed");
+}
+
 void TestProcesses(const fs::path& root, const std::string& executable) {
   const auto path = root / "processes.sqlite";
   SeedLegacy(path, false);
@@ -747,7 +831,8 @@ void TestProcesses(const fs::path& root, const std::string& executable) {
   const auto locker = Spawn(executable, "--lock", path, "0");
   AwaitFile(path.string() + ".locked");
   const auto start = std::chrono::steady_clock::now();
-  ExpectFailure([&] { store.LoadSkillsFactorySkills(); }, "external lock has a bounded wait");
+  ExpectFailure([&] { store.UpsertAndLoadSkillsFactorySkills({}); },
+                "catalog batch lock has a bounded wait");
   const auto elapsed = std::chrono::steady_clock::now() - start;
   Expect(elapsed >= std::chrono::seconds(9) && elapsed < std::chrono::seconds(12),
          "lock deadline is ten seconds");
@@ -758,6 +843,10 @@ void TestProcesses(const fs::path& root, const std::string& executable) {
 
 int main(int argc, char** argv) {
   try {
+    if (argc == 4 && std::string(argv[1]) == "--catalog-writer") {
+      CatalogWriter(argv[2]);
+      return 0;
+    }
     if (argc == 4 && std::string(argv[1]) == "--worker") {
       Worker(argv[2], argv[3]);
       return 0;
@@ -790,6 +879,8 @@ int main(int argc, char** argv) {
     TestFullMigration(temp.path);
     TestRecovery(temp.path);
     TestMemory();
+    TestCatalogBatchRecovery(temp.path);
+    TestCatalogProcessFreshness(temp.path, fs::canonical(argv[0]).string());
     TestThreads(temp.path);
     TestProcesses(temp.path, fs::canonical(argv[0]).string());
     std::cout << "canonical SkillsFactory storage tests passed\n";
