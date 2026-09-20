@@ -322,7 +322,7 @@ nlohmann::json SkillsFactoryService::BuildListPayload(const std::string& db_path
   for (const auto& group : store.LoadSkillsFactoryGroups()) {
     groups.push_back(json{{"path", group.path}});
   }
-  return json{{"skills", items}, {"groups", groups}};
+  return json{{"storage_backend", "rocksdb"}, {"skills", items}, {"groups", groups}};
 }
 
 nlohmann::json SkillsFactoryService::BuildSkillPayload(

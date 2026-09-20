@@ -4,6 +4,7 @@
 #include "interaction/interaction_completion_policy_support.h"
 
 #include <chrono>
+#include <utility>
 
 #include "auth/auth_support_service.h"
 #include "browsing/interaction_browsing_service.h"
@@ -351,6 +352,11 @@ void InteractionHttpService::StreamPlaneInteractionSse(
   const auto stream_segment_executor =
       executor_factory.MakeStreamSegmentExecutor();
   const naim::controller::InteractionSseFrameBuilder sse_frame_builder;
+  const auto send_event = MakeDefaultStreamEventSender(
+      resolution, [&](const std::string& event, const json& payload) {
+        return support_.SendAll(
+            client_fd, sse_frame_builder.BuildEventFrame(event, payload));
+      });
   const auto result = stream_session_executor.Execute(
       request_id,
       stream_session_id,
@@ -368,30 +374,20 @@ void InteractionHttpService::StreamPlaneInteractionSse(
             payload,
             segment_index,
             [&](const std::string& model, const std::string& delta) {
-              return support_.SendAll(
-                  client_fd,
-                  sse_frame_builder.BuildEventFrame(
-                      "delta",
-                      json{
-                          {"request_id", request_id},
-                          {"session_id", stream_session_id},
-                          {"segment_index", segment_index},
-                          {"continuation_index", segment_index},
-                          {"model", model},
-                          {"delta", delta},
-                      }));
+              return send_event(
+                  "delta",
+                  json{
+                      {"request_id", request_id},
+                      {"session_id", stream_session_id},
+                      {"segment_index", segment_index},
+                      {"continuation_index", segment_index},
+                      {"model", model},
+                      {"delta", delta},
+                  });
             },
-            [&](const std::string& event_name, const json& payload) {
-              return support_.SendAll(
-                  client_fd,
-                  sse_frame_builder.BuildEventFrame(event_name, payload));
-            });
+            send_event);
       },
-      [&](const std::string& event_name, const json& payload) {
-        return support_.SendAll(
-            client_fd,
-            sse_frame_builder.BuildEventFrame(event_name, payload));
-      },
+      send_event,
       [&]() { return support_.SendAll(client_fd, sse_frame_builder.BuildDoneFrame()); });
   (void)InteractionConversationService().PersistResponse(
       db_path, resolution, &request_context, result);

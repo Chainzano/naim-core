@@ -1587,6 +1587,20 @@ void DesiredStateV2Validator::ValidateInteraction() const {
   const auto protocol = interaction.value("response_protocol", std::string("default"));
   if (protocol != "default" && protocol != "public-v1")
     throw std::runtime_error("interaction.response_protocol must be default or public-v1");
+  for (const auto* field : {"response_streaming_enabled", "action_explanations_enabled",
+                            "thinking_enabled", "reasoning_summaries_enabled"}) {
+    if (interaction.contains(field) && !interaction.at(field).is_boolean())
+      throw std::runtime_error(std::string("interaction.") + field + " must be boolean");
+  }
+  if ((interaction.value("action_explanations_enabled", false) ||
+       interaction.value("reasoning_summaries_enabled", false)) && protocol != "public-v1")
+    throw std::runtime_error("public explanation functions require public-v1");
+  if (interaction.value("reasoning_summaries_enabled", false) &&
+      !interaction.value("thinking_enabled", false))
+    throw std::runtime_error("reasoning summaries require thinking_enabled");
+  if (protocol == "public-v1" && interaction.value("thinking_enabled", false) &&
+      value_.value("runtime", nlohmann::json::object()).value("reasoning_parser", std::string{}).empty())
+    throw std::runtime_error("public-v1 thinking requires runtime.reasoning_parser");
   if (protocol == "default") return;
   const auto id = interaction.value("response_skill_id", std::string{});
   const auto skills = value_.value("skills", nlohmann::json::object());

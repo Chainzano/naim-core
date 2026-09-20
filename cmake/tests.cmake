@@ -6,6 +6,14 @@ else()
 endif()
 
 if (NAIM_ENABLE_TESTS)
+  enable_testing()
+  add_executable(naim-skills-factory-storage-tests
+    common/src/state/skills_factory_repository_tests.cpp)
+  target_link_libraries(naim-skills-factory-storage-tests PRIVATE naim-common Threads::Threads)
+  naim_enable_strict_warnings(naim-skills-factory-storage-tests)
+  add_test(NAME canonical-skills-storage COMMAND naim-skills-factory-storage-tests)
+  set_tests_properties(canonical-skills-storage PROPERTIES TIMEOUT 120)
+
   # Add a single executable for all tests
   add_executable(
     naim-tests

@@ -1,7 +1,10 @@
 #include "interaction/interaction_continuation_payload_builder.h"
 
+#include <algorithm>
+
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_text_post_processor.h"
+#include "naim/runtime/model_adapter.h"
 
 namespace naim::controller {
 
@@ -32,13 +35,8 @@ nlohmann::json InteractionContinuationPayloadBuilder::Build(
   const int remaining_completion_tokens =
       std::max(0, policy.max_total_completion_tokens - total_completion_tokens);
 
-  if (policy.thinking_enabled) {
-    if (!payload.contains("chat_template_kwargs") ||
-        !payload.at("chat_template_kwargs").is_object()) {
-      payload["chat_template_kwargs"] = nlohmann::json::object();
-    }
-    payload["chat_template_kwargs"]["enable_thinking"] = false;
-  }
+  naim::runtime::ModelAdapter::AdaptInteractionPayload(
+      &payload, {}, naim::runtime::ModelAdapterPolicy{policy.thinking_enabled});
 
   if (!recent_assistant_context.empty()) {
     messages.push_back(nlohmann::json{
@@ -54,9 +52,7 @@ nlohmann::json InteractionContinuationPayloadBuilder::Build(
            policy,
            natural_stop_without_marker,
            trailing_excerpt,
-           remaining_completion_tokens,
-           policy.thinking_enabled,
-           !accumulated_text.empty())},
+           remaining_completion_tokens)},
   });
   payload["messages"] = messages;
   return payload;

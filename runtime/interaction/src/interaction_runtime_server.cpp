@@ -14,6 +14,7 @@
 #include "http/controller_http_server_support.h"
 #include "infra/controller_network_manager.h"
 #include "interaction/interaction_completion_policy_support.h"
+#include "interaction/interaction_response_features.h"
 #include "interaction/interaction_context_compression_service.h"
 #include "interaction/interaction_payload_builder.h"
 #include "interaction/interaction_runtime_request_codec.h"
@@ -941,6 +942,8 @@ InteractionRuntimeServer::TryBuildWrappedRuntimeExecution(
     execution.request_context.payload = request.payload;
     execution.request_context.structured_output_json = request.structured_output_json;
     execution.resolved_policy = request.resolved_policy;
+    execution.resolved_policy.policy.thinking_enabled =
+        naim::controller::InteractionThinkingEnabled(request.desired_state);
     execution.force_stream = request.force_stream;
     execution.structured_output_json = request.structured_output_json;
     return std::optional<RuntimeExecution>(std::move(execution));

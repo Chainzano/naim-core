@@ -8,6 +8,8 @@
 #include <vector>
 
 #include "interaction/interaction_http_support.h"
+#include "interaction/interaction_http_service.h"
+#include "interaction/interaction_sse_frame_builder.h"
 #include "interaction/interaction_service.h"
 #include "interaction/interaction_text_post_processor.h"
 #include "interaction/interaction_upstream_event_parser.h"
@@ -222,7 +224,7 @@ void TestSessionPreservesToolCallResponse() {
   std::cout << "ok: interaction-session-preserves-tool-call-response" << '\n';
 }
 
-void TestStreamSegmentMergesToolCallDeltas() {
+void TestStreamSegmentMergesToolCallDeltas(bool streaming) {
   const naim::controller::InteractionUpstreamEventParser parser;
   const naim::controller::InteractionTextPostProcessor text_processor;
   const naim::controller::InteractionStreamSegmentExecutor executor(
@@ -259,8 +261,17 @@ void TestStreamSegmentMergesToolCallDeltas() {
   context.payload = nlohmann::json{{"messages", nlohmann::json::array()}};
   naim::controller::ResolvedInteractionPolicy policy;
   int tool_delta_count = 0;
+  auto resolution = BuildToolTestResolution();
+  resolution.desired_state.interaction->response_streaming_enabled = streaming;
+  const auto send_event = InteractionHttpService::MakeDefaultStreamEventSender(
+      resolution, [&](const std::string& event_name, const nlohmann::json& payload) {
+        if (event_name == "delta" && payload.contains("tool_calls")) {
+          ++tool_delta_count;
+        }
+        return true;
+      });
   const auto result = executor.Execute(
-      BuildToolTestResolution(),
+      resolution,
       context,
       policy,
       "session-tool",
@@ -268,13 +279,9 @@ void TestStreamSegmentMergesToolCallDeltas() {
       context.payload,
       0,
       [](const auto&, const auto&) { return true; },
-      [&](const std::string& event_name, const nlohmann::json& payload) {
-        if (event_name == "delta" && payload.contains("tool_calls")) {
-          ++tool_delta_count;
-        }
-        return true;
-      });
-  Expect(tool_delta_count == 2, "stream should emit both tool-call deltas");
+      send_event);
+  Expect(tool_delta_count == (streaming ? 2 : 0),
+         "plane streaming must govern tool argument fragments");
   Expect(result.summary.finish_reason == "tool_calls", "stream should preserve tool finish reason");
   Expect(
       result.summary.total_tokens == 15,
@@ -333,6 +340,53 @@ void TestStreamSessionDoesNotCompareFirstSegmentWithItself() {
           event_names.end(),
       "first stream segment should emit segment_complete");
   std::cout << "ok: interaction-stream-first-segment-is-not-duplicate" << '\n';
+}
+
+void TestDefaultStreamRetainsFinalAnswer() {
+  for (const bool streaming : {false, true}) {
+    auto resolution = BuildToolTestResolution();
+    resolution.desired_state.interaction->response_streaming_enabled = streaming;
+    naim::controller::InteractionRequestContext context;
+    context.payload = {{"messages", nlohmann::json::array()}};
+    naim::controller::ResolvedInteractionPolicy policy;
+    const naim::controller::InteractionSseFrameBuilder frames;
+    std::string wire;
+    nlohmann::json terminal;
+    const auto send = InteractionHttpService::MakeDefaultStreamEventSender(
+        resolution, [&](const std::string& event, const nlohmann::json& payload) {
+          wire += frames.BuildEventFrame(event, payload);
+          if (event == "complete") terminal = payload;
+          return true;
+        });
+    const naim::controller::InteractionStreamSessionExecutor executor(
+        [](const auto&, int) { return false; },
+        [](const auto&, const auto&) { return true; },
+        [](const auto&, const auto&, const auto&, bool, int) {
+          return nlohmann::json::object();
+        });
+    const auto result = executor.Execute(
+        "req-final", "session-final", "tool-plane", resolution, context, policy,
+        [&](const auto&, int) {
+          Expect(send("progress", {{"phase", "model"}}), "runtime stage delivery failed");
+          Expect(send("delta", {{"delta", "Final "}}), "suppressed text must not end execution");
+          Expect(send("delta", {{"delta", "answer"}}), "suppressed text must not end execution");
+          naim::controller::StreamedInteractionSegmentResult segment;
+          segment.cleaned_text = "Final answer";
+          segment.summary.text = "Final answer";
+          segment.summary.finish_reason = "stop";
+          segment.assistant_message = {{"role", "assistant"}, {"content", "Final answer"}};
+          return segment;
+        }, send, [&]() { wire += frames.BuildDoneFrame(); return true; });
+    Expect(result.completion_status == "completed" &&
+               terminal.at("message").at("content") == "Final answer",
+           "default SSE must deliver the final answer when streaming is disabled");
+    Expect((wire.find("event: delta\n") != std::string::npos) == streaming,
+           "default SSE text deltas must follow the plane setting");
+    Expect(wire.find("event: progress\n") != std::string::npos &&
+               wire.find("data: [DONE]") != std::string::npos,
+           "runtime stages and stream completion must remain available");
+  }
+  std::cout << "ok: interaction-default-stream-retains-final-answer" << '\n';
 }
 
 void TestHostdStreamArrivesBeforeCompletion(bool sequence_gap = false) {
@@ -454,7 +508,9 @@ int interaction_http_support_tests() {
   TestInteractionUpstreamErrorRejectsMalformedMetadataSafely();
   TestInteractionStreamErrorPreservesSafeDetails();
   TestSessionPreservesToolCallResponse();
-  TestStreamSegmentMergesToolCallDeltas();
+  TestStreamSegmentMergesToolCallDeltas(false);
+  TestStreamSegmentMergesToolCallDeltas(true);
+  TestDefaultStreamRetainsFinalAnswer();
   TestStreamSessionDoesNotCompareFirstSegmentWithItself();
   return 0;
 }

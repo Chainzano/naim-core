@@ -30,9 +30,7 @@ class InteractionCompletionPolicySupport final {
       const InteractionCompletionPolicy& policy,
       bool natural_stop_without_marker,
       const std::string& trailing_excerpt = "",
-      int remaining_completion_tokens = 0,
-      bool hidden_thinking_mode = false,
-      bool visible_output_started = false) const;
+      int remaining_completion_tokens = 0) const;
 
   bool SessionReachedTargetLength(
       const InteractionCompletionPolicy& policy,

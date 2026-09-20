@@ -618,6 +618,8 @@ target_link_libraries(
     OpenSSL::Crypto
     unofficial-sodium::sodium
     unofficial::sqlite3::sqlite3
+    RocksDB::rocksdb
+    Boost::headers
 )
 naim_enable_strict_warnings(naim-common)
 

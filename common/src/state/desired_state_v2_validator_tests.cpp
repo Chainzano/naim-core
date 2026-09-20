@@ -692,6 +692,10 @@ int desired_state_v2_validator_tests() {
       auto public_state = state_file_v2;
       public_state["interaction"]["response_protocol"] = "public-v1";
       public_state["interaction"]["response_skill_id"] = "response-skill";
+      public_state["interaction"]["thinking_enabled"] = false;
+      public_state["interaction"]["response_streaming_enabled"] = false;
+      public_state["interaction"]["action_explanations_enabled"] = true;
+      public_state["interaction"]["reasoning_summaries_enabled"] = false;
       ExpectInvalid(public_state, "public-response-missing-skills");
       public_state["skills"] = {{"enabled", true}, {"factory_skill_ids", {"response-skill"}}};
       const auto rendered = RenderValid(public_state, "public-response-attached-skill");
@@ -699,6 +703,21 @@ int desired_state_v2_validator_tests() {
                  rendered.interaction->response_skill_id == "response-skill",
              "public response configuration must survive rendering");
       auto public_projected = naim::DesiredStateV2Projector::Project(rendered);
+      Expect(!rendered.interaction->response_streaming_enabled &&
+                 rendered.interaction->action_explanations_enabled &&
+                 !rendered.interaction->reasoning_summaries_enabled,
+             "response functions must survive rendering independently");
+      auto invalid_functions = public_state;
+      invalid_functions["interaction"]["reasoning_summaries_enabled"] = true;
+      ExpectInvalid(invalid_functions, "summary-without-thinking");
+      invalid_functions["interaction"]["thinking_enabled"] = true;
+      ExpectInvalid(invalid_functions, "thinking-without-parser");
+      invalid_functions = public_state;
+      invalid_functions["interaction"]["response_streaming_enabled"] = "false";
+      ExpectInvalid(invalid_functions, "response-function-type");
+      Expect(!public_projected.at("interaction").at("response_streaming_enabled").get<bool>() &&
+                 public_projected.at("interaction").at("action_explanations_enabled").get<bool>(),
+             "response functions must survive v2 projection");
       Expect(public_projected.at("interaction").at("response_protocol") == "public-v1",
              "public response configuration must survive projection");
       public_state["interaction"]["response_skill_id"] = "detached";
