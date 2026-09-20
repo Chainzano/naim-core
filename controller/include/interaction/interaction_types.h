@@ -124,6 +124,7 @@ struct StreamedInteractionSegmentResult {
 };
 
 struct InteractionSessionResult {
+  nlohmann::json public_response = nlohmann::json::object();
   std::string session_id;
   std::string model;
   std::string content;

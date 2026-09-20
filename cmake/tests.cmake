@@ -35,6 +35,8 @@ if (NAIM_ENABLE_TESTS)
     runtime/knowledge/src/knowledge_store_tests.cpp
 
     # controller
+    controller/src/interaction/interaction_public_response.cpp
+    controller/src/interaction/interaction_public_response_tests.cpp
     controller/src/plane/plane_mutation_service.cpp
     controller/src/plane/plane_desired_state_request_parser.cpp
     controller/src/plane/plane_desired_state_request_parser_tests.cpp
@@ -290,6 +292,8 @@ target_link_libraries(
   naim-tests
   PRIVATE
   naim-common
+  Boost::json
+  nlohmann_json_schema_validator::validator
   naim-webgateway-runtime
   RocksDB::rocksdb
   Threads::Threads

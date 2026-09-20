@@ -1,0 +1,402 @@
+#include "interaction/interaction_public_response.h"
+#include "naim/state/sqlite_store.h"
+#include <algorithm>
+#include <boost/json/basic_parser_impl.hpp>
+#include <chrono>
+#include <limits>
+#include <memory>
+#include <nlohmann/json-schema.hpp>
+#include <set>
+
+namespace naim::controller {
+namespace {
+using Json = nlohmann::json;
+using Clock = std::chrono::steady_clock;
+struct ResponseError : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+constexpr std::size_t kArgumentLimit = 256 * 1024;
+constexpr std::size_t kTextLimit = 96000;
+Json Function(const std::string &name, const Json &schema) {
+  return {{"type", "function"},
+          {"function", {{"name", name}, {"parameters", schema}}}};
+}
+Json FinishSchema(const Json &result_schema) {
+  return {
+      {"type", "object"},
+      {"additionalProperties", false},
+      {"required", {"text", "result"}},
+      {"properties",
+       {{"text", {{"type", "string"}, {"minLength", 1}, {"maxLength", 24000}}},
+        {"result", result_schema}}}};
+}
+Json ProgressSchema() {
+  return {{"type", "object"},
+          {"additionalProperties", false},
+          {"required", {"summary"}},
+          {"properties",
+           {{"summary",
+             {{"type", "string"}, {"minLength", 1}, {"maxLength", 240}}}}}};
+}
+void Validate(const Json &schema, const Json &value) {
+  nlohmann::json_schema::json_validator validator;
+  validator.set_root_schema(schema);
+  validator.validate(value);
+}
+// Boost.JSON decodes fragments and escape sequences. Only the typed top-level
+// text field of finish_response is public. Other strings and tools cannot enter
+// this channel.
+struct TextHandler {
+  static constexpr std::size_t max_array_size = 1024, max_object_size = 1024;
+  static constexpr std::size_t max_string_size = kArgumentLimit,
+                               max_key_size = 256;
+  int depth = 0;
+  std::string key, pending_key, text;
+  std::set<std::string> root_keys;
+  std::function<void(const std::string &)> emit;
+  bool on_document_begin(boost::system::error_code &) { return true; }
+  bool on_document_end(boost::system::error_code &) { return true; }
+  bool on_object_begin(boost::system::error_code &) {
+    ++depth;
+    return depth <= 32;
+  }
+  bool on_object_end(std::size_t, boost::system::error_code &) {
+    --depth;
+    return true;
+  }
+  bool on_array_begin(boost::system::error_code &) {
+    ++depth;
+    return depth <= 32;
+  }
+  bool on_array_end(std::size_t, boost::system::error_code &) {
+    --depth;
+    return true;
+  }
+  bool on_key_part(boost::json::string_view part, std::size_t,
+                   boost::system::error_code &) {
+    pending_key.append(part.data(), part.size());
+    return true;
+  }
+  bool on_key(boost::json::string_view part, std::size_t,
+              boost::system::error_code &ec) {
+    on_key_part(part, 0, ec);
+    if (depth == 1) {
+      key = pending_key;
+      if (!root_keys.insert(key).second)
+        return false;
+    }
+    pending_key.clear();
+    return true;
+  }
+  bool on_string_part(boost::json::string_view part, std::size_t,
+                      boost::system::error_code &) {
+    if (depth == 1 && key == "text") {
+      if (text.size() + part.size() > kTextLimit)
+        return false;
+      text.append(part.data(), part.size());
+      if (!part.empty())
+        emit(std::string(part.data(), part.size()));
+    }
+    return true;
+  }
+  bool on_string(boost::json::string_view p, std::size_t n,
+                 boost::system::error_code &ec) {
+    return on_string_part(p, n, ec);
+  }
+  bool on_number_part(boost::json::string_view, boost::system::error_code &) {
+    return true;
+  }
+  bool on_int64(std::int64_t, boost::json::string_view,
+                boost::system::error_code &) {
+    return true;
+  }
+  bool on_uint64(std::uint64_t, boost::json::string_view,
+                 boost::system::error_code &) {
+    return true;
+  }
+  bool on_double(double, boost::json::string_view,
+                 boost::system::error_code &) {
+    return true;
+  }
+  bool on_bool(bool, boost::system::error_code &) { return true; }
+  bool on_null(boost::system::error_code &) { return true; }
+  bool on_comment_part(boost::json::string_view, boost::system::error_code &) {
+    return false;
+  }
+  bool on_comment(boost::json::string_view, boost::system::error_code &) {
+    return false;
+  }
+};
+} // namespace
+
+bool PublicResponseEnabled(const PlaneInteractionResolution &r) {
+  return r.desired_state.interaction &&
+         r.desired_state.interaction->response_protocol == "public-v1";
+}
+
+std::optional<InteractionValidationError>
+PreparePublicResponse(const PlaneInteractionResolution &r,
+                      InteractionRequestContext *c) {
+  if (!PublicResponseEnabled(r))
+    return std::nullopt;
+  try {
+    const auto &id = r.desired_state.interaction->response_skill_id;
+    if (!r.desired_state.skills || !r.desired_state.skills->enabled ||
+        std::find(r.desired_state.skills->factory_skill_ids.begin(),
+                  r.desired_state.skills->factory_skill_ids.end(),
+                  id) == r.desired_state.skills->factory_skill_ids.end())
+      throw std::invalid_argument("response Skill not attached");
+    naim::ControllerStore store(r.db_path);
+    const auto skill = store.LoadSkillsFactorySkill(id);
+    const auto binding =
+        store.LoadPlaneSkillBinding(r.desired_state.plane_name, id);
+    if (!skill || skill->content.empty() || (binding && !binding->enabled))
+      throw std::invalid_argument("response Skill unavailable");
+    c->payload["skills_required"] = true;
+    for (const auto &tool : c->payload.value("tools", Json::array())) {
+      const auto name = tool.at("function").at("name").get<std::string>();
+      if (name == "finish_response" || name == "report_progress")
+        return InteractionValidationError{
+            "reserved_response_tool",
+            "Public response tools are owned by the plane"};
+    }
+    if (c->payload.contains("response_format"))
+      return InteractionValidationError{
+          "response_contract_conflict",
+          "Use application_result_schema with public-v1"};
+    const auto schema =
+        c->payload.value("application_result_schema",
+                         Json{{"type", "object"}, {"maxProperties", 0}});
+    if (!schema.is_object() || schema.dump().size() > 32768)
+      throw std::invalid_argument("schema");
+    nlohmann::json_schema::json_validator validator;
+    validator.set_root_schema(FinishSchema(schema));
+  } catch (const std::exception &) {
+    return InteractionValidationError{
+        "public_response_configuration",
+        "Check the response Skill binding and application result schema"};
+  }
+  return std::nullopt;
+}
+
+InteractionSessionResult ExecutePublicResponseWithRunner(
+    const PlaneInteractionResolution &resolution,
+    const InteractionRequestContext &context,
+    const ResolvedInteractionPolicy &policy, const PublicResponseRunner &run,
+    const InteractionStreamSegmentExecutor::SendEventFn &send) {
+  InteractionSessionResult result;
+  result.session_id = context.conversation_session_id.empty()
+                          ? context.request_id
+                          : context.conversation_session_id;
+  Json continuation = Json::array();
+  auto payload = context.payload;
+  const auto schema = FinishSchema(
+      payload.value("application_result_schema",
+                    Json{{"type", "object"}, {"maxProperties", 0}}));
+  payload.erase("application_result_schema");
+  auto tools = payload.value("tools", Json::array());
+  tools.push_back(Function("finish_response", schema));
+  const bool explanations =
+      resolution.desired_state.interaction->intermediate_output_enabled;
+  if (explanations)
+    tools.push_back(Function("report_progress", ProgressSchema()));
+  payload["tools"] = tools;
+  payload["parallel_tool_calls"] = false;
+  payload["tool_choice"] = "auto";
+  std::uint64_t seq = 0;
+  const auto started = Clock::now();
+  auto emit = [&](const std::string &name, Json value) {
+    value["protocol"] = "public-v1";
+    value["request_id"] = context.request_id;
+    value["seq"] = ++seq;
+    value["elapsed_ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              Clock::now() - started)
+                              .count();
+    value["timestamp_ms"] =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    if (send && !send(name, value))
+      throw ResponseError("response_delivery_failed");
+  };
+  try {
+    emit("response.started", {{"source", "runtime"}});
+    if (explanations)
+      emit("response.progress",
+           {{"source", "runtime"}, {"phase", "context_ready"}});
+    const int max_rounds =
+        std::min(16, std::max(1, policy.policy.max_continuations + 1));
+    for (int round = 0; round < max_rounds; ++round) {
+      const auto elapsed =
+          std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() -
+                                                                started)
+              .count();
+      if (elapsed >= policy.policy.max_elapsed_time_ms)
+        throw ResponseError("response_deadline");
+      const int remaining = policy.policy.max_total_completion_tokens -
+                            result.total_completion_tokens;
+      if (remaining <= 0)
+        throw ResponseError("response_budget");
+      payload["max_tokens"] = std::min(policy.policy.max_tokens, remaining);
+      payload["max_elapsed_time_ms"] =
+          policy.policy.max_elapsed_time_ms - elapsed;
+      std::string tool_name, arguments;
+      boost::json::parse_options options;
+      options.max_depth = 32;
+      boost::json::basic_parser<TextHandler> parser(options);
+      parser.handler().emit = [&](const std::string &text) {
+        emit("response.delta", {{"source", "assistant"}, {"delta", text}});
+      };
+      std::size_t parsed_bytes = 0;
+      auto parse_args = [&](bool more) {
+        if (tool_name != "finish_response")
+          return;
+        boost::system::error_code ec;
+        auto used = parser.write_some(more, arguments.data() + parsed_bytes,
+                                      arguments.size() - parsed_bytes, ec);
+        parsed_bytes += used;
+        if (ec ||
+            (!more && (!parser.done() || parsed_bytes != arguments.size())))
+          throw ResponseError("response_json_invalid");
+      };
+      const auto segment =
+          run(payload, round, [&](const std::string &event, const Json &value) {
+            if (event == "progress" && explanations &&
+                value.value("phase", "") == "model")
+              emit("response.progress",
+                   {{"source", "runtime"}, {"phase", "model"}});
+            if (event == "delta" && value.contains("tool_calls")) {
+              for (const auto &call : value.at("tool_calls")) {
+                if (call.value("index", 0) != 0)
+                  throw ResponseError("parallel_response_tools");
+                const auto function = call.value("function", Json::object());
+                tool_name += function.value("name", std::string{});
+                arguments += function.value("arguments", std::string{});
+                if (arguments.size() > kArgumentLimit || tool_name.size() > 128)
+                  throw ResponseError("response_limit");
+                parse_args(true);
+              }
+            }
+            return true;
+          });
+      result.model = segment.model;
+      result.segments.push_back(segment.summary);
+      result.total_completion_tokens += segment.summary.completion_tokens;
+      result.total_prompt_tokens += segment.summary.prompt_tokens;
+      result.total_tokens += segment.summary.total_tokens;
+      result.total_latency_ms += segment.summary.latency_ms;
+      Json message = {{"role", "assistant"},
+                      {"content", nullptr},
+                      {"tool_calls", segment.assistant_message.value(
+                                         "tool_calls", Json::array())}};
+      if (segment.summary.finish_reason == "length")
+        throw ResponseError("response_truncated");
+      const auto calls = message.value("tool_calls", Json::array());
+      if (!calls.is_array() || calls.size() != 1)
+        throw ResponseError("response_tool_contract");
+      const auto &call = calls.at(0);
+      const auto name = call.at("function").at("name").get<std::string>();
+      const auto raw = call.at("function").at("arguments").get<std::string>();
+      if (raw.size() > kArgumentLimit)
+        throw ResponseError("response_limit");
+      const auto args = Json::parse(raw);
+      if (name == "finish_response") {
+        Validate(schema, args);
+        if (tool_name.empty()) {
+          tool_name = name;
+          arguments = raw;
+        }
+        if (tool_name != name || arguments != raw)
+          throw ResponseError("response_stream_mismatch");
+        parse_args(false);
+        result.content = args.at("text").get<std::string>();
+        if (result.content != parser.handler().text)
+          throw ResponseError("response_text_mismatch");
+        result.assistant_message = {{"role", "assistant"},
+                                    {"content", result.content}};
+        result.completion_status = "completed";
+        result.stop_reason = "stop";
+        result.public_response = {{"protocol", "public-v1"},
+                                  {"request_id", context.request_id},
+                                  {"completion_status", "completed"},
+                                  {"text", result.content},
+                                  {"result", args.at("result")},
+                                  {"message", result.assistant_message},
+                                  {"continuation_messages", continuation}};
+        emit("response.completed", result.public_response);
+        return result;
+      }
+      if (!tool_name.empty() && (tool_name != name || arguments != raw))
+        throw ResponseError("response_stream_mismatch");
+      continuation.push_back(message);
+      payload["messages"].push_back(message);
+      if (name == "report_progress" && explanations) {
+        Validate(ProgressSchema(), args);
+        emit("response.explanation",
+             {{"source", "assistant"}, {"summary", args.at("summary")}});
+        Json accepted = {{"role", "tool"},
+                         {"tool_call_id", call.at("id")},
+                         {"content", "{\"accepted\":true}"}};
+        continuation.push_back(accepted);
+        payload["messages"].push_back(accepted);
+        continue;
+      }
+      if (name == "report_progress")
+        throw ResponseError("response_progress_disabled");
+      bool allowed = false;
+      for (const auto &tool : context.payload.value("tools", Json::array()))
+        if (tool.at("function").value("name", "") == name) {
+          allowed = true;
+        }
+      if (!allowed)
+        throw ResponseError("response_tool_not_allowed");
+      result.assistant_message = message;
+      result.completion_status = "tool_required";
+      result.stop_reason = "tool_calls";
+      result.public_response = {{"protocol", "public-v1"},
+                                {"request_id", context.request_id},
+                                {"completion_status", "tool_required"},
+                                {"message", message},
+                                {"continuation_messages", continuation}};
+      emit("response.tool_required", result.public_response);
+      return result;
+    }
+    throw ResponseError("response_budget");
+  } catch (const std::exception &error) {
+    result.completion_status = "failed";
+    result.stop_reason = dynamic_cast<const ResponseError *>(&error)
+                             ? error.what()
+                             : "public_response_failed";
+    result.public_response = {{"protocol", "public-v1"},
+                              {"request_id", context.request_id},
+                              {"completion_status", "failed"},
+                              {"error", {{"code", result.stop_reason}}}};
+    emit("response.failed", result.public_response);
+    return result;
+  }
+}
+InteractionSessionResult ExecutePublicResponse(
+    const PlaneInteractionResolution &resolution,
+    const InteractionRequestContext &context,
+    const ResolvedInteractionPolicy &policy,
+    const InteractionStreamSegmentExecutor &executor,
+    const InteractionStreamSegmentExecutor::SendEventFn &send) {
+  return ExecutePublicResponseWithRunner(
+      resolution, context, policy,
+      [&](const Json &payload, int round, const auto &events) {
+        auto segment_policy = policy;
+        segment_policy.policy.max_tokens = payload.at("max_tokens").get<int>();
+        segment_policy.policy.max_elapsed_time_ms =
+            payload.at("max_elapsed_time_ms").get<int>();
+        return executor.Execute(
+            resolution, context, segment_policy,
+            context.conversation_session_id.empty()
+                ? context.request_id
+                : context.conversation_session_id,
+            context.request_id, payload, round,
+            [](const std::string &, const std::string &) { return true; },
+            events);
+      },
+      send);
+}
+} // namespace naim::controller

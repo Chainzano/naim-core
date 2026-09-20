@@ -544,6 +544,8 @@ endif()
 
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(Boost REQUIRED COMPONENTS json)
+find_package(nlohmann_json_schema_validator CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
 if(NOT TARGET OpenSSL::Crypto AND OPENSSL_CRYPTO_LIBRARY)
   add_library(OpenSSL::Crypto UNKNOWN IMPORTED)
@@ -743,6 +745,7 @@ add_executable(
   controller/src/interaction/interaction_context_compression_service.cpp
   controller/src/interaction/interaction_contract_responder.cpp
   controller/src/interaction/interaction_conversation_service.cpp
+  controller/src/interaction/interaction_public_response.cpp
   controller/src/interaction/interaction_http_service.cpp
   controller/src/interaction/interaction_http_executor_factory.cpp
   controller/src/interaction/interaction_http_support.cpp
@@ -811,7 +814,7 @@ add_executable(
   controller/src/main.cpp
 )
 target_include_directories(naim-controller PRIVATE controller/include)
-target_link_libraries(naim-controller PRIVATE naim-common OpenSSL::Crypto RocksDB::rocksdb)
+target_link_libraries(naim-controller PRIVATE naim-common OpenSSL::Crypto RocksDB::rocksdb Boost::json nlohmann_json_schema_validator::validator)
 if(TARGET zstd::libzstd_shared)
   target_link_libraries(naim-controller PRIVATE zstd::libzstd_shared)
 elseif(TARGET zstd::libzstd_static)

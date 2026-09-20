@@ -1,5 +1,7 @@
 #include "interaction/interaction_request_payload_support.h"
 #include "interaction/interaction_http_service.h"
+#include "interaction/interaction_public_response.h"
+#include "interaction/interaction_completion_policy_support.h"
 
 #include <chrono>
 
@@ -115,6 +117,12 @@ naim::controller::PlaneInteractionResolution InteractionHttpService::ResolvePlan
 naim::controller::InteractionSessionResult InteractionHttpService::ExecuteSession(
     const naim::controller::PlaneInteractionResolution& resolution,
     const naim::controller::InteractionRequestContext& request_context) const {
+  if (naim::controller::PublicResponseEnabled(resolution)) {
+    const auto factory = naim::controller::InteractionHttpExecutorFactory(support_);
+    const auto executor = factory.MakeStreamSegmentExecutor();
+    return naim::controller::ExecutePublicResponse(resolution, request_context,
+        naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(resolution.desired_state, request_context.payload), executor, {});
+  }
   return naim::controller::InteractionHttpExecutorFactory(support_)
       .MakeSessionExecutor()
       .Execute(resolution, request_context);
@@ -204,6 +212,7 @@ std::optional<naim::controller::InteractionValidationError>
 InteractionHttpService::ResolveRequestContext(
     const naim::controller::PlaneInteractionResolution& resolution,
     naim::controller::InteractionRequestContext* request_context) const {
+  if (const auto error = naim::controller::PreparePublicResponse(resolution, request_context)) return error;
   if (const auto error = ResolveRequestSkills(resolution, request_context)) {
     return error;
   }
@@ -214,6 +223,9 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
     const naim::controller::PlaneInteractionResolution& resolution,
     const naim::controller::InteractionRequestContext& request_context,
     const naim::controller::InteractionSessionResult& result) const {
+  if (naim::controller::PublicResponseEnabled(resolution))
+    return support_.BuildJsonResponse(result.completion_status == "failed" ? 502 : 200, result.public_response,
+        naim::controller::InteractionRequestContractSupport{}.BuildInteractionResponseHeaders(request_context.request_id));
   const naim::controller::InteractionSessionPresenter presenter;
   const auto response_spec =
       presenter.BuildResponseSpec(resolution, request_context, result);
@@ -304,6 +316,23 @@ void InteractionHttpService::StreamPlaneInteractionSse(
     stream_headers[name] = value;
   }
   if (!support_.SendSseHeaders(client_fd, stream_headers)) {
+    support_.ShutdownAndCloseSocket(client_fd);
+    return;
+  }
+
+  if (naim::controller::PublicResponseEnabled(resolution)) {
+    const naim::controller::InteractionSseFrameBuilder frames;
+    try {
+      const auto executor = executor_factory.MakeStreamSegmentExecutor();
+      const auto result = naim::controller::ExecutePublicResponse(resolution, request_context, resolved_policy, executor,
+          [&](const std::string& name, const json& value) {
+            return support_.SendAll(client_fd, frames.BuildEventFrame(name, value));
+          });
+      (void)InteractionConversationService().PersistResponse(db_path, resolution, &request_context, result);
+      support_.SendAll(client_fd, frames.BuildDoneFrame());
+    } catch (const std::exception&) {
+      // Delivery failure ends this attempt. Never start a second model request.
+    }
     support_.ShutdownAndCloseSocket(client_fd);
     return;
   }

@@ -196,6 +196,8 @@ nlohmann::json InteractionRequestContractSupport::BuildInteractionContractMetada
     metadata["continuation_count"] = *continuation_count;
   }
   if (resolution.desired_state.interaction.has_value()) {
+    metadata["response_protocol"] = resolution.desired_state.interaction->response_protocol;
+    metadata["response_skill_id"] = resolution.desired_state.interaction->response_skill_id;
     metadata["intermediate_output_enabled"] =
         resolution.desired_state.interaction->intermediate_output_enabled;
     if (resolution.desired_state.interaction->completion_policy.has_value()) {

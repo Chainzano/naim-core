@@ -7,6 +7,7 @@
 #include <string>
 
 
+int interaction_public_response_tests();
 int interaction_completion_policy_support_tests();
 int auth_http_service_tests();
 int webauthn_service_tests();
@@ -142,6 +143,7 @@ int main(int argc, char** argv) {
   try {
     const ScopedTestTemporaryRoot temporary_root;
     const std::map<std::string, int (*)()> named_tests = {
+        {"interaction_public_response_tests", interaction_public_response_tests},
         {"interaction_text_post_processor_tests", interaction_text_post_processor_tests},
         {"interaction_http_support_tests", interaction_http_support_tests},
         {"infer_prewarm_profile_tests", infer_prewarm_profile_tests},
@@ -202,6 +204,7 @@ int main(int argc, char** argv) {
     interaction_http_support_tests();
     interaction_model_identity_builder_tests();
     interaction_plane_resolver_tests();
+    interaction_public_response_tests();
     interaction_replica_group_summary_builder_tests();
     interaction_request_contract_support_tests();
     interaction_request_payload_support_tests();

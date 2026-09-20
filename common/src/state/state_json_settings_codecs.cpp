@@ -121,6 +121,8 @@ json StateJsonSettingsCodecs::ToJson(const InteractionSettings& interaction) {
   json result = {
       {"thinking_enabled", interaction.thinking_enabled},
       {"intermediate_output_enabled", interaction.intermediate_output_enabled},
+      {"response_protocol", interaction.response_protocol},
+      {"response_skill_id", interaction.response_skill_id},
       {"default_response_language", interaction.default_response_language},
       {"supported_response_languages", interaction.supported_response_languages},
       {"follow_user_language", interaction.follow_user_language},
@@ -320,6 +322,12 @@ InteractionSettings StateJsonSettingsCodecs::InteractionSettingsFromJson(
     interaction.analysis_system_prompt =
         value.at("analysis_system_prompt").get<std::string>();
   }
+  interaction.response_protocol = value.value("response_protocol", std::string("default"));
+  interaction.response_skill_id = value.value("response_skill_id", std::string{});
+  if (interaction.response_protocol != "default" && interaction.response_protocol != "public-v1")
+    throw std::invalid_argument("unsupported interaction.response_protocol");
+  if (interaction.response_protocol == "public-v1" && interaction.response_skill_id.empty())
+    throw std::invalid_argument("public-v1 requires interaction.response_skill_id");
   interaction.thinking_enabled =
       value.value("thinking_enabled", interaction.thinking_enabled);
   interaction.intermediate_output_enabled = value.value(

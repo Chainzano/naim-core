@@ -925,6 +925,8 @@ export function buildNewPlaneFormState() {
     interactionImage: "",
     thinkingEnabled: false,
     intermediateOutputEnabled: false,
+    responseProtocol: "default",
+    responseSkillId: "",
     defaultResponseLanguage: "ru",
     followUserLanguage: true,
     runtimeEngine: "llama.cpp",
@@ -1203,6 +1205,8 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     interactionImage: value?.interaction?.image || "",
     thinkingEnabled:
       value?.interaction?.thinking_enabled ?? defaults.thinkingEnabled,
+    responseProtocol: value?.interaction?.response_protocol ?? defaults.responseProtocol,
+    responseSkillId: value?.interaction?.response_skill_id ?? defaults.responseSkillId,
     intermediateOutputEnabled:
       value?.interaction?.intermediate_output_enabled ?? defaults.intermediateOutputEnabled,
     defaultResponseLanguage:
@@ -1539,6 +1543,8 @@ export function buildDesiredStateV2FromForm(form) {
       system_prompt: form.systemPrompt,
       thinking_enabled: Boolean(form.thinkingEnabled),
       intermediate_output_enabled: Boolean(form.intermediateOutputEnabled),
+      response_protocol: form.responseProtocol || "default",
+      response_skill_id: String(form.responseSkillId || "").trim(),
       default_response_language: form.defaultResponseLanguage,
       supported_response_languages: DEFAULT_SUPPORTED_RESPONSE_LANGUAGES,
       follow_user_language: Boolean(form.followUserLanguage),
@@ -2208,6 +2214,10 @@ export function validatePlaneV2Form(form) {
 
   if (form?.workerAssignmentsEnabled && !form?.topologyEnabled) {
     warnings.push("Per-worker assignments are easier to reason about when custom topology is enabled.");
+  }
+  if (form?.responseProtocol === "public-v1" && (!form.skillsEnabled ||
+      !form.responseSkillId || !(form.factorySkillIds || []).includes(form.responseSkillId))) {
+    errors.push("Public responses require Skills and an attached response Skill.");
   }
   if (!form?.skillsEnabled && Array.isArray(form?.factorySkillIds) && form.factorySkillIds.length > 0) {
     warnings.push("Selected Skills Factory records are ignored until Skills is enabled.");
@@ -4251,6 +4261,25 @@ export function PlaneV2FormBuilder({
             </label>
           </div>
           <div className="plane-form-grid">
+            <label className="field-label">
+              Response protocol
+              <select value={form.responseProtocol} onChange={bindText("responseProtocol")}>
+                <option value="default">Default</option>
+                <option value="public-v1">Public response stream</option>
+              </select>
+            </label>
+            {form.responseProtocol === "public-v1" ? (
+              <label className="field-label">
+                Response Skill
+                <select value={form.responseSkillId} onChange={bindText("responseSkillId")} required>
+                  <option value="">Select a response Skill</option>
+                  {(form.factorySkillIds || []).map((id) => (
+                    <option key={id} value={id}>{skillsFactoryItems.find((item) => item.id === id)?.name || id}</option>
+                  ))}
+                </select>
+                <span className="muted">Select an enabled response Skill attached to this plane.</span>
+              </label>
+            ) : null}
             <label className="field-label plane-checkbox">
               <input
                 type="checkbox"

@@ -173,6 +173,7 @@ std::string BuildInteractionUpstreamBodyPayload(
   // inference engine can then constrain decoding to valid JSON; controller-side
   // validation below remains the final contract boundary.
   payload.erase("session_id");
+  payload.erase("application_result_schema");
   payload.erase("skill_ids");
   payload.erase("knowledge_scope_id");
   payload.erase("__naim_policy_user_message");

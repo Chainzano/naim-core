@@ -210,6 +210,8 @@ std::optional<InteractionValidationError> PlaneSkillsService::ResolveInteraction
     };
   }
 
+  const auto& interaction = resolution.desired_state.interaction;
+  const bool public_response = interaction && interaction->response_protocol == "public-v1";
   ContextualSkillSelection contextual_selection;
   if (!request.HasExplicitSelection() &&
       request.auto_skills &&
@@ -231,7 +233,7 @@ std::optional<InteractionValidationError> PlaneSkillsService::ResolveInteraction
     }
   }
 
-  if (!request.HasExplicitSelection() && contextual_selection.mode == "none") {
+  if (!request.HasExplicitSelection() && contextual_selection.mode == "none" && !public_response) {
     SetNoResolvedSkills(context);
     return std::nullopt;
   }
@@ -249,8 +251,13 @@ std::optional<InteractionValidationError> PlaneSkillsService::ResolveInteraction
     };
   }
 
-  const json request_payload =
-      BuildResolveRequestPayload(request, contextual_selection);
+  json request_payload = BuildResolveRequestPayload(request, contextual_selection);
+  if (public_response) {
+    auto ids = request_payload.value("skill_ids", json::array());
+    if (std::find(ids.begin(), ids.end(), interaction->response_skill_id) == ids.end())
+      ids.push_back(interaction->response_skill_id);
+    request_payload["skill_ids"] = std::move(ids);
+  }
 
   const auto target = ResolveTarget(resolution.desired_state);
   if (!target.has_value()) {
@@ -301,6 +308,10 @@ std::optional<InteractionValidationError> PlaneSkillsService::ResolveInteraction
           json::object(),
       };
     }
+    if (public_response && std::none_of(resolved_skills.begin(), resolved_skills.end(),
+        [&](const json& skill) { return skill.value("id", "") == interaction->response_skill_id &&
+                                      !skill.value("content", "").empty(); }))
+      return InteractionValidationError{"response_skill_unresolved", "The plane response Skill was not resolved"};
     ApplyResolvedSkillMetadata(
         request, contextual_selection, resolved_skills, response_payload, context);
   } catch (const std::exception&) {
