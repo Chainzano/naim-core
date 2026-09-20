@@ -1303,84 +1303,33 @@ HttpResponse KnowledgeVaultService::SendHostdRuntimeProxy(
           {"message", "timed out waiting for hostd knowledge vault proxy response"}});
 }
 
-HttpResponse KnowledgeVaultService::RecalculationUsageIndexs(const std::string &db_path) const {
-  const KnowledgeVaultServiceRepository repository;
-
-  const auto record = repository.LoadService(db_path, "kv_default");
+HttpResponse KnowledgeVaultService::MaintainDefaultVault(
+    const std::string& db_path, const std::string& path) const {
+  const auto record = KnowledgeVaultServiceRepository{}.LoadService(db_path, "kv_default");
   if (!record.has_value()) {
-    return BuildJsonResponse(
-      500,
-      nlohmann::json{
-                     {"status", "error"},
-                     {"code", "knowledge_vault_not_available"},
-                     {"message", "the knowledge service is not available"}});
+    // A controller may manage only plane-specific vaults. Do not select a different
+    // vault implicitly, especially for the destructive cleanup operation.
+    return BuildJsonResponse(200, {{"status", "skipped"},
+                                   {"reason", "default_vault_not_configured"}});
   }
-
-  std::string error_msg;
   try {
     return IsLoopbackEndpointHost(record->endpoint_host)
-             ? SendHostdRuntimeProxy(db_path, *record, "POST", "/v1/recalcUsageIdeces", "", {},
-                                     kHostdRuntimeProxyTimeoutMs)
-             : SendDirectRuntime(*record, "POST", "/v1/recalcUsageIdeces", {}, {});
-
-  } catch (const std::exception& error) {
-
-    return BuildJsonResponse(
-      500,
-      nlohmann::json{
-                     {"status", "error"},
-                     {"code", "knowledge_vault_not_available"},
-                     {"message", "the knowledge service is not available"}});
-
-    error_msg = error.what();
+               ? SendHostdRuntimeProxy(db_path, *record, "POST", path, "", {},
+                                      kHostdRuntimeProxyTimeoutMs)
+               : SendDirectRuntime(*record, "POST", path, {}, {});
+  } catch (const std::exception&) {
+    return BuildJsonResponse(503, {{"status", "error"},
+                                   {"code", "knowledge_vault_not_available"},
+                                   {"message", "the configured knowledge service is not available"}});
   }
-
-  return BuildJsonResponse(
-    500,
-    nlohmann::json{
-                   {"status", "error"},
-                   {"code", "runtime_error"},
-                   {"message", error_msg}});
 }
 
-HttpResponse KnowledgeVaultService::CleanUnusageData(const std::string &db_path) const {
-  const KnowledgeVaultServiceRepository repository;
+HttpResponse KnowledgeVaultService::RecalculationUsageIndexs(const std::string& db_path) const {
+  return MaintainDefaultVault(db_path, "/v1/recalcUsageIdeces");
+}
 
-  const auto record = repository.LoadService(db_path, "kv_default");
-  if (!record.has_value()) {
-    return BuildJsonResponse(
-      500,
-      nlohmann::json{
-                     {"status", "error"},
-                     {"code", "knowledge_vault_not_available"},
-                     {"message", "the knowledge service is not available"}});
-  }
-
-  std::string error_msg;
-  try {
-    return IsLoopbackEndpointHost(record->endpoint_host)
-             ? SendHostdRuntimeProxy(db_path, *record, "POST", "/v1/cleanUnusageData", "", {},
-                                     kHostdRuntimeProxyTimeoutMs)
-    : SendDirectRuntime(*record, "POST", "/v1/cleanUnusageData", {}, {});
-
-  } catch (const std::exception& error) {
-
-    return BuildJsonResponse(
-      500,
-      nlohmann::json{
-                     {"status", "error"},
-                     {"code", "knowledge_vault_not_available"},
-                     {"message", "the knowledge service is not available"}});
-
-    error_msg = error.what();
-  }
-
-  return BuildJsonResponse(
-    500,
-    nlohmann::json{
-                   {"status", "error"},
-                   {"code", "runtime_error"},
-                   {"message", error_msg}});
+HttpResponse KnowledgeVaultService::CleanUnusageData(const std::string& db_path) const {
+  return MaintainDefaultVault(db_path, "/v1/cleanUnusageData");
 }
 
 }  // namespace naim::controller
