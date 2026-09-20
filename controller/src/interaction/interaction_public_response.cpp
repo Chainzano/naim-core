@@ -152,12 +152,6 @@ PreparePublicResponse(const PlaneInteractionResolution &r,
         store.LoadPlaneSkillBinding(r.desired_state.plane_name, id);
     if (!skill || skill->content.empty() || (binding && !binding->enabled))
       throw std::invalid_argument("response Skill unavailable");
-    auto ids = c->payload.value("skill_ids", Json::array());
-    if (!ids.is_array())
-      throw std::invalid_argument("skill_ids");
-    if (std::find(ids.begin(), ids.end(), id) == ids.end())
-      ids.push_back(id);
-    c->payload["skill_ids"] = ids;
     c->payload["skills_required"] = true;
     for (const auto &tool : c->payload.value("tools", Json::array())) {
       const auto name = tool.at("function").at("name").get<std::string>();
@@ -199,6 +193,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
   const auto schema = FinishSchema(
       payload.value("application_result_schema",
                     Json{{"type", "object"}, {"maxProperties", 0}}));
+  payload.erase("application_result_schema");
   auto tools = payload.value("tools", Json::array());
   tools.push_back(Function("finish_response", schema));
   const bool explanations =
