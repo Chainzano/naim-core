@@ -120,7 +120,21 @@ KnowledgeStore::~KnowledgeStore() = default;
 void KnowledgeStore::Open() {
   repository_->Open();
   EnsureLineageMetadata();
-  repository_->PutRaw("meta:retrieval_index_version", "2");
+  if (repository_->GetRaw("meta:retrieval_index_version").value_or("") != "3") {
+    repository_->PutRaw("meta:retrieval_index_state", "building");
+    std::string cursor;
+    while (true) {
+      const auto rows = repository_->ScanJsonPage("blocks:", cursor, 256);
+      if (rows.empty()) break;
+      rocksdb::WriteBatch batch;
+      for (const auto& [key, block] : rows) {
+        if (!IsDeletedRecord(block)) IndexInteractionBlock(batch, block);
+      }
+      if (batch.Count() > 0) repository_->Write(batch, "build scoped retrieval index");
+      cursor = rows.back().first;
+    }
+    repository_->PutRaw("meta:retrieval_index_version", "3");
+  }
   repository_->PutRaw("meta:retrieval_index_state", "ready");
 }
 
@@ -149,7 +163,7 @@ nlohmann::json KnowledgeStore::Status(
                         {"store_path", repository_->path().string()},
                         {"storage_metrics", repository_->StorageMetrics()},
                         {"schema_version", "knowledge.v2"},
-                        {"retrieval_index_version", 2},
+                        {"retrieval_index_version", 3},
                         {"retrieval_index_state", repository_->GetRaw("meta:retrieval_index_state").value_or("unknown")},
                         {"index_epoch", "idx_" + std::to_string(latest_sequence)},
                         {"latest_event_sequence", latest_sequence},
@@ -1363,17 +1377,21 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
     }
     if (!plane_id.empty()) {
       for (const auto& term : query_terms) {
-        const std::string prefix = RetrievalTermPrefix(plane_id, term);
-        const std::size_t remaining =
-          kMaximumIndexedCandidates - candidate_block_ids.size();
-        if (remaining == 0) {
-          break;
+        std::set<std::string> prefixes;
+        if (requested_scopes.empty()) {
+          prefixes.insert(RetrievalTermPrefix(plane_id, term));
+        } else {
+          prefixes.insert(ScopedRetrievalTermPrefix(plane_id, "", term));
+          for (const auto& scope : requested_scopes)
+            prefixes.insert(ScopedRetrievalTermPrefix(plane_id, scope, term));
         }
-        const std::size_t term_limit =
-          std::min(kMaximumCandidatesPerTerm, remaining);
-        for (const auto& key : repository_->ScanRetrievalKeys(prefix, term_limit)) {
-          if (key.size() > prefix.size()) {
-            candidate_block_ids.insert(key.substr(prefix.size()));
+        for (const auto& prefix : prefixes) {
+          const auto remaining = kMaximumIndexedCandidates - candidate_block_ids.size();
+          if (remaining == 0) break;
+          const auto term_limit = std::min(kMaximumCandidatesPerTerm, remaining);
+          for (const auto& key : repository_->ScanRetrievalKeys(prefix, term_limit)) {
+            if (key.size() > prefix.size())
+              candidate_block_ids.insert(key.substr(prefix.size()));
           }
         }
       }
@@ -1409,6 +1427,11 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
         (plane_id.empty() && !selected_filter.empty() && !explicitly_selected)) {
       return;
     }
+    // Apply the caller's scope before ranking or consuming the result limit.
+    if (!plane_id.empty() &&
+        !ScopeAllowed(block.value("scope_ids", nlohmann::json::array()), requested_scopes)) {
+      return;
+    }
     int score = query.empty() || list_all
                   ? 1
                   : TokenSearchScore(lowered_query, query_terms, BlockSearchText(block), 10);
@@ -1424,7 +1447,9 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
       const std::string neighbor_id =
         from == block.value("block_id", std::string{}) ? to : from;
       const auto neighbor = repository_->GetJson("blocks:" + neighbor_id);
-      if (neighbor.has_value() && !IsDeletedRecord(*neighbor)) {
+      if (neighbor.has_value() && !IsDeletedRecord(*neighbor) &&
+          ScopeAllowed(neighbor->value("scope_ids", nlohmann::json::array()), requested_scopes) &&
+          (plane_id.empty() || neighbor->value("owner_plane_id", std::string{}) == plane_id)) {
         score += TokenSearchScore(lowered_query, query_terms, BlockSearchText(*neighbor), 3);
       }
     }
@@ -3454,6 +3479,12 @@ std::string KnowledgeStore::RetrievalTermPrefix(
          ":t:" + naim::ComputeSha256Hex(term) + ":";
 }
 
+std::string KnowledgeStore::ScopedRetrievalTermPrefix(
+  const std::string& plane_id, const std::string& scope_id, const std::string& term) {
+  return "s:" + naim::ComputeSha256Hex(plane_id) + ":" +
+         naim::ComputeSha256Hex(scope_id) + ":t:" + naim::ComputeSha256Hex(term) + ":";
+}
+
 void KnowledgeStore::IndexInteractionBlock(
   rocksdb::WriteBatch& batch,
   const nlohmann::json& block) const {
@@ -3473,6 +3504,11 @@ void KnowledgeStore::IndexInteractionBlock(
       batch,
       RetrievalTermPrefix(plane_id, term) + block_id,
       reference);
+    auto scopes = JsonStringArray(block.value("scope_ids", nlohmann::json::array()));
+    if (scopes.empty()) scopes.emplace_back();
+    for (const auto& scope : scopes)
+      repository_->PutRetrieval(batch, ScopedRetrievalTermPrefix(plane_id, scope, term) + block_id,
+                                reference);
   }
 }
 
@@ -3488,6 +3524,10 @@ void KnowledgeStore::RemoveInteractionBlockIndex(
     repository_->DeleteRetrieval(
       batch,
       RetrievalTermPrefix(plane_id, term) + block_id);
+    auto scopes = JsonStringArray(block.value("scope_ids", nlohmann::json::array()));
+    if (scopes.empty()) scopes.emplace_back();
+    for (const auto& scope : scopes)
+      repository_->DeleteRetrieval(batch, ScopedRetrievalTermPrefix(plane_id, scope, term) + block_id);
   }
 }
 
