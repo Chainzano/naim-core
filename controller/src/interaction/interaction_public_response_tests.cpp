@@ -86,6 +86,16 @@ int interaction_public_response_tests() {
     }
     return result;
   };
+  context.payload["preferred_language"] = "en";
+  Check(exercise(R"({"language":"en","text":"An English answer.","result":{}})",
+                 "tool_calls", false)
+                .completion_status == "completed",
+        "declared output language must match the selected language");
+  Check(exercise(R"({"language":"ru","text":"An answer.","result":{}})",
+                 "tool_calls", false)
+                .completion_status == "failed",
+        "a different declared language must fail the contract");
+  context.payload.erase("preferred_language");
   const std::string text = "Ответ: **да**.\n\n- café\n- 🌍";
   auto raw =
       Json{{"text", text}, {"result", Json::object()}}.dump(-1, ' ', true);
