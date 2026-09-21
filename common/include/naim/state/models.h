@@ -303,6 +303,8 @@ struct BootstrapModelSpec {
 };
 
 struct InteractionSettings {
+  std::map<std::string, InteractionSettings> profiles;
+  int max_prompt_tokens = 0;
   struct CompletionPolicy {
     std::string response_mode = "normal";
     int max_tokens = 512;

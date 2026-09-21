@@ -130,6 +130,10 @@ json StateJsonSettingsCodecs::ToJson(const InteractionSettings& interaction) {
       {"supported_response_languages", interaction.supported_response_languages},
       {"follow_user_language", interaction.follow_user_language},
   };
+  if (interaction.max_prompt_tokens > 0)
+    result["max_prompt_tokens"] = interaction.max_prompt_tokens;
+  for (const auto& [name, profile] : interaction.profiles)
+    result["profiles"][name] = ToJson(profile);
   if (interaction.image.has_value()) {
     result["image"] = *interaction.image;
   }
@@ -314,6 +318,37 @@ BootstrapModelSpec StateJsonSettingsCodecs::BootstrapModelSpecFromJson(
 InteractionSettings StateJsonSettingsCodecs::InteractionSettingsFromJson(
     const json& value) {
   InteractionSettings interaction;
+  interaction.max_prompt_tokens = value.value("max_prompt_tokens", 0);
+  if (interaction.max_prompt_tokens < 0 ||
+      interaction.max_prompt_tokens > 1048576)
+    throw std::invalid_argument("invalid interaction.max_prompt_tokens");
+  if (value.contains("profiles")) {
+    const auto& profiles = value.at("profiles");
+    if (!profiles.is_object() || profiles.size() > 8)
+      throw std::invalid_argument(
+          "interaction.profiles must contain at most eight profiles");
+    for (const auto& [name, profile] : profiles.items()) {
+      if (name.empty() || name.size() > 48 ||
+          name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") !=
+              std::string::npos ||
+          !profile.is_object() || profile.contains("profiles"))
+        throw std::invalid_argument("invalid interaction profile");
+      auto parsed = InteractionSettingsFromJson(profile);
+      if (parsed.max_prompt_tokens < 256 || !parsed.completion_policy)
+        throw std::invalid_argument(
+            "interaction profiles require prompt and completion limits");
+      const auto& policy = *parsed.completion_policy;
+      if (policy.max_tokens < 1 || policy.max_tokens > 1048576 ||
+          policy.max_total_completion_tokens < policy.max_tokens ||
+          policy.max_total_completion_tokens > 1048576 ||
+          policy.max_continuations < 0 || policy.max_continuations > 32 ||
+          policy.max_elapsed_time_ms < 1 ||
+          policy.max_elapsed_time_ms > 3600000)
+        throw std::invalid_argument(
+            "invalid interaction profile completion limits");
+      interaction.profiles.emplace(name, std::move(parsed));
+    }
+  }
   if (value.contains("image") && !value.at("image").is_null()) {
     interaction.image = value.at("image").get<std::string>();
   }

@@ -198,7 +198,9 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
         !current.policy.semantic_goal.empty();
     current.policy.thinking_enabled =
         InteractionThinkingEnabled(desired_state);
-    if (current.policy.thinking_enabled) {
+    if (current.policy.thinking_enabled &&
+        (!desired_state.interaction ||
+         desired_state.interaction->max_prompt_tokens == 0)) {
       current.policy.max_continuations =
           std::max(current.policy.max_continuations, 6);
       current.policy.max_total_completion_tokens =
@@ -206,6 +208,20 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
                    std::max(current.policy.max_tokens * 12, 8192));
       current.policy.max_elapsed_time_ms =
           std::max(current.policy.max_elapsed_time_ms, 300000);
+    }
+    if (desired_state.interaction &&
+        desired_state.interaction->max_prompt_tokens > 0 &&
+        desired_state.interaction->completion_policy) {
+      const auto& limits = *desired_state.interaction->completion_policy;
+      current.policy.max_tokens =
+          std::min(current.policy.max_tokens, limits.max_tokens);
+      current.policy.max_total_completion_tokens =
+          std::min(current.policy.max_total_completion_tokens,
+                   limits.max_total_completion_tokens);
+      current.policy.max_continuations =
+          std::min(current.policy.max_continuations, limits.max_continuations);
+      current.policy.max_elapsed_time_ms = std::min(
+          current.policy.max_elapsed_time_ms, limits.max_elapsed_time_ms);
     }
     // A strict JSON response is one atomic document. Concatenating separately
     // schema-constrained continuation responses creates multiple JSON objects

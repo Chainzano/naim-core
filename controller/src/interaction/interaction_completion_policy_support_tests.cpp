@@ -6,6 +6,8 @@
 #include "interaction/interaction_payload_builder.h"
 #include "interaction/interaction_public_response.h"
 #include "interaction/interaction_response_features.h"
+#include "naim/state/desired_state_sqlite_codec.h"
+#include "naim/state/state_json_settings_codecs.h"
 
 namespace {
 
@@ -323,6 +325,97 @@ void TestThinkingCapabilityMatchesExecution() {
   std::cout << "ok: interaction-thinking-capability-matches-execution" << '\n';
 }
 
+void TestIndependentInteractionProfiles() {
+  using namespace naim::controller;
+  PlaneInteractionResolution original;
+  original.desired_state.inference.reasoning_parser = "qwen3";
+  original.desired_state.interaction.emplace();
+  naim::InteractionSettings assistant;
+  assistant.response_protocol = "public-v1";
+  assistant.response_skill_id = "response-skill";
+  assistant.thinking_enabled = true;
+  assistant.reasoning_summaries_enabled = true;
+  assistant.max_prompt_tokens = 32768;
+  assistant.completion_policy.emplace();
+  assistant.completion_policy->max_tokens = 8192;
+  assistant.completion_policy->max_total_completion_tokens = 16384;
+  assistant.completion_policy->max_continuations = 8;
+  assistant.completion_policy->max_elapsed_time_ms = 300000;
+  auto background = assistant;
+  background.response_protocol = "default";
+  background.thinking_enabled = false;
+  background.reasoning_summaries_enabled = false;
+  background.completion_policy->max_tokens = 3072;
+  original.desired_state.interaction->profiles = {{"assistant", assistant},
+                                                  {"background", background}};
+  const auto encoded = naim::StateJsonSettingsCodecs::ToJson(
+      *original.desired_state.interaction);
+  const auto decoded =
+      naim::StateJsonSettingsCodecs::InteractionSettingsFromJson(encoded);
+  Expect(decoded.profiles.at("assistant").thinking_enabled &&
+             !decoded.profiles.at("background").thinking_enabled,
+         "profile settings must survive serialization independently");
+  const auto persisted =
+      naim::DesiredStateSqliteCodec::DeserializeInteractionSettings(
+          encoded.dump());
+  Expect(persisted && persisted->profiles.size() == 2 &&
+             persisted->profiles.at("assistant").max_prompt_tokens == 32768,
+         "SQLite reload preserves profile budgets");
+  auto a = original, b = original;
+  Expect(
+      !SelectInteractionProfile(a, {{"interaction_profile", "assistant"}}) &&
+          !SelectInteractionProfile(b, {{"interaction_profile", "background"}}),
+      "configured profiles must resolve");
+  Expect(InteractionThinkingEnabled(a.desired_state) &&
+             !InteractionThinkingEnabled(b.desired_state) &&
+             !original.desired_state.interaction->thinking_enabled,
+         "profile selection must not mutate the plane or another request");
+  const auto policy = InteractionCompletionPolicySupport{}.ResolvePolicy(
+      a.desired_state,
+      {{"max_tokens", 50000},
+       {"max_total_completion_tokens", 100000},
+       {"max_continuations", 100},
+       {"max_elapsed_time_ms", 900000},
+       {"chat_template_kwargs", {{"enable_thinking", false}}}});
+  Expect(policy.policy.thinking_enabled && policy.policy.max_tokens <= 8192 &&
+             policy.policy.max_total_completion_tokens <= 16384 &&
+             policy.policy.max_continuations <= 8 &&
+             policy.policy.max_elapsed_time_ms <= 300000,
+         "client overrides and thinking cannot expand profile limits");
+  auto resumed = original;
+  const auto revision = a.status_payload.at("interaction_profile_revision");
+  Expect(!SelectInteractionProfile(
+             resumed, {{"interaction_profile", "assistant"},
+                       {"interaction_profile_revision", revision}}),
+         "unchanged profile permits continuation");
+  resumed = original;
+  resumed.desired_state.interaction->profiles.at("assistant").thinking_enabled =
+      false;
+  Expect(SelectInteractionProfile(resumed,
+                                  {{"interaction_profile", "assistant"},
+                                   {"interaction_profile_revision", revision}})
+                 ->code == "interaction_profile_changed",
+         "changed profile cannot silently alter an active dialogue");
+  auto invalid = original;
+  Expect(SelectInteractionProfile(invalid, {{"interaction_profile", "missing"}})
+                 ->code == "interaction_profile_unknown",
+         "unknown profiles must fail before inference");
+  Expect(
+      SelectInteractionProfile(invalid, {{"interaction_profile", 42}})->code ==
+          "interaction_profile_invalid",
+      "profile selector must be typed");
+  auto malformed = encoded;
+  malformed["profiles"]["assistant"]["profiles"] = nlohmann::json::object();
+  bool rejected = false;
+  try {
+    (void)naim::StateJsonSettingsCodecs::InteractionSettingsFromJson(malformed);
+  } catch (const std::exception&) {
+    rejected = true;
+  }
+  Expect(rejected, "nested profiles must be rejected");
+  std::cout << "ok: independent-interaction-profiles" << '\n';
+}
+
 void TestNaturalStopRules() {
   const naim::controller::InteractionCompletionPolicySupport support;
   naim::controller::InteractionCompletionPolicy policy;
@@ -373,6 +466,7 @@ int interaction_completion_policy_support_tests() {
   TestBuildsSemanticAndContinuationPrompts();
   TestPlaneOwnsThinkingPolicyAndPayload();
   TestThinkingCapabilityMatchesExecution();
+  TestIndependentInteractionProfiles();
   TestNaturalStopRules();
   return 0;
 }

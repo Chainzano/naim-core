@@ -707,6 +707,25 @@ int desired_state_v2_validator_tests() {
                  rendered.interaction->action_explanations_enabled &&
                  !rendered.interaction->reasoning_summaries_enabled,
              "response functions must survive rendering independently");
+      auto profiled = public_state;
+      auto profile = public_state.at("interaction");
+      profile["max_prompt_tokens"] = 32768;
+      profile["completion_policy"] = {{"max_tokens", 8192},
+                                      {"max_total_completion_tokens", 16384},
+                                      {"max_continuations", 8},
+                                      {"max_elapsed_time_ms", 300000}};
+      profiled["interaction"]["profiles"] = {{"assistant", profile}};
+      const auto profiled_rendered =
+          RenderValid(profiled, "named-response-profile");
+      Expect(naim::DesiredStateV2Projector::Project(profiled_rendered)
+                     .at("interaction")
+                     .at("profiles")
+                     .at("assistant")
+                     .at("max_prompt_tokens") == 32768,
+             "profile limits survive desired-state rendering and projection");
+      profiled["interaction"]["profiles"]["assistant"]["completion_policy"]
+              ["max_tokens"] = -1;
+      ExpectInvalid(profiled, "invalid-profile-budget");
       auto invalid_functions = public_state;
       invalid_functions["interaction"]["reasoning_summaries_enabled"] = true;
       ExpectInvalid(invalid_functions, "summary-without-thinking");

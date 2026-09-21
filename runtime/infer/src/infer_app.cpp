@@ -1084,7 +1084,64 @@ bool ProxyHttpRequest(
     int client_fd,
     const std::string& request_data,
     const UpstreamTarget& upstream) {
-  const HttpRequest request = naim::infer::runtime_support::ParseHttpRequest(request_data);
+  HttpRequest request =
+      naim::infer::runtime_support::ParseHttpRequest(request_data);
+  if (request.method == "POST" && request.path == "/v1/chat/completions") {
+    auto payload = json::parse(request.body);
+    const int limit = payload.value("__naim_max_prompt_tokens", 0);
+    payload.erase("__naim_max_prompt_tokens");
+    request.body = payload.dump();
+    if (limit > 0) {
+      auto token_request = request;
+      token_request.path = "/tokenize";
+      json tokenize = {{"messages", payload.at("messages")},
+                       {"add_generation_prompt", true}};
+      for (const auto* field :
+           {"model", "tools", "chat_template_kwargs", "chat_template",
+            "continue_final_message", "add_special_tokens"})
+        if (payload.contains(field)) tokenize[field] = payload.at(field);
+      token_request.body = tokenize.dump();
+      auto counted = naim::infer::runtime_support::ForwardHttpRequest(
+          token_request, upstream);
+      auto result =
+          counted ? json::parse(counted->body, nullptr, false) : json();
+      if (!counted || counted->status_code != 200 || !result.is_object() ||
+          !result.contains("count") ||
+          !result.at("count").is_number_integer()) {
+        SendResponse(client_fd, BuildJsonResponse(
+                                    503, {{"error",
+                                           {{"code", "token_count_unavailable"},
+                                            {"retryable", true}}}}));
+        return true;
+      }
+      const auto count = result.at("count").get<std::int64_t>();
+      const auto maximum =
+          result.contains("max_model_len") &&
+                  result.at("max_model_len").is_number_integer()
+              ? result.at("max_model_len").get<std::int64_t>()
+              : config.max_model_len;
+      const auto output = payload.value("max_tokens", 512);
+      if (count < 0 || maximum <= 0 || output <= 0) {
+        SendResponse(client_fd, BuildJsonResponse(
+                                    503, {{"error",
+                                           {{"code", "token_count_unavailable"},
+                                            {"retryable", true}}}}));
+        return true;
+      }
+      if (count > limit || count + output + 256 > maximum) {
+        SendResponse(client_fd, BuildJsonResponse(
+                                    400, {{"error",
+                                           {{"code", "context_length_exceeded"},
+                                            {"retryable", false},
+                                            {"details",
+                                             {{"prompt_tokens", count},
+                                              {"max_prompt_tokens", limit},
+                                              {"max_model_len", maximum},
+                                              {"max_tokens", output}}}}}}));
+        return true;
+      }
+    }
+  }
   // The interaction layer has applied the plane policy for this request.
   // Model launch metadata must not replace that per-request decision here.
   if (request.method == "POST" && request.path == "/v1/chat/completions" &&

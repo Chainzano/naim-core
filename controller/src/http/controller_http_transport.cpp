@@ -179,6 +179,18 @@ InteractionUpstreamHttpError::InteractionUpstreamHttpError(
     user_message_ = "Required WebGateway evidence is unavailable";
   }
 
+  if (payload.contains("error") && payload.at("error").is_object()) {
+    const auto& error = payload.at("error");
+    if (error.contains("details") && error.at("details").is_object()) {
+      const auto& details = error.at("details");
+      for (const auto* field : {"prompt_tokens", "max_prompt_tokens",
+                                "max_model_len", "max_tokens"})
+        if (details.contains(field) && details.at(field).is_number_integer() &&
+            details.at(field).get<std::int64_t>() >= 0)
+          details_[field] = details.at(field);
+    }
+  }
+
   const auto copy_webgateway_evidence = [&](const nlohmann::json& source) {
     if (!source.is_object()) {
       return;

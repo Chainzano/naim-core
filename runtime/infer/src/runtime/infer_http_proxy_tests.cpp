@@ -113,7 +113,8 @@ std::string ReadResponse(int fd) {
 }
 
 void TestProxyPreservesThinking(const std::filesystem::path& root,
-                               bool thinking, bool stream) {
+                                bool thinking, bool stream,
+                                int token_count = 0) {
   naim::infer::RuntimeConfig config;
   config.control_root = root.string();
   config.runtime_engine = "vllm";
@@ -142,14 +143,21 @@ void TestProxyPreservesThinking(const std::filesystem::path& root,
 
   // This is the already-normalized request received from interaction runtime.
   // Keep a public-v1 style required function call in the forwarding fixture.
-  const json payload{
-      {"model", "test-model"}, {"stream", stream},
-      {"messages", json::array({{{"role", "user"}, {"content", "Test fixture"}}})},
+  json payload{
+      {"model", "test-model"},
+      {"stream", stream},
+      {"messages",
+       json::array({{{"role", "user"}, {"content", "Test fixture"}}})},
       {"chat_template_kwargs", {{"enable_thinking", thinking}}},
       {"tool_choice", "required"},
       {"tools", json::array({{{"type", "function"},
-          {"function", {{"name", "finish_response"},
-                        {"parameters", {{"type", "object"}}}}}}})}};
+                              {"function",
+                               {{"name", "finish_response"},
+                                {"parameters", {{"type", "object"}}}}}}})}};
+  if (token_count) {
+    payload["__naim_max_prompt_tokens"] = 8192;
+    payload["max_tokens"] = 1024;
+  }
   const auto body = payload.dump();
   const auto request = "POST /v1/chat/completions HTTP/1.1\r\nHost: infer.test\r\n"
       "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
@@ -167,6 +175,29 @@ void TestProxyPreservesThinking(const std::filesystem::path& root,
   std::exception_ptr server_error;
   std::jthread mock([&] {
     try {
+      if (token_count) {
+        WaitReadable(listener.get(), Clock::now() + std::chrono::seconds(2));
+        const Socket tokenizer(accept(listener.get(), nullptr, nullptr));
+        const auto token_request =
+            naim::infer::runtime_support::ParseHttpRequest(
+                ReadRequest(tokenizer.get()));
+        const auto token_body = json::parse(token_request.body);
+        Check(token_request.path == "/tokenize",
+              "count tokens before generation");
+        Check(token_body.at("messages") == payload.at("messages") &&
+                  token_body.at("tools") == payload.at("tools") &&
+                  token_body.at("chat_template_kwargs") ==
+                      payload.at("chat_template_kwargs"),
+              "tokenizer must receive the final prompt and thinking policy");
+        const auto result =
+            json{{"count", token_count}, {"max_model_len", 9216}}.dump();
+        SendAll(tokenizer.get(),
+                "HTTP/1.1 200 OK\r\nContent-Type: "
+                "application/json\r\nContent-Length: " +
+                    std::to_string(result.size()) +
+                    "\r\nConnection: close\r\n\r\n" + result);
+        if (token_count > 7936) return;
+      }
       WaitReadable(listener.get(), Clock::now() + std::chrono::seconds(2));
       const Socket peer(accept(listener.get(), nullptr, nullptr));
       captured = ReadRequest(peer.get());
@@ -187,6 +218,15 @@ void TestProxyPreservesThinking(const std::filesystem::path& root,
   mock.join();
   if (server_error) std::rethrow_exception(server_error);
   Check(proxied, "production HTTP proxy failed");
+  if (token_count > 7936) {
+    const auto rejected = ReadResponse(client.get());
+    Check(captured.empty(), "oversized input must not reach generation");
+    Check(rejected.starts_with("HTTP/1.1 400") &&
+              rejected.find("context_length_exceeded") != std::string::npos,
+          "return a typed context rejection");
+    return;
+  }
+  payload.erase("__naim_max_prompt_tokens");
   const auto forwarded = naim::infer::runtime_support::ParseHttpRequest(captured);
   Check(forwarded.method == "POST" && forwarded.path == "/v1/chat/completions",
         "proxy changed the upstream request route");
@@ -208,14 +248,14 @@ void TestProxyPreservesThinking(const std::filesystem::path& root,
   }
 }
 
-bool RunBoundedCase(bool thinking, bool stream) {
+bool RunBoundedCase(bool thinking, bool stream, int token_count = 0) {
   TempDir temp;
   const auto pid = fork();
   Check(pid >= 0, "test process fork failed");
   if (pid == 0) {
     signal(SIGPIPE, SIG_IGN);
     try {
-      TestProxyPreservesThinking(temp.path(), thinking, stream);
+      TestProxyPreservesThinking(temp.path(), thinking, stream, token_count);
       _exit(0);
     } catch (const std::exception& error) {
       std::cerr << "thinking=" << thinking << " stream=" << stream << ": "
@@ -250,6 +290,9 @@ int main() {
         passed = passed && ok;
       }
     }
+    for (const bool stream : {false, true})
+      for (int count : {7936, 7937, 8193})
+        passed = RunBoundedCase(true, stream, count) && passed;
     return passed ? 0 : 1;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

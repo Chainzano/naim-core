@@ -155,6 +155,13 @@ std::string BuildInteractionUpstreamBodyPayload(
   // validation below remains the final contract boundary.
   payload.erase("session_id");
   payload.erase("application_result_schema");
+  payload.erase("interaction_profile");
+  payload.erase("interaction_profile_revision");
+  payload.erase("__naim_max_prompt_tokens");
+  if (resolution.desired_state.interaction &&
+      resolution.desired_state.interaction->max_prompt_tokens > 0)
+    payload["__naim_max_prompt_tokens"] =
+        resolution.desired_state.interaction->max_prompt_tokens;
   payload.erase("skill_ids");
   payload.erase("knowledge_scope_id");
   payload.erase("__naim_policy_user_message");

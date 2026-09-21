@@ -188,6 +188,20 @@ nlohmann::json InteractionRequestContractSupport::BuildInteractionContractMetada
   }
   metadata["transport"] = std::move(transport);
   metadata["response_features"] = ResponseFeatures(resolution);
+  if (resolution.status_payload.contains("interaction_profile"))
+    metadata["interaction_profile"] =
+        resolution.status_payload.at("interaction_profile");
+  if (resolution.desired_state.interaction) {
+    for (const auto& [name, profile] :
+         resolution.desired_state.interaction->profiles) {
+      auto selected = resolution;
+      selected.desired_state.interaction = profile;
+      metadata["response_profiles"][name] = {
+          {"response_features", ResponseFeatures(selected)},
+          {"response_protocol", profile.response_protocol},
+          {"max_prompt_tokens", profile.max_prompt_tokens}};
+    }
+  }
   if (session_id.has_value()) {
     metadata["session_id"] = *session_id;
   }

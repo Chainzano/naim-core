@@ -1,8 +1,37 @@
 #pragma once
 
 #include "interaction/interaction_types.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/state_json_settings_codecs.h"
 
 namespace naim::controller {
+inline std::optional<InteractionValidationError> SelectInteractionProfile(
+    PlaneInteractionResolution& resolution, const nlohmann::json& payload) {
+  if (!payload.contains("interaction_profile")) return std::nullopt;
+  const auto& name = payload.at("interaction_profile");
+  if (!name.is_string() || !resolution.desired_state.interaction)
+    return InteractionValidationError{
+        "interaction_profile_invalid",
+        "Select a configured interaction profile"};
+  const auto& profiles = resolution.desired_state.interaction->profiles;
+  const auto found = profiles.find(name.get<std::string>());
+  if (found == profiles.end())
+    return InteractionValidationError{"interaction_profile_unknown",
+                                      "Interaction profile is not configured"};
+  const auto revision =
+      ComputeSha256Hex(StateJsonSettingsCodecs::ToJson(found->second).dump());
+  if (payload.contains("interaction_profile_revision") &&
+      payload.at("interaction_profile_revision") != revision)
+    return InteractionValidationError{
+        "interaction_profile_changed",
+        "Response settings changed; start a new request"};
+  auto selected = found->second;
+  resolution.desired_state.interaction = std::move(selected);
+  resolution.status_payload["interaction_profile"] = name;
+  resolution.status_payload["interaction_profile_revision"] = revision;
+  return std::nullopt;
+}
+
 // Default planes support the template thinking switch. Public-v1 also needs
 // a parser for the structured private channel. Template support does not
 // promise public reasoning summaries or prove model behavior.

@@ -262,6 +262,17 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
   auto emit = [&](const std::string &name, Json value) {
     value["protocol"] = "public-v1";
     value["request_id"] = context.request_id;
+    value["interaction_profile"] =
+        (resolution.status_payload.is_object()
+             ? resolution.status_payload.value("interaction_profile", "")
+             : "");
+    value["interaction_profile_revision"] =
+        resolution.status_payload.is_object()
+            ? resolution.status_payload.value("interaction_profile_revision",
+                                              "")
+            : "";
+    value["usage"] = {{"prompt_tokens", result.total_prompt_tokens},
+                      {"completion_tokens", result.total_completion_tokens}};
     value["seq"] = ++seq;
     value["elapsed_ms"] = std::chrono::duration_cast<std::chrono::milliseconds>(
                               Clock::now() - started)
@@ -443,13 +454,19 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
     throw ResponseError("response_budget");
   } catch (const std::exception &error) {
     result.completion_status = "failed";
-    result.stop_reason = dynamic_cast<const ResponseError *>(&error)
+    const auto* upstream =
+        dynamic_cast<const InteractionUpstreamHttpError*>(&error);
+    result.stop_reason = upstream ? upstream->code()
+                         : dynamic_cast<const ResponseError*>(&error)
                              ? error.what()
                              : "public_response_failed";
     result.public_response = {{"protocol", "public-v1"},
                               {"request_id", context.request_id},
                               {"completion_status", "failed"},
                               {"error", {{"code", result.stop_reason}}}};
+    result.public_response["error"]["retryable"] = false;
+    if (upstream)
+      result.public_response["error"]["details"] = upstream->details();
     result.public_response["response_features"] = features;
     result.public_response["public_updates"] = public_updates;
     emit("response.failed", result.public_response);

@@ -6,11 +6,12 @@
 
 #include "http/controller_http_server_support.h"
 #include "infra/controller_action.h"
-#include "knowledge/knowledge_vault_http_service.h"
 #include "interaction/interaction_conversation_service.h"
 #include "interaction/interaction_request_contract_support.h"
 #include "interaction/interaction_request_identity_support.h"
+#include "interaction/interaction_response_features.h"
 #include "interaction/interaction_service.h"
+#include "knowledge/knowledge_vault_http_service.h"
 #include "naim/state/sqlite_store.h"
 
 using nlohmann::json;
@@ -517,7 +518,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
           "interaction chat completions endpoint accepts POST only", false);
     }
     try {
-      const PlaneInteractionResolution resolution =
+      PlaneInteractionResolution resolution =
           interaction_service_.ResolvePlane(db_path_, plane_name);
       naim::ControllerStore store(db_path_);
       store.Initialize();
@@ -567,6 +568,9 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
             validation_error->code, validation_error->message,
             validation_error->retryable, validation_error->details);
       }
+      if (const auto error = naim::controller::SelectInteractionProfile(
+              resolution, request_context.payload))
+        return build_plane_error(400, error->code, error->message, false);
       InteractionConversationPrincipal principal;
       ApplyAuthenticatedInteractionPrincipal(authenticated, &principal);
       if (const auto validation_error =

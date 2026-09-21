@@ -1584,6 +1584,39 @@ void DesiredStateV2Validator::ValidateInteraction() const {
   if (!value_.contains("interaction")) return;
   RequireObject("interaction");
   const auto& interaction = value_.at("interaction");
+  if (interaction.contains("profiles")) {
+    const auto& profiles = interaction.at("profiles");
+    if (!profiles.is_object() || profiles.size() > 8)
+      throw std::runtime_error(
+          "interaction.profiles must contain at most eight profiles");
+    for (const auto& [name, profile] : profiles.items()) {
+      if (name.empty() || name.size() > 48 ||
+          name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") !=
+              std::string::npos ||
+          !profile.is_object() || profile.contains("profiles") ||
+          !profile.contains("completion_policy") ||
+          !profile.at("completion_policy").is_object() ||
+          !profile.contains("max_prompt_tokens") ||
+          !profile.at("max_prompt_tokens").is_number_integer() ||
+          profile.at("max_prompt_tokens").get<int>() < 256 ||
+          profile.at("max_prompt_tokens").get<int>() > 1048576)
+        throw std::runtime_error(
+            "interaction profile requires valid name, prompt and completion "
+            "limits");
+      const auto& policy = profile.at("completion_policy");
+      const auto tokens = policy.value("max_tokens", 0);
+      const auto total = policy.value("max_total_completion_tokens", 0);
+      const auto rounds = policy.value("max_continuations", -1);
+      const auto elapsed = policy.value("max_elapsed_time_ms", 0);
+      if (tokens < 1 || tokens > 1048576 || total < tokens || total > 1048576 ||
+          rounds < 0 || rounds > 32 || elapsed < 1 || elapsed > 3600000)
+        throw std::runtime_error(
+            "invalid interaction profile completion limits");
+      auto document = value_;
+      document["interaction"] = profile;
+      DesiredStateV2Validator(document).ValidateInteraction();
+    }
+  }
   const auto protocol = interaction.value("response_protocol", std::string("default"));
   if (protocol != "default" && protocol != "public-v1")
     throw std::runtime_error("interaction.response_protocol must be default or public-v1");

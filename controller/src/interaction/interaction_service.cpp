@@ -1,16 +1,5 @@
 #include "interaction/interaction_service.h"
 
-#include "browsing/plane_browsing_service.h"
-#include "interaction/interaction_completion_policy_support.h"
-#include "interaction/interaction_model_identity_builder.h"
-#include "interaction/interaction_request_contract_support.h"
-#include "interaction/interaction_request_identity_support.h"
-#include "interaction/interaction_replica_group_summary_builder.h"
-#include "interaction/interaction_runtime_support_service.h"
-#include "interaction/interaction_runtime_text_support.h"
-#include "interaction/interaction_text_post_processor.h"
-#include "interaction/interaction_upstream_event_parser.h"
-#include "infra/controller_local_node.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -21,9 +10,21 @@
 #include <set>
 #include <thread>
 
-#include "skills/plane_skills_service.h"
+#include "browsing/plane_browsing_service.h"
+#include "infra/controller_local_node.h"
+#include "interaction/interaction_completion_policy_support.h"
+#include "interaction/interaction_model_identity_builder.h"
+#include "interaction/interaction_replica_group_summary_builder.h"
+#include "interaction/interaction_request_contract_support.h"
+#include "interaction/interaction_request_identity_support.h"
+#include "interaction/interaction_response_features.h"
+#include "interaction/interaction_runtime_support_service.h"
+#include "interaction/interaction_runtime_text_support.h"
+#include "interaction/interaction_text_post_processor.h"
+#include "interaction/interaction_upstream_event_parser.h"
 #include "naim/runtime/model_adapter.h"
 #include "naim/state/worker_group_topology.h"
+#include "skills/plane_skills_service.h"
 
 namespace naim::controller {
 
@@ -1514,6 +1515,9 @@ InteractionStreamResolutionResult InteractionStreamRequestResolver::Resolve(
           validation_error->retryable,
           validation_error->details);
     }
+    if (const auto error =
+            SelectInteractionProfile(resolution, request_context.payload))
+      return build_plane_error(400, error->code, error->message, false);
     if (const auto validation_error =
             resolve_request_skills_(resolution, &request_context)) {
       return build_plane_error(
@@ -1535,16 +1539,12 @@ InteractionStreamResolutionResult InteractionStreamRequestResolver::Resolve(
         404, "plane_not_found", error.what(), false, plane_name);
   }
 
+  const auto policy = InteractionCompletionPolicySupport{}.ResolvePolicy(
+      resolution.desired_state, request_context.payload);
   return InteractionStreamResolutionResult{
       std::nullopt,
-      InteractionStreamSetup{
-          *plane_name,
-          std::move(resolution),
-          std::move(request_context),
-          InteractionCompletionPolicySupport{}.ResolvePolicy(
-              resolution.desired_state,
-              request_context.payload),
-      },
+      InteractionStreamSetup{*plane_name, std::move(resolution),
+                             std::move(request_context), policy},
   };
 }
 
