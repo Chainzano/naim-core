@@ -70,13 +70,40 @@ InteractionConversationService::PrepareRequest(
     throw std::invalid_argument("interaction request context is required");
   }
 
-  archive_service.MaybeArchiveInactiveSessions(db_path);
+  if (context->payload.contains("store") &&
+      !context->payload.at("store").is_boolean()) {
+    return InteractionValidationError{
+        "store_invalid", "store must be a boolean", false, json::object()};
+  }
+  context->persist_conversation = context->payload.value("store", true);
+  // Consume the controller policy before building runtime requests.
+  context->payload.erase("store");
+  if (!context->persist_conversation &&
+      context->requested_session_id.has_value()) {
+    return InteractionValidationError{
+        "store_session_conflict", "store=false cannot continue a saved session",
+        false, json::object()};
+  }
 
   context->owner_kind = principal.owner_kind;
   context->owner_user_id = principal.owner_user_id;
   context->auth_session_kind = principal.auth_session_kind;
   context->delta_messages = context->client_messages;
 
+  if (!context->persist_conversation) {
+    // Keep runtime correlation, but do not read or write conversation history.
+    context->conversation_session_id =
+        request_identity_support.GenerateSessionId();
+    context->expected_session_version = 0;
+    context->session_context_state = json::object();
+    context->payload["session_id"] = context->conversation_session_id;
+    context->payload[kInteractionSessionContextStatePayloadKey] =
+        context->session_context_state;
+    context->payload["messages"] = context->client_messages;
+    return std::nullopt;
+  }
+
+  archive_service.MaybeArchiveInactiveSessions(db_path);
   const std::string plane_name =
       resolution.status_payload.value("plane_name", std::string{});
   naim::ControllerStore store(db_path);
@@ -189,8 +216,8 @@ InteractionConversationService::PersistResponse(
   const InteractionConversationArchiveService archive_service;
   const InteractionConversationPayloadBuilder payload_builder;
   const InteractionConversationRecordBuilder record_builder;
-  if (context == nullptr || context->conversation_session_id.empty() ||
-      result.segments.empty()) {
+  if (context == nullptr || !context->persist_conversation ||
+      context->conversation_session_id.empty() || result.segments.empty()) {
     return std::nullopt;
   }
 

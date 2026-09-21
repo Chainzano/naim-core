@@ -164,6 +164,7 @@ struct InteractionRequestContext {
   int expected_session_version = 0;
   nlohmann::json session_context_state = nlohmann::json::object();
   bool session_restored_from_archive = false;
+  bool persist_conversation = true;
 };
 
 inline constexpr const char* kInteractionSessionContextStatePayloadKey =

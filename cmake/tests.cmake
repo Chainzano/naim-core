@@ -193,6 +193,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/browsing/plane_browsing_service.cpp
     controller/src/http/controller_http_transport.cpp
     controller/src/interaction/interaction_conversation_service.cpp
+    controller/src/interaction/interaction_conversation_service_tests.cpp
     controller/src/interaction/interaction_model_identity_builder.cpp
     controller/src/interaction/interaction_replica_group_summary_builder.cpp
     controller/src/interaction/interaction_runtime_text_support.cpp

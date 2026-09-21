@@ -19,6 +19,7 @@ int hostd_peer_service_tests();
 int interaction_completion_policy_support_tests();
 int interaction_context_compression_service_tests();
 int interaction_continuation_payload_builder_tests();
+int interaction_conversation_service_tests();
 int interaction_conversation_archive_service_tests();
 int interaction_conversation_payload_builder_tests();
 int interaction_conversation_record_builder_tests() ;
@@ -143,6 +144,7 @@ int main(int argc, char** argv) {
   try {
     const ScopedTestTemporaryRoot temporary_root;
     const std::map<std::string, int (*)()> named_tests = {
+        {"interaction_conversation_service_tests", interaction_conversation_service_tests},
         {"interaction_completion_policy_support_tests", interaction_completion_policy_support_tests},
         {"interaction_continuation_payload_builder_tests", interaction_continuation_payload_builder_tests},
         {"interaction_runtime_server_tests", interaction_runtime_server_tests},
@@ -204,6 +206,7 @@ int main(int argc, char** argv) {
     interaction_context_compression_service_tests();
     interaction_continuation_payload_builder_tests();
     interaction_conversation_archive_service_tests();
+    interaction_conversation_service_tests();
     interaction_conversation_payload_builder_tests();
     interaction_conversation_record_builder_tests() ;
     interaction_http_support_tests();
