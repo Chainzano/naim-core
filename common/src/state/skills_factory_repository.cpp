@@ -121,9 +121,9 @@ std::unique_ptr<rocksdb::DB> OpenStore(const std::filesystem::path& path, bool c
   rocksdb::BlockBasedTableOptions table;
   table.no_block_cache = true;
   options.table_factory.reset(rocksdb::NewBlockBasedTableFactory(table));
-  rocksdb::DB* db = nullptr;
+  std::unique_ptr<rocksdb::DB> db;
   Check(rocksdb::DB::Open(options, path.string(), &db));
-  return std::unique_ptr<rocksdb::DB>(db);
+  return db;
 }
 
 std::optional<std::string> Get(rocksdb::DB& db, const std::string& key) {

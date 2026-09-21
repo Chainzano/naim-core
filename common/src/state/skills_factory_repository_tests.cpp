@@ -113,12 +113,12 @@ void Equal(const SkillsFactorySkillRecord& actual, const SkillsFactorySkillRecor
 fs::path RocksPath(const fs::path& sql) { return sql.string() + ".skills.rocksdb"; }
 
 std::unique_ptr<rocksdb::DB> Rocks(const fs::path& sql) {
-  rocksdb::DB* db = nullptr;
+  std::unique_ptr<rocksdb::DB> db;
   rocksdb::Options options;
   options.create_if_missing = true;
   const auto status = rocksdb::DB::Open(options, RocksPath(sql).string(), &db);
   Expect(status.ok(), status.ToString());
-  return std::unique_ptr<rocksdb::DB>(db);
+  return db;
 }
 
 void SeedLegacy(const fs::path& path, bool binding = true) {
