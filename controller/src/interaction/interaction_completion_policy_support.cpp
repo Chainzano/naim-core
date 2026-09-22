@@ -229,6 +229,13 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
                     current.policy.max_total_completion_tokens});
       current.policy.max_continuations =
           std::min(current.policy.max_continuations, limits.max_continuations);
+      if (payload.contains("max_continuations") &&
+          payload.at("max_continuations").is_number_integer() &&
+          payload.at("max_continuations").get<int>() >= 0) {
+        current.policy.max_continuations =
+            std::min(current.policy.max_continuations,
+                     payload.at("max_continuations").get<int>());
+      }
       current.policy.max_elapsed_time_ms = std::min(
           current.policy.max_elapsed_time_ms, limits.max_elapsed_time_ms);
     }
@@ -244,6 +251,13 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
   };
   if (desired_state.interaction.has_value()) {
     const auto& interaction = *desired_state.interaction;
+    // Profile budgets bound one configured policy. Supplying a total budget
+    // must not select the legacy long-form fallback with zero continuations.
+    if (interaction.max_prompt_tokens > 0 && interaction.completion_policy) {
+      resolved.policy = NormalizeConfiguredPolicy(*interaction.completion_policy);
+      resolved.mode = "profile";
+      return finalize_resolved(std::move(resolved));
+    }
     const std::string normalized_completion_mode =
         interaction.completion_policy.has_value()
             ? payload_support.CanonicalResponseMode(

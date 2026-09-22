@@ -387,6 +387,20 @@ void TestIndependentInteractionProfiles() {
   Expect(reduced.policy.max_tokens == 1000 &&
              reduced.policy.max_total_completion_tokens == 1000,
          "a smaller request total reduces the entire segment budget");
+  const auto dialogue = InteractionCompletionPolicySupport{}.ResolvePolicy(
+      a.desired_state, {{"max_tokens", 8192},
+                        {"max_total_completion_tokens", 16384},
+                        {"max_elapsed_time_ms", 300000}});
+  Expect(dialogue.mode == "profile" && dialogue.policy.max_tokens == 8192 &&
+             dialogue.policy.max_total_completion_tokens == 16384 &&
+             dialogue.policy.max_continuations == 8 &&
+             dialogue.policy.max_elapsed_time_ms == 300000,
+         "a dialogue total budget must retain the configured continuation policy");
+  const auto no_continuation = InteractionCompletionPolicySupport{}.ResolvePolicy(
+      a.desired_state, {{"max_total_completion_tokens", 16384},
+                        {"max_continuations", 0}});
+  Expect(no_continuation.policy.max_continuations == 0,
+         "a request may reduce the profile continuation budget to zero");
   auto machine = b.desired_state;
   const auto machine_policy =
       InteractionCompletionPolicySupport{}.ResolvePolicy(

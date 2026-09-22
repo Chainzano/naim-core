@@ -25,6 +25,20 @@ void ExpectRoundTrip(const json& source, const std::string& name) {
   naim::DesiredStateV2Validator::ValidateOrThrow(projected);
   const auto rerendered = naim::DesiredStateV2Renderer::Render(projected);
 
+  if (source.contains("interaction") && source.at("interaction").contains("env")) {
+    const auto& expected = source.at("interaction").at("env");
+    Expect(projected.at("interaction").at("env") == expected,
+           name + ": interaction environment must survive projection");
+    const auto instance = std::find_if(
+        rerendered.instances.begin(), rerendered.instances.end(),
+        [](const naim::InstanceSpec& value) { return value.role == naim::InstanceRole::Interaction; });
+    Expect(instance != rerendered.instances.end(), name + ": interaction instance missing");
+    for (const auto& [key, value] : expected.items()) {
+      Expect(instance->environment.at(key) == value.get<std::string>(),
+             name + ": interaction environment must reach the runtime");
+    }
+  }
+
   Expect(rerendered.plane_name == rendered.plane_name, name + ": plane_name mismatch");
   Expect(rerendered.plane_mode == rendered.plane_mode, name + ": plane_mode mismatch");
   Expect(rerendered.instances.size() == rendered.instances.size(),
@@ -653,6 +667,8 @@ int desired_state_v2_projector_tests() {
         json{
             {"version", 2},
             {"plane_name", "llm-with-skills"},
+            {"interaction", {{"env", {{"NAIM_CONTROLLER_URL", "http://controller.example.test:19080"},
+                                        {"INTERACTION_CUSTOM_FLAG", "enabled"}}}}},
             {"plane_mode", "llm"},
             {"model",
              {

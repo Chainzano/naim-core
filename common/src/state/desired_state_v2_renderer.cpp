@@ -1808,6 +1808,13 @@ void DesiredStateV2Renderer::RenderInteractionInstance() {
       {"NAIM_CONTROLLER_URL", "http://controller.internal:18080"},
       {"NAIM_CONTROL_ROOT", state_.control_root},
   };
+  const auto interaction_json = value_.value("interaction", nlohmann::json::object());
+  if (interaction_json.contains("env") && interaction_json.at("env").is_object()) {
+    const auto custom_env = interaction_json.at("env").get<std::map<std::string, std::string>>();
+    for (const auto& [key, value] : custom_env) {
+      interaction.environment[key] = value;
+    }
+  }
   if (browsing_json_.value("enabled", false)) {
     interaction.environment["NAIM_WEBGATEWAY_BASE_URL"] =
         "http://" + BuildWebGatewayInstanceName() + ":" +
