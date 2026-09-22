@@ -182,6 +182,7 @@ overlay_generated_runtime_dockerfiles
 for binary in naim-controller naim-hostd naim-node naim-inferctl naim-workerd naim-skillsd naim-knowledged naim-webgatewayd naim-interactiond; do
   cp "${build_dir}/${binary}" "${image_context}/${artifact_root}/${binary}"
 done
+"${script_dir}/stage-cef-runtime.sh" "${build_dir}" "${image_context}/${artifact_root}"
 cp "${build_dir}/naim-voice-moduled" "${image_context}/${artifact_root}/naim-voice-moduled"
 cp "${build_dir}/bin/llama-server" "${image_context}/${artifact_root}/bin/llama-server"
 cp "${build_dir}/bin/rpc-server" "${image_context}/${artifact_root}/bin/rpc-server"
@@ -703,6 +704,7 @@ echo "building ${webgateway_tag}"
   --build-arg "BASE_IMAGE=${base_tag}" \
   -t "${webgateway_tag}" \
   "${image_context}"
+"${script_dir}/verify-webgateway-runtime.sh" "${webgateway_tag}" "${docker_cmd[@]}"
 
 echo "building ${interaction_tag}"
 "${docker_cmd[@]}" build \

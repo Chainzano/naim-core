@@ -20,10 +20,15 @@ option(NAIM_ENABLE_CUDA "Build llama.cpp runtime with CUDA backend" OFF)
 option(NAIM_ENABLE_VULKAN "Build llama.cpp runtime with Vulkan backend" OFF)
 option(NAIM_ENABLE_ROCM "Build llama.cpp runtime with ROCm backend" OFF)
 
-option(NAIM_ENABLE_CEF_BROWSING "Enable CEF-backed browsing runtime support" OFF)
+set(_naim_cef_default OFF)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+  set(_naim_cef_default ON)
+endif()
+option(NAIM_ENABLE_CEF_BROWSING "Enable CEF-backed browsing runtime support" ${_naim_cef_default})
 option(NAIM_ENABLE_VOICE_MODULE
        "Configure whisper.cpp-backed Voice Listener runtime target"
        ON)
+set(NAIM_CEF_DOWNLOAD_SHA256 "" CACHE STRING "SHA256 of the pinned CEF archive")
 set(NAIM_CEF_ROOT "" CACHE PATH "Path to an unpacked CEF binary distribution")
 set(NAIM_CEF_DOWNLOAD_URL "" CACHE STRING "Optional URL to a CEF binary distribution archive")
 set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
@@ -544,7 +549,7 @@ endif()
 
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
-find_package(Boost REQUIRED COMPONENTS json)
+find_package(Boost REQUIRED COMPONENTS json regex)
 find_package(nlohmann_json_schema_validator CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
 if(NOT TARGET OpenSSL::Crypto AND OPENSSL_CRYPTO_LIBRARY)
@@ -635,7 +640,7 @@ add_library(
 target_include_directories(
   naim-webgateway-runtime PUBLIC common/include controller/include runtime/browsing/include)
 target_link_libraries(
-  naim-webgateway-runtime PRIVATE naim-common Threads::Threads)
+  naim-webgateway-runtime PRIVATE naim-common Threads::Threads Boost::regex)
 if(TARGET zstd::libzstd_shared)
   target_link_libraries(naim-webgateway-runtime PRIVATE zstd::libzstd_shared)
 elseif(TARGET zstd::libzstd_static)

@@ -161,6 +161,12 @@ std::optional<InteractionSettings> DesiredStateSqliteCodec::DeserializeInteracti
   }
   InteractionSettings interaction;
   interaction.max_prompt_tokens = value.value("max_prompt_tokens", 0);
+  if (value.contains("knowledge_context_token_budget"))
+    interaction.knowledge_context_token_budget =
+        StateJsonSettingsCodecs::InteractionSettingsFromJson(
+            {{"knowledge_context_token_budget",
+              value.at("knowledge_context_token_budget")}})
+            .knowledge_context_token_budget;
   if (value.contains("profiles")) {
     for (const auto& [name, profile] : value.at("profiles").items())
       interaction.profiles.emplace(

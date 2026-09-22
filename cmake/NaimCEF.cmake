@@ -8,6 +8,22 @@ function(naim_configure_cef_support)
     message(FATAL_ERROR "NAIM_ENABLE_CEF_BROWSING is currently supported only on Linux")
   endif()
 
+  if(NOT NAIM_CEF_ROOT AND NOT NAIM_CEF_DOWNLOAD_URL)
+    string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _cef_arch)
+    if(_cef_arch MATCHES "^(x86_64|amd64)$")
+      set(NAIM_CEF_DOWNLOAD_URL "https://cef-builds.spotifycdn.com/cef_binary_154.0.23%2Bg062ebe4%2Bchromium-154.0.8037.17_linux64_minimal.tar.bz2")
+      set(NAIM_CEF_DOWNLOAD_SHA256 "8beed3410b79aa4ae964bb7f955f08ac550eb2a377a6d12090be8bdb7de1369d")
+    elseif(_cef_arch MATCHES "^(aarch64|arm64)$")
+      set(NAIM_CEF_DOWNLOAD_URL "https://cef-builds.spotifycdn.com/cef_binary_154.0.23%2Bg062ebe4%2Bchromium-154.0.8037.17_linuxarm64_minimal.tar.bz2")
+      set(NAIM_CEF_DOWNLOAD_SHA256 "0d52ceed3ec40244ad2d330a370968cd1fa1442191edb762cd8e3f2dd20e045f")
+    else()
+      message(FATAL_ERROR "CEF requires Linux AMD64 or ARM64")
+    endif()
+  endif()
+  if(NAIM_CEF_DOWNLOAD_URL AND NOT NAIM_CEF_DOWNLOAD_SHA256)
+    message(FATAL_ERROR "CEF download requires NAIM_CEF_DOWNLOAD_SHA256")
+  endif()
+
   set(_naim_cef_root "${NAIM_CEF_ROOT}")
   if(NOT _naim_cef_root AND NAIM_CEF_DOWNLOAD_URL)
     set(_naim_cef_archive_dir "${CMAKE_BINARY_DIR}/_deps/cef")
@@ -22,6 +38,7 @@ function(naim_configure_cef_support)
       SHOW_PROGRESS
       STATUS _naim_cef_download_status
       TLS_VERIFY ON
+      EXPECTED_HASH "SHA256=${NAIM_CEF_DOWNLOAD_SHA256}"
     )
     list(GET _naim_cef_download_status 0 _naim_cef_download_code)
     list(GET _naim_cef_download_status 1 _naim_cef_download_message)
@@ -112,7 +129,7 @@ function(naim_stage_cef_runtime target_name)
             "$<TARGET_FILE_DIR:${target_name}>/libcef.so"
   )
 
-  foreach(_cef_release_file chrome-sandbox libEGL.so libGLESv2.so vk_swiftshader_icd.json)
+  foreach(_cef_release_file chrome-sandbox libEGL.so libGLESv2.so libvk_swiftshader.so libvulkan.so.1 vk_swiftshader_icd.json v8_context_snapshot.bin)
     if(EXISTS "${_naim_cef_root}/Release/${_cef_release_file}")
       add_custom_command(
         TARGET ${target_name}

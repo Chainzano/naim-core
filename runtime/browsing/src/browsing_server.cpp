@@ -2,18 +2,20 @@
 
 #include <algorithm>
 #include <array>
-#include <memory>
-#include <csignal>
+#include <boost/regex.hpp>
 #include <cctype>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <optional>
-#include <regex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -334,7 +336,7 @@ std::string DecodeBase64ToString(const std::string& text) {
 }
 
 std::string StripHtmlTags(const std::string& html) {
-  return std::regex_replace(html, std::regex("<[^>]+>"), " ");
+  return boost::regex_replace(html, boost::regex("<[^>]+>"), " ");
 }
 
 std::string HtmlEntityDecode(std::string text) {
@@ -358,9 +360,9 @@ std::string HtmlEntityDecode(std::string text) {
 }
 
 std::string NormalizeWhitespace(std::string text) {
-  text = std::regex_replace(text, std::regex("[\\t\\r\\f\\v]+"), " ");
-  text = std::regex_replace(text, std::regex(" *\\n+ *"), "\n");
-  text = std::regex_replace(text, std::regex(" {2,}"), " ");
+  text = boost::regex_replace(text, boost::regex("[\\t\\r\\f\\v]+"), " ");
+  text = boost::regex_replace(text, boost::regex(" *\\n+ *"), "\n");
+  text = boost::regex_replace(text, boost::regex(" {2,}"), " ");
   return TrimCopy(text);
 }
 
@@ -469,9 +471,10 @@ bool ContainsAnySubstring(
 bool EndsWithDomain(const std::string& host, const std::string& domain);
 
 std::optional<std::string> ExtractHost(const std::string& url) {
-  static const std::regex kUrlPattern(R"(^(https?)://([^/?#]+))", std::regex::icase);
-  std::smatch match;
-  if (!std::regex_search(url, match, kUrlPattern)) {
+  static const boost::regex kUrlPattern(R"(^(https?)://([^/?#]+))",
+                                        boost::regex::icase);
+  boost::smatch match;
+  if (!boost::regex_search(url, match, kUrlPattern)) {
     return std::nullopt;
   }
   std::string host = match[2].str();
@@ -537,8 +540,8 @@ bool EndsWithDomain(const std::string& host, const std::string& domain) {
 }
 
 bool IsIpv4Literal(const std::string& host) {
-  static const std::regex kIpv4(R"(^\d{1,3}(\.\d{1,3}){3}$)");
-  return std::regex_match(host, kIpv4);
+  static const boost::regex kIpv4(R"(^\d{1,3}(\.\d{1,3}){3}$)");
+  return boost::regex_match(host, kIpv4);
 }
 
 bool IsPrivateIpv4(const std::string& host) {
@@ -621,20 +624,20 @@ std::vector<std::string> ExpandDiscoveryDomains(const std::vector<std::string>& 
 std::optional<std::string> ExtractXmlElement(
     const std::string& xml,
     const std::string& tag) {
-  const std::regex pattern(
-      "<" + tag + R"([^>]*>([\s\S]*?)</)" + tag + ">",
-      std::regex::icase);
-  std::smatch match;
-  if (!std::regex_search(xml, match, pattern)) {
+  const boost::regex pattern("<" + tag + R"([^>]*>([\s\S]*?)</)" + tag + ">",
+                             boost::regex::icase);
+  boost::smatch match;
+  if (!boost::regex_search(xml, match, pattern)) {
     return std::nullopt;
   }
   return match[1].str();
 }
 
 std::string ExtractTitle(const std::string& html) {
-  static const std::regex kTitle(R"(<title[^>]*>(.*?)</title>)", std::regex::icase);
-  std::smatch match;
-  if (!std::regex_search(html, match, kTitle)) {
+  static const boost::regex kTitle(R"(<title[^>]*>(.*?)</title>)",
+                                   boost::regex::icase);
+  boost::smatch match;
+  if (!boost::regex_search(html, match, kTitle)) {
     return {};
   }
   return NormalizeWhitespace(HtmlEntityDecode(StripHtmlTags(match[1].str())));
@@ -642,17 +645,19 @@ std::string ExtractTitle(const std::string& html) {
 
 std::string StripActiveHtml(const std::string& html) {
   std::string sanitized = RemoveActiveHtmlBlocks(html);
-  sanitized = std::regex_replace(
+  sanitized = boost::regex_replace(
       sanitized,
-      std::regex(R"(<[^>]*(display\s*:\s*none|visibility\s*:\s*hidden|hidden)[^>]*>)",
-                 std::regex::icase),
+      boost::regex(
+          R"(<[^>]*(display\s*:\s*none|visibility\s*:\s*hidden|hidden)[^>]*>)",
+          boost::regex::icase),
       " ");
-  sanitized = std::regex_replace(
+  sanitized = boost::regex_replace(
       sanitized,
-      std::regex(R"((</(p|div|li|tr|h1|h2|h3|h4|h5|h6|section|article)>|<br\s*/?>))",
-                 std::regex::icase),
+      boost::regex(
+          R"((</(p|div|li|tr|h1|h2|h3|h4|h5|h6|section|article)>|<br\s*/?>))",
+          boost::regex::icase),
       "\n");
-  sanitized = std::regex_replace(sanitized, std::regex(R"(<[^>]+>)"), " ");
+  sanitized = boost::regex_replace(sanitized, boost::regex(R"(<[^>]+>)"), " ");
   return NormalizeWhitespace(HtmlEntityDecode(sanitized));
 }
 
@@ -751,10 +756,10 @@ std::vector<UserMessageView> CollectUserMessages(const nlohmann::json& payload) 
 
 std::vector<std::string> ExtractUrls(const std::string& text) {
   std::vector<std::string> urls;
-  static const std::regex pattern(R"(https?://[^\s<>()\"\']+|file://[^\s<>()\"\']+)");
-  for (auto it = std::sregex_iterator(text.begin(), text.end(), pattern);
-       it != std::sregex_iterator();
-       ++it) {
+  static const boost::regex pattern(
+      R"(https?://[^\s<>()\"\']+|file://[^\s<>()\"\']+)");
+  for (auto it = boost::sregex_iterator(text.begin(), text.end(), pattern);
+       it != boost::sregex_iterator(); ++it) {
     std::string url = it->str();
     while (!url.empty()) {
       const char tail = url.back();
@@ -917,19 +922,23 @@ std::optional<std::string> DetectBlockedBrowsingReason(const std::string& lowere
 std::optional<std::string> DetectSensitiveEgressReason(const std::string& text) {
   // Generic Hands validation only. Semantic replacement belongs to the Brain;
   // WebGateway verifies that no private material survived that transformation.
-  static const std::vector<std::regex> sensitive_patterns = {
-      std::regex(R"((authorization|password|passwd|token|api[_-]?key|secret)\s*[:=])",
-                 std::regex::icase),
-      std::regex(R"(bearer\s+[A-Za-z0-9._~+/=-]+)", std::regex::icase),
-      std::regex(R"(-----BEGIN [A-Z ]*PRIVATE KEY-----)", std::regex::icase),
-      std::regex(R"(\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b)", std::regex::icase),
-      std::regex(R"(\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b)"),
-      std::regex(R"(https?://|file://)", std::regex::icase),
-      std::regex(R"((^|\s)/(?:[^\s/]+/)*[^\s]*)"),
-      std::regex(R"(\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\b)"),
+  static const std::vector<boost::regex> sensitive_patterns = {
+      boost::regex(
+          R"((authorization|password|passwd|token|api[_-]?key|secret)\s*[:=])",
+          boost::regex::icase),
+      boost::regex(R"(bearer\s+[A-Za-z0-9._~+/=-]+)", boost::regex::icase),
+      boost::regex(R"(-----BEGIN [A-Z ]*PRIVATE KEY-----)",
+                   boost::regex::icase),
+      boost::regex(R"(\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b)",
+                   boost::regex::icase),
+      boost::regex(R"(\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b)"),
+      boost::regex(R"(https?://|file://)", boost::regex::icase),
+      boost::regex(R"((^|\s)/(?:[^\s/]+/)*[^\s]*)"),
+      boost::regex(
+          R"(\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\b)"),
   };
   for (const auto& pattern : sensitive_patterns) {
-    if (std::regex_search(text, pattern)) {
+    if (boost::regex_search(text, pattern)) {
       return "sensitive_egress_data";
     }
   }
@@ -1505,11 +1514,10 @@ std::string RemoveUnverifiedTextUrls(
     std::string text,
     const std::set<std::string>& allowed,
     std::vector<std::string>* removed) {
-  static const std::regex url_pattern(R"(https?://[^\s\"'<>\]\[()]+)");
+  static const boost::regex url_pattern(R"(https?://[^\s\"'<>\]\[()]+)");
   std::vector<std::pair<std::size_t, std::size_t>> replacements;
-  for (std::sregex_iterator match(text.begin(), text.end(), url_pattern), end;
-       match != end;
-       ++match) {
+  for (boost::sregex_iterator match(text.begin(), text.end(), url_pattern), end;
+       match != end; ++match) {
     std::string url = match->str();
     while (!url.empty() && (url.back() == '.' || url.back() == ',' || url.back() == ';' ||
                             url.back() == ':' || url.back() == '!' || url.back() == '?')) {
@@ -1670,9 +1678,10 @@ bool ContainsAnySubstring(
 }
 
 std::string SearchSnippetFromHtml(const std::string& item_html) {
-  static const std::regex kParagraphPattern(R"(<p[^>]*>([\s\S]*?)</p>)", std::regex::icase);
-  std::smatch paragraph_match;
-  if (std::regex_search(item_html, paragraph_match, kParagraphPattern)) {
+  static const boost::regex kParagraphPattern(R"(<p[^>]*>([\s\S]*?)</p>)",
+                                              boost::regex::icase);
+  boost::smatch paragraph_match;
+  if (boost::regex_search(item_html, paragraph_match, kParagraphPattern)) {
     const std::string snippet =
         NormalizeWhitespace(HtmlEntityDecode(StripHtmlTags(paragraph_match[1].str())));
     if (!snippet.empty()) {
@@ -1680,9 +1689,8 @@ std::string SearchSnippetFromHtml(const std::string& item_html) {
     }
   }
 
-  std::string flattened = std::regex_replace(
-      item_html,
-      std::regex(R"(<h2[^>]*>[\s\S]*?</h2>)", std::regex::icase),
+  std::string flattened = boost::regex_replace(
+      item_html, boost::regex(R"(<h2[^>]*>[\s\S]*?</h2>)", boost::regex::icase),
       " ");
   return NormalizeWhitespace(HtmlEntityDecode(StripHtmlTags(flattened)));
 }
@@ -2083,9 +2091,11 @@ std::vector<SearchResult> BrowsingServer::ParseBingRssResults(
     const std::vector<std::string>& requested_domains,
     int limit) {
   std::vector<SearchResult> results;
-  std::regex item_pattern(R"(<item\b[^>]*>([\s\S]*?)</item>)", std::regex::icase);
-  auto begin = std::sregex_iterator(rss_xml.begin(), rss_xml.end(), item_pattern);
-  auto end = std::sregex_iterator();
+  boost::regex item_pattern(R"(<item\b[^>]*>([\s\S]*?)</item>)",
+                            boost::regex::icase);
+  auto begin =
+      boost::sregex_iterator(rss_xml.begin(), rss_xml.end(), item_pattern);
+  auto end = boost::sregex_iterator();
   int index = 0;
   for (auto it = begin; it != end && static_cast<int>(results.size()) < limit; ++it) {
     const std::string item_xml = (*it)[1].str();
@@ -2138,19 +2148,19 @@ std::vector<SearchResult> BrowsingServer::ParseBingHtmlResults(
     int limit) {
   std::vector<SearchResult> results;
   std::unordered_set<std::string> seen_urls;
-  std::regex item_pattern(
+  boost::regex item_pattern(
       R"(<li[^>]*class\s*=\s*["'][^"']*\bb_algo\b[^"']*["'][^>]*>([\s\S]*?)</li>)",
-      std::regex::icase);
-  std::regex link_pattern(
+      boost::regex::icase);
+  boost::regex link_pattern(
       R"(<h2[^>]*>[\s\S]*?<a[^>]+href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>)",
-      std::regex::icase);
-  auto begin = std::sregex_iterator(html.begin(), html.end(), item_pattern);
-  auto end = std::sregex_iterator();
+      boost::regex::icase);
+  auto begin = boost::sregex_iterator(html.begin(), html.end(), item_pattern);
+  auto end = boost::sregex_iterator();
   int index = 0;
   for (auto it = begin; it != end && static_cast<int>(results.size()) < limit; ++it) {
     const std::string item_html = (*it)[1].str();
-    std::smatch link_match;
-    if (!std::regex_search(item_html, link_match, link_pattern)) {
+    boost::smatch link_match;
+    if (!boost::regex_search(item_html, link_match, link_pattern)) {
       continue;
     }
 
@@ -2185,11 +2195,11 @@ std::vector<SearchResult> BrowsingServer::ParseBingHtmlResults(
     return results;
   }
 
-  std::regex anchor_pattern(
+  boost::regex anchor_pattern(
       R"(<a[^>]+href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>)",
-      std::regex::icase);
-  begin = std::sregex_iterator(html.begin(), html.end(), anchor_pattern);
-  end = std::sregex_iterator();
+      boost::regex::icase);
+  begin = boost::sregex_iterator(html.begin(), html.end(), anchor_pattern);
+  end = boost::sregex_iterator();
   index = 0;
   for (auto it = begin; it != end && static_cast<int>(results.size()) < limit; ++it) {
     const std::string href =
@@ -2233,11 +2243,11 @@ std::vector<SearchResult> BrowsingServer::ParseBraveHtmlResults(
     int limit) {
   std::vector<SearchResult> results;
   std::unordered_set<std::string> seen_urls;
-  std::regex link_pattern(
+  boost::regex link_pattern(
       R"(<a[^>]*class\s*=\s*["'][^"']*\bsearch-snippet-title\b[^"']*["'][^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>)",
-      std::regex::icase);
-  auto begin = std::sregex_iterator(html.begin(), html.end(), link_pattern);
-  const auto end = std::sregex_iterator();
+      boost::regex::icase);
+  auto begin = boost::sregex_iterator(html.begin(), html.end(), link_pattern);
+  const auto end = boost::sregex_iterator();
   int index = 0;
   for (auto it = begin; it != end && static_cast<int>(results.size()) < limit; ++it) {
     const std::string href = TrimCopy(HtmlEntityDecode((*it)[1].str()));
@@ -2265,6 +2275,70 @@ std::vector<SearchResult> BrowsingServer::ParseBraveHtmlResults(
   return results;
 }
 
+std::vector<SearchResult> BrowsingServer::ParseGoogleHtmlResults(
+    const std::string &html, const std::string &query,
+    const BrowsingPolicy &policy,
+    const std::vector<std::string> &requested_domains, int limit,
+    const std::function<std::string(const std::string &)> &resolve_redirect) {
+  static const boost::regex anchors(
+      R"(<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>)",
+      boost::regex::icase);
+  static const boost::regex heading(R"(<h3\b[^>]*>([\s\S]*?)</h3>)",
+                                    boost::regex::icase);
+  std::vector<SearchResult> results;
+  std::set<std::string> seen;
+  int redirects = 0;
+  for (auto it = boost::sregex_iterator(html.begin(), html.end(), anchors);
+       it != boost::sregex_iterator() && results.size() < 50; ++it) {
+    const auto body = (*it)[2].str();
+    boost::smatch title;
+    if (!boost::regex_search(body, title, heading))
+      continue;
+    auto url = HtmlEntityDecode((*it)[1].str());
+    if (url.starts_with("/goto?url=")) {
+      if (!resolve_redirect || redirects++ >= 10)
+        continue;
+      url = resolve_redirect(url);
+    }
+    if (url.starts_with("/url?")) {
+      const auto query_start = url.find("q=");
+      if (query_start == std::string::npos)
+        continue;
+      const auto end = url.find('&', query_start);
+      url = UrlDecode(url.substr(query_start + 2, end == std::string::npos
+                                                      ? end
+                                                      : end - query_start - 2));
+    }
+    std::string host, reason;
+    if (!IsSafeBrowsingUrl(url, policy, &reason, &host) ||
+        EndsWithDomain(host, "google.com") ||
+        !DomainAllowed(host, policy, requested_domains) ||
+        !seen.insert(url).second)
+      continue;
+    SearchResult result;
+    result.url = url;
+    result.domain = host;
+    result.title =
+        NormalizeWhitespace(HtmlEntityDecode(StripHtmlTags(title[1].str())));
+    const auto after = static_cast<std::size_t>(it->position() + it->length());
+    auto excerpt = html.substr(after, 3000);
+    const auto next_link = excerpt.find("<a ");
+    if (next_link != std::string::npos)
+      excerpt.resize(next_link);
+    const auto incomplete_tag = excerpt.rfind('<');
+    if (incomplete_tag != std::string::npos &&
+        excerpt.find('>', incomplete_tag) == std::string::npos)
+      excerpt.resize(incomplete_tag);
+    result.snippet = TruncateText(StripActiveHtml(excerpt), 800);
+    if (result.snippet.empty())
+      result.snippet = result.title;
+    result.score = 1.0;
+    results.push_back(std::move(result));
+  }
+  ReRankSearchResultsByQuery(query, limit, &results);
+  return results;
+}
+
 std::vector<SearchResult> BrowsingServer::ParseYahooHtmlResults(
     const std::string& html,
     const std::string& query,
@@ -2273,14 +2347,13 @@ std::vector<SearchResult> BrowsingServer::ParseYahooHtmlResults(
     int limit) {
   std::vector<SearchResult> results;
   std::unordered_set<std::string> seen_urls;
-  std::regex link_pattern(
+  boost::regex link_pattern(
       R"(<a[^>]*href\s*=\s*["']https://r\.search\.yahoo\.com/[^"']*/RU=([^/"']+)[^"']*["'][^>]*>([\s\S]*?)</a>)",
-      std::regex::icase);
-  static const std::regex kTitlePattern(
-      R"(<h3\b[^>]*>([\s\S]*?)</h3>)",
-      std::regex::icase);
-  auto begin = std::sregex_iterator(html.begin(), html.end(), link_pattern);
-  const auto end = std::sregex_iterator();
+      boost::regex::icase);
+  static const boost::regex kTitlePattern(R"(<h3\b[^>]*>([\s\S]*?)</h3>)",
+                                          boost::regex::icase);
+  auto begin = boost::sregex_iterator(html.begin(), html.end(), link_pattern);
+  const auto end = boost::sregex_iterator();
   int index = 0;
   for (auto it = begin; it != end && static_cast<int>(results.size()) < limit; ++it) {
     const std::string href = UrlDecode(HtmlEntityDecode((*it)[1].str()));
@@ -2292,8 +2365,8 @@ std::vector<SearchResult> BrowsingServer::ParseYahooHtmlResults(
     }
 
     const std::string link_html = (*it)[2].str();
-    std::smatch title_match;
-    if (!std::regex_search(link_html, title_match, kTitlePattern)) {
+    boost::smatch title_match;
+    if (!boost::regex_search(link_html, title_match, kTitlePattern)) {
       continue;
     }
     SearchResult item;
@@ -2321,19 +2394,19 @@ std::vector<SearchResult> ParseDuckDuckGoHtmlResults(
     int limit) {
   std::vector<SearchResult> results;
   std::unordered_set<std::string> seen_urls;
-  std::regex item_pattern(
+  boost::regex item_pattern(
       R"(<div[^>]*class\s*=\s*["'][^"']*\bresult\b[^"']*["'][^>]*>([\s\S]*?)</div>\s*</div>)",
-      std::regex::icase);
-  std::regex link_pattern(
+      boost::regex::icase);
+  boost::regex link_pattern(
       R"(<a[^>]*class\s*=\s*["'][^"']*\bresult__a\b[^"']*["'][^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>)",
-      std::regex::icase);
-  auto begin = std::sregex_iterator(html.begin(), html.end(), item_pattern);
-  auto end = std::sregex_iterator();
+      boost::regex::icase);
+  auto begin = boost::sregex_iterator(html.begin(), html.end(), item_pattern);
+  auto end = boost::sregex_iterator();
   int index = 0;
   for (auto it = begin; it != end && static_cast<int>(results.size()) < limit; ++it) {
     const std::string item_html = (*it)[1].str();
-    std::smatch link_match;
-    if (!std::regex_search(item_html, link_match, link_pattern)) {
+    boost::smatch link_match;
+    if (!boost::regex_search(item_html, link_match, link_pattern)) {
       continue;
     }
 
@@ -2359,11 +2432,11 @@ std::vector<SearchResult> ParseDuckDuckGoHtmlResults(
     item.domain = host;
     item.title = NormalizeWhitespace(HtmlEntityDecode(StripHtmlTags(link_match[2].str())));
 
-    std::smatch snippet_match;
-    static const std::regex kSnippetPattern(
+    boost::smatch snippet_match;
+    static const boost::regex kSnippetPattern(
         R"(<a[^>]*class\s*=\s*["'][^"']*\bresult__snippet\b[^"']*["'][^>]*>([\s\S]*?)</a>)",
-        std::regex::icase);
-    if (std::regex_search(item_html, snippet_match, kSnippetPattern)) {
+        boost::regex::icase);
+    if (boost::regex_search(item_html, snippet_match, kSnippetPattern)) {
       item.snippet = NormalizeWhitespace(HtmlEntityDecode(StripHtmlTags(snippet_match[1].str())));
     }
     if (item.snippet.empty()) {
@@ -2382,11 +2455,12 @@ std::vector<SearchResult> ParseDuckDuckGoHtmlResults(
   }
 
   if (results.empty()) {
-    std::regex global_link_pattern(
+    boost::regex global_link_pattern(
         R"(<a[^>]*class\s*=\s*["'][^"']*\bresult__a\b[^"']*["'][^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)</a>)",
-        std::regex::icase);
-    begin = std::sregex_iterator(html.begin(), html.end(), global_link_pattern);
-    end = std::sregex_iterator();
+        boost::regex::icase);
+    begin =
+        boost::sregex_iterator(html.begin(), html.end(), global_link_pattern);
+    end = boost::sregex_iterator();
     index = 0;
     for (auto it = begin; it != end && static_cast<int>(results.size()) < limit; ++it) {
       std::string href = TrimCopy(HtmlEntityDecode((*it)[1].str()));
@@ -2415,11 +2489,11 @@ std::vector<SearchResult> ParseDuckDuckGoHtmlResults(
       const std::size_t context_start = match_offset > 512 ? match_offset - 512 : 0;
       const std::size_t context_size = std::min<std::size_t>(html.size() - context_start, 2048);
       const std::string context = html.substr(context_start, context_size);
-      std::smatch snippet_match;
-      static const std::regex kContextSnippetPattern(
+      boost::smatch snippet_match;
+      static const boost::regex kContextSnippetPattern(
           R"(<a[^>]*class\s*=\s*["'][^"']*\bresult__snippet\b[^"']*["'][^>]*>([\s\S]*?)</a>)",
-          std::regex::icase);
-      if (std::regex_search(context, snippet_match, kContextSnippetPattern)) {
+          boost::regex::icase);
+      if (boost::regex_search(context, snippet_match, kContextSnippetPattern)) {
         item.snippet = NormalizeWhitespace(HtmlEntityDecode(StripHtmlTags(snippet_match[1].str())));
       }
       if (item.snippet.empty()) {
@@ -2821,8 +2895,34 @@ nlohmann::json BrowsingServer::BuildStatusPayload() const {
   std::lock_guard<std::mutex> lock(sessions_mutex_);
   const bool rendered_browser_ready =
       config_.policy.rendered_browser_enabled && cef_backend_ != nullptr && cef_backend_->IsAvailable();
+  nlohmann::json search;
+  {
+    std::lock_guard search_lock(search_mutex_);
+    auto providers = nlohmann::json::object();
+    const auto now = std::chrono::steady_clock::now();
+    for (const auto &[name, state] : search_providers_)
+      providers[name] = {
+          {"status", state.outcome},
+          {"http_status", state.http_status},
+          {"browser_status", state.browser_outcome},
+          {"browser_error", state.browser_error},
+          {"retry_after_seconds",
+           std::max<long long>(0,
+                               std::chrono::duration_cast<std::chrono::seconds>(
+                                   state.retry_at - now)
+                                   .count())}};
+    search = {
+        {"status", search_outcome_},
+        {"ready", search_outcome_ == "ready" &&
+                      now - search_verified_at_ < std::chrono::minutes(15)},
+        {"providers", providers},
+        {"cache_entries", search_cache_.size()},
+        {"cache_bytes", search_cache_bytes_}};
+  }
   return nlohmann::json{
       {"status", "ok"},
+      {"search", search},
+      {"search_ready", search.at("ready")},
       {"service", "naim-webgateway"},
       {"plane_name", config_.plane_name},
       {"instance_name", config_.instance_name},
@@ -3190,243 +3290,221 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
   const bool rendered_browser_ready =
       config_.policy.rendered_browser_enabled && cef_backend_ != nullptr && cef_backend_->IsAvailable();
 
-  const std::string search_url =
-      "https://www.bing.com/search?format=rss&q=" + UrlEncode(effective_query);
-  const auto command = RunCommandCapture(CommandRequest{
-      .args =
-          {"/usr/bin/curl",
-           "-A",
-           "Mozilla/5.0",
-           "-fsSL",
-           "--proto",
-           "=https,http",
-           "--connect-timeout",
-           "5",
-           "--max-time",
-           "20",
-           "--max-redirs",
-           "5",
-           search_url},
-      .environment = {},
-      .working_directory = std::nullopt,
-      .clear_environment = false,
-      .merge_stderr_into_stdout = true,
-  });
-  if (command.exit_code != 0) {
-    throw ApiError(502, "search_upstream_failed", TrimCopy(command.output));
+  using SearchClock = std::chrono::steady_clock;
+  const auto deadline = SearchClock::now() + std::chrono::seconds(45);
+  const auto cache_key =
+      nlohmann::json{effective_query, requested_domains, limit}.dump();
+  {
+    std::lock_guard lock(search_mutex_);
+    for (auto it = search_cache_.begin(); it != search_cache_.end();) {
+      if (it->second.expires_at <= SearchClock::now()) {
+        search_cache_bytes_ -= it->second.bytes;
+        it = search_cache_.erase(it);
+      } else
+        ++it;
+    }
+    if (const auto cached = search_cache_.find(cache_key);
+        cached != search_cache_.end())
+      return cached->second.response;
   }
-
-  std::vector<SearchResult> results =
-      ParseBingRssResults(command.output, query, config_.policy, requested_domains, limit);
-  bool rendered_discovery_used = false;
-  const std::string broker_html_search_url =
-      "https://www.bing.com/search?q=" + UrlEncode(effective_query);
-  if (SearchResultsLookThin(results, limit)) {
-    const auto broker_html_command = RunCommandCapture(CommandRequest{
-        .args =
-            {"/usr/bin/curl",
-             "-A",
-             "Mozilla/5.0",
-             "-fsSL",
-             "--proto",
-             "=https,http",
-             "--connect-timeout",
-             "5",
-             "--max-time",
-             "20",
-             "--max-redirs",
-             "5",
-             broker_html_search_url},
+  struct Provider {
+    std::string name, url;
+    std::function<std::vector<SearchResult>(const std::string &)> parse;
+    bool browser;
+  };
+  const auto parser = [&](auto parse) {
+    return [&, parse](const std::string &content) {
+      try {
+        return parse(content.substr(0, 2 * 1024 * 1024), query, config_.policy,
+                     requested_domains, limit);
+      } catch (const std::runtime_error &) {
+        // Malformed or excessively complex provider HTML must not stop
+        // fallbacks.
+        return std::vector<SearchResult>{};
+      }
+    };
+  };
+  const auto resolve_google_redirect = [&](const std::string &path) {
+    const auto remaining =
+        std::chrono::duration<double>(deadline - SearchClock::now()).count();
+    if (remaining <= 0)
+      return std::string{};
+    // Read only Google's first redirect. Validate its destination before any
+    // fetch.
+    const auto reply = search_transport_(CommandRequest{
+        .args = {"/usr/bin/curl", "-sS", "-D", "-", "-o", "/dev/null",
+                 "--max-filesize", "32768", "--proto", "=https", "--max-time",
+                 std::to_string(std::min(2.0, remaining)), "--max-redirs", "0",
+                 "https://www.google.com" + path},
         .environment = {},
         .working_directory = std::nullopt,
         .clear_environment = false,
-        .merge_stderr_into_stdout = true,
-    });
-    if (broker_html_command.exit_code == 0) {
-      auto broker_html_results = ParseBingHtmlResults(
-          broker_html_command.output,
-          query,
-          config_.policy,
-          requested_domains,
-          limit);
-      if (!broker_html_results.empty()) {
-        for (auto& result : broker_html_results) {
-          result.backend = "broker_search";
-          result.rendered = false;
-        }
-        results = std::move(broker_html_results);
-      }
-    } else {
-      AppendAuditLog(
-          nlohmann::json{{"ts", UtcNow()},
-                         {"kind", "search_broker_html_failed"},
-                         {"query", query},
-                         {"requested_domains", requested_domains},
-                         {"message", TrimCopy(broker_html_command.output)}});
+        .merge_stderr_into_stdout = false});
+    if (reply.exit_code != 0)
+      return std::string{};
+    std::istringstream headers(reply.output);
+    std::string line;
+    while (std::getline(headers, line)) {
+      if (LowercaseCopy(line).starts_with("location:"))
+        return TrimCopy(line.substr(9));
     }
-
-    if (SearchResultsLookThin(results, limit)) {
-      const std::string ddg_html_search_url =
-          "https://html.duckduckgo.com/html/?q=" + UrlEncode(effective_query);
-      const auto ddg_html_command = RunCommandCapture(CommandRequest{
-          .args =
-              {"/usr/bin/curl",
-               "-A",
-               "Mozilla/5.0",
-               "-fsSL",
-               "--proto",
-               "=https,http",
-               "--connect-timeout",
-               "5",
-               "--max-time",
-               "20",
-               "--max-redirs",
-               "5",
-               ddg_html_search_url},
-          .environment = {},
-          .working_directory = std::nullopt,
-          .clear_environment = false,
-          .merge_stderr_into_stdout = true,
-      });
-      if (ddg_html_command.exit_code == 0) {
-        auto ddg_html_results = ParseDuckDuckGoHtmlResults(
-            ddg_html_command.output,
-            query,
-            config_.policy,
-            requested_domains,
-            limit);
-        if (!ddg_html_results.empty()) {
-          results = std::move(ddg_html_results);
-        }
-      } else {
-        AppendAuditLog(
-            nlohmann::json{{"ts", UtcNow()},
-                           {"kind", "search_duckduckgo_html_failed"},
-                           {"query", query},
-                           {"requested_domains", requested_domains},
-                           {"message", TrimCopy(ddg_html_command.output)}});
-      }
+    return std::string{};
+  };
+  const std::vector<Provider> providers = {
+      {"bing_rss",
+       "https://www.bing.com/search?format=rss&q=" + UrlEncode(effective_query),
+       parser(ParseBingRssResults), false},
+      {"google",
+       "https://www.google.com/search?hl=en&q=" + UrlEncode(effective_query),
+       parser([&](const std::string &html, const std::string &query,
+                  const BrowsingPolicy &policy,
+                  const std::vector<std::string> &domains, int count) {
+         return ParseGoogleHtmlResults(html, query, policy, domains, count,
+                                       resolve_google_redirect);
+       }),
+       true},
+      {"bing", "https://www.bing.com/search?q=" + UrlEncode(effective_query),
+       parser(ParseBingHtmlResults), true},
+      {"duckduckgo",
+       "https://html.duckduckgo.com/html/?q=" + UrlEncode(effective_query),
+       parser(ParseDuckDuckGoHtmlResults), true},
+      {"brave",
+       "https://search.brave.com/search?q=" + UrlEncode(effective_query),
+       parser(ParseBraveHtmlResults), true},
+      {"yahoo",
+       "https://search.yahoo.com/search?p=" + UrlEncode(effective_query),
+       parser(ParseYahooHtmlResults), true}};
+  std::vector<SearchResult> results;
+  std::set<std::string> urls;
+  bool rendered_discovery_used = false;
+  auto accept = [&](std::vector<SearchResult> candidates, bool rendered) {
+    const auto before = results.size();
+    for (auto &result : candidates) {
+      if (results.size() >= static_cast<std::size_t>(limit))
+        break;
+      if (!urls.insert(result.url).second)
+        continue;
+      result.rendered = rendered;
+      result.backend = rendered ? "browser_render" : "broker_search";
+      results.push_back(std::move(result));
     }
-
-    if (SearchResultsLookThin(results, limit)) {
-      const std::string brave_html_search_url =
-          "https://search.brave.com/search?q=" + UrlEncode(effective_query) +
-          "&source=web";
-      const auto brave_html_command = RunCommandCapture(CommandRequest{
-          .args =
-              {"/usr/bin/curl",
-               "-A",
-               "Mozilla/5.0",
-               "-fsSL",
-               "--proto",
-               "=https,http",
-               "--connect-timeout",
-               "5",
-               "--max-time",
-               "20",
-               "--max-redirs",
-               "5",
-               brave_html_search_url},
-          .environment = {},
-          .working_directory = std::nullopt,
-          .clear_environment = false,
-          .merge_stderr_into_stdout = true,
-      });
-      if (brave_html_command.exit_code == 0) {
-        auto brave_html_results = ParseBraveHtmlResults(
-            brave_html_command.output,
-            query,
-            config_.policy,
-            requested_domains,
-            limit);
-        if (!brave_html_results.empty()) {
-          for (auto& result : brave_html_results) {
-            result.backend = "broker_search";
-            result.rendered = false;
-          }
-          results = std::move(brave_html_results);
-        }
-      } else {
-        AppendAuditLog(
-            nlohmann::json{{"ts", UtcNow()},
-                           {"kind", "search_brave_html_failed"},
-                           {"query", query},
-                           {"requested_domains", requested_domains},
-                           {"message", TrimCopy(brave_html_command.output)}});
+    rendered_discovery_used =
+        rendered_discovery_used || (rendered && results.size() > before);
+  };
+  const auto available = [&](const std::string &name) {
+    std::lock_guard lock(search_mutex_);
+    return search_providers_[name].retry_at <= SearchClock::now();
+  };
+  for (const auto &provider : providers) {
+    if (!SearchResultsLookThin(results, limit) ||
+        SearchClock::now() >= deadline)
+      break;
+    if (!available(provider.name))
+      continue;
+    const auto remaining =
+        std::chrono::duration<double>(deadline - SearchClock::now()).count();
+    const auto command = search_transport_(CommandRequest{
+        .args = {"/usr/bin/curl", "-A", "Mozilla/5.0", "-sSL", "--include",
+                 "--proto", "=https", "--proto-redir", "=https",
+                 "--connect-timeout", "3", "--max-time",
+                 std::to_string(std::min(3.0, remaining)), "--max-filesize",
+                 "2097152", "--max-redirs", "3", provider.url},
+        .environment = {},
+        .working_directory = std::nullopt,
+        .clear_environment = false,
+        .merge_stderr_into_stdout = false});
+    std::string body = command.output, retry_after;
+    int status = 0;
+    // curl emits each proxy/redirect header before the final response body.
+    while (body.starts_with("HTTP/")) {
+      const auto end = body.find("\r\n\r\n");
+      if (end == std::string::npos)
+        break;
+      std::istringstream headers(body.substr(0, end));
+      std::string protocol, line;
+      headers >> protocol >> status;
+      std::getline(headers, line);
+      retry_after.clear();
+      while (std::getline(headers, line)) {
+        const auto colon = line.find(':');
+        if (colon == std::string::npos)
+          continue;
+        auto key = line.substr(0, colon);
+        std::transform(key.begin(), key.end(), key.begin(),
+                       [](unsigned char c) { return std::tolower(c); });
+        if (key == "retry-after")
+          retry_after = TrimCopy(line.substr(colon + 1));
       }
+      body.erase(0, end + 4);
     }
-
-    if (SearchResultsLookThin(results, limit)) {
-      const std::string yahoo_html_search_url =
-          "https://search.yahoo.com/search?p=" + UrlEncode(effective_query);
-      const auto yahoo_html_command = RunCommandCapture(CommandRequest{
-          .args =
-              {"/usr/bin/curl",
-               "-A",
-               "Mozilla/5.0",
-               "-fsSL",
-               "--proto",
-               "=https,http",
-               "--connect-timeout",
-               "5",
-               "--max-time",
-               "20",
-               "--max-redirs",
-               "5",
-               yahoo_html_search_url},
-          .environment = {},
-          .working_directory = std::nullopt,
-          .clear_environment = false,
-          .merge_stderr_into_stdout = true,
-      });
-      if (yahoo_html_command.exit_code == 0) {
-        auto yahoo_html_results = ParseYahooHtmlResults(
-            yahoo_html_command.output,
-            query,
-            config_.policy,
-            requested_domains,
-            limit);
-        if (!yahoo_html_results.empty()) {
-          results = std::move(yahoo_html_results);
+    const bool challenge = status == 202 ||
+                           body.find("anomaly.js") != std::string::npos ||
+                           body.find("g-recaptcha") != std::string::npos;
+    const bool blocked = challenge || status == 403 || status == 429;
+    auto candidates = command.exit_code == 0 && status == 200 && !challenge
+                          ? provider.parse(body)
+                          : std::vector<SearchResult>{};
+    const auto outcome = blocked                  ? "blocked"
+                         : command.exit_code != 0 ? "transport_error"
+                         : status >= 500          ? "upstream_error"
+                         : candidates.empty()     ? "no_relevant_results"
+                                                  : "ready";
+    {
+      std::lock_guard lock(search_mutex_);
+      auto &state = search_providers_[provider.name];
+      state.outcome = outcome;
+      state.http_status = status;
+      if (blocked || !retry_after.empty()) {
+        long long cooldown = 900;
+        try {
+          std::size_t used = 0;
+          const auto seconds = std::stoll(retry_after, &used);
+          if (used == retry_after.size() && seconds >= 0)
+            cooldown = seconds;
+        } catch (...) {
+          std::tm date{};
+          std::istringstream formatted(retry_after);
+          formatted.imbue(std::locale::classic());
+          formatted >> std::get_time(&date, "%a, %d %b %Y %H:%M:%S GMT");
+          if (!formatted.fail())
+            cooldown =
+                std::max<long long>(0, timegm(&date) - std::time(nullptr));
         }
-      } else {
-        AppendAuditLog(
-            nlohmann::json{{"ts", UtcNow()},
-                           {"kind", "search_yahoo_html_failed"},
-                           {"query", query},
-                           {"requested_domains", requested_domains},
-                           {"message", TrimCopy(yahoo_html_command.output)}});
+        state.retry_at =
+            SearchClock::now() +
+            std::chrono::seconds(std::min<long long>(cooldown, 31536000));
       }
     }
-
+    accept(std::move(candidates), false);
   }
   if (SearchResultsLookThin(results, limit) && rendered_browser_ready) {
-    std::vector<SearchResult> rendered_results;
-    std::string rendered_error;
-    const auto rendered = cef_backend_->FetchPage(
-        broker_html_search_url,
-        config_.state_root / ("rendered-search-" + ShellSafeToken(naim::RandomTokenBase64(8))),
-        &rendered_error,
-        true);
-    if (rendered.has_value() && !rendered->html_source.empty()) {
-      rendered_results =
-          ParseBingHtmlResults(
-              rendered->html_source,
-              query,
-              config_.policy,
-              requested_domains,
-              limit);
-      if (!rendered_results.empty()) {
-        results = std::move(rendered_results);
-        rendered_discovery_used = true;
+    for (const auto &provider : providers) {
+      if (!provider.browser || !available(provider.name))
+        continue;
+      if (!SearchResultsLookThin(results, limit) ||
+          SearchClock::now() >= deadline)
+        break;
+      std::string error;
+      const auto worker =
+          config_.state_root /
+          ("rendered-search-" + ShellSafeToken(naim::RandomTokenBase64(8)));
+      const auto rendered = cef_backend_->FetchPage(
+          provider.url, worker, &error, true,
+          std::min(deadline, SearchClock::now() + std::chrono::seconds(12)));
+      auto candidates = rendered && !rendered->html_source.empty()
+                            ? provider.parse(rendered->html_source)
+                            : std::vector<SearchResult>{};
+      {
+        std::lock_guard lock(search_mutex_);
+        auto &state = search_providers_[provider.name];
+        state.browser_outcome = !rendered            ? "render_failed"
+                                : candidates.empty() ? "no_relevant_results"
+                                                     : "ready";
+        state.browser_error = error.substr(0, 256);
       }
-    } else if (!rendered_error.empty()) {
-      AppendAuditLog(
-          nlohmann::json{{"ts", UtcNow()},
-                         {"kind", "search_rendered_fallback_failed"},
-                         {"query", query},
-                         {"requested_domains", requested_domains},
-                         {"message", rendered_error}});
+      accept(std::move(candidates), true);
+      std::error_code cleanup_error;
+      std::filesystem::remove_all(worker, cleanup_error);
     }
   }
   AppendAuditLog(
@@ -3451,10 +3529,39 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
                        {"rendered", result.rendered},
                        {"score", result.score}});
   }
-  return nlohmann::json{
+  nlohmann::json response = {
       {"query", query},
       {"backend", rendered_discovery_used ? "browser_render" : "broker_search"},
+      {"status", results.empty() ? "unavailable" : "ready"},
+      {"reason", results.empty() ? "no_verified_search_results"
+                                 : "relevant_results_found"},
       {"results", std::move(items)}};
+  {
+    std::lock_guard lock(search_mutex_);
+    search_outcome_ = results.empty() ? "unavailable" : "ready";
+    if (!results.empty())
+      search_verified_at_ = SearchClock::now();
+    const auto bytes = response.dump().size() + cache_key.size();
+    constexpr std::size_t maximum_bytes = 2 * 1024 * 1024;
+    if (bytes <= maximum_bytes) {
+      while (!search_cache_.empty() &&
+             (search_cache_.size() >= 128 ||
+              search_cache_bytes_ + bytes > maximum_bytes)) {
+        search_cache_bytes_ -= search_cache_.begin()->second.bytes;
+        search_cache_.erase(search_cache_.begin());
+      }
+      if (auto previous = search_cache_.find(cache_key);
+          previous != search_cache_.end()) {
+        search_cache_bytes_ -= previous->second.bytes;
+        search_cache_.erase(previous);
+      }
+      search_cache_[cache_key] = {
+          SearchClock::now() + std::chrono::seconds(results.empty() ? 60 : 900),
+          response, bytes};
+      search_cache_bytes_ += bytes;
+    }
+  }
+  return response;
 }
 
 nlohmann::json BrowsingServer::HandleFetchPayload(const nlohmann::json& payload) {

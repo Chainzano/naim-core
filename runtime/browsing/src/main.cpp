@@ -1,5 +1,7 @@
 #include "browsing/browsing_server.h"
+#include "browsing/cef_browser_backend.h"
 #include "browsing/cef_support.h"
+#include <chrono>
 
 #include <algorithm>
 #include <cstdlib>
@@ -119,6 +121,22 @@ int main(int argc, char** argv) {
           argv,
           cef_cache_root,
           naim::browsing::CurrentExecutablePath());
+    }
+
+    if (argc == 2 && std::string(argv[1]) == "--cef-smoke-test") {
+      bool rendered = false;
+      {
+        naim::browsing::CefBrowserBackend browser(config.state_root);
+        std::string error;
+        rendered = browser.VerifyJavascript(&error);
+        std::cout << "cef_javascript_rendered=" << (rendered ? "true" : "false")
+                  << "\n";
+        if (!rendered)
+          std::cerr << "CEF smoke test failed: " << error << "\n";
+      }
+      if (naim::browsing::CefRuntimeEnabled())
+        naim::browsing::ShutdownCef();
+      return rendered ? 0 : 1;
     }
 
     naim::browsing::BrowsingServer server(std::move(config));

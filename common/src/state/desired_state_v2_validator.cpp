@@ -1584,6 +1584,12 @@ void DesiredStateV2Validator::ValidateInteraction() const {
   if (!value_.contains("interaction")) return;
   RequireObject("interaction");
   const auto& interaction = value_.at("interaction");
+  if (interaction.contains("knowledge_context_token_budget")) {
+    const auto &budget = interaction.at("knowledge_context_token_budget");
+    if (!budget.is_number_integer() || budget < 256 || budget > 1048576)
+      throw std::runtime_error(
+          "invalid interaction.knowledge_context_token_budget");
+  }
   if (interaction.contains("profiles")) {
     const auto& profiles = interaction.at("profiles");
     if (!profiles.is_object() || profiles.size() > 8)

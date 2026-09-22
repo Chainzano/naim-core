@@ -198,6 +198,141 @@ void TestRenderedSearchParsing() {
       "html parser should extract snippet text");
 }
 
+void TestLargeSearchHtmlDoesNotExhaustStack() {
+  const std::string html =
+      "<html><script>" + std::string(512 * 1024, 'x') +
+      "</script><li class=\"b_algo\"><h2><a href=\"https://rocksdb.org/docs/\">"
+      "RocksDB WAL documentation</a></h2><p>RocksDB write ahead log "
+      "documentation</p></li></html>";
+  const auto results = naim::browsing::BrowsingServer::ParseBingHtmlResults(
+      html, "RocksDB write ahead log documentation", {}, {}, 3);
+  Expect(results.size() == 1, "large search HTML must retain relevant results "
+                              "without recursive stack overflow");
+  const std::string anchor = "<a href=\"https://rocksdb.org/docs/\">" +
+                             std::string(128 * 1024, 'x') + " RocksDB WAL</a>";
+  (void)naim::browsing::BrowsingServer::ParseBingHtmlResults(
+      anchor, "RocksDB WAL", {}, {}, 3);
+  std::cout << "ok: large-search-html-does-not-exhaust-stack\n";
+}
+
+void TestFreeSearchRecoveryAndCache() {
+  const auto google = naim::browsing::BrowsingServer::ParseGoogleHtmlResults(
+      R"(<a href="https://accounts.google.com/"><h3>RocksDB login</h3></a>
+         <a href="https://github.com/facebook/rocksdb/wiki/Write-Stalls"><h3>RocksDB Write Stalls</h3></a>
+         <a href="/url?q=https%3A%2F%2Frocksdb.org%2Fdocs&amp;sa=U"><h3>RocksDB write stalls documentation</h3></a>
+         <a href="http://127.0.0.1/"><h3>RocksDB</h3></a>
+         <a href="https://example.com/"><h3>Unrelated page</h3></a>)",
+      "RocksDB write stalls", {}, {}, 3);
+  Expect(google.size() == 2 && google[0].domain == "github.com" &&
+             google[1].url == "https://rocksdb.org/docs",
+         "Google results must retain public relevant source links and decode "
+         "redirects");
+  const auto redirected =
+      naim::browsing::BrowsingServer::ParseGoogleHtmlResults(
+          R"(<a href="/goto?url=public"><h3>RocksDB write stalls</h3></a>
+         <a href="/goto?url=private"><h3>RocksDB write stalls</h3></a>)",
+          "RocksDB write stalls", {}, {"github.com"}, 3,
+          [](const std::string &path) {
+            return path.ends_with("public")
+                       ? "https://github.com/facebook/rocksdb/wiki/Write-Stalls"
+                       : "http://127.0.0.1/private";
+          });
+  Expect(redirected.size() == 1 && redirected[0].domain == "github.com",
+         "opaque provider redirects must pass destination and domain checks");
+  TempDir temp;
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp.path();
+  config.policy.rendered_browser_enabled = false;
+  naim::browsing::BrowsingServer server(config);
+  int calls = 0;
+  server.search_transport_ =
+      [&](const naim::browsing::CommandRequest &request) {
+        ++calls;
+        const auto &url = request.args.back();
+        if (url.find("format=rss") != std::string::npos)
+          return naim::browsing::CommandResult{28, ""};
+        if (url.find("bing.com") != std::string::npos)
+          return naim::browsing::CommandResult{
+              0, "HTTP/2 200\r\n\r\n<html>unrelated</html>"};
+        if (url.find("duckduckgo") != std::string::npos)
+          return naim::browsing::CommandResult{0,
+                                               "HTTP/2 202\r\n\r\nanomaly.js"};
+        if (url.find("brave.com") != std::string::npos)
+          return naim::browsing::CommandResult{
+              0, "HTTP/2 429\r\nRetry-After: 120\r\n\r\n"};
+        return naim::browsing::CommandResult{0, "HTTP/2 503\r\n\r\n"};
+      };
+  const nlohmann::json query = {
+      {"query", "RocksDB write ahead log documentation"}};
+  auto response = server.HandleSearchPayload(query);
+  Expect(calls == 6 && response.at("results").empty() &&
+             response.at("status") == "unavailable",
+         "Bing failure must continue through free providers and report no "
+         "verified results");
+  server.HandleSearchPayload(query);
+  Expect(calls == 6,
+         "negative search cache must suppress repeated public requests");
+  server.HandleSearchPayload(
+      {{"query", "nginx upstream timeout documentation"}});
+  Expect(calls == 10,
+         "blocked providers must remain in cooldown across queries");
+  const auto status = server.BuildStatusPayload();
+  Expect(status.at("ready") == true && status.at("search_ready") == false,
+         "service readiness must not imply working search");
+  const auto providers = status.at("search").at("providers");
+  Expect(providers.at("brave").at("retry_after_seconds").get<int>() <= 120 &&
+             providers.at("brave").at("retry_after_seconds").get<int>() > 110,
+         "provider cooldown must respect Retry-After");
+  Expect(providers.at("duckduckgo").at("retry_after_seconds").get<int>() > 890,
+         "challenge without Retry-After must use a fifteen-minute cooldown");
+  server.search_transport_ = [&](const naim::browsing::CommandRequest &) {
+    ++calls;
+    return naim::browsing::CommandResult{
+        0, "HTTP/2 200\r\n\r\n<rss><channel><item><title>Linux kernel "
+           "documentation</title>"
+           "<link>https://docs.kernel.org/</link><description>Linux kernel "
+           "documentation</description>"
+           "</item></channel></rss>"};
+  };
+  response = server.HandleSearchPayload(
+      {{"query", "Linux kernel documentation"}, {"limit", 1}});
+  Expect(response.at("results").size() == 1 && response.at("status") == "ready",
+         "valid public results must recover search readiness");
+  const auto before = calls;
+  server.HandleSearchPayload(
+      {{"query", "Linux kernel documentation"}, {"limit", 1}});
+  Expect(calls == before &&
+             server.BuildStatusPayload().at("search_ready") == true,
+         "positive cache must return verified search results");
+  Expect(server.search_cache_bytes_ <= 2 * 1024 * 1024,
+         "search cache must stay within its memory cap");
+  server.search_transport_ =
+      [&](const naim::browsing::CommandRequest &request) {
+        const auto &url = request.args.back();
+        if (url.starts_with("https://www.google.com/goto?")) {
+          Expect(std::find(request.args.begin(), request.args.end(), "-sSI") ==
+                     request.args.end(),
+                 "opaque Google redirects require GET because HEAD returns no "
+                 "destination");
+          return naim::browsing::CommandResult{
+              0,
+              "HTTP/2 302\r\nlocation: "
+              "https://github.com/facebook/rocksdb/wiki/Write-Stalls\r\n\r\n"};
+        }
+        if (url.starts_with("https://www.google.com/search?"))
+          return naim::browsing::CommandResult{
+              0, "HTTP/2 200\r\n\r\n<a href=\"/goto?url=opaque\"><h3>RocksDB "
+                 "write stalls</h3></a>"};
+        return naim::browsing::CommandResult{0, "HTTP/2 503\r\n\r\n"};
+      };
+  response = server.HandleSearchPayload(
+      {{"query", "RocksDB write stalls"}, {"limit", 1}});
+  Expect(response.at("results").size() == 1 &&
+             response.at("results")[0].at("domain") == "github.com",
+         "search must resolve and validate opaque provider destinations");
+  std::cout << "ok: free-search-recovery-cache-and-provider-status\n";
+}
+
 void TestSearchRelevanceFiltering() {
   naim::browsing::BrowsingPolicy policy;
   const std::string rss_xml =
@@ -915,6 +1050,8 @@ void TestWebGatewayReviewRemovesUnverifiedStructuredSources() {
 }  // namespace
 
 int browsing_server_tests() {
+  TestLargeSearchHtmlDoesNotExhaustStack();
+  TestFreeSearchRecoveryAndCache();
   TestPolicyParsing();
   TestSafeUrlValidation();
   TestSearchParsing();

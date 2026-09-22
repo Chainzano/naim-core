@@ -199,7 +199,11 @@ nlohmann::json InteractionRequestContractSupport::BuildInteractionContractMetada
       metadata["response_profiles"][name] = {
           {"response_features", ResponseFeatures(selected)},
           {"response_protocol", profile.response_protocol},
-          {"max_prompt_tokens", profile.max_prompt_tokens}};
+          {"max_prompt_tokens", profile.max_prompt_tokens},
+          {"knowledge_context_token_budget",
+           profile.knowledge_context_token_budget
+               ? nlohmann::json(*profile.knowledge_context_token_budget)
+               : nlohmann::json(nullptr)}};
     }
   }
   if (session_id.has_value()) {

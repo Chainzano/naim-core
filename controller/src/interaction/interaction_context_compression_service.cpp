@@ -1,4 +1,5 @@
 #include "interaction/interaction_context_compression_service.h"
+#include "interaction/interaction_knowledge_context.h"
 
 #include <algorithm>
 #include <set>
@@ -138,28 +139,6 @@ json BuildCompressedDialogMessages(
   return compressed_messages;
 }
 
-std::string BuildKnowledgeInstruction(const json& context_payload) {
-  const auto context = context_payload.value("context", json::array());
-  if (!context.is_array() || context.empty()) {
-    return {};
-  }
-  std::string instruction =
-      "Knowledge Base context: use the following canonical knowledge snippets when "
-      "they are relevant. Preserve provenance and do not invent facts outside this context.";
-  int index = 1;
-  for (const auto& item : context) {
-    if (!item.is_object()) {
-      continue;
-    }
-    instruction += "\n\n[" + std::to_string(index) + "] ";
-    instruction += item.value("title", item.value("knowledge_id", std::string("knowledge")));
-    instruction += "\nknowledge_id: " + item.value("knowledge_id", std::string{});
-    instruction += "\nblock_id: " + item.value("block_id", std::string{});
-    instruction += "\ntext: " + item.value("text", std::string{});
-    ++index;
-  }
-  return instruction;
-}
 
 json EnsureObject(const json& value) {
   return value.is_object() ? value : json::object();
@@ -356,7 +335,9 @@ void InteractionContextCompressionService::Apply(
     knowledge_context["context"] = std::move(trimmed_entries);
     request_context->payload[kKnowledgeContextPayloadKey] = knowledge_context;
     request_context->payload[kKnowledgeSystemInstructionPayloadKey] =
-        BuildKnowledgeInstruction(knowledge_context);
+        BuildKnowledgeInstruction(
+            knowledge_context,
+            KnowledgeInstructionBudget(resolution.desired_state));
     knowledge_bytes_after = JsonString(knowledge_context).size();
     knowledge_compressed = knowledge_entries_after < knowledge_entries_before ||
                            knowledge_bytes_after < knowledge_bytes_before;

@@ -45,6 +45,14 @@ namespace naim::browsing {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+thread_local auto fetch_deadline = Clock::time_point::max();
+struct FetchDeadlineScope {
+  Clock::time_point previous = fetch_deadline;
+  explicit FetchDeadlineScope(Clock::time_point deadline) {
+    fetch_deadline = deadline;
+  }
+  ~FetchDeadlineScope() { fetch_deadline = previous; }
+};
 
 constexpr int kViewWidth = 1365;
 constexpr int kViewHeight = 900;
@@ -84,6 +92,8 @@ Result InvokeOnUiThread(Callback&& callback) {
       promise->set_exception(std::current_exception());
     }
   });
+  if (future.wait_until(fetch_deadline) != std::future_status::ready)
+    throw std::runtime_error("CEF search deadline exceeded");
   return future.get();
 }
 
@@ -99,6 +109,8 @@ void InvokeOnUiThreadAndWait(Callback&& callback) {
       promise->set_exception(std::current_exception());
     }
   });
+  if (future.wait_until(fetch_deadline) != std::future_status::ready)
+    throw std::runtime_error("CEF search deadline exceeded");
   future.get();
 }
 
@@ -129,7 +141,9 @@ std::string AwaitFrameText(
       frame->GetText(new PromiseStringVisitor(promise));
     }
   });
-  if (future.wait_for(kFrameDataTimeout) != std::future_status::ready) {
+  if (future.wait_until(
+          std::min(fetch_deadline, Clock::now() + kFrameDataTimeout)) !=
+      std::future_status::ready) {
     return {};
   }
   return future.get();
@@ -325,31 +339,29 @@ class SessionClient final : public CefClient,
       : session_root_(std::move(session_root)) {}
 
   bool CreateBrowser(const std::string& initial_url, std::string* error_message) {
-    const bool created = InvokeOnUiThread<bool>([this, initial_url]() {
-      CefWindowInfo window_info;
-      window_info.SetAsWindowless(0);
+    const bool created = InvokeOnUiThread<bool>(
+        [this, keep_alive = CefRefPtr<SessionClient>(this), initial_url]() {
+          CefWindowInfo window_info;
+          window_info.SetAsWindowless(0);
 
-      CefBrowserSettings browser_settings;
-      browser_settings.windowless_frame_rate = 30;
+          CefBrowserSettings browser_settings;
+          browser_settings.windowless_frame_rate = 30;
 
-      CefRequestContextSettings context_settings;
-      request_context_ = CefRequestContext::CreateContext(context_settings, nullptr);
-      if (!request_context_) {
-        return false;
-      }
+          CefRequestContextSettings context_settings;
+          request_context_ =
+              CefRequestContext::CreateContext(context_settings, nullptr);
+          if (!request_context_) {
+            return false;
+          }
 
-      browser_ = CefBrowserHost::CreateBrowserSync(
-          window_info,
-          this,
-          initial_url,
-          browser_settings,
-          nullptr,
-          request_context_);
-      if (browser_) {
-        browser_->GetHost()->WasResized();
-      }
-      return browser_ != nullptr;
-    });
+          browser_ = CefBrowserHost::CreateBrowserSync(
+              window_info, this, initial_url, browser_settings, nullptr,
+              request_context_);
+          if (browser_) {
+            browser_->GetHost()->WasResized();
+          }
+          return browser_ != nullptr;
+        });
     if (!created) {
       if (error_message != nullptr) {
         *error_message = "failed to create CEF browser instance";
@@ -357,6 +369,14 @@ class SessionClient final : public CefClient,
       return false;
     }
     return WaitForPageReady(error_message);
+  }
+
+  void RunJavascriptProbe() {
+    InvokeOnUiThreadAndWait(
+        [this, keep_alive = CefRefPtr<SessionClient>(this)] {
+          browser_->GetMainFrame()->ExecuteJavaScript(
+              "document.body.textContent='NAIM_CEF_JS_OK';", "about:blank", 1);
+        });
   }
 
   bool Navigate(const std::string& url, std::string* error_message) {
@@ -367,14 +387,15 @@ class SessionClient final : public CefClient,
       last_error_message_.clear();
       last_load_change_ = Clock::now();
     }
-    const bool posted = InvokeOnUiThread<bool>([this, url]() {
-      if (!browser_) {
-        return false;
-      }
-      browser_->GetMainFrame()->LoadURL(url);
-      browser_->GetHost()->WasResized();
-      return true;
-    });
+    const bool posted = InvokeOnUiThread<bool>(
+        [this, keep_alive = CefRefPtr<SessionClient>(this), url]() {
+          if (!browser_) {
+            return false;
+          }
+          browser_->GetMainFrame()->LoadURL(url);
+          browser_->GetHost()->WasResized();
+          return true;
+        });
     if (!posted) {
       if (error_message != nullptr) {
         *error_message = "CEF browser session is not available";
@@ -385,18 +406,20 @@ class SessionClient final : public CefClient,
   }
 
   bool HasBrowser() const {
-    return InvokeOnUiThread<bool>([this]() {
-      return browser_ != nullptr;
-    });
+    return InvokeOnUiThread<bool>(
+        [this, keep_alive = CefRefPtr<SessionClient>(
+                   const_cast<SessionClient *>(this))]() {
+          return browser_ != nullptr;
+        });
   }
 
   std::optional<SessionSnapshot> Snapshot(
       bool include_html,
       bool capture_screenshot,
       std::string* error_message) const {
-    CefRefPtr<CefBrowser> browser = InvokeOnUiThread<CefRefPtr<CefBrowser>>([this]() {
-      return browser_;
-    });
+    CefRefPtr<CefBrowser> browser = InvokeOnUiThread<CefRefPtr<CefBrowser>>(
+        [this, keep_alive = CefRefPtr<SessionClient>(
+                   const_cast<SessionClient *>(this))]() { return browser_; });
     if (!browser) {
       if (error_message != nullptr) {
         *error_message = "CEF browser session is not available";
@@ -458,7 +481,8 @@ class SessionClient final : public CefClient,
   }
 
   void Close() {
-    InvokeOnUiThreadAndWait([this]() {
+    PostUiTask([this, keep_alive = CefRefPtr<SessionClient>(
+                          const_cast<SessionClient *>(this))]() {
       if (browser_) {
         browser_->GetHost()->CloseBrowser(true);
       }
@@ -648,9 +672,14 @@ class SessionClient final : public CefClient,
 
  private:
   bool WaitForPageReady(std::string* error_message) const {
-    const auto deadline = Clock::now() + kLoadTimeout;
+    const auto deadline = std::min(fetch_deadline, Clock::now() + kLoadTimeout);
     std::unique_lock<std::mutex> lock(mutex_);
     while (true) {
+      if (Clock::now() >= deadline) {
+        if (error_message)
+          *error_message = "CEF search deadline exceeded";
+        return false;
+      }
       if (load_failed_) {
         if (error_message != nullptr) {
           *error_message =
@@ -725,6 +754,38 @@ class CefBrowserBackend::Impl {
 #endif
   }
 
+  bool VerifyJavascript(std::string *error_message) const {
+#if NAIM_WITH_CEF
+    FetchDeadlineScope scope(Clock::now() + std::chrono::seconds(30));
+    CefRefPtr<SessionClient> client =
+        new SessionClient(state_root_ / "smoke-test");
+    bool verified = false;
+    try {
+      if (client->CreateBrowser("about:blank", error_message)) {
+        client->RunJavascriptProbe();
+        while (Clock::now() < fetch_deadline) {
+          const auto snapshot = client->Snapshot(false, false, error_message);
+          if (snapshot && snapshot->visible_text.find("NAIM_CEF_JS_OK") !=
+                              std::string::npos) {
+            verified = true;
+            break;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+      }
+    } catch (const std::exception &error) {
+      if (error_message)
+        *error_message = error.what();
+    }
+    client->Close();
+    return verified;
+#else
+    if (error_message)
+      *error_message = "CEF is not compiled";
+    return false;
+#endif
+  }
+
   std::optional<CefRenderedDocument> FetchPage(
       const std::string& url,
       const std::filesystem::path& worker_root,
@@ -738,10 +799,14 @@ class CefBrowserBackend::Impl {
       return std::nullopt;
     }
     CefRefPtr<SessionClient> client = new SessionClient(worker_root);
-    if (!client->CreateBrowser(url, error_message)) {
-      return std::nullopt;
+    std::optional<SessionSnapshot> snapshot;
+    try {
+      if (client->CreateBrowser(url, error_message))
+        snapshot = client->Snapshot(include_html_source, false, error_message);
+    } catch (const std::exception &error) {
+      if (error_message)
+        *error_message = error.what();
     }
-    auto snapshot = client->Snapshot(include_html_source, false, error_message);
     client->Close();
     if (!snapshot.has_value()) {
       return std::nullopt;
@@ -929,11 +994,19 @@ bool CefBrowserBackend::IsAvailable() const {
   return impl_->IsAvailable();
 }
 
+bool CefBrowserBackend::VerifyJavascript(std::string *error_message) const {
+  return impl_->VerifyJavascript(error_message);
+}
+
 std::optional<CefRenderedDocument> CefBrowserBackend::FetchPage(
-    const std::string& url,
-    const std::filesystem::path& worker_root,
-    std::string* error_message,
-    bool include_html_source) const {
+    const std::string &url, const std::filesystem::path &worker_root,
+    std::string *error_message, bool include_html_source,
+    std::chrono::steady_clock::time_point deadline) const {
+#if NAIM_WITH_CEF
+  FetchDeadlineScope scope(deadline);
+#else
+  (void)deadline;
+#endif
   return impl_->FetchPage(url, worker_root, error_message, include_html_source);
 }
 

@@ -1,7 +1,8 @@
-#include "interaction/interaction_request_payload_support.h"
 #include "interaction/interaction_http_service.h"
-#include "interaction/interaction_public_response.h"
 #include "interaction/interaction_completion_policy_support.h"
+#include "interaction/interaction_knowledge_context.h"
+#include "interaction/interaction_public_response.h"
+#include "interaction/interaction_request_payload_support.h"
 
 #include <chrono>
 #include <utility>
@@ -50,28 +51,6 @@ std::string LatestUserQuery(const nlohmann::json& payload) {
   return {};
 }
 
-std::string BuildKnowledgeInstruction(const nlohmann::json& context_payload) {
-  const auto context = context_payload.value("context", nlohmann::json::array());
-  if (!context.is_array() || context.empty()) {
-    return {};
-  }
-  std::string instruction =
-      "Knowledge Base context: use the following canonical knowledge snippets when "
-      "they are relevant. Preserve provenance and do not invent facts outside this context.";
-  int index = 1;
-  for (const auto& item : context) {
-    if (!item.is_object()) {
-      continue;
-    }
-    instruction += "\n\n[" + std::to_string(index) + "] ";
-    instruction += item.value("title", item.value("knowledge_id", std::string("knowledge")));
-    instruction += "\nknowledge_id: " + item.value("knowledge_id", std::string{});
-    instruction += "\nblock_id: " + item.value("block_id", std::string{});
-    instruction += "\ntext: " + item.value("text", std::string{});
-    ++index;
-  }
-  return instruction;
-}
 
 std::map<std::string, std::string> BuildCompressionHeaders(
     const naim::controller::InteractionSessionResult& result) {
@@ -159,7 +138,8 @@ InteractionHttpService::ResolveRequestKnowledge(
       {"plane_id", resolution.desired_state.plane_name},
       {"query", LatestUserQuery(request_context->payload)},
       {"request_id", request_context->request_id},
-      {"token_budget", knowledge.context_policy.token_budget},
+      {"token_budget",
+       naim::controller::KnowledgeContextBudget(resolution.desired_state)},
       {"include_graph", knowledge.context_policy.include_graph},
       {"max_graph_depth", knowledge.context_policy.max_graph_depth},
       {"selected_knowledge_ids", knowledge.selected_knowledge_ids},
@@ -202,7 +182,9 @@ InteractionHttpService::ResolveRequestKnowledge(
     return std::nullopt;
   }
   request_context->payload[kKnowledgeContextPayloadKey] = parsed;
-  const std::string instruction = BuildKnowledgeInstruction(parsed);
+  const std::string instruction = naim::controller::BuildKnowledgeInstruction(
+      parsed,
+      naim::controller::KnowledgeInstructionBudget(resolution.desired_state));
   if (!instruction.empty()) {
     request_context->payload[kKnowledgeSystemInstructionPayloadKey] = instruction;
   }

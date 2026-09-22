@@ -73,6 +73,7 @@ copy_build_artifact() {
   fi
 }
 
+cmake -S "${repo_root}" -B "${build_dir}" -DNAIM_ENABLE_CEF_BROWSING=ON
 cmake --build "${build_dir}" --target naim-webgatewayd -j "${jobs}"
 
 mkdir -p "${repo_root}/var"
@@ -86,6 +87,8 @@ copy_build_artifact \
   "${build_dir}/naim-webgatewayd" \
   "${stage_root}/${artifact_root}/naim-webgatewayd"
 
+"${script_dir}/stage-cef-runtime.sh" "${build_dir}" "${stage_root}/${artifact_root}"
+
 "${docker_cmd[@]}" build \
   -f "${stage_root}/runtime/browsing/Dockerfile" \
   --build-arg "NAIM_ARTIFACT_OS=${runtime_target_os}" \
@@ -93,6 +96,8 @@ copy_build_artifact \
   --build-arg "BASE_IMAGE=${base_image}" \
   -t "${image_tag}" \
   "${stage_root}"
+
+"${script_dir}/verify-webgateway-runtime.sh" "${image_tag}" "${docker_cmd[@]}"
 
 echo "webgateway-runtime-ready"
 echo "  build_dir=${build_dir}"

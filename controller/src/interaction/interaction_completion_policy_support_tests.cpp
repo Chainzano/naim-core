@@ -1,3 +1,4 @@
+#include "interaction/interaction_knowledge_context.h"
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -343,6 +344,7 @@ void TestIndependentInteractionProfiles() {
   assistant.completion_policy->max_elapsed_time_ms = 300000;
   auto background = assistant;
   background.response_protocol = "default";
+  background.knowledge_context_token_budget = 4096;
   background.thinking_enabled = false;
   background.reasoning_summaries_enabled = false;
   background.completion_policy->max_tokens = 3072;
@@ -361,11 +363,21 @@ void TestIndependentInteractionProfiles() {
   Expect(persisted && persisted->profiles.size() == 2 &&
              persisted->profiles.at("assistant").max_prompt_tokens == 32768,
          "SQLite reload preserves profile budgets");
+  Expect(
+      persisted->profiles.at("background").knowledge_context_token_budget ==
+              4096 &&
+          !persisted->profiles.at("assistant").knowledge_context_token_budget,
+      "SQLite reload preserves the background-only Knowledge budget");
   auto a = original, b = original;
   Expect(
       !SelectInteractionProfile(a, {{"interaction_profile", "assistant"}}) &&
           !SelectInteractionProfile(b, {{"interaction_profile", "background"}}),
       "configured profiles must resolve");
+  Expect(
+      naim::controller::KnowledgeContextBudget(b.desired_state) == 4096 &&
+          naim::controller::KnowledgeInstructionBudget(a.desired_state) ==
+              std::numeric_limits<std::size_t>::max(),
+      "background Knowledge is capped without changing the assistant profile");
   Expect(InteractionThinkingEnabled(a.desired_state) &&
              !InteractionThinkingEnabled(b.desired_state) &&
              !original.desired_state.interaction->thinking_enabled,

@@ -55,7 +55,7 @@ class NaimCefApp final : public CefApp, public CefBrowserProcessHandler {
         "disable-features",
         "AutofillServerCommunication,CertificateTransparencyComponentUpdater,OptimizationHints,MediaRouter");
     if (process_type.empty()) {
-      command_line->AppendSwitch("headless");
+      AppendSwitchValue(command_line, "ozone-platform", "headless");
     }
   }
 

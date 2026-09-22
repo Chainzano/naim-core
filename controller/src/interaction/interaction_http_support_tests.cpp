@@ -1,3 +1,4 @@
+#include "interaction/interaction_knowledge_context.h"
 #include <algorithm>
 #include <atomic>
 #include <filesystem>
@@ -22,6 +23,40 @@ void Expect(bool condition, const std::string& message) {
   if (!condition) {
     throw std::runtime_error(message);
   }
+}
+
+void TestKnowledgeContextBudget() {
+  const nlohmann::json record = {{"title", "Source"},
+                                 {"knowledge_id", "source-1"},
+                                 {"block_id", "block-1"},
+                                 {"text", std::string(30000, 'x') + "текст"}};
+  const nlohmann::json payload = {
+      {"context", nlohmann::json::array({record, record})}};
+  const auto instruction =
+      naim::controller::BuildKnowledgeInstruction(payload, 4096);
+  Expect(instruction.size() <= 4096,
+         "first oversized Knowledge record must fit budget");
+  Expect(instruction.find("knowledge_id: source-1") != std::string::npos,
+         "bounded Knowledge must retain source identity");
+  Expect(instruction.find("omitted") != std::string::npos,
+         "omitted context must be explicit");
+  Expect(payload.at("context").at(0) == record,
+         "original Knowledge must remain unchanged");
+  auto unicode = record;
+  unicode["text"] = std::string{};
+  for (int i = 0; i < 2000; ++i)
+    unicode["text"].get_ref<std::string &>() += "я";
+  const auto bounded = naim::controller::BuildKnowledgeInstruction(
+      {{"context", nlohmann::json::array({unicode})}}, 513);
+  Expect(!nlohmann::json::parse(nlohmann::json(bounded).dump()).is_discarded(),
+         "bounded Knowledge must preserve UTF-8");
+  auto huge_header = record;
+  huge_header["title"] = std::string(8000, 'h');
+  Expect(naim::controller::BuildKnowledgeInstruction(
+             {{"context", nlohmann::json::array({huge_header})}}, 256)
+                 .size() <= 256,
+         "source headers must count toward budget");
+  std::cout << "ok: knowledge-context-budget\n";
 }
 
 void TestInteractionSupportMatchesRuntimeOnlyPlaneObservation() {
@@ -500,6 +535,7 @@ void TestHostdStreamArrivesBeforeCompletion(bool sequence_gap = false) {
 }  // namespace
 
 int interaction_http_support_tests() {
+  TestKnowledgeContextBudget();
   TestHostdStreamArrivesBeforeCompletion();
   TestHostdStreamArrivesBeforeCompletion(true);
   TestInteractionSupportMatchesRuntimeOnlyPlaneObservation();
