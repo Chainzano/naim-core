@@ -44,14 +44,18 @@ int interaction_public_response_tests() {
           send("delta",
                {{"reasoning_content", "PRIVATE"}, {"delta", "PRIVATE"}});
           send("delta", {{"tool_calls",
+                          Json::array({{{"index", 0}, {"function", nullptr}}})}});
+          send("delta", {{"tool_calls",
                           Json::array({{{"index", 0},
-                                        {"function", {{"name", name}}}}})}});
+                                        {"function", {{"name", name},
+                                                      {"arguments", nullptr}}}}})}});
           for (std::size_t i = 0; i < args.size(); ++i) {
             send("delta",
                  {{"tool_calls",
                    Json::array(
                        {{{"index", 0},
-                         {"function", {{"arguments", args.substr(i, 1)}}}}})}});
+                         {"function", {{"name", nullptr},
+                                       {"arguments", args.substr(i, 1)}}}}})}});
             if (!partial.empty() && i + 1 < args.size())
               early = true;
           }
@@ -117,8 +121,17 @@ int interaction_public_response_tests() {
         "duplicate text accepted");
   Check(exercise(R"({"text":"valid","result":{"unexpected":1}})", "tool_calls",
                  false)
-                .completion_status == "failed",
-        "invalid result accepted");
+                .stop_reason == "response_schema_invalid",
+        "schema violations need a typed failure without private output");
+  const auto incomplete = ExecutePublicResponseWithRunner(
+      resolution, context, policy,
+      [](const Json &, int, const auto &) -> StreamedInteractionSegmentResult {
+        throw std::runtime_error(
+            "upstream interaction stream ended without completion event");
+      },
+      [](const auto &, const Json &) { return true; });
+  Check(incomplete.stop_reason == "response_upstream_incomplete",
+        "an incomplete upstream stream must not look like a schema failure");
   bool disconnected = false;
   try {
     disconnected =

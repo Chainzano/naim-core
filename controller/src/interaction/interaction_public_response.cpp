@@ -9,6 +9,7 @@
 #include <memory>
 #include <nlohmann/json-schema.hpp>
 #include <set>
+#include <string_view>
 
 namespace naim::controller {
 namespace {
@@ -49,7 +50,13 @@ Json ProgressSchema(bool explanations, bool summaries) {
 void Validate(const Json &schema, const Json &value) {
   nlohmann::json_schema::json_validator validator;
   validator.set_root_schema(schema);
-  validator.validate(value);
+  try {
+    validator.validate(value);
+  } catch (const std::exception &) {
+    // Validator messages can contain model output. Keep failures typed without
+    // copying private content into diagnostics.
+    throw ResponseError("response_schema_invalid");
+  }
 }
 // Boost.JSON decodes fragments and escape sequences. Only the typed top-level
 // text field of finish_response is public. Other strings and tools cannot enter
@@ -348,8 +355,20 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                 if (call.value("index", 0) != 0)
                   throw ResponseError("parallel_response_tools");
                 const auto function = call.value("function", Json::object());
-                tool_name += function.value("name", std::string{});
-                arguments += function.value("arguments", std::string{});
+                if (function.is_null())
+                  continue;
+                if (!function.is_object())
+                  throw ResponseError("response_tool_contract");
+                const auto append = [&](const char *key, std::string &target) {
+                  const auto field = function.find(key);
+                  if (field == function.end() || field->is_null())
+                    return;
+                  if (!field->is_string())
+                    throw ResponseError("response_tool_contract");
+                  target += field->get<std::string>();
+                };
+                append("name", tool_name);
+                append("arguments", arguments);
                 if (arguments.size() > kArgumentLimit || tool_name.size() > 128)
                   throw ResponseError("response_limit");
                 parse_args(true);
@@ -377,7 +396,9 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       const auto raw = call.at("function").at("arguments").get<std::string>();
       if (raw.size() > kArgumentLimit)
         throw ResponseError("response_limit");
-      const auto args = Json::parse(raw);
+      const auto args = Json::parse(raw, nullptr, false);
+      if (args.is_discarded())
+        throw ResponseError("response_json_invalid");
       if (require_action && name != "report_progress")
         throw ResponseError("response_action_explanation_required");
       if (name == "finish_response") {
@@ -459,7 +480,18 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
     result.stop_reason = upstream ? upstream->code()
                          : dynamic_cast<const ResponseError*>(&error)
                              ? error.what()
+                         : dynamic_cast<const Json::exception*>(&error)
+                             ? "response_tool_contract"
                              : "public_response_failed";
+    if (std::string_view(error.what()) ==
+        "upstream interaction stream ended without completion event")
+      result.stop_reason = "response_upstream_incomplete";
+    else if (std::string_view(error.what()) ==
+             "upstream interaction response ended before headers")
+      result.stop_reason = "response_upstream_unavailable";
+    else if (std::string_view(error.what()) ==
+             "timed out waiting for hostd runtime stream")
+      result.stop_reason = "response_upstream_timeout";
     result.public_response = {{"protocol", "public-v1"},
                               {"request_id", context.request_id},
                               {"completion_status", "failed"},
