@@ -213,11 +213,20 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
         desired_state.interaction->max_prompt_tokens > 0 &&
         desired_state.interaction->completion_policy) {
       const auto& limits = *desired_state.interaction->completion_policy;
-      current.policy.max_tokens =
-          std::min(current.policy.max_tokens, limits.max_tokens);
+      // Named profiles define their segment budget. The legacy 2048-token
+      // ceiling must not truncate a profile that explicitly enables thinking.
+      const auto requested_tokens =
+          JsonPositiveInt(payload, "max_completion_tokens")
+              .value_or(JsonPositiveInt(payload, "max_tokens")
+                            .value_or(limits.max_tokens));
       current.policy.max_total_completion_tokens =
-          std::min(current.policy.max_total_completion_tokens,
-                   limits.max_total_completion_tokens);
+          std::min({current.policy.max_total_completion_tokens,
+                    limits.max_total_completion_tokens,
+                    JsonPositiveInt(payload, "max_total_completion_tokens")
+                        .value_or(limits.max_total_completion_tokens)});
+      current.policy.max_tokens =
+          std::min({requested_tokens, limits.max_tokens,
+                    current.policy.max_total_completion_tokens});
       current.policy.max_continuations =
           std::min(current.policy.max_continuations, limits.max_continuations);
       current.policy.max_elapsed_time_ms = std::min(

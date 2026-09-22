@@ -377,11 +377,24 @@ void TestIndependentInteractionProfiles() {
        {"max_continuations", 100},
        {"max_elapsed_time_ms", 900000},
        {"chat_template_kwargs", {{"enable_thinking", false}}}});
-  Expect(policy.policy.thinking_enabled && policy.policy.max_tokens <= 8192 &&
+  Expect(policy.policy.thinking_enabled && policy.policy.max_tokens == 8192 &&
              policy.policy.max_total_completion_tokens <= 16384 &&
              policy.policy.max_continuations <= 8 &&
              policy.policy.max_elapsed_time_ms <= 300000,
          "client overrides and thinking cannot expand profile limits");
+  const auto reduced = InteractionCompletionPolicySupport{}.ResolvePolicy(
+      a.desired_state, {{"max_total_completion_tokens", 1000}});
+  Expect(reduced.policy.max_tokens == 1000 &&
+             reduced.policy.max_total_completion_tokens == 1000,
+         "a smaller request total reduces the entire segment budget");
+  auto machine = b.desired_state;
+  const auto machine_policy =
+      InteractionCompletionPolicySupport{}.ResolvePolicy(
+          machine, {{"max_tokens", 3072},
+                    {"response_format", {{"type", "json_object"}}}});
+  Expect(machine_policy.policy.max_tokens == 3072 &&
+             machine_policy.policy.max_continuations == 0,
+         "background profile permits its configured atomic JSON budget");
   auto resumed = original;
   const auto revision = a.status_payload.at("interaction_profile_revision");
   Expect(!SelectInteractionProfile(
