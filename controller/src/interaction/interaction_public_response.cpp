@@ -21,18 +21,23 @@ struct ResponseError : std::runtime_error {
 };
 constexpr std::size_t kArgumentLimit = 256 * 1024;
 constexpr std::size_t kTextLimit = 96000;
+constexpr const char *kPublicUpdateKey = "_naim_public_update";
+Json ProgressSchema(bool explanations, bool summaries);
 Json Function(const std::string &name, const Json &schema) {
   return {{"type", "function"},
           {"function", {{"name", name}, {"parameters", schema}}}};
 }
-Json FinishSchema(const Json &result_schema) {
-  return {
+Json FinishSchema(const Json &result_schema, bool summaries = false) {
+  Json schema = {
       {"type", "object"},
       {"additionalProperties", false},
       {"required", {"text", "result"}},
       {"properties",
        {{"text", {{"type", "string"}, {"minLength", 1}, {"maxLength", 24000}}},
         {"result", result_schema}}}};
+  if (summaries)
+    schema["properties"][kPublicUpdateKey] = ProgressSchema(false, true);
+  return schema;
 }
 Json ProgressSchema(bool explanations, bool summaries) {
   Json kinds = Json::array();
@@ -47,6 +52,16 @@ Json ProgressSchema(bool explanations, bool summaries) {
            {{"kind", {{"type", "string"}, {"enum", kinds}}},
             {"summary",
              {{"type", "string"}, {"minLength", 1}, {"maxLength", 240}}}}}};
+}
+Json ApplicationToolWithUpdate(Json tool, bool require_action) {
+  auto &parameters = tool["function"]["parameters"];
+  if (!parameters.is_object() || parameters.value("type", "") != "object" ||
+      parameters.value("properties", Json::object()).contains(kPublicUpdateKey))
+    throw ResponseError("response_tool_contract");
+  parameters["properties"][kPublicUpdateKey] = ProgressSchema(true, false);
+  if (require_action)
+    parameters["required"].push_back(kPublicUpdateKey);
+  return tool;
 }
 void Validate(const Json &schema, const Json &value) {
   nlohmann::json_schema::json_validator validator;
@@ -67,16 +82,24 @@ struct TextHandler {
   static constexpr std::size_t max_string_size = kArgumentLimit,
                                max_key_size = 256;
   int depth = 0;
-  std::string key, pending_key, text;
-  std::set<std::string> root_keys;
+  std::string key, nested_key, pending_key, text, update_kind, update_summary;
+  std::set<std::string> root_keys, update_keys;
   std::function<void(const std::string &)> emit;
+  std::function<void(const Json &)> emit_update;
   bool on_document_begin(boost::system::error_code &) { return true; }
   bool on_document_end(boost::system::error_code &) { return true; }
   bool on_object_begin(boost::system::error_code &) {
     ++depth;
+    if (depth == 2 && key == kPublicUpdateKey) {
+      update_kind.clear();
+      update_summary.clear();
+      update_keys.clear();
+    }
     return depth <= 32;
   }
   bool on_object_end(std::size_t, boost::system::error_code &) {
+    if (depth == 2 && key == kPublicUpdateKey && emit_update)
+      emit_update({{"kind", update_kind}, {"summary", update_summary}});
     --depth;
     return true;
   }
@@ -100,6 +123,10 @@ struct TextHandler {
       key = pending_key;
       if (!root_keys.insert(key).second)
         return false;
+    } else if (depth == 2 && key == kPublicUpdateKey) {
+      nested_key = pending_key;
+      if (!update_keys.insert(nested_key).second)
+        return false;
     }
     pending_key.clear();
     return true;
@@ -112,6 +139,11 @@ struct TextHandler {
       text.append(part.data(), part.size());
       if (!part.empty())
         emit(std::string(part.data(), part.size()));
+    } else if (depth == 2 && key == kPublicUpdateKey) {
+      if (nested_key == "kind")
+        update_kind.append(part.data(), part.size());
+      else if (nested_key == "summary")
+        update_summary.append(part.data(), part.size());
     }
     return true;
   }
@@ -183,6 +215,15 @@ PreparePublicResponse(const PlaneInteractionResolution &r,
         return InteractionValidationError{
             "reserved_response_tool",
             "Public response tools are owned by the plane"};
+      const auto &parameters = tool.at("function").at("parameters");
+      if (!parameters.is_object() || parameters.value("type", "") != "object" ||
+          (parameters.contains("properties") &&
+           !parameters.at("properties").is_object()) ||
+          (parameters.contains("required") &&
+           !parameters.at("required").is_array()) ||
+          parameters.value("properties", Json::object())
+              .contains(kPublicUpdateKey))
+        throw std::invalid_argument("application tool schema");
     }
     if (c->payload.contains("response_format"))
       return InteractionValidationError{
@@ -214,9 +255,14 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                           : context.conversation_session_id;
   Json continuation = Json::array();
   auto payload = context.payload;
+  const auto features = ResponseFeatures(resolution);
+  const bool streaming = features.at("response_streaming").at("effective");
+  const bool explanations = features.at("action_explanations").at("effective");
+  const bool summaries = features.at("reasoning_summaries").at("effective");
   auto schema = FinishSchema(
       payload.value("application_result_schema",
-                    Json{{"type", "object"}, {"maxProperties", 0}}));
+                    Json{{"type", "object"}, {"maxProperties", 0}}),
+      summaries);
   const auto language =
       ControllerLanguageSupport::ResolveInteractionPreferredLanguage(
           resolution.desired_state, payload);
@@ -227,17 +273,10 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
   }
   payload.erase("application_result_schema");
   auto tools = payload.value("tools", Json::array());
-  tools.push_back(Function("finish_response", schema));
-  const auto features = ResponseFeatures(resolution);
-  const bool streaming = features.at("response_streaming").at("effective");
-  const bool explanations = features.at("action_explanations").at("effective");
-  const bool summaries = features.at("reasoning_summaries").at("effective");
   const auto progress_schema = ProgressSchema(explanations, summaries);
-  if (explanations || summaries)
-    tools.push_back(Function("report_progress", progress_schema));
+  tools.push_back(Function("finish_response", schema));
   Json public_updates = Json::array();
   payload["tools"] = tools;
-  payload["parallel_tool_calls"] = explanations || summaries;
   // Every public-v1 turn must use a schema-checked response or application
   // tool.
   payload["tool_choice"] = "required";
@@ -265,6 +304,11 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
   const bool action_explanation_needed =
       explanations && !progress_reported &&
       !context.payload.value("tools", Json::array()).empty();
+  if (explanations)
+    for (std::size_t index = 0; index + 1 < tools.size(); ++index)
+      tools[index] =
+          ApplicationToolWithUpdate(tools[index], action_explanation_needed);
+  payload["tools"] = tools;
   bool force_progress_next = false;
   bool fallback_used = false;
   std::uint64_t seq = 0;
@@ -333,30 +377,61 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       const bool require_action = force_progress_next;
       const auto round_progress_schema =
           require_action ? ProgressSchema(true, false) : progress_schema;
-      if (explanations || summaries)
-        payload["tools"].back() = Function("report_progress", round_progress_schema);
+      if (!require_action && payload["tools"].back()["function"].value(
+                                 "name", "") == "report_progress")
+        payload["tools"].erase(payload["tools"].end() - 1);
+      if (progress_reported)
+        for (std::size_t index = 0; index + 1 < payload["tools"].size();
+             ++index) {
+          auto &parameters = payload["tools"][index]["function"]["parameters"];
+          if (!parameters.contains("required"))
+            continue;
+          auto &required = parameters["required"];
+          if (required.is_array())
+            required.erase(
+                std::remove(required.begin(), required.end(), kPublicUpdateKey),
+                required.end());
+        }
+      if (require_action)
+        payload["tools"].push_back(
+            Function("report_progress", round_progress_schema));
       payload["tool_choice"] =
           require_action
               ? Json{{"type", "function"},
                      {"function", {{"name", "report_progress"}}}}
               : Json("required");
-      payload["parallel_tool_calls"] =
-          !require_action && (explanations || summaries);
+      payload["parallel_tool_calls"] = false;
       payload["max_tokens"] = std::min(policy.policy.max_tokens, remaining);
       payload["max_elapsed_time_ms"] =
           policy.policy.max_elapsed_time_ms - elapsed;
       std::array<std::string, 2> streamed_names, streamed_arguments;
+      boost::json::parse_options options;
+      options.max_depth = 32;
+      boost::json::basic_parser<TextHandler> app_parser(options);
+      std::size_t app_parsed_bytes = 0;
+      bool embedded_update_published = false;
+      app_parser.handler().emit = [](const std::string &) {};
+      if (explanations)
+        app_parser.handler().emit_update = [&](const Json &update) {
+          Validate(ProgressSchema(true, false), update);
+          publish_progress(update);
+          embedded_update_published = true;
+        };
       bool saw_tool_delta = false;
       bool saw_second_call = false;
       bool paired_progress_published = false;
       int finish_index = -1;
-      boost::json::parse_options options;
-      options.max_depth = 32;
       boost::json::basic_parser<TextHandler> parser(options);
       parser.handler().emit = [&](const std::string &text) {
         if (streaming)
           emit("response.delta", {{"source", "assistant"}, {"delta", text}});
       };
+      if (summaries)
+        parser.handler().emit_update = [&](const Json &update) {
+          Validate(ProgressSchema(false, true), update);
+          publish_progress(update);
+          embedded_update_published = true;
+        };
       std::size_t parsed_bytes = 0;
       auto parse_finish = [&](bool more) {
         if (finish_index < 0 ||
@@ -428,6 +503,15 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                     streamed_names.at(index).size() > 128)
                   throw ResponseError("response_limit");
                 maybe_publish_paired_progress();
+                if (index == 0 && application_tool_allowed(streamed_names[0])) {
+                  const auto &arguments = streamed_arguments[0];
+                  boost::system::error_code ec;
+                  app_parsed_bytes += app_parser.write_some(
+                      true, arguments.data() + app_parsed_bytes,
+                      arguments.size() - app_parsed_bytes, ec);
+                  if (ec)
+                    throw ResponseError("response_json_invalid");
+                }
                 if (streamed_names.at(index) == "finish_response")
                   finish_index = index;
                 parse_finish(true);
@@ -493,6 +577,18 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
           // An invalid first explanation may be retried before an app action.
         }
       }
+      if (args[terminal].is_discarded())
+        throw ResponseError("response_json_invalid");
+      if (application_call && args[terminal].contains(kPublicUpdateKey)) {
+        if (!explanations)
+          throw ResponseError("response_progress_invalid");
+        Validate(ProgressSchema(true, false),
+                 args[terminal].at(kPublicUpdateKey));
+        if (!embedded_update_published && !paired_progress_published) {
+          publish_progress(args[terminal].at(kPublicUpdateKey));
+          embedded_update_published = true;
+        }
+      }
       const bool missing_action =
           application_call && action_explanation_needed && !progress_reported &&
           (!paired || !valid_progress ||
@@ -506,8 +602,6 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         throw ResponseError("response_action_explanation_required");
       if (names[0] == "report_progress" && !valid_progress)
         throw ResponseError("response_progress_invalid");
-      if (args[terminal].is_discarded())
-        throw ResponseError("response_json_invalid");
       if (paired && !paired_progress_published)
         publish_progress(args[0]);
       if (names[terminal] == "finish_response") {
@@ -536,6 +630,11 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         result.public_response["public_updates"] = public_updates;
         emit("response.completed", result.public_response);
         return result;
+      }
+      if (application_call && args[terminal].contains(kPublicUpdateKey)) {
+        args[terminal].erase(kPublicUpdateKey);
+        message["tool_calls"][terminal]["function"]["arguments"] =
+            args[terminal].dump();
       }
       continuation.push_back(message);
       payload["messages"].push_back(message);

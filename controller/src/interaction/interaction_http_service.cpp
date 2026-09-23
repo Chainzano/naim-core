@@ -196,8 +196,14 @@ InteractionHttpService::ResolveRequestContext(
     const naim::controller::PlaneInteractionResolution& resolution,
     naim::controller::InteractionRequestContext* request_context) const {
   if (const auto error = naim::controller::PreparePublicResponse(resolution, request_context)) return error;
-  if (const auto error = ResolveRequestSkills(resolution, request_context)) {
-    return error;
+  const auto skills_started_at = std::chrono::steady_clock::now();
+  const auto skills_error = ResolveRequestSkills(resolution, request_context);
+  request_context->skills_resolve_ms =
+      static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - skills_started_at)
+                           .count());
+  if (skills_error) {
+    return skills_error;
   }
   return ResolveRequestKnowledge(resolution, request_context);
 }
@@ -206,9 +212,19 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
     const naim::controller::PlaneInteractionResolution& resolution,
     const naim::controller::InteractionRequestContext& request_context,
     const naim::controller::InteractionSessionResult& result) const {
-  if (naim::controller::PublicResponseEnabled(resolution))
-    return support_.BuildJsonResponse(result.completion_status == "failed" ? 502 : 200, result.public_response,
-        naim::controller::InteractionRequestContractSupport{}.BuildInteractionResponseHeaders(request_context.request_id));
+  if (naim::controller::PublicResponseEnabled(resolution)) {
+    auto headers =
+        naim::controller::InteractionRequestContractSupport{}
+            .BuildInteractionResponseHeaders(request_context.request_id);
+    headers["x-naim-skills-resolve-ms"] =
+        std::to_string(request_context.skills_resolve_ms);
+    for (const auto &[name, value] :
+         BuildKnowledgeHeaders(request_context.payload))
+      headers[name] = value;
+    return support_.BuildJsonResponse(
+        result.completion_status == "failed" ? 502 : 200,
+        result.public_response, headers);
+  }
   const naim::controller::InteractionSessionPresenter presenter;
   const auto response_spec =
       presenter.BuildResponseSpec(resolution, request_context, result);
@@ -221,6 +237,8 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
   for (const auto& [name, value] : BuildKnowledgeHeaders(request_context.payload)) {
     headers[name] = value;
   }
+  headers["x-naim-skills-resolve-ms"] =
+      std::to_string(request_context.skills_resolve_ms);
   return support_.BuildJsonResponse(
       response_spec.status_code,
       response_spec.payload,
@@ -298,6 +316,8 @@ void InteractionHttpService::StreamPlaneInteractionSse(
   for (const auto& [name, value] : BuildKnowledgeHeaders(request_context.payload)) {
     stream_headers[name] = value;
   }
+  stream_headers["x-naim-skills-resolve-ms"] =
+      std::to_string(request_context.skills_resolve_ms);
   if (!support_.SendSseHeaders(client_fd, stream_headers)) {
     support_.ShutdownAndCloseSocket(client_fd);
     return;

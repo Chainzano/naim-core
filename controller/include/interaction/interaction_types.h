@@ -150,6 +150,7 @@ struct InteractionSessionResult {
 
 struct InteractionRequestContext {
   std::string request_id;
+  int skills_resolve_ms = 0;
   nlohmann::json original_payload = nlohmann::json::object();
   nlohmann::json payload = nlohmann::json::object();
   nlohmann::json client_messages = nlohmann::json::array();

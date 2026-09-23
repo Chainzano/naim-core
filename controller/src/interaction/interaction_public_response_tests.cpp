@@ -37,7 +37,7 @@ int interaction_public_response_tests() {
         resolution, context, policy,
         [&](const Json &payload, int round, const auto &send) {
           ++rounds;
-          Check(payload.at("tools").size() == 2, "plane must own public tools");
+          Check(payload.at("tools").size() == 1, "plane must own public tools");
           Check(payload.at("tool_choice") == "required",
                 "public protocol must require a structured tool response");
           const auto name =
@@ -193,12 +193,30 @@ int interaction_public_response_tests() {
   const std::string summary =
       R"({"kind":"reasoning_summary","summary":"The records agree."})";
   const std::string final = R"({"text":"Answer: **yes**.","result":{}})";
-  auto respond = [&](const Json &calls, const auto &send) {
-    for (std::size_t index = 0; index < calls.size(); ++index)
+  auto respond = [&](const Json &calls, const auto &send,
+                     bool fragment_arguments = false) {
+    for (std::size_t index = 0; index < calls.size(); ++index) {
+      const auto &function = calls.at(index).at("function");
+      if (!fragment_arguments) {
+        send("delta",
+             {{"tool_calls",
+               Json::array({{{"index", index}, {"function", function}}})}});
+        continue;
+      }
       send("delta",
-           {{"tool_calls",
-             Json::array({{{"index", index},
-                           {"function", calls.at(index).at("function")}}})}});
+           {{"tool_calls", Json::array({{{"index", index},
+                                         {"function",
+                                          {{"name", function.at("name")},
+                                           {"arguments", nullptr}}}}})}});
+      const auto arguments = function.at("arguments").get<std::string>();
+      for (const char byte : arguments)
+        send("delta",
+             {{"tool_calls",
+               Json::array({{{"index", index},
+                             {"function",
+                              {{"name", nullptr},
+                               {"arguments", std::string(1, byte)}}}}})}});
+    }
     StreamedInteractionSegmentResult segment;
     segment.assistant_message = {{"tool_calls", calls},
                                  {"reasoning_content", "PRIVATE"}};
@@ -211,7 +229,7 @@ int interaction_public_response_tests() {
       [&](const Json &payload, int, const auto &send) {
         ++model_calls;
         Check(payload.at("tool_choice") == "required" &&
-                  payload.at("parallel_tool_calls") == true,
+                  payload.at("parallel_tool_calls") == false,
               "paired app call must use one model turn");
         return respond(
             Json::array({Call("progress-1", "report_progress", action),
@@ -235,6 +253,59 @@ int interaction_public_response_tests() {
             std::count(paired_events.begin(), paired_events.end(),
                        Json("response.explanation")) == 1,
         "paired progress acknowledgement or event missing");
+  const auto inline_action =
+      Json{{"_naim_public_update", Json::parse(action)}, {"limit", 1}}.dump();
+  model_calls = 0;
+  Json inline_events = Json::array();
+  auto inline_tool = ExecutePublicResponseWithRunner(
+      resolution, context, policy,
+      [&](const Json &payload, int, const auto &send) {
+        ++model_calls;
+        Check(payload.at("tools").size() == 2 &&
+                  payload.at("tools")
+                          .at(0)
+                          .at("function")
+                          .at("parameters")
+                          .at("required") ==
+                      Json::array({"_naim_public_update"}),
+              "application update must be required in the first turn");
+        return respond(
+            Json::array({Call("read-inline", "read_company", inline_action)}),
+            send, true);
+      },
+      [&](const std::string &event, const Json &value) {
+        Check(value.dump().find("PRIVATE") == std::string::npos,
+              "inline update leaked private reasoning");
+        inline_events.push_back(event);
+        return true;
+      });
+  Check(model_calls == 1 && inline_tool.completion_status == "tool_required" &&
+            inline_tool.assistant_message.at("tool_calls")
+                    .at(0)
+                    .at("function")
+                    .at("arguments") == R"({"limit":1})" &&
+            inline_tool.public_response.at("public_updates").size() == 1 &&
+            std::count(inline_events.begin(), inline_events.end(),
+                       Json("response.explanation")) == 1,
+        "inline action must use one model call and hide the internal field");
+  resolution.desired_state.interaction->action_explanations_enabled = false;
+  Json disabled_events = Json::array();
+  auto disabled_action = ExecutePublicResponseWithRunner(
+      resolution, context, policy,
+      [&](const Json &, int, const auto &send) {
+        return respond(
+            Json::array({Call("read-disabled", "read_company", inline_action)}),
+            send, true);
+      },
+      [&](const std::string &event, const Json &) {
+        disabled_events.push_back(event);
+        return true;
+      });
+  Check(disabled_action.completion_status == "failed" &&
+            std::find(disabled_events.begin(), disabled_events.end(),
+                      Json("response.explanation")) == disabled_events.end(),
+        "disabled explanations must not publish an embedded update");
+  resolution.desired_state.interaction->action_explanations_enabled = true;
   model_calls = 0;
   auto direct = ExecutePublicResponseWithRunner(
       resolution, context, policy,
@@ -273,6 +344,60 @@ int interaction_public_response_tests() {
             text_event != final_events.end() && summary_event < text_event &&
             paired_final.content == "Answer: **yes**.",
         "paired summary must precede streamed final text");
+  const auto inline_final = Json{
+      {"_naim_public_update", Json::parse(summary)},
+      {"text", "Answer: **yes**."},
+      {"result",
+       Json::object()}}.dump();
+  model_calls = 0;
+  final_events.clear();
+  auto summary_final = ExecutePublicResponseWithRunner(
+      resolution, context, policy,
+      [&](const Json &payload, int, const auto &send) {
+        ++model_calls;
+        Check(payload.at("tools").size() == 2 &&
+                  payload.at("tools")
+                      .back()
+                      .at("function")
+                      .at("parameters")
+                      .at("properties")
+                      .contains("_naim_public_update"),
+              "finish schema must offer the public summary field");
+        return respond(Json::array({Call("finish-inline", "finish_response",
+                                         inline_final)}),
+                       send, true);
+      },
+      [&](const std::string &event, const Json &) {
+        final_events.push_back(event);
+        return true;
+      });
+  summary_event = std::find(final_events.begin(), final_events.end(),
+                            Json("response.reasoning_summary"));
+  text_event = std::find(final_events.begin(), final_events.end(),
+                         Json("response.delta"));
+  Check(model_calls == 1 && summary_final.completion_status == "completed" &&
+            summary_event != final_events.end() &&
+            text_event != final_events.end() && summary_event < text_event,
+        "inline summary must precede final text in one model call");
+  resolution.desired_state.interaction->reasoning_summaries_enabled = false;
+  disabled_events.clear();
+  auto disabled_summary = ExecutePublicResponseWithRunner(
+      resolution, context, policy,
+      [&](const Json &, int, const auto &send) {
+        return respond(Json::array({Call("finish-disabled", "finish_response",
+                                         inline_final)}),
+                       send, true);
+      },
+      [&](const std::string &event, const Json &) {
+        disabled_events.push_back(event);
+        return true;
+      });
+  Check(disabled_summary.completion_status == "failed" &&
+            std::find(disabled_events.begin(), disabled_events.end(),
+                      Json("response.reasoning_summary")) ==
+                disabled_events.end(),
+        "disabled summaries must not publish an embedded update");
+  resolution.desired_state.interaction->reasoning_summaries_enabled = true;
   for (bool wrong_summary : {false, true}) {
     model_calls = 0;
     auto fallback = ExecutePublicResponseWithRunner(
@@ -389,7 +514,7 @@ int interaction_public_response_tests() {
                                {"summary", "The records support this result; "
                                            "missing dates limit certainty."}});
           auto runner = [&](const Json &payload, int round, const auto &send) {
-            Check(payload.at("tools").size() == (actions || summaries ? 2 : 1),
+            Check(payload.at("tools").size() == 1,
                   "public tool availability must match plane functions");
             const bool update = round < static_cast<int>(updates.size());
             const auto name = update ? "report_progress" : "finish_response";
