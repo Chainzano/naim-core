@@ -1,4 +1,5 @@
 #include "interaction/interaction_public_response.h"
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 using namespace naim::controller;
@@ -7,6 +8,12 @@ using Json = nlohmann::json;
 void Check(bool ok, const char *message) {
   if (!ok)
     throw std::runtime_error(message);
+}
+Json Call(const std::string &id, const std::string &name,
+          const std::string &arguments) {
+  return {{"id", id},
+          {"type", "function"},
+          {"function", {{"name", name}, {"arguments", arguments}}}};
 }
 } // namespace
 int interaction_public_response_tests() {
@@ -181,79 +188,170 @@ int interaction_public_response_tests() {
   resolution.desired_state.interaction->thinking_enabled = true;
   resolution.desired_state.interaction->reasoning_summaries_enabled = true;
   resolution.desired_state.inference.reasoning_parser = "configured-parser";
-  auto check_progress_phase = [&](const std::string& prior_arguments, bool continued) {
-    auto input = context;
-    if (!prior_arguments.empty())
-      input.payload["messages"].push_back(
-          {{"role", "assistant"},
-           {"tool_calls", Json::array({{{"function",
-                                         {{"name", "report_progress"},
-                                          {"arguments", prior_arguments}}}}})}});
-    auto result = ExecutePublicResponseWithRunner(
-        resolution, input, policy,
-        [&](const Json &payload, int round, const auto &) {
-          const bool first = !continued && round == 0;
-          Check(
-              first ? payload.at("tool_choice").is_object()
-                    : payload.at("tool_choice") == "required",
-              "progress phase must run once across application continuations");
-          const auto kinds = payload.at("tools").back().at("function")
-                                 .at("parameters").at("properties").at("kind").at("enum");
-          Check(kinds == (first ? Json::array({"action_explanation"})
-                                : Json::array({"action_explanation", "reasoning_summary"})),
-                "the forced first progress schema must permit only action explanations");
-          if (first)
-            Check(payload.at("tool_choice").at("function").at("name") ==
-                      "report_progress",
-                  "first tool-capable turn must explain its purpose");
-          StreamedInteractionSegmentResult segment;
-          segment.assistant_message = {
-              {"tool_calls",
-               Json::array(
-                   {{{"id", "step"},
-                     {"type", "function"},
-                     {"function",
-                      {{"name", first ? "report_progress" : "read_company"},
-                       {"arguments",
-                        first
-                            ? R"({"kind":"action_explanation","summary":"Check company records."})"
-                            : "{}"}}}}})}};
-          return segment;
+  const std::string action =
+      R"({"kind":"action_explanation","summary":"Check company records."})";
+  const std::string summary =
+      R"({"kind":"reasoning_summary","summary":"The records agree."})";
+  const std::string final = R"({"text":"Answer: **yes**.","result":{}})";
+  auto respond = [&](const Json &calls, const auto &send) {
+    for (std::size_t index = 0; index < calls.size(); ++index)
+      send("delta",
+           {{"tool_calls",
+             Json::array({{{"index", index},
+                           {"function", calls.at(index).at("function")}}})}});
+    StreamedInteractionSegmentResult segment;
+    segment.assistant_message = {{"tool_calls", calls},
+                                 {"reasoning_content", "PRIVATE"}};
+    return segment;
+  };
+  int model_calls = 0;
+  Json paired_events = Json::array();
+  auto paired_tool = ExecutePublicResponseWithRunner(
+      resolution, context, policy,
+      [&](const Json &payload, int, const auto &send) {
+        ++model_calls;
+        Check(payload.at("tool_choice") == "required" &&
+                  payload.at("parallel_tool_calls") == true,
+              "paired app call must use one model turn");
+        return respond(
+            Json::array({Call("progress-1", "report_progress", action),
+                         Call("read-2", "read_company", "{}")}),
+            send);
+      },
+      [&](const std::string &event, const Json &value) {
+        Check(value.dump().find("PRIVATE") == std::string::npos,
+              "paired call leaked private reasoning");
+        paired_events.push_back(event);
+        return true;
+      });
+  Check(model_calls == 1 && paired_tool.completion_status == "tool_required" &&
+            paired_tool.assistant_message.at("tool_calls").size() == 2,
+        "paired app call did not return after one model turn");
+  Check(paired_tool.public_response.at("continuation_messages").size() == 2 &&
+            paired_tool.public_response.at("continuation_messages")
+                    .back()
+                    .at("tool_call_id") == "progress-1" &&
+            paired_tool.public_response.at("public_updates").size() == 1 &&
+            std::count(paired_events.begin(), paired_events.end(),
+                       Json("response.explanation")) == 1,
+        "paired progress acknowledgement or event missing");
+  model_calls = 0;
+  auto direct = ExecutePublicResponseWithRunner(
+      resolution, context, policy,
+      [&](const Json &payload, int, const auto &send) {
+        ++model_calls;
+        Check(payload.at("tool_choice") == "required",
+              "direct answer must not force progress");
+        return respond(
+            Json::array({Call("finish-1", "finish_response", final)}), send);
+      },
+      {});
+  Check(model_calls == 1 && direct.completion_status == "completed" &&
+            direct.public_response.at("public_updates").empty(),
+        "direct answer with unused tools took an extra model turn");
+  Json final_events = Json::array();
+  model_calls = 0;
+  auto paired_final = ExecutePublicResponseWithRunner(
+      resolution, context, policy,
+      [&](const Json &, int, const auto &send) {
+        ++model_calls;
+        return respond(
+            Json::array({Call("summary-1", "report_progress", summary),
+                         Call("finish-2", "finish_response", final)}),
+            send);
+      },
+      [&](const std::string &event, const Json &) {
+        final_events.push_back(event);
+        return true;
+      });
+  auto summary_event = std::find(final_events.begin(), final_events.end(),
+                                 Json("response.reasoning_summary"));
+  auto text_event = std::find(final_events.begin(), final_events.end(),
+                              Json("response.delta"));
+  Check(model_calls == 1 && paired_final.completion_status == "completed" &&
+            summary_event != final_events.end() &&
+            text_event != final_events.end() && summary_event < text_event &&
+            paired_final.content == "Answer: **yes**.",
+        "paired summary must precede streamed final text");
+  for (bool wrong_summary : {false, true}) {
+    model_calls = 0;
+    auto fallback = ExecutePublicResponseWithRunner(
+        resolution, context, policy,
+        [&](const Json &payload, int round, const auto &send) {
+          ++model_calls;
+          if (round == 1)
+            Check(payload.at("tool_choice").is_object() &&
+                      payload.at("parallel_tool_calls") == false,
+                  "fallback must force one action explanation");
+          if (round == 0 && wrong_summary)
+            return respond(
+                Json::array({Call("wrong-1", "report_progress", summary),
+                             Call("read-1", "read_company", "{}")}),
+                send);
+          if (round == 1)
+            return respond(
+                Json::array({Call("progress-2", "report_progress", action)}),
+                send);
+          return respond(Json::array({Call("read-3", "read_company", "{}")}),
+                         send);
         },
         {});
-    Check(result.completion_status == "tool_required",
-          "progress must continue to the application");
-  };
-  check_progress_phase("", false);
-  check_progress_phase(R"({"kind":"action_explanation","summary":"Check records."})", true);
-  check_progress_phase(R"({"kind":"reasoning_summary","summary":"Records are incomplete."})", false);
-  check_progress_phase("{}", false);
-  check_progress_phase("invalid JSON", false);
-  for (const auto* first_tool : {"report_progress", "finish_response", "read_company"}) {
-    int calls = 0;
-    bool forbidden_event = false;
-    const auto invalid_first = ExecutePublicResponseWithRunner(
-        resolution, context, policy,
-        [&](const Json&, int, const auto& send) {
-          ++calls;
-          const Json args = std::string(first_tool) == "report_progress"
-              ? Json{{"kind", "reasoning_summary"}, {"summary", "A public summary."}}
-              : Json{{"text", "Premature answer"}, {"result", Json::object()}};
-          send("delta", {{"tool_calls", Json::array({{{"index", 0},
-              {"function", {{"name", first_tool}, {"arguments", args.dump()}}}}})}});
-          StreamedInteractionSegmentResult segment;
-          segment.assistant_message = {{"tool_calls", Json::array({{{"id", "invalid-first"},
-              {"type", "function"}, {"function", {{"name", first_tool},
-                  {"arguments", args.dump()}}}}})}};
-          return segment;
-        }, [&](const std::string& event, const Json&) {
-          forbidden_event = forbidden_event || event == "response.delta" ||
-                            event == "response.reasoning_summary" || event == "response.tool_required";
-          return true;
-        });
-    Check(invalid_first.completion_status == "failed" && calls == 1 && !forbidden_event,
-          "a summary or another tool must not replace the required action explanation");
+    Check(model_calls == 3 && fallback.completion_status == "tool_required" &&
+              fallback.public_response.at("public_updates").size() == 1 &&
+              fallback.public_response.at("continuation_messages").size() == 3,
+          "missing action explanation must retry before app execution");
   }
+  auto continued = context;
+  continued.payload["messages"].push_back(
+      {{"role", "assistant"},
+       {"tool_calls",
+        Json::array({Call("prior", "report_progress", action)})}});
+  model_calls = 0;
+  auto after_progress = ExecutePublicResponseWithRunner(
+      resolution, continued, policy,
+      [&](const Json &, int, const auto &send) {
+        ++model_calls;
+        return respond(Json::array({Call("read-1", "read_company", "{}")}),
+                       send);
+      },
+      {});
+  Check(model_calls == 1 && after_progress.completion_status == "tool_required",
+        "prior action explanation must not repeat");
+  auto invalid_pair = ExecutePublicResponseWithRunner(
+      resolution, context, policy,
+      [&](const Json &, int, const auto &send) {
+        return respond(Json::array({Call("read-1", "read_company", "{}"),
+                                    Call("read-2", "read_company", "{}")}),
+                       send);
+      },
+      {});
+  Check(invalid_pair.completion_status == "failed" &&
+            invalid_pair.stop_reason == "parallel_response_tools",
+        "two application calls must be rejected");
+  auto reversed_pair = ExecutePublicResponseWithRunner(
+      resolution, context, policy,
+      [&](const Json &, int, const auto &send) {
+        return respond(
+            Json::array({Call("read-1", "read_company", "{}"),
+                         Call("progress-2", "report_progress", action)}),
+            send);
+      },
+      {});
+  Check(reversed_pair.completion_status == "failed" &&
+            reversed_pair.stop_reason == "parallel_response_tools",
+        "progress after an application call must be rejected");
+  auto no_retry_budget = policy;
+  no_retry_budget.policy.max_continuations = 0;
+  auto bounded_retry = ExecutePublicResponseWithRunner(
+      resolution, context, no_retry_budget,
+      [&](const Json &, int, const auto &send) {
+        return respond(Json::array({Call("read-1", "read_company", "{}")}),
+                       send);
+      },
+      {});
+  Check(bounded_retry.completion_status == "failed" &&
+            bounded_retry.stop_reason == "response_budget",
+        "fallback must respect the continuation limit");
   auto deadline = policy;
   deadline.policy.max_elapsed_time_ms = 0;
   auto timed_out = ExecutePublicResponseWithRunner(
