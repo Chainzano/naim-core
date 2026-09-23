@@ -3,6 +3,7 @@
 #include "interaction/interaction_response_features.h"
 #include "naim/state/sqlite_store.h"
 #include <algorithm>
+#include <array>
 #include <boost/json/basic_parser_impl.hpp>
 #include <chrono>
 #include <limits>
@@ -236,12 +237,12 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
     tools.push_back(Function("report_progress", progress_schema));
   Json public_updates = Json::array();
   payload["tools"] = tools;
-  payload["parallel_tool_calls"] = false;
+  payload["parallel_tool_calls"] = explanations || summaries;
   // Every public-v1 turn must use a schema-checked response or application
   // tool.
   payload["tool_choice"] = "required";
-  // Public progress is a protocol phase for tool-capable requests. Continuation
-  // messages carry its acknowledgement across application-owned tool rounds.
+  // A valid action explanation in the supplied continuation satisfies the
+  // requirement on later application-owned tool rounds.
   bool progress_reported = false;
   for (const auto &message : payload.value("messages", Json::array())) {
     if (message.value("role", "") != "assistant")
@@ -261,9 +262,11 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         }
       }
   }
-  const bool start_with_progress =
+  const bool action_explanation_needed =
       explanations && !progress_reported &&
       !context.payload.value("tools", Json::array()).empty();
+  bool force_progress_next = false;
+  bool fallback_used = false;
   std::uint64_t seq = 0;
   const auto started = Clock::now();
   auto emit = [&](const std::string &name, Json value) {
@@ -291,6 +294,24 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
     if (send && !send(name, value))
       throw ResponseError("response_delivery_failed");
   };
+  auto publish_progress = [&](const Json &args) {
+    const auto kind = args.at("kind").get<std::string>();
+    Json update = {{"source", "assistant"},
+                   {"kind", kind},
+                   {"summary", args.at("summary")}};
+    public_updates.push_back(update);
+    emit(kind == "action_explanation" ? "response.explanation"
+                                      : "response.reasoning_summary",
+         update);
+    if (kind == "action_explanation")
+      progress_reported = true;
+  };
+  auto application_tool_allowed = [&](const std::string &name) {
+    for (const auto &tool : context.payload.value("tools", Json::array()))
+      if (tool.at("function").value("name", "") == name)
+        return true;
+    return false;
+  };
   try {
     emit("response.started",
          {{"source", "runtime"}, {"response_features", features}});
@@ -309,7 +330,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                             result.total_completion_tokens;
       if (remaining <= 0)
         throw ResponseError("response_budget");
-      const bool require_action = start_with_progress && round == 0;
+      const bool require_action = force_progress_next;
       const auto round_progress_schema =
           require_action ? ProgressSchema(true, false) : progress_schema;
       if (explanations || summaries)
@@ -319,10 +340,16 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
               ? Json{{"type", "function"},
                      {"function", {{"name", "report_progress"}}}}
               : Json("required");
+      payload["parallel_tool_calls"] =
+          !require_action && (explanations || summaries);
       payload["max_tokens"] = std::min(policy.policy.max_tokens, remaining);
       payload["max_elapsed_time_ms"] =
           policy.policy.max_elapsed_time_ms - elapsed;
-      std::string tool_name, arguments;
+      std::array<std::string, 2> streamed_names, streamed_arguments;
+      bool saw_tool_delta = false;
+      bool saw_second_call = false;
+      bool paired_progress_published = false;
+      int finish_index = -1;
       boost::json::parse_options options;
       options.max_depth = 32;
       boost::json::basic_parser<TextHandler> parser(options);
@@ -331,11 +358,13 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
           emit("response.delta", {{"source", "assistant"}, {"delta", text}});
       };
       std::size_t parsed_bytes = 0;
-      auto parse_args = [&](bool more) {
-        if (tool_name != "finish_response")
+      auto parse_finish = [&](bool more) {
+        if (finish_index < 0 ||
+            (finish_index == 1 && !paired_progress_published))
           return;
         if (require_action)
           throw ResponseError("response_action_explanation_required");
+        const auto &arguments = streamed_arguments.at(finish_index);
         boost::system::error_code ec;
         auto used = parser.write_some(more, arguments.data() + parsed_bytes,
                                       arguments.size() - parsed_bytes, ec);
@@ -343,6 +372,27 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         if (ec ||
             (!more && (!parser.done() || parsed_bytes != arguments.size())))
           throw ResponseError("response_json_invalid");
+      };
+      auto maybe_publish_paired_progress = [&] {
+        if (paired_progress_published || streamed_names[0] != "report_progress")
+          return;
+        const auto &terminal = streamed_names[1];
+        if (terminal != "finish_response" &&
+            !application_tool_allowed(terminal))
+          return;
+        const auto args = Json::parse(streamed_arguments[0], nullptr, false);
+        if (!args.is_object())
+          return;
+        try {
+          Validate(round_progress_schema, args);
+        } catch (const std::exception &) {
+          return;
+        }
+        if (terminal != "finish_response" && action_explanation_needed &&
+            !progress_reported && args.at("kind") != "action_explanation")
+          return;
+        publish_progress(args);
+        paired_progress_published = true;
       };
       const auto segment =
           run(payload, round, [&](const std::string &event, const Json &value) {
@@ -352,8 +402,13 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                    {{"source", "runtime"}, {"phase", "model"}});
             if (event == "delta" && value.contains("tool_calls")) {
               for (const auto &call : value.at("tool_calls")) {
-                if (call.value("index", 0) != 0)
+                const int index = call.value("index", -1);
+                if (index < 0 || index > 1)
                   throw ResponseError("parallel_response_tools");
+                if (saw_second_call && index == 0)
+                  throw ResponseError("response_tool_order");
+                saw_second_call = saw_second_call || index == 1;
+                saw_tool_delta = true;
                 const auto function = call.value("function", Json::object());
                 if (function.is_null())
                   continue;
@@ -367,11 +422,15 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                     throw ResponseError("response_tool_contract");
                   target += field->get<std::string>();
                 };
-                append("name", tool_name);
-                append("arguments", arguments);
-                if (arguments.size() > kArgumentLimit || tool_name.size() > 128)
+                append("name", streamed_names.at(index));
+                append("arguments", streamed_arguments.at(index));
+                if (streamed_arguments.at(index).size() > kArgumentLimit ||
+                    streamed_names.at(index).size() > 128)
                   throw ResponseError("response_limit");
-                parse_args(true);
+                maybe_publish_paired_progress();
+                if (streamed_names.at(index) == "finish_response")
+                  finish_index = index;
+                parse_finish(true);
               }
             }
             return true;
@@ -389,28 +448,77 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
       if (segment.summary.finish_reason == "length")
         throw ResponseError("response_truncated");
       const auto calls = message.value("tool_calls", Json::array());
-      if (!calls.is_array() || calls.size() != 1)
+      if (!calls.is_array() || calls.empty() || calls.size() > 2 ||
+          (require_action && calls.size() != 1))
         throw ResponseError("response_tool_contract");
-      const auto &call = calls.at(0);
-      const auto name = call.at("function").at("name").get<std::string>();
-      const auto raw = call.at("function").at("arguments").get<std::string>();
-      if (raw.size() > kArgumentLimit)
-        throw ResponseError("response_limit");
-      const auto args = Json::parse(raw, nullptr, false);
-      if (args.is_discarded())
-        throw ResponseError("response_json_invalid");
-      if (require_action && name != "report_progress")
-        throw ResponseError("response_action_explanation_required");
-      if (name == "finish_response") {
-        Validate(schema, args);
-        if (tool_name.empty()) {
-          tool_name = name;
-          arguments = raw;
-        }
-        if (tool_name != name || arguments != raw)
+      std::array<std::string, 2> names, arguments;
+      std::array<Json, 2> args;
+      std::set<std::string> call_ids;
+      for (std::size_t index = 0; index < calls.size(); ++index) {
+        const auto &call = calls.at(index);
+        if (call.value("type", "") != "function" || !call.contains("id") ||
+            !call.at("id").is_string() ||
+            call.at("id").get<std::string>().empty() ||
+            !call_ids.insert(call.at("id").get<std::string>()).second)
+          throw ResponseError("response_tool_contract");
+        const auto &function = call.at("function");
+        names[index] = function.at("name").get<std::string>();
+        arguments[index] = function.at("arguments").get<std::string>();
+        if (names[index].size() > 128 ||
+            arguments[index].size() > kArgumentLimit)
+          throw ResponseError("response_limit");
+        if (saw_tool_delta && (streamed_names[index] != names[index] ||
+                               streamed_arguments[index] != arguments[index]))
           throw ResponseError("response_stream_mismatch");
-        parse_args(false);
-        result.content = args.at("text").get<std::string>();
+        args[index] = Json::parse(arguments[index], nullptr, false);
+      }
+      const bool paired = calls.size() == 2;
+      const std::size_t terminal = paired ? 1 : 0;
+      if (paired && names[0] != "report_progress")
+        throw ResponseError("parallel_response_tools");
+      if (paired && names[1] == "report_progress")
+        throw ResponseError("parallel_response_tools");
+      if (require_action && names[0] != "report_progress")
+        throw ResponseError("response_action_explanation_required");
+      const bool application_call = application_tool_allowed(names[terminal]);
+      if (!application_call && names[terminal] != "finish_response" &&
+          names[terminal] != "report_progress")
+        throw ResponseError("response_tool_not_allowed");
+      bool valid_progress = false;
+      if (names[0] == "report_progress" && !args[0].is_discarded()) {
+        try {
+          Validate(round_progress_schema, args[0]);
+          valid_progress = true;
+        } catch (const std::exception &) {
+          // An invalid first explanation may be retried before an app action.
+        }
+      }
+      const bool missing_action =
+          application_call && action_explanation_needed && !progress_reported &&
+          (!paired || !valid_progress ||
+           args[0].at("kind") != "action_explanation");
+      if (missing_action && !require_action && !fallback_used) {
+        fallback_used = true;
+        force_progress_next = true;
+        continue;
+      }
+      if (missing_action)
+        throw ResponseError("response_action_explanation_required");
+      if (names[0] == "report_progress" && !valid_progress)
+        throw ResponseError("response_progress_invalid");
+      if (args[terminal].is_discarded())
+        throw ResponseError("response_json_invalid");
+      if (paired && !paired_progress_published)
+        publish_progress(args[0]);
+      if (names[terminal] == "finish_response") {
+        Validate(schema, args[terminal]);
+        if (!saw_tool_delta) {
+          streamed_names[terminal] = names[terminal];
+          streamed_arguments[terminal] = arguments[terminal];
+        }
+        finish_index = static_cast<int>(terminal);
+        parse_finish(false);
+        result.content = args[terminal].at("text").get<std::string>();
         if (result.content != parser.handler().text)
           throw ResponseError("response_text_mismatch");
         result.assistant_message = {{"role", "assistant"},
@@ -421,7 +529,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                                   {"request_id", context.request_id},
                                   {"completion_status", "completed"},
                                   {"text", result.content},
-                                  {"result", args.at("result")},
+                                  {"result", args[terminal].at("result")},
                                   {"message", result.assistant_message},
                                   {"continuation_messages", continuation}};
         result.public_response["response_features"] = features;
@@ -429,35 +537,22 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         emit("response.completed", result.public_response);
         return result;
       }
-      if (!tool_name.empty() && (tool_name != name || arguments != raw))
-        throw ResponseError("response_stream_mismatch");
       continuation.push_back(message);
       payload["messages"].push_back(message);
-      if (name == "report_progress" && (explanations || summaries)) {
-        Validate(round_progress_schema, args);
-        const auto kind = args.at("kind").get<std::string>();
-        Json update = {{"source", "assistant"},
-                       {"kind", kind},
-                       {"summary", args.at("summary")}};
-        public_updates.push_back(update);
-        emit(kind == "action_explanation" ? "response.explanation"
-                                          : "response.reasoning_summary",
-             update);
+      if (names[0] == "report_progress") {
+        if (!paired && !paired_progress_published)
+          publish_progress(args[0]);
         Json accepted = {{"role", "tool"},
-                         {"tool_call_id", call.at("id")},
+                         {"tool_call_id", calls.at(0).at("id")},
                          {"content", "{\"accepted\":true}"}};
         continuation.push_back(accepted);
         payload["messages"].push_back(accepted);
-        continue;
-      }
-      if (name == "report_progress")
-        throw ResponseError("response_progress_disabled");
-      bool allowed = false;
-      for (const auto &tool : context.payload.value("tools", Json::array()))
-        if (tool.at("function").value("name", "") == name) {
-          allowed = true;
+        if (!paired) {
+          force_progress_next = false;
+          continue;
         }
-      if (!allowed)
+      }
+      if (!application_call)
         throw ResponseError("response_tool_not_allowed");
       result.assistant_message = message;
       result.completion_status = "tool_required";
