@@ -21,6 +21,7 @@ struct ResponseError : std::runtime_error {
 };
 constexpr std::size_t kArgumentLimit = 256 * 1024;
 constexpr std::size_t kTextLimit = 96000;
+constexpr std::size_t kPublicTextMaxLength = 24000;
 constexpr const char *kPublicUpdateKey = "_naim_public_update";
 Json ProgressSchema(bool explanations, bool summaries);
 Json Function(const std::string &name, const Json &schema) {
@@ -33,7 +34,7 @@ Json FinishSchema(const Json &result_schema, bool summaries = false) {
       {"additionalProperties", false},
       {"required", {"text", "result"}},
       {"properties",
-       {{"text", {{"type", "string"}, {"minLength", 1}, {"maxLength", 24000}}},
+       {{"text", {{"type", "string"}, {"minLength", 1}, {"maxLength", kPublicTextMaxLength}}},
         {"result", result_schema}}}};
   if (summaries)
     schema["properties"][kPublicUpdateKey] = ProgressSchema(false, true);
@@ -82,6 +83,7 @@ struct TextHandler {
   static constexpr std::size_t max_string_size = kArgumentLimit,
                                max_key_size = 256;
   int depth = 0;
+  std::size_t text_codepoints = 0;
   std::string key, nested_key, pending_key, text, update_kind, update_summary;
   std::set<std::string> root_keys, update_keys;
   std::function<void(const std::string &)> emit;
@@ -136,6 +138,11 @@ struct TextHandler {
     if (depth == 1 && key == "text") {
       if (text.size() + part.size() > kTextLimit)
         return false;
+      for (const unsigned char byte : part)
+        if ((byte & 0xc0) != 0x80)
+          ++text_codepoints;
+      if (text_codepoints > kPublicTextMaxLength)
+        throw ResponseError("response_schema_invalid");
       text.append(part.data(), part.size());
       if (!part.empty())
         emit(std::string(part.data(), part.size()));
@@ -274,7 +281,11 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
   payload.erase("application_result_schema");
   auto tools = payload.value("tools", Json::array());
   const auto progress_schema = ProgressSchema(explanations, summaries);
-  tools.push_back(Function("finish_response", schema));
+  auto model_schema = schema;
+  // vLLM is slow with a large maxLength on a tool string. Keep the limit in
+  // the Controller validator, which checks the completed response.
+  model_schema["properties"]["text"].erase("maxLength");
+  tools.push_back(Function("finish_response", model_schema));
   Json public_updates = Json::array();
   payload["tools"] = tools;
   // Every public-v1 turn must use a schema-checked response or application
