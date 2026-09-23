@@ -40,6 +40,10 @@ int interaction_public_response_tests() {
           Check(payload.at("tools").size() == 1, "plane must own public tools");
           Check(payload.at("tool_choice") == "required",
                 "public protocol must require a structured tool response");
+          const auto &text_schema = payload.at("tools").back().at("function")
+                                        .at("parameters").at("properties").at("text");
+          Check(!text_schema.contains("maxLength"),
+                "model schema must not carry the slow text length constraint");
           const auto name =
               progress && round == 0 ? "report_progress" : "finish_response";
           const auto args =
@@ -130,6 +134,12 @@ int interaction_public_response_tests() {
                  false)
                 .stop_reason == "response_schema_invalid",
         "schema violations need a typed failure without private output");
+  Check(exercise(Json{{"text", std::string(24001, 'x')},
+                      {"result", Json::object()}}
+                     .dump(),
+                 "tool_calls", false)
+                .stop_reason == "response_schema_invalid",
+        "Controller must still reject text above its length limit");
   const auto incomplete = ExecutePublicResponseWithRunner(
       resolution, context, policy,
       [](const Json &, int, const auto &) -> StreamedInteractionSegmentResult {
