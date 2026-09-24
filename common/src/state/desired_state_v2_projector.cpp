@@ -117,6 +117,7 @@ void DesiredStateV2Projector::ProjectPlacement() {
 
 void DesiredStateV2Projector::ProjectFeatures() {
   if (!state_.turboquant.has_value() && !state_.context_compression.has_value() &&
+      !state_.tool_disclosure.has_value() &&
       !state_.voice_listener.has_value() && !state_.voice_maker.has_value() &&
       !state_.secured_connection.has_value()) {
     return;
@@ -140,6 +141,12 @@ void DesiredStateV2Projector::ProjectFeatures() {
         {"mode", state_.context_compression->mode},
         {"target", state_.context_compression->target},
         {"memory_priority", state_.context_compression->memory_priority},
+    };
+  }
+  if (state_.tool_disclosure.has_value()) {
+    features["tool_disclosure"] = {
+        {"enabled", state_.tool_disclosure->enabled},
+        {"minimum_schema_bytes", state_.tool_disclosure->minimum_schema_bytes},
     };
   }
   if (state_.voice_listener.has_value()) {

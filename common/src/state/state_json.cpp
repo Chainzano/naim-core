@@ -155,6 +155,11 @@ json ToJson(const ContextCompressionFeatureSpec& context_compression) {
   };
 }
 
+json ToJson(const ToolDisclosureFeatureSpec& tool_disclosure) {
+  return {{"enabled", tool_disclosure.enabled},
+          {"minimum_schema_bytes", tool_disclosure.minimum_schema_bytes}};
+}
+
 json ToJson(const VoiceListenerFeatureSpec& voice_listener) {
   json source = {
       {"type", "library"},
@@ -348,6 +353,7 @@ json DesiredStateToJson(const DesiredState& state) {
     result["knowledge"] = SettingsCodecs::ToJson(*state.knowledge);
   }
   if (state.turboquant.has_value() || state.context_compression.has_value() ||
+      state.tool_disclosure.has_value() ||
       state.voice_listener.has_value() || state.voice_maker.has_value() ||
       state.secured_connection.has_value()) {
     json features = json::object();
@@ -356,6 +362,9 @@ json DesiredStateToJson(const DesiredState& state) {
     }
     if (state.context_compression.has_value()) {
       features["context_compression"] = ToJson(*state.context_compression);
+    }
+    if (state.tool_disclosure.has_value()) {
+      features["tool_disclosure"] = ToJson(*state.tool_disclosure);
     }
     if (state.voice_listener.has_value()) {
       features["voice_listener"] = ToJson(*state.voice_listener);
@@ -462,6 +471,14 @@ DesiredState DesiredStateFromJson(const json& value) {
           "memory_priority",
           context_compression.memory_priority);
       state.context_compression = std::move(context_compression);
+    }
+    if (features.contains("tool_disclosure") &&
+        features.at("tool_disclosure").is_object()) {
+      const auto& value = features.at("tool_disclosure");
+      ToolDisclosureFeatureSpec feature;
+      feature.enabled = value.value("enabled", feature.enabled);
+      feature.minimum_schema_bytes = value.value("minimum_schema_bytes", feature.minimum_schema_bytes);
+      state.tool_disclosure = feature;
     }
     if (features.contains("voice_listener") &&
         features.at("voice_listener").is_object()) {
@@ -868,6 +885,7 @@ DesiredState SliceDesiredStateForNode(
   result.browsing = state.browsing;
   result.turboquant = state.turboquant;
   result.context_compression = state.context_compression;
+  result.tool_disclosure = state.tool_disclosure;
   result.secured_connection = state.secured_connection;
   result.app_host = state.app_host;
   result.inference = state.inference;

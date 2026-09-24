@@ -4,6 +4,7 @@
 #include "app/controller_main_includes.h"
 
 #include "app/controller_time_support.h"
+#include "auth/service_account_scopes.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
@@ -33,15 +34,6 @@ bool ValidServiceAccountName(std::string_view value) {
            return std::isalnum(item) || item == '.' || item == '_' ||
                   item == ':' || item == '-';
          });
-}
-
-const std::set<std::string> &ServiceAccountScopes() {
-  static const std::set<std::string> allowed{
-      "controller:read",        "model-library:write", "planes:write",
-      "service-accounts:write", "hostd:write",         "knowledge:write",
-      "knowledge:reconcile",    "knowledge:delete",     "skills:write",        "plane:access",
-      "installation:reconcile"};
-  return allowed;
 }
 
 json NormalizeInstallationAccounts(const json &value) {

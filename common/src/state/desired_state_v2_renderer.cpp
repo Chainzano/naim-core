@@ -455,6 +455,16 @@ void DesiredStateV2Renderer::RenderFeatures() {
       state_.context_compression = std::move(context_compression);
     }
   }
+  if (features_json_.contains("tool_disclosure") &&
+      features_json_.at("tool_disclosure").is_object()) {
+    const auto& value = features_json_.at("tool_disclosure");
+    if (value.value("enabled", false)) {
+      ToolDisclosureFeatureSpec feature;
+      feature.enabled = true;
+      feature.minimum_schema_bytes = value.value("minimum_schema_bytes", feature.minimum_schema_bytes);
+      state_.tool_disclosure = feature;
+    }
+  }
   if (features_json_.contains("voice_listener") &&
       features_json_.at("voice_listener").is_object()) {
     const auto& voice_json = features_json_.at("voice_listener");

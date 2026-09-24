@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "app/controller_time_support.h"
+#include "auth/service_account_scopes.h"
 #include "naim/security/crypto_utils.h"
 
 using nlohmann::json;
@@ -107,15 +108,6 @@ constexpr int SshChallengeLifetimeSeconds() { return 5 * 60; }
 
 constexpr int SshSessionLifetimeSeconds() { return 60 * 60; }
 
-const std::set<std::string> &ServiceAccountScopes() {
-  static const std::set<std::string> scopes{
-      "controller:read",        "model-library:write", "planes:write",
-      "service-accounts:write", "hostd:write",         "knowledge:write",
-      "knowledge:reconcile",    "knowledge:delete",     "skills:write",        "plane:access",
-      "installation:reconcile"};
-  return scopes;
-}
-
 json ServiceAccountPayload(const naim::ServiceAccountRecord &account) {
   auto scopes = json::parse(account.scopes_json, nullptr, false);
   if (!scopes.is_array())
@@ -181,7 +173,7 @@ json NormalizeAccountManifest(const json &value,
     std::set<std::string> unique_scopes;
     for (const auto &scope : scopes) {
       if (!scope.is_string() ||
-          !ServiceAccountScopes().contains(scope.get<std::string>()))
+          !naim::controller::ServiceAccountScopes().contains(scope.get<std::string>()))
         throw std::invalid_argument("account manifest contains an unsupported scope");
       unique_scopes.insert(scope.get<std::string>());
     }
@@ -628,7 +620,7 @@ AuthHttpService::HandleServiceAccounts(const std::string &db_path,
           {});
     for (const auto &scope : scopes)
       if (!scope.is_string() ||
-          !ServiceAccountScopes().contains(scope.get<std::string>()))
+          !naim::controller::ServiceAccountScopes().contains(scope.get<std::string>()))
         return support_.build_json_response(
             400, json{{"status", "invalid_service_account_scope"}}, {});
     const auto token = NewServiceAccountToken();

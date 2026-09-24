@@ -654,6 +654,21 @@ void DesiredStateV2Validator::ValidateFeatures() const {
           "desired-state v2 features.context_compression.memory_priority supports balanced only");
     }
   }
+  if (features.contains("tool_disclosure")) {
+    const auto& value = features.at("tool_disclosure");
+    if (!value.is_object() ||
+        (value.contains("enabled") && !value.at("enabled").is_boolean()) ||
+        (value.contains("minimum_schema_bytes") && !value.at("minimum_schema_bytes").is_number_integer())) {
+      throw std::runtime_error("desired-state v2 features.tool_disclosure has invalid fields");
+    }
+    const int minimum = value.value("minimum_schema_bytes", 12288);
+    if (minimum < 1024 || minimum > 1048576) {
+      throw std::runtime_error("desired-state v2 features.tool_disclosure.minimum_schema_bytes is out of range");
+    }
+    if (value.value("enabled", false) && plane_mode != "llm") {
+      throw std::runtime_error("desired-state v2 features.tool_disclosure requires plane_mode=llm");
+    }
+  }
   if (features.contains("secured_connection")) {
     if (!features.at("secured_connection").is_object()) {
       throw std::runtime_error(

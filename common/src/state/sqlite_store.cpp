@@ -464,6 +464,16 @@ CREATE TABLE IF NOT EXISTS interaction_sessions (
 CREATE INDEX IF NOT EXISTS idx_interaction_sessions_owner
     ON interaction_sessions(plane_name, owner_kind, owner_user_id, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS interaction_subject_bindings (
+    plane_name TEXT NOT NULL,
+    service_account_id TEXT NOT NULL,
+    subject_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (plane_name, service_account_id, subject_hash),
+    FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS interaction_messages (
     session_id TEXT NOT NULL,
     seq INTEGER NOT NULL,
@@ -1637,6 +1647,35 @@ ControllerStore::LoadInteractionSessionsForUser(const std::string &plane_name,
                                                 int user_id) const {
   return InteractionRepository(AsSqlite(db_))
       .LoadInteractionSessionsForUser(plane_name, user_id);
+}
+
+std::vector<InteractionSessionRecord> ControllerStore::LoadInteractionSessionsForOwner(
+    const std::string &plane_name, const std::string &owner_kind,
+    const std::optional<int> &owner_user_id) const {
+  return InteractionRepository(AsSqlite(db_))
+      .LoadInteractionSessionsForOwner(plane_name, owner_kind, owner_user_id);
+}
+
+std::vector<InteractionMessageRecord> ControllerStore::SearchInteractionMessagesForOwner(
+    const std::string &plane_name, const std::string &owner_kind,
+    const std::optional<int> &owner_user_id, const std::string &query,
+    int limit) const {
+  return InteractionRepository(AsSqlite(db_))
+      .SearchInteractionMessagesForOwner(plane_name, owner_kind, owner_user_id, query, limit);
+}
+
+void ControllerStore::UpsertInteractionSubjectBinding(
+    const std::string &plane_name, const std::string &service_account_id,
+    const std::string &subject_hash) {
+  InteractionRepository(AsSqlite(db_)).UpsertInteractionSubjectBinding(
+      plane_name, service_account_id, subject_hash);
+}
+
+bool ControllerStore::HasInteractionSubjectBinding(
+    const std::string &plane_name, const std::string &service_account_id,
+    const std::string &subject_hash) const {
+  return InteractionRepository(AsSqlite(db_)).HasInteractionSubjectBinding(
+      plane_name, service_account_id, subject_hash);
 }
 
 std::vector<InteractionSessionRecord>

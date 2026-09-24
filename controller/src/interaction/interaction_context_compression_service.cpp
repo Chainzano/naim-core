@@ -94,12 +94,24 @@ double ItemRank(const json& item) {
 
 json BuildDialogSummaryMessage(
     const std::vector<json>& messages,
-    std::size_t max_items) {
+    std::size_t max_items,
+    const std::string& session_id) {
   std::ostringstream summary;
-  summary << "Context Compression summary of older dialog turns. Preserve decisions, stable facts, "
-             "and unresolved threads from this compressed history.";
-  std::size_t emitted = 0;
-  for (const auto& message : messages) {
+  summary << "Compressed dialog context. Complete source turns remain in the conversation session.";
+  if (!session_id.empty()) summary << " Session: " << session_id << ".";
+  const std::size_t first_count = messages.size() > max_items ? std::min<std::size_t>(2, max_items) : messages.size();
+  const std::size_t last_start = messages.size() > max_items
+      ? messages.size() - (max_items - first_count)
+      : first_count;
+  for (std::size_t index = 0; index < messages.size(); ++index) {
+    if (index >= first_count && index < last_start) {
+      if (index == first_count) {
+        summary << "\n[" << (last_start - first_count)
+                << " intermediate turns omitted from prompt; retrieve from session when needed]";
+      }
+      continue;
+    }
+    const auto& message = messages[index];
     if (!message.is_object()) {
       continue;
     }
@@ -111,11 +123,7 @@ json BuildDialogSummaryMessage(
     if (excerpt.empty()) {
       continue;
     }
-    summary << "\n- " << role << ": " << excerpt;
-    ++emitted;
-    if (emitted >= max_items) {
-      break;
-    }
+    summary << "\n- turn " << (index + 1) << " (" << role << "): " << excerpt;
   }
   return json{{"role", "system"}, {"content", summary.str()}};
 }
@@ -123,7 +131,8 @@ json BuildDialogSummaryMessage(
 json BuildCompressedDialogMessages(
     const std::vector<json>& system_messages,
     const std::vector<json>& older_messages,
-    const std::vector<json>& recent_messages) {
+    const std::vector<json>& recent_messages,
+    const std::string& session_id) {
   json compressed_messages = json::array();
   for (const auto& message : system_messages) {
     compressed_messages.push_back(message);
@@ -131,7 +140,8 @@ json BuildCompressedDialogMessages(
   compressed_messages.push_back(
       BuildDialogSummaryMessage(
           older_messages,
-          std::min<std::size_t>(kDialogSummaryItemCount, older_messages.size())));
+          std::min<std::size_t>(kDialogSummaryItemCount, older_messages.size()),
+          session_id));
   for (const auto& message : recent_messages) {
     compressed_messages.push_back(message);
   }
@@ -247,7 +257,8 @@ void InteractionContextCompressionService::Apply(
         json compressed_messages = BuildCompressedDialogMessages(
             system_messages,
             older_messages,
-            recent_messages);
+            recent_messages,
+            request_context->conversation_session_id);
         const int compressed_estimate =
             payload_builder.EstimateTokensForJson(compressed_messages);
         json recent_only_messages = json::array();

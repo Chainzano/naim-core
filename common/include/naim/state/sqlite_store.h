@@ -716,6 +716,19 @@ public:
   std::vector<InteractionSessionRecord>
   LoadInteractionSessionsForUser(const std::string &plane_name,
                                  int user_id) const;
+  std::vector<InteractionSessionRecord> LoadInteractionSessionsForOwner(
+      const std::string &plane_name, const std::string &owner_kind,
+      const std::optional<int> &owner_user_id) const;
+  std::vector<InteractionMessageRecord> SearchInteractionMessagesForOwner(
+      const std::string &plane_name, const std::string &owner_kind,
+      const std::optional<int> &owner_user_id, const std::string &query,
+      int limit) const;
+  void UpsertInteractionSubjectBinding(const std::string &plane_name,
+                                       const std::string &service_account_id,
+                                       const std::string &subject_hash);
+  bool HasInteractionSubjectBinding(const std::string &plane_name,
+                                    const std::string &service_account_id,
+                                    const std::string &subject_hash) const;
   std::vector<InteractionSessionRecord>
   LoadArchiveEligibleInteractionSessions(const std::string &cutoff_timestamp,
                                          int limit) const;

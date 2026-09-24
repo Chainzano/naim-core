@@ -1,5 +1,6 @@
 #include "naim/state/interaction_repository.h"
 
+#include <algorithm>
 #include <stdexcept>
 
 #include "naim/state/sqlite_statement.h"
@@ -52,6 +53,31 @@ std::string OwnerWhereClause() {
 }  // namespace
 
 InteractionRepository::InteractionRepository(sqlite3* db) : db_(db) {}
+
+void InteractionRepository::UpsertInteractionSubjectBinding(
+    const std::string& plane_name, const std::string& service_account_id,
+    const std::string& subject_hash) {
+  Statement statement(db_,
+      "INSERT INTO interaction_subject_bindings(plane_name, service_account_id, subject_hash) "
+      "VALUES(?1, ?2, ?3) ON CONFLICT(plane_name, service_account_id, subject_hash) "
+      "DO NOTHING;");
+  statement.BindText(1, plane_name);
+  statement.BindText(2, service_account_id);
+  statement.BindText(3, subject_hash);
+  statement.StepDone();
+}
+
+bool InteractionRepository::HasInteractionSubjectBinding(
+    const std::string& plane_name, const std::string& service_account_id,
+    const std::string& subject_hash) const {
+  Statement statement(db_,
+      "SELECT 1 FROM interaction_subject_bindings WHERE plane_name = ?1 "
+      "AND service_account_id = ?2 AND subject_hash = ?3 LIMIT 1;");
+  statement.BindText(1, plane_name);
+  statement.BindText(2, service_account_id);
+  statement.BindText(3, subject_hash);
+  return statement.StepRow();
+}
 
 void InteractionRepository::UpsertInteractionSession(
     const InteractionSessionRecord& session) {
@@ -200,6 +226,54 @@ InteractionRepository::LoadInteractionSessionsForUser(
     sessions.push_back(ReadInteractionSession(statement.raw()));
   }
   return sessions;
+}
+
+std::vector<InteractionSessionRecord> InteractionRepository::LoadInteractionSessionsForOwner(
+    const std::string& plane_name, const std::string& owner_kind,
+    const std::optional<int>& owner_user_id) const {
+  std::vector<InteractionSessionRecord> sessions;
+  Statement statement(
+      db_,
+      "SELECT session_id, plane_name, owner_kind, owner_user_id, auth_session_kind, state, "
+      "last_used_at, archived_at, archive_path, archive_codec, archive_sha256, "
+      "context_state_json, latest_prompt_tokens, estimated_context_tokens, compression_state, "
+      "version, created_at, updated_at FROM interaction_sessions "
+      "WHERE plane_name = ?1 AND" + OwnerWhereClause() +
+      " ORDER BY updated_at DESC, session_id ASC;");
+  statement.BindText(1, plane_name);
+  int index = 2;
+  BindOwnerFilters(statement, &index, owner_kind, owner_user_id);
+  while (statement.StepRow()) sessions.push_back(ReadInteractionSession(statement.raw()));
+  return sessions;
+}
+
+std::vector<InteractionMessageRecord> InteractionRepository::SearchInteractionMessagesForOwner(
+    const std::string& plane_name, const std::string& owner_kind,
+    const std::optional<int>& owner_user_id, const std::string& query,
+    int limit) const {
+  std::string pattern = "%";
+  for (char ch : query) {
+    if (ch == '%' || ch == '_' || ch == '\\') pattern.push_back('\\');
+    pattern.push_back(ch);
+  }
+  pattern.push_back('%');
+  Statement statement(
+      db_,
+      "SELECT m.session_id, m.seq, m.role, m.kind, m.content_json, m.usage_json, m.created_at "
+      "FROM interaction_messages m JOIN interaction_sessions s ON s.session_id = m.session_id "
+      "WHERE s.plane_name = ?1 AND" + OwnerWhereClause() +
+      " AND (CASE WHEN json_valid(m.content_json) "
+      "THEN COALESCE(json_extract(m.content_json, '$.content'), '') "
+      "ELSE '' END) LIKE ?5 ESCAPE '\\' "
+      "ORDER BY m.created_at DESC, m.session_id DESC, m.seq DESC LIMIT ?6;");
+  statement.BindText(1, plane_name);
+  int index = 2;
+  BindOwnerFilters(statement, &index, owner_kind, owner_user_id);
+  statement.BindText(5, pattern);
+  statement.BindInt(6, std::clamp(limit, 1, 50));
+  std::vector<InteractionMessageRecord> messages;
+  while (statement.StepRow()) messages.push_back(ReadInteractionMessage(statement.raw()));
+  return messages;
 }
 
 std::vector<InteractionSessionRecord>

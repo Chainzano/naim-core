@@ -645,6 +645,59 @@ void MainStoreTest() {
         .value("title", std::string{}) == "Maglev Client Block",
     "client sync conflict should not overwrite remote block");
 
+  store.WriteBlock(nlohmann::json{
+    {"block_id", "maglev.client.delete"},
+    {"knowledge_id", "maglev.client.delete"},
+    {"title", "Maglev Client Delete"},
+    {"body", "Client sync should delete this block."},
+    {"scope_ids", nlohmann::json::array({"scope.default"})},
+  });
+  store.WriteRelation(nlohmann::json{
+    {"relation_id", "maglev.client.delete.relation"},
+    {"from_block_id", "maglev.client.block"},
+    {"to_block_id", "maglev.client.delete"},
+    {"type", "related"},
+  });
+  const auto relation_delete_push = store.ClientSyncPush(nlohmann::json{
+    {"writes", nlohmann::json::array({nlohmann::json{
+      {"outbox_id", "outbox-delete-relation"},
+      {"entity_type", "kv_relation"},
+      {"entity_id", "maglev.client.delete.relation"},
+      {"operation", "delete"},
+      {"payload", nlohmann::json{{"relation_id", "maglev.client.delete.relation"}, {"deleted", true}}},
+    }})},
+  });
+  Expect(
+    relation_delete_push.at("accepted_outbox_ids") ==
+      nlohmann::json::array({"outbox-delete-relation"}),
+    "client sync should accept relation deletion");
+  const auto block_delete_push = store.ClientSyncPush(nlohmann::json{
+    {"writes", nlohmann::json::array({nlohmann::json{
+      {"outbox_id", "outbox-delete-block"},
+      {"entity_type", "kv_block"},
+      {"entity_id", "maglev.client.delete"},
+      {"operation", "delete"},
+      {"payload", nlohmann::json{{"block_id", "maglev.client.delete"}, {"deleted", true}}},
+    }})},
+  });
+  Expect(
+    block_delete_push.at("accepted_outbox_ids") == nlohmann::json::array({"outbox-delete-block"}) &&
+      store.ReadBlock("maglev.client.delete").value("status", std::string{}) == "deleted",
+    "client sync should persist block deletion as a tombstone");
+  const auto repeated_block_delete_push = store.ClientSyncPush(nlohmann::json{
+    {"writes", nlohmann::json::array({nlohmann::json{
+      {"outbox_id", "outbox-delete-block-repeat"},
+      {"entity_type", "kv_block"},
+      {"entity_id", "maglev.client.delete"},
+      {"operation", "delete"},
+      {"payload", nlohmann::json{{"block_id", "maglev.client.delete"}, {"deleted", true}}},
+    }})},
+  });
+  Expect(
+    repeated_block_delete_push.at("accepted_outbox_ids") ==
+      nlohmann::json::array({"outbox-delete-block-repeat"}),
+    "client sync block deletion should be idempotent");
+
   const auto redacted = store.Search(nlohmann::json{
                                                     {"query", "scheduled merge"},
                                                     {"scope_id", "scope.other"},
@@ -653,6 +706,38 @@ void MainStoreTest() {
     redacted.at("results").front().at("redaction").value("reason", std::string{}) ==
       "out_of_scope",
     "search should redact out-of-scope result");
+
+  const std::string subject_scope = "external_subject:service-test:hash-test";
+  store.WriteBlock(nlohmann::json{
+      {"block_id", "subject-memory-private-test"},
+      {"knowledge_id", "subject-memory-private-test"},
+      {"plane_id", "plane-test"},
+      {"title", "personal preference"},
+      {"body", "cobalt otter private fact"},
+      {"scope_ids", nlohmann::json::array({subject_scope})},
+  });
+  const auto subject_query = nlohmann::json{
+      {"plane_id", "plane-test"}, {"query", "cobalt otter private fact"}};
+  const auto unscoped_subject_result = store.Search(subject_query);
+  Expect(!unscoped_subject_result.at("results").empty() &&
+             unscoped_subject_result.at("results").front().value("mode", std::string{}) ==
+                 "redacted",
+         "unscoped search must redact personal memory");
+  const auto scoped_subject_result = store.Search(nlohmann::json{
+      {"plane_id", "plane-test"}, {"query", "cobalt otter private fact"},
+      {"scope_id", subject_scope}});
+  Expect(!scoped_subject_result.at("results").empty() &&
+             scoped_subject_result.at("results").front().value("summary", std::string{}) ==
+                 "cobalt otter private fact",
+         "owner search must read personal memory");
+  const auto unscoped_context = store.Context(subject_query);
+  Expect(unscoped_context.at("context").empty(),
+         "unscoped model context must omit personal memory");
+  const auto scoped_context = store.Context(nlohmann::json{
+      {"plane_id", "plane-test"}, {"query", "cobalt otter private fact"},
+      {"scope_id", subject_scope}});
+  Expect(!scoped_context.at("context").empty(),
+         "owner model context must include personal memory");
 
   const auto capsule = store.BuildCapsule(nlohmann::json{
                                                          {"plane_id", "plane-test"},
@@ -1641,6 +1726,47 @@ void TermRangeRebuildTest() {
   }
 }
 
+void SubjectMemoryVersionTest() {
+  const TempStoreDirectory temp_store;
+  naim::knowledge_runtime::KnowledgeStore store(temp_store.StorePath());
+  store.Open();
+  const nlohmann::json initial{{"block_id", "subject-memory-version-test"},
+                               {"knowledge_id", "subject-memory-version-test"},
+                               {"plane_id", "plane-test"},
+                               {"type", "subject_memory"},
+                               {"title", "preference"},
+                               {"body", "brief answers"},
+                               {"scope_ids", nlohmann::json::array({"owner-test"})},
+                               {"payload", {{"value", "brief answers"}}},
+                               {"expected_version_id", ""}};
+  const auto created = store.WriteBlock(initial);
+  const auto first_version = created.at("block").at("version_id").get<std::string>();
+  Expect(!first_version.empty(), "subject memory should receive a version");
+  auto stale = initial;
+  stale["body"] = "verbose answers";
+  Expect(store.WriteBlock(stale).value("status", "") == "version_conflict",
+         "stale subject memory write must be rejected");
+  Expect(store.ReadBlock("subject-memory-version-test").at("block").at("body") ==
+             "brief answers", "stale write must preserve the current memory");
+  stale["expected_version_id"] = first_version;
+  const auto updated = store.WriteBlock(stale);
+  Expect(updated.at("block").at("version_id") != first_version,
+         "a successful subject memory update must advance the version");
+  stale["expected_version_id"] = updated.at("block").at("version_id");
+  stale["payload"]["expires_at_epoch_ms"] = 0;
+  const auto persistent = store.WriteBlock(stale);
+  const auto persistent_search = store.Search(nlohmann::json{{"query", "verbose answers"},
+      {"plane_id", "plane-test"}, {"scope_id", "owner-test"}});
+  Expect(!persistent_search.at("results").empty(),
+         "subject memory with zero expiry must remain searchable");
+  stale["expected_version_id"] = persistent.at("block").at("version_id");
+  stale["payload"]["expires_at_epoch_ms"] = 1;
+  store.WriteBlock(stale);
+  const auto search = store.Search(nlohmann::json{{"query", "verbose answers"},
+      {"plane_id", "plane-test"}, {"scope_id", "owner-test"}});
+  Expect(search.at("results").empty(), "expired subject memory must not appear in search");
+}
+
 }  // namespace
 
 int knowledge_store_tests() {
@@ -1653,6 +1779,7 @@ int knowledge_store_tests() {
   RecalculatingUsageIndicesTest();
   SourceIndexMaintenanceTest();
   TermRangeRebuildTest();
+  SubjectMemoryVersionTest();
 
   return 0;
 }

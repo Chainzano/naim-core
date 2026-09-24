@@ -47,6 +47,7 @@ int plane_desired_state_request_parser_tests();
 int desired_state_v2_validator_tests();
 int plane_registry_service_tests();
 int process_runner_tests();
+int launcher_runtime_lock_tests();
 int read_model_service_tests();
 int runtime_status_tests();
 int plane_skills_service_tests();
@@ -153,6 +154,7 @@ int main(int argc, char** argv) {
         {"hostd_disk_runtime_support_tests", hostd_disk_runtime_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"hostd_training_runtime_command_support_tests", hostd_training_runtime_command_support_tests},
+        {"launcher_runtime_lock_tests", launcher_runtime_lock_tests},
         {"process_runner_tests", process_runner_tests},
     };
     if (argc > 1) {
@@ -218,6 +220,7 @@ int main(int argc, char** argv) {
     desired_state_v2_validator_tests();
     plane_registry_service_tests();
     process_runner_tests();
+    launcher_runtime_lock_tests();
     read_model_service_tests();
     runtime_status_tests();
     plane_skills_service_tests();

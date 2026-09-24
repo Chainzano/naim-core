@@ -43,12 +43,8 @@ InteractionStreamHttpRequestPreparationService::Prepare(
   try {
     naim::ControllerStore store(db_path);
     store.Initialize();
-    const auto authenticated =
-        setup.resolution.desired_state.protected_plane
-            ? auth_support.AuthenticateProtectedPlaneRequest(store, request,
-                                                             plane_name)
-            : auth_support.AuthenticateControllerUserSession(store, request,
-                                                             std::nullopt);
+    const auto authenticated = auth_support.AuthenticateProtectedPlaneRequest(
+        store, request, plane_name);
     if (setup.resolution.desired_state.protected_plane &&
         !authenticated.has_value()) {
       return InteractionStreamHttpRequestPreparationResult{
@@ -60,7 +56,19 @@ InteractionStreamHttpRequestPreparationService::Prepare(
           std::nullopt,
       };
     }
-    principal = BuildInteractionConversationPrincipal(authenticated);
+    const auto subject_header = request.headers.find("x-naim-subject-id");
+    const auto scoped_principal = ResolveInteractionRequestPrincipal(
+        store, authenticated, plane_name,
+        subject_header == request.headers.end() ? std::string{} : subject_header->second);
+    if (!scoped_principal.has_value()) {
+      return InteractionStreamHttpRequestPreparationResult{
+          error_response_builder.Build(403, request_id, "subject_scope_forbidden",
+                                       "external subject requires a scoped service account",
+                                       false, plane_name),
+          std::nullopt,
+      };
+    }
+    principal = *scoped_principal;
 
     if (const auto validation_error =
             InteractionConversationService().PrepareRequest(

@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <ctime>
+#include <limits>
 #include <string_view>
 
 #include "http/controller_http_server_support.h"
@@ -10,6 +13,8 @@
 #include "interaction/interaction_request_contract_support.h"
 #include "interaction/interaction_request_identity_support.h"
 #include "interaction/interaction_service.h"
+#include "knowledge/knowledge_vault_service.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
 using nlohmann::json;
@@ -26,14 +31,20 @@ std::string LowercaseCopy(const std::string &value) {
   return lowered;
 }
 
-void ApplyAuthenticatedInteractionPrincipal(
-    const std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
-        &authenticated,
-    InteractionConversationPrincipal *principal) {
-  if (principal == nullptr) {
-    return;
-  }
-  *principal = BuildInteractionConversationPrincipal(authenticated);
+std::string InteractionSubjectId(const HttpRequest &request) {
+  const auto found = request.headers.find("x-naim-subject-id");
+  return found == request.headers.end() ? std::string{} : found->second;
+}
+
+bool HasServiceScope(naim::ControllerStore& store,
+                     const naim::AuthSessionRecord& session,
+                     std::string_view required_scope) {
+  if (session.session_kind != "service") return false;
+  const auto account = store.LoadServiceAccountById(session.principal_id);
+  if (!account.has_value()) return false;
+  const auto scopes = json::parse(account->scopes_json, nullptr, false);
+  return scopes.is_array() &&
+         std::find(scopes.begin(), scopes.end(), required_scope) != scopes.end();
 }
 
 std::optional<int> FindQueryInt(const HttpRequest &request,
@@ -93,7 +104,8 @@ ExtractPlaneFeatureRequestName(const std::string &path,
 
 bool IsPlaneInteractionRequest(const std::string &path) {
   return StartsWithPlanesApiPath(path) &&
-         path.find("/interaction/") != std::string::npos;
+         (path.find("/interaction/") != std::string::npos ||
+          path.find("/subjects/") != std::string::npos);
 }
 
 bool IsPlaneSkillsRequest(const std::string &path) {
@@ -349,6 +361,290 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
 
   const auto interaction_chat_pos =
       remainder.find("/interaction/chat/completions");
+  const auto subject_memory_pos = remainder.find("/subjects/memory");
+  if (subject_memory_pos != std::string::npos &&
+      (subject_memory_pos + std::string("/subjects/memory").size() ==
+           remainder.size() ||
+       remainder.substr(subject_memory_pos) == "/subjects/memory/search")) {
+    const std::string plane_name = remainder.substr(0, subject_memory_pos);
+    const bool searching = remainder.ends_with("/memory/search");
+    const auto respond = [&](int status, const std::string& code) {
+      return deps_.build_json_response(status, json{{"status", code}}, {});
+    };
+    if (InteractionSubjectId(request).empty()) return respond(400, "subject_id_required");
+    try {
+      const auto resolution = interaction_service_.ResolvePlane(db_path_, plane_name);
+      naim::ControllerStore store(db_path_);
+      store.Initialize();
+      const auto authenticated = auth_support_.AuthenticateProtectedPlaneRequest(
+          store, request, plane_name);
+      if (!authenticated.has_value()) return respond(401, "unauthorized");
+      const auto principal = ResolveInteractionSubjectPrincipal(
+          store, authenticated, plane_name, InteractionSubjectId(request));
+      if (!principal.has_value()) return respond(403, "subject_scope_forbidden");
+      const bool writing = request.method == "POST" && !searching;
+      const bool deleting = request.method == "DELETE";
+      const std::string_view required_scope = writing ? "knowledge:write" :
+          deleting ? "knowledge:delete" : "knowledge:read";
+      if (!HasServiceScope(store, authenticated->second, required_scope)) {
+        return respond(403, "knowledge_scope_forbidden");
+      }
+      if (searching && request.method != "POST") return respond(405, "method_not_allowed");
+      if (!searching && request.method != "GET" && !writing && !deleting) {
+        return respond(405, "method_not_allowed");
+      }
+      const json payload = request.body.empty()
+          ? json::object() : json::parse(request.body, nullptr, false);
+      if (!payload.is_object()) return respond(400, "invalid_body");
+      std::string key;
+      if (!searching) {
+        if (request.method == "GET") {
+          const auto it = request.query_params.find("key");
+          if (it != request.query_params.end()) key = it->second;
+        } else if (payload.contains("key") && payload.at("key").is_string()) {
+          key = payload.at("key").get<std::string>();
+        }
+        if ((key.empty() && request.method != "GET") || key.size() > 128 ||
+            std::any_of(key.begin(), key.end(), [](unsigned char ch) {
+              return ch < 0x20 || ch == 0x7f;
+            })) return respond(400, "invalid_key");
+      }
+      const std::string id_prefix = "subject-memory-" +
+          naim::ComputeSha256Hex(plane_name + ":" + principal->owner_kind).substr(0, 32) + "-";
+      const bool listing = !searching && request.method == "GET" && key.empty();
+      if (listing) {
+        const auto limit_it = request.query_params.find("limit");
+        int limit = 50;
+        if (limit_it != request.query_params.end()) {
+          try {
+            std::size_t used = 0;
+            limit = std::stoi(limit_it->second, &used);
+            if (used != limit_it->second.size()) return respond(400, "invalid_limit");
+          }
+          catch (const std::exception&) { return respond(400, "invalid_limit"); }
+          if (limit < 1 || limit > 100) return respond(400, "invalid_limit");
+        }
+        const auto cursor_it = request.query_params.find("cursor");
+        const std::string cursor = cursor_it == request.query_params.end()
+            ? std::string{} : cursor_it->second;
+        if (!cursor.empty() &&
+            (!cursor.starts_with(id_prefix) || cursor.size() != id_prefix.size() + 64 ||
+             !std::all_of(cursor.begin() + id_prefix.size(), cursor.end(),
+                 [](unsigned char ch) { return std::isxdigit(ch) != 0; }))) {
+          return respond(400, "invalid_cursor");
+        }
+        HttpRequest upstream;
+        const auto service_id = resolution.desired_state.knowledge.has_value()
+            ? resolution.desired_state.knowledge->service_id : std::string{};
+        upstream.query_params["service_id"] = service_id.empty() ? "kv_default" : service_id;
+        upstream.headers["Content-Type"] = "application/json";
+        upstream.method = "POST";
+        upstream.body = json{{"plane_id", plane_name}, {"list_all", true},
+                             {"scope_ids", json::array({principal->owner_kind})},
+                             {"start_after", "blocks:" + (cursor.empty() ? id_prefix : cursor)},
+                             {"limit", limit}}.dump();
+        auto response = KnowledgeVaultService{}.ProxyServiceRequest(
+            db_path_, upstream, "/v1/search", 10000);
+        if (response.status_code != 200) return response;
+        const auto result = json::parse(response.body, nullptr, false);
+        if (!result.is_object() || !result.value("results", json::array()).is_array()) {
+          return respond(502, "invalid_knowledge_response");
+        }
+        json entries = json::array();
+        for (const auto& item : result.at("results")) {
+          if (!item.is_object()) continue;
+          const auto id = item.value("block_id", std::string{});
+          if (!id.starts_with(id_prefix)) continue;
+          if (item.value("mode", std::string{}) == "redacted" ||
+              item.value("scope_ids", json::array()) !=
+                  json::array({principal->owner_kind})) continue;
+          entries.push_back(json{{"key", item.value("title", std::string{})},
+                                 {"version_id", item.value("version_id", std::string{})},
+                                 {"summary", item.value("summary", std::string{})}});
+        }
+        const auto raw_cursor = result.value("next_cursor", std::string{});
+        const bool complete = result.value("complete", true) ||
+            !raw_cursor.starts_with("blocks:" + id_prefix);
+        const auto next_cursor = complete ? std::string{} :
+            raw_cursor.substr(std::string("blocks:").size());
+        return deps_.build_json_response(200,
+            json{{"entries", entries}, {"next_cursor", next_cursor},
+                 {"complete", complete}}, {});
+      }
+      const std::string block_id = id_prefix + naim::ComputeSha256Hex(key);
+      HttpRequest upstream;
+      const auto service_id = resolution.desired_state.knowledge.has_value()
+          ? resolution.desired_state.knowledge->service_id : std::string{};
+      upstream.query_params["service_id"] = service_id.empty() ? "kv_default" : service_id;
+      upstream.headers["Content-Type"] = "application/json";
+      std::string upstream_path;
+      if (searching) {
+        if (!payload.contains("query") || !payload.at("query").is_string()) {
+          return respond(400, "invalid_query");
+        }
+        const std::string query = payload.at("query").get<std::string>();
+        if (query.empty() || query.size() > 256) return respond(400, "invalid_query");
+        upstream.method = "POST";
+        upstream_path = "/v1/search";
+        upstream.body = json{{"plane_id", plane_name}, {"query", query},
+                             {"scope_ids", json::array({principal->owner_kind})},
+                             {"limit", 100}}.dump();
+      } else if (writing) {
+        if (!payload.contains("value") || payload.at("value").dump().size() > 65536) {
+          return respond(400, "invalid_value");
+        }
+        if (payload.contains("source") && !payload.at("source").is_string()) {
+          return respond(400, "invalid_source");
+        }
+        const auto source = payload.value("source", std::string{});
+        if (source.size() > 256 || std::any_of(source.begin(), source.end(),
+            [](unsigned char ch) { return ch < 0x20 || ch == 0x7f; })) {
+          return respond(400, "invalid_source");
+        }
+        if (payload.contains("confidence") && !payload.at("confidence").is_number()) {
+          return respond(400, "invalid_confidence");
+        }
+        const auto confidence = payload.value("confidence", 1.0);
+        if (
+            confidence < 0.0 || confidence > 1.0) return respond(400, "invalid_confidence");
+        const auto expiry = payload.value("expires_at_epoch_ms", json(0));
+        const bool valid_expiry = expiry.is_number_unsigned()
+            ? expiry.get<std::uint64_t>() <=
+                  static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
+            : expiry.is_number_integer() && expiry.get<std::int64_t>() >= 0;
+        if (!valid_expiry) {
+          return respond(400, "invalid_expiry");
+        }
+        if (payload.contains("expected_version_id") &&
+            (!payload.at("expected_version_id").is_string() ||
+             payload.at("expected_version_id").get<std::string>().size() > 128)) {
+          return respond(400, "invalid_version");
+        }
+        const auto& value = payload.at("value");
+        upstream.method = "POST";
+        upstream_path = "/v1/blocks";
+        json block = json{{"block_id", block_id}, {"knowledge_id", block_id},
+                             {"plane_id", plane_name}, {"type", "subject_memory"},
+                             {"title", key},
+                             {"body", value.is_string() ? value.get<std::string>() : value.dump()},
+                             {"payload", json{{"value", value}, {"source", source},
+                                              {"expires_at_epoch_ms", expiry}}},
+                             {"confidence", confidence},
+                             {"scope_ids", json::array({principal->owner_kind})},
+                             {"created_by", authenticated->second.principal_id}};
+        if (payload.contains("expected_version_id")) {
+          block["expected_version_id"] = payload.at("expected_version_id");
+        }
+        upstream.body = block.dump();
+      } else {
+        upstream.method = request.method;
+        upstream_path = "/v1/blocks/" + block_id;
+        if (deleting) upstream.body = json{{"reason", "subject_memory_deleted"}}.dump();
+      }
+      auto response = KnowledgeVaultService{}.ProxyServiceRequest(
+          db_path_, upstream, upstream_path, 10000);
+      if (searching && response.status_code == 200) {
+        auto result = json::parse(response.body, nullptr, false);
+        if (!result.is_object() || !result.contains("results") ||
+            !result.at("results").is_array()) {
+          return respond(502, "invalid_knowledge_response");
+        }
+        json matches = json::array();
+        for (const auto& item : result.at("results")) {
+          if (item.is_object() && item.value("block_id", std::string{}).starts_with(id_prefix) &&
+              item.value("mode", std::string{}) != "redacted" &&
+              item.value("scope_ids", json::array()) ==
+                  json::array({principal->owner_kind})) matches.push_back(item);
+        }
+        return deps_.build_json_response(200, json{{"results", matches}}, {});
+      }
+      if (!searching && request.method == "GET" && response.status_code == 200) {
+        const auto result = json::parse(response.body, nullptr, false);
+        if (!result.is_object() || !result.contains("block") ||
+            !result.at("block").is_object() ||
+            result.value("status", std::string{}) == "deleted" ||
+            result.at("block").value("block_id", std::string{}) != block_id ||
+            result.at("block").value("owner_plane_id", std::string{}) != plane_name ||
+            result.at("block").value("scope_ids", json::array()) !=
+                json::array({principal->owner_kind})) {
+          return respond(404, "not_found");
+        }
+        const auto stored_payload = result.at("block").value("payload", json::object());
+        if (!stored_payload.is_object() || !stored_payload.contains("value")) {
+          return respond(502, "invalid_knowledge_response");
+        }
+        const auto expiry = stored_payload.value("expires_at_epoch_ms", json(0));
+        if (expiry.is_number_integer() && expiry.get<std::int64_t>() > 0 &&
+            expiry.get<std::int64_t>() <= static_cast<std::int64_t>(std::time(nullptr)) * 1000) {
+          return respond(404, "not_found");
+        }
+        return deps_.build_json_response(200,
+            json{{"key", key}, {"value", stored_payload.at("value")},
+                 {"source", stored_payload.value("source", std::string{})},
+                 {"confidence", result.at("block").value("confidence", 1.0)},
+                 {"expires_at_epoch_ms", expiry},
+                 {"version_id", result.at("block").value("version_id", std::string{})}}, {});
+      }
+      if (writing && response.status_code == 201) {
+        const auto written = json::parse(response.body, nullptr, false);
+        if (!written.is_object() || !written.contains("block") ||
+            !written.at("block").is_object()) return respond(502, "invalid_knowledge_response");
+        return deps_.build_json_response(201,
+            json{{"status", "stored"}, {"key", key},
+                 {"version_id", written.at("block").value("version_id", std::string{})}}, {});
+      }
+      if (deleting && response.status_code == 200) {
+        return deps_.build_json_response(200, json{{"status", "deleted"}, {"key", key}}, {});
+      }
+      return response;
+    } catch (const std::exception&) {
+      return respond(500, "subject_memory_unavailable");
+    }
+  }
+  const auto interaction_subjects_pos = remainder.find("/subjects/resolve");
+  if (interaction_subjects_pos != std::string::npos &&
+      interaction_subjects_pos + std::string("/subjects/resolve").size() ==
+          remainder.size()) {
+    const std::string request_id = request_identity_support.GenerateRequestId();
+    const std::string plane_name = remainder.substr(0, interaction_subjects_pos);
+    const auto build_error = [&](int status, const std::string& code,
+                                 const std::string& message) {
+      return deps_.build_json_response(
+          status, interaction_responder.BuildStandaloneErrorPayload(
+              request_id, code, message, false, plane_name),
+          request_contract_support.BuildInteractionResponseHeaders(request_id));
+    };
+    if (request.method != "POST") {
+      return build_error(405, "method_not_allowed", "subject binding accepts POST only");
+    }
+    const auto body = json::parse(request.body, nullptr, false);
+    if (!body.is_object() || !body.contains("subject_id") ||
+        !body.at("subject_id").is_string()) {
+      return build_error(400, "invalid_subject", "subject_id is required");
+    }
+    try {
+      const auto resolution = interaction_service_.ResolvePlane(db_path_, plane_name);
+      naim::ControllerStore store(db_path_);
+      store.Initialize();
+      const auto authenticated = auth_support_.AuthenticateProtectedPlaneRequest(
+          store, request, plane_name);
+      if (!authenticated.has_value()) {
+        return build_error(401, "unauthorized", "plane authentication required");
+      }
+      const auto principal = ResolveInteractionSubjectPrincipal(
+          store, authenticated, plane_name, body.at("subject_id").get<std::string>());
+      if (!principal.has_value()) {
+        return build_error(403, "subject_scope_forbidden",
+                           "subject:access scope is required");
+      }
+      return deps_.build_json_response(
+          200, json{{"status", "bound"}, {"subject_handle", principal->owner_kind},
+                    {"plane_name", plane_name}, {"request_id", request_id}},
+          request_contract_support.BuildInteractionResponseHeaders(request_id));
+    } catch (const std::exception&) {
+      return build_error(500, "subject_bind_unavailable", "subject binding unavailable");
+    }
+  }
   const auto interaction_sessions_pos = remainder.find("/interaction/sessions");
   if (interaction_sessions_pos != std::string::npos &&
       interaction_sessions_pos + std::string("/interaction/sessions").size() ==
@@ -376,20 +672,23 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
           interaction_service_.ResolvePlane(db_path_, plane_name);
       naim::ControllerStore store(db_path_);
       store.Initialize();
-      const auto authenticated =
-          resolution.desired_state.protected_plane
-              ? auth_support_.AuthenticateProtectedPlaneRequest(store, request,
-                                                                plane_name)
-              : auth_support_.AuthenticateControllerUserSession(store, request,
-                                                                std::nullopt);
+      const auto authenticated = auth_support_.AuthenticateProtectedPlaneRequest(
+          store, request, plane_name);
       if (!authenticated.has_value()) {
         return build_standalone_error(401, "unauthorized",
                                       "authenticated user session is required",
                                       false);
       }
+      const auto principal = ResolveInteractionRequestPrincipal(
+          store, authenticated, plane_name, InteractionSubjectId(request));
+      if (!principal.has_value() ||
+          principal->owner_kind.rfind("service_account:", 0) == 0) {
+        return build_standalone_error(403, "conversation_owner_required",
+                                      "conversation history requires an individual owner", false);
+      }
       const json payload =
           InteractionConversationService().BuildSessionsListPayload(
-              db_path_, plane_name, authenticated->first.id);
+              db_path_, plane_name, *principal);
       json response = payload;
       response["request_id"] = request_id;
       response["naim"] =
@@ -435,21 +734,44 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
           interaction_service_.ResolvePlane(db_path_, plane_name);
       naim::ControllerStore store(db_path_);
       store.Initialize();
-      const auto authenticated =
-          resolution.desired_state.protected_plane
-              ? auth_support_.AuthenticateProtectedPlaneRequest(store, request,
-                                                                plane_name)
-              : auth_support_.AuthenticateControllerUserSession(store, request,
-                                                                std::nullopt);
+      const auto authenticated = auth_support_.AuthenticateProtectedPlaneRequest(
+          store, request, plane_name);
       if (!authenticated.has_value()) {
         return build_standalone_error(401, "unauthorized",
                                       "authenticated user session is required",
                                       false);
       }
       InteractionConversationService conversation_service;
+      const auto principal = ResolveInteractionRequestPrincipal(
+          store, authenticated, plane_name, InteractionSubjectId(request));
+      if (!principal.has_value() ||
+          principal->owner_kind.rfind("service_account:", 0) == 0) {
+        return build_standalone_error(403, "conversation_owner_required",
+                                      "conversation history requires an individual owner", false);
+      }
+      if (session_id == "search") {
+        if (request.method != "GET") {
+          return build_standalone_error(405, "method_not_allowed",
+                                        "conversation search accepts GET only", false);
+        }
+        const auto query_it = request.query_params.find("q");
+        const std::string query = query_it == request.query_params.end()
+                                      ? std::string{} : query_it->second;
+        if (query.empty() || query.size() > 256) {
+          return build_standalone_error(400, "invalid_query",
+                                        "search query must contain 1 to 256 characters", false);
+        }
+        const auto payload = conversation_service.SearchMessagesPayload(
+            db_path_, plane_name, *principal, query, 20);
+        json response = payload;
+        response["request_id"] = request_id;
+        return deps_.build_json_response(
+            200, response,
+            request_contract_support.BuildInteractionResponseHeaders(request_id));
+      }
       if (request.method == "DELETE") {
         if (!conversation_service.DeleteSession(
-                db_path_, plane_name, authenticated->first.id, session_id)) {
+                db_path_, plane_name, *principal, session_id)) {
           return build_standalone_error(404, "session_not_found",
                                         "conversation session was not found",
                                         false);
@@ -469,7 +791,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
                 request_id));
       }
       const auto payload = conversation_service.BuildSessionDetailPayload(
-          db_path_, plane_name, authenticated->first.id, session_id);
+          db_path_, plane_name, *principal, session_id);
       if (!payload.has_value()) {
         return build_standalone_error(404, "session_not_found",
                                       "conversation session was not found",
@@ -531,12 +853,8 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
                 request_contract_support.BuildInteractionResponseHeaders(
                     request_id));
           };
-      const auto authenticated =
-          resolution.desired_state.protected_plane
-              ? auth_support_.AuthenticateProtectedPlaneRequest(store, request,
-                                                                plane_name)
-              : auth_support_.AuthenticateControllerUserSession(store, request,
-                                                                std::nullopt);
+      const auto authenticated = auth_support_.AuthenticateProtectedPlaneRequest(
+          store, request, plane_name);
       if (resolution.desired_state.protected_plane &&
           !authenticated.has_value()) {
         return build_standalone_error(
@@ -566,11 +884,15 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
             validation_error->code, validation_error->message,
             validation_error->retryable, validation_error->details);
       }
-      InteractionConversationPrincipal principal;
-      ApplyAuthenticatedInteractionPrincipal(authenticated, &principal);
+      const auto principal = ResolveInteractionRequestPrincipal(
+          store, authenticated, plane_name, InteractionSubjectId(request));
+      if (!principal.has_value()) {
+        return build_plane_error(403, "subject_scope_forbidden",
+                                 "external subject requires a scoped service account", false);
+      }
       if (const auto validation_error =
               InteractionConversationService().PrepareRequest(
-                  db_path_, resolution, principal, &request_context)) {
+                  db_path_, resolution, *principal, &request_context)) {
         return build_plane_error(
             InteractionErrorStatusCode(*validation_error),
             validation_error->code, validation_error->message,
@@ -743,6 +1065,13 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
             return scopes.is_array() &&
                    std::find(scopes.begin(), scopes.end(), scope) != scopes.end();
           };
+          if (has_scope("subject:access")) {
+            return deps_.build_json_response(
+                403,
+                json{{"status", "forbidden"},
+                     {"message", "subject-scoped accounts must use the subjects API"}},
+                {});
+          }
           const bool destructive_knowledge_request =
               request.method == "DELETE" ||
               request.path.ends_with("/knowledge-vault/blocks/purge-batch") ||

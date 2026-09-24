@@ -28,6 +28,35 @@ constexpr int kZstdCompressionLevel = 3;
 std::atomic<long long>
     InteractionConversationArchiveService::last_archive_sweep_epoch_ms_{0};
 
+nlohmann::json InteractionConversationArchiveService::ReadArchivePayload(
+    const std::string& path, const std::string& checksum) const {
+  const std::string compressed = ReadBinaryFile(path);
+  if (!checksum.empty() && naim::ComputeSha256Hex(compressed) != checksum) {
+    throw std::runtime_error("conversation archive checksum mismatch");
+  }
+  const auto payload = json::parse(DecompressStringZstd(compressed), nullptr, false);
+  if (!payload.is_object()) {
+    throw std::runtime_error("conversation archive payload is malformed");
+  }
+  return payload;
+}
+
+std::optional<nlohmann::json> InteractionConversationArchiveService::ReadArchivedMessages(
+    naim::ControllerStore& store, const std::string& plane_name,
+    const std::string& session_id, const std::string& owner_kind,
+    const std::optional<int>& owner_user_id) const {
+  const auto archive = store.LoadInteractionArchiveForOwner(
+      plane_name, session_id, owner_kind, owner_user_id);
+  if (!archive.has_value()) return std::nullopt;
+  const auto payload = ReadArchivePayload(
+      archive->archive_path, archive->archive_sha256);
+  if (!payload.contains("messages") ||
+      !payload.at("messages").is_array()) {
+    throw std::runtime_error("conversation archive messages are malformed");
+  }
+  return std::optional<json>(payload.at("messages"));
+}
+
 std::optional<InteractionValidationError>
 InteractionConversationArchiveService::RestoreArchivedSession(
     naim::ControllerStore& store,
@@ -49,21 +78,8 @@ InteractionConversationArchiveService::RestoreArchivedSession(
   }
 
   try {
-    const std::filesystem::path archive_path(archive->archive_path);
-    const std::string compressed = ReadBinaryFile(archive_path);
-    if (!archive->archive_sha256.empty() &&
-        naim::ComputeSha256Hex(compressed) != archive->archive_sha256) {
-      return InteractionValidationError{
-          "session_restore_failed",
-          "conversation archive checksum mismatch",
-          false,
-          json::object(),
-      };
-    }
-
-    const json payload = payload_builder.ParseJsonOr(
-        DecompressStringZstd(compressed),
-        json::object());
+    const json payload = ReadArchivePayload(
+        archive->archive_path, archive->archive_sha256);
     const json session_json = payload.value("session", json::object());
     const json messages_json = payload.value("messages", json::array());
     const json summaries_json = payload.value("summaries", json::array());

@@ -386,6 +386,40 @@ int skills_factory_service_tests() {
         MakeMutationService(),
         [](const std::string &, const std::string &,
            const std::string &fallback) { return fallback; });
+
+    json catalog_match_terms = json::array();
+    for (std::size_t index = 0; index < 128; ++index) {
+      catalog_match_terms.push_back("catalog-term-" + std::to_string(index));
+    }
+    const auto bounded_catalog_skill = catalog_service.CreateSkill(
+        db_path.string(), "catalog-plane",
+        json{{"name", "Bounded catalog skill"},
+             {"description", "Uses the supported match term limit"},
+             {"content", "Use the declared catalog contract."},
+             {"match_terms", catalog_match_terms}},
+        temp_root.string());
+    Expect(bounded_catalog_skill.at("match_terms").size() == 128,
+           "catalog create should accept 128 match terms");
+    (void)catalog_service.DeleteSkill(
+        db_path.string(), "catalog-plane",
+        bounded_catalog_skill.at("id").get<std::string>(), temp_root.string());
+
+    catalog_match_terms.push_back("catalog-term-128");
+    bool rejected_catalog_match_terms = false;
+    try {
+      (void)catalog_service.CreateSkill(
+          db_path.string(), "catalog-plane",
+          json{{"name", "Oversized catalog skill"},
+               {"description", "Exceeds the supported match term limit"},
+               {"content", "Use the declared catalog contract."},
+               {"match_terms", catalog_match_terms}},
+          temp_root.string());
+    } catch (const std::invalid_argument &) {
+      rejected_catalog_match_terms = true;
+    }
+    Expect(rejected_catalog_match_terms,
+           "catalog create should reject 129 match terms");
+
     const auto created = catalog_service.CreateSkill(
         db_path.string(), "catalog-plane",
         json{
@@ -500,6 +534,34 @@ int skills_factory_service_tests() {
     }
     Expect(rejected_oversized_name,
            "factory create should reject an oversized skill name");
+
+    json factory_match_terms = json::array();
+    for (std::size_t index = 0; index < 128; ++index) {
+      factory_match_terms.push_back("factory-term-" + std::to_string(index));
+    }
+    const auto bounded_factory_skill = factory_service.CreateSkill(
+        db_path.string(),
+        json{{"name", "Bounded canonical skill"},
+             {"description", "Uses the supported match term limit"},
+             {"content", "Use the declared factory contract."},
+             {"match_terms", factory_match_terms}});
+    Expect(bounded_factory_skill.at("match_terms").size() == 128,
+           "factory create should accept 128 match terms");
+
+    factory_match_terms.push_back("factory-term-128");
+    bool rejected_factory_match_terms = false;
+    try {
+      (void)factory_service.CreateSkill(
+          db_path.string(),
+          json{{"name", "Oversized canonical skill"},
+               {"description", "Exceeds the supported match term limit"},
+               {"content", "Use the declared factory contract."},
+               {"match_terms", factory_match_terms}});
+    } catch (const std::invalid_argument &) {
+      rejected_factory_match_terms = true;
+    }
+    Expect(rejected_factory_match_terms,
+           "factory create should reject 129 match terms");
 
     naim::ControllerStore store(db_path.string());
     store.Initialize();

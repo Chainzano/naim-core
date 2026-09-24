@@ -153,6 +153,9 @@ InteractionHttpService::ResolveRequestKnowledge(
       {"max_graph_depth", knowledge.context_policy.max_graph_depth},
       {"selected_knowledge_ids", knowledge.selected_knowledge_ids},
   };
+  if (request_context->owner_kind.starts_with("external_subject:")) {
+    body["scope_id"] = request_context->owner_kind;
+  }
   HttpRequest proxy_request;
   proxy_request.method = "POST";
   proxy_request.path = "/api/v1/knowledge-vault/context";

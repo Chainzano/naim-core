@@ -379,6 +379,23 @@ describe("planeV2Form SkillsFactory mapping", () => {
     expect(reparsed.contextCompressionMemoryPriority).toBe("balanced");
   });
 
+  it("round-trips on-demand tool disclosure through desired state v2", () => {
+    const form = buildNewPlaneFormState();
+    form.planeName = "tool-disclosure-plane";
+    form.modelPath = "/models/qwen";
+    form.toolDisclosureEnabled = true;
+    form.toolDisclosureMinimumSchemaBytes = 24576;
+
+    const desiredState = buildDesiredStateV2FromForm(form);
+    expect(desiredState.features.tool_disclosure).toEqual({
+      enabled: true,
+      minimum_schema_bytes: 24576,
+    });
+    const reparsed = buildPlaneFormStateFromDesiredStateV2(desiredState);
+    expect(reparsed.toolDisclosureEnabled).toBe(true);
+    expect(reparsed.toolDisclosureMinimumSchemaBytes).toBe(24576);
+  });
+
   it("round-trips voice listener capability through desired state v2", () => {
     const form = buildNewPlaneFormState();
     form.planeName = "voice-plane";

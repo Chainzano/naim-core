@@ -242,7 +242,9 @@ HttpResponse KnowledgeServer::HandleGet(const HttpRequest& request) {
 HttpResponse KnowledgeServer::HandlePost(const HttpRequest& request) {
   const auto parts = SplitPath(request.path);
   if (parts.size() == 2 && parts[0] == "v1" && parts[1] == "blocks") {
-    return BuildJsonResponse(201, store_.WriteBlock(ParseJsonBody(request)));
+    auto result = store_.WriteBlock(ParseJsonBody(request));
+    return BuildJsonResponse(result.value("status", std::string{}) == "version_conflict" ? 409 : 201,
+                             result);
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "blocks" &&
       parts[2] == "purge-batch") {
