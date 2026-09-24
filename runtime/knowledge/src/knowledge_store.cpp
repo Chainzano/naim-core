@@ -3697,6 +3697,19 @@ void KnowledgeStore::PersistReviewItem(const naim::knowledge::ReviewItem& item) 
 bool KnowledgeStore::ScopeAllowed(
   const nlohmann::json& record_scope_ids,
   const std::vector<std::string>& requested_scope_ids) const {
+  if (record_scope_ids.is_array()) {
+    for (const auto& scope : record_scope_ids) {
+      if (!scope.is_string()) {
+        continue;
+      }
+      const auto& scope_id = scope.get_ref<const std::string&>();
+      if (scope_id.starts_with("external_subject:") &&
+          std::find(requested_scope_ids.begin(), requested_scope_ids.end(), scope_id) ==
+              requested_scope_ids.end()) {
+        return false;
+      }
+    }
+  }
   if (requested_scope_ids.empty()) {
     return true;
   }

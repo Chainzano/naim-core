@@ -1,6 +1,7 @@
 #include "interaction/interaction_conversation_service.h"
 
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <stdexcept>
 #include <vector>
@@ -56,6 +57,57 @@ InteractionConversationPrincipal BuildInteractionConversationPrincipal(
   principal.owner_kind = "user";
   principal.owner_user_id = user.id;
   return principal;
+}
+
+std::optional<InteractionConversationPrincipal> ResolveInteractionSubjectPrincipal(
+    naim::ControllerStore& store,
+    const std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>& authenticated,
+    const std::string& plane_name, const std::string& external_subject_id) {
+  if (external_subject_id.empty() || external_subject_id.size() > 256 ||
+      std::any_of(external_subject_id.begin(), external_subject_id.end(),
+                  [](unsigned char ch) { return ch < 0x20 || ch == 0x7f; }) ||
+      !authenticated.has_value() || authenticated->second.session_kind != "service") {
+    return std::nullopt;
+  }
+  const auto& service_id = authenticated->second.principal_id;
+  const auto account = store.LoadServiceAccountById(service_id);
+  if (!account.has_value() ||
+      (!account->plane_name.empty() && account->plane_name != plane_name)) {
+    return std::nullopt;
+  }
+  const auto scopes = json::parse(account->scopes_json, nullptr, false);
+  if (!scopes.is_array() ||
+      std::find(scopes.begin(), scopes.end(), "subject:access") == scopes.end()) {
+    return std::nullopt;
+  }
+  const auto subject_hash = naim::ComputeSha256Hex(
+      plane_name + ":" + service_id + ":" + external_subject_id);
+  store.UpsertInteractionSubjectBinding(plane_name, service_id, subject_hash);
+  InteractionConversationPrincipal principal;
+  principal.owner_kind = "external_subject:" + service_id + ":" + subject_hash;
+  principal.auth_session_kind = "service";
+  principal.authenticated = true;
+  return principal;
+}
+
+std::optional<InteractionConversationPrincipal> ResolveInteractionRequestPrincipal(
+    naim::ControllerStore& store,
+    const std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>& authenticated,
+    const std::string& plane_name, const std::string& external_subject_id) {
+  if (external_subject_id.empty()) {
+    if (authenticated.has_value() && authenticated->second.session_kind == "service") {
+      const auto account = store.LoadServiceAccountById(authenticated->second.principal_id);
+      const auto scopes = account.has_value()
+          ? json::parse(account->scopes_json, nullptr, false) : json::array();
+      if (scopes.is_array() &&
+          std::find(scopes.begin(), scopes.end(), "subject:access") != scopes.end()) {
+        return std::nullopt;
+      }
+    }
+    return BuildInteractionConversationPrincipal(authenticated);
+  }
+  return ResolveInteractionSubjectPrincipal(
+      store, authenticated, plane_name, external_subject_id);
 }
 
 std::optional<InteractionValidationError>
@@ -338,13 +390,14 @@ InteractionConversationService::PersistResponse(
 
 nlohmann::json InteractionConversationService::BuildSessionsListPayload(
     const std::string &db_path, const std::string &plane_name,
-    int user_id) const {
+    const InteractionConversationPrincipal &principal) const {
   const InteractionConversationPayloadBuilder payload_builder;
   naim::ControllerStore store(db_path);
   store.Initialize();
   json sessions = json::array();
   for (const auto &session :
-       store.LoadInteractionSessionsForUser(plane_name, user_id)) {
+       store.LoadInteractionSessionsForOwner(
+           plane_name, principal.owner_kind, principal.owner_user_id)) {
     const auto messages = store.LoadInteractionMessages(session.session_id);
     const auto summaries = store.LoadInteractionSummaries(session.session_id);
     sessions.push_back(payload_builder.BuildSessionSummaryPayload(
@@ -356,15 +409,78 @@ nlohmann::json InteractionConversationService::BuildSessionsListPayload(
   };
 }
 
+nlohmann::json InteractionConversationService::SearchMessagesPayload(
+    const std::string &db_path, const std::string &plane_name,
+    const InteractionConversationPrincipal &principal, const std::string &query,
+    int limit) const {
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  json matches = json::array();
+  for (const auto &message : store.SearchInteractionMessagesForOwner(
+           plane_name, principal.owner_kind, principal.owner_user_id, query, limit)) {
+    matches.push_back({{"session_id", message.session_id},
+                       {"seq", message.seq},
+                       {"role", message.role},
+                       {"content", json::parse(message.content_json, nullptr, false)},
+                       {"created_at", message.created_at}});
+  }
+  const auto lowered_query = [&]() {
+    std::string result = query;
+    std::transform(result.begin(), result.end(), result.begin(), [](unsigned char ch) {
+      return static_cast<char>(std::tolower(ch));
+    });
+    return result;
+  }();
+  const InteractionConversationArchiveService archive_service;
+  json warnings = json::array();
+  for (const auto &session : store.LoadInteractionSessionsForOwner(
+           plane_name, principal.owner_kind, principal.owner_user_id)) {
+    if (matches.size() >= static_cast<std::size_t>(std::clamp(limit, 1, 50))) break;
+    if (session.state != "archived") continue;
+    std::optional<json> archived;
+    try {
+      archived = archive_service.ReadArchivedMessages(
+          store, plane_name, session.session_id, principal.owner_kind,
+          principal.owner_user_id);
+    } catch (const std::exception &) {
+      warnings.push_back({{"session_id", session.session_id},
+                          {"code", "archive_unavailable"}});
+      continue;
+    }
+    if (!archived.has_value()) continue;
+    for (std::size_t index = archived->size(); index > 0; --index) {
+      const auto &message = archived->at(index - 1);
+      if (!message.is_object() || !message.contains("content")) continue;
+      std::string content = message.at("content").is_string()
+          ? message.at("content").get<std::string>()
+          : message.at("content").dump();
+      std::transform(content.begin(), content.end(), content.begin(), [](unsigned char ch) {
+        return static_cast<char>(std::tolower(ch));
+      });
+      if (content.find(lowered_query) == std::string::npos) continue;
+      matches.push_back({{"session_id", session.session_id},
+                         {"seq", static_cast<int>(index - 1)},
+                         {"role", message.value("role", std::string{})},
+                         {"content", message.at("content")},
+                         {"created_at", session.archived_at},
+                         {"archived", true}});
+      if (matches.size() >= static_cast<std::size_t>(std::clamp(limit, 1, 50))) break;
+    }
+  }
+  return {{"plane_name", plane_name}, {"matches", matches},
+          {"warnings", warnings}};
+}
+
 std::optional<nlohmann::json>
 InteractionConversationService::BuildSessionDetailPayload(
-    const std::string &db_path, const std::string &plane_name, int user_id,
+    const std::string &db_path, const std::string &plane_name,
+    const InteractionConversationPrincipal &principal,
     const std::string &session_id) const {
   const InteractionConversationPayloadBuilder payload_builder;
   naim::ControllerStore store(db_path);
   store.Initialize();
   const auto session = store.LoadInteractionSessionForOwner(
-      plane_name, session_id, "user", user_id);
+      plane_name, session_id, principal.owner_kind, principal.owner_user_id);
   if (!session.has_value()) {
     return std::nullopt;
   }
@@ -381,16 +497,18 @@ InteractionConversationService::BuildSessionDetailPayload(
 }
 
 bool InteractionConversationService::DeleteSession(
-    const std::string &db_path, const std::string &plane_name, int user_id,
+    const std::string &db_path, const std::string &plane_name,
+    const InteractionConversationPrincipal &principal,
     const std::string &session_id) const {
   naim::ControllerStore store(db_path);
   store.Initialize();
   const auto session = store.LoadInteractionSessionForOwner(
-      plane_name, session_id, "user", user_id);
+      plane_name, session_id, principal.owner_kind, principal.owner_user_id);
   const auto archive = store.LoadInteractionArchiveForOwner(
-      plane_name, session_id, "user", user_id);
-  if (!store.DeleteInteractionSessionForOwner(plane_name, session_id, "user",
-                                              user_id)) {
+      plane_name, session_id, principal.owner_kind, principal.owner_user_id);
+  if (!store.DeleteInteractionSessionForOwner(plane_name, session_id,
+                                              principal.owner_kind,
+                                              principal.owner_user_id)) {
     return false;
   }
   const std::string archive_path =

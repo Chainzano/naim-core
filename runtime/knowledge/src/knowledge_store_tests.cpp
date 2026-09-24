@@ -654,6 +654,36 @@ void MainStoreTest() {
       "out_of_scope",
     "search should redact out-of-scope result");
 
+  const std::string subject_scope = "external_subject:service-test:hash-test";
+  store.WriteBlock(nlohmann::json{
+      {"block_id", "subject-memory-private-test"},
+      {"knowledge_id", "subject-memory-private-test"},
+      {"plane_id", "plane-test"},
+      {"title", "personal preference"},
+      {"body", "cobalt otter private fact"},
+      {"scope_ids", nlohmann::json::array({subject_scope})},
+  });
+  const auto subject_query = nlohmann::json{
+      {"plane_id", "plane-test"}, {"query", "cobalt otter private fact"}};
+  const auto unscoped_subject_result = store.Search(subject_query);
+  Expect(unscoped_subject_result.at("results").empty(),
+         "unscoped plane search must omit personal memory");
+  const auto scoped_subject_result = store.Search(nlohmann::json{
+      {"plane_id", "plane-test"}, {"query", "cobalt otter private fact"},
+      {"scope_id", subject_scope}});
+  Expect(!scoped_subject_result.at("results").empty() &&
+             scoped_subject_result.at("results").front().value("summary", std::string{}) ==
+                 "cobalt otter private fact",
+         "owner search must read personal memory");
+  const auto unscoped_context = store.Context(subject_query);
+  Expect(unscoped_context.at("context").empty(),
+         "unscoped model context must omit personal memory");
+  const auto scoped_context = store.Context(nlohmann::json{
+      {"plane_id", "plane-test"}, {"query", "cobalt otter private fact"},
+      {"scope_id", subject_scope}});
+  Expect(!scoped_context.at("context").empty(),
+         "owner model context must include personal memory");
+
   const auto capsule = store.BuildCapsule(nlohmann::json{
                                                          {"plane_id", "plane-test"},
                                                          {"capsule_id", "cap-test"},

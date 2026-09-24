@@ -604,6 +604,17 @@ void InitializeSchema(
       "ON interaction_sessions(plane_name, owner_kind, owner_user_id, updated_at DESC);");
   Exec(
       db,
+      "CREATE TABLE IF NOT EXISTS interaction_subject_bindings("
+      "plane_name TEXT NOT NULL,"
+      "service_account_id TEXT NOT NULL,"
+      "subject_hash TEXT NOT NULL,"
+      "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+      "updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
+      "PRIMARY KEY (plane_name, service_account_id, subject_hash),"
+      "FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE"
+      ");");
+  Exec(
+      db,
       "CREATE TABLE IF NOT EXISTS interaction_messages("
       "session_id TEXT NOT NULL,"
       "seq INTEGER NOT NULL,"

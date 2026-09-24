@@ -77,7 +77,11 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
                    "/api/v1/planes/<plane>/interaction/status",
                    "/api/v1/planes/<plane>/interaction/models",
                    "/api/v1/planes/<plane>/interaction/sessions",
+                   "/api/v1/planes/<plane>/interaction/sessions/search",
                    "/api/v1/planes/<plane>/interaction/sessions/<session_id>",
+                   "/api/v1/planes/<plane>/subjects/resolve",
+                   "/api/v1/planes/<plane>/subjects/memory",
+                   "/api/v1/planes/<plane>/subjects/memory/search",
                    "/api/v1/planes/<plane>/interaction/chat/completions",
                    "/api/v1/planes/<plane>/interaction/chat/completions/stream",
                });

@@ -263,7 +263,8 @@ PlaneHttpService::HandleRequest(const std::string &db_path,
     return HandleDashboard(db_path, request);
   }
   if (StartsWithPathPrefix(request.path, "/api/v1/planes/")) {
-    if (request.path.find("/interaction/") != std::string::npos) {
+    if (request.path.find("/interaction/") != std::string::npos ||
+        request.path.find("/subjects/") != std::string::npos) {
       return std::nullopt;
     }
     return HandlePlanePath(db_path, default_artifacts_root, request);

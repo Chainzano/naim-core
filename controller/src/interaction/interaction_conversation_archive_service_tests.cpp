@@ -11,6 +11,7 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "interaction/interaction_conversation_archive_service.h"
+#include "interaction/interaction_conversation_service.h"
 #include "interaction/interaction_conversation_payload_builder.h"
 
 namespace {
@@ -123,6 +124,14 @@ void TestArchivesInactiveSessions() {
     const auto archived = store.LoadInteractionSessionForOwner(
         "plane-a", "session-1", "user", user.id);
     Expect(archived.has_value(), "archived session should remain queryable");
+    naim::controller::InteractionConversationPrincipal principal;
+    principal.owner_kind = "user";
+    principal.owner_user_id = user.id;
+    const auto search = naim::controller::InteractionConversationService()
+        .SearchMessagesPayload(db_path, "plane-a", principal, "hello", 20);
+    Expect(search.at("matches").size() == 1 &&
+               search.at("matches").at(0).at("archived") == true,
+           "owner-scoped search should find archived source messages without restoring them");
     Expect(archived->state == "archived", "inactive session should become archived");
     Expect(!archived->archive_path.empty(), "archived session should store archive path");
     Expect(std::filesystem::exists(archived->archive_path),
@@ -241,10 +250,112 @@ void TestRestoresArchivedSession() {
   }
 }
 
+void TestConversationSearchRespectsOwner() {
+  const auto root = MakeTempRoot("interaction-search");
+  std::filesystem::create_directories(root);
+  try {
+    const std::string db_path = (root / "controller.sqlite").string();
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    InsertPlane(db_path, "plane-a");
+    for (const auto& owner : {"service_account:a", "service_account:b"}) {
+      naim::InteractionSessionRecord session;
+      session.session_id = std::string(owner);
+      session.plane_name = "plane-a";
+      session.owner_kind = owner;
+      session.state = "active";
+      session.created_at = "2026-01-01 00:00:00";
+      session.updated_at = session.created_at;
+      store.UpsertInteractionSession(session);
+      store.ReplaceInteractionMessages(session.session_id,
+          {naim::InteractionMessageRecord{session.session_id, 0, "user", "user",
+              R"({"role":"user","content":"private report 100% ready"})",
+              "{}", session.created_at}});
+    }
+    const auto owned = store.LoadInteractionSessionsForOwner(
+        "plane-a", "service_account:a", std::nullopt);
+    Expect(owned.size() == 1, "service owner must see only its session");
+    const auto matches = store.SearchInteractionMessagesForOwner(
+        "plane-a", "service_account:a", std::nullopt, "100%", 20);
+    Expect(matches.size() == 1 && matches.front().session_id == "service_account:a",
+           "search must match literal text and stay inside the authenticated owner");
+    const auto wildcard = store.SearchInteractionMessagesForOwner(
+        "plane-a", "service_account:a", std::nullopt, "%", 20);
+    Expect(wildcard.size() == 1, "wildcard characters must be treated as literal query text");
+    std::filesystem::remove_all(root);
+  } catch (...) {
+    std::filesystem::remove_all(root);
+    throw;
+  }
+}
+
+void TestExternalSubjectBindingIsScoped() {
+  const auto root = MakeTempRoot("interaction-subject-binding");
+  std::filesystem::create_directories(root);
+  try {
+    const std::string db_path = (root / "controller.sqlite").string();
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    InsertPlane(db_path, "plane-a");
+    naim::UserRecord user;
+    user.id = 0;
+    user.role = "service";
+    for (const auto& id : {"service-a", "service-b"}) {
+      naim::ServiceAccountRecord account;
+      account.id = id;
+      account.name = id;
+      account.token_hash = naim::ComputeSha256Hex(id);
+      account.owner_user_id = 0;
+      account.scopes_json = R"(["plane:access","subject:access"])";
+      account.expires_at = "2099-12-31 23:59:59";
+      store.UpsertServiceAccount(account);
+    }
+    const auto resolve = [&](const std::string& service_id,
+                             const std::string& subject_id) {
+      naim::AuthSessionRecord session;
+      session.session_kind = "service";
+      session.principal_id = service_id;
+      return naim::controller::ResolveInteractionSubjectPrincipal(
+          store, std::make_pair(user, session), "plane-a", subject_id);
+    };
+    const auto first = resolve("service-a", "user-1");
+    const auto second = resolve("service-a", "user-2");
+    const auto other_service = resolve("service-b", "user-1");
+    Expect(first.has_value() && second.has_value() && other_service.has_value(),
+           "authorized service accounts should bind external subjects");
+    naim::AuthSessionRecord missing_subject_session;
+    missing_subject_session.session_kind = "service";
+    missing_subject_session.principal_id = "service-a";
+    Expect(!naim::controller::ResolveInteractionRequestPrincipal(
+                store, std::make_pair(user, missing_subject_session), "plane-a", "")
+                .has_value(),
+           "subject-scoped integration must not create shared conversation history");
+    Expect(first->owner_kind != second->owner_kind &&
+               first->owner_kind != other_service->owner_kind &&
+               first->owner_kind.find("user-1") == std::string::npos,
+           "subject owner must separate services and users without storing raw IDs");
+    const auto hash = naim::ComputeSha256Hex("plane-a:service-a:user-1");
+    Expect(store.HasInteractionSubjectBinding("plane-a", "service-a", hash) &&
+               !store.HasInteractionSubjectBinding("plane-a", "service-c", hash),
+           "binding lookup must be scoped to the authenticated integration");
+    auto forbidden = *store.LoadServiceAccountById("service-a");
+    forbidden.scopes_json = R"(["plane:access"])";
+    store.UpsertServiceAccount(forbidden);
+    Expect(!resolve("service-a", "user-3").has_value(),
+           "service account without subject:access must not bind users");
+    std::filesystem::remove_all(root);
+  } catch (...) {
+    std::filesystem::remove_all(root);
+    throw;
+  }
+}
+
 }  // namespace
 
 int interaction_conversation_archive_service_tests() {
   TestArchivesInactiveSessions();
   TestRestoresArchivedSession();
+  TestConversationSearchRespectsOwner();
+  TestExternalSubjectBindingIsScoped();
   return 0;
 }

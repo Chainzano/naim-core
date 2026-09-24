@@ -150,6 +150,9 @@ InteractionHttpService::ResolveRequestKnowledge(
   } catch (const std::invalid_argument& error) {
     return naim::controller::InteractionValidationError{"invalid_knowledge_scope", error.what()};
   }
+  if (request_context->owner_kind.starts_with("external_subject:")) {
+    body["scope_id"] = request_context->owner_kind;
+  }
   HttpRequest proxy_request;
   proxy_request.method = "POST";
   proxy_request.path = "/api/v1/knowledge-vault/context";
