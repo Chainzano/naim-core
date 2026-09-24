@@ -41,18 +41,32 @@ std::string InteractionRequestPayloadSupport::CanonicalResponseMode(
 }
 
 nlohmann::json InteractionRequestPayloadSupport::ApplyKnowledgeScope(
-    const nlohmann::json& payload, nlohmann::json request) const {
-  if (!payload.contains("knowledge_scope_id")) {
+    const nlohmann::json &payload, nlohmann::json request,
+    std::string_view owner_kind) const {
+  std::string company_scope;
+  if (payload.contains("knowledge_scope_id")) {
+    const auto &scope = payload.at("knowledge_scope_id");
+    if (!scope.is_string() || scope.get_ref<const std::string &>().empty() ||
+        scope.get_ref<const std::string &>().size() > 200 ||
+        scope.get_ref<const std::string &>().find_first_not_of(
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._"
+            "-") != std::string::npos) {
+      throw std::invalid_argument(
+          "knowledge_scope_id must be a nonempty scope identifier");
+    }
+    company_scope = scope.get<std::string>();
+  }
+  if (owner_kind.starts_with("external_subject:")) {
+    request["scope_ids"] = nlohmann::json::array();
+    if (!company_scope.empty()) {
+      request["scope_ids"].push_back(company_scope);
+    }
+    request["scope_ids"].push_back(owner_kind);
+  } else if (!company_scope.empty()) {
+    request["scope_id"] = company_scope;
+  } else {
     return request;
   }
-  const auto& scope = payload.at("knowledge_scope_id");
-  if (!scope.is_string() || scope.get_ref<const std::string&>().empty() ||
-      scope.get_ref<const std::string&>().size() > 200 ||
-      scope.get_ref<const std::string&>().find_first_not_of(
-          "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != std::string::npos) {
-    throw std::invalid_argument("knowledge_scope_id must be a nonempty scope identifier");
-  }
-  request["scope_id"] = scope;
   request["include_graph"] = false;
   return request;
 }
