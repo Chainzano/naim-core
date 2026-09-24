@@ -228,6 +228,7 @@ if (NAIM_ENABLE_TESTS)
     # runtime
     runtime/browsing/src/browsing_server_tests.cpp
     runtime/interaction/src/interaction_runtime_server.cpp
+    runtime/interaction/src/tool_disclosure_service.cpp
     runtime/interaction/src/interaction_runtime_server_tests.cpp
 
     # launcher
@@ -238,6 +239,8 @@ if (NAIM_ENABLE_TESTS)
     launcher/src/platform/process_runner_tests.cpp
     launcher/src/run/hostd_peer_service.cpp
     launcher/src/run/hostd_peer_service_tests.cpp
+    launcher/src/run/launcher_runtime_lock.cpp
+    launcher/src/run/launcher_runtime_lock_tests.cpp
 
     # hostd
     hostd/src/app/hostd_command_support.cpp

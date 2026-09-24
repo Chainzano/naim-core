@@ -915,6 +915,7 @@ add_executable(
   launcher/src/platform/process_runner.cpp
   launcher/src/platform/signal_manager.cpp
   launcher/src/run/hostd_peer_service.cpp
+  launcher/src/run/launcher_runtime_lock.cpp
   launcher/src/run/launcher_run_service.cpp
   hostd/src/app/hostd_command_support.cpp
   hostd/src/app/hostd_controller_transport_support.cpp
@@ -1019,6 +1020,7 @@ if(NOT WIN32)
     controller/src/skills/plane_skill_contextual_resolver_service.cpp
     controller/src/skills/plane_skills_target_resolver.cpp
     runtime/interaction/src/interaction_runtime_server.cpp
+    runtime/interaction/src/tool_disclosure_service.cpp
     runtime/interaction/src/main.cpp
   )
   target_include_directories(

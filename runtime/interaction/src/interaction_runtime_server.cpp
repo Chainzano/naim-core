@@ -19,6 +19,7 @@
 #include "interaction/interaction_payload_builder.h"
 #include "interaction/interaction_runtime_request_codec.h"
 #include "interaction/interaction_text_post_processor.h"
+#include "interaction/tool_disclosure_service.h"
 #include "naim/state/state_json.h"
 #include "naim/runtime/runtime_status.h"
 #include "skills/plane_skill_contextual_resolver_service.h"
@@ -317,6 +318,69 @@ void SetNoResolvedSkills(naim::controller::InteractionRequestContext* context) {
 
 std::vector<std::pair<std::string, std::string>> JsonHeaders() {
   return {{"Accept", "application/json"}, {"Content-Type", "application/json"}};
+}
+
+struct DisclosureResult {
+  std::string body;
+  std::optional<HttpResponse> completed;
+  bool active = false;
+};
+
+DisclosureResult ResolveToolDisclosure(
+    const std::string& body,
+    const naim::DesiredState& state,
+    const naim::controller::ControllerEndpointTarget& upstream) {
+  DisclosureResult result{body, std::nullopt, false};
+  const auto request = nlohmann::json::parse(body, nullptr, false);
+  const bool enabled = state.tool_disclosure.has_value() &&
+                       state.tool_disclosure->enabled;
+  const int minimum = enabled ? state.tool_disclosure->minimum_schema_bytes : 12288;
+  ToolDisclosureService disclosure(request, enabled, minimum);
+  if (!disclosure.active()) return result;
+  const HttpResponse first = SendControllerHttpRequest(
+      upstream, "POST", "/chat/completions", disclosure.initial_request().dump(),
+      {{"Accept", "application/json"}});
+  if (first.status_code != 200) return result;
+  const auto payload = nlohmann::json::parse(first.body, nullptr, false);
+  if (!payload.is_object() || !payload.contains("choices") ||
+      !payload.at("choices").is_array() || payload.at("choices").empty()) return result;
+  const auto& first_choice = payload.at("choices").at(0);
+  if (!first_choice.is_object() || !first_choice.contains("message") ||
+      !first_choice.at("message").is_object()) return result;
+  const auto& first_message = first_choice.at("message");
+  if (!disclosure.IsInternalCall(payload) &&
+      first_message.contains("tool_calls") &&
+      first_message.at("tool_calls").is_array() &&
+      !first_message.at("tool_calls").empty()) return result;
+  if (!disclosure.IsInternalCall(payload)) {
+    if (!first_message.contains("content") ||
+        !first_message.at("content").is_string() ||
+        first_message.at("content").get<std::string>().empty()) return result;
+    result.completed = first;
+    result.active = true;
+    return result;
+  }
+  const auto continuation = disclosure.ContinueAfter(payload);
+  if (!continuation.has_value()) return result;
+  result.body = continuation->dump();
+  result.active = *continuation != disclosure.original_request();
+  return result;
+}
+
+nlohmann::json DisclosureSseChunk(const nlohmann::json& response) {
+  const auto& choice = response.at("choices").at(0);
+  const auto& message = choice.at("message");
+  nlohmann::json delta = {{"role", "assistant"}};
+  if (message.contains("content")) delta["content"] = message.at("content");
+  if (message.contains("tool_calls")) delta["tool_calls"] = message.at("tool_calls");
+  nlohmann::json chunk = {
+      {"id", response.value("id", std::string{})},
+      {"model", response.value("model", std::string{})},
+      {"choices", nlohmann::json::array({nlohmann::json{
+          {"index", 0}, {"delta", delta},
+          {"finish_reason", choice.value("finish_reason", std::string("stop"))}}})}};
+  if (response.contains("usage")) chunk["usage"] = response.at("usage");
+  return chunk;
 }
 
 std::map<std::string, std::string> BuildCompressionHeaders(
@@ -625,12 +689,14 @@ HttpResponse InteractionRuntimeServer::ExecuteNonStream(const HttpRequest& reque
       execution.resolved_policy,
       execution.structured_output_json);
   const auto prompt_finished_at = std::chrono::steady_clock::now();
-  HttpResponse response = SendControllerHttpRequest(
-      UpstreamTarget(),
-      "POST",
-      "/chat/completions",
-      upstream_body,
-      {{"Accept", "application/json"}});
+  const auto disclosure = ResolveToolDisclosure(
+      upstream_body, execution.resolution.desired_state, UpstreamTarget());
+  HttpResponse response = disclosure.completed.has_value()
+      ? *disclosure.completed
+      : SendControllerHttpRequest(
+            UpstreamTarget(), "POST", "/chat/completions", disclosure.body,
+            {{"Accept", "application/json"}});
+  response.headers["x-naim-tool-disclosure"] = disclosure.active ? "active" : "off";
   ReviewPlaneOwnedBrowsingResponse(
       execution.resolution,
       execution.request_context,
@@ -763,12 +829,34 @@ void InteractionRuntimeServer::ExecuteStream(
       execution.resolved_policy,
       execution.structured_output_json);
   const auto prompt_finished_at = std::chrono::steady_clock::now();
+  const auto disclosure = ResolveToolDisclosure(
+      upstream_body, execution.resolution.desired_state, UpstreamTarget());
+  if (disclosure.completed.has_value()) {
+    const auto payload = nlohmann::json::parse(disclosure.completed->body, nullptr, false);
+    if (payload.is_object() && payload.contains("choices") &&
+        payload.at("choices").is_array() && !payload.at("choices").empty() &&
+        payload.at("choices").at(0).is_object() &&
+        payload.at("choices").at(0).contains("message")) {
+      auto headers = BuildCompressionHeaders(execution.request_context);
+      headers["x-naim-tool-disclosure"] = "active";
+      if (naim::controller::ControllerNetworkManager::SendSseHeaders(client_fd, headers)) {
+        naim::controller::ControllerNetworkManager::SendAll(
+            client_fd, "data: " + DisclosureSseChunk(payload).dump() +
+                           "\n\ndata: [DONE]\n\n");
+      }
+      naim::controller::ControllerNetworkManager::ShutdownAndCloseSocket(client_fd);
+      return;
+    }
+  }
+  auto stream_body = nlohmann::json::parse(disclosure.body, nullptr, false);
+  if (stream_body.is_object()) stream_body["stream"] = true;
   auto upstream = OpenInteractionStreamRequest(
       UpstreamTarget(),
       "interaction-runtime",
-      upstream_body,
+      stream_body.is_object() ? stream_body.dump() : upstream_body,
       "/chat/completions");
   auto response_headers = BuildCompressionHeaders(execution.request_context);
+  response_headers["x-naim-tool-disclosure"] = disclosure.active ? "active" : "off";
   response_headers["x-naim-local-raw-execution"] =
       execution.local_raw_execution ? "true" : "false";
   response_headers["x-naim-skills-resolve-ms"] =

@@ -51,10 +51,11 @@ void ControllerPrintService::PrintStateSummary(const naim::DesiredState& state) 
   std::cout << "  primary_infer_node=" << state.inference.primary_infer_node
             << " net_if=" << state.inference.net_if
             << " llama_port=" << state.inference.llama_port
-            << " max_model_len=" << state.inference.max_model_len
-            << " llama_ctx_size=" << state.inference.llama_ctx_size
-            << " max_num_seqs=" << state.inference.max_num_seqs
-            << " max_num_batched_tokens=" << state.inference.max_num_batched_tokens
+            << " context_window_tokens=" << state.inference.max_model_len
+            << " llama_context_tokens=" << state.inference.llama_ctx_size
+            << " concurrent_sequences=" << state.inference.max_num_seqs
+            << " scheduler_batch_token_budget="
+            << state.inference.max_num_batched_tokens
             << " gpu_memory_utilization=" << state.inference.gpu_memory_utilization
             << "\n";
   std::cout << "gateway:\n";

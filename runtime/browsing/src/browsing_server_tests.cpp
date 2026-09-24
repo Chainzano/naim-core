@@ -951,6 +951,35 @@ void TestWebGatewayResolveBlocksSensitiveEgress() {
          "direct search endpoint must enforce the same final egress guard");
 }
 
+void TestWebGatewayResolveKeepsLocalContextInsidePlane() {
+  TempDir temp_dir;
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp_dir.path();
+  config.status_path = temp_dir.path() / "status.json";
+  config.ready_path = temp_dir.path() / "ready";
+
+  naim::browsing::BrowsingServer server(std::move(config));
+  const auto local_response = server.HandleWebGatewayResolvePayload(
+      nlohmann::json{{"latest_user_message",
+                      "Read the attached local context from /tmp/report.txt."},
+                     {"web_mode", "disabled"}});
+  Expect(local_response.at("decision").get<std::string>() != "blocked",
+         "local context must remain available when no public lookup is requested");
+  Expect(local_response.at("context").at("reason").get<std::string>() !=
+             "sensitive_egress_data",
+         "local context without public egress must not trigger the egress guard");
+
+  const auto egress_response = server.HandleWebGatewayResolvePayload(
+      nlohmann::json{{"latest_user_message", "Research the attached report."},
+                     {"web_lookup_required", true},
+                     {"search_query", "Research /tmp/report.txt"}});
+  Expect(egress_response.at("decision").get<std::string>() == "blocked",
+         "an explicit public lookup must still block local path egress");
+  Expect(egress_response.at("context").at("reason").get<std::string>() ==
+             "sensitive_egress_data",
+         "explicit local path egress must retain the sensitive-data reason");
+}
+
 void TestWebGatewayResolveAllowsSafePublicUrlContext() {
   TempDir temp_dir;
   naim::browsing::BrowsingRuntimeConfig config;
@@ -1080,6 +1109,7 @@ int browsing_server_tests() {
   TestWebGatewayResolveDoesNotTreatModelDownloadStatusAsUpload();
   TestWebGatewayResolveHonorsExplicitLookupPayload();
   TestWebGatewayResolveBlocksSensitiveEgress();
+  TestWebGatewayResolveKeepsLocalContextInsidePlane();
   TestWebGatewayResolveAllowsSafePublicUrlContext();
   TestWebGatewayReviewBlocksLocalAccessSuggestions();
   TestWebGatewayReviewRemovesUnverifiedStructuredSources();

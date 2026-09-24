@@ -1058,16 +1058,6 @@ WebGatewayDecision AnalyzeWebGatewayResolveRequest(
   }
 
   decision.search_query = explicit_search_query;
-  const std::string policy_text = LowercaseCopy(
-      decision.search_query.empty() ? decision.latest_user_message : decision.search_query);
-  auto blocked_reason = DetectBlockedBrowsingReason(policy_text);
-  if (!blocked_reason.has_value()) {
-    blocked_reason = DetectSensitiveEgressReason(
-        PrepareSensitiveEgressScanText(
-            decision.search_query.empty() ? decision.latest_user_message
-                                          : decision.search_query,
-            policy));
-  }
   if (payload.contains("requested_urls") && payload.at("requested_urls").is_array()) {
     for (const auto& item : payload.at("requested_urls")) {
       if (item.is_string()) {
@@ -1095,6 +1085,20 @@ WebGatewayDecision AnalyzeWebGatewayResolveRequest(
        !decision.urls.empty());
   decision.direct_fetch = !decision.urls.empty();
   decision.search_required = decision.needs_web && !decision.direct_fetch;
+
+  std::optional<std::string> blocked_reason;
+  if (decision.needs_web) {
+    const std::string policy_text = LowercaseCopy(
+        decision.search_query.empty() ? decision.latest_user_message : decision.search_query);
+    blocked_reason = DetectBlockedBrowsingReason(policy_text);
+    if (!blocked_reason.has_value()) {
+      blocked_reason = DetectSensitiveEgressReason(
+          PrepareSensitiveEgressScanText(
+              decision.search_query.empty() ? decision.latest_user_message
+                                            : decision.search_query,
+              policy));
+    }
+  }
 
   if (blocked_reason.has_value()) {
     decision.decision = "blocked";

@@ -98,6 +98,15 @@ void ExpectRoundTrip(const json& source, const std::string& name) {
     Expect(rerendered.skills->factory_skill_ids == rendered.skills->factory_skill_ids,
            name + ": skills.factory_skill_ids mismatch");
   }
+  if (rendered.tool_disclosure.has_value()) {
+    Expect(rerendered.tool_disclosure.has_value(),
+           name + ": tool_disclosure missing after rerender");
+    Expect(rerendered.tool_disclosure->enabled == rendered.tool_disclosure->enabled,
+           name + ": tool_disclosure.enabled mismatch");
+    Expect(rerendered.tool_disclosure->minimum_schema_bytes ==
+               rendered.tool_disclosure->minimum_schema_bytes,
+           name + ": tool_disclosure.minimum_schema_bytes mismatch");
+  }
   if (rendered.browsing.has_value()) {
     Expect(rerendered.browsing.has_value(), name + ": browsing missing after rerender");
     Expect(rerendered.browsing->enabled == rendered.browsing->enabled,
@@ -441,6 +450,8 @@ int desired_state_v2_projector_tests() {
                 {"memory_priority", "balanced"}}},
               {"turboquant",
                {{"enabled", true}, {"cache_type_k", "turbo4"}, {"cache_type_v", "turbo4"}}},
+              {"tool_disclosure",
+               {{"enabled", true}, {"minimum_schema_bytes", 12288}}},
               {"secured_connection",
                {{"enabled", true}, {"user_ids", json::array({"scu-alpha", "scu-beta"})}}}}},
             {"runtime",

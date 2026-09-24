@@ -254,7 +254,7 @@ SkillsFactoryService::CanonicalSkillInput SkillsFactoryService::ParseCanonicalSk
     }
     input.content = payload.at("content").get<std::string>();
   }
-  input.match_terms = UniqueNonEmptyStringArray(payload, "match_terms", 64, 256);
+  input.match_terms = UniqueNonEmptyStringArray(payload, "match_terms", 128, 256);
   input.match_patterns = UniqueNonEmptyStringArray(payload, "match_patterns", 32, 256);
   input.tool_groups = UniqueNonEmptyStringArray(payload, "tool_groups", 32, 128);
   input.allowed_tools = UniqueNonEmptyStringArray(payload, "allowed_tools", 128, 128);

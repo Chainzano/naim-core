@@ -22,6 +22,7 @@
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_payload_builder.h"
 #include "interaction/interaction_runtime_request_codec.h"
+#include "interaction/tool_disclosure_service.h"
 #include "naim/state/state_json.h"
 
 namespace {
@@ -670,6 +671,67 @@ void TestStreamRequestRespectsTargetBasePath() {
       "stream upstream path should not duplicate /v1 base path");
 }
 
+void TestToolDisclosureLoadsOnlySelectedSchemas() {
+  using nlohmann::json;
+  json request = {
+      {"messages", json::array({{{"role", "user"}, {"content", "Find a report"}}})},
+      {"tools", json::array({
+          {{"type", "function"}, {"function", {{"name", "find_report"},
+              {"description", "Find a report by name"},
+              {"parameters", {{"type", "object"}, {"properties", json::object()}}}}}},
+          {{"type", "function"}, {"function", {{"name", "delete_report"},
+              {"description", "Delete a report"},
+              {"parameters", {{"type", "object"}, {"properties", json::object()}}}}}}})}};
+  naim::interaction_runtime::ToolDisclosureService service(request, true, 1);
+  Expect(service.active(), "large auto tool catalog should activate on-demand disclosure");
+  auto streaming_request = request;
+  streaming_request["stream"] = true;
+  naim::interaction_runtime::ToolDisclosureService streaming(streaming_request, true, 1);
+  Expect(!streaming.active() && streaming.initial_request() == streaming_request,
+         "streaming chat must not buffer a complete first model response for disclosure");
+  Expect(service.initial_request().at("tools").size() == 1,
+         "first request should expose only the internal search tool");
+  Expect(service.initial_request().at("tools").at(0).at("function")
+             .at("parameters").at("properties").at("tool_names")
+             .at("items").at("enum").size() == 2,
+         "tool selection should use exact registered names");
+  const json search = {
+      {"choices", json::array({{{"message", {{"role", "assistant"},
+          {"tool_calls", json::array({{{"id", "call-1"}, {"type", "function"},
+              {"function", {{"name", "naim_tool_search"},
+                            {"arguments", "{\"tool_names\":[\"find_report\"]}"}}}}})}}}}})}};
+  const auto continuation = service.ContinueAfter(search);
+  Expect(continuation.has_value(), "internal search should create a continuation");
+  Expect(continuation->at("tools").size() == 1,
+         "continuation should contain only the relevant client schema");
+  Expect(continuation->at("tools").at(0).at("function").at("name") == "find_report",
+         "tool selection should preserve the original schema");
+  Expect(request.at("tools").size() == 2,
+         "on-demand disclosure must not mutate the original client request");
+
+  json unknown = search;
+  unknown["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"] =
+      "{\"tool_names\":[\"unknown\"]}";
+  const auto fallback = service.ContinueAfter(unknown);
+  Expect(fallback.has_value() && fallback->at("tools").size() == 2,
+         "unknown tool names should restore the original client schemas");
+
+  request["tool_choice"] = {{"type", "function"}, {"function", {{"name", "find_report"}}}};
+  naim::interaction_runtime::ToolDisclosureService named(request, true, 1);
+  Expect(!named.active(), "named tool choice must bypass discovery without throwing");
+
+  json large = request;
+  large.erase("tool_choice");
+  for (auto& tool : large["tools"]) {
+    tool["function"]["parameters"]["properties"]["context"] = {
+        {"type", "string"}, {"description", std::string(12000, 'x')}};
+  }
+  naim::interaction_runtime::ToolDisclosureService large_catalog(large, true, 12288);
+  Expect(large_catalog.active() &&
+             large_catalog.initial_request().dump().size() * 3 < large.dump().size(),
+         "large schemas should be omitted from the first model request");
+}
+
 }  // namespace
 
 int interaction_runtime_server_tests() {
@@ -685,6 +747,7 @@ int interaction_runtime_server_tests() {
   TestPlaneOwnedBrowsingDisabledDoesNotUseController();
   TestPlaneOwnedBrowsingHonorsExplicitRequestPolicy();
   TestStreamRequestRespectsTargetBasePath();
+  TestToolDisclosureLoadsOnlySelectedSchemas();
   std::cout << "ok: interaction-runtime-server-fast-path-tests\n";
   return 0;
 }

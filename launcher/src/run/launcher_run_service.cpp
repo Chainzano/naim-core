@@ -37,6 +37,7 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "run/hostd_peer_service.h"
+#include "run/launcher_runtime_lock.h"
 
 namespace naim::launcher {
 
@@ -472,6 +473,16 @@ int LauncherRunService::RunController(
     const auto layout = install_service_.ParseLayout(command_line);
     const auto default_layout = install_layout_resolver_.DefaultInstallLayout();
     if (process_runner_.CommandExists("systemctl")) {
+      const auto service_path =
+          layout.systemd_dir / "naim-node-controller.service";
+      if (std::filesystem::exists(service_path)) {
+        std::cout << "service_mode=systemd\n";
+        std::cout << "controller_service=naim-node-controller.service\n";
+        std::cout << "service_action=preserved\n";
+        std::cout << "next_step=use 'naim-node install controller' to replace "
+                     "the installed service configuration\n";
+        return 0;
+      }
       std::vector<std::string> install_args;
       if (layout.config_path != default_layout.config_path) {
         install_args.insert(install_args.end(),
@@ -615,6 +626,24 @@ int LauncherRunService::RunHostd(
               loaded_config->hostd.managed_disk_trim_interval_sec.has_value()
           ? *loaded_config->hostd.managed_disk_trim_interval_sec
           : options.managed_disk_trim_interval_sec);
+  const bool should_manage_systemd =
+      !(std::getenv("NAIM_SERVICE_MODE") != nullptr &&
+        std::string(std::getenv("NAIM_SERVICE_MODE")) == "1") &&
+      !command_line.HasFlag("--foreground") &&
+      !command_line.HasFlag("--skip-systemctl") &&
+      process_runner_.CommandExists("systemctl");
+  if (should_manage_systemd) {
+    const auto layout = install_service_.ParseLayout(command_line);
+    const auto service_path = layout.systemd_dir / "naim-node-hostd.service";
+    if (std::filesystem::exists(service_path)) {
+      std::cout << "service_mode=systemd\n";
+      std::cout << "hostd_service=naim-node-hostd.service\n";
+      std::cout << "service_action=preserved\n";
+      std::cout << "next_step=use 'naim-node install hostd' to replace the "
+                   "installed service configuration\n";
+      return 0;
+    }
+  }
   if (options.onboarding_key_file.empty() &&
       !options.onboarding_key.empty()) {
     options.onboarding_key_file =
@@ -636,11 +665,7 @@ int LauncherRunService::RunHostd(
       throw std::runtime_error("failed to write managed onboarding key file");
   }
 
-  if (!(std::getenv("NAIM_SERVICE_MODE") != nullptr &&
-        std::string(std::getenv("NAIM_SERVICE_MODE")) == "1") &&
-      !command_line.HasFlag("--foreground") &&
-      !command_line.HasFlag("--skip-systemctl") &&
-      process_runner_.CommandExists("systemctl")) {
+  if (should_manage_systemd) {
     const auto layout = install_service_.ParseLayout(command_line);
     const auto default_layout = install_layout_resolver_.DefaultInstallLayout();
     std::vector<std::string> install_args;
@@ -699,6 +724,16 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
                                      const HostdRunOptions &options) const {
   if (options.controller_url.empty() && options.db_path.empty()) {
     throw std::runtime_error("--db is required for current hostd run mode");
+  }
+
+  const auto supervisor_lock_path =
+      options.state_root / options.node_name / "hostd-supervisor.lock";
+  const auto supervisor_lock =
+      LauncherRuntimeLock::TryAcquire(supervisor_lock_path);
+  if (!supervisor_lock.has_value()) {
+    throw std::runtime_error(
+        "another hostd supervisor already owns node '" + options.node_name +
+        "' at state root '" + options.state_root.string() + "'");
   }
 
   std::cout << "hostd_node=" << options.node_name << "\n";

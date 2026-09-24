@@ -390,6 +390,11 @@ struct ContextCompressionFeatureSpec {
   std::string memory_priority = "balanced";
 };
 
+struct ToolDisclosureFeatureSpec {
+  bool enabled = false;
+  int minimum_schema_bytes = 12288;
+};
+
 struct VoiceListenerFeatureSpec {
   bool enabled = false;
   std::string wake_phrase = "Hey Naim";
@@ -450,6 +455,7 @@ struct DesiredState {
   std::optional<KnowledgeSettings> knowledge;
   std::optional<TurboQuantFeatureSpec> turboquant;
   std::optional<ContextCompressionFeatureSpec> context_compression;
+  std::optional<ToolDisclosureFeatureSpec> tool_disclosure;
   std::optional<VoiceListenerFeatureSpec> voice_listener;
   std::optional<VoiceMakerFeatureSpec> voice_maker;
   std::optional<SecuredConnectionFeatureSpec> secured_connection;

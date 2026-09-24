@@ -601,7 +601,7 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
     }
     runtime_state.filesystem_type = "ext4";
   } else if (image_preexisting && runtime_state.filesystem_type == "ext4") {
-    // Both commands are idempotent. They also repair images enlarged by older
+    // These commands are idempotent. They also repair images enlarged by older
     // hostd versions without updating the loop capacity or ext4 filesystem.
     if (!command_support_.RunCommandOk(
             "/usr/sbin/losetup -c " +
@@ -609,6 +609,16 @@ naim::DiskRuntimeState HostdDiskRuntimeSupport::EnsureRealDiskMount(
             " >/dev/null 2>&1")) {
       throw std::runtime_error(
           "failed to refresh loop capacity for managed disk image '" +
+          runtime_state.image_path + "'");
+    }
+    if (!IsPathMounted(runtime_state.mount_point) &&
+        !command_support_.RunCommandOk(
+            "/usr/sbin/e2fsck -p " +
+            command_support_.ShellQuote(runtime_state.loop_device) +
+            " >/dev/null 2>&1; status=$?; "
+            "[ \"$status\" -eq 0 ] || [ \"$status\" -eq 1 ]")) {
+      throw std::runtime_error(
+          "failed to repair ext4 journal for managed disk image '" +
           runtime_state.image_path + "'");
     }
     if (!command_support_.RunCommandOk(

@@ -113,6 +113,8 @@ const FIELD_INFO = {
   contextCompressionMode: "Context Compression mode. V1 supports auto only.",
   contextCompressionTarget: "Prompt segments compressed by Context Compression. V1 supports dialog and knowledge together only.",
   contextCompressionMemoryPriority: "Budget policy used by Context Compression. V1 supports balanced only.",
+  toolDisclosureEnabled: "Load large tool schemas only when the model selects a tool. Available for LLM planes with tool calling.",
+  toolDisclosureMinimumSchemaBytes: "Minimum total size of tool schemas before on-demand loading applies.",
   voiceListenerEnabled: "Enable a plane-owned Voice Listener service backed by whisper.cpp ASR.",
   voiceListenerModel: "Whisper model artifact used by the Voice Listener. Only whisper.cpp models are selectable here.",
   voiceListenerWakePhrase: "Phrase that activates the listener before a transcript is submitted to chat.",
@@ -867,6 +869,8 @@ export function buildNewPlaneFormState() {
     contextCompressionMode: CONTEXT_COMPRESSION_DEFAULT_MODE,
     contextCompressionTarget: CONTEXT_COMPRESSION_DEFAULT_TARGET,
     contextCompressionMemoryPriority: CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY,
+    toolDisclosureEnabled: false,
+    toolDisclosureMinimumSchemaBytes: 12288,
     voiceListenerEnabled: false,
     voiceListenerWakePhrase: VOICE_LISTENER_DEFAULT_WAKE_PHRASE,
     voiceListenerLanguage: VOICE_LISTENER_DEFAULT_LANGUAGE,
@@ -1059,6 +1063,7 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
   const appHost = value?.placement?.app_host || {};
   const turboquant = value?.features?.turboquant || {};
   const contextCompression = value?.features?.context_compression || {};
+  const toolDisclosure = value?.features?.tool_disclosure || {};
   const voiceListener = value?.features?.voice_listener || {};
   const voiceMaker = value?.features?.voice_maker || {};
   const maglevService = value?.features?.maglev_service || {};
@@ -1120,6 +1125,9 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     contextCompressionMemoryPriority:
       contextCompression?.memory_priority ||
       CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY,
+    toolDisclosureEnabled: Boolean(toolDisclosure?.enabled),
+    toolDisclosureMinimumSchemaBytes:
+      toolDisclosure?.minimum_schema_bytes || 12288,
     voiceListenerEnabled: Boolean(voiceListener?.enabled),
     voiceListenerWakePhrase:
       voiceListener?.wake_phrase || VOICE_LISTENER_DEFAULT_WAKE_PHRASE,
@@ -1646,6 +1654,12 @@ export function buildDesiredStateV2FromForm(form) {
         mode: CONTEXT_COMPRESSION_DEFAULT_MODE,
         target: CONTEXT_COMPRESSION_DEFAULT_TARGET,
         memory_priority: CONTEXT_COMPRESSION_DEFAULT_MEMORY_PRIORITY,
+      };
+    }
+    if (form.toolDisclosureEnabled) {
+      features.tool_disclosure = {
+        enabled: true,
+        minimum_schema_bytes: Number(form.toolDisclosureMinimumSchemaBytes) || 12288,
       };
     }
     if (form.voiceListenerEnabled) {
@@ -3406,6 +3420,14 @@ export function PlaneV2FormBuilder({
           onToggle={toggleFeature("contextCompressionEnabled")}
         />
         <FeatureToggle
+          title="Tool Disclosure"
+          info={FIELD_INFO.toolDisclosureEnabled}
+          active={form.planeMode === "llm" && form.toolDisclosureEnabled}
+          disabled={form.planeMode !== "llm"}
+          disabledLabel="LLM only"
+          onToggle={toggleFeature("toolDisclosureEnabled")}
+        />
+        <FeatureToggle
           title="TurboQuant"
           info={FIELD_INFO.turboquantEnabled}
           active={form.planeMode === "llm" && form.turboquantEnabled}
@@ -3736,6 +3758,24 @@ export function PlaneV2FormBuilder({
               />
             </label>
           </div>
+        </div>
+      ) : null}
+
+      {form.planeMode === "llm" && form.toolDisclosureEnabled ? (
+        <div className="plane-form-toggle">
+          <label className="field-label">
+            <InfoLabel info={FIELD_INFO.toolDisclosureMinimumSchemaBytes}>
+              Tool schema threshold (bytes)
+            </InfoLabel>
+            <input
+              className="text-input"
+              type="number"
+              min="1024"
+              max="1048576"
+              value={form.toolDisclosureMinimumSchemaBytes}
+              onChange={bindText("toolDisclosureMinimumSchemaBytes")}
+            />
+          </label>
         </div>
       ) : null}
 

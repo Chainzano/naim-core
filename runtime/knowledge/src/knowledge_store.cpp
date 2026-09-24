@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <cstdint>
+#include <ctime>
 #include <cmath>
 #include <iostream>
 #include <map>
@@ -193,6 +195,19 @@ nlohmann::json KnowledgeStore::WriteBlock(const nlohmann::json& payload) {
   }
   if (block.knowledge_id.empty()) {
     block.knowledge_id = "knowledge." + block.block_id;
+  }
+  if (payload.contains("expected_version_id")) {
+    if (!payload.at("expected_version_id").is_string()) {
+      throw std::runtime_error("expected_version_id must be a string");
+    }
+    const auto existing = repository_->GetJson("blocks:" + block.block_id);
+    const auto current = existing.has_value()
+        ? existing->value("version_id", std::string{}) : std::string{};
+    if (current != payload.at("expected_version_id").get<std::string>()) {
+      return nlohmann::json{{"status", "version_conflict"},
+                            {"current_version_id", current}};
+    }
+    block.version_id = NewId("v");
   }
   if (block.version_id.empty()) {
     block.version_id = "v1";
@@ -1417,6 +1432,14 @@ nlohmann::json KnowledgeStore::Search(const nlohmann::json& payload) const {
   std::vector<std::pair<int, nlohmann::json>> scored_results;
   const auto score_block = [&](const nlohmann::json& block) {
     if (IsDeletedRecord(block)) {
+      return;
+    }
+    const auto block_payload = block.value("payload", nlohmann::json::object());
+    if (block_payload.is_object() && block_payload.contains("expires_at_epoch_ms") &&
+        block_payload.at("expires_at_epoch_ms").is_number_integer() &&
+        block_payload.at("expires_at_epoch_ms").get<std::int64_t>() > 0 &&
+        block_payload.at("expires_at_epoch_ms").get<std::int64_t>() <=
+            static_cast<std::int64_t>(std::time(nullptr)) * 1000) {
       return;
     }
     const std::string knowledge_id = block.value("knowledge_id", std::string{});
@@ -3055,6 +3078,7 @@ nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
                                            {"outbox_id", outbox_id},
                                            {"entity_type", entity_type},
                                            {"entity_id", entity_id},
+                                           {"operation", operation},
                                            {"reason", "remote_changed"},
                                            {"local_payload", local_payload},
                                            {"remote_payload", *remote},
@@ -3062,13 +3086,28 @@ nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
         continue;
       }
       if (operation == "delete") {
+        if (!remote.has_value() || IsDeletedRecord(*remote)) {
+          accepted.push_back(outbox_id);
+          continue;
+        }
+        const auto result = DeleteBlock(
+          entity_id,
+          nlohmann::json{
+            {"reason", "client sync delete"},
+            {"deleted_by", "maglev-client-sync"},
+          });
+        if (result.value("status", std::string{}) == "deleted") {
+          accepted.push_back(outbox_id);
+          continue;
+        }
         conflicts.push_back(nlohmann::json{
                                            {"outbox_id", outbox_id},
                                            {"entity_type", entity_type},
                                            {"entity_id", entity_id},
-                                           {"reason", "delete_not_supported"},
+                                           {"operation", operation},
+                                           {"reason", "delete_failed"},
                                            {"local_payload", local_payload},
-                                           {"remote_payload", remote.value_or(nlohmann::json::object())},
+                                           {"remote_payload", *remote},
                                            });
         continue;
       }
@@ -3079,11 +3118,23 @@ nlohmann::json KnowledgeStore::ClientSyncPush(const nlohmann::json& payload) {
 
     if (entity_type == "kv_relation") {
       if (operation == "delete") {
+        const auto result = DeleteRelation(
+          entity_id,
+          nlohmann::json{
+            {"reason", "client sync delete"},
+            {"deleted_by", "maglev-client-sync"},
+          });
+        if (result.value("status", std::string{}) == "deleted" ||
+            result.value("error", std::string{}) == "not_found") {
+          accepted.push_back(outbox_id);
+          continue;
+        }
         conflicts.push_back(nlohmann::json{
                                            {"outbox_id", outbox_id},
                                            {"entity_type", entity_type},
                                            {"entity_id", entity_id},
-                                           {"reason", "delete_not_supported"},
+                                           {"operation", operation},
+                                           {"reason", "delete_failed"},
                                            {"local_payload", local_payload},
                                            {"remote_payload", nlohmann::json::object()},
                                            });

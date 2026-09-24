@@ -43,15 +43,16 @@ bool PlaneSkillsService::ProbeTargetOk(
 }
 
 std::optional<std::string> PlaneSkillsService::ParseSessionId(const json& payload) {
-  if (!payload.contains("session_id") || payload.at("session_id").is_null()) {
+  const char* field = payload.contains("skills_session_id") ? "skills_session_id" : "session_id";
+  if (!payload.contains(field) || payload.at(field).is_null()) {
     return std::nullopt;
   }
-  if (!payload.at("session_id").is_string()) {
-    throw std::runtime_error("session_id must be a string");
+  if (!payload.at(field).is_string()) {
+    throw std::runtime_error(std::string(field) + " must be a string");
   }
-  const std::string value = payload.at("session_id").get<std::string>();
+  const std::string value = payload.at(field).get<std::string>();
   if (value.empty()) {
-    throw std::runtime_error("session_id must not be empty");
+    throw std::runtime_error(std::string(field) + " must not be empty");
   }
   return value;
 }

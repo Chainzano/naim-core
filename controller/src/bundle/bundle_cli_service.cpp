@@ -86,10 +86,10 @@ std::vector<naim::NodeExecutionPlan> FilterNodeExecutionPlans(
 
 std::string RenderInferenceKnobs(const naim::InferenceRuntimeSettings& inference) {
   std::ostringstream output;
-  output << "max_model_len=" << inference.max_model_len
-         << " llama_ctx_size=" << inference.llama_ctx_size
-         << " max_num_seqs=" << inference.max_num_seqs
-         << " max_num_batched_tokens=" << inference.max_num_batched_tokens
+  output << "context_window_tokens=" << inference.max_model_len
+         << " llama_context_tokens=" << inference.llama_ctx_size
+         << " concurrent_sequences=" << inference.max_num_seqs
+         << " scheduler_batch_token_budget=" << inference.max_num_batched_tokens
          << " gpu_memory_utilization=" << inference.gpu_memory_utilization;
   return output.str();
 }
@@ -542,7 +542,7 @@ int BundleCliService::ApplyDesiredState(
   if (plane.has_value()) {
     std::cout << "applied generation: " << plane->applied_generation << "\n";
   }
-  std::cout << "applied runtime: "
+  std::cout << "runtime limits: "
             << RenderInferenceKnobs(effective_desired_state.inference) << "\n";
   std::cout << "runtime rollout is staged; use start-plane to enqueue host assignments\n";
   if (!materialize_artifacts) {

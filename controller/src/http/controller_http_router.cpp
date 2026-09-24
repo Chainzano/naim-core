@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <ctime>
+#include <limits>
 #include <string_view>
 
 #include "http/controller_http_server_support.h"
@@ -403,13 +406,73 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
         } else if (payload.contains("key") && payload.at("key").is_string()) {
           key = payload.at("key").get<std::string>();
         }
-        if (key.empty() || key.size() > 128 ||
+        if ((key.empty() && request.method != "GET") || key.size() > 128 ||
             std::any_of(key.begin(), key.end(), [](unsigned char ch) {
               return ch < 0x20 || ch == 0x7f;
             })) return respond(400, "invalid_key");
       }
       const std::string id_prefix = "subject-memory-" +
           naim::ComputeSha256Hex(plane_name + ":" + principal->owner_kind).substr(0, 32) + "-";
+      const bool listing = !searching && request.method == "GET" && key.empty();
+      if (listing) {
+        const auto limit_it = request.query_params.find("limit");
+        int limit = 50;
+        if (limit_it != request.query_params.end()) {
+          try {
+            std::size_t used = 0;
+            limit = std::stoi(limit_it->second, &used);
+            if (used != limit_it->second.size()) return respond(400, "invalid_limit");
+          }
+          catch (const std::exception&) { return respond(400, "invalid_limit"); }
+          if (limit < 1 || limit > 100) return respond(400, "invalid_limit");
+        }
+        const auto cursor_it = request.query_params.find("cursor");
+        const std::string cursor = cursor_it == request.query_params.end()
+            ? std::string{} : cursor_it->second;
+        if (!cursor.empty() &&
+            (!cursor.starts_with(id_prefix) || cursor.size() != id_prefix.size() + 64 ||
+             !std::all_of(cursor.begin() + id_prefix.size(), cursor.end(),
+                 [](unsigned char ch) { return std::isxdigit(ch) != 0; }))) {
+          return respond(400, "invalid_cursor");
+        }
+        HttpRequest upstream;
+        const auto service_id = resolution.desired_state.knowledge.has_value()
+            ? resolution.desired_state.knowledge->service_id : std::string{};
+        upstream.query_params["service_id"] = service_id.empty() ? "kv_default" : service_id;
+        upstream.headers["Content-Type"] = "application/json";
+        upstream.method = "POST";
+        upstream.body = json{{"plane_id", plane_name}, {"list_all", true},
+                             {"scope_ids", json::array({principal->owner_kind})},
+                             {"start_after", "blocks:" + (cursor.empty() ? id_prefix : cursor)},
+                             {"limit", limit}}.dump();
+        auto response = KnowledgeVaultService{}.ProxyServiceRequest(
+            db_path_, upstream, "/v1/search", 10000);
+        if (response.status_code != 200) return response;
+        const auto result = json::parse(response.body, nullptr, false);
+        if (!result.is_object() || !result.value("results", json::array()).is_array()) {
+          return respond(502, "invalid_knowledge_response");
+        }
+        json entries = json::array();
+        for (const auto& item : result.at("results")) {
+          if (!item.is_object()) continue;
+          const auto id = item.value("block_id", std::string{});
+          if (!id.starts_with(id_prefix)) continue;
+          if (item.value("mode", std::string{}) == "redacted" ||
+              item.value("scope_ids", json::array()) !=
+                  json::array({principal->owner_kind})) continue;
+          entries.push_back(json{{"key", item.value("title", std::string{})},
+                                 {"version_id", item.value("version_id", std::string{})},
+                                 {"summary", item.value("summary", std::string{})}});
+        }
+        const auto raw_cursor = result.value("next_cursor", std::string{});
+        const bool complete = result.value("complete", true) ||
+            !raw_cursor.starts_with("blocks:" + id_prefix);
+        const auto next_cursor = complete ? std::string{} :
+            raw_cursor.substr(std::string("blocks:").size());
+        return deps_.build_json_response(200,
+            json{{"entries", entries}, {"next_cursor", next_cursor},
+                 {"complete", complete}}, {});
+      }
       const std::string block_id = id_prefix + naim::ComputeSha256Hex(key);
       HttpRequest upstream;
       const auto service_id = resolution.desired_state.knowledge.has_value()
@@ -432,16 +495,49 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
         if (!payload.contains("value") || payload.at("value").dump().size() > 65536) {
           return respond(400, "invalid_value");
         }
+        if (payload.contains("source") && !payload.at("source").is_string()) {
+          return respond(400, "invalid_source");
+        }
+        const auto source = payload.value("source", std::string{});
+        if (source.size() > 256 || std::any_of(source.begin(), source.end(),
+            [](unsigned char ch) { return ch < 0x20 || ch == 0x7f; })) {
+          return respond(400, "invalid_source");
+        }
+        if (payload.contains("confidence") && !payload.at("confidence").is_number()) {
+          return respond(400, "invalid_confidence");
+        }
+        const auto confidence = payload.value("confidence", 1.0);
+        if (
+            confidence < 0.0 || confidence > 1.0) return respond(400, "invalid_confidence");
+        const auto expiry = payload.value("expires_at_epoch_ms", json(0));
+        const bool valid_expiry = expiry.is_number_unsigned()
+            ? expiry.get<std::uint64_t>() <=
+                  static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())
+            : expiry.is_number_integer() && expiry.get<std::int64_t>() >= 0;
+        if (!valid_expiry) {
+          return respond(400, "invalid_expiry");
+        }
+        if (payload.contains("expected_version_id") &&
+            (!payload.at("expected_version_id").is_string() ||
+             payload.at("expected_version_id").get<std::string>().size() > 128)) {
+          return respond(400, "invalid_version");
+        }
         const auto& value = payload.at("value");
         upstream.method = "POST";
         upstream_path = "/v1/blocks";
-        upstream.body = json{{"block_id", block_id}, {"knowledge_id", block_id},
+        json block = json{{"block_id", block_id}, {"knowledge_id", block_id},
                              {"plane_id", plane_name}, {"type", "subject_memory"},
                              {"title", key},
                              {"body", value.is_string() ? value.get<std::string>() : value.dump()},
-                             {"payload", json{{"value", value}}},
+                             {"payload", json{{"value", value}, {"source", source},
+                                              {"expires_at_epoch_ms", expiry}}},
+                             {"confidence", confidence},
                              {"scope_ids", json::array({principal->owner_kind})},
-                             {"created_by", authenticated->second.principal_id}}.dump();
+                             {"created_by", authenticated->second.principal_id}};
+        if (payload.contains("expected_version_id")) {
+          block["expected_version_id"] = payload.at("expected_version_id");
+        }
+        upstream.body = block.dump();
       } else {
         upstream.method = request.method;
         upstream_path = "/v1/blocks/" + block_id;
@@ -479,11 +575,25 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
         if (!stored_payload.is_object() || !stored_payload.contains("value")) {
           return respond(502, "invalid_knowledge_response");
         }
+        const auto expiry = stored_payload.value("expires_at_epoch_ms", json(0));
+        if (expiry.is_number_integer() && expiry.get<std::int64_t>() > 0 &&
+            expiry.get<std::int64_t>() <= static_cast<std::int64_t>(std::time(nullptr)) * 1000) {
+          return respond(404, "not_found");
+        }
         return deps_.build_json_response(200,
-            json{{"key", key}, {"value", stored_payload.at("value")}}, {});
+            json{{"key", key}, {"value", stored_payload.at("value")},
+                 {"source", stored_payload.value("source", std::string{})},
+                 {"confidence", result.at("block").value("confidence", 1.0)},
+                 {"expires_at_epoch_ms", expiry},
+                 {"version_id", result.at("block").value("version_id", std::string{})}}, {});
       }
       if (writing && response.status_code == 201) {
-        return deps_.build_json_response(201, json{{"status", "stored"}, {"key", key}}, {});
+        const auto written = json::parse(response.body, nullptr, false);
+        if (!written.is_object() || !written.contains("block") ||
+            !written.at("block").is_object()) return respond(502, "invalid_knowledge_response");
+        return deps_.build_json_response(201,
+            json{{"status", "stored"}, {"key", key},
+                 {"version_id", written.at("block").value("version_id", std::string{})}}, {});
       }
       if (deleting && response.status_code == 200) {
         return deps_.build_json_response(200, json{{"status", "deleted"}, {"key", key}}, {});
