@@ -124,6 +124,7 @@ struct StreamedInteractionSegmentResult {
 };
 
 struct InteractionSessionResult {
+  nlohmann::json public_response = nlohmann::json::object();
   std::string session_id;
   std::string model;
   std::string content;
@@ -149,6 +150,7 @@ struct InteractionSessionResult {
 
 struct InteractionRequestContext {
   std::string request_id;
+  int skills_resolve_ms = 0;
   nlohmann::json original_payload = nlohmann::json::object();
   nlohmann::json payload = nlohmann::json::object();
   nlohmann::json client_messages = nlohmann::json::array();
@@ -163,6 +165,7 @@ struct InteractionRequestContext {
   int expected_session_version = 0;
   nlohmann::json session_context_state = nlohmann::json::object();
   bool session_restored_from_archive = false;
+  bool persist_conversation = true;
 };
 
 inline constexpr const char* kInteractionSessionContextStatePayloadKey =

@@ -7,10 +7,11 @@
 #include "app/controller_composition_support.h"
 #include "app/controller_language_support.h"
 #include "browsing/interaction_browsing_service.h"
-#include "naim/runtime/model_adapter.h"
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_model_identity_builder.h"
+#include "interaction/interaction_response_features.h"
 #include "interaction/interaction_utf8_payload_sanitizer.h"
+#include "naim/runtime/model_adapter.h"
 #include "skills/plane_skills_service.h"
 
 namespace naim::controller {
@@ -41,18 +42,8 @@ std::string BuildInteractionUpstreamBodyPayload(
   const InteractionCompletionPolicySupport completion_policy_support;
 
   std::vector<std::string> system_instruction_parts;
-  bool thinking_enabled =
-      resolution.desired_state.interaction.has_value() &&
-      resolution.desired_state.interaction->thinking_enabled;
-  if (!payload.contains("chat_template_kwargs") ||
-      !payload.at("chat_template_kwargs").is_object()) {
-    payload["chat_template_kwargs"] = nlohmann::json::object();
-  }
-  if (payload.at("chat_template_kwargs").contains("enable_thinking") &&
-      payload.at("chat_template_kwargs").at("enable_thinking").is_boolean()) {
-    thinking_enabled =
-        payload.at("chat_template_kwargs").at("enable_thinking").get<bool>();
-  }
+  const bool thinking_enabled =
+      InteractionThinkingEnabled(resolution.desired_state);
   if (resolution.desired_state.interaction.has_value() &&
       resolution.desired_state.interaction->system_prompt.has_value() &&
       !resolution.desired_state.interaction->system_prompt->empty()) {
@@ -91,7 +82,7 @@ std::string BuildInteractionUpstreamBodyPayload(
         *resolution.desired_state.interaction->analysis_system_prompt);
   }
   system_instruction_parts.push_back(
-      ControllerLanguageSupport::BuildLanguageInstruction(
+      ControllerLanguageSupport::BuildLanguageContext(
           resolution.desired_state,
           preferred_language));
   if (policy.require_completion_marker) {
@@ -138,16 +129,6 @@ std::string BuildInteractionUpstreamBodyPayload(
     combined_system_instruction += system_content;
   }
 
-  if (thinking_enabled) {
-    if (!combined_system_instruction.empty()) {
-      combined_system_instruction += "\n\n";
-    }
-    combined_system_instruction +=
-        "Thinking mode is enabled. Keep all reasoning hidden. "
-        "Your visible assistant content must contain only the final answer for the user. "
-        "Do not output <think> blocks, reasoning preambles, or an empty final answer.";
-  }
-
   if (!combined_system_instruction.empty()) {
     merged_messages.push_back(
         nlohmann::json{{"role", "system"}, {"content", combined_system_instruction}});
@@ -173,7 +154,16 @@ std::string BuildInteractionUpstreamBodyPayload(
   // inference engine can then constrain decoding to valid JSON; controller-side
   // validation below remains the final contract boundary.
   payload.erase("session_id");
+  payload.erase("application_result_schema");
+  payload.erase("interaction_profile");
+  payload.erase("interaction_profile_revision");
+  payload.erase("__naim_max_prompt_tokens");
+  if (resolution.desired_state.interaction &&
+      resolution.desired_state.interaction->max_prompt_tokens > 0)
+    payload["__naim_max_prompt_tokens"] =
+        resolution.desired_state.interaction->max_prompt_tokens;
   payload.erase("skill_ids");
+  payload.erase("knowledge_scope_id");
   payload.erase("__naim_policy_user_message");
   payload.erase(PlaneSkillsService::kSystemInstructionPayloadKey);
   payload.erase(PlaneSkillsService::kAppliedSkillsPayloadKey);
@@ -186,7 +176,6 @@ std::string BuildInteractionUpstreamBodyPayload(
   payload.erase(kKnowledgeSystemInstructionPayloadKey);
   payload.erase(kKnowledgeContextPayloadKey);
   payload.erase(kKnowledgeWarningPayloadKey);
-  payload["chat_template_kwargs"]["enable_thinking"] = thinking_enabled;
   // vLLM 0.11+ exposes its native constrained-decoding contract through
   // structured_outputs. Keep the OpenAI-compatible response_format as the
   // public contract, and mirror its validated schema into the engine-native

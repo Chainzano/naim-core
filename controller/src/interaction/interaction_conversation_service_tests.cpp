@@ -1,0 +1,116 @@
+#include "interaction/interaction_conversation_service.h"
+
+#include <chrono>
+#include <filesystem>
+#include <sqlite3.h>
+#include <stdexcept>
+
+namespace {
+using namespace naim::controller;
+using nlohmann::json;
+void Expect(bool condition, const char *message) {
+  if (!condition)
+    throw std::runtime_error(message);
+}
+InteractionRequestContext Request(json store = true) {
+  InteractionRequestContext context;
+  context.payload = {{"store", store}};
+  context.client_messages =
+      json::array({{{"role", "user"}, {"content", "hello"}}});
+  return context;
+}
+} // namespace
+
+int interaction_conversation_service_tests() {
+  const InteractionConversationService service;
+  PlaneInteractionResolution resolution;
+  resolution.status_payload = {{"plane_name", "storage-test"}};
+  InteractionConversationPrincipal principal;
+  principal.owner_kind = "service_account:storage-test";
+  principal.auth_session_kind = "service";
+  const auto root =
+      std::filesystem::temp_directory_path() /
+      ("naim-conversation-policy-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(root);
+  try {
+    // A directory is not a valid database. Stateless requests must never open
+    // it.
+    auto ephemeral = Request(false);
+    Expect(!service.PrepareRequest(root.string(), resolution, principal,
+                                   &ephemeral),
+           "stateless preparation must not open the conversation database");
+    Expect(!ephemeral.persist_conversation &&
+               !ephemeral.payload.contains("store") &&
+               !ephemeral.conversation_session_id.empty() &&
+               ephemeral.payload.at("messages") == ephemeral.client_messages,
+           "stateless request must retain its prompt and runtime correlation");
+    InteractionSessionResult result;
+    result.segments.emplace_back();
+    result.content = "answer";
+    Expect(
+        !service.PersistResponse(root.string(), resolution, &ephemeral, result),
+        "stateless response must not open the conversation database");
+    for (const json value : {json(nullptr), json("false"), json(0)}) {
+      auto invalid = Request(value);
+      const auto error = service.PrepareRequest(root.string(), resolution,
+                                                principal, &invalid);
+      Expect(error && error->code == "store_invalid",
+             "store must be a boolean");
+    }
+    ephemeral = Request(false);
+    ephemeral.requested_session_id = "saved-session";
+    const auto conflict = service.PrepareRequest(root.string(), resolution,
+                                                 principal, &ephemeral);
+    Expect(conflict && conflict->code == "store_session_conflict",
+           "stateless requests cannot read or update saved sessions");
+
+    const auto db_path = (root / "controller.sqlite").string();
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    sqlite3 *db = nullptr;
+    Expect(sqlite3_open(db_path.c_str(), &db) == SQLITE_OK,
+           "open fixture database");
+    const int rc =
+        sqlite3_exec(db,
+                     "INSERT INTO planes(name, shared_disk_name, state) "
+                     "VALUES('storage-test', 'disk', 'running');",
+                     nullptr, nullptr, nullptr);
+    sqlite3_close(db);
+    Expect(rc == SQLITE_OK, "insert fixture plane");
+    auto saved = Request();
+    saved.payload.erase("store");
+    Expect(!service.PrepareRequest(db_path, resolution, principal, &saved) &&
+               saved.persist_conversation,
+           "omitted store must preserve conversation persistence");
+    Expect(!service.PersistResponse(db_path, resolution, &saved, result),
+           "save normal response");
+    Expect(
+        store.LoadInteractionMessages(saved.conversation_session_id).size() ==
+            2,
+        "normal conversation keeps both messages");
+    auto continued = Request(true);
+    continued.requested_session_id = saved.conversation_session_id;
+    continued.client_messages =
+        json::array({{{"role", "user"}, {"content", "next"}}});
+    Expect(
+        !service.PrepareRequest(db_path, resolution, principal, &continued) &&
+            continued.payload.at("messages").size() == 3,
+        "saved conversation remains resumable");
+    ephemeral = Request(false);
+    Expect(
+        !service.PrepareRequest(db_path, resolution, principal, &ephemeral) &&
+            !service.PersistResponse(db_path, resolution, &ephemeral, result),
+        "stateless execution succeeds beside saved conversations");
+    Expect(!store.LoadInteractionSessionForOwner(
+               "storage-test", ephemeral.conversation_session_id,
+               principal.owner_kind, std::nullopt),
+           "stateless response leaves no stored session");
+    std::filesystem::remove_all(root);
+  } catch (...) {
+    std::filesystem::remove_all(root);
+    throw;
+  }
+  return 0;
+}

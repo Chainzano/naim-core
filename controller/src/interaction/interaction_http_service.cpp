@@ -1,6 +1,11 @@
 #include "interaction/interaction_http_service.h"
+#include "interaction/interaction_completion_policy_support.h"
+#include "interaction/interaction_knowledge_context.h"
+#include "interaction/interaction_public_response.h"
+#include "interaction/interaction_request_payload_support.h"
 
 #include <chrono>
+#include <utility>
 
 #include "auth/auth_support_service.h"
 #include "browsing/interaction_browsing_service.h"
@@ -15,6 +20,7 @@
 using nlohmann::json;
 using naim::controller::InteractionConversationService;
 using naim::controller::InteractionRequestContext;
+using naim::controller::InteractionRequestPayloadSupport;
 using naim::controller::PlaneInteractionResolution;
 using naim::controller::ResolvedInteractionPolicy;
 
@@ -45,28 +51,6 @@ std::string LatestUserQuery(const nlohmann::json& payload) {
   return {};
 }
 
-std::string BuildKnowledgeInstruction(const nlohmann::json& context_payload) {
-  const auto context = context_payload.value("context", nlohmann::json::array());
-  if (!context.is_array() || context.empty()) {
-    return {};
-  }
-  std::string instruction =
-      "Knowledge Base context: use the following canonical knowledge snippets when "
-      "they are relevant. Preserve provenance and do not invent facts outside this context.";
-  int index = 1;
-  for (const auto& item : context) {
-    if (!item.is_object()) {
-      continue;
-    }
-    instruction += "\n\n[" + std::to_string(index) + "] ";
-    instruction += item.value("title", item.value("knowledge_id", std::string("knowledge")));
-    instruction += "\nknowledge_id: " + item.value("knowledge_id", std::string{});
-    instruction += "\nblock_id: " + item.value("block_id", std::string{});
-    instruction += "\ntext: " + item.value("text", std::string{});
-    ++index;
-  }
-  return instruction;
-}
 
 std::map<std::string, std::string> BuildCompressionHeaders(
     const naim::controller::InteractionSessionResult& result) {
@@ -113,6 +97,12 @@ naim::controller::PlaneInteractionResolution InteractionHttpService::ResolvePlan
 naim::controller::InteractionSessionResult InteractionHttpService::ExecuteSession(
     const naim::controller::PlaneInteractionResolution& resolution,
     const naim::controller::InteractionRequestContext& request_context) const {
+  if (naim::controller::PublicResponseEnabled(resolution)) {
+    const auto factory = naim::controller::InteractionHttpExecutorFactory(support_);
+    const auto executor = factory.MakeStreamSegmentExecutor();
+    return naim::controller::ExecutePublicResponse(resolution, request_context,
+        naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(resolution.desired_state, request_context.payload), executor, {});
+  }
   return naim::controller::InteractionHttpExecutorFactory(support_)
       .MakeSessionExecutor()
       .Execute(resolution, request_context);
@@ -148,13 +138,17 @@ InteractionHttpService::ResolveRequestKnowledge(
       {"plane_id", resolution.desired_state.plane_name},
       {"query", LatestUserQuery(request_context->payload)},
       {"request_id", request_context->request_id},
-      {"token_budget", knowledge.context_policy.token_budget},
+      {"token_budget",
+       naim::controller::KnowledgeContextBudget(resolution.desired_state)},
       {"include_graph", knowledge.context_policy.include_graph},
       {"max_graph_depth", knowledge.context_policy.max_graph_depth},
       {"selected_knowledge_ids", knowledge.selected_knowledge_ids},
   };
-  if (request_context->owner_kind.starts_with("external_subject:")) {
-    body["scope_id"] = request_context->owner_kind;
+  try {
+    body = InteractionRequestPayloadSupport{}.ApplyKnowledgeScope(
+        request_context->payload, std::move(body), request_context->owner_kind);
+  } catch (const std::invalid_argument& error) {
+    return naim::controller::InteractionValidationError{"invalid_knowledge_scope", error.what()};
   }
   HttpRequest proxy_request;
   proxy_request.method = "POST";
@@ -188,7 +182,9 @@ InteractionHttpService::ResolveRequestKnowledge(
     return std::nullopt;
   }
   request_context->payload[kKnowledgeContextPayloadKey] = parsed;
-  const std::string instruction = BuildKnowledgeInstruction(parsed);
+  const std::string instruction = naim::controller::BuildKnowledgeInstruction(
+      parsed,
+      naim::controller::KnowledgeInstructionBudget(resolution.desired_state));
   if (!instruction.empty()) {
     request_context->payload[kKnowledgeSystemInstructionPayloadKey] = instruction;
   }
@@ -199,8 +195,15 @@ std::optional<naim::controller::InteractionValidationError>
 InteractionHttpService::ResolveRequestContext(
     const naim::controller::PlaneInteractionResolution& resolution,
     naim::controller::InteractionRequestContext* request_context) const {
-  if (const auto error = ResolveRequestSkills(resolution, request_context)) {
-    return error;
+  if (const auto error = naim::controller::PreparePublicResponse(resolution, request_context)) return error;
+  const auto skills_started_at = std::chrono::steady_clock::now();
+  const auto skills_error = ResolveRequestSkills(resolution, request_context);
+  request_context->skills_resolve_ms =
+      static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - skills_started_at)
+                           .count());
+  if (skills_error) {
+    return skills_error;
   }
   return ResolveRequestKnowledge(resolution, request_context);
 }
@@ -209,6 +212,19 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
     const naim::controller::PlaneInteractionResolution& resolution,
     const naim::controller::InteractionRequestContext& request_context,
     const naim::controller::InteractionSessionResult& result) const {
+  if (naim::controller::PublicResponseEnabled(resolution)) {
+    auto headers =
+        naim::controller::InteractionRequestContractSupport{}
+            .BuildInteractionResponseHeaders(request_context.request_id);
+    headers["x-naim-skills-resolve-ms"] =
+        std::to_string(request_context.skills_resolve_ms);
+    for (const auto &[name, value] :
+         BuildKnowledgeHeaders(request_context.payload))
+      headers[name] = value;
+    return support_.BuildJsonResponse(
+        result.completion_status == "failed" ? 502 : 200,
+        result.public_response, headers);
+  }
   const naim::controller::InteractionSessionPresenter presenter;
   const auto response_spec =
       presenter.BuildResponseSpec(resolution, request_context, result);
@@ -221,6 +237,8 @@ HttpResponse InteractionHttpService::BuildSessionResponse(
   for (const auto& [name, value] : BuildKnowledgeHeaders(request_context.payload)) {
     headers[name] = value;
   }
+  headers["x-naim-skills-resolve-ms"] =
+      std::to_string(request_context.skills_resolve_ms);
   return support_.BuildJsonResponse(
       response_spec.status_code,
       response_spec.payload,
@@ -298,16 +316,49 @@ void InteractionHttpService::StreamPlaneInteractionSse(
   for (const auto& [name, value] : BuildKnowledgeHeaders(request_context.payload)) {
     stream_headers[name] = value;
   }
+  stream_headers["x-naim-skills-resolve-ms"] =
+      std::to_string(request_context.skills_resolve_ms);
   if (!support_.SendSseHeaders(client_fd, stream_headers)) {
     support_.ShutdownAndCloseSocket(client_fd);
     return;
   }
 
+  if (naim::controller::PublicResponseEnabled(resolution)) {
+    const naim::controller::InteractionSseFrameBuilder frames;
+    try {
+      const auto executor = executor_factory.MakeStreamSegmentExecutor();
+      const auto result = naim::controller::ExecutePublicResponse(resolution, request_context, resolved_policy, executor,
+          [&](const std::string& name, const json& value) {
+            return support_.SendAll(client_fd, frames.BuildEventFrame(name, value));
+          });
+      (void)InteractionConversationService().PersistResponse(db_path, resolution, &request_context, result);
+      support_.SendAll(client_fd, frames.BuildDoneFrame());
+    } catch (const std::exception&) {
+      // Delivery failure ends this attempt. Never start a second model request.
+    }
+    support_.ShutdownAndCloseSocket(client_fd);
+    return;
+  }
+
+  const naim::controller::InteractionSseFrameBuilder public_frames;
+  if (!support_.SendAll(client_fd,
+                        public_frames.BuildEventFrame(
+                            "progress", json{{"request_id", request_id},
+                                             {"phase", "context_ready"},
+                                             {"source", "runtime"}}))) {
+    support_.ShutdownAndCloseSocket(client_fd);
+    return;
+  }
   const auto stream_session_executor =
       executor_factory.MakeStreamSessionExecutor();
   const auto stream_segment_executor =
       executor_factory.MakeStreamSegmentExecutor();
   const naim::controller::InteractionSseFrameBuilder sse_frame_builder;
+  const auto send_event = MakeDefaultStreamEventSender(
+      resolution, [&](const std::string& event, const json& payload) {
+        return support_.SendAll(
+            client_fd, sse_frame_builder.BuildEventFrame(event, payload));
+      });
   const auto result = stream_session_executor.Execute(
       request_id,
       stream_session_id,
@@ -325,30 +376,20 @@ void InteractionHttpService::StreamPlaneInteractionSse(
             payload,
             segment_index,
             [&](const std::string& model, const std::string& delta) {
-              return support_.SendAll(
-                  client_fd,
-                  sse_frame_builder.BuildEventFrame(
-                      "delta",
-                      json{
-                          {"request_id", request_id},
-                          {"session_id", stream_session_id},
-                          {"segment_index", segment_index},
-                          {"continuation_index", segment_index},
-                          {"model", model},
-                          {"delta", delta},
-                      }));
+              return send_event(
+                  "delta",
+                  json{
+                      {"request_id", request_id},
+                      {"session_id", stream_session_id},
+                      {"segment_index", segment_index},
+                      {"continuation_index", segment_index},
+                      {"model", model},
+                      {"delta", delta},
+                  });
             },
-            [&](const std::string& event_name, const json& payload) {
-              return support_.SendAll(
-                  client_fd,
-                  sse_frame_builder.BuildEventFrame(event_name, payload));
-            });
+            send_event);
       },
-      [&](const std::string& event_name, const json& payload) {
-        return support_.SendAll(
-            client_fd,
-            sse_frame_builder.BuildEventFrame(event_name, payload));
-      },
+      send_event,
       [&]() { return support_.SendAll(client_fd, sse_frame_builder.BuildDoneFrame()); });
   (void)InteractionConversationService().PersistResponse(
       db_path, resolution, &request_context, result);

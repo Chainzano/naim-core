@@ -76,6 +76,11 @@ std::map<std::string, std::string> DesiredStateV2ProjectorSupport::ProjectCustom
     bool strip_naim_env) {
   std::map<std::string, std::string> env;
   for (const auto& [key, value] : instance.environment) {
+    // The controller endpoint is operator configuration, not derived identity.
+    if (key == "NAIM_CONTROLLER_URL" && value != "http://controller.internal:18080") {
+      env[key] = value;
+      continue;
+    }
     if (strip_naim_env && key.rfind("NAIM_", 0) == 0) {
       continue;
     }

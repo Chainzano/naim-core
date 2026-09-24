@@ -33,9 +33,8 @@ struct KnowledgeVaultServiceRecord {
 
 class KnowledgeVaultService final {
  public:
-  nlohmann::json BuildStatus(
-      const std::string& db_path,
-      const std::string& service_id = "kv_default") const;
+  nlohmann::json BuildStatus(const std::string& db_path,
+                             const std::string& service_id = "kv_default") const;
   nlohmann::json EnsureServiceForDesiredState(
       const std::string& db_path,
       const naim::DesiredState& desired_state,
@@ -61,6 +60,7 @@ class KnowledgeVaultService final {
     const std::string& db_path) const;
 
  private:
+  HttpResponse MaintainDefaultVault(const std::string& db_path, const std::string& path) const;
   static nlohmann::json ParseJsonBody(const HttpRequest& request);
   static std::string DefaultKnowledgeImage();
   static std::string HeaderValue(const HttpRequest& request, const std::string& key);

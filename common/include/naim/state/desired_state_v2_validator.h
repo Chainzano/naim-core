@@ -31,6 +31,7 @@ class DesiredStateV2Validator final {
       const char* field_name,
       bool require_name) const;
   void ValidateSkills() const;
+  void ValidateInteraction() const;
   void ValidateBrowsing() const;
   void ValidateHooks() const;
 

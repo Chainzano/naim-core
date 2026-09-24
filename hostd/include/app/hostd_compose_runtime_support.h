@@ -32,7 +32,6 @@ class HostdComposeRuntimeSupport final {
       ComposeMode compose_mode) const;
 
  private:
-  bool ComposeProjectHasContainers(const std::string& compose_file_path) const;
   bool DockerImageExists(const std::string& image) const;
   bool LocalRuntimeBinaryExists(
       const std::filesystem::path& repo_root,

@@ -40,7 +40,7 @@ The current primary runtime path is `llama.cpp + llama_rpc` with support for:
   - `/api/v1/planes/<plane>/interaction/models`
   - `/api/v1/planes/<plane>/interaction/chat/completions`
   - `/api/v1/planes/<plane>/interaction/chat/completions/stream`
-- hidden-thinking support with request-level overrides and plane-level defaults
+- hidden-thinking support controlled by the plane operator
 - an operator web UI with:
   - plane lifecycle controls
   - connected-node inventory, role, and plane-participation views

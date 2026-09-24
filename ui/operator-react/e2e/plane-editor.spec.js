@@ -701,3 +701,92 @@ for (const viewport of viewports) {
     await expectNoCollapsedModelLibraryControls(page);
   });
 }
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  test(`response features remain independent at ${viewport.width}px`, async ({ page }) => {
+    await openNewPlaneDialog(page, viewport);
+    await page.getByText("Interaction defaults", { exact: true }).click();
+    const streaming = page.getByRole("checkbox", { name: "Response streaming", exact: true });
+    const actions = page.getByRole("checkbox", { name: "Action explanations", exact: true });
+    const thinking = page.getByRole("checkbox", { name: "Thinking", exact: true });
+    const summaries = page.getByRole("checkbox", { name: "Reasoning summaries", exact: true });
+    await expect(streaming).toBeChecked();
+    for (const checkbox of [actions, thinking, summaries]) {
+      await expect(checkbox).not.toBeChecked();
+    }
+    await expect(streaming).toHaveAttribute("name", "response_streaming_enabled");
+    await expect(actions).toHaveAttribute("name", "action_explanations_enabled");
+    await expect(thinking).toHaveAttribute("name", "thinking_enabled");
+    await expect(summaries).toHaveAttribute("name", "reasoning_summaries_enabled");
+    await expect(summaries).toHaveAccessibleDescription(/require thinking.*runtime reasoning parser/);
+
+    await streaming.focus();
+    await page.keyboard.press("Space");
+    await expect(streaming).not.toBeChecked();
+    await page.keyboard.press("Tab");
+    await expect(actions).toBeFocused();
+    await page.keyboard.press("Space");
+    await expect(actions).toBeChecked();
+    await expect(actions).toHaveAttribute("aria-invalid", "true");
+    await expect(actions).toHaveAccessibleDescription(/Select public-v1/);
+    await summaries.check();
+    await expect(thinking).not.toBeChecked();
+    await expect(summaries).toHaveAttribute("aria-invalid", "true");
+
+    const protocol = page.getByRole("combobox", { name: "Public response protocol", exact: true });
+    await expect(protocol).not.toBeVisible();
+    await page.getByText("Response protocol and diagnostics", { exact: true }).click();
+    await expect(protocol).toHaveValue("default");
+    await expect(page.getByRole("option", { name: "Public response stream", exact: true })).toHaveCount(0);
+    const diagnostics = page.getByRole("checkbox", { name: "Diagnostic intermediate output", exact: true });
+    await expect(diagnostics).toHaveAccessibleDescription(/diagnostic clients only/);
+    await diagnostics.check();
+    await actions.uncheck();
+    await expect(diagnostics).toBeChecked();
+    await actions.check();
+    await diagnostics.uncheck();
+    await expect(actions).toBeChecked();
+
+    await protocol.selectOption("public-v1");
+    await expect(actions).toHaveAccessibleDescription(/attached response Skill/);
+    await page.getByRole("button", { name: "Apply lt-cypher-ai preset" }).click();
+    // The preset attaches canonical Skills. Select one explicitly for public responses.
+    await expect(protocol).toHaveValue("public-v1");
+    await page.getByRole("combobox", { name: "Response Skill (required)", exact: true })
+      .selectOption("lt-demoapp-market-overview-report");
+    await expect(actions).not.toHaveAttribute("aria-invalid");
+    await thinking.check();
+    await expect(thinking).toHaveAttribute("aria-invalid", "true");
+    await expect(thinking).toHaveAccessibleDescription(/Public-v1 thinking requires a runtime reasoning parser/);
+    await expect(summaries).toHaveAccessibleDescription(/Select vLLM and set Reasoning parser/);
+    await page.getByLabel("Runtime engine", { exact: false }).selectOption("vllm");
+    await page.getByText("Runtime tuning", { exact: true }).click();
+    const parser = page.getByRole("textbox", { name: /^Reasoning parser/ });
+    await parser.fill("configured-parser");
+    await expect(thinking).not.toHaveAttribute("aria-invalid");
+    await expect(summaries).not.toHaveAttribute("aria-invalid");
+    await parser.fill("   ");
+    await expect(summaries).toHaveAttribute("aria-invalid", "true");
+    await parser.fill("configured-parser");
+    await thinking.uncheck();
+    await expect(summaries).toBeChecked();
+    await expect(summaries).toHaveAccessibleDescription(/Reasoning summaries require thinking/);
+    await thinking.check();
+    await expect(summaries).not.toHaveAttribute("aria-invalid");
+    await streaming.uncheck();
+    await expectNoHorizontalOverflow(page);
+
+    await page.getByText("Generated JSON", { exact: true }).click();
+    const state = JSON.parse(await page.locator("#plane-editor-json").textContent());
+    expect(state.interaction).toMatchObject({
+      response_streaming_enabled: false,
+      action_explanations_enabled: true,
+      thinking_enabled: true,
+      reasoning_summaries_enabled: true,
+      intermediate_output_enabled: false,
+      response_protocol: "public-v1",
+      response_skill_id: "lt-demoapp-market-overview-report",
+    });
+    expect(state.runtime.reasoning_parser).toBe("configured-parser");
+  });
+}

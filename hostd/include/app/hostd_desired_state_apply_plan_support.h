@@ -44,7 +44,7 @@ class HostdDesiredStateApplyPlanSupport final {
   std::size_t ExpectedRuntimeStatusCountForComposePlan(
       const naim::NodeComposePlan& compose_plan) const;
 
-  bool StopAndRemoveComposeArtifactIfPresent(
+  bool StopAndRemoveComposeArtifact(
       const std::string& artifacts_root,
       const std::string& plane_name,
       const std::string& node_name,

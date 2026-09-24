@@ -220,6 +220,25 @@ void TestBuildsContractMetadataPreferringRuntimeIdentity() {
          "metadata should include thinking flag");
   Expect(metadata.at("intermediate_output_enabled").get<bool>(),
          "metadata should include intermediate output flag");
+  const auto &features = metadata.at("response_features");
+  Expect(features.at("thinking").at("enabled") == true &&
+             features.at("thinking").at("supported") == true &&
+             features.at("thinking").at("effective") == true &&
+             features.at("thinking").at("reason") == "" &&
+             features.at("response_streaming").at("supported") == true,
+         "default protocol status must include template thinking and streaming support");
+  resolution.desired_state.interaction->response_protocol = "public-v1";
+  const auto unsupported = support.BuildInteractionContractMetadata(resolution, "req-parser");
+  Expect(unsupported.at("response_features").at("thinking").at("effective") == false &&
+             unsupported.at("response_features").at("thinking").at("reason") == "reasoning_parser_required",
+         "public-v1 thinking must require a structured private channel parser");
+  resolution.desired_state.inference.reasoning_parser = "configured-parser";
+  resolution.desired_state.interaction->reasoning_summaries_enabled = true;
+  resolution.desired_state.interaction->response_streaming_enabled = false;
+  const auto enabled = support.BuildInteractionContractMetadata(resolution, "req-2");
+  Expect(enabled.at("response_features").at("reasoning_summaries").at("effective") == true &&
+             enabled.at("response_features").at("response_streaming").at("effective") == false,
+         "status must expose independent effective functions");
   std::cout << "ok: interaction-request-contract-builds-metadata" << '\n';
 }
 
@@ -251,9 +270,9 @@ void TestBuildsHostdProxyTransportMetadata() {
   Expect(
       !transport.value("supports_direct_routing", true),
       "metadata should not claim direct routing for remote loopback proxy");
-  Expect(
-      !transport.value("supports_sse", true),
-      "metadata should not claim upstream SSE support for assignment proxy");
+  Expect(transport.value("supports_sse", false),
+         "metadata should expose bounded upstream SSE support for assignment "
+         "proxy");
   Expect(
       transport.value("node_name", std::string{}) == "buildhost",
       "metadata should expose proxy node");

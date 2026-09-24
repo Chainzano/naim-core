@@ -177,8 +177,11 @@ const FIELD_INFO = {
   targetFilename: "Optional target filename used when downloading model artifacts.",
   sha256: "Optional checksum used to validate downloaded model artifacts.",
   followUserLanguage: "If enabled, the assistant follows the language of the latest user message.",
-  thinkingEnabled: "If enabled, the model may use hidden reasoning internally, but only the final answer is shown to the user.",
-  intermediateOutputEnabled: "If enabled, interaction streaming emits sanitized progress steps for clients that choose to display them.",
+  responseStreamingEnabled: "Send response text as it becomes available. Disable to send the complete response at once.",
+  actionExplanationsEnabled: "Show public explanations of actions. Requires public-v1 and an attached canonical response Skill.",
+  thinkingEnabled: "Allow the model to use internal reasoning. With public-v1, this requires a configured runtime reasoning parser. Raw reasoning stays private.",
+  reasoningSummariesEnabled: "Show public reasoning summaries. Requires thinking, a configured runtime reasoning parser, public-v1, and an attached canonical response Skill.",
+  intermediateOutputEnabled: "Emit sanitized progress steps for diagnostic clients only. This does not enable public action explanations.",
   systemPrompt: "Default system prompt injected into LLM interactions for this plane.",
   gatewayPort: "HTTP port exposed by the plane gateway.",
   inferencePort: "Internal inference API port used by infer and worker services.",
@@ -927,8 +930,13 @@ export function buildNewPlaneFormState() {
     systemPrompt:
       "You are a helpful AI assistant. Reply clearly, concisely, and follow the user's instructions.",
     interactionImage: "",
+    responseStreamingEnabled: true,
+    actionExplanationsEnabled: false,
     thinkingEnabled: false,
+    reasoningSummariesEnabled: false,
     intermediateOutputEnabled: false,
+    responseProtocol: "default",
+    responseSkillId: "",
     defaultResponseLanguage: "ru",
     followUserLanguage: true,
     runtimeEngine: "llama.cpp",
@@ -1209,8 +1217,16 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     modelSha256: value?.model?.sha256 || "",
     systemPrompt: value?.interaction?.system_prompt || defaults.systemPrompt,
     interactionImage: value?.interaction?.image || "",
+    responseStreamingEnabled:
+      value?.interaction?.response_streaming_enabled ?? defaults.responseStreamingEnabled,
+    actionExplanationsEnabled:
+      value?.interaction?.action_explanations_enabled ?? defaults.actionExplanationsEnabled,
     thinkingEnabled:
       value?.interaction?.thinking_enabled ?? defaults.thinkingEnabled,
+    reasoningSummariesEnabled:
+      value?.interaction?.reasoning_summaries_enabled ?? defaults.reasoningSummariesEnabled,
+    responseProtocol: value?.interaction?.response_protocol ?? defaults.responseProtocol,
+    responseSkillId: value?.interaction?.response_skill_id ?? defaults.responseSkillId,
     intermediateOutputEnabled:
       value?.interaction?.intermediate_output_enabled ?? defaults.intermediateOutputEnabled,
     defaultResponseLanguage:
@@ -1545,8 +1561,13 @@ export function buildDesiredStateV2FromForm(form) {
     }
     desiredState.interaction = {
       system_prompt: form.systemPrompt,
+      response_streaming_enabled: Boolean(form.responseStreamingEnabled ?? true),
+      action_explanations_enabled: Boolean(form.actionExplanationsEnabled),
       thinking_enabled: Boolean(form.thinkingEnabled),
+      reasoning_summaries_enabled: Boolean(form.reasoningSummariesEnabled),
       intermediate_output_enabled: Boolean(form.intermediateOutputEnabled),
+      response_protocol: form.responseProtocol || "default",
+      response_skill_id: String(form.responseSkillId || "").trim(),
       default_response_language: form.defaultResponseLanguage,
       supported_response_languages: DEFAULT_SUPPORTED_RESPONSE_LANGUAGES,
       follow_user_language: Boolean(form.followUserLanguage),
@@ -1994,6 +2015,43 @@ export function buildDesiredStateV2FromForm(form) {
   return desiredState;
 }
 
+const RESPONSE_FEATURES = [
+  { key: "responseStreamingEnabled", name: "response_streaming_enabled", label: "Response streaming", defaultValue: true },
+  { key: "actionExplanationsEnabled", name: "action_explanations_enabled", label: "Action explanations", defaultValue: false },
+  { key: "thinkingEnabled", name: "thinking_enabled", label: "Thinking", defaultValue: false },
+  { key: "reasoningSummariesEnabled", name: "reasoning_summaries_enabled", label: "Reasoning summaries", defaultValue: false },
+];
+const RESPONSE_SKILL_REQUIREMENT = "Public responses require Skills and an attached response Skill.";
+
+function responseFeatureRequirements(form) {
+  const publicRequirements = [];
+  if (form?.responseProtocol !== "public-v1") {
+    publicRequirements.push("Select public-v1 in Response protocol and diagnostics.");
+  }
+  const skillId = String(form?.responseSkillId || "").trim();
+  if (!form?.skillsEnabled || !skillId || !(form.factorySkillIds || []).includes(skillId)) {
+    publicRequirements.push(RESPONSE_SKILL_REQUIREMENT);
+  }
+  const thinkingRequirements = [];
+  const summaryRequirements = [...publicRequirements];
+  if (!form?.thinkingEnabled) {
+    summaryRequirements.push("Reasoning summaries require thinking.");
+  }
+  // Only vLLM currently exposes and serializes runtime.reasoning_parser in this form.
+  if (form?.runtimeEngine !== "vllm" || !String(form?.vllmReasoningParser || "").trim()) {
+    summaryRequirements.push("Reasoning summaries require a runtime reasoning parser. Select vLLM and set Reasoning parser in Runtime tuning.");
+    if (form?.responseProtocol === "public-v1") {
+      thinkingRequirements.push("Public-v1 thinking requires a runtime reasoning parser. Select vLLM and set Reasoning parser in Runtime tuning.");
+    }
+  }
+  return {
+    responseStreamingEnabled: [],
+    actionExplanationsEnabled: publicRequirements,
+    thinkingEnabled: thinkingRequirements,
+    reasoningSummariesEnabled: summaryRequirements,
+  };
+}
+
 export function validatePlaneV2Form(form) {
   const errors = [];
   const warnings = [];
@@ -2222,6 +2280,23 @@ export function validatePlaneV2Form(form) {
 
   if (form?.workerAssignmentsEnabled && !form?.topologyEnabled) {
     warnings.push("Per-worker assignments are easier to reason about when custom topology is enabled.");
+  }
+  if (form?.planeMode === "llm") {
+    const requirements = responseFeatureRequirements(form);
+    const responseErrors = new Set();
+    for (const feature of RESPONSE_FEATURES) {
+      if (form[feature.key] !== undefined && typeof form[feature.key] !== "boolean") {
+        responseErrors.add(`${feature.label} must be a boolean.`);
+      }
+      if (form[feature.key] === true) {
+        requirements[feature.key].forEach((message) => responseErrors.add(message));
+      }
+    }
+    if (form.responseProtocol === "public-v1" &&
+        requirements.actionExplanationsEnabled.includes(RESPONSE_SKILL_REQUIREMENT)) {
+      responseErrors.add(RESPONSE_SKILL_REQUIREMENT);
+    }
+    errors.push(...responseErrors);
   }
   if (!form?.skillsEnabled && Array.isArray(form?.factorySkillIds) && form.factorySkillIds.length > 0) {
     warnings.push("Selected Skills Factory records are ignored until Skills is enabled.");
@@ -2681,6 +2756,7 @@ export function PlaneV2FormBuilder({
   onResetLtCypherDeployment,
 }) {
   const form = dialog.form || buildNewPlaneFormState();
+  const responseRequirements = responseFeatureRequirements(form);
   const rawValidation = validatePlaneV2Form(form);
   const validation = showValidation ? rawValidation : { errors: [], warnings: [] };
   const [ltCypherPreflight, setLtCypherPreflight] = useState(null);
@@ -4301,27 +4377,91 @@ export function PlaneV2FormBuilder({
                 Follow user language
               </InfoLabel>
             </label>
-            <label className="field-label plane-checkbox">
-              <input
-                type="checkbox"
-                checked={form.thinkingEnabled}
-                onChange={bindCheck("thinkingEnabled")}
-              />
-              <InfoLabel info={FIELD_INFO.thinkingEnabled} className="field-label-inline">
-                Enable thinking
-              </InfoLabel>
-            </label>
-            <label className="field-label plane-checkbox">
-              <input
-                type="checkbox"
-                checked={form.intermediateOutputEnabled}
-                onChange={bindCheck("intermediateOutputEnabled")}
-              />
-              <InfoLabel info={FIELD_INFO.intermediateOutputEnabled} className="field-label-inline">
-                Show intermediate output
-              </InfoLabel>
-            </label>
           </div>
+          <div className="plane-form-grid">
+            {RESPONSE_FEATURES.map((feature) => {
+              const requirements = responseRequirements[feature.key];
+              const invalid = Boolean(form[feature.key]) && requirements.length > 0;
+              const hintId = `plane-${feature.name}-hint`;
+              return (
+                <div key={feature.key}>
+                  <label className="field-label plane-checkbox">
+                    <input
+                      type="checkbox"
+                      name={feature.name}
+                      checked={form[feature.key] ?? feature.defaultValue}
+                      onChange={bindCheck(feature.key)}
+                      aria-describedby={hintId}
+                      aria-invalid={invalid || undefined}
+                    />
+                    <span className="field-label-inline">{feature.label}</span>
+                  </label>
+                  <div id={hintId} className={invalid ? "field-hint is-error" : "plane-form-section-copy"}>
+                    {FIELD_INFO[feature.key]}
+                    {requirements.length > 0 ? ` To use this feature: ${requirements.join(" ")}` : ""}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <AdvancedSection
+            title="Response protocol and diagnostics"
+            description="Technical settings. Select the protocol explicitly; feature checkboxes do not change it."
+          >
+            <div className="plane-form-grid">
+              <label className="field-label">
+                Public response protocol
+                <select
+                  className="text-input"
+                  name="response_protocol"
+                  value={form.responseProtocol}
+                  onChange={bindText("responseProtocol")}
+                >
+                  <option value="default">Default</option>
+                  <option value="public-v1">Public response protocol (public-v1)</option>
+                </select>
+              </label>
+              {form.responseProtocol === "public-v1" ? (
+                <div>
+                  <label className="field-label">
+                    Response Skill (required)
+                    <select
+                      className="text-input"
+                      name="response_skill_id"
+                      value={form.responseSkillId}
+                      onChange={bindText("responseSkillId")}
+                      required
+                      aria-describedby="plane-response-skill-hint"
+                      aria-invalid={responseRequirements.actionExplanationsEnabled.includes(RESPONSE_SKILL_REQUIREMENT) || undefined}
+                    >
+                      <option value="">Select a response Skill</option>
+                      {(form.factorySkillIds || []).map((id) => (
+                        <option key={id} value={id}>{skillsFactoryItems.find((item) => item.id === id)?.name || id}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <div id="plane-response-skill-hint" className="plane-form-section-copy">
+                    Enable Skills and select a canonical response Skill attached to this plane in Skills Factory.
+                  </div>
+                </div>
+              ) : null}
+              <div>
+                <label className="field-label plane-checkbox">
+                  <input
+                    type="checkbox"
+                    name="intermediate_output_enabled"
+                    checked={form.intermediateOutputEnabled}
+                    onChange={bindCheck("intermediateOutputEnabled")}
+                    aria-describedby="plane-intermediate-output-hint"
+                  />
+                  <span className="field-label-inline">Diagnostic intermediate output</span>
+                </label>
+                <div id="plane-intermediate-output-hint" className="plane-form-section-copy">
+                  {FIELD_INFO.intermediateOutputEnabled}
+                </div>
+              </div>
+            </div>
+          </AdvancedSection>
           <label className="field-label">
             <InfoLabel info={FIELD_INFO.systemPrompt}>System prompt</InfoLabel>
             <textarea

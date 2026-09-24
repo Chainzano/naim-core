@@ -367,6 +367,15 @@ void DesiredStateV2Projector::ProjectInteraction() {
 
   nlohmann::json interaction_json =
       StateJsonSettingsCodecs::ToJson(*state_.interaction);
+  const auto instance = std::find_if(
+      state_.instances.begin(), state_.instances.end(),
+      [](const InstanceSpec& value) { return value.role == InstanceRole::Interaction; });
+  if (instance != state_.instances.end()) {
+    const auto env = ProjectorSupport::ProjectCustomEnv(*instance, true);
+    if (!env.empty()) {
+      interaction_json["env"] = env;
+    }
+  }
   if (!interaction_json.empty()) {
     value_["interaction"] = std::move(interaction_json);
   }

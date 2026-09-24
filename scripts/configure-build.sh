@@ -357,6 +357,9 @@ cmake_args=(
   -DVCPKG_TARGET_TRIPLET="${VCPKG_TRIPLET}"
 )
 
+if [[ "${TARGET_OS}" == "linux" ]]; then
+  cmake_args+=("-DNAIM_ENABLE_CEF_BROWSING=${NAIM_ENABLE_CEF_BROWSING:-ON}")
+fi
 cmake_args+=("-DNAIM_ENABLE_CUDA=${NAIM_ENABLE_CUDA}")
 cmake_args+=("-DNAIM_BACKEND_AUTO_DETECT=${NAIM_BACKEND_AUTO_DETECT}")
 cmake_args+=("-DNAIM_ENABLE_VULKAN=${NAIM_ENABLE_VULKAN}")

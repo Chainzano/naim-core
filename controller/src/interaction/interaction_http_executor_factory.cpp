@@ -129,10 +129,8 @@ InteractionSessionExecutor InteractionHttpExecutorFactory::MakeSessionExecutor()
 InteractionStreamSegmentExecutor
 InteractionHttpExecutorFactory::MakeStreamSegmentExecutor() const {
   return InteractionStreamSegmentExecutor(
-      [&](const PlaneInteractionResolution& resolution,
-          json payload,
-          bool force_stream,
-          const ResolvedInteractionPolicy& resolved_policy,
+      [&](const PlaneInteractionResolution& resolution, json payload,
+          bool force_stream, const ResolvedInteractionPolicy& resolved_policy,
           bool structured_output_json) {
         return support_.BuildInteractionRuntimeRequestBody(
             resolution,
@@ -141,14 +139,13 @@ InteractionHttpExecutorFactory::MakeStreamSegmentExecutor() const {
             resolved_policy,
             structured_output_json);
       },
-      [](const ControllerEndpointTarget& target,
-         const std::string& request_id,
-         const std::string& body) {
-        return ::OpenInteractionStreamRequest(target, request_id, body);
+      [&](const PlaneInteractionResolution& resolution,
+          const ControllerEndpointTarget& target, const std::string& request_id,
+          const std::string& body) {
+        return support_.OpenRuntimeStream(resolution, target, request_id, body);
       },
       [&](const PlaneInteractionResolution& resolution,
-          const ControllerEndpointTarget& target,
-          const std::string& request_id,
+          const ControllerEndpointTarget& target, const std::string& request_id,
           const std::string& body) {
         const ::HttpResponse response = support_.SendRuntimeHttpRequest(
             resolution,
@@ -164,9 +161,6 @@ InteractionHttpExecutorFactory::MakeStreamSegmentExecutor() const {
             response.body,
             response.headers,
         };
-      },
-      [](const std::string& text) {
-        return InteractionTextPostProcessor{}.StartsWithReasoningPreamble(text);
       },
       [](std::string text) {
         return InteractionTextPostProcessor{}.SanitizeInteractionText(

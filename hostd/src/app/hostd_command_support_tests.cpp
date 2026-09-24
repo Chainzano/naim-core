@@ -91,6 +91,9 @@ int hostd_command_support_tests() {
       "knowledge vault container should reject an invalid allocator limit");
   const auto compose_up =
       naim::hostd::HostdComposeRuntimeSupport::EffectiveComposeSubcommand("up -d");
+  Expect(naim::hostd::HostdComposeRuntimeSupport::EffectiveComposeSubcommand("down") ==
+             "down --remove-orphans",
+         "stopping a recovered empty plan must remove containers in that project");
   Expect(compose_up == "up -d --remove-orphans",
          "ordinary plane compose should preserve unchanged healthy services");
   Expect(compose_up.find("--force-recreate") == std::string::npos,

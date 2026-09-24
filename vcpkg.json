@@ -12,6 +12,10 @@
       ]
     },
     "sqlite3",
-    "zstd"
+    "zstd",
+    "boost-json",
+    "boost-regex",
+    "boost-interprocess",
+    "json-schema-validator"
   ]
 }

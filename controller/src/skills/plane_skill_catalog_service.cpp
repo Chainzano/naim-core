@@ -71,6 +71,33 @@ std::string MaxTimestamp(const std::string &left, const std::string &right) {
   return left >= right ? left : right;
 }
 
+json PlaneSkillPayload(const naim::SkillsFactorySkillRecord& canonical,
+                      const std::optional<naim::PlaneSkillBindingRecord>& binding) {
+  return json{
+      {"id", canonical.id},
+      {"name", canonical.name},
+      {"description", canonical.description},
+      {"content", canonical.content},
+      {"match_terms", canonical.match_terms},
+      {"match_patterns", canonical.match_patterns},
+      {"tool_groups", canonical.tool_groups},
+      {"allowed_tools", canonical.allowed_tools},
+      {"output_contract", canonical.output_contract},
+      {"execution_mode", canonical.execution_mode},
+      {"routing_contract", ParseStoredObject(canonical.routing_contract_json)},
+      {"internal", canonical.internal},
+      {"enabled", !binding.has_value() || binding->enabled},
+      {"session_ids",
+       binding.has_value() ? json(binding->session_ids) : json::array()},
+      {"naim_links",
+       binding.has_value() ? json(binding->naim_links) : json::array()},
+      {"created_at", canonical.created_at},
+      {"updated_at", binding.has_value() ? MaxTimestamp(canonical.updated_at,
+                                                        binding->updated_at)
+                                         : canonical.updated_at},
+  };
+}
+
 bool ContainsSkillId(const std::vector<std::string> &items,
                      const std::string &skill_id) {
   return std::find(items.begin(), items.end(), skill_id) != items.end();
@@ -200,29 +227,7 @@ nlohmann::json PlaneSkillCatalogService::BuildSkillPayload(
     throw std::runtime_error("skill '" + skill_id + "' not found");
   }
   const auto binding = store.LoadPlaneSkillBinding(plane_name, skill_id);
-  return json{
-      {"id", canonical->id},
-      {"name", canonical->name},
-      {"description", canonical->description},
-      {"content", canonical->content},
-      {"match_terms", canonical->match_terms},
-      {"match_patterns", canonical->match_patterns},
-      {"tool_groups", canonical->tool_groups},
-      {"allowed_tools", canonical->allowed_tools},
-      {"output_contract", canonical->output_contract},
-      {"execution_mode", canonical->execution_mode},
-      {"routing_contract", ParseStoredObject(canonical->routing_contract_json)},
-      {"internal", canonical->internal},
-      {"enabled", !binding.has_value() || binding->enabled},
-      {"session_ids",
-       binding.has_value() ? json(binding->session_ids) : json::array()},
-      {"naim_links",
-       binding.has_value() ? json(binding->naim_links) : json::array()},
-      {"created_at", canonical->created_at},
-      {"updated_at", binding.has_value() ? MaxTimestamp(canonical->updated_at,
-                                                        binding->updated_at)
-                                         : canonical->updated_at},
-  };
+  return PlaneSkillPayload(*canonical, binding);
 }
 
 nlohmann::json PlaneSkillCatalogService::BuildListPayload(
@@ -235,9 +240,9 @@ nlohmann::json PlaneSkillCatalogService::BuildListPayload(
   }
   json skills = json::array();
   if (desired_state->skills.has_value()) {
-    for (const auto &skill_id : desired_state->skills->factory_skill_ids) {
-      skills.push_back(
-          BuildSkillPayload(store, *desired_state, plane_name, skill_id));
+    for (const auto& record : store.LoadPlaneSkillCatalog(
+             plane_name, desired_state->skills->factory_skill_ids)) {
+      skills.push_back(PlaneSkillPayload(record.skill, record.binding));
     }
   }
   return json{{"skills", skills}};

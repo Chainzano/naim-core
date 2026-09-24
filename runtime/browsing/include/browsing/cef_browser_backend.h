@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -25,12 +26,13 @@ class CefBrowserBackend final {
   CefBrowserBackend& operator=(const CefBrowserBackend&) = delete;
 
   bool IsAvailable() const;
+  bool VerifyJavascript(std::string *error_message) const;
 
-  std::optional<CefRenderedDocument> FetchPage(
-      const std::string& url,
-      const std::filesystem::path& worker_root,
-      std::string* error_message,
-      bool include_html_source = false) const;
+  std::optional<CefRenderedDocument>
+  FetchPage(const std::string &url, const std::filesystem::path &worker_root,
+            std::string *error_message, bool include_html_source = false,
+            std::chrono::steady_clock::time_point deadline =
+                std::chrono::steady_clock::time_point::max()) const;
 
   std::optional<CefRenderedDocument> OpenSession(
       const std::string& session_id,

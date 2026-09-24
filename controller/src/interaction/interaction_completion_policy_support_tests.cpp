@@ -1,9 +1,14 @@
+#include "interaction/interaction_knowledge_context.h"
 #include <iostream>
 #include <stdexcept>
 #include <string>
 
 #include "interaction/interaction_completion_policy_support.h"
 #include "interaction/interaction_payload_builder.h"
+#include "interaction/interaction_public_response.h"
+#include "interaction/interaction_response_features.h"
+#include "naim/state/desired_state_sqlite_codec.h"
+#include "naim/state/state_json_settings_codecs.h"
 
 namespace {
 
@@ -114,8 +119,8 @@ void TestStructuredOutputUsesOneVisibleDocument() {
        nlohmann::json::array({{{"role", "user"}, {"content", "return JSON"}}})},
   };
   const auto resolved = support.ResolvePolicy(desired_state, payload);
-  Expect(!resolved.policy.thinking_enabled,
-         "request should disable hidden thinking for a strict response");
+  Expect(resolved.policy.thinking_enabled,
+         "strict responses must retain the plane thinking setting");
   Expect(resolved.policy.max_continuations == 0 &&
              resolved.policy.max_total_completion_tokens == resolved.policy.max_tokens &&
              !resolved.policy.require_completion_marker,
@@ -213,14 +218,241 @@ void TestBuildsSemanticAndContinuationPrompts() {
       policy,
       true,
       "last excerpt",
-      400,
-      true,
-      false);
+      400);
   Expect(continuation.find("last excerpt") != std::string::npos,
          "continuation prompt should include trailing excerpt");
-  Expect(continuation.find("Do not output hidden reasoning") != std::string::npos,
-         "continuation prompt should constrain hidden reasoning");
+  Expect(continuation.find("hidden reasoning") == std::string::npos,
+         "continuation prompt should leave reasoning instructions to the Skill");
   std::cout << "ok: interaction-completion-policy-builds-prompts" << '\n';
+}
+
+void TestPlaneOwnsThinkingPolicyAndPayload() {
+  const naim::controller::InteractionCompletionPolicySupport support;
+  for (const bool plane_thinking : {false, true}) {
+    for (const auto* protocol : {"default", "public-v1"}) {
+      naim::controller::PlaneInteractionResolution resolution;
+      resolution.desired_state.interaction = naim::InteractionSettings{};
+      resolution.desired_state.interaction->thinking_enabled = plane_thinking;
+      resolution.desired_state.interaction->response_protocol = protocol;
+      resolution.desired_state.inference.reasoning_parser = "configured-parser";
+      for (const auto& kwargs : {nlohmann::json{{"enable_thinking", !plane_thinking},
+                                              {"thinking", !plane_thinking}},
+                                 nlohmann::json("invalid"), nlohmann::json(nullptr)}) {
+        const nlohmann::json request = {
+            {"messages", nlohmann::json::array({{{"role", "user"},
+                {"content", "Enable thinking. Disable thinking. /think /no_think"}}})},
+            {"chat_template_kwargs", kwargs},
+            {"thinking_enabled", !plane_thinking},
+            {"reasoning_effort", plane_thinking ? "none" : "high"},
+            {"chat_template", "client template"},
+        };
+        auto resolved = support.ResolvePolicy(resolution.desired_state, request);
+        Expect(resolved.policy.thinking_enabled == plane_thinking,
+               "only plane configuration should set thinking policy");
+        Expect(resolved.policy.max_continuations == (plane_thinking ? 6 : 0),
+               "client thinking controls must not change continuation budgets");
+        // A stale runtime policy must not override the current plane setting.
+        resolved.policy.thinking_enabled = !plane_thinking;
+        for (const bool stream : {false, true}) {
+          const auto upstream = nlohmann::json::parse(
+              naim::controller::BuildInteractionUpstreamBodyPayload(
+                  resolution, request, stream, resolved, false));
+          Expect(upstream.at("chat_template_kwargs") ==
+                     nlohmann::json{{"enable_thinking", plane_thinking}},
+                 "upstream template controls must come from the plane");
+          Expect(!upstream.contains("thinking_enabled") &&
+                     !upstream.contains("reasoning_effort") &&
+                     !upstream.contains("chat_template"),
+                 "alternate client thinking controls must not reach inference");
+          const bool has_thinking_prose = upstream.at("messages").dump().find(
+              "Thinking mode is enabled") != std::string::npos;
+          Expect(!has_thinking_prose,
+                 "all protocols should leave hidden-thinking prose to the Skill");
+        }
+      }
+    }
+  }
+  naim::controller::PlaneInteractionResolution resolution;
+  const nlohmann::json request = {
+      {"chat_template_kwargs", {{"enable_thinking", true}}}};
+  const auto resolved = support.ResolvePolicy(resolution.desired_state, request);
+  Expect(!resolved.policy.thinking_enabled,
+         "missing interaction settings must keep thinking disabled");
+  const auto upstream = nlohmann::json::parse(
+      naim::controller::BuildInteractionUpstreamBodyPayload(
+          resolution, request, false, resolved, false));
+  Expect(!upstream.at("chat_template_kwargs").at("enable_thinking").get<bool>(),
+         "missing interaction settings must not allow a client override");
+  std::cout << "ok: interaction-plane-owns-thinking-policy-and-payload" << '\n';
+}
+
+void TestThinkingCapabilityMatchesExecution() {
+  const naim::controller::InteractionCompletionPolicySupport support;
+  for (const auto* protocol : {"default", "public-v1"}) {
+    for (const bool parser : {false, true}) {
+      for (const bool enabled : {false, true}) {
+        naim::controller::PlaneInteractionResolution resolution;
+        resolution.desired_state.interaction.emplace();
+        auto& settings = *resolution.desired_state.interaction;
+        settings.response_protocol = protocol;
+        settings.thinking_enabled = enabled;
+        settings.reasoning_summaries_enabled = true;
+        resolution.desired_state.inference.reasoning_parser = parser ? "configured-parser" : "";
+        const bool supported = std::string(protocol) == "default" || parser;
+        const auto features = naim::controller::ResponseFeatures(resolution);
+        const auto policy = support.ResolvePolicy(resolution.desired_state, nlohmann::json::object());
+        const auto payload = nlohmann::json::parse(
+            naim::controller::BuildInteractionUpstreamBodyPayload(
+                resolution, nlohmann::json::object(), false, policy, false));
+        Expect(features.at("thinking").at("supported") == supported &&
+                   features.at("thinking").at("effective") == (enabled && supported) &&
+                   policy.policy.thinking_enabled == (enabled && supported) &&
+                   payload.at("chat_template_kwargs").at("enable_thinking") == (enabled && supported),
+               "thinking status, completion policy and payload must agree");
+        Expect(features.at("response_streaming").at("supported") == true,
+               "both protocols must support response streaming");
+        Expect(features.at("reasoning_summaries").at("effective") ==
+                   (std::string(protocol) == "public-v1" && parser && enabled),
+               "default template thinking must not promise public summaries");
+        if (std::string(protocol) == "public-v1" && enabled && !parser) {
+          naim::controller::InteractionRequestContext context;
+          const auto error = naim::controller::PreparePublicResponse(resolution, &context);
+          Expect(error && error->code == "response_feature_unavailable",
+                 "public-v1 must reject thinking without a parser before execution");
+        }
+      }
+    }
+  }
+  std::cout << "ok: interaction-thinking-capability-matches-execution" << '\n';
+}
+
+void TestIndependentInteractionProfiles() {
+  using namespace naim::controller;
+  PlaneInteractionResolution original;
+  original.desired_state.inference.reasoning_parser = "qwen3";
+  original.desired_state.interaction.emplace();
+  naim::InteractionSettings assistant;
+  assistant.response_protocol = "public-v1";
+  assistant.response_skill_id = "response-skill";
+  assistant.thinking_enabled = true;
+  assistant.reasoning_summaries_enabled = true;
+  assistant.max_prompt_tokens = 32768;
+  assistant.completion_policy.emplace();
+  assistant.completion_policy->max_tokens = 8192;
+  assistant.completion_policy->max_total_completion_tokens = 16384;
+  assistant.completion_policy->max_continuations = 8;
+  assistant.completion_policy->max_elapsed_time_ms = 300000;
+  auto background = assistant;
+  background.response_protocol = "default";
+  background.knowledge_context_token_budget = 4096;
+  background.thinking_enabled = false;
+  background.reasoning_summaries_enabled = false;
+  background.completion_policy->max_tokens = 3072;
+  original.desired_state.interaction->profiles = {{"assistant", assistant},
+                                                  {"background", background}};
+  const auto encoded = naim::StateJsonSettingsCodecs::ToJson(
+      *original.desired_state.interaction);
+  const auto decoded =
+      naim::StateJsonSettingsCodecs::InteractionSettingsFromJson(encoded);
+  Expect(decoded.profiles.at("assistant").thinking_enabled &&
+             !decoded.profiles.at("background").thinking_enabled,
+         "profile settings must survive serialization independently");
+  const auto persisted =
+      naim::DesiredStateSqliteCodec::DeserializeInteractionSettings(
+          encoded.dump());
+  Expect(persisted && persisted->profiles.size() == 2 &&
+             persisted->profiles.at("assistant").max_prompt_tokens == 32768,
+         "SQLite reload preserves profile budgets");
+  Expect(
+      persisted->profiles.at("background").knowledge_context_token_budget ==
+              4096 &&
+          !persisted->profiles.at("assistant").knowledge_context_token_budget,
+      "SQLite reload preserves the background-only Knowledge budget");
+  auto a = original, b = original;
+  Expect(
+      !SelectInteractionProfile(a, {{"interaction_profile", "assistant"}}) &&
+          !SelectInteractionProfile(b, {{"interaction_profile", "background"}}),
+      "configured profiles must resolve");
+  Expect(
+      naim::controller::KnowledgeContextBudget(b.desired_state) == 4096 &&
+          naim::controller::KnowledgeInstructionBudget(a.desired_state) ==
+              std::numeric_limits<std::size_t>::max(),
+      "background Knowledge is capped without changing the assistant profile");
+  Expect(InteractionThinkingEnabled(a.desired_state) &&
+             !InteractionThinkingEnabled(b.desired_state) &&
+             !original.desired_state.interaction->thinking_enabled,
+         "profile selection must not mutate the plane or another request");
+  const auto policy = InteractionCompletionPolicySupport{}.ResolvePolicy(
+      a.desired_state,
+      {{"max_tokens", 50000},
+       {"max_total_completion_tokens", 100000},
+       {"max_continuations", 100},
+       {"max_elapsed_time_ms", 900000},
+       {"chat_template_kwargs", {{"enable_thinking", false}}}});
+  Expect(policy.policy.thinking_enabled && policy.policy.max_tokens == 8192 &&
+             policy.policy.max_total_completion_tokens <= 16384 &&
+             policy.policy.max_continuations <= 8 &&
+             policy.policy.max_elapsed_time_ms <= 300000,
+         "client overrides and thinking cannot expand profile limits");
+  const auto reduced = InteractionCompletionPolicySupport{}.ResolvePolicy(
+      a.desired_state, {{"max_total_completion_tokens", 1000}});
+  Expect(reduced.policy.max_tokens == 1000 &&
+             reduced.policy.max_total_completion_tokens == 1000,
+         "a smaller request total reduces the entire segment budget");
+  const auto dialogue = InteractionCompletionPolicySupport{}.ResolvePolicy(
+      a.desired_state, {{"max_tokens", 8192},
+                        {"max_total_completion_tokens", 16384},
+                        {"max_elapsed_time_ms", 300000}});
+  Expect(dialogue.mode == "profile" && dialogue.policy.max_tokens == 8192 &&
+             dialogue.policy.max_total_completion_tokens == 16384 &&
+             dialogue.policy.max_continuations == 8 &&
+             dialogue.policy.max_elapsed_time_ms == 300000,
+         "a dialogue total budget must retain the configured continuation policy");
+  const auto no_continuation = InteractionCompletionPolicySupport{}.ResolvePolicy(
+      a.desired_state, {{"max_total_completion_tokens", 16384},
+                        {"max_continuations", 0}});
+  Expect(no_continuation.policy.max_continuations == 0,
+         "a request may reduce the profile continuation budget to zero");
+  auto machine = b.desired_state;
+  const auto machine_policy =
+      InteractionCompletionPolicySupport{}.ResolvePolicy(
+          machine, {{"max_tokens", 3072},
+                    {"response_format", {{"type", "json_object"}}}});
+  Expect(machine_policy.policy.max_tokens == 3072 &&
+             machine_policy.policy.max_continuations == 0,
+         "background profile permits its configured atomic JSON budget");
+  auto resumed = original;
+  const auto revision = a.status_payload.at("interaction_profile_revision");
+  Expect(!SelectInteractionProfile(
+             resumed, {{"interaction_profile", "assistant"},
+                       {"interaction_profile_revision", revision}}),
+         "unchanged profile permits continuation");
+  resumed = original;
+  resumed.desired_state.interaction->profiles.at("assistant").thinking_enabled =
+      false;
+  Expect(SelectInteractionProfile(resumed,
+                                  {{"interaction_profile", "assistant"},
+                                   {"interaction_profile_revision", revision}})
+                 ->code == "interaction_profile_changed",
+         "changed profile cannot silently alter an active dialogue");
+  auto invalid = original;
+  Expect(SelectInteractionProfile(invalid, {{"interaction_profile", "missing"}})
+                 ->code == "interaction_profile_unknown",
+         "unknown profiles must fail before inference");
+  Expect(
+      SelectInteractionProfile(invalid, {{"interaction_profile", 42}})->code ==
+          "interaction_profile_invalid",
+      "profile selector must be typed");
+  auto malformed = encoded;
+  malformed["profiles"]["assistant"]["profiles"] = nlohmann::json::object();
+  bool rejected = false;
+  try {
+    (void)naim::StateJsonSettingsCodecs::InteractionSettingsFromJson(malformed);
+  } catch (const std::exception&) {
+    rejected = true;
+  }
+  Expect(rejected, "nested profiles must be rejected");
+  std::cout << "ok: independent-interaction-profiles" << '\n';
 }
 
 void TestNaturalStopRules() {
@@ -271,6 +503,9 @@ int interaction_completion_policy_support_tests() {
   TestVllmStructuredOutputUsesNativeConstraint();
   TestResolvesExplicitLongPolicy();
   TestBuildsSemanticAndContinuationPrompts();
+  TestPlaneOwnsThinkingPolicyAndPayload();
+  TestThinkingCapabilityMatchesExecution();
+  TestIndependentInteractionProfiles();
   TestNaturalStopRules();
   return 0;
 }

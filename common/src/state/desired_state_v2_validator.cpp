@@ -336,6 +336,7 @@ void DesiredStateV2Validator::Validate() {
   ValidateVoiceModuleResources();
   ValidateApp();
   ValidateSkills();
+  ValidateInteraction();
   ValidateBrowsing();
   ValidateHooks();
 }
@@ -1592,6 +1593,75 @@ void DesiredStateV2Validator::ValidateSingleAppSpec(
       }
     }
   }
+}
+
+void DesiredStateV2Validator::ValidateInteraction() const {
+  if (!value_.contains("interaction")) return;
+  RequireObject("interaction");
+  const auto& interaction = value_.at("interaction");
+  if (interaction.contains("knowledge_context_token_budget")) {
+    const auto &budget = interaction.at("knowledge_context_token_budget");
+    if (!budget.is_number_integer() || budget < 256 || budget > 1048576)
+      throw std::runtime_error(
+          "invalid interaction.knowledge_context_token_budget");
+  }
+  if (interaction.contains("profiles")) {
+    const auto& profiles = interaction.at("profiles");
+    if (!profiles.is_object() || profiles.size() > 8)
+      throw std::runtime_error(
+          "interaction.profiles must contain at most eight profiles");
+    for (const auto& [name, profile] : profiles.items()) {
+      if (name.empty() || name.size() > 48 ||
+          name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") !=
+              std::string::npos ||
+          !profile.is_object() || profile.contains("profiles") ||
+          !profile.contains("completion_policy") ||
+          !profile.at("completion_policy").is_object() ||
+          !profile.contains("max_prompt_tokens") ||
+          !profile.at("max_prompt_tokens").is_number_integer() ||
+          profile.at("max_prompt_tokens").get<int>() < 256 ||
+          profile.at("max_prompt_tokens").get<int>() > 1048576)
+        throw std::runtime_error(
+            "interaction profile requires valid name, prompt and completion "
+            "limits");
+      const auto& policy = profile.at("completion_policy");
+      const auto tokens = policy.value("max_tokens", 0);
+      const auto total = policy.value("max_total_completion_tokens", 0);
+      const auto rounds = policy.value("max_continuations", -1);
+      const auto elapsed = policy.value("max_elapsed_time_ms", 0);
+      if (tokens < 1 || tokens > 1048576 || total < tokens || total > 1048576 ||
+          rounds < 0 || rounds > 32 || elapsed < 1 || elapsed > 3600000)
+        throw std::runtime_error(
+            "invalid interaction profile completion limits");
+      auto document = value_;
+      document["interaction"] = profile;
+      DesiredStateV2Validator(document).ValidateInteraction();
+    }
+  }
+  const auto protocol = interaction.value("response_protocol", std::string("default"));
+  if (protocol != "default" && protocol != "public-v1")
+    throw std::runtime_error("interaction.response_protocol must be default or public-v1");
+  for (const auto* field : {"response_streaming_enabled", "action_explanations_enabled",
+                            "thinking_enabled", "reasoning_summaries_enabled"}) {
+    if (interaction.contains(field) && !interaction.at(field).is_boolean())
+      throw std::runtime_error(std::string("interaction.") + field + " must be boolean");
+  }
+  if ((interaction.value("action_explanations_enabled", false) ||
+       interaction.value("reasoning_summaries_enabled", false)) && protocol != "public-v1")
+    throw std::runtime_error("public explanation functions require public-v1");
+  if (interaction.value("reasoning_summaries_enabled", false) &&
+      !interaction.value("thinking_enabled", false))
+    throw std::runtime_error("reasoning summaries require thinking_enabled");
+  if (protocol == "public-v1" && interaction.value("thinking_enabled", false) &&
+      value_.value("runtime", nlohmann::json::object()).value("reasoning_parser", std::string{}).empty())
+    throw std::runtime_error("public-v1 thinking requires runtime.reasoning_parser");
+  if (protocol == "default") return;
+  const auto id = interaction.value("response_skill_id", std::string{});
+  const auto skills = value_.value("skills", nlohmann::json::object());
+  const auto ids = skills.value("factory_skill_ids", nlohmann::json::array());
+  if (id.empty() || !skills.value("enabled", false) ||
+      std::find(ids.begin(), ids.end(), id) == ids.end())
+    throw std::runtime_error("public-v1 requires an enabled Skills service and an attached response Skill");
 }
 
 void DesiredStateV2Validator::ValidateSkills() const {

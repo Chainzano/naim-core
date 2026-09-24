@@ -20,6 +20,7 @@
 #undef private
 
 #include "interaction/interaction_completion_policy_support.h"
+#include "interaction/interaction_payload_builder.h"
 #include "interaction/interaction_runtime_request_codec.h"
 #include "interaction/tool_disclosure_service.h"
 #include "naim/state/state_json.h"
@@ -435,6 +436,44 @@ void TestRawRequestUsesLocalSnapshot() {
       "disabled auto_skills should be marked as no resolved skills");
 }
 
+void TestRuntimePreservesPlaneThinking() {
+  for (const bool thinking_enabled : {false, true}) {
+    TempDir temp;
+    auto state = BuildDesiredState();
+    state.interaction = naim::InteractionSettings{};
+    state.interaction->thinking_enabled = thinking_enabled;
+    state.interaction->response_protocol = "public-v1";
+    state.interaction->response_skill_id = "test-public-response";
+    state.skills->factory_skill_ids = {"test-public-response"};
+    state.inference.reasoning_parser = "configured-parser";
+    WriteSnapshot(temp.path(), state);
+    auto server = BuildServer(temp.path());
+    const nlohmann::json payload = {
+        {"messages", nlohmann::json::array({{{"role", "user"}, {"content", "Hello"}}})},
+        {"auto_skills", false},
+        {"chat_template_kwargs", {{"enable_thinking", !thinking_enabled}}},
+    };
+    naim::controller::InteractionRuntimeExecutionRequest wrapped;
+    wrapped.desired_state = state;
+    wrapped.payload = payload;
+    wrapped.resolved_policy.policy.thinking_enabled = !thinking_enabled;
+    for (const auto& body : {payload.dump(),
+             naim::controller::InteractionRuntimeRequestCodec{}.Serialize(wrapped)}) {
+      const auto execution = server.BuildRuntimeExecution(RawChatRequest(body));
+      Expect(execution.resolved_policy.policy.thinking_enabled == thinking_enabled,
+             "direct and wrapped runtime policies must use the plane thinking setting");
+      const auto upstream = nlohmann::json::parse(
+          naim::controller::BuildInteractionUpstreamBodyPayload(
+              execution.resolution, execution.request_context.payload,
+              execution.force_stream, execution.resolved_policy,
+              execution.structured_output_json));
+      Expect(upstream.at("chat_template_kwargs") ==
+                 nlohmann::json{{"enable_thinking", thinking_enabled}},
+             "runtime must not restore client thinking controls");
+    }
+  }
+}
+
 void TestRawStructuredOutputsUsesMachineContract() {
   TempDir temp;
   WriteSnapshot(temp.path(), BuildDesiredState());
@@ -697,6 +736,7 @@ void TestToolDisclosureLoadsOnlySelectedSchemas() {
 
 int interaction_runtime_server_tests() {
   TestRawRequestUsesLocalSnapshot();
+  TestRuntimePreservesPlaneThinking();
   TestRawStructuredOutputsUsesMachineContract();
   TestStructuredOutputBrowsingReviewIsMetadataOnly();
   TestRawRequestAutoSkillsUsesContextualResolver();

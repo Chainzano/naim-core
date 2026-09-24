@@ -120,11 +120,23 @@ json StateJsonSettingsCodecs::ToJson(
 json StateJsonSettingsCodecs::ToJson(const InteractionSettings& interaction) {
   json result = {
       {"thinking_enabled", interaction.thinking_enabled},
+      {"response_streaming_enabled", interaction.response_streaming_enabled},
+      {"action_explanations_enabled", interaction.action_explanations_enabled},
+      {"reasoning_summaries_enabled", interaction.reasoning_summaries_enabled},
       {"intermediate_output_enabled", interaction.intermediate_output_enabled},
+      {"response_protocol", interaction.response_protocol},
+      {"response_skill_id", interaction.response_skill_id},
       {"default_response_language", interaction.default_response_language},
       {"supported_response_languages", interaction.supported_response_languages},
       {"follow_user_language", interaction.follow_user_language},
   };
+  if (interaction.max_prompt_tokens > 0)
+    result["max_prompt_tokens"] = interaction.max_prompt_tokens;
+  if (interaction.knowledge_context_token_budget)
+    result["knowledge_context_token_budget"] =
+        *interaction.knowledge_context_token_budget;
+  for (const auto& [name, profile] : interaction.profiles)
+    result["profiles"][name] = ToJson(profile);
   if (interaction.image.has_value()) {
     result["image"] = *interaction.image;
   }
@@ -309,6 +321,44 @@ BootstrapModelSpec StateJsonSettingsCodecs::BootstrapModelSpecFromJson(
 InteractionSettings StateJsonSettingsCodecs::InteractionSettingsFromJson(
     const json& value) {
   InteractionSettings interaction;
+  interaction.max_prompt_tokens = value.value("max_prompt_tokens", 0);
+  if (interaction.max_prompt_tokens < 0 ||
+      interaction.max_prompt_tokens > 1048576)
+    throw std::invalid_argument("invalid interaction.max_prompt_tokens");
+  if (value.contains("knowledge_context_token_budget")) {
+    const auto &budget = value.at("knowledge_context_token_budget");
+    if (!budget.is_number_integer() || budget < 256 || budget > 1048576)
+      throw std::invalid_argument(
+          "invalid interaction.knowledge_context_token_budget");
+    interaction.knowledge_context_token_budget = budget.get<int>();
+  }
+  if (value.contains("profiles")) {
+    const auto& profiles = value.at("profiles");
+    if (!profiles.is_object() || profiles.size() > 8)
+      throw std::invalid_argument(
+          "interaction.profiles must contain at most eight profiles");
+    for (const auto& [name, profile] : profiles.items()) {
+      if (name.empty() || name.size() > 48 ||
+          name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") !=
+              std::string::npos ||
+          !profile.is_object() || profile.contains("profiles"))
+        throw std::invalid_argument("invalid interaction profile");
+      auto parsed = InteractionSettingsFromJson(profile);
+      if (parsed.max_prompt_tokens < 256 || !parsed.completion_policy)
+        throw std::invalid_argument(
+            "interaction profiles require prompt and completion limits");
+      const auto& policy = *parsed.completion_policy;
+      if (policy.max_tokens < 1 || policy.max_tokens > 1048576 ||
+          policy.max_total_completion_tokens < policy.max_tokens ||
+          policy.max_total_completion_tokens > 1048576 ||
+          policy.max_continuations < 0 || policy.max_continuations > 32 ||
+          policy.max_elapsed_time_ms < 1 ||
+          policy.max_elapsed_time_ms > 3600000)
+        throw std::invalid_argument(
+            "invalid interaction profile completion limits");
+      interaction.profiles.emplace(name, std::move(parsed));
+    }
+  }
   if (value.contains("image") && !value.at("image").is_null()) {
     interaction.image = value.at("image").get<std::string>();
   }
@@ -320,8 +370,17 @@ InteractionSettings StateJsonSettingsCodecs::InteractionSettingsFromJson(
     interaction.analysis_system_prompt =
         value.at("analysis_system_prompt").get<std::string>();
   }
+  interaction.response_protocol = value.value("response_protocol", std::string("default"));
+  interaction.response_skill_id = value.value("response_skill_id", std::string{});
+  if (interaction.response_protocol != "default" && interaction.response_protocol != "public-v1")
+    throw std::invalid_argument("unsupported interaction.response_protocol");
+  if (interaction.response_protocol == "public-v1" && interaction.response_skill_id.empty())
+    throw std::invalid_argument("public-v1 requires interaction.response_skill_id");
   interaction.thinking_enabled =
       value.value("thinking_enabled", interaction.thinking_enabled);
+  interaction.response_streaming_enabled = value.value("response_streaming_enabled", true);
+  interaction.action_explanations_enabled = value.value("action_explanations_enabled", false);
+  interaction.reasoning_summaries_enabled = value.value("reasoning_summaries_enabled", false);
   interaction.intermediate_output_enabled = value.value(
       "intermediate_output_enabled", interaction.intermediate_output_enabled);
   if (value.contains("default_temperature") &&

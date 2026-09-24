@@ -1,16 +1,5 @@
 #include "interaction/interaction_service.h"
 
-#include "browsing/plane_browsing_service.h"
-#include "interaction/interaction_completion_policy_support.h"
-#include "interaction/interaction_model_identity_builder.h"
-#include "interaction/interaction_request_contract_support.h"
-#include "interaction/interaction_request_identity_support.h"
-#include "interaction/interaction_replica_group_summary_builder.h"
-#include "interaction/interaction_runtime_support_service.h"
-#include "interaction/interaction_runtime_text_support.h"
-#include "interaction/interaction_text_post_processor.h"
-#include "interaction/interaction_upstream_event_parser.h"
-#include "infra/controller_local_node.h"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -21,9 +10,21 @@
 #include <set>
 #include <thread>
 
-#include "skills/plane_skills_service.h"
+#include "browsing/plane_browsing_service.h"
+#include "infra/controller_local_node.h"
+#include "interaction/interaction_completion_policy_support.h"
+#include "interaction/interaction_model_identity_builder.h"
+#include "interaction/interaction_replica_group_summary_builder.h"
+#include "interaction/interaction_request_contract_support.h"
+#include "interaction/interaction_request_identity_support.h"
+#include "interaction/interaction_response_features.h"
+#include "interaction/interaction_runtime_support_service.h"
+#include "interaction/interaction_runtime_text_support.h"
+#include "interaction/interaction_text_post_processor.h"
+#include "interaction/interaction_upstream_event_parser.h"
 #include "naim/runtime/model_adapter.h"
 #include "naim/state/worker_group_topology.h"
+#include "skills/plane_skills_service.h"
 
 namespace naim::controller {
 
@@ -1514,6 +1515,9 @@ InteractionStreamResolutionResult InteractionStreamRequestResolver::Resolve(
           validation_error->retryable,
           validation_error->details);
     }
+    if (const auto error =
+            SelectInteractionProfile(resolution, request_context.payload))
+      return build_plane_error(400, error->code, error->message, false);
     if (const auto validation_error =
             resolve_request_skills_(resolution, &request_context)) {
       return build_plane_error(
@@ -1535,16 +1539,12 @@ InteractionStreamResolutionResult InteractionStreamRequestResolver::Resolve(
         404, "plane_not_found", error.what(), false, plane_name);
   }
 
+  const auto policy = InteractionCompletionPolicySupport{}.ResolvePolicy(
+      resolution.desired_state, request_context.payload);
   return InteractionStreamResolutionResult{
       std::nullopt,
-      InteractionStreamSetup{
-          *plane_name,
-          std::move(resolution),
-          std::move(request_context),
-          InteractionCompletionPolicySupport{}.ResolvePolicy(
-              resolution.desired_state,
-              request_context.payload),
-      },
+      InteractionStreamSetup{*plane_name, std::move(resolution),
+                             std::move(request_context), policy},
   };
 }
 
@@ -1896,7 +1896,6 @@ InteractionStreamSegmentExecutor::InteractionStreamSegmentExecutor(
     BuildInteractionUpstreamBodyFn build_interaction_upstream_body,
     OpenStreamingRequestFn open_streaming_request,
     SendFallbackRequestFn send_fallback_request,
-    StartsWithReasoningPreambleFn starts_with_reasoning_preamble,
     SanitizeInteractionTextFn sanitize_interaction_text,
     ExtractInteractionUsageFn extract_interaction_usage,
     ExtractInteractionTextFn extract_interaction_text,
@@ -1905,8 +1904,6 @@ InteractionStreamSegmentExecutor::InteractionStreamSegmentExecutor(
           std::move(build_interaction_upstream_body)),
       open_streaming_request_(std::move(open_streaming_request)),
       send_fallback_request_(std::move(send_fallback_request)),
-      starts_with_reasoning_preamble_(
-          std::move(starts_with_reasoning_preamble)),
       sanitize_interaction_text_(std::move(sanitize_interaction_text)),
       extract_interaction_usage_(std::move(extract_interaction_usage)),
       extract_interaction_text_(std::move(extract_interaction_text)),
@@ -2020,6 +2017,11 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
 
   const auto run_non_stream_fallback = [&](bool assign_only = false)
       -> std::optional<StreamedInteractionSegmentResult> {
+    // A public stream is one attempt. A retry could duplicate a delivered draft or tool call.
+    if (resolution.desired_state.interaction &&
+        resolution.desired_state.interaction->response_protocol == "public-v1")
+      return std::nullopt;
+
     emit_trace(
         "upstream",
         "fallback",
@@ -2088,15 +2090,14 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
     return fallback_result;
   };
 
-  if (resolution.target.has_value() && resolution.target->route_via_hostd_proxy) {
-    if (const auto fallback = run_non_stream_fallback();
-        fallback.has_value()) {
-      return *fallback;
-    }
-    throw std::runtime_error("hostd runtime proxy interaction request failed");
-  }
 
   try {
+    if (!send_event("progress",
+                    nlohmann::json{{"request_id", request_id},
+                                   {"source", "runtime"},
+                                   {"phase", "model"},
+                                   {"segment_index", segment_index}}))
+      throw std::runtime_error("public progress delivery failed");
     emit_trace(
         "upstream",
         "started",
@@ -2115,11 +2116,8 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
             prompt_build_finished_at - prompt_build_started_at)
             .count());
     const auto upstream_request_started_at = std::chrono::steady_clock::now();
-    InteractionStreamingUpstreamConnection stream =
-        open_streaming_request_(
-            *resolution.target,
-            request_id,
-            upstream_body);
+    InteractionStreamingUpstreamConnection stream = open_streaming_request_(
+        resolution, *resolution.target, request_id, upstream_body);
     const auto upstream_request_finished_at = std::chrono::steady_clock::now();
     result.summary.upstream_request_ms += static_cast<int>(
         std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -2171,23 +2169,7 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
 
       const auto emit_openai_stream_progress =
           [&](const std::string& model_name, bool final_flush) {
-            std::string visible_text;
-            const std::size_t think_close =
-                openai_stream_raw_text.rfind("</think>");
-            if (think_close != std::string::npos) {
-              visible_text = openai_stream_raw_text.substr(
-                  think_close + std::string("</think>").size());
-            } else {
-              const std::string trimmed =
-                  runtime_text_support.TrimCopy(openai_stream_raw_text);
-              if (!final_flush &&
-                  (openai_stream_raw_text.find("<think>") !=
-                       std::string::npos ||
-                   starts_with_reasoning_preamble_(trimmed))) {
-                return;
-              }
-              visible_text = openai_stream_raw_text;
-            }
+            std::string visible_text = openai_stream_raw_text;
             if (!request_context.structured_output_json) {
               bool marker_seen = false;
               visible_text = text_post_processor.RemoveCompletionMarkers(
@@ -2422,7 +2404,8 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
       }
 
       if (!saw_complete) {
-        if (runtime_text_support.IsBlank(result.cleaned_text)) {
+        if (!resolution.target->route_via_hostd_proxy &&
+            runtime_text_support.IsBlank(result.cleaned_text)) {
           if (const auto fallback = run_non_stream_fallback();
               fallback.has_value()) {
             close_stream();
@@ -2501,7 +2484,8 @@ StreamedInteractionSegmentResult InteractionStreamSegmentExecutor::Execute(
       throw;
     }
   } catch (...) {
-    if (runtime_text_support.IsBlank(result.cleaned_text)) {
+    if (!resolution.target->route_via_hostd_proxy &&
+        runtime_text_support.IsBlank(result.cleaned_text)) {
       try {
         if (const auto fallback = run_non_stream_fallback();
             fallback.has_value()) {
@@ -2677,9 +2661,10 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
       ready_replica_groups = expected_replica_groups > 0 ? 1 : 0;
     }
   }
+  // Use the same current topology for all three counters. The cached runtime
+  // can still contain a startup failure after its replicas have become ready.
   int degraded_replica_groups =
-      resolution.runtime_status.has_value() ? resolution.runtime_status->replica_groups_degraded
-                                            : std::max(0, expected_replica_groups - ready_replica_groups);
+      std::max(0, expected_replica_groups - ready_replica_groups);
   if (hybrid_data_parallel && resolution.runtime_status.has_value()) {
     if (resolution.runtime_status->api_endpoints_expected > 0) {
       expected_worker_members = resolution.runtime_status->api_endpoints_expected;
@@ -3143,7 +3128,7 @@ PlaneInteractionResolution InteractionPlaneResolver::Resolve(
                  {"mode", resolution.target->route_mode.empty()
                               ? "direct-runtime"
                               : resolution.target->route_mode},
-                 {"supports_sse", !resolution.target->route_via_hostd_proxy},
+                 {"supports_sse", true},
                  {"supports_rpc", false},
                  {"supports_keep_alive", !resolution.target->route_via_hostd_proxy},
                  {"supports_direct_routing", !resolution.target->route_via_hostd_proxy},

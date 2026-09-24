@@ -303,6 +303,9 @@ struct BootstrapModelSpec {
 };
 
 struct InteractionSettings {
+  std::map<std::string, InteractionSettings> profiles;
+  int max_prompt_tokens = 0;
+  std::optional<int> knowledge_context_token_budget;
   struct CompletionPolicy {
     std::string response_mode = "normal";
     int max_tokens = 512;
@@ -318,6 +321,11 @@ struct InteractionSettings {
   std::optional<std::string> analysis_system_prompt;
   bool thinking_enabled = false;
   bool intermediate_output_enabled = false;
+  bool response_streaming_enabled = true;
+  bool action_explanations_enabled = false;
+  bool reasoning_summaries_enabled = false;
+  std::string response_protocol = "default";
+  std::string response_skill_id;
   std::optional<double> default_temperature;
   std::optional<double> default_top_p;
   std::string default_response_language = "en";

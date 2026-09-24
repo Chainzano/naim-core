@@ -20,10 +20,15 @@ option(NAIM_ENABLE_CUDA "Build llama.cpp runtime with CUDA backend" OFF)
 option(NAIM_ENABLE_VULKAN "Build llama.cpp runtime with Vulkan backend" OFF)
 option(NAIM_ENABLE_ROCM "Build llama.cpp runtime with ROCm backend" OFF)
 
-option(NAIM_ENABLE_CEF_BROWSING "Enable CEF-backed browsing runtime support" OFF)
+set(_naim_cef_default OFF)
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
+  set(_naim_cef_default ON)
+endif()
+option(NAIM_ENABLE_CEF_BROWSING "Enable CEF-backed browsing runtime support" ${_naim_cef_default})
 option(NAIM_ENABLE_VOICE_MODULE
        "Configure whisper.cpp-backed Voice Listener runtime target"
        ON)
+set(NAIM_CEF_DOWNLOAD_SHA256 "" CACHE STRING "SHA256 of the pinned CEF archive")
 set(NAIM_CEF_ROOT "" CACHE PATH "Path to an unpacked CEF binary distribution")
 set(NAIM_CEF_DOWNLOAD_URL "" CACHE STRING "Optional URL to a CEF binary distribution archive")
 set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
@@ -544,6 +549,8 @@ endif()
 
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
+find_package(Boost REQUIRED COMPONENTS json regex)
+find_package(nlohmann_json_schema_validator CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
 if(NOT TARGET OpenSSL::Crypto AND OPENSSL_CRYPTO_LIBRARY)
   add_library(OpenSSL::Crypto UNKNOWN IMPORTED)
@@ -616,6 +623,8 @@ target_link_libraries(
     OpenSSL::Crypto
     unofficial-sodium::sodium
     unofficial::sqlite3::sqlite3
+    RocksDB::rocksdb
+    Boost::headers
 )
 naim_enable_strict_warnings(naim-common)
 
@@ -631,7 +640,7 @@ add_library(
 target_include_directories(
   naim-webgateway-runtime PUBLIC common/include controller/include runtime/browsing/include)
 target_link_libraries(
-  naim-webgateway-runtime PRIVATE naim-common Threads::Threads)
+  naim-webgateway-runtime PRIVATE naim-common Threads::Threads Boost::regex)
 if(TARGET zstd::libzstd_shared)
   target_link_libraries(naim-webgateway-runtime PRIVATE zstd::libzstd_shared)
 elseif(TARGET zstd::libzstd_static)
@@ -743,6 +752,7 @@ add_executable(
   controller/src/interaction/interaction_context_compression_service.cpp
   controller/src/interaction/interaction_contract_responder.cpp
   controller/src/interaction/interaction_conversation_service.cpp
+  controller/src/interaction/interaction_public_response.cpp
   controller/src/interaction/interaction_http_service.cpp
   controller/src/interaction/interaction_http_executor_factory.cpp
   controller/src/interaction/interaction_http_support.cpp
@@ -811,7 +821,7 @@ add_executable(
   controller/src/main.cpp
 )
 target_include_directories(naim-controller PRIVATE controller/include)
-target_link_libraries(naim-controller PRIVATE naim-common OpenSSL::Crypto RocksDB::rocksdb)
+target_link_libraries(naim-controller PRIVATE naim-common OpenSSL::Crypto RocksDB::rocksdb Boost::json nlohmann_json_schema_validator::validator)
 if(TARGET zstd::libzstd_shared)
   target_link_libraries(naim-controller PRIVATE zstd::libzstd_shared)
 elseif(TARGET zstd::libzstd_static)
@@ -1064,6 +1074,7 @@ if(NOT WIN32)
     runtime/infer/src/platform/infer_signal_service.cpp
     runtime/infer/src/runtime/infer_control_support.cpp
     runtime/infer/src/runtime/infer_prewarm_support.cpp
+    runtime/infer/src/runtime/infer_prewarm_profile.cpp
     runtime/infer/src/runtime/infer_replica_support.cpp
     runtime/infer/src/runtime/llama_library_engine.cpp
     runtime/infer/src/runtime/llama_rpc_runtime.cpp

@@ -719,10 +719,8 @@ void MainStoreTest() {
   const auto subject_query = nlohmann::json{
       {"plane_id", "plane-test"}, {"query", "cobalt otter private fact"}};
   const auto unscoped_subject_result = store.Search(subject_query);
-  Expect(!unscoped_subject_result.at("results").empty() &&
-             unscoped_subject_result.at("results").front().value("mode", std::string{}) ==
-                 "redacted",
-         "unscoped search must redact personal memory");
+  Expect(unscoped_subject_result.at("results").empty(),
+         "unscoped plane search must omit personal memory");
   const auto scoped_subject_result = store.Search(nlohmann::json{
       {"plane_id", "plane-test"}, {"query", "cobalt otter private fact"},
       {"scope_id", subject_scope}});
@@ -1375,9 +1373,63 @@ void PlaneScopedRetrievalTest() {
          "plane no-hit context should use the bounded retrieval index");
 
   const auto status = store.Status("kv-test");
-  Expect(status.value("retrieval_index_version", 0) == 2 &&
+  Expect(status.value("retrieval_index_version", 0) == 3 &&
          status.value("retrieval_index_state", std::string{}) == "ready",
          "knowledge status should advertise the ready retrieval index contract");
+}
+
+void ScopedCandidateIsolationTest() {
+  const TempStoreDirectory temp;
+  const auto path = temp.StorePath();
+  auto query = nlohmann::json{{"plane_id", "shared"}, {"query", "needle"},
+                             {"scope_id", "allowed"}, {"limit", 1}};
+  {
+    naim::knowledge_runtime::KnowledgeStore store(path);
+    store.Open();
+    for (int i = 0; i < 160; ++i) {
+      const auto id = "a-private-" + std::to_string(i);
+      store.WriteBlock(nlohmann::json{{"block_id", id}, {"knowledge_id", id},
+        {"plane_id", "shared"}, {"body", "needle"},
+        {"scope_ids", nlohmann::json::array({"other"})}});
+    }
+    auto target = nlohmann::json{{"block_id", "z-allowed"}, {"knowledge_id", "z-allowed"},
+      {"plane_id", "shared"}, {"body", "needle"},
+      {"scope_ids", nlohmann::json::array({"allowed"})}};
+    store.WriteBlock(target);
+    const auto result = store.Search(query).at("results");
+    Expect(result.size() == 1 && result.front().value("block_id", "") == "z-allowed",
+           "unrelated scopes must not consume candidate or result limits");
+    auto other = query; other["scope_id"] = "absent";
+    Expect(store.Search(other).at("results").empty(),
+           "plane scope search must not expose other scopes through redacted identifiers");
+    target["version_id"] = "v2";
+    target["scope_ids"] = nlohmann::json::array({"other"});
+    store.WriteBlock(target);
+    Expect(store.Search(query).at("results").empty(),
+           "scope change must remove old scoped retrieval keys");
+    target["version_id"] = "v3";
+    target["scope_ids"] = nlohmann::json::array({"allowed"});
+    store.WriteBlock(target);
+  }
+  {
+    naim::knowledge_runtime::RocksDbJsonRepository repository(path);
+    repository.Open();
+    rocksdb::WriteBatch batch;
+    for (const auto& key : repository.ScanRetrievalKeys("s:", 10000))
+      repository.DeleteRetrieval(batch, key);
+    repository.Write(batch, "simulate pre-scope index");
+    repository.PutRaw("meta:retrieval_index_version", "2");
+  }
+  {
+    naim::knowledge_runtime::KnowledgeStore store(path);
+    store.Open();
+    const auto result = store.Search(query).at("results");
+    Expect(result.size() == 1 && result.front().value("block_id", "") == "z-allowed",
+           "opening a legacy store must rebuild scoped retrieval keys");
+    store.DeleteBlock("z-allowed", nlohmann::json{{"reason", "test"}});
+    Expect(store.Search(query).at("results").empty(),
+           "deleting a block must remove scoped retrieval keys");
+  }
 }
 
 void RecalculatingUsageIndicesTest() {
@@ -1776,6 +1828,7 @@ int knowledge_store_tests() {
   LegacyLineageBaselineMigrationTest();
   LightweightIndexTest();
   PlaneScopedRetrievalTest();
+  ScopedCandidateIsolationTest();
   RecalculatingUsageIndicesTest();
   SourceIndexMaintenanceTest();
   TermRangeRebuildTest();

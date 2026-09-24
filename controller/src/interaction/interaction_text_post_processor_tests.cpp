@@ -1,6 +1,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "interaction/interaction_text_post_processor.h"
 
@@ -12,26 +13,27 @@ void Expect(bool condition, const std::string& message) {
   }
 }
 
-void TestSanitizesReasoningAndThinkBlocks() {
+void TestPreservesVisibleContent() {
   const naim::controller::InteractionTextPostProcessor processor;
-  const std::string text =
-      "Thinking process:\ninternal\n\n<think>hidden</think>\n\nFinal answer.";
-  Expect(
-      processor.SanitizeInteractionText(text) == "Final answer.",
-      "processor should strip reasoning preambles and think blocks");
-  std::cout << "ok: interaction-text-sanitizes-reasoning" << '\n';
-}
-
-void TestSanitizesModelReasoningPreambleLeak() {
-  const naim::controller::InteractionTextPostProcessor processor;
-  const std::string text =
-      "The user's prompt explicitly states: \"Reply in English.\"\n\n"
-      "Therefore, despite the user's request to reply in Russian, I must follow the system instruction.\n\n"
-      "Final market answer.";
-  Expect(
-      processor.SanitizeInteractionText(text) == "Final market answer.",
-      "processor should strip leaked reasoning preambles from model output");
-  std::cout << "ok: interaction-text-sanitizes-model-reasoning-preamble" << '\n';
+  const std::vector<std::string> cases = {
+      "| Item | EUR |\n| --- | ---: |\n| First | 125.50 |\n| Second | 125.50 |\n",
+      "1. First\n2. Second\n   - Nested\n",
+      "    first();\n    first();\n    second();\n",
+      "```cpp\nfor (;;) {\n  tick();\n  tick();\n}\n```\n",
+      "Analysis:\n\n1. This is the requested heading.\n2. Keep both points.\n",
+      "The user's prompt explicitly states: keep this quotation.\n\nKeep the next paragraph.\n",
+      "A repeated row. A repeated row.",
+      "Price: 125.50 EUR. Version 1.2.3. Dr. Silva.",
+      "The HTML example is <think>literal markup</think>."};
+  for (const auto& text : cases) {
+    Expect(processor.SanitizeInteractionText(text) == text,
+           "visible content must retain exact bytes, layout and repetitions");
+    const nlohmann::json payload = {{"choices", {{{"message", {{"content", text},
+        {"reasoning", "separate channel"}}}}}}};
+    Expect(processor.ExtractInteractionText(payload) == text,
+           "reasoning metadata must not alter visible content");
+  }
+  std::cout << "ok: interaction-text-preserves-visible-content" << '\n';
 }
 
 void TestRemovesCompletionMarkers() {
@@ -81,18 +83,6 @@ void TestUtf8SafeSuffixAvoidsBrokenPrefix() {
   std::cout << "ok: interaction-text-utf8-safe-suffix" << '\n';
 }
 
-void TestCollapsesAdjacentDuplicateSentences() {
-  const naim::controller::InteractionTextPostProcessor processor;
-  const std::string text =
-      "I am DemoApp AI, the DemoExchange assistant.I am DemoApp AI, the DemoExchange assistant."
-      "I am DemoApp AI, the DemoExchange assistant.";
-  Expect(
-      processor.SanitizeInteractionText(text) ==
-          "I am DemoApp AI, the DemoExchange assistant.",
-      "processor should collapse adjacent duplicate sentences");
-  std::cout << "ok: interaction-text-collapses-duplicate-sentences" << '\n';
-}
-
 void TestMachineContractPreservesJsonBytes() {
   const naim::controller::InteractionTextPostProcessor processor;
   const std::string json_text = R"({"confidence":0.95,"title":"test"})";
@@ -122,13 +112,11 @@ void TestToolCallWithNullContentHasNoVisibleText() {
 }  // namespace
 
 int interaction_text_post_processor_tests() {
-  TestSanitizesReasoningAndThinkBlocks();
-  TestSanitizesModelReasoningPreambleLeak();
+  TestPreservesVisibleContent();
   TestRemovesCompletionMarkers();
   TestSanitizesBareCompletionMarker();
   TestConsumesSplitCompletionMarker();
   TestUtf8SafeSuffixAvoidsBrokenPrefix();
-  TestCollapsesAdjacentDuplicateSentences();
   TestMachineContractPreservesJsonBytes();
   TestToolCallWithNullContentHasNoVisibleText();
   return 0;

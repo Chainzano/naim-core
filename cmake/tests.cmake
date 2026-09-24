@@ -6,6 +6,32 @@ else()
 endif()
 
 if (NAIM_ENABLE_TESTS)
+  enable_testing()
+  add_executable(naim-skills-factory-storage-tests
+    common/src/state/skills_factory_repository_tests.cpp)
+  target_link_libraries(naim-skills-factory-storage-tests PRIVATE naim-common Threads::Threads)
+  naim_enable_strict_warnings(naim-skills-factory-storage-tests)
+  add_test(NAME canonical-skills-storage COMMAND naim-skills-factory-storage-tests)
+  set_tests_properties(canonical-skills-storage PROPERTIES TIMEOUT 120)
+
+  if(UNIX AND NAIM_ENABLE_LLAMA_RUNTIME AND TARGET naim-inferctl)
+    # Link the real infer implementation, including ProxyHttpRequest. Reuse the
+    # production source/dependency lists without adding infer/llama to naim-tests.
+    get_target_property(_infer_proxy_sources naim-inferctl SOURCES)
+    list(FILTER _infer_proxy_sources EXCLUDE REGEX "/main\\.cpp$")
+    get_target_property(_infer_proxy_includes naim-inferctl INCLUDE_DIRECTORIES)
+    get_target_property(_infer_proxy_libraries naim-inferctl LINK_LIBRARIES)
+    add_executable(naim-infer-http-proxy-tests
+      runtime/infer/src/runtime/infer_http_proxy_tests.cpp
+      ${_infer_proxy_sources})
+    target_include_directories(naim-infer-http-proxy-tests PRIVATE ${_infer_proxy_includes})
+    target_link_libraries(naim-infer-http-proxy-tests PRIVATE
+      ${_infer_proxy_libraries} Threads::Threads)
+    naim_enable_strict_warnings(naim-infer-http-proxy-tests)
+    add_test(NAME infer-http-proxy-thinking-authority COMMAND naim-infer-http-proxy-tests)
+    set_tests_properties(infer-http-proxy-thinking-authority PROPERTIES TIMEOUT 30)
+  endif()
+
   # Add a single executable for all tests
   add_executable(
     naim-tests
@@ -20,8 +46,12 @@ if (NAIM_ENABLE_TESTS)
     common/src/state/assignment_repository_tests.cpp
     common/src/state/event_repository_tests.cpp
     common/src/planning/compose_renderer_tests.cpp
+    common/src/planning/execution_plan_tests.cpp
     common/src/state/worker_group_topology_tests.cpp
     runtime/infer/src/runtime/infer_readiness_policy_tests.cpp
+    runtime/infer/src/runtime/infer_prewarm_profile.cpp
+    runtime/infer/src/runtime/infer_prewarm_profile_tests.cpp
+    controller/src/app/controller_language_support_tests.cpp
     runtime/infer/src/runtime/vllm_launch_argument_builder.cpp
 
     # runtime/knowledge
@@ -32,6 +62,8 @@ if (NAIM_ENABLE_TESTS)
     runtime/knowledge/src/knowledge_store_tests.cpp
 
     # controller
+    controller/src/interaction/interaction_public_response.cpp
+    controller/src/interaction/interaction_public_response_tests.cpp
     controller/src/plane/plane_mutation_service.cpp
     controller/src/plane/plane_desired_state_request_parser.cpp
     controller/src/plane/plane_desired_state_request_parser_tests.cpp
@@ -162,6 +194,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/browsing/plane_browsing_service.cpp
     controller/src/http/controller_http_transport.cpp
     controller/src/interaction/interaction_conversation_service.cpp
+    controller/src/interaction/interaction_conversation_service_tests.cpp
     controller/src/interaction/interaction_model_identity_builder.cpp
     controller/src/interaction/interaction_replica_group_summary_builder.cpp
     controller/src/interaction/interaction_runtime_text_support.cpp
@@ -290,6 +323,8 @@ target_link_libraries(
   naim-tests
   PRIVATE
   naim-common
+  Boost::json
+  nlohmann_json_schema_validator::validator
   naim-webgateway-runtime
   RocksDB::rocksdb
   Threads::Threads

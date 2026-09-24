@@ -12,7 +12,9 @@
 #include "interaction/interaction_conversation_service.h"
 #include "interaction/interaction_request_contract_support.h"
 #include "interaction/interaction_request_identity_support.h"
+#include "interaction/interaction_response_features.h"
 #include "interaction/interaction_service.h"
+#include "knowledge/knowledge_vault_http_service.h"
 #include "knowledge/knowledge_vault_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
@@ -838,7 +840,7 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
           "interaction chat completions endpoint accepts POST only", false);
     }
     try {
-      const PlaneInteractionResolution resolution =
+      PlaneInteractionResolution resolution =
           interaction_service_.ResolvePlane(db_path_, plane_name);
       naim::ControllerStore store(db_path_);
       store.Initialize();
@@ -884,6 +886,9 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
             validation_error->code, validation_error->message,
             validation_error->retryable, validation_error->details);
       }
+      if (const auto error = naim::controller::SelectInteractionProfile(
+              resolution, request_context.payload))
+        return build_plane_error(400, error->code, error->message, false);
       const auto principal = ResolveInteractionRequestPrincipal(
           store, authenticated, plane_name, InteractionSubjectId(request));
       if (!principal.has_value()) {
@@ -1076,7 +1081,8 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
               request.method == "DELETE" ||
               request.path.ends_with("/knowledge-vault/blocks/purge-batch") ||
               request.path.ends_with("/knowledge-vault/blocks/purge-prefix");
-          const bool mutating_knowledge_request = request.method != "GET";
+          const bool mutating_knowledge_request =
+              !KnowledgeVaultHttpService::IsReadOnlyRequest(request);
           if (destructive_knowledge_request && !has_scope("knowledge:delete")) {
             return deps_.build_json_response(
                 403,

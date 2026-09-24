@@ -1,3 +1,4 @@
+#include "interaction/interaction_response_features.h"
 #include "interaction/interaction_request_contract_support.h"
 
 #include <cctype>
@@ -177,7 +178,7 @@ nlohmann::json InteractionRequestContractSupport::BuildInteractionContractMetada
     transport["target"] = target.raw.empty() ? nlohmann::json(nullptr)
                                              : nlohmann::json(target.raw);
     transport["supports_direct_routing"] = !target.route_via_hostd_proxy;
-    transport["supports_sse"] = !target.route_via_hostd_proxy;
+    transport["supports_sse"] = true;
     transport["supports_hostd_proxy"] = target.route_via_hostd_proxy;
     transport["mode"] =
         target.route_mode.empty() ? "direct-runtime" : target.route_mode;
@@ -186,6 +187,25 @@ nlohmann::json InteractionRequestContractSupport::BuildInteractionContractMetada
     }
   }
   metadata["transport"] = std::move(transport);
+  metadata["response_features"] = ResponseFeatures(resolution);
+  if (resolution.status_payload.contains("interaction_profile"))
+    metadata["interaction_profile"] =
+        resolution.status_payload.at("interaction_profile");
+  if (resolution.desired_state.interaction) {
+    for (const auto& [name, profile] :
+         resolution.desired_state.interaction->profiles) {
+      auto selected = resolution;
+      selected.desired_state.interaction = profile;
+      metadata["response_profiles"][name] = {
+          {"response_features", ResponseFeatures(selected)},
+          {"response_protocol", profile.response_protocol},
+          {"max_prompt_tokens", profile.max_prompt_tokens},
+          {"knowledge_context_token_budget",
+           profile.knowledge_context_token_budget
+               ? nlohmann::json(*profile.knowledge_context_token_budget)
+               : nlohmann::json(nullptr)}};
+    }
+  }
   if (session_id.has_value()) {
     metadata["session_id"] = *session_id;
   }
@@ -196,6 +216,8 @@ nlohmann::json InteractionRequestContractSupport::BuildInteractionContractMetada
     metadata["continuation_count"] = *continuation_count;
   }
   if (resolution.desired_state.interaction.has_value()) {
+    metadata["response_protocol"] = resolution.desired_state.interaction->response_protocol;
+    metadata["response_skill_id"] = resolution.desired_state.interaction->response_skill_id;
     metadata["intermediate_output_enabled"] =
         resolution.desired_state.interaction->intermediate_output_enabled;
     if (resolution.desired_state.interaction->completion_policy.has_value()) {

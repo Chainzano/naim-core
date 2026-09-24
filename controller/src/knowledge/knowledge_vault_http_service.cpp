@@ -1,9 +1,31 @@
 #include "knowledge/knowledge_vault_http_service.h"
 
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace naim::controller {
+bool KnowledgeVaultHttpService::IsReadOnlyRequest(const HttpRequest& request) {
+  if (request.method == "GET") {
+    return true;
+  }
+  if (request.method != "POST") {
+    return false;
+  }
+  std::string path = request.path;
+  constexpr std::string_view planes = "/api/v1/planes/";
+  if (path.starts_with(planes)) {
+    const auto end = path.find('/', planes.size());
+    if (end == std::string::npos || end == planes.size()) {
+      return false;
+    }
+    path = "/api/v1" + path.substr(end);
+  }
+  return path == "/api/v1/knowledge-vault/search" ||
+         path == "/api/v1/knowledge-vault/context" ||
+         path == "/api/v1/knowledge-vault/query-route";
+}
+
 namespace {
 
 bool IsPlaneScopedKnowledgeRoute(const std::string& path) {
@@ -66,11 +88,10 @@ std::optional<HttpResponse> KnowledgeVaultHttpService::HandleRequest(
   try {
     if (request.path == std::string(kPrefix) + "/status" && request.method == "GET") {
       const auto selected = request.query_params.find("service_id");
-      const auto service_id = selected == request.query_params.end() || selected->second.empty()
-                                  ? std::string("kv_default")
-                                  : selected->second;
+      const auto status = service_.BuildStatus(
+          db_path, selected == request.query_params.end() ? "kv_default" : selected->second);
       return KnowledgeVaultService::BuildJsonResponse(
-          200, service_.BuildStatus(db_path, service_id));
+          status.value("status", "") == "not_found" ? 404 : 200, status);
     }
     if (request.path == std::string(kPrefix) + "/candidates" && request.method == "GET") {
       return service_.ListCandidates(db_path, request);

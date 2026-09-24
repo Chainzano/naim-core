@@ -355,6 +355,31 @@ void TestEnsureServiceReassignsUnavailableStorageToWorker() {
       "failover should supersede the previous Storage apply assignment");
 }
 
+void TestStatusUsesSelectedVault() {
+  const auto db_path = MakeTempDbPath("selected-vault-status");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  naim::controller::KnowledgeVaultServiceRepository repository;
+  auto record = BuildReadyServiceRecord();
+  record.service_id = "kv_company_test";
+  record.endpoint_host = "192.0.2.19";
+  record.lineage_id = "lineage-test";
+  record.head_event_hash = "hash-test";
+  repository.UpsertService(db_path, record);
+  naim::controller::KnowledgeVaultHttpService service;
+  HttpRequest request;
+  request.method = "GET";
+  request.path = "/api/v1/knowledge-vault/status";
+  request.query_params["service_id"] = record.service_id;
+  const auto response = service.HandleRequest(db_path, request);
+  Expect(response.has_value() && response->status_code == 200, "selected vault status failed");
+  const auto body = nlohmann::json::parse(response->body);
+  Expect(body.at("service_id") == record.service_id, "selected vault was replaced by default");
+  request.query_params["service_id"] = "missing";
+  const auto missing = service.HandleRequest(db_path, request);
+  Expect(missing.has_value() && missing->status_code == 404, "unknown vault must return 404");
+}
+
 void TestStatusUsesApplyStateWhileApplyIsPending() {
   const std::string db_path = MakeTempDbPath("pending");
   SeedStorageHost(
@@ -604,6 +629,36 @@ void TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge() {
   Expect(body.value("query", std::string{}) == "what is known", "request body should be preserved");
 }
 
+void TestMaintenanceSkipsMissingDefaultWithoutSelectingPlaneVault() {
+  const auto db_path = MakeTempDbPath("maintenance-without-default");
+  auto record = BuildServiceRecord();
+  record.service_id = "kv_company";
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(db_path, record);
+  const naim::controller::KnowledgeVaultService service;
+  for (const auto& response : {service.RecalculationUsageIndexs(db_path),
+                               service.CleanUnusageData(db_path)}) {
+    Expect(response.status_code == 200, "optional default vault must not fail maintenance");
+    Expect(nlohmann::json::parse(response.body).at("status") == "skipped",
+           "maintenance must explicitly report that no default vault is configured");
+  }
+  Expect(CountAssignments(db_path) == 0, "maintenance must not clean a plane vault implicitly");
+}
+
+void TestMaintenanceReportsUnavailableConfiguredDefault() {
+  const auto db_path = MakeTempDbPath("maintenance-stale-default");
+  SeedStorageHost(db_path, "store01", "10.0.0.12", "/srv/naim-storage", false);
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
+      db_path, BuildReadyServiceRecord());
+  const naim::controller::KnowledgeVaultService service;
+  for (const auto& response : {service.RecalculationUsageIndexs(db_path),
+                               service.CleanUnusageData(db_path)}) {
+    Expect(response.status_code == 503, "configured unavailable vault must remain an error");
+    Expect(nlohmann::json::parse(response.body).at("code") == "knowledge_vault_hostd_unavailable",
+           "maintenance must preserve the unavailable host diagnostic");
+  }
+  Expect(CountAssignments(db_path) == 0, "stale host must not receive maintenance assignments");
+}
+
 void TestPlaneScopedStatusUsesSelectedVault() {
   const auto db_path = MakeTempDbPath("selected-status");
   naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
@@ -618,10 +673,10 @@ void TestPlaneScopedStatusUsesSelectedVault() {
       naim::controller::KnowledgeVaultService{}};
   const auto response = http.HandlePlaneRequest(
       db_path, request, desired_state, desired_state.plane_name);
-  Expect(response.has_value() && response->status_code == 200,
+  Expect(response.has_value() && response->status_code == 404,
          "selected vault status should have a response");
   const auto body = nlohmann::json::parse(response->body);
-  Expect(body.at("service_id") == "kv_selected" && body.at("status") == "stopped",
+  Expect(body.at("service_id") == "kv_selected" && body.at("status") == "not_found",
          "plane status must not use the default vault or a caller-selected vault");
   Expect(CountAssignments(db_path) == 0,
          "a missing selected vault must not probe another vault");
@@ -990,12 +1045,34 @@ void TestRepositoryWaitsForConcurrentWriter() {
 }  // namespace
 
 int knowledge_vault_service_tests() {
+  for (const auto* prefix : {"/api/v1/knowledge-vault/",
+                            "/api/v1/planes/company/knowledge-vault/"}) {
+    for (const auto* route : {"search", "context", "query-route"}) {
+      HttpRequest request;
+      request.method = "POST";
+      request.path = std::string(prefix) + route;
+      Expect(naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(request),
+             "knowledge query POST must not require write access");
+      request.method = "DELETE";
+      Expect(!naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(request),
+             "query name must not authorize a destructive HTTP method");
+    }
+    for (const auto* route : {"blocks", "blocks/purge-prefix", "source-ingest", "repair",
+                              "search/extra", "blocks/search", "unknown"}) {
+      HttpRequest request;
+      request.method = "POST";
+      request.path = std::string(prefix) + route;
+      Expect(!naim::controller::KnowledgeVaultHttpService::IsReadOnlyRequest(request),
+             "mutation and unknown routes must retain write checks");
+    }
+  }
   TestApplyUsesLoopbackEndpointByDefault();
   TestEnsureServiceForKnowledgeDesiredState();
   TestEnsureServiceReportsMissingStorageWithoutThrowing();
   TestEnsureServiceIgnoresExpiredStorageHost();
   TestEnsureServiceFallsBackToWorker();
   TestEnsureServiceReassignsUnavailableStorageToWorker();
+  TestStatusUsesSelectedVault();
   TestStatusUsesApplyStateWhileApplyIsPending();
   TestStatusReportsApplyFailureWithoutExtraRequests();
   TestReadyStatusUsesCacheWithoutExtraRequests();
@@ -1005,6 +1082,8 @@ int knowledge_vault_service_tests() {
   TestProxyFailsFastWhenHostdIsStale();
   TestProxyTimeoutSupersedesQueuedAssignment();
   TestPlaneScopedContextRequestAddsPlaneAndSelectedKnowledge();
+  TestMaintenanceSkipsMissingDefaultWithoutSelectingPlaneVault();
+  TestMaintenanceReportsUnavailableConfiguredDefault();
   TestPlaneScopedStatusUsesSelectedVault();
   TestPlaneScopedGraphRequestDefaultsToSelectedKnowledge();
   TestPlaneScopedSearchRequestKeepsExplicitBody();

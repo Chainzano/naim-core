@@ -12,6 +12,7 @@ namespace naim::controller {
 class KnowledgeVaultHttpService final {
  public:
   explicit KnowledgeVaultHttpService(KnowledgeVaultService service = {});
+  static bool IsReadOnlyRequest(const HttpRequest& request);
 
   std::optional<HttpResponse> HandleRequest(
       const std::string& db_path,

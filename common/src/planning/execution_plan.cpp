@@ -30,10 +30,9 @@ std::string DiskKey(const DiskSpec& disk) {
   return disk.name + "@" + disk.node_name;
 }
 
-std::string DiskSignature(const DiskSpec& disk) {
+std::string DiskIdentity(const DiskSpec& disk) {
   return disk.plane_name + "|" + disk.owner_name + "|" + disk.host_path + "|" +
-         disk.container_path + "|" + std::to_string(disk.size_gb) + "|" +
-         ToString(disk.kind);
+         disk.container_path + "|" + ToString(disk.kind);
 }
 
 std::string OptionalValue(const std::optional<std::string>& value) {
@@ -304,9 +303,13 @@ std::vector<NodeExecutionPlan> BuildNodeExecutionPlans(
             HostOperation{HostOperationKind::EnsureDisk, key, disk.host_path});
         continue;
       }
-      if (DiskSignature(current_it->second) != DiskSignature(disk)) {
+      if (DiskIdentity(current_it->second) != DiskIdentity(disk)) {
         plan.operations.push_back(
             HostOperation{HostOperationKind::RemoveDisk, key, current_it->second.host_path});
+        plan.operations.push_back(
+            HostOperation{HostOperationKind::EnsureDisk, key, disk.host_path});
+      } else if (current_it->second.size_gb != disk.size_gb) {
+        // EnsureDisk grows an existing image in place and never shrinks it.
         plan.operations.push_back(
             HostOperation{HostOperationKind::EnsureDisk, key, disk.host_path});
       }

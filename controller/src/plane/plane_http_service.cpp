@@ -10,6 +10,7 @@
 
 #include "browsing/plane_browsing_service.h"
 #include "infra/controller_local_node.h"
+#include "plane/plane_desired_state_update_handler.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "skills/plane_skill_catalog_service.h"
@@ -961,35 +962,21 @@ PlaneHttpService::HandlePlanePath(const std::string &db_path,
   }
 
   if (request.method == "PUT" && remainder.find('/') == std::string::npos) {
-    try {
-      const json body = support_.parse_json_request_body(request);
-      const auto parsed_request = request_parser_.ParseUpsertRequestBody(body);
-      const std::string artifacts_root = support_.resolve_artifacts_root(
-          body.contains("artifacts_root") && body["artifacts_root"].is_string()
-              ? std::optional<std::string>(
-                    body["artifacts_root"].get<std::string>())
-              : support_.find_query_string(request, "artifacts_root"),
-          default_artifacts_root);
-      return support_.build_json_response(
-          200,
-          support_.build_controller_action_payload(
+    return HandlePlaneDesiredStateUpdate(
+        request, [&](const json& body, const auto& parsed_request) {
+          const std::string artifacts_root = support_.resolve_artifacts_root(
+              body.contains("artifacts_root") && body["artifacts_root"].is_string()
+                  ? std::optional<std::string>(body["artifacts_root"].get<std::string>())
+                  : support_.find_query_string(request, "artifacts_root"),
+              default_artifacts_root);
+          return support_.build_controller_action_payload(
               support_.upsert_plane_state_action(
                   db_path, parsed_request.desired_state_payload.dump(2),
-                  artifacts_root, remainder, parsed_request.source_label)),
-          {});
-    } catch (const std::invalid_argument &error) {
-      return support_.build_json_response(400,
-                                          json{{"status", "bad_request"},
-                                               {"message", error.what()},
-                                               {"path", request.path}},
-                                          {});
-    } catch (const std::exception &error) {
-      return support_.build_json_response(500,
-                                          json{{"status", "internal_error"},
-                                               {"message", error.what()},
-                                               {"path", request.path}},
-                                          {});
-    }
+                  artifacts_root, remainder, parsed_request.source_label));
+        },
+        [&](int status, const json& payload) {
+          return support_.build_json_response(status, payload, {});
+        });
   }
 
   if (request.method == "GET" && remainder.find('/') == std::string::npos) {

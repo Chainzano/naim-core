@@ -39,6 +39,9 @@ RUN apt-get update \
 COPY runtime/browsing /runtime/browsing
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-webgatewayd /runtime/bin/naim-webgatewayd
 
+COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/cef/ /runtime/bin/
+ENV LD_LIBRARY_PATH=/runtime/bin
+
 RUN chmod +x \
       /runtime/browsing/entrypoint.sh \
       /runtime/bin/naim-webgatewayd

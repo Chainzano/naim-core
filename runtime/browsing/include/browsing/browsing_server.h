@@ -1,9 +1,11 @@
 #pragma once
 
+#include "browsing/process_support.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -120,6 +122,12 @@ class BrowsingServer final {
       const BrowsingPolicy& policy,
       const std::vector<std::string>& requested_domains,
       int limit);
+  static std::vector<SearchResult> ParseGoogleHtmlResults(
+      const std::string &html, const std::string &query,
+      const BrowsingPolicy &policy,
+      const std::vector<std::string> &requested_domains, int limit,
+      const std::function<std::string(const std::string &)> &resolve_redirect =
+          {});
   static std::vector<SearchResult> ParseYahooHtmlResults(
       const std::string& html,
       const std::string& query,
@@ -194,6 +202,26 @@ class BrowsingServer final {
   std::unique_ptr<CefBrowserBackend> cef_backend_;
   mutable std::mutex sessions_mutex_;
   mutable std::mutex audit_log_mutex_;
+  struct SearchProviderState {
+    std::chrono::steady_clock::time_point retry_at{};
+    std::string outcome = "unverified";
+    int http_status = 0;
+    std::string browser_outcome = "unverified";
+    std::string browser_error;
+  };
+  struct SearchCacheEntry {
+    std::chrono::steady_clock::time_point expires_at;
+    nlohmann::json response;
+    std::size_t bytes;
+  };
+  std::function<CommandResult(const CommandRequest &)> search_transport_ =
+      RunCommandCapture;
+  mutable std::mutex search_mutex_;
+  std::map<std::string, SearchProviderState> search_providers_;
+  std::map<std::string, SearchCacheEntry> search_cache_;
+  std::size_t search_cache_bytes_ = 0;
+  std::chrono::steady_clock::time_point search_verified_at_{};
+  std::string search_outcome_ = "unverified";
   std::unordered_map<std::string, SessionRecord> sessions_;
   std::mutex session_cleanup_mutex_;
   std::condition_variable session_cleanup_cv_;

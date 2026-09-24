@@ -867,6 +867,12 @@ ControllerStore::ControllerStore(std::string db_path)
     throw std::runtime_error("failed to configure sqlite busy timeout for '" +
                              db_path_ + "': " + message);
   }
+  try {
+    skills_factory_repository_ = std::make_unique<SkillsFactoryRepository>(db);
+  } catch (...) {
+    sqlite3_close(db);
+    throw;
+  }
   db_ = db;
 }
 
@@ -877,10 +883,12 @@ ControllerStore::~ControllerStore() {
 }
 
 void ControllerStore::Initialize() {
-  sqlite_store_schema::InitializeSchema(AsSqlite(db_), kBootstrapSql,
-                                        [&](const std::string &plane_name) {
-                                          return LoadDesiredState(plane_name);
-                                        });
+  skills_factory_repository_->Initialize([&] {
+    sqlite_store_schema::InitializeSchema(
+        AsSqlite(db_), kBootstrapSql, [&](const std::string &plane_name) {
+          return LoadDesiredState(plane_name);
+        });
+  });
 }
 
 void ControllerStore::ReplaceDesiredState(const DesiredState &state,
@@ -1548,68 +1556,72 @@ std::vector<ModelTrainingJobRecord> ControllerStore::LoadModelTrainingJobs(
 
 void ControllerStore::UpsertSkillsFactorySkill(
     const SkillsFactorySkillRecord &skill) {
-  SkillsFactoryRepository(AsSqlite(db_)).UpsertSkillsFactorySkill(skill);
+  skills_factory_repository_->UpsertSkillsFactorySkill(skill);
 }
 
 std::optional<SkillsFactorySkillRecord>
 ControllerStore::LoadSkillsFactorySkill(const std::string &skill_id) const {
-  return SkillsFactoryRepository(AsSqlite(db_))
-      .LoadSkillsFactorySkill(skill_id);
+  return skills_factory_repository_->LoadSkillsFactorySkill(skill_id);
 }
 
 std::vector<SkillsFactorySkillRecord>
 ControllerStore::LoadSkillsFactorySkills() const {
-  return SkillsFactoryRepository(AsSqlite(db_)).LoadSkillsFactorySkills();
+  return skills_factory_repository_->LoadSkillsFactorySkills();
+}
+
+std::vector<SkillsFactorySkillRecord> ControllerStore::UpsertAndLoadSkillsFactorySkills(
+    const std::vector<SkillsFactorySkillRecord>& seed_skills) {
+  return skills_factory_repository_->UpsertAndLoadSkillsFactorySkills(seed_skills);
+}
+
+std::vector<PlaneSkillCatalogRecord> ControllerStore::LoadPlaneSkillCatalog(
+    const std::string& plane_name, const std::vector<std::string>& skill_ids) const {
+  return skills_factory_repository_->LoadPlaneSkillCatalog(plane_name, skill_ids);
 }
 
 bool ControllerStore::DeleteSkillsFactorySkill(const std::string &skill_id) {
-  return SkillsFactoryRepository(AsSqlite(db_))
-      .DeleteSkillsFactorySkill(skill_id);
+  return skills_factory_repository_->DeleteSkillsFactorySkill(skill_id);
 }
 
 void ControllerStore::UpsertSkillsFactoryGroup(
     const SkillsFactoryGroupRecord &group) {
-  SkillsFactoryRepository(AsSqlite(db_)).UpsertSkillsFactoryGroup(group);
+  skills_factory_repository_->UpsertSkillsFactoryGroup(group);
 }
 
 std::vector<SkillsFactoryGroupRecord>
 ControllerStore::LoadSkillsFactoryGroups() const {
-  return SkillsFactoryRepository(AsSqlite(db_)).LoadSkillsFactoryGroups();
+  return skills_factory_repository_->LoadSkillsFactoryGroups();
 }
 
 bool ControllerStore::DeleteSkillsFactoryGroup(const std::string &path) {
-  return SkillsFactoryRepository(AsSqlite(db_)).DeleteSkillsFactoryGroup(path);
+  return skills_factory_repository_->DeleteSkillsFactoryGroup(path);
 }
 
 void ControllerStore::UpsertPlaneSkillBinding(
     const PlaneSkillBindingRecord &binding) {
-  SkillsFactoryRepository(AsSqlite(db_)).UpsertPlaneSkillBinding(binding);
+  skills_factory_repository_->UpsertPlaneSkillBinding(binding);
 }
 
 std::optional<PlaneSkillBindingRecord>
 ControllerStore::LoadPlaneSkillBinding(const std::string &plane_name,
                                        const std::string &skill_id) const {
-  return SkillsFactoryRepository(AsSqlite(db_))
-      .LoadPlaneSkillBinding(plane_name, skill_id);
+  return skills_factory_repository_->LoadPlaneSkillBinding(plane_name, skill_id);
 }
 
 std::vector<PlaneSkillBindingRecord> ControllerStore::LoadPlaneSkillBindings(
     const std::optional<std::string> &plane_name,
     const std::optional<std::string> &skill_id) const {
-  return SkillsFactoryRepository(AsSqlite(db_))
-      .LoadPlaneSkillBindings(plane_name, skill_id);
+  return skills_factory_repository_->LoadPlaneSkillBindings(plane_name, skill_id);
 }
 
 bool ControllerStore::DeletePlaneSkillBinding(const std::string &plane_name,
                                               const std::string &skill_id) {
-  return SkillsFactoryRepository(AsSqlite(db_))
-      .DeletePlaneSkillBinding(plane_name, skill_id);
+  return skills_factory_repository_->DeletePlaneSkillBinding(plane_name, skill_id);
 }
 
 int ControllerStore::DeletePlaneSkillBindingsForSkill(
     const std::string &skill_id) {
-  return SkillsFactoryRepository(AsSqlite(db_))
-      .DeletePlaneSkillBindingsForSkill(skill_id);
+  return skills_factory_repository_->DeletePlaneSkillBindingsForSkill(skill_id);
 }
 
 void ControllerStore::UpsertInteractionSession(

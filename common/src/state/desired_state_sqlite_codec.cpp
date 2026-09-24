@@ -1,9 +1,10 @@
 #include "naim/state/desired_state_sqlite_codec.h"
 
+#include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <utility>
 
-#include <nlohmann/json.hpp>
+#include "naim/state/state_json_settings_codecs.h"
 
 namespace naim {
 
@@ -159,6 +160,18 @@ std::optional<InteractionSettings> DesiredStateSqliteCodec::DeserializeInteracti
     return std::nullopt;
   }
   InteractionSettings interaction;
+  interaction.max_prompt_tokens = value.value("max_prompt_tokens", 0);
+  if (value.contains("knowledge_context_token_budget"))
+    interaction.knowledge_context_token_budget =
+        StateJsonSettingsCodecs::InteractionSettingsFromJson(
+            {{"knowledge_context_token_budget",
+              value.at("knowledge_context_token_budget")}})
+            .knowledge_context_token_budget;
+  if (value.contains("profiles")) {
+    for (const auto& [name, profile] : value.at("profiles").items())
+      interaction.profiles.emplace(
+          name, StateJsonSettingsCodecs::InteractionSettingsFromJson(profile));
+  }
   if (value.contains("image") && !value.at("image").is_null()) {
     interaction.image = value.at("image").get<std::string>();
   }
@@ -170,8 +183,13 @@ std::optional<InteractionSettings> DesiredStateSqliteCodec::DeserializeInteracti
     interaction.analysis_system_prompt =
         value.at("analysis_system_prompt").get<std::string>();
   }
+  interaction.response_protocol = value.value("response_protocol", std::string("default"));
+  interaction.response_skill_id = value.value("response_skill_id", std::string{});
   interaction.thinking_enabled =
       value.value("thinking_enabled", interaction.thinking_enabled);
+  interaction.response_streaming_enabled = value.value("response_streaming_enabled", true);
+  interaction.action_explanations_enabled = value.value("action_explanations_enabled", false);
+  interaction.reasoning_summaries_enabled = value.value("reasoning_summaries_enabled", false);
   interaction.intermediate_output_enabled = value.value(
       "intermediate_output_enabled", interaction.intermediate_output_enabled);
   if (value.contains("default_temperature") &&

@@ -7,6 +7,7 @@
 #include <string>
 
 
+int interaction_public_response_tests();
 int interaction_completion_policy_support_tests();
 int auth_http_service_tests();
 int webauthn_service_tests();
@@ -18,6 +19,7 @@ int hostd_peer_service_tests();
 int interaction_completion_policy_support_tests();
 int interaction_context_compression_service_tests();
 int interaction_continuation_payload_builder_tests();
+int interaction_conversation_service_tests();
 int interaction_conversation_archive_service_tests();
 int interaction_conversation_payload_builder_tests();
 int interaction_conversation_record_builder_tests() ;
@@ -84,6 +86,7 @@ int controller_knowledge_maintenance_service_tests();
 int web_ui_service_tests();
 int assignment_repository_tests();
 int compose_renderer_tests();
+int execution_plan_tests();
 int desired_state_v2_projector_tests();
 int event_repository_tests();
 int hostd_repo_root_support_tests();
@@ -94,6 +97,8 @@ int interaction_runtime_server_tests();
 int hostd_disk_runtime_support_tests();
 int worker_group_topology_tests();
 int infer_readiness_policy_tests();
+int infer_prewarm_profile_tests();
+int controller_language_support_tests();
 int knowledge_store_tests();
 int bounded_http_socket_tests();
 
@@ -141,16 +146,42 @@ int main(int argc, char** argv) {
   try {
     const ScopedTestTemporaryRoot temporary_root;
     const std::map<std::string, int (*)()> named_tests = {
+        {"desired_state_v2_validator_tests", desired_state_v2_validator_tests},
+        {"desired_state_v2_projector_tests", desired_state_v2_projector_tests},
+        {"interaction_stream_http_request_preparation_service_tests",
+         interaction_stream_http_request_preparation_service_tests},
+        {"interaction_conversation_service_tests",
+         interaction_conversation_service_tests},
+        {"interaction_completion_policy_support_tests",
+         interaction_completion_policy_support_tests},
+        {"interaction_continuation_payload_builder_tests",
+         interaction_continuation_payload_builder_tests},
+        {"interaction_runtime_server_tests", interaction_runtime_server_tests},
+        {"model_adapter_tests", model_adapter_tests},
+        {"execution_plan_tests", execution_plan_tests},
+        {"interaction_public_response_tests",
+         interaction_public_response_tests},
+        {"interaction_text_post_processor_tests",
+         interaction_text_post_processor_tests},
+        {"interaction_http_support_tests", interaction_http_support_tests},
+        {"interaction_request_contract_support_tests",
+         interaction_request_contract_support_tests},
+        {"infer_prewarm_profile_tests", infer_prewarm_profile_tests},
+        {"controller_language_support_tests",
+         controller_language_support_tests},
+        {"infer_readiness_policy_tests", infer_readiness_policy_tests},
         {"auth_http_service_tests", auth_http_service_tests},
         {"controller_listener_policy_tests", controller_listener_policy_tests},
         {"knowledge_vault_service_tests", knowledge_vault_service_tests},
         {"knowledge_store_tests", knowledge_store_tests},
         {"training_service_tests", training_service_tests},
         {"browsing_server_tests", browsing_server_tests},
-        {"hostd_controller_transport_support_tests", hostd_controller_transport_support_tests},
+        {"hostd_controller_transport_support_tests",
+         hostd_controller_transport_support_tests},
         {"host_registry_service_tests", host_registry_service_tests},
         {"hostd_http_service_tests", hostd_http_service_tests},
-        {"hostd_desired_state_apply_support_tests", hostd_desired_state_apply_support_tests},
+        {"hostd_desired_state_apply_support_tests",
+         hostd_desired_state_apply_support_tests},
         {"hostd_disk_runtime_support_tests", hostd_disk_runtime_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"hostd_training_runtime_command_support_tests", hostd_training_runtime_command_support_tests},
@@ -170,6 +201,7 @@ int main(int argc, char** argv) {
     bounded_http_socket_tests();
     knowledge_contract_tests();
     compose_renderer_tests();
+    execution_plan_tests();
     model_adapter_tests();
     desired_state_v2_projector_tests();
     assignment_repository_tests();
@@ -192,11 +224,13 @@ int main(int argc, char** argv) {
     interaction_context_compression_service_tests();
     interaction_continuation_payload_builder_tests();
     interaction_conversation_archive_service_tests();
+    interaction_conversation_service_tests();
     interaction_conversation_payload_builder_tests();
     interaction_conversation_record_builder_tests() ;
     interaction_http_support_tests();
     interaction_model_identity_builder_tests();
     interaction_plane_resolver_tests();
+    interaction_public_response_tests();
     interaction_replica_group_summary_builder_tests();
     interaction_request_contract_support_tests();
     interaction_request_payload_support_tests();
@@ -256,6 +290,8 @@ int main(int argc, char** argv) {
     hostd_disk_runtime_support_tests();
     worker_group_topology_tests();
     infer_readiness_policy_tests();
+    infer_prewarm_profile_tests();
+    controller_language_support_tests();
 
   } catch (const std::exception& e) {
     std::cerr << "THE TESTs IS FAILED" << std::endl;
