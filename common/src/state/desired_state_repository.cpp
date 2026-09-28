@@ -294,7 +294,7 @@ std::map<std::string, std::size_t> LoadPlaneInstances(
       db,
       "SELECT name, plane_name, node_name, role, image, command, private_disk_name, "
       "shared_disk_name, gpu_device, placement_mode, share_mode, gpu_fraction, priority, "
-      "preemptible, memory_cap_mb, private_disk_size_gb "
+      "preemptible, memory_cap_mb, memory_limit_mb, memory_swap_limit_mb, private_disk_size_gb "
       "FROM instances WHERE plane_name = ?1 ORDER BY name ASC;");
   statement.BindText(1, plane_name);
   while (statement.StepRow()) {
@@ -317,7 +317,9 @@ std::map<std::string, std::size_t> LoadPlaneInstances(
     instance.priority = sqlite3_column_int(statement.raw(), 12);
     instance.preemptible = sqlite3_column_int(statement.raw(), 13) != 0;
     instance.memory_cap_mb = ToOptionalColumnInt(statement.raw(), 14);
-    instance.private_disk_size_gb = sqlite3_column_int(statement.raw(), 15);
+    instance.memory_limit_mb = ToOptionalColumnInt(statement.raw(), 15);
+    instance.memory_swap_limit_mb = ToOptionalColumnInt(statement.raw(), 16);
+    instance.private_disk_size_gb = sqlite3_column_int(statement.raw(), 17);
     instance_indexes[instance.name] = state->instances.size();
     state->instances.push_back(std::move(instance));
   }
@@ -583,8 +585,8 @@ void DesiredStateRepository::ReplaceDesiredState(
           "INSERT INTO instances("
           "name, plane_name, node_name, role, state, image, command, private_disk_name, "
           "shared_disk_name, gpu_device, placement_mode, share_mode, gpu_fraction, priority, preemptible, "
-          "memory_cap_mb, private_disk_size_gb"
-          ") VALUES(?1, ?2, ?3, ?4, 'ready', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16);");
+          "memory_cap_mb, memory_limit_mb, memory_swap_limit_mb, private_disk_size_gb"
+          ") VALUES(?1, ?2, ?3, ?4, 'ready', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18);");
       statement.BindText(1, instance.name);
       statement.BindText(2, instance.plane_name);
       statement.BindText(3, instance.node_name);
@@ -600,7 +602,9 @@ void DesiredStateRepository::ReplaceDesiredState(
       statement.BindInt(13, instance.priority);
       statement.BindInt(14, instance.preemptible ? 1 : 0);
       statement.BindOptionalInt(15, instance.memory_cap_mb);
-      statement.BindInt(16, instance.private_disk_size_gb);
+      statement.BindOptionalInt(16, instance.memory_limit_mb);
+      statement.BindOptionalInt(17, instance.memory_swap_limit_mb);
+      statement.BindInt(18, instance.private_disk_size_gb);
       statement.StepDone();
 
       for (const auto& dependency : instance.depends_on) {

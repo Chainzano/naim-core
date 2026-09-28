@@ -145,7 +145,8 @@ int desired_state_v2_validator_tests() {
            {{"assignments",
              json::array({{{"node", "buildhost"}, {"gpu_device", "2"}},
                           {{"node", "buildhost"}, {"gpu_device", "3"}}})}}},
-          {"app", {{"enabled", false}}},
+          {"app", {{"enabled", true}, {"image", "example/app:dev"},
+                   {"memory_limit_mb", 65536}, {"memory_swap_limit_mb", 69632}}},
       };
       auto state = RenderValid(topology_state, "v2-repository-round-trip");
       const auto db_path =
@@ -165,6 +166,9 @@ int desired_state_v2_validator_tests() {
                "v2 repository round-trip: topology nodes should survive");
         Expect(projected.at("worker").at("assignments").size() == 2,
                "v2 repository round-trip: worker assignments should survive");
+        Expect(projected.at("app").at("memory_limit_mb") == 65536 &&
+                   projected.at("app").at("memory_swap_limit_mb") == 69632,
+               "v2 repository round-trip: app memory limits should survive SQLite storage");
       }
       std::filesystem::remove(db_path);
       std::cout << "ok: v2-repository-round-trip" << '\n';
@@ -1582,6 +1586,8 @@ int desired_state_v2_validator_tests() {
            {
                {"enabled", true},
                {"image", "example/app:dev"},
+               {"memory_limit_mb", 65536},
+               {"memory_swap_limit_mb", 69632},
                {"start", {{"type", "script"}, {"script_ref", "bundle://deploy/run.sh"}}},
            }},
       };
@@ -1590,6 +1596,21 @@ int desired_state_v2_validator_tests() {
              "llm-with-app: expected app + aggregator + leaf infer + worker + interaction");
       Expect(FindInstance(state, "app-llm-app").image == "example/app:dev",
              "llm-with-app: app image mismatch");
+      Expect(FindInstance(state, "app-llm-app").memory_limit_mb == 65536 &&
+                 FindInstance(state, "app-llm-app").memory_swap_limit_mb == 69632,
+             "llm-with-app: memory limits must render");
+      const auto projected = naim::DesiredStateV2Projector::Project(state);
+      Expect(projected.at("app").at("memory_limit_mb") == 65536 &&
+                 projected.at("app").at("memory_swap_limit_mb") == 69632,
+             "llm-with-app: memory limits must project");
+      const auto persisted = naim::DeserializeDesiredStateJson(
+          naim::SerializeDesiredStateJson(state));
+      Expect(FindInstance(persisted, "app-llm-app").memory_limit_mb == 65536 &&
+                 FindInstance(persisted, "app-llm-app").memory_swap_limit_mb == 69632,
+             "llm-with-app: memory limits must survive JSON persistence");
+      auto invalid = llm_with_app;
+      invalid["app"]["memory_swap_limit_mb"] = 65535;
+      ExpectInvalid(invalid, "llm-with-app-swap-below-ram");
       std::cout << "ok: llm-with-app" << '\n';
     }
 

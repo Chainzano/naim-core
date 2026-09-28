@@ -104,6 +104,8 @@ std::string InstanceSignature(const InstanceSpec& instance) {
          std::to_string(instance.gpu_fraction) + "|" + std::to_string(instance.priority) + "|" +
          std::to_string(instance.preemptible ? 1 : 0) + "|" +
          std::to_string(instance.memory_cap_mb.value_or(0)) + "|" +
+         std::to_string(instance.memory_limit_mb.value_or(0)) + "|" +
+         std::to_string(instance.memory_swap_limit_mb.value_or(0)) + "|" +
          PublishedPortsSignature(instance.published_ports) + "|" +
          AppModelMountsSignature(instance.app_model_mounts) + "|" +
          MapSignature(instance.environment) + "|" + MapSignature(instance.labels);

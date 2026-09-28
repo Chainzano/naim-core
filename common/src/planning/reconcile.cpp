@@ -104,6 +104,8 @@ std::string InstanceSignature(const InstanceSpec& instance) {
          ToString(instance.share_mode) + "|" + std::to_string(instance.priority) + "|" +
          std::to_string(instance.preemptible ? 1 : 0) + "|" +
          std::to_string(instance.memory_cap_mb.value_or(0)) + "|" +
+         std::to_string(instance.memory_limit_mb.value_or(0)) + "|" +
+         std::to_string(instance.memory_swap_limit_mb.value_or(0)) + "|" +
          std::to_string(instance.gpu_fraction) + "|" +
          std::to_string(instance.private_disk_size_gb) + "|" +
          PublishedPortsSignature(instance.published_ports) + "|" +

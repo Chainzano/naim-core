@@ -138,6 +138,8 @@ struct InstanceSpec {
   int priority = 100;
   bool preemptible = false;
   std::optional<int> memory_cap_mb;
+  std::optional<int> memory_limit_mb;
+  std::optional<int> memory_swap_limit_mb;
   int private_disk_size_gb = 0;
   std::vector<AppModelMountSpec> app_model_mounts;
 };
@@ -492,6 +494,8 @@ struct ComposeService {
   std::optional<std::string> gpu_device;
   std::vector<std::string> gpu_devices;
   std::optional<std::string> shm_size;
+  std::optional<int> memory_limit_mb;
+  std::optional<int> memory_swap_limit_mb;
   std::string healthcheck;
   int healthcheck_interval_sec = 15;
   int healthcheck_timeout_sec = 5;

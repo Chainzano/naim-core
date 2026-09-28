@@ -1166,6 +1166,12 @@ void DesiredStateV2Renderer::RenderAppInstance() {
     app.plane_name = state_.plane_name;
     app.node_name = ResolveAppNodeName(app_entry);
     app.image = app_entry.value("image", std::string{});
+    if (app_entry.contains("memory_limit_mb")) {
+      app.memory_limit_mb = app_entry.at("memory_limit_mb").get<int>();
+    }
+    if (app_entry.contains("memory_swap_limit_mb")) {
+      app.memory_swap_limit_mb = app_entry.at("memory_swap_limit_mb").get<int>();
+    }
     if (app_entry.contains("start") && app_entry.at("start").is_object()) {
       const auto& start = app_entry.at("start");
       const auto start_type = start.value("type", std::string("command"));

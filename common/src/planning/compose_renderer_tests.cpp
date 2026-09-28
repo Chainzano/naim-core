@@ -65,6 +65,8 @@ int compose_renderer_tests() {
   service.name = "worker-a";
   service.image = "example/worker:dev";
   service.command = "/runtime/bin/naim-workerd";
+  service.memory_limit_mb = 65536;
+  service.memory_swap_limit_mb = 69632;
   service.use_nvidia_runtime = true;
   service.gpu_devices = {"0", "2", "3", "0"};
   service.network_aliases = {"worker-short", "worker-a"};
@@ -78,6 +80,9 @@ int compose_renderer_tests() {
   plan.services.push_back(std::move(service));
 
   const std::string yaml = naim::RenderComposeYaml(plan);
+  Expect(yaml.find("mem_limit: 65536m") != std::string::npos &&
+             yaml.find("memswap_limit: 69632m") != std::string::npos,
+         "compose renderer should set RAM and combined RAM plus swap limits");
   Expect(
     yaml.find("device_ids: [\"0\", \"2\", \"3\"]") != std::string::npos,
     "compose renderer should deduplicate repeated gpu device ids");

@@ -618,6 +618,12 @@ void DesiredStateV2Projector::ProjectApp() {
         {"enabled", true},
         {"image", instance.image},
     };
+    if (instance.memory_limit_mb.has_value()) {
+      app["memory_limit_mb"] = *instance.memory_limit_mb;
+    }
+    if (instance.memory_swap_limit_mb.has_value()) {
+      app["memory_swap_limit_mb"] = *instance.memory_swap_limit_mb;
+    }
     if (multi_app || !primary) {
       app["name"] = instance.environment.contains("NAIM_APP_NAME")
                         ? instance.environment.at("NAIM_APP_NAME")
