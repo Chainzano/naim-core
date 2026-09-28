@@ -235,6 +235,8 @@ ComposeService BuildComposeService(
   service.name = instance.name;
   service.image = instance.image;
   service.command = instance.command;
+  service.memory_limit_mb = instance.memory_limit_mb;
+  service.memory_swap_limit_mb = instance.memory_swap_limit_mb;
   service.extra_hosts = DefaultComposeExtraHosts();
   const bool use_llama_rpc = UsesLlamaRpcRuntime(state);
   const bool use_vllm = UsesVllmRuntime(state);

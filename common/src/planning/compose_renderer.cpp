@@ -243,6 +243,12 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
     out << "    image: " << service.image << "\n";
     RenderCommand(out, "    ", service.command);
     out << "    restart: unless-stopped\n";
+    if (service.memory_limit_mb.has_value()) {
+      out << "    mem_limit: " << *service.memory_limit_mb << "m\n";
+    }
+    if (service.memory_swap_limit_mb.has_value()) {
+      out << "    memswap_limit: " << *service.memory_swap_limit_mb << "m\n";
+    }
     out << RenderContainerLoggingYaml(
       ResolveContainerLoggingConfig(service.environment), "    ");
 

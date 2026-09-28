@@ -587,6 +587,8 @@ CREATE TABLE IF NOT EXISTS instances (
     priority INTEGER NOT NULL DEFAULT 100,
     preemptible INTEGER NOT NULL DEFAULT 0,
     memory_cap_mb INTEGER,
+    memory_limit_mb INTEGER,
+    memory_swap_limit_mb INTEGER,
     private_disk_size_gb INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (plane_name) REFERENCES planes(name) ON DELETE CASCADE,

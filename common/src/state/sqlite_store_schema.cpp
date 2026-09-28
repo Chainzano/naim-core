@@ -465,6 +465,8 @@ void InitializeSchema(
   EnsureColumn(db, "instances", "priority", "priority INTEGER NOT NULL DEFAULT 100");
   EnsureColumn(db, "instances", "preemptible", "preemptible INTEGER NOT NULL DEFAULT 0");
   EnsureColumn(db, "instances", "memory_cap_mb", "memory_cap_mb INTEGER");
+  EnsureColumn(db, "instances", "memory_limit_mb", "memory_limit_mb INTEGER");
+  EnsureColumn(db, "instances", "memory_swap_limit_mb", "memory_swap_limit_mb INTEGER");
   EnsureColumn(
       db,
       "host_observations",

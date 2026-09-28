@@ -146,6 +146,7 @@ int main(int argc, char** argv) {
   try {
     const ScopedTestTemporaryRoot temporary_root;
     const std::map<std::string, int (*)()> named_tests = {
+        {"compose_renderer_tests", compose_renderer_tests},
         {"desired_state_v2_validator_tests", desired_state_v2_validator_tests},
         {"desired_state_v2_projector_tests", desired_state_v2_projector_tests},
         {"interaction_stream_http_request_preparation_service_tests",

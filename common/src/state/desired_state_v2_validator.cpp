@@ -1524,6 +1524,22 @@ void DesiredStateV2Validator::ValidateSingleAppSpec(
     throw std::runtime_error(std::string("desired-state v2 enabled ") + field_name + " requires image");
   }
   ValidateStartBlock(app, "app");
+  for (const char* key : {"memory_limit_mb", "memory_swap_limit_mb"}) {
+    if (app.contains(key) &&
+        (!app.at(key).is_number_integer() || app.at(key).get<int>() <= 0)) {
+      throw std::runtime_error(std::string("desired-state v2 ") + field_name + "." + key +
+                               " must be a positive integer");
+    }
+  }
+  if (app.contains("memory_swap_limit_mb") && !app.contains("memory_limit_mb")) {
+    throw std::runtime_error(std::string("desired-state v2 ") + field_name +
+                             ".memory_swap_limit_mb requires memory_limit_mb");
+  }
+  if (app.contains("memory_swap_limit_mb") && app.at("memory_swap_limit_mb").get<int>() <
+                                                   app.at("memory_limit_mb").get<int>()) {
+    throw std::runtime_error(std::string("desired-state v2 ") + field_name +
+                             ".memory_swap_limit_mb must be at least memory_limit_mb");
+  }
   if (app.contains("volumes")) {
     if (!app.at("volumes").is_array()) {
       throw std::runtime_error(std::string("desired-state v2 ") + field_name + ".volumes must be an array");

@@ -201,6 +201,12 @@ json StateJsonRuntimeCodecs::ToJson(const InstanceSpec& instance) {
   if (instance.memory_cap_mb.has_value()) {
     result["memory_cap_mb"] = *instance.memory_cap_mb;
   }
+  if (instance.memory_limit_mb.has_value()) {
+    result["memory_limit_mb"] = *instance.memory_limit_mb;
+  }
+  if (instance.memory_swap_limit_mb.has_value()) {
+    result["memory_swap_limit_mb"] = *instance.memory_swap_limit_mb;
+  }
   for (const auto& port : instance.published_ports) {
     result["published_ports"].push_back(ToJson(port));
   }
@@ -375,6 +381,12 @@ InstanceSpec StateJsonRuntimeCodecs::InstanceSpecFromJson(
   instance.preemptible = value.value("preemptible", false);
   if (value.contains("memory_cap_mb") && !value.at("memory_cap_mb").is_null()) {
     instance.memory_cap_mb = value.at("memory_cap_mb").get<int>();
+  }
+  if (value.contains("memory_limit_mb") && !value.at("memory_limit_mb").is_null()) {
+    instance.memory_limit_mb = value.at("memory_limit_mb").get<int>();
+  }
+  if (value.contains("memory_swap_limit_mb") && !value.at("memory_swap_limit_mb").is_null()) {
+    instance.memory_swap_limit_mb = value.at("memory_swap_limit_mb").get<int>();
   }
   instance.private_disk_size_gb = value.value("private_disk_size_gb", 0);
   if (value.contains("app_model_mounts") && value.at("app_model_mounts").is_array()) {
