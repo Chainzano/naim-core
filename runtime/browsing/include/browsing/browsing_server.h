@@ -79,6 +79,7 @@ struct BrowsingRuntimeConfig {
   std::filesystem::path status_path = "/naim/private/webgateway-runtime-status.json";
   std::filesystem::path state_root = "/naim/private/sessions";
   std::filesystem::path ready_path = "/tmp/naim-ready";
+  std::filesystem::path search_helper_path = "/runtime/browsing/tools/search_ddgs.py";
   std::size_t audit_log_max_bytes = 32U * 1024U * 1024U;
   std::size_t audit_log_archive_count = 8;
   int audit_log_compression_level = 9;
@@ -191,7 +192,8 @@ class BrowsingServer final {
   std::optional<FetchResult> FetchUrl(
       const std::string& url,
       std::string* error_code,
-      std::string* error_message) const;
+      std::string* error_message,
+      bool force_rendered = false) const;
 
   BrowsingRuntimeConfig config_;
   std::atomic<bool> stop_requested_{false};

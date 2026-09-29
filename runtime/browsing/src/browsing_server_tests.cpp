@@ -333,6 +333,51 @@ void TestFreeSearchRecoveryAndCache() {
   std::cout << "ok: free-search-recovery-cache-and-provider-status\n";
 }
 
+void TestDdgsSearchKeepsSafeRelevantResults() {
+  TempDir temp_dir;
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp_dir.path();
+  config.status_path = temp_dir.path() / "status.json";
+  config.ready_path = temp_dir.path() / "ready";
+  config.search_helper_path = temp_dir.path() / "search_ddgs.py";
+  std::ofstream(config.search_helper_path) << "# test helper\n";
+  config.policy.rendered_browser_enabled = false;
+  naim::browsing::BrowsingServer server(config);
+  int ddgs_calls = 0;
+  bool site_fallback_checked = false;
+  server.search_transport_ = [&](const naim::browsing::CommandRequest& request) {
+    if (request.args.size() > 5 && request.args[5] == config.search_helper_path.string()) {
+      ++ddgs_calls;
+      site_fallback_checked = request.args.back() == "RFC 9110 HTTP semantics site:rfc-editor.org";
+      return naim::browsing::CommandResult{0, nlohmann::json{
+          {"results", nlohmann::json::array({
+              {{"url", "https://www.rfc-editor.org/rfc/rfc9110.html"},
+               {"title", "RFC 9110 HTTP Semantics"},
+               {"snippet", "RFC 9110 defines HTTP semantics and status codes."}},
+              {{"url", "http://127.0.0.1/private"},
+               {"title", "RFC 9110 HTTP Semantics"}, {"snippet", "unsafe"}},
+              {{"url", "https://unrelated.example/rfc9110"},
+               {"title", "RFC 9110 HTTP Semantics"}, {"snippet", "wrong domain"}}
+          })}}.dump()};
+    }
+    return naim::browsing::CommandResult{28, ""};
+  };
+  const nlohmann::json request{{"query", "RFC 9110 HTTP semantics"},
+                               {"domains", nlohmann::json::array({"rfc-editor.org"})},
+                               {"limit", 1}};
+  const auto first = server.HandleSearchPayload(request);
+  Expect(first.at("results").size() == 1 &&
+             first.at("results").at(0).at("backend") == "ddgs",
+         "DDGS must keep only safe results on the requested domain");
+  server.HandleSearchPayload(request);
+  Expect(ddgs_calls == 1, "a positive DDGS search should use the cache");
+  auto fresh_request = request;
+  fresh_request["no_cache"] = true;
+  server.HandleSearchPayload(fresh_request);
+  Expect(ddgs_calls == 2, "a fresh DDGS search should bypass the cache");
+  Expect(site_fallback_checked, "DDGS fallback should put site after query terms");
+}
+
 void TestSearchRelevanceFiltering() {
   naim::browsing::BrowsingPolicy policy;
   const std::string rss_xml =
@@ -575,6 +620,24 @@ void TestFetchSanitizationHandlesLargeActiveBlocks() {
       fetched.visible_text.find(std::string(16, 'a')) == std::string::npos &&
           fetched.visible_text.find(std::string(16, 'b')) == std::string::npos,
       "large fetch should remove active style and script blocks");
+}
+
+void TestFetchSanitizationFocusesRequestedSection() {
+  naim::browsing::BrowsingPolicy policy;
+  const std::string html =
+      R"(<html><head><title>RFC 9110</title></head><body><p>Introduction.</p>)"
+      R"(<script><h2 id="section-15.3">False section</h2></script>)"
+      R"(<h2 id="section-15.3">15.3. Status Code 200 OK</h2><p>The request has succeeded.</p></body></html>)";
+  const auto fetched = naim::browsing::BrowsingServer::SanitizeFetchedDocument(
+      "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.3",
+      "https://www.rfc-editor.org/rfc/rfc9110.html",
+      "text/html", html, policy);
+  Expect(fetched.visible_text.starts_with("15.3. Status Code 200 OK") &&
+             fetched.visible_text.find("The request has succeeded") != std::string::npos &&
+             fetched.visible_text.find("False section") == std::string::npos,
+         "fetch must start at the requested visible section");
+  Expect(fetched.final_url.ends_with("#section-15.3"),
+         "section URL must remain attached to the fetched evidence");
 }
 
 void TestFetchSanitizationKeepsTruncatedUtf8Valid() {
@@ -1081,6 +1144,7 @@ void TestWebGatewayReviewRemovesUnverifiedStructuredSources() {
 int browsing_server_tests() {
   TestLargeSearchHtmlDoesNotExhaustStack();
   TestFreeSearchRecoveryAndCache();
+  TestDdgsSearchKeepsSafeRelevantResults();
   TestPolicyParsing();
   TestSafeUrlValidation();
   TestSearchParsing();
@@ -1096,6 +1160,7 @@ int browsing_server_tests() {
   TestRenderedSearchRelevanceFiltering();
   TestFetchSanitization();
   TestFetchSanitizationHandlesLargeActiveBlocks();
+  TestFetchSanitizationFocusesRequestedSection();
   TestFetchSanitizationKeepsTruncatedUtf8Valid();
   TestSessionCleanupAndAuditLog();
   TestAuditLogRotationIsCompressedAndBounded();

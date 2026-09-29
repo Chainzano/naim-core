@@ -464,6 +464,27 @@ std::string RemoveActiveHtmlBlocks(const std::string& html) {
   return output;
 }
 
+std::optional<std::string> SafeFragmentId(const std::string& url) {
+  const auto marker = url.find('#');
+  if (marker == std::string::npos || marker + 1 == url.size()) return std::nullopt;
+  const auto id = url.substr(marker + 1);
+  if (id.size() > 120 || !std::all_of(id.begin(), id.end(), [](unsigned char ch) {
+        return std::isalnum(ch) != 0 || ch == '-' || ch == '_' || ch == '.' || ch == ':';
+      })) return std::nullopt;
+  return id;
+}
+
+std::optional<std::string> HtmlAtFragment(
+    const std::string& safe_html, const std::string& id, std::size_t max_bytes) {
+  auto marker = safe_html.find("id=\"" + id + "\"");
+  if (marker == std::string::npos) marker = safe_html.find("id='" + id + "'");
+  if (marker == std::string::npos) marker = safe_html.find("name=\"" + id + "\"");
+  if (marker == std::string::npos) return std::nullopt;
+  const auto tag_start = safe_html.rfind('<', marker);
+  const auto start = tag_start == std::string::npos ? marker : tag_start;
+  return safe_html.substr(start, std::min(safe_html.size() - start, max_bytes * 4));
+}
+
 std::string TruncateText(const std::string& value, std::size_t limit);
 bool ContainsAnySubstring(
     const std::string& haystack,
@@ -2556,7 +2577,17 @@ FetchResult BrowsingServer::SanitizeFetchedDocument(
   if (LowercaseCopy(content_type).find("text/plain") != std::string::npos) {
     visible_text = NormalizeWhitespace(body);
   } else if (LowercaseCopy(content_type).find("text/html") != std::string::npos) {
-    visible_text = StripActiveHtml(body);
+    if (const auto fragment = SafeFragmentId(requested_url)) {
+      const auto focused = HtmlAtFragment(RemoveActiveHtmlBlocks(body), *fragment,
+                                         static_cast<std::size_t>(policy.max_fetch_bytes));
+      if (!focused.has_value()) {
+        throw ApiError(404, "fragment_not_found", "requested HTML section was not found");
+      }
+      visible_text = StripActiveHtml(*focused);
+      if (result.final_url.find('#') == std::string::npos) result.final_url += "#" + *fragment;
+    } else {
+      visible_text = StripActiveHtml(body);
+    }
   } else {
     throw ApiError(
         415,
@@ -3038,7 +3069,8 @@ nlohmann::json BrowsingServer::HandleWebGatewayResolvePayload(const nlohmann::js
     refusal = std::nullopt;
   }
 
-  std::set<std::string> fetched_urls;
+  std::set<std::string> seen_urls;
+  std::vector<std::string> fetch_urls;
   std::vector<SearchCandidate> search_candidates;
   if (decision.search_required) {
     nlohmann::json search_payload{
@@ -3069,15 +3101,19 @@ nlohmann::json BrowsingServer::HandleWebGatewayResolvePayload(const nlohmann::js
       if (results.is_array()) {
         for (const auto& item : results) {
           const std::string url = ReadJsonStringOrDefault(item, "url");
-          if (url.empty() || fetched_urls.count(url) > 0) {
+          if (url.empty() || !seen_urls.insert(url).second) {
             continue;
           }
-          fetched_urls.insert(url);
           search_candidates.push_back(SearchCandidate{
               url,
               ReadJsonStringOrDefault(item, "title"),
               ReadJsonStringOrDefault(item, "snippet"),
           });
+          const auto lowered_url = LowercaseCopy(url);
+          if (LowercaseCopy(decision.search_query).find("pdf") != std::string::npos ||
+              lowered_url.find(".pdf") == std::string::npos) {
+            fetch_urls.push_back(url);
+          }
           if (search_candidates.size() >= 5) {
             break;
           }
@@ -3091,16 +3127,19 @@ nlohmann::json BrowsingServer::HandleWebGatewayResolvePayload(const nlohmann::js
 
   if (decision.direct_fetch) {
     for (const auto& url : decision.urls) {
-      fetched_urls.insert(url);
-      if (fetched_urls.size() >= 2) {
+      if (seen_urls.insert(url).second) fetch_urls.push_back(url);
+      if (fetch_urls.size() >= 2) {
         break;
       }
     }
   }
 
+  const auto lowered_request = LowercaseCopy(decision.latest_user_message + " " + decision.search_query);
+  const int max_sources = decision.direct_fetch ||
+      ContainsAnySubstring(lowered_request, {"compare", "versus", "сравн", "нескольк"}) ? 2 : 1;
   int fetched_source_count = 0;
-  for (const auto& url : fetched_urls) {
-    if (fetched_source_count >= 2) {
+  for (const auto& url : fetch_urls) {
+    if (fetched_source_count >= max_sources) {
       break;
     }
     try {
@@ -3289,6 +3328,7 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
   }
   const int requested_limit = payload.value("limit", config_.policy.max_search_results);
   const int limit = std::max(1, std::min(config_.policy.max_search_results, requested_limit));
+  const bool no_cache = payload.value("no_cache", false);
   const auto requested_domains = ExpandDiscoveryDomains(RequestedDomainsFromPayload(payload));
   const std::string effective_query = ComposeSearchQuery(query, requested_domains);
   const bool rendered_browser_ready =
@@ -3307,9 +3347,11 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
       } else
         ++it;
     }
-    if (const auto cached = search_cache_.find(cache_key);
-        cached != search_cache_.end())
-      return cached->second.response;
+    if (!no_cache) {
+      if (const auto cached = search_cache_.find(cache_key);
+          cached != search_cache_.end())
+        return cached->second.response;
+    }
   }
   struct Provider {
     std::string name, url;
@@ -3380,25 +3422,65 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
        parser(ParseYahooHtmlResults), true}};
   std::vector<SearchResult> results;
   std::set<std::string> urls;
-  bool rendered_discovery_used = false;
-  auto accept = [&](std::vector<SearchResult> candidates, bool rendered) {
-    const auto before = results.size();
+  auto accept = [&](std::vector<SearchResult> candidates, bool rendered,
+                    const std::string& backend = "broker_search") {
     for (auto &result : candidates) {
       if (results.size() >= static_cast<std::size_t>(limit))
         break;
       if (!urls.insert(result.url).second)
         continue;
       result.rendered = rendered;
-      result.backend = rendered ? "browser_render" : "broker_search";
+      result.backend = rendered ? "browser_render" : backend;
       results.push_back(std::move(result));
     }
-    rendered_discovery_used =
-        rendered_discovery_used || (rendered && results.size() > before);
   };
   const auto available = [&](const std::string &name) {
     std::lock_guard lock(search_mutex_);
     return search_providers_[name].retry_at <= SearchClock::now();
   };
+  std::error_code helper_error;
+  if (std::filesystem::is_regular_file(config_.search_helper_path, helper_error)) {
+    const auto command = search_transport_(CommandRequest{
+        .args = {"/usr/bin/timeout", "-k", "1s", "9s",
+                 "/runtime/webgateway-venv/bin/python3",
+                 config_.search_helper_path.string(), effective_query,
+                 "20",
+                 requested_domains.size() == 1 ? requested_domains.front() : std::string{},
+                 requested_domains.size() == 1 ? query + " site:" + requested_domains.front() : effective_query},
+        .environment = {},
+        .working_directory = std::nullopt,
+        .clear_environment = false,
+        .merge_stderr_into_stdout = false});
+    std::vector<SearchResult> candidates;
+    const auto data = nlohmann::json::parse(command.output, nullptr, false);
+    if (command.exit_code == 0 && data.is_object() &&
+        data.value("results", nlohmann::json::array()).is_array()) {
+      int index = 0;
+      for (const auto& row : data.at("results")) {
+        if (!row.is_object()) continue;
+        const std::string url = row.value("url", std::string{});
+        std::string host;
+        std::string reason;
+        if (!IsSafeBrowsingUrl(url, config_.policy, &reason, &host) ||
+            !DomainAllowed(host, config_.policy, requested_domains)) continue;
+        SearchResult item;
+        item.url = url;
+        item.domain = host;
+        item.title = TruncateText(TrimCopy(row.value("title", std::string{})), 300);
+        item.snippet = TruncateText(TrimCopy(row.value("snippet", std::string{})), 1200);
+        item.score = std::max(0.0, 1.0 - static_cast<double>(index++) * 0.05);
+        if (!item.title.empty()) candidates.push_back(std::move(item));
+      }
+      ReRankSearchResultsByQuery(query, limit, &candidates);
+    }
+    {
+      std::lock_guard lock(search_mutex_);
+      auto& state = search_providers_["ddgs"];
+      state.outcome = command.exit_code != 0 ? "transport_error" :
+          candidates.empty() ? "no_relevant_results" : "ready";
+    }
+    accept(std::move(candidates), false, "ddgs");
+  }
   for (const auto &provider : providers) {
     if (!SearchResultsLookThin(results, limit) ||
         SearchClock::now() >= deadline)
@@ -3516,7 +3598,7 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
                      {"kind", "search"},
                      {"query", query},
                      {"requested_domains", requested_domains},
-                     {"backend", rendered_discovery_used ? "browser_render" : "broker_search"},
+                     {"backend", results.empty() ? "none" : results.front().backend},
                      {"result_count", results.size()}});
 
   nlohmann::json items = nlohmann::json::array();
@@ -3535,7 +3617,7 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
   }
   nlohmann::json response = {
       {"query", query},
-      {"backend", rendered_discovery_used ? "browser_render" : "broker_search"},
+      {"backend", results.empty() ? "none" : results.front().backend},
       {"status", results.empty() ? "unavailable" : "ready"},
       {"reason", results.empty() ? "no_verified_search_results"
                                  : "relevant_results_found"},
@@ -3547,7 +3629,7 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
       search_verified_at_ = SearchClock::now();
     const auto bytes = response.dump().size() + cache_key.size();
     constexpr std::size_t maximum_bytes = 2 * 1024 * 1024;
-    if (bytes <= maximum_bytes) {
+    if (!no_cache && bytes <= maximum_bytes) {
       while (!search_cache_.empty() &&
              (search_cache_.size() >= 128 ||
               search_cache_bytes_ + bytes > maximum_bytes)) {
@@ -3575,7 +3657,8 @@ nlohmann::json BrowsingServer::HandleFetchPayload(const nlohmann::json& payload)
   }
   std::string error_code;
   std::string error_message;
-  const auto fetched = FetchUrl(url, &error_code, &error_message);
+  const auto fetched = FetchUrl(url, &error_code, &error_message,
+                                payload.value("rendered", false));
   if (!fetched.has_value()) {
     throw ApiError(502, error_code.empty() ? "fetch_failed" : error_code, error_message);
   }
@@ -4080,7 +4163,9 @@ std::optional<FetchResult> BrowsingServer::FetchUrlViaBroker(
   const auto header_path = temp_root / "headers.txt";
   const auto body_path = temp_root / "body.txt";
 
-  const int max_download_bytes = std::max(1048576, config_.policy.max_fetch_bytes * 16);
+  const auto max_download_bytes = std::clamp<std::int64_t>(
+      static_cast<std::int64_t>(config_.policy.max_fetch_bytes) * 16,
+      4LL * 1048576, 32LL * 1048576);
 
   std::optional<FetchResult> result;
   try {
@@ -4166,7 +4251,8 @@ std::optional<FetchResult> BrowsingServer::FetchUrlViaBroker(
 std::optional<FetchResult> BrowsingServer::FetchUrl(
     const std::string& url,
     std::string* error_code,
-    std::string* error_message) const {
+    std::string* error_message,
+    bool force_rendered) const {
   std::string host;
   std::string reason;
   if (!IsSafeBrowsingUrl(url, config_.policy, &reason, &host)) {
@@ -4181,7 +4267,12 @@ std::optional<FetchResult> BrowsingServer::FetchUrl(
 
   const bool rendered_backend_ready =
       config_.policy.rendered_browser_enabled && cef_backend_ != nullptr && cef_backend_->IsAvailable();
-  const bool prefer_rendered = rendered_backend_ready && IsJsHeavyDomain(host);
+  if (force_rendered && !rendered_backend_ready) {
+    if (error_code != nullptr) *error_code = "rendered_browser_unavailable";
+    if (error_message != nullptr) *error_message = "rendered browser is unavailable";
+    return std::nullopt;
+  }
+  const bool prefer_rendered = rendered_backend_ready && (force_rendered || IsJsHeavyDomain(host));
 
   if (prefer_rendered) {
     std::string rendered_error;
@@ -4195,6 +4286,10 @@ std::optional<FetchResult> BrowsingServer::FetchUrl(
     }
     if (error_message != nullptr && !rendered_error.empty()) {
       *error_message = rendered_error;
+    }
+    if (force_rendered) {
+      if (error_code != nullptr) *error_code = "rendered_fetch_failed";
+      return std::nullopt;
     }
   }
 
