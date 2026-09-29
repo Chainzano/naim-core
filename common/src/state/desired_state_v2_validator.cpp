@@ -996,6 +996,23 @@ void DesiredStateV2Validator::ValidateRuntime() const {
           "desired-state v2 runtime.enable_prefix_caching is currently supported only for vLLM");
     }
   }
+  if (runtime.contains("prefix_match_unit")) {
+    const auto& unit = runtime.at("prefix_match_unit");
+    if (!unit.is_number_integer() || unit.get<long long>() < 0 ||
+        unit.get<long long>() > 65536) {
+      throw std::runtime_error("desired-state v2 runtime.prefix_match_unit "
+                               "must be an integer in [0, 65536]");
+    }
+    if (engine != "vllm") {
+      throw std::runtime_error("desired-state v2 runtime.prefix_match_unit is "
+                               "supported only for vLLM");
+    }
+    if (unit.get<long long>() > 0 &&
+        !runtime.value("enable_prefix_caching", true)) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.prefix_match_unit requires prefix caching");
+    }
+  }
   if (runtime.contains("speculative_config")) {
     const auto& speculative = runtime.at("speculative_config");
     if (!speculative.is_object()) {

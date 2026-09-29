@@ -380,6 +380,7 @@ std::string RenderInferRuntimeConfigJsonForInstance(
            {"kv_cache_dtype", state.inference.kv_cache_dtype},
            {"calculate_kv_scales", state.inference.calculate_kv_scales},
            {"enable_prefix_caching", state.inference.enable_prefix_caching},
+           {"prefix_match_unit", state.inference.prefix_match_unit},
            {"speculative_config", state.inference.speculative_config_json.empty()
                 ? nlohmann::json::object()
                 : nlohmann::json::parse(state.inference.speculative_config_json)},

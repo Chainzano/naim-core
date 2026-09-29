@@ -153,6 +153,7 @@ const FIELD_INFO = {
   vllmEnableAutoToolChoice: "Enable vLLM automatic tool selection. Requires a tool-call parser.",
   vllmLanguageModelOnly: "Start multimodal-capable models in language-model-only mode for text-first deployments.",
   vllmPrefixCachingEnabled: "Reuse matching prompt prefixes. Disable this when a hybrid or Mamba model uses MTP and its aligned cache block exceeds the scheduler token limit.",
+  vllmPrefixMatchUnit: "0 uses the vLLM default. A smaller value can reuse shorter shared prompts. The value must divide the model cache block size.",
   vllmTunedConfigEnabled: "Enable a plane-managed vLLM MoE tuned config folder. Use this for hardware-specific fused-MoE JSON configs generated on the target GPU.",
   vllmTunedConfigFolder: "Folder mounted into the vLLM runtime as VLLM_TUNED_CONFIG_FOLDER. The tuner writes device-specific JSON files here.",
   vllmMtpEnabled: "Use the model multi-token prediction layer for verified speculative decoding. Enable this only when the model contains MTP weights.",
@@ -660,6 +661,7 @@ function applyLtCypherPresetToForm(form, modelLibraryItems, hostdHosts = []) {
     vllmEnableAutoToolChoice: false,
     vllmLanguageModelOnly: false,
     vllmPrefixCachingEnabled: true,
+    vllmPrefixMatchUnit: 0,
     workers: 1,
     inferReplicas: 1,
     maxModelLen: 8192,
@@ -952,6 +954,7 @@ export function buildNewPlaneFormState() {
     vllmEnableAutoToolChoice: false,
     vllmLanguageModelOnly: false,
     vllmPrefixCachingEnabled: true,
+    vllmPrefixMatchUnit: 0,
     vllmTunedConfigEnabled: false,
     vllmTunedConfigFolder: "",
     vllmMtpEnabled: false,
@@ -1250,6 +1253,7 @@ export function buildPlaneFormStateFromDesiredStateV2(value) {
     vllmEnableAutoToolChoice: Boolean(runtime.enable_auto_tool_choice),
     vllmLanguageModelOnly: Boolean(runtime.language_model_only),
     vllmPrefixCachingEnabled: runtime.enable_prefix_caching ?? true,
+    vllmPrefixMatchUnit: Number(runtime.prefix_match_unit ?? defaults.vllmPrefixMatchUnit),
     vllmTunedConfigEnabled: Boolean(runtime.vllm_tuned_config_folder),
     vllmTunedConfigFolder: runtime.vllm_tuned_config_folder || "",
     vllmMtpEnabled: runtime.speculative_config?.method === "mtp",
@@ -1494,6 +1498,9 @@ export function buildDesiredStateV2FromForm(form) {
       desiredState.runtime.enable_prefix_caching = Boolean(
         form.vllmPrefixCachingEnabled,
       );
+      if (form.vllmPrefixCachingEnabled && Number(form.vllmPrefixMatchUnit) > 0) {
+        desiredState.runtime.prefix_match_unit = Number(form.vllmPrefixMatchUnit);
+      }
       if (
         form.vllmTunedConfigEnabled &&
         String(form.vllmTunedConfigFolder || "").trim()
@@ -2174,6 +2181,12 @@ export function validatePlaneV2Form(form) {
     ) {
       errors.push("vLLM MTP token count must be at least 1.");
     }
+    if (form?.runtimeEngine === "vllm" && form?.vllmPrefixCachingEnabled) {
+      const unit = Number(form?.vllmPrefixMatchUnit);
+      if (!Number.isInteger(unit) || unit < 0 || unit > 65536) {
+        errors.push("vLLM prefix match unit must be a whole number from 0 to 65536.");
+      }
+    }
     if (
       form?.runtimeEngine === "vllm" &&
       !form?.vllmTunedConfigEnabled &&
@@ -2362,11 +2375,11 @@ function AdvancedSection({ title, description, defaultOpen = false, children }) 
   );
 }
 
-function FieldHint({ message, severity = "error" }) {
+function FieldHint({ message, severity = "error", id }) {
   if (!message) {
     return null;
   }
-  return <div className={`field-hint is-${severity}`}>{message}</div>;
+  return <div id={id} className={`field-hint is-${severity}`}>{message}</div>;
 }
 
 function InfoLabel({ children, info, htmlFor, className = "field-label-title" }) {
@@ -2795,6 +2808,10 @@ export function PlaneV2FormBuilder({
   function inputClassName(invalid) {
     return invalid ? "text-input is-invalid" : "text-input";
   }
+
+  const prefixMatchUnitError = fieldError(
+    "vLLM prefix match unit must be a whole number",
+  );
 
   function bindText(key) {
     return (event) =>
@@ -4646,6 +4663,27 @@ export function PlaneV2FormBuilder({
                   <InfoLabel info={FIELD_INFO.vllmPrefixCachingEnabled} className="field-label-inline">
                     Prefix caching
                   </InfoLabel>
+                </label>
+                <label className="field-label">
+                  <InfoLabel info={FIELD_INFO.vllmPrefixMatchUnit}>Prefix match unit</InfoLabel>
+                  <input
+                    className={inputClassName(Boolean(prefixMatchUnitError))}
+                    type="number"
+                    min="0"
+                    max="65536"
+                    step="1"
+                    value={form.vllmPrefixMatchUnit}
+                    onChange={bindNumber("vllmPrefixMatchUnit")}
+                    disabled={!form.vllmPrefixCachingEnabled}
+                    aria-invalid={Boolean(prefixMatchUnitError)}
+                    aria-describedby={
+                      prefixMatchUnitError ? "vllm-prefix-match-unit-error" : undefined
+                    }
+                  />
+                  <FieldHint
+                    id="vllm-prefix-match-unit-error"
+                    message={prefixMatchUnitError}
+                  />
                 </label>
                 <label className="field-label plane-checkbox">
                   <input

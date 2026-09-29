@@ -51,6 +51,9 @@ void ExpectRoundTrip(const json& source, const std::string& name) {
   Expect(rerendered.inference.enable_prefix_caching ==
              rendered.inference.enable_prefix_caching,
          name + ": enable_prefix_caching mismatch");
+  Expect(rerendered.inference.prefix_match_unit ==
+             rendered.inference.prefix_match_unit,
+         name + ": prefix_match_unit mismatch");
   Expect(rerendered.inference.max_num_batched_tokens ==
              rendered.inference.max_num_batched_tokens,
          name + ": max_num_batched_tokens mismatch");
@@ -385,6 +388,27 @@ int desired_state_v2_projector_tests() {
             {"app", {{"enabled", false}}},
         },
         "vllm-prefix-cache-disabled");
+
+    ExpectRoundTrip(
+        json{
+            {"version", 2},
+            {"plane_name", "vllm-prefix-match-unit"},
+            {"plane_mode", "llm"},
+            {"model",
+             {
+                 {"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+                 {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+                 {"served_model_name", "qwen-vllm"},
+             }},
+            {"runtime",
+             {{"engine", "vllm"},
+              {"distributed_backend", "mp"},
+              {"workers", 1},
+              {"enable_prefix_caching", true},
+              {"prefix_match_unit", 16}}},
+            {"app", {{"enabled", false}}},
+        },
+        "vllm-prefix-match-unit");
 
     ExpectRoundTrip(
         json{

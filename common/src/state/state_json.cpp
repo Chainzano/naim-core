@@ -288,6 +288,7 @@ json DesiredStateToJson(const DesiredState& state) {
            {"kv_cache_dtype", state.inference.kv_cache_dtype},
            {"calculate_kv_scales", state.inference.calculate_kv_scales},
            {"enable_prefix_caching", state.inference.enable_prefix_caching},
+           {"prefix_match_unit", state.inference.prefix_match_unit},
            {"speculative_config", state.inference.speculative_config_json.empty()
                 ? nlohmann::json::object()
                 : nlohmann::json::parse(state.inference.speculative_config_json)},
@@ -685,6 +686,8 @@ DesiredState DesiredStateFromJson(const json& value) {
         inference.value("calculate_kv_scales", state.inference.calculate_kv_scales);
     state.inference.enable_prefix_caching =
         inference.value("enable_prefix_caching", state.inference.enable_prefix_caching);
+    state.inference.prefix_match_unit =
+        inference.value("prefix_match_unit", state.inference.prefix_match_unit);
     if (inference.contains("speculative_config") && inference.at("speculative_config").is_object()) {
       state.inference.speculative_config_json = inference.at("speculative_config").dump();
     }

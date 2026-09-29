@@ -775,6 +775,8 @@ void DesiredStateV2Renderer::RenderRuntime() {
       runtime_json.value("calculate_kv_scales", state_.inference.calculate_kv_scales);
   state_.inference.enable_prefix_caching =
       runtime_json.value("enable_prefix_caching", state_.inference.enable_prefix_caching);
+  state_.inference.prefix_match_unit =
+      runtime_json.value("prefix_match_unit", state_.inference.prefix_match_unit);
   if (runtime_json.contains("speculative_config") &&
       runtime_json.at("speculative_config").is_object()) {
     state_.inference.speculative_config_json =

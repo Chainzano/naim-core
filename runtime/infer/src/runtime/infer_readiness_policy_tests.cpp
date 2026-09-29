@@ -104,6 +104,29 @@ void VllmPrefixCachingCanBeDisabled() {
   Expect(std::find(args.begin(), args.end(), "--enable-prefix-caching") ==
              args.end(),
          "vLLM prefix caching flag must be omitted when disabled");
+  Expect(std::find(args.begin(), args.end(), "--prefix-match-unit") ==
+             args.end(),
+         "vLLM prefix match unit must be omitted by default");
+  config.enable_prefix_caching = true;
+  config.prefix_match_unit = 16;
+  const auto tuned_args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
+      config, "/models/qwen", std::optional<std::string>("qwen"), false, false);
+  const auto unit =
+      std::find(tuned_args.begin(), tuned_args.end(), "--prefix-match-unit");
+  Expect(unit != tuned_args.end() && std::next(unit) != tuned_args.end() &&
+             *std::next(unit) == "16",
+         "vLLM prefix match unit must reach the launch command");
+  config.enable_prefix_caching = false;
+  bool rejected_without_cache = false;
+  try {
+    static_cast<void>(naim::infer::VllmLaunchArgumentBuilder{}.Build(
+        config, "/models/qwen", std::optional<std::string>("qwen"), false,
+        false));
+  } catch (const std::invalid_argument &) {
+    rejected_without_cache = true;
+  }
+  Expect(rejected_without_cache,
+         "vLLM prefix match unit must require prefix caching");
   std::cout << "ok: infer-vllm-prefix-caching-disabled\n";
 }
 

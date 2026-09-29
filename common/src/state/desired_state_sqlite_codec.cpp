@@ -43,6 +43,7 @@ std::string DesiredStateSqliteCodec::SerializeInferenceSettings(
       {"kv_cache_dtype", settings.kv_cache_dtype},
       {"calculate_kv_scales", settings.calculate_kv_scales},
       {"enable_prefix_caching", settings.enable_prefix_caching},
+      {"prefix_match_unit", settings.prefix_match_unit},
       {"speculative_config_json", settings.speculative_config_json},
       {"reasoning_parser", settings.reasoning_parser},
       {"tool_call_parser", settings.tool_call_parser},
@@ -360,6 +361,8 @@ InferenceRuntimeSettings DesiredStateSqliteCodec::DeserializeInferenceSettings(
       value.value("calculate_kv_scales", settings.calculate_kv_scales);
   settings.enable_prefix_caching =
       value.value("enable_prefix_caching", settings.enable_prefix_caching);
+  settings.prefix_match_unit =
+      value.value("prefix_match_unit", settings.prefix_match_unit);
   settings.speculative_config_json =
       value.value("speculative_config_json", settings.speculative_config_json);
   settings.reasoning_parser = value.value("reasoning_parser", settings.reasoning_parser);

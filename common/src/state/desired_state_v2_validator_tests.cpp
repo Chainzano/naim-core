@@ -502,6 +502,48 @@ int desired_state_v2_validator_tests() {
     }
 
     {
+      json prefix_match{
+          {"version", 2},
+          {"plane_name", "vllm-prefix-match"},
+          {"plane_mode", "llm"},
+          {"model",
+           {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+            {"materialization",
+             {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+            {"served_model_name", "qwen-vllm"}}},
+          {"runtime",
+           {{"engine", "vllm"},
+            {"distributed_backend", "mp"},
+            {"workers", 1},
+            {"enable_prefix_caching", true},
+            {"prefix_match_unit", 16}}},
+          {"app", {{"enabled", false}}},
+      };
+      const auto state = RenderValid(prefix_match, "vllm-prefix-match");
+      Expect(state.inference.prefix_match_unit == 16,
+             "vllm-prefix-match: renderer should preserve the match unit");
+      const auto runtime_config =
+          json::parse(naim::RenderInferRuntimeConfigJsonForInstance(
+              state, "infer-vllm-prefix-match"));
+      Expect(
+          runtime_config.at("inference").at("prefix_match_unit").get<int>() ==
+              16,
+          "vllm-prefix-match: runtime config should preserve the match unit");
+      prefix_match["runtime"]["enable_prefix_caching"] = false;
+      ExpectInvalid(prefix_match, "vllm-prefix-match-disabled-cache");
+      prefix_match["runtime"]["enable_prefix_caching"] = true;
+      prefix_match["runtime"]["prefix_match_unit"] = -1;
+      ExpectInvalid(prefix_match, "vllm-prefix-match-negative");
+      prefix_match["runtime"]["prefix_match_unit"] = "16";
+      ExpectInvalid(prefix_match, "vllm-prefix-match-string");
+      prefix_match["runtime"]["prefix_match_unit"] = 16;
+      prefix_match["runtime"]["engine"] = "llama.cpp";
+      prefix_match["runtime"]["distributed_backend"] = "llama_rpc";
+      ExpectInvalid(prefix_match, "vllm-prefix-match-other-engine");
+      std::cout << "ok: vllm-prefix-match" << '\n';
+    }
+
+    {
       ExpectInvalid(
           json{
               {"version", 2},

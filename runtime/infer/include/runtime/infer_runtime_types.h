@@ -42,6 +42,7 @@ struct RuntimeConfig {
   std::string kv_cache_dtype = "auto";
   bool calculate_kv_scales = false;
   bool enable_prefix_caching = true;
+  int prefix_match_unit = 0;
   nlohmann::json speculative_config = nlohmann::json::object();
   std::string reasoning_parser;
   std::string tool_call_parser;

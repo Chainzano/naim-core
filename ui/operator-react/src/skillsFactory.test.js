@@ -356,6 +356,30 @@ describe("planeV2Form SkillsFactory mapping", () => {
     expect(reparsed.maxNumBatchedTokens).toBe(4096);
   });
 
+  it("round-trips the vLLM prefix match unit through desired state v2", () => {
+    const form = buildNewPlaneFormState();
+    form.planeName = "prefix-match-plane";
+    form.modelPath = "/models/qwen";
+    form.runtimeEngine = "vllm";
+    form.distributedBackend = "mp";
+    form.vllmPrefixMatchUnit = 16;
+
+    expect(validatePlaneV2Form(form).errors).not.toContain(
+      "vLLM prefix match unit must be a whole number from 0 to 65536.",
+    );
+    const desiredState = buildDesiredStateV2FromForm(form);
+    expect(desiredState.runtime.prefix_match_unit).toBe(16);
+    expect(buildPlaneFormStateFromDesiredStateV2(desiredState).vllmPrefixMatchUnit).toBe(16);
+
+    form.vllmPrefixCachingEnabled = false;
+    expect(buildDesiredStateV2FromForm(form).runtime.prefix_match_unit).toBeUndefined();
+    form.vllmPrefixCachingEnabled = true;
+    form.vllmPrefixMatchUnit = "1.5";
+    expect(validatePlaneV2Form(form).errors).toContain(
+      "vLLM prefix match unit must be a whole number from 0 to 65536.",
+    );
+  });
+
   it("round-trips context compression capability through desired state v2", () => {
     const form = buildNewPlaneFormState();
     form.planeName = "compression-plane";

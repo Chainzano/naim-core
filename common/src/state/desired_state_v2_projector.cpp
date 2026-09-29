@@ -424,6 +424,9 @@ void DesiredStateV2Projector::ProjectRuntime() {
   }
   if (state_.inference.runtime_engine == "vllm") {
     runtime["enable_prefix_caching"] = state_.inference.enable_prefix_caching;
+    if (state_.inference.prefix_match_unit > 0) {
+      runtime["prefix_match_unit"] = state_.inference.prefix_match_unit;
+    }
   }
   if (!state_.inference.speculative_config_json.empty()) {
     runtime["speculative_config"] = nlohmann::json::parse(
