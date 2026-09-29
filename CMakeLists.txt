@@ -382,7 +382,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     add_definitions(-DNAIM_RUNTIME_CUDA)
     set(DOCKER_GPU_BASE_IMAGE "nvidia/cuda:13.0.1-runtime-ubuntu24.04")
     string(APPEND NAIM_VLLM_JIT_SYSTEM_PACKAGES
-           " ${NAIM_VLLM_CUDA_JIT_SYSTEM_PACKAGES}")
+           " ${NAIM_VLLM_CUDA_JIT_SYSTEM_PACKAGES} libcurand-dev-13-0")
     set(BACK_END_DEPENDS_LIST libibverbs1)
     set(NAIM_RUNTIME_BACKEND "cuda")
     naim_is_amd64(_naim_voice_maker_amd64)

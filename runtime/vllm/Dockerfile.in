@@ -8,6 +8,10 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends --no-install-suggests \
       @NAIM_VLLM_JIT_SYSTEM_PACKAGES@ \
+    && if [[ "@NAIM_RUNTIME_BACKEND@" == "cuda" ]]; then \
+         test -r /usr/local/cuda/include/curand.h \
+         && test -r /usr/local/cuda/include/curand_kernel.h; \
+       fi \
     && rm -rf /var/lib/apt/lists/*
 
 COPY runtime/infer /runtime/infer
