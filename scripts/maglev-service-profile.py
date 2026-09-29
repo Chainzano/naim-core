@@ -28,7 +28,7 @@ MIN_RANK_MEMORY_MIB = {
     8: 16 * GIB_MIB,
 }
 SUPPORTED_TP = (1, 2, 4, 8)
-MODEL_REPO = "orcarouter/Qwen3.8-27B-Uncensored-FP8"
+MODEL_REPO = "orcarouter/Qwen3.8-Flash-Next-Uncensored-GGUF"
 MODEL_DIRECTORY = MODEL_REPO.rsplit("/", 1)[-1]
 MODEL_FAMILY = "qwen3.8-uncensored"
 MODEL_TOOL_CALL_PARSER = "qwen3_coder"
@@ -264,6 +264,32 @@ def render_profile(
         raise ProfileError(
             f"at least {MIN_DISK_GIB} GiB disk capacity is required; available={available_gib:.1f} GiB"
         )
+
+    if template.get("runtime", {}).get("engine") == "llama.cpp":
+        state = json.loads(json.dumps(template))
+        configured_nodes = state.get("topology", {}).get("nodes", [])
+        if len(configured_nodes) != 1 or configured_nodes[0].get("name") != node_name:
+            raise ProfileError("the Flash Next profile requires its configured GPU01 node")
+        if state["model"]["source"].get("type") != "local" or \
+                state["model"].get("served_model_name") != MODEL_REPO:
+            raise ProfileError("the Flash Next profile requires its local GGUF model")
+        model_path = pathlib.Path(state["model"]["source"]["path"]).resolve()
+        if not model_path.is_relative_to(storage_root.resolve()):
+            raise ProfileError("the Flash Next model path must be inside the configured storage root")
+        configured_gpu = state["worker"]["gpu_device"]
+        if configured_gpu not in {gpu.index for gpu in gpus} or \
+                (preferred_gpu_devices and set(preferred_gpu_devices) != {configured_gpu}):
+            raise ProfileError("the Flash Next profile requires its configured GPU device")
+        if model_library_node and model_library_node != node_name:
+            raise ProfileError("the Flash Next profile requires a local model")
+        if model_library_root and model_library_root != storage_root:
+            raise ProfileError("the Flash Next profile requires its configured storage root")
+        if not voice_enabled:
+            state["features"]["voice_listener"]["enabled"] = False
+            state["features"]["voice_maker"]["enabled"] = False
+            state["resources"]["voice_module"]["gpu_enabled"] = False
+            state["resources"]["voice_maker"]["gpu_enabled"] = False
+        return state
 
     if preferred_gpu_devices:
         requested = set(preferred_gpu_devices)

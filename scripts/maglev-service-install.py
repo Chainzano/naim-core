@@ -24,7 +24,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_STATE_ROOT = pathlib.Path("/var/lib/naim-maglev-installer")
 DEFAULT_STORAGE_ROOT = pathlib.Path("/var/lib/naim/storage")
 DEFAULT_CONTROLLER_URL = "http://127.0.0.1:18080"
-DEFAULT_MODEL_REVISION = "0787858da83e6640e289c0c22d092d92f4e97fdb"
+DEFAULT_MODEL_REVISION = ""
 DEFAULT_WHISPER_REVISION = "5359861c739e955e79d9a303bcbc70fb988958b1"
 DEFAULT_VOICE_MAKER_REVISION = "fd4b254389122332181a7c3db7f27e918eec64e3"
 PLANE = "maglev-service"
@@ -407,7 +407,15 @@ def ensure_models(
     node_name = args.model_library_node or args.node
     root = args.model_library_root or args.storage_root
     model_root = root / "model-directory" / pathlib.Path(module.MODEL_REPO)
-    if not model_library_contains(library, node_name, model_root):
+    template = load_json(ROOT / "config" / "v2-maglev-service-gpu01" / "desired-state.v2.json")
+    model_source = template["model"]["source"]
+    if model_source["type"] == "local":
+        local_path = pathlib.Path(model_source["path"])
+        if not local_path.is_dir() or not any(local_path.glob("*.gguf")):
+            raise InstallError(f"local Flash Next GGUF model is missing: {local_path}")
+    elif not model_library_contains(library, node_name, model_root):
+        if not args.model_revision:
+            raise InstallError("a model revision is required for a Hugging Face download")
         enqueue_model(
             controller,
             {

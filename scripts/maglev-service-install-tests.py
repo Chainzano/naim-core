@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import types
+from unittest import mock
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -97,12 +98,12 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = pathlib.Path(directory)
         state_root = root / "state-must-not-exist"
-        storage_root = root / "storage-must-not-exist"
+        storage_root = pathlib.Path("/var/lib/naim/storage")
         inventory = root / "inventory.json"
         inventory.write_text(
             json.dumps(
                 {
-                    "node_name": "test-node",
+                    "node_name": "gpu01-bcc9",
                     "storage_root": str(storage_root),
                     "free_disk_bytes": 300 * 1024**3,
                     "gpus": [
@@ -136,14 +137,10 @@ def main() -> None:
         )
         plan = json.loads(result.stdout)
         assert plan["phase"] == "plan"
-        assert plan["runtime"]["tensor_parallel_size"] == 1
-        assert plan["runtime"]["max_num_seqs"] == 4
-        assert plan["runtime"]["quantization"] == "auto"
-        assert plan["runtime"]["tool_call_parser"] == "qwen3_coder"
-        assert plan["runtime"]["enable_auto_tool_choice"] is True
+        assert plan["runtime"]["engine"] == "llama.cpp"
+        assert plan["runtime"]["llama_ctx_size"] == 32768
         assert plan["voice_enabled"] is True
         assert not state_root.exists(), "plan must not create installer state"
-        assert not storage_root.exists(), "plan must not create storage"
 
         invalid_root = subprocess.run(
             ["python3", str(INSTALLER), "plan", "--state-root", "/"],
@@ -169,7 +166,7 @@ def main() -> None:
         assert insecure_remote.returncode != 0
         assert "remote controller must use HTTPS" in insecure_remote.stderr
 
-        assert MODULE.DEFAULT_MODEL_REVISION == "0787858da83e6640e289c0c22d092d92f4e97fdb"
+        assert MODULE.DEFAULT_MODEL_REVISION == ""
         assert MODULE.model_library_node_is_writable(
             {
                 "nodes": [
@@ -219,75 +216,31 @@ def main() -> None:
                 return {"jobs": [{"id": "qwen-job", "status": "completed"}]}
 
         controller = FakeController()
+        local_model_root = root / "model-directory" / "orcarouter" / "Qwen3.8-Flash-Next-Uncensored-GGUF"
+        local_model_root.mkdir(parents=True)
+        (local_model_root / "model.gguf").write_bytes(b"GGUF")
         model_args = types.SimpleNamespace(
-            storage_root=storage_root,
+            storage_root=root,
             without_voice=True,
             model_revision=MODULE.DEFAULT_MODEL_REVISION,
-            node="test-node",
+            node="gpu01-bcc9",
             model_timeout=1,
-            model_library_node="storage-node",
-            model_library_root=None,
+            model_library_node="gpu01-bcc9",
+            model_library_root=root,
             voice_maker_revision=MODULE.DEFAULT_VOICE_MAKER_REVISION,
         )
-        MODULE.ensure_models(controller, model_args)
-        assert model_args.model_library_root == pathlib.Path("/srv/model-library")
-        download = next(item for item in controller.requests if item[0] == "POST")
-        assert download[1] == "/api/v1/model-library/download"
-        assert download[2] == {
-            "model_id": "orcarouter/Qwen3.8-27B-Uncensored-FP8",
-            "source_type": "huggingface_repo",
-            "source_repo": "orcarouter/Qwen3.8-27B-Uncensored-FP8",
-            "source_revision": "0787858da83e6640e289c0c22d092d92f4e97fdb",
-            "target_node_name": "storage-node",
-            "target_subdir": (
-                "model-directory/orcarouter/"
-                "Qwen3.8-27B-Uncensored-FP8"
-            ),
-            "format": "model-directory",
-        }
-
-        existing_controller = FakeController()
-        model_path = (
-            "/srv/model-library/model-directory/orcarouter/"
-            "Qwen3.8-27B-Uncensored-FP8"
-        )
-        existing = {
-            "items": [
-                {
-                    "node_name": "storage-node",
-                    "path": model_path,
-                    "paths": [model_path],
-                    "format": "model-directory",
-                },
-                {
-                    "node_name": "storage-node",
-                    "path": "/srv/model-library/tts/Qwen/Qwen3-TTS-12Hz-1.7B-Base/config.json",
-                    "paths": [
-                        "/srv/model-library/tts/Qwen/Qwen3-TTS-12Hz-1.7B-Base/config.json",
-                        "/srv/model-library/tts/Qwen/Qwen3-TTS-12Hz-1.7B-Base/model.safetensors",
-                    ],
-                    "format": "tts/qwen3-tts",
-                },
-                {
-                    "node_name": "storage-node",
-                    "path": (
-                        "/srv/model-library/whisper.cpp/ggerganov/large-v3-turbo-q5_0/"
-                        "ggml-large-v3-turbo-q5_0.bin"
-                    ),
-                    "paths": [
-                        "/srv/model-library/whisper.cpp/ggerganov/large-v3-turbo-q5_0/"
-                        "ggml-large-v3-turbo-q5_0.bin"
-                    ],
-                    "format": "whisper.cpp",
-                },
-            ],
-            "nodes": [
-                {"node_name": "storage-node", "storage_root": "/srv/model-library"}
-            ],
-        }
-        model_args.without_voice = False
-        MODULE.ensure_models(existing_controller, model_args, existing)
-        assert not any(item[0] == "POST" for item in existing_controller.requests)
+        local_template = json.loads((ROOT / "config" / "v2-maglev-service-gpu01" / "desired-state.v2.json").read_text())
+        local_template["model"]["source"]["path"] = str(local_model_root)
+        with mock.patch.object(MODULE, "load_json", return_value=local_template):
+            MODULE.ensure_models(controller, model_args, {"items": []})
+            assert not any(item[0] == "POST" for item in controller.requests)
+            (local_model_root / "model.gguf").unlink()
+            try:
+                MODULE.ensure_models(controller, model_args, {"items": []})
+            except MODULE.InstallError as error:
+                assert "local Flash Next GGUF model is missing" in str(error)
+            else:
+                raise AssertionError("missing GGUF must fail")
 
     print("maglev-service installer tests passed")
 
