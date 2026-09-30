@@ -63,6 +63,7 @@ void VllmLaunchArgumentsAreUnique() {
   config.distributed_backend = "mp";
   config.language_model_only = true;
   config.enable_auto_tool_choice = true;
+  config.enable_expert_parallel = true;
   config.tool_call_parser = "qwen3_xml";
   config.max_num_batched_tokens = 4096;
   config.speculative_config = {
@@ -75,6 +76,8 @@ void VllmLaunchArgumentsAreUnique() {
          "vLLM prefix caching must be enabled by default");
   Expect(std::count(args.begin(), args.end(), "--language-model-only") == 1,
          "vLLM launch arguments should contain language-model-only once");
+  Expect(std::count(args.begin(), args.end(), "--enable-expert-parallel") == 1,
+         "vLLM launch arguments should contain expert parallel once");
   Expect(std::count(args.begin(), args.end(), "--tool-call-parser") == 1,
          "vLLM launch arguments should contain tool-call-parser once");
   Expect(std::count(args.begin(), args.end(), "--speculative-config") == 1,

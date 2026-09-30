@@ -404,6 +404,9 @@ void DesiredStateV2Projector::ProjectRuntime() {
   if (state_.inference.tensor_parallel_size != 1) {
     runtime["tensor_parallel_size"] = state_.inference.tensor_parallel_size;
   }
+  if (state_.inference.enable_expert_parallel) {
+    runtime["enable_expert_parallel"] = true;
+  }
   if (state_.inference.enforce_eager) {
     runtime["enforce_eager"] = true;
   }

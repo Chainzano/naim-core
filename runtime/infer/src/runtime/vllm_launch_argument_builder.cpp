@@ -83,6 +83,7 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
              std::to_string(std::max(1, config.tensor_parallel_size)));
   add_option("--pipeline-parallel-size",
              std::to_string(std::max(1, config.pipeline_parallel_size)));
+  add_flag("--enable-expert-parallel", config.enable_expert_parallel);
   add_option("--max-num-seqs",
              std::to_string(std::max(1, config.max_num_seqs)));
   if (config.max_num_batched_tokens > 0) {

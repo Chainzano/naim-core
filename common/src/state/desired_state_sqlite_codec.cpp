@@ -33,6 +33,7 @@ std::string DesiredStateSqliteCodec::SerializeInferenceSettings(
       {"max_model_len", settings.max_model_len},
       {"tensor_parallel_size", settings.tensor_parallel_size},
       {"pipeline_parallel_size", settings.pipeline_parallel_size},
+      {"enable_expert_parallel", settings.enable_expert_parallel},
       {"max_num_seqs", settings.max_num_seqs},
       {"max_num_batched_tokens", settings.max_num_batched_tokens},
       {"gpu_memory_utilization", settings.gpu_memory_utilization},
@@ -346,6 +347,8 @@ InferenceRuntimeSettings DesiredStateSqliteCodec::DeserializeInferenceSettings(
       value.value("tensor_parallel_size", settings.tensor_parallel_size);
   settings.pipeline_parallel_size =
       value.value("pipeline_parallel_size", settings.pipeline_parallel_size);
+  settings.enable_expert_parallel =
+      value.value("enable_expert_parallel", settings.enable_expert_parallel);
   settings.max_num_seqs = value.value("max_num_seqs", settings.max_num_seqs);
   settings.max_num_batched_tokens =
       value.value("max_num_batched_tokens", settings.max_num_batched_tokens);

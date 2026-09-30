@@ -933,6 +933,16 @@ void DesiredStateV2Validator::ValidateRuntime() const {
           "desired-state v2 runtime.kv_cache_memory_bytes must be non-negative");
     }
   }
+  if (runtime.contains("enable_expert_parallel")) {
+    if (!runtime.at("enable_expert_parallel").is_boolean()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.enable_expert_parallel must be a boolean");
+    }
+    if (engine != "vllm") {
+      throw std::runtime_error(
+          "desired-state v2 runtime.enable_expert_parallel is supported only for vLLM");
+    }
+  }
   if (runtime.contains("dtype") && !runtime.at("dtype").is_string()) {
     throw std::runtime_error("desired-state v2 runtime.dtype must be a string");
   }
