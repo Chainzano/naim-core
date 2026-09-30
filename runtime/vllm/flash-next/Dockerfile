@@ -14,7 +14,8 @@ RUN python3 /tmp/patch_runtime.py \
       /usr/local/lib/python3.12/dist-packages/vllm/model_executor/layers/quantization/modelopt.py \
     && chmod +x /runtime/infer/entrypoint.sh /runtime/infer/inferctl.sh /runtime/bin/naim-inferctl \
     && rm /tmp/patch_runtime.py \
-    && ldconfig
+    && ldconfig \
+    && ! ldd /runtime/bin/naim-inferctl | grep -q 'not found'
 
 WORKDIR /runtime
 ENTRYPOINT ["/usr/bin/tini", "--", "/runtime/infer/entrypoint.sh"]
