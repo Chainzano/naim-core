@@ -20,8 +20,8 @@ struct ResponseError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 constexpr std::size_t kArgumentLimit = 256 * 1024;
-constexpr std::size_t kTextLimit = 96000;
-constexpr std::size_t kPublicTextMaxLength = 24000;
+constexpr std::size_t kTextLimit = 192000;
+constexpr std::size_t kPublicTextMaxLength = 48000;
 constexpr std::size_t kPublicChunkMaxLength = 6000;
 constexpr int kMaxModelRetries = 2;
 constexpr const char *kPublicUpdateKey = "_naim_public_update";

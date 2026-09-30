@@ -141,7 +141,13 @@ int interaction_public_response_tests() {
                 .stop_reason == "response_schema_invalid",
         "schema violations need a typed failure without private output");
   Check(exercise(
-            Json{{"text", std::string(24001, 'x')}, {"result", Json::object()}}
+            Json{{"text", std::string(30000, 'x')}, {"result", Json::object()}}
+                .dump(),
+            "tool_calls", false)
+                .completion_status == "completed",
+        "Controller must accept a long answer within the new limit");
+  Check(exercise(
+            Json{{"text", std::string(48001, 'x')}, {"result", Json::object()}}
                 .dump(),
             "tool_calls", false)
                 .stop_reason == "response_schema_invalid",
