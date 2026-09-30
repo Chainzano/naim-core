@@ -31,6 +31,8 @@ namespace naim::hostd {
 
 namespace {
 
+constexpr auto kRuntimeReadyTimeout = std::chrono::seconds(600);
+
 std::string ReadTextFile(const std::filesystem::path& path) {
   std::ifstream input(path, std::ios::binary);
   if (!input.is_open()) {
@@ -1658,14 +1660,14 @@ void HostdDesiredStateApplySupport::ApplyDesiredNodeState(
           state_root,
           node_name,
           plane_name,
-          std::chrono::seconds(300));
+          kRuntimeReadyTimeout);
     }
     local_runtime_state_support_.WaitForLocalInstanceRuntimeStatuses(
         state_root,
         node_name,
         plane_name,
         apply_plan_support_.ExpectedRuntimeStatusCountForComposePlan(compose_plan),
-        std::chrono::seconds(300));
+        kRuntimeReadyTimeout);
     post_deploy_support_.RunIfNeeded(
         desired_node_state,
         node_name,

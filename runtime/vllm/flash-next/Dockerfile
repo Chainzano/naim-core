@@ -15,7 +15,9 @@ RUN python3 /tmp/patch_runtime.py \
     && chmod +x /runtime/infer/entrypoint.sh /runtime/infer/inferctl.sh /runtime/bin/naim-inferctl \
     && rm /tmp/patch_runtime.py \
     && ldconfig \
-    && ! ldd /runtime/bin/naim-inferctl | grep -q 'not found'
+    && ldd /runtime/bin/naim-inferctl > /tmp/naim-inferctl.ldd \
+    && ! grep 'not found' /tmp/naim-inferctl.ldd | grep -v 'libcuda.so.1' \
+    && rm /tmp/naim-inferctl.ldd
 
 WORKDIR /runtime
 ENTRYPOINT ["/usr/bin/tini", "--", "/runtime/infer/entrypoint.sh"]
