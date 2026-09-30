@@ -37,11 +37,15 @@ int interaction_public_response_tests() {
         resolution, context, policy,
         [&](const Json &payload, int round, const auto &send) {
           ++rounds;
-          Check(payload.at("tools").size() == 1, "plane must own public tools");
+          Check(payload.at("tools").size() == 2, "plane must own public tools");
           Check(payload.at("tool_choice") == "required",
                 "public protocol must require a structured tool response");
-          const auto &text_schema = payload.at("tools").back().at("function")
-                                        .at("parameters").at("properties").at("text");
+          const auto &text_schema = payload.at("tools")
+                                        .front()
+                                        .at("function")
+                                        .at("parameters")
+                                        .at("properties")
+                                        .at("text");
           Check(!text_schema.contains("maxLength"),
                 "model schema must not carry the slow text length constraint");
           const auto name =
@@ -54,19 +58,21 @@ int interaction_public_response_tests() {
           send("trace", {{"reasoning", "PRIVATE"}});
           send("delta",
                {{"reasoning_content", "PRIVATE"}, {"delta", "PRIVATE"}});
-          send("delta", {{"tool_calls",
-                          Json::array({{{"index", 0}, {"function", nullptr}}})}});
-          send("delta", {{"tool_calls",
-                          Json::array({{{"index", 0},
-                                        {"function", {{"name", name},
-                                                      {"arguments", nullptr}}}}})}});
+          send("delta",
+               {{"tool_calls",
+                 Json::array({{{"index", 0}, {"function", nullptr}}})}});
+          send("delta",
+               {{"tool_calls",
+                 Json::array({{{"index", 0},
+                               {"function",
+                                {{"name", name}, {"arguments", nullptr}}}}})}});
           for (std::size_t i = 0; i < args.size(); ++i) {
             send("delta",
                  {{"tool_calls",
-                   Json::array(
-                       {{{"index", 0},
-                         {"function", {{"name", nullptr},
-                                       {"arguments", args.substr(i, 1)}}}}})}});
+                   Json::array({{{"index", 0},
+                                 {"function",
+                                  {{"name", nullptr},
+                                   {"arguments", args.substr(i, 1)}}}}})}});
             if (!partial.empty() && i + 1 < args.size())
               early = true;
           }
@@ -134,10 +140,10 @@ int interaction_public_response_tests() {
                  false)
                 .stop_reason == "response_schema_invalid",
         "schema violations need a typed failure without private output");
-  Check(exercise(Json{{"text", std::string(24001, 'x')},
-                      {"result", Json::object()}}
-                     .dump(),
-                 "tool_calls", false)
+  Check(exercise(
+            Json{{"text", std::string(24001, 'x')}, {"result", Json::object()}}
+                .dump(),
+            "tool_calls", false)
                 .stop_reason == "response_schema_invalid",
         "Controller must still reject text above its length limit");
   const auto incomplete = ExecutePublicResponseWithRunner(
@@ -166,7 +172,7 @@ int interaction_public_response_tests() {
   auto tool_result = ExecutePublicResponseWithRunner(
       resolution, context, policy,
       [&](const Json &payload, int, const auto &) {
-        Check(payload.at("tools").size() == 2,
+        Check(payload.at("tools").size() == 3,
               "disabled explanation tool must be absent");
         Check(!payload.contains("application_result_schema"),
               "internal schema leaked to runtime");
@@ -182,7 +188,8 @@ int interaction_public_response_tests() {
         return segment;
       },
       [&](const std::string &event, const Json &value) {
-        Check(event != "response.explanation" && event != "response.reasoning_summary",
+        Check(event != "response.explanation" &&
+                  event != "response.reasoning_summary",
               "disabled model explanations leaked");
         Check(value.dump().find("PRIVATE") == std::string::npos,
               "tool continuation leaked reasoning");
@@ -232,6 +239,97 @@ int interaction_public_response_tests() {
                                  {"reasoning_content", "PRIVATE"}};
     return segment;
   };
+  auto long_context = context;
+  long_context.payload["tools"] = Json::array();
+  auto long_with_tools = context;
+  auto long_policy = policy;
+  long_policy.policy.max_tokens = 100;
+  long_policy.policy.max_total_completion_tokens = 400;
+  long_policy.policy.max_continuations = 3;
+  long_policy.policy.max_elapsed_time_ms = 300000;
+  std::string draft;
+  int resets = 0;
+  auto chunked = ExecutePublicResponseWithRunner(
+      resolution, long_with_tools, long_policy,
+      [&](const Json &payload, int turn, const auto &send) {
+        StreamedInteractionSegmentResult segment;
+        if (turn == 0) {
+          segment = respond(
+              Json::array({Call("old", "finish_response",
+                                R"({"text":"Old draft","result":{}})")}),
+              send);
+          segment.summary.finish_reason = "length";
+        } else if (turn == 1) {
+          Check(payload.at("tool_choice").at("function").at("name") ==
+                    "append_response",
+                "truncated answer must request a bounded part");
+          segment = respond(Json::array({Call("part", "append_response",
+                                              R"({"text":"Part one. "})")}),
+                            send);
+        } else {
+          segment = respond(
+              Json::array({Call("final", "finish_response",
+                                R"({"text":"Part two.","result":{}})")}),
+              send);
+        }
+        segment.summary.completion_tokens = 100;
+        return segment;
+      },
+      [&](const std::string &event, const Json &value) {
+        if (event == "response.delta")
+          draft += value.at("delta").get<std::string>();
+        if (event == "response.reset") {
+          draft = value.at("text").get<std::string>();
+          ++resets;
+        }
+        return true;
+      });
+  Check(chunked.completion_status == "completed" &&
+            chunked.content == "Part one. Part two." &&
+            draft == chunked.content && resets == 1 &&
+            chunked.total_completion_tokens == 300,
+        "truncated output must reset its draft and complete in bounded parts");
+  auto paired_chunk = ExecutePublicResponseWithRunner(
+      resolution, long_context, long_policy,
+      [&](const Json &payload, int turn, const auto &send) {
+        if (turn == 0)
+          return respond(Json::array({Call("summary-part", "report_progress", summary),
+                                      Call("answer-part", "append_response",
+                                           R"({"text":"First part. "})")}),
+                         send);
+        const auto &messages = payload.at("messages");
+        Check(messages.size() >= 4 &&
+                  messages.at(messages.size() - 2).at("tool_call_id") ==
+                      "summary-part" &&
+                  messages.back().at("tool_call_id") == "answer-part",
+              "paired append must acknowledge both tool calls");
+        return respond(Json::array({Call("answer-end", "finish_response",
+                                         R"({"text":"Last part.","result":{}})")}),
+                       send);
+      },
+      {});
+  Check(paired_chunk.completion_status == "completed" &&
+            paired_chunk.content == "First part. Last part.",
+        "paired summary and append must keep a valid continuation");
+  int malformed_turns = 0;
+  auto malformed = ExecutePublicResponseWithRunner(
+      resolution, long_context, long_policy,
+      [&](const Json &payload, int, const auto &send) {
+        ++malformed_turns;
+        if (malformed_turns == 1)
+          return respond(Json::array(), send);
+        Check(payload.at("tool_choice").at("function").at("name") ==
+                  "finish_response",
+              "malformed direct answer must retry with a required final tool");
+        return respond(
+            Json::array({Call("fixed", "finish_response",
+                              R"({"text":"Recovered.","result":{}})")}),
+            send);
+      },
+      {});
+  Check(malformed_turns == 2 && malformed.completion_status == "completed" &&
+            malformed.content == "Recovered.",
+        "malformed tool output must get one bounded repair attempt");
   int model_calls = 0;
   Json paired_events = Json::array();
   auto paired_tool = ExecutePublicResponseWithRunner(
@@ -271,7 +369,7 @@ int interaction_public_response_tests() {
       resolution, context, policy,
       [&](const Json &payload, int, const auto &send) {
         ++model_calls;
-        Check(payload.at("tools").size() == 2 &&
+        Check(payload.at("tools").size() == 3 &&
                   payload.at("tools")
                           .at(0)
                           .at("function")
@@ -351,9 +449,9 @@ int interaction_public_response_tests() {
                               Json("response.delta"));
   Check(model_calls == 1 && paired_final.completion_status == "completed" &&
             summary_event != final_events.end() &&
-            text_event != final_events.end() && summary_event < text_event &&
+            text_event != final_events.end() && text_event < summary_event &&
             paired_final.content == "Answer: **yes**.",
-        "paired summary must precede streamed final text");
+        "paired summary must follow verified streamed final text");
   const auto inline_final = Json{
       {"_naim_public_update", Json::parse(summary)},
       {"text", "Answer: **yes**."},
@@ -365,9 +463,9 @@ int interaction_public_response_tests() {
       resolution, context, policy,
       [&](const Json &payload, int, const auto &send) {
         ++model_calls;
-        Check(payload.at("tools").size() == 2 &&
+        Check(payload.at("tools").size() == 3 &&
                   payload.at("tools")
-                      .back()
+                      .at(1)
                       .at("function")
                       .at("parameters")
                       .at("properties")
@@ -387,8 +485,8 @@ int interaction_public_response_tests() {
                          Json("response.delta"));
   Check(model_calls == 1 && summary_final.completion_status == "completed" &&
             summary_event != final_events.end() &&
-            text_event != final_events.end() && summary_event < text_event,
-        "inline summary must precede final text in one model call");
+            text_event != final_events.end() && text_event < summary_event,
+        "inline summary must follow verified final text in one model call");
   resolution.desired_state.interaction->reasoning_summaries_enabled = false;
   disabled_events.clear();
   auto disabled_summary = ExecutePublicResponseWithRunner(
@@ -524,7 +622,7 @@ int interaction_public_response_tests() {
                                {"summary", "The records support this result; "
                                            "missing dates limit certainty."}});
           auto runner = [&](const Json &payload, int round, const auto &send) {
-            Check(payload.at("tools").size() == 1,
+            Check(payload.at("tools").size() == 2,
                   "public tool availability must match plane functions");
             const bool update = round < static_cast<int>(updates.size());
             const auto name = update ? "report_progress" : "finish_response";
@@ -558,9 +656,12 @@ int interaction_public_response_tests() {
                 Check(value.dump().find("PRIVATE") == std::string::npos,
                       "raw reasoning must remain private");
                 if (event == "response.progress") {
-                  Check(value.at("source") == "runtime", "stages must have a runtime source");
-                  if (value.at("phase") == "context_ready") ++context_stages;
-                  if (value.at("phase") == "model") ++model_stages;
+                  Check(value.at("source") == "runtime",
+                        "stages must have a runtime source");
+                  if (value.at("phase") == "context_ready")
+                    ++context_stages;
+                  if (value.at("phase") == "model")
+                    ++model_stages;
                 }
                 if (event == "response.delta")
                   delivered += value.at("delta").get<std::string>();
@@ -577,8 +678,10 @@ int interaction_public_response_tests() {
               });
           Check(response.completion_status == "completed",
                 "feature matrix did not complete");
-          Check(context_stages == 1 && model_stages == static_cast<int>(updates.size()) + 1,
-                "runtime stages must not depend on text streaming or model explanation settings");
+          Check(context_stages == 1 &&
+                    model_stages == static_cast<int>(updates.size()) + 1,
+                "runtime stages must not depend on text streaming or model "
+                "explanation settings");
           Check(delivered == (streaming ? text : ""),
                 "streaming switch did not govern text delivery");
           Check(response.public_response.at("public_updates").size() ==
