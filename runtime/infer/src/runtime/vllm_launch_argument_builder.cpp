@@ -127,6 +127,9 @@ std::vector<std::string> VllmLaunchArgumentBuilder::Build(
   if (!config.speculative_config.empty()) {
     add_option("--speculative-config", config.speculative_config.dump());
   }
+  if (!config.compilation_config.empty()) {
+    add_option("--compilation-config", config.compilation_config.dump());
+  }
   if (config.moe_backend != "auto") {
     add_option("--moe-backend", config.moe_backend);
   }

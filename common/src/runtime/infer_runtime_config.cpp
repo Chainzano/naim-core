@@ -385,6 +385,9 @@ std::string RenderInferRuntimeConfigJsonForInstance(
            {"speculative_config", state.inference.speculative_config_json.empty()
                 ? nlohmann::json::object()
                 : nlohmann::json::parse(state.inference.speculative_config_json)},
+           {"compilation_config", state.inference.compilation_config_json.empty()
+                ? nlohmann::json::object()
+                : nlohmann::json::parse(state.inference.compilation_config_json)},
            {"reasoning_parser", state.inference.reasoning_parser},
            {"tool_call_parser", state.inference.tool_call_parser},
            {"enable_auto_tool_choice", state.inference.enable_auto_tool_choice},

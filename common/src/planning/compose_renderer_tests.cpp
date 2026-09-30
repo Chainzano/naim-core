@@ -282,6 +282,8 @@ int compose_renderer_tests() {
     });
   Expect(vllm_infer_it != vllm_plans.front().services.end(),
          "planner should include infer service in vllm compose plan");
+  Expect(!vllm_infer_it->shm_size.has_value(),
+         "single-GPU vllm infer should keep the default shared-memory size");
   Expect(vllm_infer_it->gpu_devices.size() == 1 && vllm_infer_it->gpu_devices.front() == "0",
          "planner should inherit local worker gpu devices for vllm infer");
   const auto vllm_visible_devices = vllm_infer_it->environment.find("NVIDIA_VISIBLE_DEVICES");
@@ -289,6 +291,21 @@ int compose_renderer_tests() {
     vllm_visible_devices != vllm_infer_it->environment.end() &&
       vllm_visible_devices->second == "0",
     "planner should expose vllm inherited gpu devices through NVIDIA_VISIBLE_DEVICES");
+  auto multi_gpu_vllm_state = vllm_state;
+  multi_gpu_vllm_state.inference.tensor_parallel_size = 2;
+  const auto multi_gpu_vllm_plans = naim::BuildNodeComposePlans(multi_gpu_vllm_state);
+  const auto multi_gpu_vllm_infer_it = std::find_if(
+    multi_gpu_vllm_plans.front().services.begin(),
+    multi_gpu_vllm_plans.front().services.end(),
+    [](const naim::ComposeService& compose_service) {
+      return compose_service.name == "infer-main";
+    });
+  Expect(multi_gpu_vllm_infer_it != multi_gpu_vllm_plans.front().services.end() &&
+           multi_gpu_vllm_infer_it->shm_size == "1g",
+         "multi-GPU vllm infer should have enough shared memory for multiprocessing");
+  Expect(naim::RenderComposeYaml(multi_gpu_vllm_plans.front()).find("shm_size: 1g") !=
+           std::string::npos,
+         "compose should render the multi-GPU vllm shared-memory size");
   const auto vllm_config_digest =
     vllm_infer_it->labels.find("io.naim.runtime-config-sha256");
   Expect(

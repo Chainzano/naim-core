@@ -377,6 +377,7 @@ int desired_state_v2_validator_tests() {
             {"calculate_kv_scales", true},
             {"enable_prefix_caching", false},
             {"speculative_config", {{"method", "mtp"}, {"num_speculative_tokens", 1}}},
+            {"compilation_config", {{"mode", 0}, {"cudagraph_mode", "FULL_DECODE_ONLY"}}},
             {"reasoning_parser", "qwen3"},
             {"tool_call_parser", "qwen3_coder"},
             {"enable_auto_tool_choice", true},
@@ -405,6 +406,12 @@ int desired_state_v2_validator_tests() {
       auto invalid_expert_parallel = vllm_turboquant;
       invalid_expert_parallel["runtime"]["enable_expert_parallel"] = "true";
       ExpectInvalid(invalid_expert_parallel, "vllm-expert-parallel-string");
+      auto invalid_compilation = vllm_turboquant;
+      invalid_compilation["runtime"]["compilation_config"] = "mode=0";
+      ExpectInvalid(invalid_compilation, "vllm-compilation-config-string");
+      invalid_compilation = vllm_turboquant;
+      invalid_compilation["runtime"]["enforce_eager"] = true;
+      ExpectInvalid(invalid_compilation, "vllm-compilation-config-with-eager");
       Expect(state.inference.max_num_batched_tokens == 4096,
              "vllm-turboquant: renderer should preserve batched token limit");
       Expect(state.inference.vllm_fp8_scale_artifact.empty(),
@@ -443,6 +450,13 @@ int desired_state_v2_validator_tests() {
       Expect(runtime_config.at("inference").at("speculative_config") ==
                  json{{"method", "mtp"}, {"num_speculative_tokens", 1}},
              "vllm-turboquant: runtime config should keep speculative decoding config");
+      Expect(runtime_config.at("inference").at("compilation_config") ==
+                 json{{"mode", 0}, {"cudagraph_mode", "FULL_DECODE_ONLY"}},
+             "vllm-turboquant: runtime config should keep compilation config");
+      Expect(naim::DesiredStateV2Projector::Project(state)
+                     .at("runtime").at("compilation_config") ==
+                 json{{"mode", 0}, {"cudagraph_mode", "FULL_DECODE_ONLY"}},
+             "vllm-turboquant: projection should keep compilation config");
       Expect(!runtime_config.at("inference").at("calculate_kv_scales").get<bool>(),
              "vllm-turboquant: runtime config should disable calculate_kv_scales");
       Expect(!runtime_config.at("inference").at("enable_prefix_caching").get<bool>(),

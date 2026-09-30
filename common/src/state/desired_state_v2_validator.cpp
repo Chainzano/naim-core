@@ -1042,6 +1042,21 @@ void DesiredStateV2Validator::ValidateRuntime() const {
       }
     }
   }
+  if (runtime.contains("compilation_config")) {
+    const auto& compilation = runtime.at("compilation_config");
+    if (!compilation.is_object()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.compilation_config must be an object");
+    }
+    if (engine != "vllm" && !compilation.empty()) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.compilation_config is supported only for vLLM");
+    }
+    if (!compilation.empty() && runtime.value("enforce_eager", false)) {
+      throw std::runtime_error(
+          "desired-state v2 runtime.compilation_config cannot be combined with enforce_eager");
+    }
+  }
   for (const auto* field : {"reasoning_parser", "tool_call_parser"}) {
     if (runtime.contains(field)) {
       if (!runtime.at(field).is_string() && !runtime.at(field).is_null()) {

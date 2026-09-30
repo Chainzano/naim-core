@@ -240,6 +240,10 @@ ComposeService BuildComposeService(
   service.extra_hosts = DefaultComposeExtraHosts();
   const bool use_llama_rpc = UsesLlamaRpcRuntime(state);
   const bool use_vllm = UsesVllmRuntime(state);
+  if (use_vllm && instance.role == InstanceRole::Infer &&
+      state.inference.tensor_parallel_size > 1) {
+    service.shm_size = "1g";
+  }
   for (const auto& dependency : instance.depends_on) {
     const auto dependency_it = std::find_if(
         node_instances.begin(),

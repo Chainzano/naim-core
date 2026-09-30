@@ -217,6 +217,7 @@ struct InferenceRuntimeSettings {
   bool enable_prefix_caching = true;
   int prefix_match_unit = 0;
   std::string speculative_config_json;
+  std::string compilation_config_json;
   std::string reasoning_parser;
   std::string tool_call_parser;
   bool enable_auto_tool_choice = false;
