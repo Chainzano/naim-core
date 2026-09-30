@@ -12,6 +12,9 @@ namespace naim::controller {
 
 namespace {
 
+constexpr int kMaxSegmentTokens = 16384;
+constexpr int kMaxTotalCompletionTokens = 32768;
+
 int ClampInteractionPolicyValue(int value, int minimum, int maximum) {
   return std::max(minimum, std::min(value, maximum));
 }
@@ -64,17 +67,17 @@ InteractionCompletionPolicy InteractionCompletionPolicySupport::NormalizeConfigu
     policy.response_mode = normalized_mode;
   }
   policy.max_tokens =
-      ClampInteractionPolicyValue(configured_policy.max_tokens, 1, 2048);
+      ClampInteractionPolicyValue(configured_policy.max_tokens, 1, kMaxSegmentTokens);
   if (configured_policy.target_completion_tokens.has_value()) {
     policy.target_completion_tokens = ClampInteractionPolicyValue(
-        *configured_policy.target_completion_tokens, 1, 16384);
+        *configured_policy.target_completion_tokens, 1, kMaxTotalCompletionTokens);
   }
   policy.max_continuations =
       ClampInteractionPolicyValue(configured_policy.max_continuations, 0, 8);
   policy.max_total_completion_tokens = ClampInteractionPolicyValue(
       configured_policy.max_total_completion_tokens,
       policy.max_tokens,
-      16384);
+      kMaxTotalCompletionTokens);
   policy.max_elapsed_time_ms = ClampInteractionPolicyValue(
       configured_policy.max_elapsed_time_ms, 1000, 600000);
   if (configured_policy.semantic_goal.has_value()) {
@@ -113,18 +116,20 @@ InteractionCompletionPolicy InteractionCompletionPolicySupport::ApplyRequestOver
   }
   if (const auto max_tokens = JsonPositiveInt(payload, "max_tokens");
       max_tokens.has_value()) {
-    policy.max_tokens = ClampInteractionPolicyValue(*max_tokens, 1, 2048);
+    policy.max_tokens = ClampInteractionPolicyValue(*max_tokens, 1, kMaxSegmentTokens);
   }
   if (const auto max_completion_tokens =
           JsonPositiveInt(payload, "max_completion_tokens");
       max_completion_tokens.has_value()) {
-    policy.max_tokens = ClampInteractionPolicyValue(*max_completion_tokens, 1, 2048);
+    policy.max_tokens = ClampInteractionPolicyValue(
+        *max_completion_tokens, 1, kMaxSegmentTokens);
   }
   if (const auto target_completion_tokens =
           JsonPositiveInt(payload, "target_completion_tokens");
       target_completion_tokens.has_value()) {
     policy.target_completion_tokens =
-        ClampInteractionPolicyValue(*target_completion_tokens, 1, 16384);
+        ClampInteractionPolicyValue(
+            *target_completion_tokens, 1, kMaxTotalCompletionTokens);
   }
   if (const auto max_continuations =
           JsonPositiveInt(payload, "max_continuations");
@@ -138,7 +143,7 @@ InteractionCompletionPolicy InteractionCompletionPolicySupport::ApplyRequestOver
     policy.max_total_completion_tokens = ClampInteractionPolicyValue(
         *max_total_completion_tokens,
         policy.max_tokens,
-        16384);
+        kMaxTotalCompletionTokens);
   }
   if (const auto max_elapsed_time_ms =
           JsonPositiveInt(payload, "max_elapsed_time_ms");
@@ -205,7 +210,8 @@ ResolvedInteractionPolicy InteractionCompletionPolicySupport::ResolvePolicy(
           std::max(current.policy.max_continuations, 6);
       current.policy.max_total_completion_tokens =
           std::max(current.policy.max_total_completion_tokens,
-                   std::max(current.policy.max_tokens * 12, 8192));
+                   std::min(kMaxTotalCompletionTokens,
+                            std::max(current.policy.max_tokens * 12, 8192)));
       current.policy.max_elapsed_time_ms =
           std::max(current.policy.max_elapsed_time_ms, 300000);
     }

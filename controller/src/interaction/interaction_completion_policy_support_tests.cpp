@@ -30,9 +30,9 @@ void TestNormalizesConfiguredPolicy() {
 
   const auto policy = support.NormalizeConfiguredPolicy(configured);
   Expect(policy.response_mode == "very_long", "policy mode should be canonicalized");
-  Expect(policy.max_tokens == 2048, "policy max_tokens should be clamped");
+  Expect(policy.max_tokens == 16384, "policy max_tokens should be clamped");
   Expect(policy.max_continuations == 8, "policy continuations should be clamped");
-  Expect(policy.max_total_completion_tokens == 16384,
+  Expect(policy.max_total_completion_tokens == 32768,
          "policy total completion tokens should be clamped");
   Expect(policy.max_elapsed_time_ms == 600000,
          "policy elapsed time should be clamped");
@@ -40,6 +40,43 @@ void TestNormalizesConfiguredPolicy() {
   Expect(policy.require_completion_marker,
          "semantic goal should require completion marker");
   std::cout << "ok: interaction-completion-policy-normalizes-config" << '\n';
+}
+
+void TestLargeThinkingBudget() {
+  const naim::controller::InteractionCompletionPolicySupport support;
+  naim::DesiredState desired_state;
+  desired_state.interaction = naim::InteractionSettings{};
+  desired_state.interaction->thinking_enabled = true;
+  auto& normal = desired_state.interaction->completion_policy.emplace();
+  normal.response_mode = "normal";
+  normal.max_tokens = 8192;
+  normal.max_total_completion_tokens = 32768;
+  normal.max_elapsed_time_ms = 300000;
+  auto& long_form = desired_state.interaction->long_completion_policy.emplace();
+  long_form.response_mode = "very_long";
+  long_form.max_tokens = 12288;
+  long_form.max_total_completion_tokens = 32768;
+  long_form.max_elapsed_time_ms = 600000;
+
+  const auto normal_policy = support.ResolvePolicy(desired_state, nlohmann::json::object());
+  Expect(normal_policy.mode == "default" && normal_policy.policy.thinking_enabled &&
+             normal_policy.policy.max_tokens == 8192 &&
+             normal_policy.policy.max_total_completion_tokens == 32768 &&
+             normal_policy.policy.max_elapsed_time_ms == 300000,
+         "normal thinking requests should keep the configured large budget");
+  const auto long_policy = support.ResolvePolicy(
+      desired_state, {{"response_mode", "very_long"}});
+  Expect(long_policy.mode == "long" && long_policy.policy.max_tokens == 12288 &&
+             long_policy.policy.max_total_completion_tokens == 32768 &&
+             long_policy.policy.max_elapsed_time_ms == 600000,
+         "long thinking requests should use their larger segment budget");
+  const auto capped = support.ResolvePolicy(
+      desired_state,
+      {{"max_tokens", 50000}, {"max_total_completion_tokens", 50000}});
+  Expect(capped.policy.max_tokens == 16384 &&
+             capped.policy.max_total_completion_tokens == 32768,
+         "request overrides should remain within the global limits");
+  std::cout << "ok: interaction-completion-policy-large-thinking-budget" << '\n';
 }
 
 void TestResolvesExplicitAnalysisLongPolicy() {
@@ -497,6 +534,7 @@ void TestNaturalStopRules() {
 
 int interaction_completion_policy_support_tests() {
   TestNormalizesConfiguredPolicy();
+  TestLargeThinkingBudget();
   TestResolvesExplicitAnalysisLongPolicy();
   TestDoesNotInferLongPolicyFromPromptText();
   TestStructuredOutputUsesOneVisibleDocument();
