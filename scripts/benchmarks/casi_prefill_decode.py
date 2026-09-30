@@ -7,6 +7,21 @@ import time
 import urllib.request
 
 
+def read_vllm_phase_seconds(base_url, model):
+    metrics_url = base_url.rstrip("/") + "/metrics"
+    with urllib.request.urlopen(metrics_url, timeout=10) as response:
+        metrics = response.read().decode()
+    result = {}
+    for phase in ("prefill", "decode"):
+        prefix = f"vllm:request_{phase}_time_seconds_sum{{"
+        result[phase] = sum(
+            float(line.rsplit(" ", 1)[1])
+            for line in metrics.splitlines()
+            if line.startswith(prefix) and f'model_name="{model}"' in line
+        )
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-url", default="http://127.0.0.1:8000")
@@ -35,6 +50,7 @@ def main():
         data=body,
         headers={"Content-Type": "application/json"},
     )
+    phase_before = read_vllm_phase_seconds(args.base_url, args.model)
     start = time.monotonic()
     first_token = None
     usage = None
@@ -56,12 +72,15 @@ def main():
                         first_token = time.monotonic()
                     output_parts += 1
     end = time.monotonic()
+    phase_after = read_vllm_phase_seconds(args.base_url, args.model)
     if first_token is None or not usage:
         raise RuntimeError("stream omitted first token or final usage")
     prompt_tokens = usage["prompt_tokens"]
     completion_tokens = usage["completion_tokens"]
     prefill_seconds = first_token - start
     decode_seconds = end - first_token
+    measured_prefill = phase_after["prefill"] - phase_before["prefill"]
+    measured_decode = phase_after["decode"] - phase_before["decode"]
     print(json.dumps({
         "model": args.model,
         "repeat_lines": args.repeat_lines,
@@ -71,6 +90,14 @@ def main():
         "end_to_end_seconds": round(end - start, 4),
         "prefill_tokens_per_second_estimate": round(prompt_tokens / prefill_seconds, 2),
         "decode_tokens_per_second_estimate": round(completion_tokens / decode_seconds, 2),
+        "vllm_prefill_seconds": round(measured_prefill, 4),
+        "vllm_decode_seconds": round(measured_decode, 4),
+        "vllm_prefill_tokens_per_second": (
+            round(prompt_tokens / measured_prefill, 2) if measured_prefill > 0 else None
+        ),
+        "vllm_decode_tokens_per_second": (
+            round(completion_tokens / measured_decode, 2) if measured_decode > 0 else None
+        ),
         "stream_chunks": output_parts,
     }, sort_keys=True))
 
