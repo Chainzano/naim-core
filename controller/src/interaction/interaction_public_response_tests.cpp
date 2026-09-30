@@ -247,19 +247,27 @@ int interaction_public_response_tests() {
   long_policy.policy.max_total_completion_tokens = 400;
   long_policy.policy.max_continuations = 3;
   long_policy.policy.max_elapsed_time_ms = 300000;
+  long_policy.policy.thinking_enabled = true;
+  auto recovery_resolution = resolution;
+  recovery_resolution.desired_state.inference.runtime_engine = "vllm";
+  recovery_resolution.desired_state.inference.reasoning_parser = "qwen3";
   std::string draft;
   int resets = 0;
   auto chunked = ExecutePublicResponseWithRunner(
-      resolution, long_with_tools, long_policy,
+      recovery_resolution, long_with_tools, long_policy,
       [&](const Json &payload, int turn, const auto &send) {
         StreamedInteractionSegmentResult segment;
         if (turn == 0) {
+          Check(!payload.contains("thinking_token_budget"),
+                "first answer must keep the plane reasoning budget");
           segment = respond(
               Json::array({Call("old", "finish_response",
                                 R"({"text":"Old draft","result":{}})")}),
               send);
           segment.summary.finish_reason = "length";
         } else if (turn == 1) {
+          Check(payload.at("thinking_token_budget") == 50,
+                "truncated answer must reserve tokens for the answer");
           Check(payload.at("tool_choice").at("function").at("name") ==
                     "append_response",
                 "truncated answer must request a bounded part");
@@ -267,6 +275,8 @@ int interaction_public_response_tests() {
                                               R"({"text":"Part one. "})")}),
                             send);
         } else {
+          Check(payload.at("thinking_token_budget") == 50,
+                "later answer parts must keep a bounded reasoning budget");
           segment = respond(
               Json::array({Call("final", "finish_response",
                                 R"({"text":"Part two.","result":{}})")}),
@@ -289,6 +299,32 @@ int interaction_public_response_tests() {
             draft == chunked.content && resets == 1 &&
             chunked.total_completion_tokens == 300,
         "truncated output must reset its draft and complete in bounded parts");
+  auto repeated_truncation = ExecutePublicResponseWithRunner(
+      recovery_resolution, long_context, long_policy,
+      [&](const Json &payload, int turn, const auto &send) {
+        if (turn == 0)
+          Check(!payload.contains("thinking_token_budget"),
+                "first reasoning attempt must use the plane budget");
+        else
+          Check(payload.at("thinking_token_budget") == (turn == 1 ? 50 : 25),
+                "repeated truncation must reduce the reasoning budget");
+        if (turn == 2) {
+          auto segment = respond(
+              Json::array({Call("last", "finish_response",
+                                R"({"text":"Recovered.","result":{}})")}),
+              send);
+          segment.summary.completion_tokens = 100;
+          return segment;
+        }
+        StreamedInteractionSegmentResult segment;
+        segment.summary.finish_reason = "length";
+        segment.summary.completion_tokens = 100;
+        return segment;
+      },
+      {});
+  Check(repeated_truncation.completion_status == "completed" &&
+            repeated_truncation.content == "Recovered.",
+        "a second truncated turn must recover with a smaller thinking budget");
   auto paired_chunk = ExecutePublicResponseWithRunner(
       resolution, long_context, long_policy,
       [&](const Json &payload, int turn, const auto &send) {

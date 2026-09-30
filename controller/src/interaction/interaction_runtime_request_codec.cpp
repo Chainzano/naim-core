@@ -25,6 +25,9 @@ json SerializePolicy(const InteractionCompletionPolicy& policy) {
   if (policy.target_completion_tokens.has_value()) {
     value["target_completion_tokens"] = *policy.target_completion_tokens;
   }
+  if (policy.thinking_token_budget.has_value()) {
+    value["thinking_token_budget"] = *policy.thinking_token_budget;
+  }
   return value;
 }
 
@@ -46,6 +49,13 @@ InteractionCompletionPolicy DeserializePolicy(const json& value) {
   policy.max_elapsed_time_ms =
       value.value("max_elapsed_time_ms", policy.max_elapsed_time_ms);
   policy.thinking_enabled = value.value("thinking_enabled", policy.thinking_enabled);
+  if (value.contains("thinking_token_budget") &&
+      value.at("thinking_token_budget").is_number_integer()) {
+    const int budget = value.at("thinking_token_budget").get<int>();
+    if (budget > 0 && budget < policy.max_tokens) {
+      policy.thinking_token_budget = budget;
+    }
+  }
   policy.semantic_goal = value.value("semantic_goal", policy.semantic_goal);
   policy.completion_marker =
       value.value("completion_marker", policy.completion_marker);

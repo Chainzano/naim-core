@@ -285,6 +285,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                           : context.conversation_session_id;
   Json continuation = Json::array();
   auto payload = context.payload;
+  payload.erase("thinking_token_budget");
   const auto features = ResponseFeatures(resolution);
   const bool streaming = features.at("response_streaming").at("effective");
   const bool explanations = features.at("action_explanations").at("effective");
@@ -357,6 +358,7 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
   std::string accepted_text;
   int model_call_index = 0;
   int retry_count = 0;
+  bool reasoning_recovery = false;
   bool force_append_retry = false;
   bool force_finish_retry = false;
   std::uint64_t seq = 0;
@@ -459,6 +461,15 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
                 : Json("required");
         payload["parallel_tool_calls"] = false;
         payload["max_tokens"] = std::min(policy.policy.max_tokens, remaining);
+        payload.erase("thinking_token_budget");
+        if (reasoning_recovery && policy.policy.thinking_enabled &&
+            resolution.desired_state.inference.runtime_engine == "vllm" &&
+            resolution.desired_state.inference.reasoning_parser == "qwen3") {
+          const int budget =
+              payload.at("max_tokens").get<int>() / (retry_count >= 2 ? 4 : 2);
+          if (budget > 0)
+            payload["thinking_token_budget"] = budget;
+        }
         payload["max_elapsed_time_ms"] =
             policy.policy.max_elapsed_time_ms - elapsed;
         std::array<std::string, 2> streamed_names, streamed_arguments;
@@ -823,6 +834,8 @@ InteractionSessionResult ExecutePublicResponseWithRunner(
         if (!retryable_model_output || retry_count >= kMaxModelRetries)
           throw;
         ++retry_count;
+        if (code == "response_truncated")
+          reasoning_recovery = true;
         force_append_retry = !accepted_text.empty() || text_tool_index >= 0;
         force_finish_retry = !force_append_retry && application_tool_count == 0;
         continue;
@@ -872,6 +885,9 @@ InteractionSessionResult ExecutePublicResponse(
       [&](const Json &payload, int round, const auto &events) {
         auto segment_policy = policy;
         segment_policy.policy.max_tokens = payload.at("max_tokens").get<int>();
+        if (payload.contains("thinking_token_budget"))
+          segment_policy.policy.thinking_token_budget =
+              payload.at("thinking_token_budget").get<int>();
         segment_policy.policy.max_elapsed_time_ms =
             payload.at("max_elapsed_time_ms").get<int>();
         return executor.Execute(

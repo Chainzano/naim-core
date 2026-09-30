@@ -58,6 +58,7 @@ struct InteractionCompletionPolicy {
   std::string response_mode = "normal";
   int max_tokens = 512;
   std::optional<int> target_completion_tokens;
+  std::optional<int> thinking_token_budget;
   int max_continuations = 3;
   int max_total_completion_tokens = 1536;
   int max_elapsed_time_ms = 180000;

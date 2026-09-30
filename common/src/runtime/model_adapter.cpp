@@ -272,6 +272,7 @@ void ModelAdapter::AdaptInteractionPayload(
   for (const auto* key : {"chat_template", "reasoning", "reasoning_effort",
                           "thinking", "thinking_enabled", "enable_thinking",
                           "thinking_budget", "reasoning_budget",
+                          "thinking_token_budget",
                           "add_generation_prompt", "continue_final_message"}) {
     payload->erase(key);
   }

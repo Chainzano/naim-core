@@ -197,6 +197,11 @@ std::string BuildInteractionUpstreamBodyPayload(
       &payload,
       model_identity_builder.BuildStatusPreferred(resolution),
       naim::runtime::ModelAdapterPolicy{thinking_enabled});
+  if (thinking_enabled && policy.thinking_token_budget.has_value() &&
+      resolution.desired_state.inference.runtime_engine == "vllm" &&
+      resolution.desired_state.inference.reasoning_parser == "qwen3") {
+    payload["thinking_token_budget"] = *policy.thinking_token_budget;
+  }
   payload["stream"] = force_stream;
   if (force_stream &&
       resolution.desired_state.inference.runtime_engine == "vllm") {

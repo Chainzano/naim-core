@@ -580,11 +580,18 @@ void TestWrappedRequestNeverUsesRawProxy() {
       naim::controller::InteractionCompletionPolicySupport{}.ResolvePolicy(
           state,
           wrapped.payload);
+  wrapped.resolved_policy.policy.thinking_token_budget = 128;
+  const auto encoded =
+      naim::controller::InteractionRuntimeRequestCodec{}.Serialize(wrapped);
+  const auto decoded =
+      naim::controller::InteractionRuntimeRequestCodec{}.Deserialize(encoded);
+  Expect(decoded.resolved_policy.policy.thinking_token_budget == 128,
+         "runtime request must preserve the server reasoning budget");
 
   TempDir temp;
   auto server = BuildServer(temp.path());
   const HttpRequest request = RawChatRequest(
-      naim::controller::InteractionRuntimeRequestCodec{}.Serialize(wrapped));
+      encoded);
   Expect(!server.ShouldProxyRawRequestThroughController(request),
          "wrapped runtime request should never use raw controller proxy");
 }

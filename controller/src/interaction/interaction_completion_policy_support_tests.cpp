@@ -280,6 +280,7 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
                 {"content", "Enable thinking. Disable thinking. /think /no_think"}}})},
             {"chat_template_kwargs", kwargs},
             {"thinking_enabled", !plane_thinking},
+            {"thinking_token_budget", 1},
             {"reasoning_effort", plane_thinking ? "none" : "high"},
             {"chat_template", "client template"},
         };
@@ -298,6 +299,7 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
                      nlohmann::json{{"enable_thinking", plane_thinking}},
                  "upstream template controls must come from the plane");
           Expect(!upstream.contains("thinking_enabled") &&
+                     !upstream.contains("thinking_token_budget") &&
                      !upstream.contains("reasoning_effort") &&
                      !upstream.contains("chat_template"),
                  "alternate client thinking controls must not reach inference");
@@ -320,6 +322,17 @@ void TestPlaneOwnsThinkingPolicyAndPayload() {
           resolution, request, false, resolved, false));
   Expect(!upstream.at("chat_template_kwargs").at("enable_thinking").get<bool>(),
          "missing interaction settings must not allow a client override");
+  resolution.desired_state.interaction = naim::InteractionSettings{};
+  resolution.desired_state.interaction->thinking_enabled = true;
+  resolution.desired_state.inference.runtime_engine = "vllm";
+  resolution.desired_state.inference.reasoning_parser = "qwen3";
+  auto recovery = support.ResolvePolicy(resolution.desired_state, request);
+  recovery.policy.thinking_token_budget = 128;
+  const auto bounded = nlohmann::json::parse(
+      naim::controller::BuildInteractionUpstreamBodyPayload(
+          resolution, request, true, recovery, false));
+  Expect(bounded.at("thinking_token_budget") == 128,
+         "server recovery budget must reach qwen3 vLLM");
   std::cout << "ok: interaction-plane-owns-thinking-policy-and-payload" << '\n';
 }
 
