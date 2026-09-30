@@ -12,6 +12,7 @@
 #include <nlohmann/json.hpp>
 
 #include "naim/state/sqlite_store.h"
+#include "naim/security/crypto_utils.h"
 #include "app/controller_time_support.h"
 #include "infra/controller_request_support.h"
 #include "model/model_library_service.h"
@@ -1580,6 +1581,58 @@ int model_library_service_tests() {
             remote_only_item->value("format", std::string{}) ==
                 "model-directory",
         "remote completed model-directory job should remain one directory item");
+
+    const auto host_keys = naim::GenerateSigningKeypair();
+    auto auth_host = store.LoadRegisteredHost("storage-node-a");
+    Expect(auth_host.has_value(), "storage host is required for HF auth test");
+    auth_host->public_key_base64 = host_keys.public_key_base64;
+    store.UpsertRegisteredHost(*auth_host);
+    const auto auth_home = temp_root / "hf-auth";
+    fs::create_directories(auth_home);
+    const std::string test_token = "hf_test_read_token_1234567890";
+    {
+      std::ofstream out(auth_home / "token");
+      out << test_token << "\n";
+    }
+    fs::permissions(
+        auth_home / "token", fs::perms::owner_read | fs::perms::owner_write,
+        fs::perm_options::replace);
+    setenv("HF_HOME", auth_home.string().c_str(), 1);
+    const auto gated_response = service.EnqueueDownload(
+        db_path.string(),
+        JsonRequest(
+            "POST", "/api/v1/model-library/download",
+            nlohmann::json{
+                {"model_id", "test/gated-model"},
+                {"target_node_name", "storage-node-a"},
+                {"target_subdir", "model-directory/test/gated-model"},
+                {"source_urls",
+                 nlohmann::json::array(
+                     {"https://huggingface.co/test/gated-model/resolve/main/config.json",
+                      "https://huggingface.co/test/gated-model/resolve/main/model.safetensors"})},
+                {"format", "model-directory"},
+            }));
+    Expect(gated_response.status_code == 202,
+           "gated model import should queue on storage: " + gated_response.body);
+    const auto gated_job_id =
+        nlohmann::json::parse(gated_response.body).at("job").at("id").get<std::string>();
+    const auto assignments = store.LoadHostAssignments(
+        "storage-node-a", std::nullopt);
+    const auto download_assignment = std::find_if(
+        assignments.begin(), assignments.end(), [&](const auto& assignment) {
+          return assignment.plane_name == "model-library:" + gated_job_id;
+        });
+    Expect(download_assignment != assignments.end(),
+           "gated model import must queue on the storage host");
+    Expect(download_assignment->desired_state_json.find(test_token) == std::string::npos,
+           "download assignment must not contain a plain HF token");
+    const auto sealed = nlohmann::json::parse(download_assignment->desired_state_json)
+                            .at("sealed_hugging_face_token")
+                            .get<std::string>();
+    Expect(naim::OpenSealedWithSigningPrivateKeyBase64(
+               sealed, host_keys.private_key_base64) == test_token,
+           "storage Hostd key must open the queued token");
+    unsetenv("HF_HOME");
 
     unsetenv("NAIM_MODEL_LIBRARY_PYTHON");
     unsetenv("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT");

@@ -21,6 +21,9 @@ COPY runtime/common/install-huggingface-client.sh /tmp/install-huggingface-clien
 RUN sh /tmp/install-huggingface-client.sh /opt/naim/huggingface "${NAIM_HUGGING_FACE_CLIENT_VERSION}" \
     && rm /tmp/install-huggingface-client.sh
 ENV NAIM_HF_CLI_PATH=/opt/naim/huggingface/bin/hf
+ENV HF_HOME=/naim/state/huggingface
+
+COPY runtime/common/hugging_face_auth.py /runtime/common/hugging_face_auth.py
 
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-controller /runtime/bin/naim-controller
 

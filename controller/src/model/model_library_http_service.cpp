@@ -41,6 +41,26 @@ std::optional<HttpResponse> ModelLibraryHttpService::HandleRequest(
         405, json{{"status", "method_not_allowed"}}, {});
   }
 
+  if (request.path == "/api/v1/model-library/huggingface-auth") {
+    try {
+      if (request.method == "GET") {
+        return support_.build_json_response(
+            200, support_.model_library_service().BuildHuggingFaceAuthPayload(), {});
+      }
+      if (request.method == "POST") {
+        return support_.model_library_service().SetHuggingFaceAuth(request);
+      }
+      return support_.build_json_response(
+          405, json{{"status", "method_not_allowed"}}, {});
+    } catch (const std::exception&) {
+      return support_.build_json_response(
+          500,
+          json{{"status", "internal_error"},
+               {"message", "Hugging Face authentication is unavailable"}},
+          {});
+    }
+  }
+
   if (request.path == "/api/v1/model-library/download") {
     if (request.method != "POST") {
       return support_.build_json_response(

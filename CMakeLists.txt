@@ -572,6 +572,7 @@ add_library(
   naim-common
   common/src/planning/compose_renderer.cpp
   common/src/security/crypto_utils.cpp
+  common/src/runtime/hugging_face_auth.cpp
   common/src/state/demo_state.cpp
   common/src/planning/execution_plan.cpp
   common/src/importing/import_bundle.cpp

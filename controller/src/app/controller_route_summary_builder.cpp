@@ -22,6 +22,7 @@ std::string ControllerRouteSummaryBuilder::BuildControllerRoutesSummary(
                        });
   AppendRoutes(routes, {
                            "/api/v1/model-library",
+                           "/api/v1/model-library/huggingface-auth",
                            "/api/v1/model-library/download",
                            "/api/v1/model-library/jobs/stop",
                            "/api/v1/model-library/jobs/resume",

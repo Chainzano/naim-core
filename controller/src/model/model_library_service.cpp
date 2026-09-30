@@ -25,6 +25,8 @@
 
 #include "naim/core/platform_compat.h"
 #include "naim/runtime/hugging_face_download.h"
+#include "naim/runtime/hugging_face_auth.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "model/model_library_node_placement.h"
 
@@ -160,6 +162,29 @@ bool IsDownloadJobComplete(
     }
   }
   return true;
+}
+
+std::optional<std::string> SealHuggingFaceTokenForDownload(
+    naim::ControllerStore& store,
+    const naim::ModelLibraryDownloadJobRecord& job) {
+  const char* hf_home = std::getenv("HF_HOME");
+  if (hf_home == nullptr || *hf_home == '\0' ||
+      std::none_of(job.source_urls.begin(), job.source_urls.end(),
+                   [](const std::string& url) {
+                     return naim::IsHuggingFaceResolveUrl(url);
+                   })) {
+    return std::nullopt;
+  }
+  const auto token = naim::ReadHuggingFaceToken();
+  if (!token.has_value()) {
+    return std::nullopt;
+  }
+  const auto host = store.LoadRegisteredHost(job.node_name);
+  if (!host.has_value() || host->public_key_base64.empty()) {
+    throw std::runtime_error(
+        "model target host has no public key for Hugging Face login");
+  }
+  return naim::SealForSigningPublicKeyBase64(*token, host->public_key_base64);
 }
 
 bool AllowsModelLibraryStorageRoot(const ModelLibraryNodeSummary& summary) {
@@ -371,6 +396,35 @@ ModelLibraryService::ModelLibraryService(ModelLibrarySupport support)
     : support_(std::move(support)),
       state_(std::make_shared<State>()),
       conversion_service_(std::make_shared<ModelConversionService>()) {}
+
+json ModelLibraryService::BuildHuggingFaceAuthPayload() const {
+  const auto username = naim::ReadHuggingFaceUsername();
+  return json{{"connected", username.has_value()},
+              {"username", username.value_or(std::string{})}};
+}
+
+HttpResponse ModelLibraryService::SetHuggingFaceAuth(
+    const HttpRequest& request) const {
+  const json body = support_.parse_json_request_body(request);
+  const std::string token =
+      body.is_object() && body.contains("token") && body.at("token").is_string()
+          ? body.at("token").get<std::string>()
+          : std::string{};
+  if (token.size() < 20 || token.size() > 4096 || token.rfind("hf_", 0) != 0) {
+    return support_.build_json_response(
+        400, json{{"status", "bad_request"},
+                  {"message", "Enter a Hugging Face access token"}}, {});
+  }
+  try {
+    const auto username = naim::StoreHuggingFaceToken(token);
+    return support_.build_json_response(
+        200, json{{"connected", true}, {"username", username}}, {});
+  } catch (const std::exception&) {
+    return support_.build_json_response(
+        401, json{{"status", "authentication_failed"},
+                  {"message", "Hugging Face rejected the token or is unavailable"}}, {});
+  }
+}
 
 json ModelLibraryService::BuildPayload(const std::string& db_path) const {
   ReconcileRemoteDownloadStorageFailover(db_path);
@@ -1347,7 +1401,7 @@ void ModelLibraryService::EnqueueRemoteDownloadAssignment(
   assignment.desired_generation = 0;
   assignment.max_attempts = 3;
   assignment.assignment_type = "model-library-download";
-  assignment.desired_state_json =
+  json desired_state =
       json{
           {"job_id", job.id},
           {"model_id", job.model_id},
@@ -1355,8 +1409,12 @@ void ModelLibraryService::EnqueueRemoteDownloadAssignment(
           {"target_paths", job.target_paths},
           {"target_root", job.target_root},
           {"target_subdir", job.target_subdir},
-      }
-          .dump();
+      };
+  if (auto sealed = SealHuggingFaceTokenForDownload(store, job);
+      sealed.has_value()) {
+    desired_state["sealed_hugging_face_token"] = *sealed;
+  }
+  assignment.desired_state_json = desired_state.dump();
   assignment.artifacts_root = job.target_root;
   assignment.status_message = "queued model library download";
   assignment.progress_json =
@@ -2316,7 +2374,7 @@ void ModelLibraryService::ReconcileRemoteDownloadStorageFailover(
     assignment.desired_generation = 0;
     assignment.max_attempts = 3;
     assignment.assignment_type = "model-library-download";
-    assignment.desired_state_json =
+    json desired_state =
         json{
             {"job_id", job.id},
             {"model_id", job.model_id},
@@ -2326,8 +2384,12 @@ void ModelLibraryService::ReconcileRemoteDownloadStorageFailover(
             {"target_subdir", job.target_subdir},
             {"storage_failover", true},
             {"previous_node_name", previous_node},
-        }
-            .dump();
+        };
+    if (auto sealed = SealHuggingFaceTokenForDownload(store, job);
+        sealed.has_value()) {
+      desired_state["sealed_hugging_face_token"] = *sealed;
+    }
+    assignment.desired_state_json = desired_state.dump();
     assignment.artifacts_root = job.target_root;
     assignment.status_message =
         "queued model library download after storage failover from " + previous_node;

@@ -340,6 +340,53 @@ bool VerifyDetachedBase64(
              public_key.data()) == 0;
 }
 
+std::string SealForSigningPublicKeyBase64(
+    const std::string& plaintext,
+    const std::string& public_key_base64) {
+  EnsureCrypto();
+  const auto signing_key = DecodeFixedSizeBase64(
+      public_key_base64, "public key", crypto_sign_PUBLICKEYBYTES);
+  std::array<unsigned char, crypto_box_PUBLICKEYBYTES> encryption_key{};
+  if (crypto_sign_ed25519_pk_to_curve25519(
+          encryption_key.data(), signing_key.data()) != 0) {
+    throw std::runtime_error("invalid host public key");
+  }
+  std::vector<unsigned char> ciphertext(
+      plaintext.size() + crypto_box_SEALBYTES);
+  if (crypto_box_seal(
+          ciphertext.data(), DataOrNull(plaintext), plaintext.size(),
+          encryption_key.data()) != 0) {
+    throw std::runtime_error("failed to seal host credential");
+  }
+  return EncodeBase64(ciphertext.data(), ciphertext.size());
+}
+
+std::string OpenSealedWithSigningPrivateKeyBase64(
+    const std::string& ciphertext_base64,
+    const std::string& private_key_base64) {
+  EnsureCrypto();
+  const auto signing_key = DecodeFixedSizeBase64(
+      private_key_base64, "private key", crypto_sign_SECRETKEYBYTES);
+  const auto ciphertext = DecodeBase64(ciphertext_base64, "sealed credential");
+  if (ciphertext.size() < crypto_box_SEALBYTES) {
+    throw std::runtime_error("invalid sealed credential");
+  }
+  std::array<unsigned char, crypto_box_PUBLICKEYBYTES> public_key{};
+  std::array<unsigned char, crypto_box_SECRETKEYBYTES> private_key{};
+  if (crypto_sign_ed25519_sk_to_curve25519(
+          private_key.data(), signing_key.data()) != 0 ||
+      crypto_scalarmult_base(public_key.data(), private_key.data()) != 0) {
+    throw std::runtime_error("invalid host private key");
+  }
+  std::vector<unsigned char> plaintext(ciphertext.size() - crypto_box_SEALBYTES);
+  if (crypto_box_seal_open(
+          plaintext.data(), ciphertext.data(), ciphertext.size(),
+          public_key.data(), private_key.data()) != 0) {
+    throw std::runtime_error("failed to open host credential");
+  }
+  return std::string(plaintext.begin(), plaintext.end());
+}
+
 EncryptedEnvelope EncryptEnvelopeBase64(
     const std::string& plaintext,
     const std::string& shared_secret_base64,

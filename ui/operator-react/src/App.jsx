@@ -2144,6 +2144,7 @@ function App() {
       "skills-factory",
       "user-storage",
       "access",
+      "settings",
     ].includes(initialPage)
       ? initialPage
       : "dashboard",
@@ -2242,6 +2243,13 @@ function App() {
   const [loading, setLoading] = useState(true);
   const [actionBusy, setActionBusy] = useState("");
   const [modelLibraryBusy, setModelLibraryBusy] = useState("");
+  const [huggingFaceAuth, setHuggingFaceAuth] = useState({
+    connected: false,
+    username: "",
+  });
+  const [huggingFaceToken, setHuggingFaceToken] = useState("");
+  const [huggingFaceBusy, setHuggingFaceBusy] = useState(false);
+  const [huggingFaceError, setHuggingFaceError] = useState("");
   const [modelsTab, setModelsTab] = useState("library");
   const [visibleModelCount, setVisibleModelCount] = useState(MODEL_LIBRARY_PAGE_SIZE);
   const [modelJobPage, setModelJobPage] = useState(0);
@@ -2364,6 +2372,9 @@ function App() {
       resolverError: "",
     });
     setModelLibrary({ items: [], roots: [], jobs: [], nodes: [] });
+    setHuggingFaceAuth({ connected: false, username: "" });
+    setHuggingFaceToken("");
+    setHuggingFaceError("");
     setModelsTab("library");
     setTrainingJobs([]);
     setTrainingBusy("");
@@ -2514,6 +2525,50 @@ function App() {
         return;
       }
       throw error;
+    }
+  }
+
+  async function refreshHuggingFaceAuth() {
+    try {
+      const payload = await fetchJson(modelLibraryPath("huggingface-auth"));
+      setHuggingFaceAuth({
+        connected: payload.connected === true,
+        username: payload.username || "",
+      });
+      setHuggingFaceError("");
+    } catch (error) {
+      if (error?.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setHuggingFaceError(error.message || String(error));
+    }
+  }
+
+  async function saveHuggingFaceAuth(event) {
+    event.preventDefault();
+    if (!huggingFaceToken.trim()) {
+      setHuggingFaceError("Enter a Hugging Face access token.");
+      return;
+    }
+    setHuggingFaceBusy(true);
+    setHuggingFaceError("");
+    try {
+      const payload = await fetchJson(modelLibraryPath("huggingface-auth"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token: huggingFaceToken.trim() }),
+      });
+      setHuggingFaceAuth({ connected: true, username: payload.username || "" });
+    } catch (error) {
+      if (error?.status === 401 && error?.payload?.status !== "authentication_failed") {
+        handleUnauthorized();
+        return;
+      }
+      setHuggingFaceError(error.message || String(error));
+    } finally {
+      setHuggingFaceToken("");
+      setHuggingFaceBusy(false);
     }
   }
 
@@ -4401,6 +4456,7 @@ function App() {
         return Promise.all([
           refreshAll(initialPlane),
           refreshModelLibrary().catch(() => {}),
+          refreshHuggingFaceAuth(),
           refreshTrainingPresets().catch(() => {}),
           refreshTrainingJobs().catch(() => {}),
           refreshSkillsFactory().catch(() => {}),
@@ -9219,6 +9275,72 @@ function App() {
     );
   }
 
+  function renderSettingsPage() {
+    return (
+      <section className="panel page-panel">
+        <div className="panel-header">
+          <div>
+            <div className="section-label">Settings</div>
+            <h2>Hugging Face</h2>
+          </div>
+        </div>
+        <div className="page-copy">
+          Connect a Hugging Face account to import gated models into NAIM Model
+          Library. NAIM places each import on an available storage node and sends
+          the model to an execution node when needed.
+        </div>
+        <div className="subpanel">
+          <div className="list-detail" role="status">
+            {huggingFaceAuth.connected
+              ? `Connected as ${huggingFaceAuth.username}`
+              : "No Hugging Face account connected"}
+          </div>
+          <form className="auth-form" onSubmit={saveHuggingFaceAuth}>
+            <label className="field-label" htmlFor="hf-access-token">
+              Hugging Face read token
+            </label>
+            <div className="list-detail" id="hf-token-help">
+              Create a read token in{" "}
+              <a
+                href="https://huggingface.co/settings/tokens"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Hugging Face settings
+              </a>
+              . Accept a model’s access terms on its Hugging Face page before
+              importing it.
+            </div>
+            <input
+              id="hf-access-token"
+              className="text-input"
+              type="password"
+              value={huggingFaceToken}
+              onChange={(event) => {
+                setHuggingFaceToken(event.target.value);
+                setHuggingFaceError("");
+              }}
+              autoComplete="off"
+              spellCheck="false"
+              aria-invalid={huggingFaceError ? "true" : undefined}
+              aria-describedby={huggingFaceError ? "hf-token-help hf-token-error" : "hf-token-help"}
+            />
+            {huggingFaceError ? (
+              <div id="hf-token-error" className="error-banner" role="alert">
+                {huggingFaceError}
+              </div>
+            ) : null}
+            <div className="toolbar">
+              <button className="ghost-button" type="submit" disabled={huggingFaceBusy}>
+                {huggingFaceBusy ? "Connecting…" : huggingFaceAuth.connected ? "Replace token" : "Connect account"}
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+    );
+  }
+
   function renderAuthShell() {
     const isBootstrap = authMode === "bootstrap";
     const isRegister = authMode === "register";
@@ -9603,6 +9725,16 @@ function App() {
               </span>
             </button>
             <button
+              className={`side-menu-item ${selectedPage === "settings" ? "is-active" : ""}`}
+              type="button"
+              onClick={() => setSelectedPage("settings")}
+            >
+              <div className="side-menu-copy">
+                <span className="side-menu-title">Settings</span>
+                <span className="side-menu-meta">Hugging Face model access</span>
+              </div>
+            </button>
+            <button
               className={`side-menu-item ${selectedPage === "user-storage" ? "is-active" : ""}`}
               type="button"
               onClick={() => setSelectedPage("user-storage")}
@@ -9632,6 +9764,8 @@ function App() {
           renderUserStoragePage()
         ) : selectedPage === "access" ? (
           renderAccessPage()
+        ) : selectedPage === "settings" ? (
+          renderSettingsPage()
         ) : (
           <section className="panel plane-overview">
             <div className="panel-header">

@@ -48,6 +48,13 @@ bool VerifyDetachedBase64(
     const std::string& signature_base64,
     const std::string& public_key_base64);
 
+std::string SealForSigningPublicKeyBase64(
+    const std::string& plaintext,
+    const std::string& public_key_base64);
+std::string OpenSealedWithSigningPrivateKeyBase64(
+    const std::string& ciphertext_base64,
+    const std::string& private_key_base64);
+
 EncryptedEnvelope EncryptEnvelopeBase64(
     const std::string& plaintext,
     const std::string& shared_secret_base64,

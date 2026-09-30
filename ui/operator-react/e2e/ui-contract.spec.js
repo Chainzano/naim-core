@@ -10,6 +10,7 @@ const views = [
   ["skills-factory", "Global skill catalog"],
   ["access", "User profile"],
   ["user-storage", "SSH identities"],
+  ["settings", "Hugging Face"],
 ];
 
 async function installApiFixtures(page) {
@@ -49,9 +50,67 @@ async function installApiFixtures(page) {
     if (path.endsWith("/model-library") || path.endsWith("/model-library/jobs")) {
       return json({ items: [], roots: [], nodes: [], jobs: [] });
     }
+    if (path.endsWith("/model-library/huggingface-auth")) {
+      return json({ connected: false, username: "" });
+    }
     return json({ items: [], nodes: [], groups: [], skills: [] });
   });
 }
+
+test("Hugging Face login uses settings and clears the token field", async ({ page }) => {
+  await installApiFixtures(page);
+  let submittedToken = "";
+  await page.route("**/api/v1/model-library/huggingface-auth", async (route) => {
+    if (route.request().method() === "POST") {
+      submittedToken = route.request().postDataJSON().token;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ connected: true, username: "hf-user" }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ connected: false, username: "" }),
+    });
+  });
+  await page.goto("/?page=settings");
+  const tokenField = page.getByLabel("Hugging Face read token");
+  await tokenField.fill("hf_test_read_token_1234567890");
+  await page.getByRole("button", { name: "Connect account" }).click();
+  await expect(page.locator(".subpanel [role='status']")).toContainText("Connected as hf-user");
+  await expect(tokenField).toHaveValue("");
+  expect(submittedToken).toBe("hf_test_read_token_1234567890");
+});
+
+test("A rejected Hugging Face token keeps the NAIM session", async ({ page }) => {
+  await installApiFixtures(page);
+  await page.route("**/api/v1/model-library/huggingface-auth", async (route) => {
+    if (route.request().method() === "POST") {
+      return route.fulfill({
+        status: 401,
+        contentType: "application/json",
+        body: JSON.stringify({
+          status: "authentication_failed",
+          message: "Hugging Face rejected the token or is unavailable",
+        }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ connected: false, username: "" }),
+    });
+  });
+  await page.goto("/?page=settings");
+  const tokenField = page.getByLabel("Hugging Face read token");
+  await tokenField.fill("hf_invalid_read_token_1234567890");
+  await page.getByRole("button", { name: "Connect account" }).click();
+  await expect(page.getByRole("alert")).toContainText("Hugging Face rejected the token");
+  await expect(tokenField).toHaveValue("");
+  await expect(page.getByRole("heading", { name: "Hugging Face" })).toBeVisible();
+});
 
 function collectRuntimeErrors(page) {
   const errors = [];

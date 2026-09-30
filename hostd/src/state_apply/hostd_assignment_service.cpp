@@ -5,6 +5,8 @@
 #include <stdexcept>
 
 #include "backend/local_db_hostd_backend.h"
+#include "naim/runtime/hugging_face_auth.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/state_json.h"
 #include "naim/state/sqlite_store.h"
 #include "state_apply/hostd_assignment_lock.h"
@@ -280,6 +282,22 @@ void HostdAssignmentService::ApplyClaimedAssignment(
 
   try {
     if (assignment->assignment_type == "model-library-download") {
+      const auto payload = nlohmann::json::parse(assignment->desired_state_json);
+      if (payload.contains("sealed_hugging_face_token")) {
+        if (!host_private_key_path.has_value()) {
+          throw std::runtime_error("host private key is required for Hugging Face login");
+        }
+        std::ifstream key_file(*host_private_key_path);
+        std::string private_key;
+        key_file >> private_key;
+        if (private_key.empty()) {
+          throw std::runtime_error("host private key is unavailable");
+        }
+        const std::string token = naim::OpenSealedWithSigningPrivateKeyBase64(
+            payload.at("sealed_hugging_face_token").get<std::string>(),
+            private_key);
+        naim::StoreHuggingFaceToken(token);
+      }
       support_.PublishAssignmentProgress(
           backend.get(),
           assignment->id,
@@ -291,7 +309,7 @@ void HostdAssignmentService::ApplyClaimedAssignment(
               assignment->plane_name,
               node_name));
       support_.DownloadModelLibraryArtifacts(
-          nlohmann::json::parse(assignment->desired_state_json),
+          payload,
           node_name,
           backend.get(),
           assignment->id);
