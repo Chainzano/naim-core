@@ -339,6 +339,8 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
       inference.value("prefix_match_unit", config.prefix_match_unit);
   config.speculative_config =
       inference.value("speculative_config", config.speculative_config);
+  config.compilation_config =
+      inference.value("compilation_config", config.compilation_config);
   config.reasoning_parser =
       inference.value("reasoning_parser", config.reasoning_parser);
   config.tool_call_parser =

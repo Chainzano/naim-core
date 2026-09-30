@@ -293,6 +293,9 @@ json DesiredStateToJson(const DesiredState& state) {
            {"speculative_config", state.inference.speculative_config_json.empty()
                 ? nlohmann::json::object()
                 : nlohmann::json::parse(state.inference.speculative_config_json)},
+           {"compilation_config", state.inference.compilation_config_json.empty()
+                ? nlohmann::json::object()
+                : nlohmann::json::parse(state.inference.compilation_config_json)},
            {"reasoning_parser", state.inference.reasoning_parser},
            {"tool_call_parser", state.inference.tool_call_parser},
            {"enable_auto_tool_choice", state.inference.enable_auto_tool_choice},
@@ -693,6 +696,9 @@ DesiredState DesiredStateFromJson(const json& value) {
         inference.value("prefix_match_unit", state.inference.prefix_match_unit);
     if (inference.contains("speculative_config") && inference.at("speculative_config").is_object()) {
       state.inference.speculative_config_json = inference.at("speculative_config").dump();
+    }
+    if (inference.contains("compilation_config") && inference.at("compilation_config").is_object()) {
+      state.inference.compilation_config_json = inference.at("compilation_config").dump();
     }
     state.inference.reasoning_parser =
         inference.value("reasoning_parser", state.inference.reasoning_parser);

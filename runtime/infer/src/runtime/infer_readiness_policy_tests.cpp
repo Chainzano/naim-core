@@ -70,6 +70,10 @@ void VllmLaunchArgumentsAreUnique() {
       {"method", "mtp"},
       {"num_speculative_tokens", 1},
   };
+  config.compilation_config = {
+      {"mode", 0},
+      {"cudagraph_mode", "FULL_DECODE_ONLY"},
+  };
   const auto args = naim::infer::VllmLaunchArgumentBuilder{}.Build(
       config, "/models/qwen", std::optional<std::string>("qwen"), false, false);
   Expect(std::count(args.begin(), args.end(), "--enable-prefix-caching") == 1,
@@ -82,6 +86,8 @@ void VllmLaunchArgumentsAreUnique() {
          "vLLM launch arguments should contain tool-call-parser once");
   Expect(std::count(args.begin(), args.end(), "--speculative-config") == 1,
          "vLLM launch arguments should contain speculative-config once");
+  Expect(std::count(args.begin(), args.end(), "--compilation-config") == 1,
+         "vLLM launch arguments should contain compilation-config once");
   const auto batched_tokens =
       std::find(args.begin(), args.end(), "--max-num-batched-tokens");
   Expect(batched_tokens != args.end() &&
@@ -94,6 +100,12 @@ void VllmLaunchArgumentsAreUnique() {
              nlohmann::json::parse(*std::next(speculative)) ==
                  config.speculative_config,
          "vLLM speculative config should preserve its JSON contract");
+  const auto compilation =
+      std::find(args.begin(), args.end(), "--compilation-config");
+  Expect(compilation != args.end() && std::next(compilation) != args.end() &&
+             nlohmann::json::parse(*std::next(compilation)) ==
+                 config.compilation_config,
+         "vLLM compilation config should preserve its JSON contract");
   std::cout << "ok: infer-vllm-launch-arguments-unique\n";
 }
 

@@ -784,6 +784,11 @@ void DesiredStateV2Renderer::RenderRuntime() {
     state_.inference.speculative_config_json =
         runtime_json.at("speculative_config").dump();
   }
+  if (runtime_json.contains("compilation_config") &&
+      runtime_json.at("compilation_config").is_object()) {
+    state_.inference.compilation_config_json =
+        runtime_json.at("compilation_config").dump();
+  }
   state_.inference.reasoning_parser =
       runtime_json.value("reasoning_parser", state_.inference.reasoning_parser);
   state_.inference.tool_call_parser =
