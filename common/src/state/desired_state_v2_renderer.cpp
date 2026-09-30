@@ -757,6 +757,8 @@ void DesiredStateV2Renderer::RenderRuntime() {
       runtime_json.value("tensor_parallel_size", state_.inference.tensor_parallel_size);
   state_.inference.pipeline_parallel_size =
       runtime_json.value("pipeline_parallel_size", state_.inference.pipeline_parallel_size);
+  state_.inference.enable_expert_parallel =
+      runtime_json.value("enable_expert_parallel", state_.inference.enable_expert_parallel);
   state_.inference.enforce_eager =
       runtime_json.value("enforce_eager", state_.inference.enforce_eager);
   state_.inference.dtype =

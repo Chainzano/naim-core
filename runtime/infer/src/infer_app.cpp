@@ -312,6 +312,8 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
       inference.value("tensor_parallel_size", config.tensor_parallel_size);
   config.pipeline_parallel_size =
       inference.value("pipeline_parallel_size", config.pipeline_parallel_size);
+  config.enable_expert_parallel =
+      inference.value("enable_expert_parallel", config.enable_expert_parallel);
   config.max_num_seqs = inference.value("max_num_seqs", config.max_num_seqs);
   config.max_num_batched_tokens = inference.value(
       "max_num_batched_tokens", config.max_num_batched_tokens);

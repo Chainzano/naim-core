@@ -369,6 +369,7 @@ std::string RenderInferRuntimeConfigJsonForInstance(
            {"max_model_len", state.inference.max_model_len},
            {"tensor_parallel_size", state.inference.tensor_parallel_size},
            {"pipeline_parallel_size", state.inference.pipeline_parallel_size},
+           {"enable_expert_parallel", state.inference.enable_expert_parallel},
            {"max_num_seqs", state.inference.max_num_seqs},
            {"max_num_batched_tokens", state.inference.max_num_batched_tokens},
            {"gpu_memory_utilization", state.inference.gpu_memory_utilization},

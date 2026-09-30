@@ -51,6 +51,9 @@ void ExpectRoundTrip(const json& source, const std::string& name) {
   Expect(rerendered.inference.enable_prefix_caching ==
              rendered.inference.enable_prefix_caching,
          name + ": enable_prefix_caching mismatch");
+  Expect(rerendered.inference.enable_expert_parallel ==
+             rendered.inference.enable_expert_parallel,
+         name + ": enable_expert_parallel mismatch");
   Expect(rerendered.inference.prefix_match_unit ==
              rendered.inference.prefix_match_unit,
          name + ": prefix_match_unit mismatch");

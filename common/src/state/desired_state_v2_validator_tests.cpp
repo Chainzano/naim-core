@@ -366,6 +366,7 @@ int desired_state_v2_validator_tests() {
             {"distributed_backend", "mp"},
             {"workers", 2},
             {"tensor_parallel_size", 2},
+            {"enable_expert_parallel", true},
             {"moe_backend", "triton"},
             {"attention_backend", "auto"},
             {"gdn_prefill_backend", "triton"},
@@ -393,12 +394,17 @@ int desired_state_v2_validator_tests() {
              "vllm-turboquant: runtime engine should be vllm");
       Expect(state.inference.distributed_backend == "mp",
              "vllm-turboquant: distributed backend should be mp");
+      Expect(state.inference.enable_expert_parallel,
+             "vllm-turboquant: renderer should keep expert parallel");
       Expect(state.inference.kv_cache_dtype == "turboquant_k8v4",
              "vllm-turboquant: TurboQuant should select vLLM TurboQuant KV cache");
       Expect(!state.inference.calculate_kv_scales,
              "vllm-turboquant: TurboQuant should disable FP8 KV scale calculation");
       Expect(!state.inference.enable_prefix_caching,
              "vllm-turboquant: renderer should preserve disabled prefix caching");
+      vllm_turboquant["runtime"]["enable_expert_parallel"] = "true";
+      ExpectInvalid(vllm_turboquant, "vllm-expert-parallel-string");
+      vllm_turboquant["runtime"]["enable_expert_parallel"] = true;
       Expect(state.inference.max_num_batched_tokens == 4096,
              "vllm-turboquant: renderer should preserve batched token limit");
       Expect(state.inference.vllm_fp8_scale_artifact.empty(),
@@ -417,6 +423,8 @@ int desired_state_v2_validator_tests() {
           naim::RenderInferRuntimeConfigJsonForInstance(state, "infer-vllm-turboquant"));
       Expect(runtime_config.at("inference").at("runtime_engine").get<std::string>() == "vllm",
              "vllm-turboquant: runtime config should keep engine");
+      Expect(runtime_config.at("inference").at("enable_expert_parallel").get<bool>(),
+             "vllm-turboquant: runtime config should keep expert parallel");
       Expect(runtime_config.at("inference").at("runtime_flavor").get<std::string>() == "default",
              "vllm-turboquant: runtime config should keep default llama flavor");
       Expect(runtime_config.at("inference").at("kv_cache_dtype").get<std::string>() ==
