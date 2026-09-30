@@ -402,9 +402,9 @@ int desired_state_v2_validator_tests() {
              "vllm-turboquant: TurboQuant should disable FP8 KV scale calculation");
       Expect(!state.inference.enable_prefix_caching,
              "vllm-turboquant: renderer should preserve disabled prefix caching");
-      vllm_turboquant["runtime"]["enable_expert_parallel"] = "true";
-      ExpectInvalid(vllm_turboquant, "vllm-expert-parallel-string");
-      vllm_turboquant["runtime"]["enable_expert_parallel"] = true;
+      auto invalid_expert_parallel = vllm_turboquant;
+      invalid_expert_parallel["runtime"]["enable_expert_parallel"] = "true";
+      ExpectInvalid(invalid_expert_parallel, "vllm-expert-parallel-string");
       Expect(state.inference.max_num_batched_tokens == 4096,
              "vllm-turboquant: renderer should preserve batched token limit");
       Expect(state.inference.vllm_fp8_scale_artifact.empty(),
