@@ -566,7 +566,8 @@ HttpResponse KnowledgeVaultService::ApplyService(
       selected_host.has_value()
           ? ModelLibraryNodePlacement::BuildSummary(*selected_host)
           : ModelLibraryNodeSummary{};
-  record.image = body.value("image", DefaultKnowledgeImage());
+  record.image = body.value(
+      "image", previous.has_value() ? previous->image : DefaultKnowledgeImage());
   record.endpoint_host = body.value(
       "endpoint_host",
       std::string("127.0.0.1"));

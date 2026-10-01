@@ -239,6 +239,26 @@ void TestApplyPrivateEndpointHosts() {
          "a public extra endpoint must not publish the Vault or create an assignment");
 }
 
+void TestApplyKeepsPinnedImage() {
+  const auto db_path = MakeTempDbPath("apply-pinned-image");
+  SeedStorageHost(db_path, "store01", "192.0.2.10", "/srv/store01");
+  auto existing = BuildReadyServiceRecord();
+  existing.image = "registry.example.org/naim/knowledge-runtime@sha256:"
+                   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(db_path, existing);
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/apply";
+  request.body = R"({"service_id":"kv_default","node_name":"store01","endpoint_host":"10.102.0.4"})";
+  const auto response =
+      naim::controller::KnowledgeVaultService{}.ApplyService(db_path, request);
+  Expect(response.status_code == 202, "route update should be queued");
+  const auto current = naim::controller::KnowledgeVaultServiceRepository{}.LoadService(
+      db_path, "kv_default");
+  Expect(current.has_value() && current->image == existing.image,
+         "route update must keep the current pinned Knowledge Vault image");
+}
+
 void TestApplyRejectsUnverifiedRelocation() {
   const auto db_path = MakeTempDbPath("apply-reject-relocation");
   SeedStorageHost(db_path, "store01", "192.0.2.10", "/srv/store01");
@@ -1171,6 +1191,7 @@ int knowledge_vault_service_tests() {
   }
   TestApplyUsesLoopbackEndpointByDefault();
   TestApplyPrivateEndpointHosts();
+  TestApplyKeepsPinnedImage();
   TestApplyRejectsUnverifiedRelocation();
   TestStaleStatusCannotRewritePlacement();
   TestEnsureServiceForKnowledgeDesiredState();
