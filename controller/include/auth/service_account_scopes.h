@@ -10,6 +10,7 @@ inline const std::set<std::string>& ServiceAccountScopes() {
       "controller:read", "model-library:write", "planes:write",
       "service-accounts:write", "hostd:write", "knowledge:read",
       "knowledge:write", "knowledge:delete", "knowledge:reconcile",
+      "knowledge:archive:read",
       "subject:access", "skills:write", "plane:access",
       "installation:reconcile"};
   return scopes;

@@ -481,6 +481,16 @@ void TestServiceAccountsAreHashedScopedAndRotatable() {
   Expect(!created.dump().contains(stored->token_hash),
          "service token hash should not leak");
 
+  HttpRequest create_archive_reader = create;
+  create_archive_reader.body =
+      json{{"name", "knowledge-archive-reader"},
+           {"scopes", json::array({"knowledge:archive:read"})}}.dump();
+  const auto archive_reader_response =
+      service.HandleRequest(db_path.string(), create_archive_reader);
+  Expect(archive_reader_response.has_value() &&
+             archive_reader_response->status_code == 201,
+         "administrator should be able to issue a scoped archive reader");
+
   HttpRequest plane_request;
   plane_request.path =
       "/api/v1/planes/sentinel-analysis/knowledge-vault/blocks";
