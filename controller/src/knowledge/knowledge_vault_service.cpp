@@ -602,6 +602,12 @@ HttpResponse KnowledgeVaultService::ApplyService(
       return BuildJsonResponse(400, nlohmann::json{{"error", "invalid_endpoint_hosts"}});
     }
   }
+  if (read_only &&
+      (record.endpoint_host != "127.0.0.1" || !additional_endpoint_hosts.empty())) {
+    return BuildJsonResponse(
+        400, nlohmann::json{{"error", "archive_must_use_loopback"},
+                             {"message", "a read-only archive must use only local loopback"}});
+  }
   record.status = "starting";
   record.lineage_id = body.value("lineage_id", previous.has_value() ? previous->lineage_id : std::string{});
   record.head_event_hash = body.value("head_event_hash", previous.has_value() ? previous->head_event_hash : std::string{});
