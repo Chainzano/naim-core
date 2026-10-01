@@ -3,6 +3,7 @@
 #include <chrono>
 #include <algorithm>
 #include <cstdlib>
+#include <mutex>
 #include <ranges>
 #include <stdexcept>
 #include <thread>
@@ -22,6 +23,7 @@ namespace {
 constexpr int kHostdRuntimeProxyTimeoutMs = 120000;
 constexpr int kKnowledgeVaultHostdFreshHeartbeatSeconds = 180;
 constexpr int kKnowledgeVaultStatusCacheSeconds = 30;
+std::mutex knowledge_placement_mutex;
 
 struct HostdRouteStatus {
   bool available = false;
@@ -481,6 +483,7 @@ nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
 HttpResponse KnowledgeVaultService::ApplyService(
     const std::string& db_path,
     const HttpRequest& request) const {
+  std::lock_guard placement_lock(knowledge_placement_mutex);
   const auto body = ParseJsonBody(request);
   KnowledgeVaultServiceRecord record;
   record.service_id = body.value("service_id", std::string("kv_default"));
@@ -602,6 +605,7 @@ HttpResponse KnowledgeVaultService::ApplyService(
 HttpResponse KnowledgeVaultService::AttachExternalService(
     const std::string& db_path,
     const HttpRequest& request) const {
+  std::lock_guard placement_lock(knowledge_placement_mutex);
   const auto body = ParseJsonBody(request);
   KnowledgeVaultServiceRecord record;
   record.service_id = body.value("service_id", std::string("kv_default"));
@@ -1025,6 +1029,7 @@ HttpResponse KnowledgeVaultService::ElectService(
 HttpResponse KnowledgeVaultService::StopService(
     const std::string& db_path,
     const HttpRequest& request) const {
+  std::lock_guard placement_lock(knowledge_placement_mutex);
   const auto body = ParseJsonBody(request);
   const std::string service_id = body.value("service_id", std::string("kv_default"));
   const auto record = KnowledgeVaultServiceRepository{}.LoadService(db_path, service_id);
