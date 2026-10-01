@@ -37,7 +37,8 @@ bool HostSessionIsFresh(const naim::RegisteredHostRecord& host) {
 bool IsSelectedStorageNode(const ModelLibraryNodeSummary& summary) {
   return ModelLibraryNodePlacement::IsAvailableStorageCandidate(
       summary,
-      kKnowledgeVaultHostdFreshHeartbeatSeconds);
+      kKnowledgeVaultHostdFreshHeartbeatSeconds) &&
+      (summary.derived_role == "storage" || summary.storage_role_enabled);
 }
 
 std::string KnowledgeVaultPlaneName(const std::string& service_id) {
@@ -272,7 +273,8 @@ void RefreshCachedStatusFromMutationResponse(
            record.schema_version.empty() ? std::string("knowledge.v1") : record.schema_version},
           {"index_epoch", "idx_" + std::to_string(event_sequence)},
           {"latest_event_sequence", event_sequence},
-      });
+      },
+      record.placement_generation);
 }
 
 }  // namespace
@@ -360,14 +362,21 @@ nlohmann::json KnowledgeVaultService::BuildStatus(
     const auto payload = nlohmann::json::parse(live.body, nullptr, false);
     if (payload.is_discarded() || !payload.is_object())
       throw std::runtime_error("knowledge vault status probe returned invalid JSON");
-    repository.UpdateServiceStatus(db_path, record->service_id, payload);
+    if (!repository.UpdateServiceStatus(
+            db_path, record->service_id, payload, record->placement_generation)) {
+      status["status"] = "placement_changed";
+      status["runtime_error"] = "Knowledge Vault placement changed during probe";
+      return status;
+    }
     status["runtime"] = payload;
     status["status"] = payload.value("status", std::string("ready"));
   } catch (const std::exception& error) {
-    auto unavailable = *record;
-    unavailable.status = "unavailable";
-    unavailable.status_message = error.what();
-    repository.UpsertService(db_path, unavailable);
+    if (!repository.MarkServiceUnavailable(
+            db_path, record->service_id, error.what(), record->placement_generation)) {
+      status["status"] = "placement_changed";
+      status["runtime_error"] = "Knowledge Vault placement changed during probe";
+      return status;
+    }
     status["status"] = "unavailable";
     status["runtime_error"] = error.what();
   }
@@ -428,6 +437,17 @@ nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
           {"source", source_label},
       };
     }
+    // A service record identifies the durable owner, not a disposable runtime.
+    // A failed probe or stale heartbeat cannot prove that another node has its data.
+    return nlohmann::json{
+        {"status", "unavailable"},
+        {"reason", "existing Knowledge Vault owner is not ready; explicit recovery is required"},
+        {"service_id", service_id},
+        {"node_name", existing->node_name},
+        {"placement_generation", existing->placement_generation},
+        {"source", source_label},
+        {"plane_name", desired_state.plane_name},
+    };
   }
 
   HttpRequest request;
@@ -435,11 +455,6 @@ nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
   request.path = "/api/v1/knowledge-vault/apply";
   request.headers["Content-Type"] = "application/json";
   nlohmann::json apply_body{{"service_id", service_id}};
-  if (existing.has_value()) {
-    apply_body["image"] = existing->image;
-    apply_body["endpoint_host"] = existing->endpoint_host;
-    apply_body["port"] = existing->endpoint_port;
-  }
   request.body = apply_body.dump();
   HttpResponse response;
   try {
@@ -460,11 +475,6 @@ nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
   payload["source"] = source_label;
   payload["plane_name"] = desired_state.plane_name;
   payload["ensure_status_code"] = response.status_code;
-  if (existing.has_value() &&
-      payload.value("node_name", std::string{}) != existing->node_name) {
-    payload["failover"] = true;
-    payload["previous_node_name"] = existing->node_name;
-  }
   return payload;
 }
 
@@ -476,7 +486,27 @@ HttpResponse KnowledgeVaultService::ApplyService(
   record.service_id = body.value("service_id", std::string("kv_default"));
   KnowledgeVaultServiceRepository repository;
   const auto previous = repository.LoadService(db_path, record.service_id);
-  record.node_name = SelectStorageNode(db_path, body);
+  if (previous.has_value() && body.contains("expected_placement_generation") &&
+      body.value("expected_placement_generation", -1) != previous->placement_generation) {
+    return BuildJsonResponse(
+        409,
+        nlohmann::json{{"status", "placement_changed"},
+                       {"message", "Knowledge Vault placement generation must match"},
+                       {"placement_generation", previous->placement_generation}});
+  }
+  auto placement = body;
+  if (previous.has_value() && placement.value("node_name", std::string{}).empty()) {
+    placement["node_name"] = previous->node_name;
+  }
+  record.node_name = SelectStorageNode(db_path, placement);
+  if (previous.has_value() && record.node_name != previous->node_name) {
+    return BuildJsonResponse(
+        409,
+        nlohmann::json{{"status", "migration_required"},
+                       {"message", "Knowledge Vault relocation requires a verified migration"},
+                       {"node_name", previous->node_name},
+                       {"placement_generation", previous->placement_generation}});
+  }
   const std::string storage_root = LoadStorageRoot(db_path, record.node_name);
   naim::ControllerStore store(db_path);
   store.Initialize();
@@ -1150,7 +1180,7 @@ std::string KnowledgeVaultService::SelectStorageNode(
     return selected->node_name;
   }
   throw std::runtime_error(
-      "no connected Storage or Worker node is available for Knowledge Vault");
+      "no connected storage-role node is available for Knowledge Vault");
 }
 
 std::string KnowledgeVaultService::LoadStorageRoot(
