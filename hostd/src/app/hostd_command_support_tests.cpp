@@ -64,6 +64,16 @@ int hostd_command_support_tests() {
       kv_run_command.find("127.0.0.1:18200:18200") != std::string::npos &&
           kv_run_command.find("0.0.0.0:18200:18200") == std::string::npos,
       "knowledge vault host publication should honor the canonical loopback endpoint");
+  const std::string archive_run_command = kv_support.BuildRunCommand(
+      support, "docker", "naim-knowledge-vault-kv_sentinel_history", "127.0.0.1",
+      18201, "/mnt/storage/knowledge-vault/kv_sentinel_history",
+      "kv_sentinel_history", "store01", "registry.example.org/naim/knowledge-runtime:test",
+      "256", "", "", "", "", "4", "131072", true);
+  Expect(archive_run_command.find("NAIM_KNOWLEDGE_READ_ONLY=1") != std::string::npos &&
+             archive_run_command.find("/naim/knowledge:ro") != std::string::npos &&
+             archive_run_command.find("NAIM_KNOWLEDGE_STATUS_PATH=/tmp/") !=
+                 std::string::npos,
+         "archive container must use a read-only data mount and a separate status path");
   bool rejected_invalid_allocator_limit = false;
   try {
     kv_support.BuildRunCommand(

@@ -564,6 +564,10 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
     throw std::runtime_error("knowledge-vault-apply requires a controller assignment");
   }
   const std::string service_id = payload.value("service_id", std::string("kv_default"));
+  const bool read_only = payload.value("read_only", false);
+  if (read_only && service_id == "kv_default") {
+    throw std::runtime_error("the default knowledge vault cannot be read-only");
+  }
   const std::string image = payload.value("image", std::string{});
   const std::string endpoint_host =
       payload.value("endpoint_host", std::string("127.0.0.1"));
@@ -588,7 +592,13 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
   const std::filesystem::path service_root =
       std::filesystem::path(effective_storage_root) / "knowledge-vault" /
       container_name_support_.KnowledgeVaultStorageSegment(service_id);
-  std::filesystem::create_directories(service_root);
+  if (read_only) {
+    if (!std::filesystem::is_directory(knowledge_vault_command_support_.StorePath(service_root))) {
+      throw std::runtime_error("read-only knowledge archive store is missing");
+    }
+  } else {
+    std::filesystem::create_directories(service_root);
+  }
 
   backend->UpdateHostAssignmentProgress(
       *assignment_id,
@@ -627,7 +637,8 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
       container_logging.max_file,
       container_logging.compress,
       payload.value("malloc_arena_max", std::string("4")),
-      payload.value("malloc_trim_threshold_bytes", std::string("131072")));
+      payload.value("malloc_trim_threshold_bytes", std::string("131072")),
+      read_only);
   if (!command_support_.RunCommandOk(run_command)) {
     throw std::runtime_error("failed to start knowledge vault container: " + container_name);
   }

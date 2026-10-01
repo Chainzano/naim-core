@@ -294,9 +294,13 @@ nlohmann::json KnowledgeVaultService::BuildStatus(
     };
   }
 
+  const auto desired = nlohmann::json::parse(record->desired_state_json, nullptr, false);
+  const bool read_only = desired.is_object() && desired.value("read_only", false);
+
   nlohmann::json status{
       {"service_id", record->service_id},
       {"status", record->status},
+      {"read_only", read_only},
       {"status_message", record->status_message},
       {"node_name", record->node_name},
       {"image", record->image},
@@ -489,6 +493,21 @@ HttpResponse KnowledgeVaultService::ApplyService(
   record.service_id = body.value("service_id", std::string("kv_default"));
   KnowledgeVaultServiceRepository repository;
   const auto previous = repository.LoadService(db_path, record.service_id);
+  bool previous_read_only = false;
+  if (previous.has_value()) {
+    const auto previous_state = nlohmann::json::parse(previous->desired_state_json, nullptr, false);
+    previous_read_only = previous_state.is_object() &&
+                         previous_state.value("read_only", false);
+  }
+  const bool read_only = body.value("read_only", previous_read_only);
+  if (read_only && record.service_id == "kv_default") {
+    return BuildJsonResponse(400, nlohmann::json{{"error", "invalid_archive_service_id"},
+                                                  {"message", "the default knowledge vault cannot be read-only"}});
+  }
+  if (previous_read_only && !read_only) {
+    return BuildJsonResponse(409, nlohmann::json{{"error", "archive_is_read_only"},
+                                                  {"message", "an archive service cannot become writable"}});
+  }
   if (previous.has_value() && body.contains("expected_placement_generation") &&
       body.value("expected_placement_generation", -1) != previous->placement_generation) {
     return BuildJsonResponse(
@@ -537,6 +556,7 @@ HttpResponse KnowledgeVaultService::ApplyService(
       {"image", record.image},
       {"endpoint_host", record.endpoint_host},
       {"endpoint_port", record.endpoint_port},
+      {"read_only", read_only},
       {"storage_root", storage_root},
       {"placement_role", selected_summary.derived_role},
       {"storage_fallback",

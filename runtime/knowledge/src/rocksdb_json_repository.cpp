@@ -42,8 +42,8 @@ int ReadBoundedInt(
 
 }  // namespace
 
-RocksDbJsonRepository::RocksDbJsonRepository(std::filesystem::path store_path)
-    : store_path_(std::move(store_path)) {}
+RocksDbJsonRepository::RocksDbJsonRepository(std::filesystem::path store_path, bool read_only)
+    : store_path_(std::move(store_path)), read_only_(read_only) {}
 
 RocksDbJsonRepository::~RocksDbJsonRepository() {
   if (db_) {
@@ -56,10 +56,16 @@ RocksDbJsonRepository::~RocksDbJsonRepository() {
 }
 
 void RocksDbJsonRepository::Open() {
-  std::filesystem::create_directories(store_path_);
+  if (read_only_) {
+    if (!std::filesystem::is_directory(store_path_)) {
+      throw std::runtime_error("read-only knowledge store does not exist");
+    }
+  } else {
+    std::filesystem::create_directories(store_path_);
+  }
   rocksdb::Options options;
-  options.create_if_missing = true;
-  options.create_missing_column_families = true;
+  options.create_if_missing = !read_only_;
+  options.create_missing_column_families = !read_only_;
   options.max_open_files = ReadBoundedInt(
       "NAIM_KNOWLEDGE_ROCKSDB_MAX_OPEN_FILES", 256, 64, 4096);
   options.max_background_jobs = ReadBoundedInt(
@@ -92,10 +98,16 @@ void RocksDbJsonRepository::Open() {
   const auto list_status = rocksdb::DB::ListColumnFamilies(
       rocksdb::DBOptions(options), store_path_.string(), &column_family_names);
   if (!list_status.ok()) {
+    if (read_only_) {
+      CheckStatus(list_status, "list read-only knowledge column families");
+    }
     column_family_names = {rocksdb::kDefaultColumnFamilyName};
   }
   if (std::find(column_family_names.begin(), column_family_names.end(), kRetrievalColumnFamily) ==
       column_family_names.end()) {
+    if (read_only_) {
+      throw std::runtime_error("read-only knowledge store has no retrieval index");
+    }
     column_family_names.push_back(kRetrievalColumnFamily);
   }
 
@@ -110,16 +122,18 @@ void RocksDbJsonRepository::Open() {
     }
     descriptors.emplace_back(name, column_options);
   }
-  std::unique_ptr<rocksdb::DB> opened_db;
-  CheckStatus(
-      rocksdb::DB::Open(
-          rocksdb::DBOptions(options),
-          store_path_.string(),
-          descriptors,
-          &column_family_handles_,
-          &opened_db),
-      "open rocksdb knowledge store");
-  db_ = std::move(opened_db);
+  rocksdb::DB* opened_db = nullptr;
+  if (read_only_) {
+    CheckStatus(rocksdb::DB::OpenForReadOnly(
+                    rocksdb::DBOptions(options), store_path_.string(), descriptors,
+                    &column_family_handles_, &opened_db),
+                "open read-only rocksdb knowledge store");
+  } else {
+    CheckStatus(rocksdb::DB::Open(rocksdb::DBOptions(options), store_path_.string(),
+                                  descriptors, &column_family_handles_, &opened_db),
+                "open rocksdb knowledge store");
+  }
+  db_.reset(opened_db);
   for (std::size_t index = 0; index < descriptors.size(); ++index) {
     if (descriptors[index].name == kRetrievalColumnFamily) {
       retrieval_column_family_ = column_family_handles_[index];
@@ -155,6 +169,7 @@ nlohmann::json RocksDbJsonRepository::StorageMetrics() const {
 }
 
 nlohmann::json RocksDbJsonRepository::CompactStorage(bool force) {
+  RequireWritable();
   const std::lock_guard maintenance_lock(maintenance_mutex_);
   if (!force && GetRaw(kStorageCompressionProfileKey).value_or("") ==
       kStorageCompressionProfile) {
@@ -225,6 +240,7 @@ std::vector<std::optional<std::string>> RocksDbJsonRepository::MultiGetRaw(
 }
 
 void RocksDbJsonRepository::PutRaw(const std::string& key, const std::string& value) {
+  RequireWritable();
   CheckStatus(db_->Put(rocksdb::WriteOptions{}, key, value), "rocksdb put " + key);
 }
 
@@ -254,10 +270,12 @@ std::vector<std::optional<nlohmann::json>> RocksDbJsonRepository::MultiGetJson(
 void RocksDbJsonRepository::PutJson(
     const std::string& key,
     const nlohmann::json& value) {
+  RequireWritable();
   CheckStatus(db_->Put(rocksdb::WriteOptions{}, key, value.dump()), "rocksdb put " + key);
 }
 
 void RocksDbJsonRepository::MergeJson(const std::string &key, const nlohmann::json &value) {
+  RequireWritable();
   CheckStatus(db_->Merge(rocksdb::WriteOptions{}, key, value.dump()), "rocksdb merge " + key);
 }
 
@@ -265,6 +283,7 @@ void RocksDbJsonRepository::MergeJson(const std::string &key, const nlohmann::js
 void RocksDbJsonRepository::Write(
     rocksdb::WriteBatch& batch,
     const std::string& action) {
+  RequireWritable();
   CheckStatus(db_->Write(rocksdb::WriteOptions{}, &batch), action);
 }
 
@@ -429,6 +448,12 @@ void RocksDbJsonRepository::DeleteRetrieval(
     throw std::runtime_error("retrieval column family is unavailable");
   }
   batch.Delete(retrieval_column_family_, key);
+}
+
+void RocksDbJsonRepository::RequireWritable() const {
+  if (read_only_) {
+    throw std::runtime_error("knowledge archive is read-only");
+  }
 }
 
 void RocksDbJsonRepository::CheckStatus(

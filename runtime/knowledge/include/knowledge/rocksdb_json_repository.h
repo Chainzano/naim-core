@@ -22,7 +22,7 @@ namespace naim::knowledge_runtime {
 
 class RocksDbJsonRepository final {
  public:
-  explicit RocksDbJsonRepository(std::filesystem::path store_path);
+  explicit RocksDbJsonRepository(std::filesystem::path store_path, bool read_only = false);
   ~RocksDbJsonRepository();
 
   RocksDbJsonRepository(const RocksDbJsonRepository&) = delete;
@@ -67,11 +67,13 @@ class RocksDbJsonRepository final {
       const std::string& key) const;
 
  private:
+  void RequireWritable() const;
   static void CheckStatus(const rocksdb::Status& status, const std::string& action);
   static nlohmann::json ParseJsonOr(const std::string& text, nlohmann::json fallback);
   static bool HasPrefix(const std::string& value, const std::string& prefix);
 
   std::filesystem::path store_path_;
+  bool read_only_ = false;
   std::unique_ptr<rocksdb::DB> db_;
   std::vector<rocksdb::ColumnFamilyHandle*> column_family_handles_;
   rocksdb::ColumnFamilyHandle* retrieval_column_family_ = nullptr;

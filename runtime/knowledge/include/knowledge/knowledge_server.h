@@ -21,6 +21,7 @@ struct KnowledgeRuntimeConfig {
   std::string listen_host = "127.0.0.1";
   int port = 18200;
   bool protected_plane = false;
+  bool read_only = false;
 };
 
 class KnowledgeServer final {

@@ -19,7 +19,8 @@ class RocksDbJsonRepository;
 class KnowledgeStore final {
 public:
   explicit KnowledgeStore(std::filesystem::path store_path);
-  KnowledgeStore(std::filesystem::path store_path, bool protected_plane);
+  KnowledgeStore(std::filesystem::path store_path, bool protected_plane,
+                 bool read_only = false);
   ~KnowledgeStore();
 
   KnowledgeStore(const KnowledgeStore&) = delete;
@@ -169,6 +170,7 @@ private:
   std::unique_ptr<RocksDbJsonRepository> repository_;
   std::recursive_mutex mutation_mutex_;
   bool protected_plane_ = false;
+  bool read_only_ = false;
 };
 
 }  // namespace naim::knowledge_runtime
