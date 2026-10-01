@@ -259,6 +259,28 @@ void TestApplyKeepsPinnedImage() {
          "route update must keep the current pinned Knowledge Vault image");
 }
 
+void TestReadOnlyArchiveRequiresLoopback() {
+  const auto db_path = MakeTempDbPath("archive-loopback");
+  SeedStorageHost(db_path, "store01", "192.0.2.10", "/srv/store01");
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/apply";
+  request.body = R"({"service_id":"kv_archive","node_name":"store01","read_only":true,"endpoint_host":"10.102.0.4"})";
+  const auto network_response =
+      naim::controller::KnowledgeVaultService{}.ApplyService(db_path, request);
+  Expect(network_response.status_code == 400,
+         "read-only archive must not publish a direct network listener");
+  request.body = R"({"service_id":"kv_archive","node_name":"store01","read_only":true,"additional_endpoint_hosts":["10.101.23.2"]})";
+  const auto extra_response =
+      naim::controller::KnowledgeVaultService{}.ApplyService(db_path, request);
+  Expect(extra_response.status_code == 400,
+         "read-only archive must not publish an extra network listener");
+  Expect(!naim::controller::KnowledgeVaultServiceRepository{}
+              .LoadService(db_path, "kv_archive")
+              .has_value(),
+         "rejected archive publication must not change placement");
+}
+
 void TestApplyRejectsUnverifiedRelocation() {
   const auto db_path = MakeTempDbPath("apply-reject-relocation");
   SeedStorageHost(db_path, "store01", "192.0.2.10", "/srv/store01");
@@ -1192,6 +1214,7 @@ int knowledge_vault_service_tests() {
   TestApplyUsesLoopbackEndpointByDefault();
   TestApplyPrivateEndpointHosts();
   TestApplyKeepsPinnedImage();
+  TestReadOnlyArchiveRequiresLoopback();
   TestApplyRejectsUnverifiedRelocation();
   TestStaleStatusCannotRewritePlacement();
   TestEnsureServiceForKnowledgeDesiredState();

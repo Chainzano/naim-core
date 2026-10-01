@@ -571,6 +571,8 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
   const std::string image = payload.value("image", std::string{});
   const std::string endpoint_host =
       payload.value("endpoint_host", std::string("127.0.0.1"));
+  const auto additional_endpoint_hosts = payload.value(
+      "additional_endpoint_hosts", std::vector<std::string>{});
   const int port = payload.value("endpoint_port", 18200);
   if (image.empty()) {
     throw std::runtime_error("knowledge-vault-apply payload is missing image");
@@ -580,6 +582,10 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
   }
   if (endpoint_host.empty()) {
     throw std::runtime_error("knowledge-vault-apply endpoint host is empty");
+  }
+  if (read_only &&
+      (endpoint_host != "127.0.0.1" || !additional_endpoint_hosts.empty())) {
+    throw std::runtime_error("read-only knowledge archives must use local loopback");
   }
 
   const std::string container_name =
@@ -639,7 +645,7 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
       payload.value("malloc_arena_max", std::string("4")),
       payload.value("malloc_trim_threshold_bytes", std::string("131072")),
       read_only,
-      payload.value("additional_endpoint_hosts", std::vector<std::string>{}));
+      additional_endpoint_hosts);
   if (!command_support_.RunCommandOk(run_command)) {
     throw std::runtime_error("failed to start knowledge vault container: " + container_name);
   }

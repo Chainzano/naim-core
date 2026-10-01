@@ -74,6 +74,18 @@ int hostd_command_support_tests() {
              archive_run_command.find("NAIM_KNOWLEDGE_STATUS_PATH=/tmp/") !=
                  std::string::npos,
          "archive container must use a read-only data mount and a separate status path");
+  bool rejected_public_archive = false;
+  try {
+    (void)kv_support.BuildRunCommand(
+        support, "docker", "naim-knowledge-vault-kv_sentinel_history", "10.102.0.4",
+        18201, "/mnt/storage/knowledge-vault/kv_sentinel_history",
+        "kv_sentinel_history", "store01", "registry.example.org/naim/knowledge-runtime:test",
+        "256", "", "", "", "", "4", "131072", true);
+  } catch (const std::invalid_argument&) {
+    rejected_public_archive = true;
+  }
+  Expect(rejected_public_archive,
+         "archive container must not publish a direct network listener");
   const std::string private_run_command = kv_support.BuildRunCommand(
       support, "docker", "naim-knowledge-vault-kv_default", "10.102.0.4",
       18200, "/mnt/storage/knowledge-vault/kv_default", "kv_default", "store01",

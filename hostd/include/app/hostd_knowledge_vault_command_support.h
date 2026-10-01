@@ -35,6 +35,10 @@ class HostdKnowledgeVaultCommandSupport final {
       const std::string& malloc_trim_threshold_bytes = "131072",
       bool read_only = false,
       const std::vector<std::string>& additional_endpoint_hosts = {}) const {
+    if (read_only &&
+        (endpoint_host != "127.0.0.1" || !additional_endpoint_hosts.empty())) {
+      throw std::invalid_argument("read-only knowledge archives must use local loopback");
+    }
     const std::string effective_malloc_arena_max = BoundedDecimal(
         malloc_arena_max, "malloc_arena_max", 1, 64);
     const std::string effective_malloc_trim_threshold_bytes = BoundedDecimal(
