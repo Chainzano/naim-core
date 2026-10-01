@@ -12,6 +12,7 @@
 #include <rocksdb/options.h>
 #include <rocksdb/slice_transform.h>
 #include <rocksdb/table.h>
+#include <rocksdb/version.h>
 #include <rocksdb/write_batch.h>
 
 namespace naim::knowledge_runtime {
@@ -122,18 +123,25 @@ void RocksDbJsonRepository::Open() {
     }
     descriptors.emplace_back(name, column_options);
   }
-  rocksdb::DB* opened_db = nullptr;
+#if ROCKSDB_MAJOR >= 10
+  auto* opened_db = &db_;
+#else
+  rocksdb::DB* raw_db = nullptr;
+  auto* opened_db = &raw_db;
+#endif
   if (read_only_) {
     CheckStatus(rocksdb::DB::OpenForReadOnly(
                     rocksdb::DBOptions(options), store_path_.string(), descriptors,
-                    &column_family_handles_, &opened_db),
+                    &column_family_handles_, opened_db),
                 "open read-only rocksdb knowledge store");
   } else {
     CheckStatus(rocksdb::DB::Open(rocksdb::DBOptions(options), store_path_.string(),
-                                  descriptors, &column_family_handles_, &opened_db),
+                                  descriptors, &column_family_handles_, opened_db),
                 "open rocksdb knowledge store");
   }
-  db_.reset(opened_db);
+#if ROCKSDB_MAJOR < 10
+  db_.reset(raw_db);
+#endif
   for (std::size_t index = 0; index < descriptors.size(); ++index) {
     if (descriptors[index].name == kRetrievalColumnFamily) {
       retrieval_column_family_ = column_family_handles_[index];
