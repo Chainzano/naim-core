@@ -239,6 +239,26 @@ void TestApplyPrivateEndpointHosts() {
          "a public extra endpoint must not publish the Vault or create an assignment");
 }
 
+void TestApplyKeepsPinnedImage() {
+  const auto db_path = MakeTempDbPath("apply-pinned-image");
+  SeedStorageHost(db_path, "store01", "192.0.2.10", "/srv/store01");
+  auto existing = BuildReadyServiceRecord();
+  existing.image = "registry.example.org/naim/knowledge-runtime@sha256:"
+                   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(db_path, existing);
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/apply";
+  request.body = R"({"service_id":"kv_default","node_name":"store01","endpoint_host":"10.102.0.4"})";
+  const auto response =
+      naim::controller::KnowledgeVaultService{}.ApplyService(db_path, request);
+  Expect(response.status_code == 202, "route update should be queued");
+  const auto current = naim::controller::KnowledgeVaultServiceRepository{}.LoadService(
+      db_path, "kv_default");
+  Expect(current.has_value() && current->image == existing.image,
+         "route update must keep the current pinned Knowledge Vault image");
+}
+
 void TestApplyRejectsUnverifiedRelocation() {
   const auto db_path = MakeTempDbPath("apply-reject-relocation");
   SeedStorageHost(db_path, "store01", "192.0.2.10", "/srv/store01");
@@ -1095,6 +1115,22 @@ void TestAttachExternalVaultRejectsLoopbackRoute() {
          "invalid federated route must not alter placement");
 }
 
+void TestAttachCannotReplaceReadOnlyArchive() {
+  const auto db_path = MakeTempDbPath("attach-read-only-archive");
+  auto archive = BuildServiceRecord();
+  archive.service_id = "kv_sentinel_history";
+  archive.desired_state_json = R"({"read_only":true})";
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(db_path, archive);
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/attach";
+  request.body = R"({"service_id":"kv_sentinel_history","endpoint_host":"10.102.0.4","port":18201})";
+  const auto response =
+      naim::controller::KnowledgeVaultService{}.AttachExternalService(db_path, request);
+  Expect(response.status_code == 409,
+         "external attachment must not turn an archive service into a writable service");
+}
+
 void TestRepositoryWaitsForConcurrentWriter() {
   const std::string db_path = MakeTempDbPath("repository-busy-timeout");
   const naim::controller::KnowledgeVaultServiceRepository repository;
@@ -1155,6 +1191,7 @@ int knowledge_vault_service_tests() {
   }
   TestApplyUsesLoopbackEndpointByDefault();
   TestApplyPrivateEndpointHosts();
+  TestApplyKeepsPinnedImage();
   TestApplyRejectsUnverifiedRelocation();
   TestStaleStatusCannotRewritePlacement();
   TestEnsureServiceForKnowledgeDesiredState();
@@ -1185,6 +1222,7 @@ int knowledge_vault_service_tests() {
   TestElectionChoosesNewestVerifiedLineageCandidate();
   TestElectionRejectsSplitBrain();
   TestAttachExternalVaultRejectsLoopbackRoute();
+  TestAttachCannotReplaceReadOnlyArchive();
   TestRepositoryWaitsForConcurrentWriter();
   return 0;
 }
