@@ -688,6 +688,17 @@ HttpResponse KnowledgeVaultService::AttachExternalService(
   const auto body = ParseJsonBody(request);
   KnowledgeVaultServiceRecord record;
   record.service_id = body.value("service_id", std::string("kv_default"));
+  const auto existing = KnowledgeVaultServiceRepository{}.LoadService(
+      db_path, record.service_id);
+  if (existing.has_value()) {
+    const auto state = nlohmann::json::parse(
+        existing->desired_state_json, nullptr, false);
+    if (state.is_object() && state.value("read_only", false)) {
+      return BuildJsonResponse(
+          409, nlohmann::json{{"error", "archive_is_read_only"},
+                               {"message", "an archive service cannot become writable"}});
+    }
+  }
   record.endpoint_host = NormalizeEndpointHost(
       body.value("endpoint_host", std::string{}));
   record.endpoint_port = body.value("port", 18200);

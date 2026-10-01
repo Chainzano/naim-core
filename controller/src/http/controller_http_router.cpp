@@ -16,6 +16,7 @@
 #include "interaction/interaction_service.h"
 #include "knowledge/knowledge_vault_http_service.h"
 #include "knowledge/knowledge_vault_service.h"
+#include "knowledge/knowledge_vault_service_repository.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
@@ -47,6 +48,15 @@ bool HasServiceScope(naim::ControllerStore& store,
   const auto scopes = json::parse(account->scopes_json, nullptr, false);
   return scopes.is_array() &&
          std::find(scopes.begin(), scopes.end(), required_scope) != scopes.end();
+}
+
+bool IsKnowledgeVaultControlRequest(const std::string& path) {
+  return path == "/api/v1/knowledge-vault/status" ||
+         path == "/api/v1/knowledge-vault/candidates" ||
+         path == "/api/v1/knowledge-vault/elect" ||
+         path == "/api/v1/knowledge-vault/apply" ||
+         path == "/api/v1/knowledge-vault/attach" ||
+         path == "/api/v1/knowledge-vault/stop";
 }
 
 std::optional<int> FindQueryInt(const HttpRequest &request,
@@ -1040,6 +1050,29 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         store.Initialize();
         const auto plane_name =
             ExtractPlaneFeatureRequestName(request.path, "/knowledge-vault");
+        const bool content_request = !IsKnowledgeVaultControlRequest(request.path);
+        std::string selected_service_id = "kv_default";
+        if (content_request) {
+          if (const auto selected = request.query_params.find("service_id");
+              selected != request.query_params.end() && !selected->second.empty()) {
+            selected_service_id = selected->second;
+          }
+          if (plane_name.has_value()) {
+            const auto desired = store.LoadDesiredState(*plane_name);
+            if (desired.has_value() && desired->knowledge.has_value()) {
+              selected_service_id = desired->knowledge->service_id.empty()
+                  ? "kv_default" : desired->knowledge->service_id;
+            }
+          }
+        }
+        const auto selected_record = content_request
+            ? KnowledgeVaultServiceRepository{}.LoadService(db_path_, selected_service_id)
+            : std::nullopt;
+        const auto selected_state = selected_record.has_value()
+            ? json::parse(selected_record->desired_state_json, nullptr, false)
+            : json::object();
+        const bool archive_request = selected_state.is_object() &&
+            selected_state.value("read_only", false);
         auto authenticated =
             plane_name.has_value()
                 ? auth_support_.AuthenticateProtectedPlaneRequest(store, request, *plane_name)
@@ -1053,12 +1086,35 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
           authenticated = auth_support_.AuthenticateControllerServiceAccount(
               store, request, "knowledge:reconcile");
         }
+        if (!authenticated.has_value() && !plane_name.has_value() &&
+            archive_request && content_request) {
+          authenticated = auth_support_.AuthenticateControllerServiceAccount(
+              store, request, "knowledge:archive:read");
+        }
         if (!authenticated.has_value()) {
           return deps_.build_json_response(
               401,
               json{{"status", "unauthorized"},
                    {"message", "knowledge vault authentication required"}},
               {});
+        }
+        if (archive_request) {
+          if (!KnowledgeVaultHttpService::IsReadOnlyRequest(request)) {
+            return deps_.build_json_response(
+                405,
+                json{{"status", "method_not_allowed"},
+                     {"message", "archive is read-only"}},
+                {});
+          }
+          if (!(authenticated->second.session_kind == "web" &&
+                authenticated->first.role == "admin") &&
+              !HasServiceScope(store, authenticated->second, "knowledge:archive:read")) {
+            return deps_.build_json_response(
+                403,
+                json{{"status", "forbidden"},
+                     {"message", "knowledge:archive:read scope is required"}},
+                {});
+          }
         }
         if (authenticated->second.session_kind == "service") {
           const auto account =
