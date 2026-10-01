@@ -13,11 +13,12 @@ int main(int argc, char** argv) {
         config_loader.LoadFromEnvironment();
 
     if (argc >= 2 && std::string(argv[1]) == "inspect") {
-      naim::knowledge_runtime::KnowledgeStore store(config.store_path);
+      naim::knowledge_runtime::KnowledgeStore store(
+          config.store_path, config.protected_plane, config.read_only);
       store.Open();
-      int checkpoint = 0;
+      naim::knowledge::KnowledgeSequence checkpoint = 0;
       if (argc >= 4 && std::string(argv[2]) == "--checkpoint-sequence") {
-        checkpoint = std::stoi(argv[3]);
+        checkpoint = std::stoll(argv[3]);
       }
       std::cout << store.Status(config.service_id, checkpoint).dump() << "\n";
       return 0;
