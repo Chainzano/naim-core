@@ -209,6 +209,84 @@ void TestApplyUsesLoopbackEndpointByDefault() {
       "knowledge vault assignment should carry loopback endpoint");
 }
 
+void TestApplyPrivateEndpointHosts() {
+  const auto db_path = MakeTempDbPath("apply-private-endpoints");
+  SeedStorageHost(db_path, "store01", "192.0.2.10", "/srv/store01");
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/apply";
+  request.headers["Content-Type"] = "application/json";
+  request.body =
+      R"({"service_id":"kv_default","node_name":"store01","endpoint_host":"10.102.0.4","additional_endpoint_hosts":["10.101.23.2"]})";
+  const auto response =
+      naim::controller::KnowledgeVaultService{}.ApplyService(db_path, request);
+  Expect(response.status_code == 202, "private WireGuard endpoint should be queued");
+  const auto record = naim::controller::KnowledgeVaultServiceRepository{}.LoadService(
+      db_path, "kv_default");
+  const auto desired = nlohmann::json::parse(record->desired_state_json);
+  Expect(desired.at("additional_endpoint_hosts").at(0) == "10.101.23.2",
+         "host assignment must carry the direct WireGuard endpoint");
+
+  const auto rejected_db = MakeTempDbPath("apply-public-extra-endpoint");
+  SeedStorageHost(rejected_db, "store01", "192.0.2.10", "/srv/store01");
+  request.body =
+      R"({"service_id":"kv_default","node_name":"store01","additional_endpoint_hosts":["203.0.113.10"]})";
+  const auto rejected =
+      naim::controller::KnowledgeVaultService{}.ApplyService(rejected_db, request);
+  Expect(rejected.status_code == 400 &&
+             !naim::controller::KnowledgeVaultServiceRepository{}
+                  .LoadService(rejected_db, "kv_default").has_value(),
+         "a public extra endpoint must not publish the Vault or create an assignment");
+}
+
+void TestApplyRejectsUnverifiedRelocation() {
+  const auto db_path = MakeTempDbPath("apply-reject-relocation");
+  SeedStorageHost(db_path, "store01", "192.0.2.10", "/srv/store01");
+  SeedStorageHost(db_path, "storage2", "192.0.2.11", "/srv/storage2");
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(
+      db_path, BuildReadyServiceRecord());
+
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/apply";
+  request.headers["Content-Type"] = "application/json";
+  request.body = R"({"service_id":"kv_default","node_name":"storage2"})";
+  const auto response =
+      naim::controller::KnowledgeVaultService{}.ApplyService(db_path, request);
+  Expect(response.status_code == 409, "relocation without migration proof must be blocked");
+  const auto record = naim::controller::KnowledgeVaultServiceRepository{}.LoadService(
+      db_path, "kv_default");
+  Expect(record.has_value() && record->node_name == "store01",
+         "rejected relocation must preserve the existing owner");
+  Expect(CountAssignments(db_path) == 0,
+         "rejected relocation must not queue a host assignment");
+}
+
+void TestStaleStatusCannotRewritePlacement() {
+  const auto db_path = MakeTempDbPath("stale-placement-status");
+  auto record = BuildReadyServiceRecord();
+  record.placement_generation = 3;
+  record.lineage_id = "lineage-3";
+  record.head_event_hash = "head-3";
+  naim::controller::KnowledgeVaultServiceRepository repository;
+  repository.UpsertService(db_path, record);
+
+  const auto stale = nlohmann::json{{"status", "ready"},
+                                    {"lineage_id", "old-lineage"}};
+  Expect(!repository.UpdateServiceStatus(db_path, "kv_default", stale, 2),
+         "old status probe must not change a newer placement");
+  Expect(!repository.MarkServiceUnavailable(db_path, "kv_default", "old error", 2),
+         "old failure probe must not change a newer placement");
+  Expect(repository.UpdateServiceStatus(
+             db_path, "kv_default", nlohmann::json{{"status", "ready"}}, 3),
+         "current status probe should update the current placement");
+  const auto current = repository.LoadService(db_path, "kv_default");
+  Expect(current.has_value() && current->status == "ready" &&
+             current->lineage_id == "lineage-3" &&
+             current->head_event_hash == "head-3",
+         "partial status must preserve lineage and head metadata");
+}
+
 void TestEnsureServiceForKnowledgeDesiredState() {
   const std::string db_path = MakeTempDbPath("ensure-desired-state");
   SeedStorageHost(
@@ -279,7 +357,7 @@ void TestEnsureServiceIgnoresExpiredStorageHost() {
   Expect(CountAssignments(db_path) == 0, "expired storage host should not receive assignments");
 }
 
-void TestEnsureServiceFallsBackToWorker() {
+void TestEnsureServiceRequiresStorageRole() {
   const std::string db_path = MakeTempDbPath("ensure-worker-failover");
   SeedStorageHost(
       db_path,
@@ -294,18 +372,30 @@ void TestEnsureServiceFallsBackToWorker() {
           db_path,
           BuildKnowledgePlaneState(),
           "test");
-  Expect(
-      result.value("status", std::string{}) == "queued",
-      "ensure should queue Knowledge Vault on Worker when Storage is unavailable");
-  Expect(
-      result.value("node_name", std::string{}) == "worker1",
-      "Worker should become the Knowledge Vault storage fallback");
-  Expect(
-      result.value("storage_fallback", false),
-      "ensure response should identify Worker fallback placement");
+  Expect(result.value("status", std::string{}) == "unavailable",
+         "unselected Worker must not become a Knowledge Vault owner");
+  Expect(CountAssignments(db_path) == 0,
+         "unselected Worker must not receive a Knowledge Vault assignment");
 }
 
-void TestEnsureServiceReassignsUnavailableStorageToWorker() {
+void TestEnsureServiceUsesStorageEnabledWorker() {
+  const auto db_path = MakeTempDbPath("ensure-storage-enabled-worker");
+  SeedWorkerHost(db_path, "worker1", "/srv/naim-worker");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  auto host = store.LoadRegisteredHost("worker1");
+  Expect(host.has_value(), "worker fixture should exist");
+  host->storage_role_enabled = true;
+  store.UpsertRegisteredHost(*host);
+
+  const auto result = naim::controller::KnowledgeVaultService{}
+                          .EnsureServiceForDesiredState(db_path, BuildKnowledgePlaneState(), "test");
+  Expect(result.value("status", std::string{}) == "queued" &&
+             result.value("node_name", std::string{}) == "worker1",
+         "explicit storage role may host a Knowledge Vault");
+}
+
+void TestEnsureServiceKeepsUnavailableStorageOwner() {
   const std::string db_path = MakeTempDbPath("reassign-worker-failover");
   SeedStorageHost(
       db_path,
@@ -324,35 +414,32 @@ void TestEnsureServiceReassignsUnavailableStorageToWorker() {
           db_path,
           BuildKnowledgePlaneState(),
           "test");
-  Expect(result.value("failover", false), "existing unavailable service should fail over");
-  Expect(
-      result.value("previous_node_name", std::string{}) == "store01" &&
-          result.value("node_name", std::string{}) == "worker1",
-      "failover should report the old and replacement nodes");
+  Expect(result.value("status", std::string{}) == "unavailable",
+         "existing unavailable service should require explicit recovery");
+  Expect(result.value("node_name", std::string{}) == "store01",
+         "unavailable service should retain its durable owner");
   const auto record =
       naim::controller::KnowledgeVaultServiceRepository{}.LoadService(
           db_path,
           "kv_default");
   Expect(
-      record.has_value() && record->node_name == "worker1",
-      "Knowledge Vault routing should be rebound to Worker");
+      record.has_value() && record->node_name == "store01",
+      "Knowledge Vault routing should remain on the owner");
   naim::ControllerStore store(db_path);
   store.Initialize();
   const auto old_pending = store.LoadHostAssignments(
       std::make_optional<std::string>("store01"),
       naim::HostAssignmentStatus::Pending,
       std::make_optional<std::string>("knowledge-vault:kv_default"));
-  Expect(
-      old_pending.size() == 1 &&
-          old_pending.front().assignment_type == "knowledge-vault-stop",
-      "failover should replace old pending work with a deferred stop assignment");
+  Expect(old_pending.size() == 1 &&
+             old_pending.front().assignment_type == "knowledge-vault-apply",
+         "unavailable owner should retain its pending apply assignment");
   const auto old_superseded = store.LoadHostAssignments(
       std::make_optional<std::string>("store01"),
       naim::HostAssignmentStatus::Superseded,
       std::make_optional<std::string>("knowledge-vault:kv_default"));
-  Expect(
-      old_superseded.size() == 1,
-      "failover should supersede the previous Storage apply assignment");
+  Expect(old_superseded.empty(),
+         "unavailable owner should not lose its pending apply assignment");
 }
 
 void TestStatusUsesSelectedVault() {
@@ -1067,11 +1154,15 @@ int knowledge_vault_service_tests() {
     }
   }
   TestApplyUsesLoopbackEndpointByDefault();
+  TestApplyPrivateEndpointHosts();
+  TestApplyRejectsUnverifiedRelocation();
+  TestStaleStatusCannotRewritePlacement();
   TestEnsureServiceForKnowledgeDesiredState();
   TestEnsureServiceReportsMissingStorageWithoutThrowing();
   TestEnsureServiceIgnoresExpiredStorageHost();
-  TestEnsureServiceFallsBackToWorker();
-  TestEnsureServiceReassignsUnavailableStorageToWorker();
+  TestEnsureServiceRequiresStorageRole();
+  TestEnsureServiceUsesStorageEnabledWorker();
+  TestEnsureServiceKeepsUnavailableStorageOwner();
   TestStatusUsesSelectedVault();
   TestStatusUsesApplyStateWhileApplyIsPending();
   TestStatusReportsApplyFailureWithoutExtraRequests();

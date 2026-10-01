@@ -1,8 +1,10 @@
 #include "knowledge/knowledge_vault_service.h"
 
-#include <chrono>
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <ranges>
 #include <stdexcept>
 #include <thread>
@@ -22,6 +24,7 @@ namespace {
 constexpr int kHostdRuntimeProxyTimeoutMs = 120000;
 constexpr int kKnowledgeVaultHostdFreshHeartbeatSeconds = 180;
 constexpr int kKnowledgeVaultStatusCacheSeconds = 30;
+std::mutex knowledge_placement_mutex;
 
 struct HostdRouteStatus {
   bool available = false;
@@ -37,7 +40,8 @@ bool HostSessionIsFresh(const naim::RegisteredHostRecord& host) {
 bool IsSelectedStorageNode(const ModelLibraryNodeSummary& summary) {
   return ModelLibraryNodePlacement::IsAvailableStorageCandidate(
       summary,
-      kKnowledgeVaultHostdFreshHeartbeatSeconds);
+      kKnowledgeVaultHostdFreshHeartbeatSeconds) &&
+      (summary.derived_role == "storage" || summary.storage_role_enabled);
 }
 
 std::string KnowledgeVaultPlaneName(const std::string& service_id) {
@@ -197,6 +201,28 @@ bool IsLoopbackEndpointHost(const std::string& host) {
   return host == "127.0.0.1" || host == "localhost" || host == "::1";
 }
 
+bool IsPrivateIpv4EndpointHost(const std::string& host) {
+  int first = 0;
+  int second = 0;
+  int third = 0;
+  int fourth = 0;
+  int consumed = 0;
+  if (std::sscanf(host.c_str(), "%d.%d.%d.%d%n", &first, &second, &third,
+                  &fourth, &consumed) != 4 ||
+      consumed != static_cast<int>(host.size()) ||
+      !std::ranges::all_of(host, [](unsigned char character) {
+        return (character >= '0' && character <= '9') || character == '.';
+      })) {
+    return false;
+  }
+  if (second < 0 || second > 255 || third < 0 || third > 255 ||
+      fourth < 1 || fourth > 254) {
+    return false;
+  }
+  return first == 10 || (first == 172 && second >= 16 && second <= 31) ||
+         (first == 192 && second == 168);
+}
+
 bool IsControllerLocalRuntime(const KnowledgeVaultServiceRecord& record) {
   return IsLoopbackEndpointHost(record.endpoint_host) &&
          IsControllerLocalNodeName(record.node_name);
@@ -272,7 +298,8 @@ void RefreshCachedStatusFromMutationResponse(
            record.schema_version.empty() ? std::string("knowledge.v1") : record.schema_version},
           {"index_epoch", "idx_" + std::to_string(event_sequence)},
           {"latest_event_sequence", event_sequence},
-      });
+      },
+      record.placement_generation);
 }
 
 }  // namespace
@@ -290,9 +317,19 @@ nlohmann::json KnowledgeVaultService::BuildStatus(
     };
   }
 
+  const auto desired = nlohmann::json::parse(record->desired_state_json, nullptr, false);
+  const bool read_only = desired.is_object() && desired.value("read_only", false);
+  const auto additional_endpoint_hosts =
+      desired.is_object() && desired.contains("additional_endpoint_hosts") &&
+              desired.at("additional_endpoint_hosts").is_array()
+          ? desired.at("additional_endpoint_hosts")
+          : nlohmann::json::array();
+
   nlohmann::json status{
       {"service_id", record->service_id},
       {"status", record->status},
+      {"read_only", read_only},
+      {"additional_endpoint_hosts", additional_endpoint_hosts},
       {"status_message", record->status_message},
       {"node_name", record->node_name},
       {"image", record->image},
@@ -360,14 +397,21 @@ nlohmann::json KnowledgeVaultService::BuildStatus(
     const auto payload = nlohmann::json::parse(live.body, nullptr, false);
     if (payload.is_discarded() || !payload.is_object())
       throw std::runtime_error("knowledge vault status probe returned invalid JSON");
-    repository.UpdateServiceStatus(db_path, record->service_id, payload);
+    if (!repository.UpdateServiceStatus(
+            db_path, record->service_id, payload, record->placement_generation)) {
+      status["status"] = "placement_changed";
+      status["runtime_error"] = "Knowledge Vault placement changed during probe";
+      return status;
+    }
     status["runtime"] = payload;
     status["status"] = payload.value("status", std::string("ready"));
   } catch (const std::exception& error) {
-    auto unavailable = *record;
-    unavailable.status = "unavailable";
-    unavailable.status_message = error.what();
-    repository.UpsertService(db_path, unavailable);
+    if (!repository.MarkServiceUnavailable(
+            db_path, record->service_id, error.what(), record->placement_generation)) {
+      status["status"] = "placement_changed";
+      status["runtime_error"] = "Knowledge Vault placement changed during probe";
+      return status;
+    }
     status["status"] = "unavailable";
     status["runtime_error"] = error.what();
   }
@@ -428,6 +472,17 @@ nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
           {"source", source_label},
       };
     }
+    // A service record identifies the durable owner, not a disposable runtime.
+    // A failed probe or stale heartbeat cannot prove that another node has its data.
+    return nlohmann::json{
+        {"status", "unavailable"},
+        {"reason", "existing Knowledge Vault owner is not ready; explicit recovery is required"},
+        {"service_id", service_id},
+        {"node_name", existing->node_name},
+        {"placement_generation", existing->placement_generation},
+        {"source", source_label},
+        {"plane_name", desired_state.plane_name},
+    };
   }
 
   HttpRequest request;
@@ -435,11 +490,6 @@ nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
   request.path = "/api/v1/knowledge-vault/apply";
   request.headers["Content-Type"] = "application/json";
   nlohmann::json apply_body{{"service_id", service_id}};
-  if (existing.has_value()) {
-    apply_body["image"] = existing->image;
-    apply_body["endpoint_host"] = existing->endpoint_host;
-    apply_body["port"] = existing->endpoint_port;
-  }
   request.body = apply_body.dump();
   HttpResponse response;
   try {
@@ -460,23 +510,54 @@ nlohmann::json KnowledgeVaultService::EnsureServiceForDesiredState(
   payload["source"] = source_label;
   payload["plane_name"] = desired_state.plane_name;
   payload["ensure_status_code"] = response.status_code;
-  if (existing.has_value() &&
-      payload.value("node_name", std::string{}) != existing->node_name) {
-    payload["failover"] = true;
-    payload["previous_node_name"] = existing->node_name;
-  }
   return payload;
 }
 
 HttpResponse KnowledgeVaultService::ApplyService(
     const std::string& db_path,
     const HttpRequest& request) const {
+  std::lock_guard placement_lock(knowledge_placement_mutex);
   const auto body = ParseJsonBody(request);
   KnowledgeVaultServiceRecord record;
   record.service_id = body.value("service_id", std::string("kv_default"));
   KnowledgeVaultServiceRepository repository;
   const auto previous = repository.LoadService(db_path, record.service_id);
-  record.node_name = SelectStorageNode(db_path, body);
+  bool previous_read_only = false;
+  if (previous.has_value()) {
+    const auto previous_state = nlohmann::json::parse(previous->desired_state_json, nullptr, false);
+    previous_read_only = previous_state.is_object() &&
+                         previous_state.value("read_only", false);
+  }
+  const bool read_only = body.value("read_only", previous_read_only);
+  if (read_only && record.service_id == "kv_default") {
+    return BuildJsonResponse(400, nlohmann::json{{"error", "invalid_archive_service_id"},
+                                                  {"message", "the default knowledge vault cannot be read-only"}});
+  }
+  if (previous_read_only && !read_only) {
+    return BuildJsonResponse(409, nlohmann::json{{"error", "archive_is_read_only"},
+                                                  {"message", "an archive service cannot become writable"}});
+  }
+  if (previous.has_value() && body.contains("expected_placement_generation") &&
+      body.value("expected_placement_generation", -1) != previous->placement_generation) {
+    return BuildJsonResponse(
+        409,
+        nlohmann::json{{"status", "placement_changed"},
+                       {"message", "Knowledge Vault placement generation must match"},
+                       {"placement_generation", previous->placement_generation}});
+  }
+  auto placement = body;
+  if (previous.has_value() && placement.value("node_name", std::string{}).empty()) {
+    placement["node_name"] = previous->node_name;
+  }
+  record.node_name = SelectStorageNode(db_path, placement);
+  if (previous.has_value() && record.node_name != previous->node_name) {
+    return BuildJsonResponse(
+        409,
+        nlohmann::json{{"status", "migration_required"},
+                       {"message", "Knowledge Vault relocation requires a verified migration"},
+                       {"node_name", previous->node_name},
+                       {"placement_generation", previous->placement_generation}});
+  }
   const std::string storage_root = LoadStorageRoot(db_path, record.node_name);
   naim::ControllerStore store(db_path);
   store.Initialize();
@@ -491,6 +572,35 @@ HttpResponse KnowledgeVaultService::ApplyService(
       std::string("127.0.0.1"));
   record.endpoint_host = NormalizeEndpointHost(record.endpoint_host);
   record.endpoint_port = body.value("port", 18200);
+  std::vector<std::string> additional_endpoint_hosts;
+  if (body.contains("additional_endpoint_hosts")) {
+    if (!body.at("additional_endpoint_hosts").is_array()) {
+      return BuildJsonResponse(400, nlohmann::json{{"error", "invalid_endpoint_hosts"}});
+    }
+    for (const auto& host : body.at("additional_endpoint_hosts")) {
+      if (!host.is_string()) {
+        return BuildJsonResponse(400, nlohmann::json{{"error", "invalid_endpoint_hosts"}});
+      }
+    }
+    additional_endpoint_hosts =
+        body.at("additional_endpoint_hosts").get<std::vector<std::string>>();
+  } else if (previous.has_value()) {
+    const auto previous_state = nlohmann::json::parse(previous->desired_state_json, nullptr, false);
+    if (previous_state.is_object()) {
+      additional_endpoint_hosts = previous_state.value(
+          "additional_endpoint_hosts", std::vector<std::string>{});
+    }
+  }
+  if (additional_endpoint_hosts.size() > 4) {
+    return BuildJsonResponse(400, nlohmann::json{{"error", "too_many_endpoint_hosts"}});
+  }
+  std::set<std::string> unique_endpoint_hosts;
+  for (const auto& host : additional_endpoint_hosts) {
+    if (!IsPrivateIpv4EndpointHost(host) || host == record.endpoint_host ||
+        NormalizeEndpointHost(host) != host || !unique_endpoint_hosts.insert(host).second) {
+      return BuildJsonResponse(400, nlohmann::json{{"error", "invalid_endpoint_hosts"}});
+    }
+  }
   record.status = "starting";
   record.lineage_id = body.value("lineage_id", previous.has_value() ? previous->lineage_id : std::string{});
   record.head_event_hash = body.value("head_event_hash", previous.has_value() ? previous->head_event_hash : std::string{});
@@ -504,6 +614,8 @@ HttpResponse KnowledgeVaultService::ApplyService(
       {"image", record.image},
       {"endpoint_host", record.endpoint_host},
       {"endpoint_port", record.endpoint_port},
+      {"additional_endpoint_hosts", additional_endpoint_hosts},
+      {"read_only", read_only},
       {"storage_root", storage_root},
       {"placement_role", selected_summary.derived_role},
       {"storage_fallback",
@@ -572,6 +684,7 @@ HttpResponse KnowledgeVaultService::ApplyService(
 HttpResponse KnowledgeVaultService::AttachExternalService(
     const std::string& db_path,
     const HttpRequest& request) const {
+  std::lock_guard placement_lock(knowledge_placement_mutex);
   const auto body = ParseJsonBody(request);
   KnowledgeVaultServiceRecord record;
   record.service_id = body.value("service_id", std::string("kv_default"));
@@ -995,6 +1108,7 @@ HttpResponse KnowledgeVaultService::ElectService(
 HttpResponse KnowledgeVaultService::StopService(
     const std::string& db_path,
     const HttpRequest& request) const {
+  std::lock_guard placement_lock(knowledge_placement_mutex);
   const auto body = ParseJsonBody(request);
   const std::string service_id = body.value("service_id", std::string("kv_default"));
   const auto record = KnowledgeVaultServiceRepository{}.LoadService(db_path, service_id);
@@ -1150,7 +1264,7 @@ std::string KnowledgeVaultService::SelectStorageNode(
     return selected->node_name;
   }
   throw std::runtime_error(
-      "no connected Storage or Worker node is available for Knowledge Vault");
+      "no connected storage-role node is available for Knowledge Vault");
 }
 
 std::string KnowledgeVaultService::LoadStorageRoot(

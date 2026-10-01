@@ -153,28 +153,64 @@ void KnowledgeVaultServiceRepository::UpsertService(
   }
 }
 
-void KnowledgeVaultServiceRepository::UpdateServiceStatus(
+bool KnowledgeVaultServiceRepository::UpdateServiceStatus(
     const std::string& db_path,
     const std::string& service_id,
-    const nlohmann::json& status) const {
+    const nlohmann::json& status,
+    int expected_placement_generation) const {
   EnsureControllerSchema(db_path);
   auto db = OpenDatabase(db_path);
   {
     naim::SqliteStatement statement(
         db.get(),
-        "UPDATE knowledge_vault_services SET status=?2, schema_version=?3, index_epoch=?4, "
-        "latest_event_sequence=?5, lineage_id=?6, head_event_hash=?7, "
-        "updated_at=CURRENT_TIMESTAMP WHERE service_id=?1;");
+        "UPDATE knowledge_vault_services SET status=?2, status_message='', "
+        "schema_version=COALESCE(?3,schema_version), "
+        "index_epoch=COALESCE(?4,index_epoch), "
+        "latest_event_sequence=COALESCE(?5,latest_event_sequence), "
+        "lineage_id=COALESCE(?6,lineage_id), "
+        "head_event_hash=COALESCE(?7,head_event_hash), "
+        "updated_at=CURRENT_TIMESTAMP WHERE service_id=?1 "
+        "AND (?8<0 OR placement_generation=?8);");
     statement.BindText(1, service_id);
     statement.BindText(2, status.value("status", std::string("ready")));
-    statement.BindText(3, status.value("schema_version", std::string{}));
-    statement.BindText(4, status.value("index_epoch", std::string{}));
-    statement.BindInt64(
-        5, status.value("latest_event_sequence", naim::knowledge::KnowledgeSequence{0}));
-    statement.BindText(6, status.value("lineage_id", std::string{}));
-    statement.BindText(7, status.value("head_event_hash", std::string{}));
+    statement.BindOptionalText(3, status.contains("schema_version")
+                                      ? std::make_optional(status.at("schema_version").get<std::string>())
+                                      : std::nullopt);
+    statement.BindOptionalText(4, status.contains("index_epoch")
+                                      ? std::make_optional(status.at("index_epoch").get<std::string>())
+                                      : std::nullopt);
+    statement.BindOptionalInt64(
+        5, status.contains("latest_event_sequence")
+               ? std::make_optional(status.at("latest_event_sequence").get<naim::knowledge::KnowledgeSequence>())
+               : std::nullopt);
+    statement.BindOptionalText(6, status.contains("lineage_id")
+                                      ? std::make_optional(status.at("lineage_id").get<std::string>())
+                                      : std::nullopt);
+    statement.BindOptionalText(7, status.contains("head_event_hash")
+                                      ? std::make_optional(status.at("head_event_hash").get<std::string>())
+                                      : std::nullopt);
+    statement.BindInt(8, expected_placement_generation);
     statement.StepDone();
   }
+  return sqlite3_changes(db.get()) > 0;
+}
+
+bool KnowledgeVaultServiceRepository::MarkServiceUnavailable(
+    const std::string& db_path,
+    const std::string& service_id,
+    const std::string& message,
+    int expected_placement_generation) const {
+  EnsureControllerSchema(db_path);
+  auto db = OpenDatabase(db_path);
+  naim::SqliteStatement statement(
+      db.get(),
+      "UPDATE knowledge_vault_services SET status='unavailable', status_message=?2, "
+      "updated_at=CURRENT_TIMESTAMP WHERE service_id=?1 AND placement_generation=?3;");
+  statement.BindText(1, service_id);
+  statement.BindText(2, message);
+  statement.BindInt(3, expected_placement_generation);
+  statement.StepDone();
+  return sqlite3_changes(db.get()) > 0;
 }
 
 void KnowledgeVaultServiceRepository::UpsertCandidate(

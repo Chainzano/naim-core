@@ -4,6 +4,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "app/hostd_command_support.h"
 
@@ -31,7 +32,9 @@ class HostdKnowledgeVaultCommandSupport final {
       const std::string& log_max_file = {},
       const std::string& log_compress = {},
       const std::string& malloc_arena_max = "4",
-      const std::string& malloc_trim_threshold_bytes = "131072") const {
+      const std::string& malloc_trim_threshold_bytes = "131072",
+      bool read_only = false,
+      const std::vector<std::string>& additional_endpoint_hosts = {}) const {
     const std::string effective_malloc_arena_max = BoundedDecimal(
         malloc_arena_max, "malloc_arena_max", 1, 64);
     const std::string effective_malloc_trim_threshold_bytes = BoundedDecimal(
@@ -65,14 +68,25 @@ class HostdKnowledgeVaultCommandSupport final {
       run_command << " -p " << quote("127.0.0.1:" + std::to_string(port) + ":" +
                                       std::to_string(port));
     }
+    for (const auto& host : additional_endpoint_hosts) {
+      if (host != endpoint_host && host != "127.0.0.1") {
+        run_command << " -p " << quote(host + ":" + std::to_string(port) + ":" +
+                                      std::to_string(port));
+      }
+    }
     run_command
-        << " -v " << quote(service_root) << ":/naim/knowledge"
+        << " -v " << quote(service_root + ":/naim/knowledge" +
+                           (read_only ? ":ro" : ""))
         << " -e " << quote("NAIM_KNOWLEDGE_SERVICE_ID=" + service_id)
         << " -e " << quote("NAIM_NODE_NAME=" + node_name)
         << " -e " << quote("NAIM_KNOWLEDGE_LISTEN_HOST=0.0.0.0")
         << " -e " << quote("NAIM_KNOWLEDGE_PORT=" + std::to_string(port))
         << " -e " << quote("NAIM_KNOWLEDGE_STORE_PATH=/naim/knowledge/store")
-        << " -e " << quote("NAIM_KNOWLEDGE_STATUS_PATH=/naim/knowledge/runtime-status.json")
+        << " -e " << quote("NAIM_KNOWLEDGE_STATUS_PATH=" +
+                           std::string(read_only ? "/tmp/naim-knowledge-archive-status.json"
+                                                 : "/naim/knowledge/runtime-status.json"))
+        << " -e " << quote(std::string("NAIM_KNOWLEDGE_READ_ONLY=") +
+                           (read_only ? "1" : "0"))
         << " -e " << quote("NAIM_KNOWLEDGE_ROCKSDB_MAX_OPEN_FILES=" + rocksdb_max_open_files)
         << " -e " << quote("MALLOC_ARENA_MAX=" + effective_malloc_arena_max)
         << " -e "

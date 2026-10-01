@@ -1819,6 +1819,41 @@ void SubjectMemoryVersionTest() {
   Expect(search.at("results").empty(), "expired subject memory must not appear in search");
 }
 
+void ReadOnlyArchiveTest() {
+  const TempStoreDirectory temp_store;
+  const auto path = temp_store.StorePath();
+  const nlohmann::json block{{"block_id", "archive-test-block"},
+                             {"knowledge_id", "archive-test-knowledge"},
+                             {"plane_id", "plane-test"},
+                             {"type", "note"},
+                             {"title", "Archive test"},
+                             {"body", "preserved archive record"},
+                             {"scope_ids", nlohmann::json::array({"owner-test"})}};
+  {
+    naim::knowledge_runtime::KnowledgeStore writable(path);
+    writable.Open();
+    writable.WriteBlock(block);
+  }
+  naim::knowledge_runtime::KnowledgeStore archive(path, false, true);
+  archive.Open();
+  const auto before = archive.Status("kv-archive-test");
+  Expect(before.value("read_only", false) &&
+             before.value("store_profile", "") == "archive-read-only" &&
+             archive.ReadBlock("archive-test-block").contains("block"),
+         "read-only archive must expose existing records without migration");
+  bool rejected = false;
+  try {
+    auto changed_block = block;
+    changed_block["body"] = "this write must fail";
+    archive.WriteBlock(changed_block);
+  } catch (const std::runtime_error& error) {
+    rejected = std::string(error.what()).find("read-only") != std::string::npos;
+  }
+  Expect(rejected && archive.Status("kv-archive-test").value("latest_event_sequence", 0) ==
+                         before.value("latest_event_sequence", 0),
+         "read-only archive must reject writes without advancing its event chain");
+}
+
 }  // namespace
 
 int knowledge_store_tests() {
@@ -1833,6 +1868,7 @@ int knowledge_store_tests() {
   SourceIndexMaintenanceTest();
   TermRangeRebuildTest();
   SubjectMemoryVersionTest();
+  ReadOnlyArchiveTest();
 
   return 0;
 }

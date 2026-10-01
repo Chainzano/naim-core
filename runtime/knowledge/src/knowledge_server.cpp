@@ -17,14 +17,16 @@ KnowledgeServer::ApiError::ApiError(int status, std::string code, std::string me
 
 KnowledgeServer::KnowledgeServer(KnowledgeRuntimeConfig config)
     : config_(std::move(config)),
-      store_(config_.store_path, config_.protected_plane) {}
+      store_(config_.store_path, config_.protected_plane, config_.read_only) {}
 
 KnowledgeServer::~KnowledgeServer() {
   RequestStop();
 }
 
 int KnowledgeServer::Run() {
-  std::filesystem::create_directories(config_.store_path);
+  if (!config_.read_only) {
+    std::filesystem::create_directories(config_.store_path);
+  }
   std::filesystem::create_directories(config_.status_path.parent_path());
   SetReadyFile(false);
   store_.Open();
@@ -158,6 +160,21 @@ void KnowledgeServer::HandleClient(naim::platform::SocketHandle client_fd) {
 }
 
 HttpResponse KnowledgeServer::HandleRequest(const HttpRequest& request) {
+  if (config_.read_only && request.method != "GET") {
+    const auto parts = SplitPath(request.path);
+    const bool query = request.method == "POST" && parts.size() == 2 &&
+                       parts[0] == "v1" &&
+                       (parts[1] == "search" || parts[1] == "context" ||
+                        parts[1] == "query-route" || parts[1] == "catalog" ||
+                        parts[1] == "markdown-export" ||
+                        parts[1] == "graph-neighborhood");
+    const bool export_query = request.method == "POST" && parts.size() == 3 &&
+                              parts[0] == "v1" && parts[1] == "client-sync" &&
+                              parts[2] == "export";
+    if (!query && !export_query) {
+      throw ApiError(403, "read_only_archive", "knowledge archive rejects mutations");
+    }
+  }
   if (request.method == "GET") {
     return HandleGet(request);
   }
@@ -195,7 +212,8 @@ HttpResponse KnowledgeServer::HandleGet(const HttpRequest& request) {
     return BuildJsonResponse(200, store_.Status(config_.service_id, checkpoint));
   }
   if (parts.size() == 3 && parts[0] == "v1" && parts[1] == "blocks") {
-    const auto result = store_.ReadBlockForUsing(parts[2]);
+    const auto result = config_.read_only ? store_.ReadBlock(parts[2])
+                                          : store_.ReadBlockForUsing(parts[2]);
     if (result.contains("error")) {
       throw ApiError(404, result.value("error", "not_found"), result.value("message", "not found"));
     }
@@ -438,6 +456,7 @@ void KnowledgeServer::WriteRuntimeStatus(const std::string& phase, bool ready) c
   status["node_name"] = config_.node_name;
   status["listen_host"] = config_.listen_host;
   status["port"] = config_.port;
+  status["read_only"] = config_.read_only;
   std::ofstream output(config_.status_path);
   output << status.dump(2) << "\n";
 }

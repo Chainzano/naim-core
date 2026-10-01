@@ -22,10 +22,16 @@ class KnowledgeVaultServiceRepository final {
   void UpsertService(
       const std::string& db_path,
       const KnowledgeVaultServiceRecord& record) const;
-  void UpdateServiceStatus(
+  bool UpdateServiceStatus(
       const std::string& db_path,
       const std::string& service_id,
-      const nlohmann::json& status) const;
+      const nlohmann::json& status,
+      int expected_placement_generation = -1) const;
+  bool MarkServiceUnavailable(
+      const std::string& db_path,
+      const std::string& service_id,
+      const std::string& message,
+      int expected_placement_generation) const;
   void UpsertCandidate(
       const std::string& db_path,
       const std::string& service_id,

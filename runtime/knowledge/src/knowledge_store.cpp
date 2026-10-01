@@ -113,14 +113,22 @@ int TokenSearchScore(
 KnowledgeStore::KnowledgeStore(std::filesystem::path store_path)
   : KnowledgeStore(std::move(store_path), false) {}
 
-KnowledgeStore::KnowledgeStore(std::filesystem::path store_path, bool protected_plane)
-  : repository_(std::make_unique<RocksDbJsonRepository>(std::move(store_path))),
-  protected_plane_(protected_plane) {}
+KnowledgeStore::KnowledgeStore(std::filesystem::path store_path, bool protected_plane,
+                               bool read_only)
+  : repository_(std::make_unique<RocksDbJsonRepository>(std::move(store_path), read_only)),
+    protected_plane_(protected_plane), read_only_(read_only) {}
 
 KnowledgeStore::~KnowledgeStore() = default;
 
 void KnowledgeStore::Open() {
   repository_->Open();
+  if (read_only_) {
+    if (repository_->GetRaw("meta:lineage_id").value_or("").empty() ||
+        repository_->GetRaw("meta:retrieval_index_version").value_or("") != "3") {
+      throw std::runtime_error("read-only knowledge archive lacks lineage or retrieval index");
+    }
+    return;
+  }
   EnsureLineageMetadata();
   if (repository_->GetRaw("meta:retrieval_index_version").value_or("") != "3") {
     repository_->PutRaw("meta:retrieval_index_state", "building");
@@ -160,7 +168,8 @@ nlohmann::json KnowledgeStore::Status(
   return nlohmann::json{
                         {"service_id", service_id},
                         {"status", "ready"},
-                        {"store_profile", "canonical-shard"},
+                        {"store_profile", read_only_ ? "archive-read-only" : "canonical-shard"},
+                        {"read_only", read_only_},
                         {"storage_engine", "rocksdb"},
                         {"store_path", repository_->path().string()},
                         {"storage_metrics", repository_->StorageMetrics()},

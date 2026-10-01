@@ -9,9 +9,12 @@ KnowledgeRuntimeConfig KnowledgeRuntimeConfigLoader::LoadFromEnvironment() const
   config.service_id = GetEnvOr("NAIM_KNOWLEDGE_SERVICE_ID", "kv_default");
   config.node_name = GetEnvOr("NAIM_NODE_NAME", "unknown");
   config.store_path = GetEnvOr("NAIM_KNOWLEDGE_STORE_PATH", "/naim/knowledge/store");
+  const std::string read_only = GetEnvOr("NAIM_KNOWLEDGE_READ_ONLY", "0");
+  config.read_only = read_only == "1" || read_only == "true" || read_only == "yes";
   config.status_path = GetEnvOr(
       "NAIM_KNOWLEDGE_STATUS_PATH",
-      "/naim/knowledge/status.json");
+      config.read_only ? "/tmp/naim-knowledge-archive-status.json"
+                       : "/naim/knowledge/status.json");
   config.ready_path = GetEnvOr("NAIM_READY_FILE", "/tmp/naim-ready");
   config.listen_host = GetEnvOr("NAIM_KNOWLEDGE_LISTEN_HOST", "127.0.0.1");
   config.port = GetEnvIntOr("NAIM_KNOWLEDGE_PORT", 18200);
