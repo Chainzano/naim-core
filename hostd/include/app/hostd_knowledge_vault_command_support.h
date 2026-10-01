@@ -4,6 +4,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "app/hostd_command_support.h"
 
@@ -32,7 +33,8 @@ class HostdKnowledgeVaultCommandSupport final {
       const std::string& log_compress = {},
       const std::string& malloc_arena_max = "4",
       const std::string& malloc_trim_threshold_bytes = "131072",
-      bool read_only = false) const {
+      bool read_only = false,
+      const std::vector<std::string>& additional_endpoint_hosts = {}) const {
     const std::string effective_malloc_arena_max = BoundedDecimal(
         malloc_arena_max, "malloc_arena_max", 1, 64);
     const std::string effective_malloc_trim_threshold_bytes = BoundedDecimal(
@@ -65,6 +67,12 @@ class HostdKnowledgeVaultCommandSupport final {
         endpoint_host != "::1") {
       run_command << " -p " << quote("127.0.0.1:" + std::to_string(port) + ":" +
                                       std::to_string(port));
+    }
+    for (const auto& host : additional_endpoint_hosts) {
+      if (host != endpoint_host && host != "127.0.0.1") {
+        run_command << " -p " << quote(host + ":" + std::to_string(port) + ":" +
+                                      std::to_string(port));
+      }
     }
     run_command
         << " -v " << quote(service_root + ":/naim/knowledge" +

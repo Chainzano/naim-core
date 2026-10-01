@@ -209,6 +209,36 @@ void TestApplyUsesLoopbackEndpointByDefault() {
       "knowledge vault assignment should carry loopback endpoint");
 }
 
+void TestApplyPrivateEndpointHosts() {
+  const auto db_path = MakeTempDbPath("apply-private-endpoints");
+  SeedStorageHost(db_path, "store01", "192.0.2.10", "/srv/store01");
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/apply";
+  request.headers["Content-Type"] = "application/json";
+  request.body =
+      R"({"service_id":"kv_default","node_name":"store01","endpoint_host":"10.102.0.4","additional_endpoint_hosts":["10.101.23.2"]})";
+  const auto response =
+      naim::controller::KnowledgeVaultService{}.ApplyService(db_path, request);
+  Expect(response.status_code == 202, "private WireGuard endpoint should be queued");
+  const auto record = naim::controller::KnowledgeVaultServiceRepository{}.LoadService(
+      db_path, "kv_default");
+  const auto desired = nlohmann::json::parse(record->desired_state_json);
+  Expect(desired.at("additional_endpoint_hosts").at(0) == "10.101.23.2",
+         "host assignment must carry the direct WireGuard endpoint");
+
+  const auto rejected_db = MakeTempDbPath("apply-public-extra-endpoint");
+  SeedStorageHost(rejected_db, "store01", "192.0.2.10", "/srv/store01");
+  request.body =
+      R"({"service_id":"kv_default","node_name":"store01","additional_endpoint_hosts":["203.0.113.10"]})";
+  const auto rejected =
+      naim::controller::KnowledgeVaultService{}.ApplyService(rejected_db, request);
+  Expect(rejected.status_code == 400 &&
+             !naim::controller::KnowledgeVaultServiceRepository{}
+                  .LoadService(rejected_db, "kv_default").has_value(),
+         "a public extra endpoint must not publish the Vault or create an assignment");
+}
+
 void TestApplyRejectsUnverifiedRelocation() {
   const auto db_path = MakeTempDbPath("apply-reject-relocation");
   SeedStorageHost(db_path, "store01", "192.0.2.10", "/srv/store01");
@@ -1124,6 +1154,7 @@ int knowledge_vault_service_tests() {
     }
   }
   TestApplyUsesLoopbackEndpointByDefault();
+  TestApplyPrivateEndpointHosts();
   TestApplyRejectsUnverifiedRelocation();
   TestStaleStatusCannotRewritePlacement();
   TestEnsureServiceForKnowledgeDesiredState();

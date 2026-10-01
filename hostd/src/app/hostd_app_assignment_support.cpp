@@ -638,7 +638,8 @@ void HostdAppAssignmentSupport::ApplyKnowledgeVaultService(
       container_logging.compress,
       payload.value("malloc_arena_max", std::string("4")),
       payload.value("malloc_trim_threshold_bytes", std::string("131072")),
-      read_only);
+      read_only,
+      payload.value("additional_endpoint_hosts", std::vector<std::string>{}));
   if (!command_support_.RunCommandOk(run_command)) {
     throw std::runtime_error("failed to start knowledge vault container: " + container_name);
   }

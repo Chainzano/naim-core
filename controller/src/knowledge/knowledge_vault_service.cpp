@@ -1,7 +1,8 @@
 #include "knowledge/knowledge_vault_service.h"
 
-#include <chrono>
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <mutex>
 #include <ranges>
@@ -200,6 +201,28 @@ bool IsLoopbackEndpointHost(const std::string& host) {
   return host == "127.0.0.1" || host == "localhost" || host == "::1";
 }
 
+bool IsPrivateIpv4EndpointHost(const std::string& host) {
+  int first = 0;
+  int second = 0;
+  int third = 0;
+  int fourth = 0;
+  int consumed = 0;
+  if (std::sscanf(host.c_str(), "%d.%d.%d.%d%n", &first, &second, &third,
+                  &fourth, &consumed) != 4 ||
+      consumed != static_cast<int>(host.size()) ||
+      !std::ranges::all_of(host, [](unsigned char character) {
+        return (character >= '0' && character <= '9') || character == '.';
+      })) {
+    return false;
+  }
+  if (second < 0 || second > 255 || third < 0 || third > 255 ||
+      fourth < 1 || fourth > 254) {
+    return false;
+  }
+  return first == 10 || (first == 172 && second >= 16 && second <= 31) ||
+         (first == 192 && second == 168);
+}
+
 bool IsControllerLocalRuntime(const KnowledgeVaultServiceRecord& record) {
   return IsLoopbackEndpointHost(record.endpoint_host) &&
          IsControllerLocalNodeName(record.node_name);
@@ -296,11 +319,17 @@ nlohmann::json KnowledgeVaultService::BuildStatus(
 
   const auto desired = nlohmann::json::parse(record->desired_state_json, nullptr, false);
   const bool read_only = desired.is_object() && desired.value("read_only", false);
+  const auto additional_endpoint_hosts =
+      desired.is_object() && desired.contains("additional_endpoint_hosts") &&
+              desired.at("additional_endpoint_hosts").is_array()
+          ? desired.at("additional_endpoint_hosts")
+          : nlohmann::json::array();
 
   nlohmann::json status{
       {"service_id", record->service_id},
       {"status", record->status},
       {"read_only", read_only},
+      {"additional_endpoint_hosts", additional_endpoint_hosts},
       {"status_message", record->status_message},
       {"node_name", record->node_name},
       {"image", record->image},
@@ -543,6 +572,35 @@ HttpResponse KnowledgeVaultService::ApplyService(
       std::string("127.0.0.1"));
   record.endpoint_host = NormalizeEndpointHost(record.endpoint_host);
   record.endpoint_port = body.value("port", 18200);
+  std::vector<std::string> additional_endpoint_hosts;
+  if (body.contains("additional_endpoint_hosts")) {
+    if (!body.at("additional_endpoint_hosts").is_array()) {
+      return BuildJsonResponse(400, nlohmann::json{{"error", "invalid_endpoint_hosts"}});
+    }
+    for (const auto& host : body.at("additional_endpoint_hosts")) {
+      if (!host.is_string()) {
+        return BuildJsonResponse(400, nlohmann::json{{"error", "invalid_endpoint_hosts"}});
+      }
+    }
+    additional_endpoint_hosts =
+        body.at("additional_endpoint_hosts").get<std::vector<std::string>>();
+  } else if (previous.has_value()) {
+    const auto previous_state = nlohmann::json::parse(previous->desired_state_json, nullptr, false);
+    if (previous_state.is_object()) {
+      additional_endpoint_hosts = previous_state.value(
+          "additional_endpoint_hosts", std::vector<std::string>{});
+    }
+  }
+  if (additional_endpoint_hosts.size() > 4) {
+    return BuildJsonResponse(400, nlohmann::json{{"error", "too_many_endpoint_hosts"}});
+  }
+  std::set<std::string> unique_endpoint_hosts;
+  for (const auto& host : additional_endpoint_hosts) {
+    if (!IsPrivateIpv4EndpointHost(host) || host == record.endpoint_host ||
+        NormalizeEndpointHost(host) != host || !unique_endpoint_hosts.insert(host).second) {
+      return BuildJsonResponse(400, nlohmann::json{{"error", "invalid_endpoint_hosts"}});
+    }
+  }
   record.status = "starting";
   record.lineage_id = body.value("lineage_id", previous.has_value() ? previous->lineage_id : std::string{});
   record.head_event_hash = body.value("head_event_hash", previous.has_value() ? previous->head_event_hash : std::string{});
@@ -556,6 +614,7 @@ HttpResponse KnowledgeVaultService::ApplyService(
       {"image", record.image},
       {"endpoint_host", record.endpoint_host},
       {"endpoint_port", record.endpoint_port},
+      {"additional_endpoint_hosts", additional_endpoint_hosts},
       {"read_only", read_only},
       {"storage_root", storage_root},
       {"placement_role", selected_summary.derived_role},
