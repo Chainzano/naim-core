@@ -1097,6 +1097,48 @@ void TestElectionChoosesNewestVerifiedLineageCandidate() {
          "elected lineage metadata should be persisted with placement generation");
 }
 
+void TestElectionKeepsExistingPrivateRoute() {
+  const auto db_path = MakeTempDbPath("elect-existing-route");
+  SeedStorageHost(db_path, "store01", "10.102.0.4", "/srv/store01");
+  auto existing = BuildReadyServiceRecord();
+  existing.service_id = "kv_sentinel";
+  existing.endpoint_host = "10.102.0.4";
+  existing.endpoint_port = 18202;
+  existing.lineage_id = "kvln-sentinel";
+  existing.head_event_hash = "hash-8";
+  existing.latest_event_sequence = 8;
+  existing.placement_generation = 2;
+  existing.desired_state_json =
+      R"({"additional_endpoint_hosts":["10.101.23.2"]})";
+  naim::controller::KnowledgeVaultServiceRepository{}.UpsertService(db_path, existing);
+
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/knowledge-vault/elect";
+  request.body = nlohmann::json{
+      {"service_id", "kv_sentinel"},
+      {"candidates", nlohmann::json::array({
+                         {{"node_name", "store01"},
+                          {"status", "ready"},
+                          {"lineage_id", "kvln-sentinel"},
+                          {"latest_event_sequence", 8},
+                          {"head_event_hash", "hash-8"}},
+                     })},
+  }.dump();
+  const auto response =
+      naim::controller::KnowledgeVaultService{}.ElectService(db_path, request);
+  Expect(response.status_code == 202, "existing Vault election should queue an assignment");
+  const auto record =
+      naim::controller::KnowledgeVaultServiceRepository{}.LoadService(db_path, "kv_sentinel");
+  Expect(record.has_value() && record->endpoint_host == "10.102.0.4" &&
+             record->endpoint_port == 18202,
+         "reelection must retain the existing private endpoint and port");
+  const auto desired = nlohmann::json::parse(record->desired_state_json);
+  Expect(desired.at("additional_endpoint_hosts") ==
+             nlohmann::json::array({"10.101.23.2"}),
+         "reelection must retain the direct WireGuard listener");
+}
+
 void TestElectionRejectsSplitBrain() {
   const std::string db_path = MakeTempDbPath("elect-split-brain");
   HttpRequest request;
@@ -1243,6 +1285,7 @@ int knowledge_vault_service_tests() {
   TestPlaneScopedClientSyncRequestAddsPlane();
   TestProxyRejectsUnknownSelectedService();
   TestElectionChoosesNewestVerifiedLineageCandidate();
+  TestElectionKeepsExistingPrivateRoute();
   TestElectionRejectsSplitBrain();
   TestAttachExternalVaultRejectsLoopbackRoute();
   TestAttachCannotReplaceReadOnlyArchive();

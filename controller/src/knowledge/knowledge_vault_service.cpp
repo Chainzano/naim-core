@@ -570,9 +570,10 @@ HttpResponse KnowledgeVaultService::ApplyService(
       "image", previous.has_value() ? previous->image : DefaultKnowledgeImage());
   record.endpoint_host = body.value(
       "endpoint_host",
-      std::string("127.0.0.1"));
+      previous.has_value() ? previous->endpoint_host : std::string("127.0.0.1"));
   record.endpoint_host = NormalizeEndpointHost(record.endpoint_host);
-  record.endpoint_port = body.value("port", 18200);
+  record.endpoint_port = body.value(
+      "port", previous.has_value() ? previous->endpoint_port : 18200);
   std::vector<std::string> additional_endpoint_hosts;
   if (body.contains("additional_endpoint_hosts")) {
     if (!body.at("additional_endpoint_hosts").is_array()) {
