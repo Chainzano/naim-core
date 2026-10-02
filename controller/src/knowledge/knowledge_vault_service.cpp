@@ -887,7 +887,13 @@ std::vector<nlohmann::json> KnowledgeVaultService::RefreshCandidates(
     const auto summary = ModelLibraryNodePlacement::BuildSummary(host);
     if (IsSelectedStorageNode(summary)) {
       eligible_nodes.insert(summary.node_name);
-      eligible_endpoints[summary.node_name] = NormalizeEndpointHost(host.advertised_address);
+      auto endpoint_host = NormalizeEndpointHost(host.advertised_address);
+      if (existing_service.has_value() && existing_service->node_name == summary.node_name &&
+          !existing_service->endpoint_host.empty() &&
+          !IsLoopbackEndpointHost(existing_service->endpoint_host)) {
+        endpoint_host = existing_service->endpoint_host;
+      }
+      eligible_endpoints[summary.node_name] = std::move(endpoint_host);
       enqueue_inspection(summary.node_name, std::nullopt);
     }
   }
