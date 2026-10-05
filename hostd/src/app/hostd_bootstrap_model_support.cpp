@@ -2046,7 +2046,13 @@ void HostdBootstrapModelSupport::BootstrapPlaneModelIfNeeded(
     const std::string& node_name,
     HostdBackend* backend,
     const std::optional<int>& assignment_id) const {
-  if (state.instances.empty()) {
+  const bool needs_model = std::any_of(
+      state.instances.begin(), state.instances.end(), [&](const auto& instance) {
+        return instance.node_name == node_name &&
+               (instance.role == naim::InstanceRole::Infer ||
+                instance.role == naim::InstanceRole::Worker);
+      });
+  if (!needs_model) {
     return;
   }
 

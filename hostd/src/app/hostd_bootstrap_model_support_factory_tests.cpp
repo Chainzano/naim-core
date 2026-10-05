@@ -351,6 +351,35 @@ int hostd_bootstrap_model_support_factory_tests() {
   }
 
   {
+    auto state = BuildBootstrapState(
+      (temp_root / "app-only-without-model-disk").string(),
+      "/storage/models/remote.gguf");
+    state.instances.front().role = naim::InstanceRole::App;
+    state.bootstrap_model->source_node_name = "storage-a";
+    auto support = factory.Create();
+    RelayHostdBackend backend("remote-model-data");
+    support.BootstrapPlaneModelIfNeeded(state, "node-a", &backend, 81);
+    Expect(
+      backend.progress_updates.empty(),
+      "an app-only node must not start plane model bootstrap");
+    Expect(
+      !fs::exists(temp_root / "app-only-without-model-disk"),
+      "an app-only node must not create a model disk during bootstrap");
+  }
+
+  {
+    const fs::path shared_root = temp_root / "shared-worker-reference";
+    fs::create_directories(shared_root);
+    auto state = BuildBootstrapState(shared_root.string(), source_model_path.string());
+    state.instances.front().role = naim::InstanceRole::Worker;
+    auto support = factory.Create();
+    support.BootstrapPlaneModelIfNeeded(state, "node-a", nullptr, std::nullopt);
+    Expect(
+      fs::exists(shared_root / "control" / "plane-a" / "active-model.json"),
+      "a worker node still prepares its bootstrap model");
+  }
+
+  {
     const fs::path shared_root = temp_root / "shared-reference-prune";
     const fs::path artifact_root = shared_root / "models" / "vllm";
     fs::create_directories(artifact_root / "old-model");
