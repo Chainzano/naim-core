@@ -151,6 +151,10 @@ void HostdDiskRuntimeSupport::RemoveDiskDirectory(
   if (!IsUnderRoot(disk_path, runtime_root)) {
     return;
   }
+  if (DirectoryHasManagedDiskPayload(disk_path)) {
+    throw std::runtime_error(
+        "managed disk mount path contains data after unmount: '" + path + "'");
+  }
 
   std::error_code error;
   std::filesystem::remove_all(disk_path, error);
@@ -866,7 +870,6 @@ void HostdDiskRuntimeSupport::PersistDiskRuntimeStateForRemovedDisks(
 void HostdDiskRuntimeSupport::RemoveRealDiskMount(
     const naim::DiskRuntimeState& runtime_state,
     const std::optional<std::string>& runtime_root) const {
-  bool shared_image_removal_deferred = false;
   std::optional<std::string> mounted_source;
   if (!runtime_state.mount_point.empty() && IsPathMounted(runtime_state.mount_point)) {
     mounted_source = CurrentMountSource(runtime_state.mount_point);
@@ -901,14 +904,14 @@ void HostdDiskRuntimeSupport::RemoveRealDiskMount(
             runtime_state.image_path.empty()
                 ? std::nullopt
                 : DetectExistingLoopDevice(runtime_state.image_path);
-        if (loop_device_missing || !still_attached.has_value()) {
-          loop_device.reset();
-        } else if (
+        const bool shared_loop_can_remain =
             IsSharedManagedDiskImagePath(runtime_state.image_path) &&
             still_attached.has_value() &&
-            (!runtime_state.mount_point.empty() && !IsPathMounted(runtime_state.mount_point))) {
-          shared_image_removal_deferred = true;
-        } else {
+            !runtime_state.mount_point.empty() &&
+            !IsPathMounted(runtime_state.mount_point);
+        if (loop_device_missing || !still_attached.has_value()) {
+          loop_device.reset();
+        } else if (!shared_loop_can_remain) {
           throw std::runtime_error(
               "failed to detach loop device '" + *loop_device + "'");
         }
@@ -918,19 +921,6 @@ void HostdDiskRuntimeSupport::RemoveRealDiskMount(
 
   if (!runtime_state.mount_point.empty()) {
     RemoveDiskDirectory(runtime_state.mount_point, runtime_root);
-  }
-
-  if (!runtime_state.image_path.empty() && !shared_image_removal_deferred) {
-    const std::filesystem::path image_path(runtime_state.image_path);
-    if (!runtime_root.has_value() || IsUnderRoot(image_path, runtime_root)) {
-      std::error_code error;
-      std::filesystem::remove(image_path, error);
-      if (error) {
-        throw std::runtime_error(
-            "failed to remove managed disk image '" + runtime_state.image_path +
-            "': " + error.message());
-      }
-    }
   }
 }
 

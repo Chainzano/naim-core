@@ -128,12 +128,9 @@ void HostdDesiredStateApplyPlanSupport::ApplyNodePlan(
           removed_state.status_message =
               delegated_shared_remove
                   ? "plane-shared disk removal delegated to primary infer node"
-                  : "managed disk detached and removed by hostd";
+                  : "managed disk mount removed; image retained for recovery";
           removed_state.loop_device.clear();
           removed_state.mount_point = operation.details;
-          if (runtime_root.has_value()) {
-            removed_state.image_path.clear();
-          }
           if (backend != nullptr) {
             backend->UpsertDiskRuntimeState(removed_state);
           }
@@ -312,6 +309,10 @@ void HostdDesiredStateApplyPlanSupport::RemoveDiskDirectory(
   const std::filesystem::path disk_path(path);
   if (!IsUnderRoot(disk_path, runtime_root)) {
     return;
+  }
+  if (HostdDiskRuntimeSupport::DirectoryHasManagedDiskPayload(disk_path)) {
+    throw std::runtime_error(
+        "managed disk path contains data and cannot be removed: '" + path + "'");
   }
 
   std::error_code error;

@@ -159,6 +159,41 @@ int hostd_disk_runtime_support_tests() {
     namespace fs = std::filesystem;
     const fs::path temp_root =
       fs::temp_directory_path() /
+      ("naim-hostd-retained-image-tests-" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const fs::path mount_path = temp_root / "mount";
+    const fs::path image_path = temp_root / "disk.img";
+    fs::create_directories(mount_path);
+    std::ofstream(image_path) << "retained data";
+    naim::DiskRuntimeState runtime_state;
+    runtime_state.mount_point = mount_path.string();
+    runtime_state.image_path = image_path.string();
+    support.RemoveRealDiskMount(runtime_state, temp_root.string());
+    Expect(!fs::exists(mount_path), "removed disk mount path should be cleaned up");
+    std::ifstream image(image_path);
+    std::string contents;
+    std::getline(image, contents);
+    Expect(contents == "retained data", "removing a placement must retain its disk image");
+    fs::create_directories(mount_path);
+    std::ofstream(mount_path / "unexpected-data") << "keep this";
+    bool rejected_payload = false;
+    try {
+      support.RemoveRealDiskMount(runtime_state, temp_root.string());
+    } catch (const std::runtime_error&) {
+      rejected_payload = true;
+    }
+    Expect(rejected_payload, "unexpected data in a disk mount path must block removal");
+    Expect(fs::exists(mount_path / "unexpected-data"),
+           "failed removal must retain unexpected mount path data");
+    Expect(fs::exists(image_path), "failed removal must retain the disk image");
+    std::error_code cleanup_error;
+    fs::remove_all(temp_root, cleanup_error);
+  }
+
+  {
+    namespace fs = std::filesystem;
+    const fs::path temp_root =
+      fs::temp_directory_path() /
       ("naim-hostd-disk-trim-candidate-tests-" +
        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     const fs::path managed_mount = temp_root / "managed";
