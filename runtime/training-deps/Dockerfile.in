@@ -24,7 +24,6 @@ RUN --mount=type=cache,id=naim-training-pip-cache,target=/root/.cache/pip \
       python3-pip \
       python3-venv \
       tini \
-      @BACK_END_DEPENDS_LIST@ \
     && pip_args=( \
       --break-system-packages \
       --prefer-binary \
@@ -38,7 +37,34 @@ RUN --mount=type=cache,id=naim-training-pip-cache,target=/root/.cache/pip \
         TRAINING_PIP_EXTRA_ARGS=; \
       fi; \
     fi \
-    && python3 -m pip install "${pip_args[@]}" ${TRAINING_PIP_EXTRA_ARGS} ${TRAINING_PIP_PACKAGES} \
+    && backend_val="${NAIM_RUNTIME_BACKEND,,}" \
+    && pkgs=(${TRAINING_PIP_PACKAGES}) \
+    && if [[ ! "${TRAINING_PIP_NO_INDEX}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then \
+      case "${backend_val}" in \
+        cuda) \
+          # Standard PyPI index includes CUDA wheels for PyTorch
+          ;; \
+        rocm) \
+          # Add PyTorch ROCm and bitsandbytes ROCm index URLs
+          pip_args+=(--extra-index-url "https://download.pytorch.org/whl/rocm7.1"); \
+          pip_args+=(--extra-index-url "https://repo.radeon.com/rocm/manylinux/rocm-rel-7.1/"); \
+          ;; \
+        cpu|vulkan) \
+          # Vulkan falls back to CPU index; exclude GPU-only packages like bitsandbytes
+          pip_args+=(--extra-index-url "https://download.pytorch.org/whl/cpu"); \
+          pkgs=("${pkgs[@]/bitsandbytes/}"); \
+          ;; \
+        *) \
+          echo "Error: Unsupported NAIM_RUNTIME_BACKEND='${NAIM_RUNTIME_BACKEND}'" >&2; exit 1; \
+          ;; \
+      esac; \
+    else \
+      # Offline mode: exclude bitsandbytes for CPU/Vulkan backends
+      if [[ "${backend_val}" == "cpu" || "${backend_val}" == "vulkan" ]]; then \
+        pkgs=("${pkgs[@]/bitsandbytes/}"); \
+      fi; \
+    fi \
+    && python3 -m pip install "${pip_args[@]}" ${TRAINING_PIP_EXTRA_ARGS} "${pkgs[@]}" \
     && rm -rf /var/lib/apt/lists/*
 
 ENV LANG=C.UTF-8

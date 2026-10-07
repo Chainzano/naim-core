@@ -1,6 +1,9 @@
+# syntax=docker/dockerfile:1.7
 ARG GPU_BASE_IMAGE=naim/gpu-base-runtime:dev
 FROM ${GPU_BASE_IMAGE}
 
+# Backend selection: cpu, cuda, vulkan, rocm
+ARG NAIM_RUNTIME_BACKEND=@NAIM_RUNTIME_BACKEND@
 ARG VLLM_PIP_PACKAGE=vllm==0.26.0
 ARG VLLM_PIP_PACKAGES="vllm==0.26.0 transformers==5.13.0 ray==2.56.1 llguidance==1.7.6"
 ARG VLLM_PIP_EXTRA_ARGS=
@@ -25,7 +28,6 @@ RUN --mount=type=cache,id=naim-vllm-pip-cache,target=/root/.cache/pip \
       python3-pip \
       python3-venv \
       tini \
-      @BACK_END_DEPENDS_LIST@ \
     && packages="${VLLM_PIP_PACKAGES:-${VLLM_PIP_PACKAGE}}" \
     && pip_args=( \
       --break-system-packages \
@@ -39,6 +41,25 @@ RUN --mount=type=cache,id=naim-vllm-pip-cache,target=/root/.cache/pip \
         pip_args+=(--no-index); \
         VLLM_PIP_EXTRA_ARGS=; \
       fi; \
+    fi \
+    && backend_val="${NAIM_RUNTIME_BACKEND,,}" \
+    && if [[ ! "${VLLM_PIP_NO_INDEX}" =~ ^(1|true|TRUE|yes|YES|on|ON)$ ]]; then \
+      case "${backend_val}" in \
+        cuda) \
+          # Standard PyPI index includes CUDA wheels for vLLM / PyTorch
+          ;; \
+        rocm) \
+          # Add PyTorch ROCm index URL for AMD GPUs
+          pip_args+=(--extra-index-url "https://download.pytorch.org/whl/rocm7.1"); \
+          ;; \
+        cpu|vulkan) \
+          # Vulkan falls back to CPU index
+          pip_args+=(--extra-index-url "https://download.pytorch.org/whl/cpu"); \
+          ;; \
+        *) \
+          echo "Error: Unsupported NAIM_RUNTIME_BACKEND='${NAIM_RUNTIME_BACKEND}'" >&2; exit 1; \
+          ;; \
+      esac; \
     fi \
     && python3 -m pip install "${pip_args[@]}" ${VLLM_PIP_EXTRA_ARGS} ${packages} \
     && python3 /runtime/validation/naim_vllm_runtime_contract.py \
