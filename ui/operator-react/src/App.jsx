@@ -23,6 +23,7 @@ import {
 } from "./planeV2Form.jsx";
 import { formatPlaneDashboardSkillsSummary } from "./planeSkills.js";
 import {
+  countModelsUsedByRunningPlanes,
   detectModelSourceFormat,
   defaultModelDownloadTarget,
   eligibleModelStorageNodes,
@@ -5017,11 +5018,7 @@ function App() {
     return state !== "" && state !== "stopped" && state !== "deleting";
   });
   const runningPlaneCount = runningPlanes.length;
-  const usedModelCount = new Set(
-    runningPlanes
-      .map((plane) => String(plane?.model_id || "").trim())
-      .filter(Boolean),
-  ).size;
+  const usedModelCount = countModelsUsedByRunningPlanes(runningPlanes);
   const activeModelCount = Array.isArray(modelLibrary.items) ? modelLibrary.items.length : 0;
   const visibleModelItems = (modelLibrary.items || []).slice(0, visibleModelCount);
   const hasMoreModelItems = activeModelCount > visibleModelCount;

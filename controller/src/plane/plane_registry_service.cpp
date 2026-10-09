@@ -11,6 +11,40 @@ using nlohmann::json;
 
 namespace naim::controller {
 
+namespace {
+
+json BuildModelRefs(const std::optional<naim::DesiredState>& desired_state) {
+  json refs = json::array();
+  if (!desired_state.has_value()) {
+    return refs;
+  }
+  if (desired_state->bootstrap_model.has_value()) {
+    const auto& model = *desired_state->bootstrap_model;
+    refs.push_back({
+        {"name", model.model_id},
+        {"source_path", model.local_path.value_or("")},
+    });
+  }
+  for (const auto& instance : desired_state->instances) {
+    for (const auto& mount : instance.app_model_mounts) {
+      const std::string source_path =
+          !mount.source_path.empty()
+              ? mount.source_path
+              : (mount.source_paths.empty() ? "" : mount.source_paths.front());
+      if (mount.name.empty() && source_path.empty()) {
+        continue;
+      }
+      refs.push_back({
+          {"name", mount.name},
+          {"source_path", source_path},
+      });
+    }
+  }
+  return refs;
+}
+
+}  // namespace
+
 PlaneRegistryService::PlaneRegistryService(
     std::shared_ptr<const PlaneLifecycleSupport> lifecycle_support,
     std::shared_ptr<const PlaneRegistryQuerySupport> query_support)
@@ -90,6 +124,7 @@ json PlaneRegistryService::BuildPlanesPayload(const std::string& db_path) const 
                  desired_state->bootstrap_model->served_model_name.has_value()
              ? json(*desired_state->bootstrap_model->served_model_name)
              : json(nullptr)},
+        {"model_refs", BuildModelRefs(desired_state)},
         {"generation", plane.generation},
         {"applied_generation", effective_applied_generation},
         {"staged_update", plane.generation > effective_applied_generation},
