@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import wave
 from collections import deque
@@ -81,6 +82,9 @@ _warmup_error = None
 _warmup_steps = []
 _backend_ready = False
 _missing_voice_profiles = []
+_uploaded_voice_names = set()
+_uploaded_voice_names_updated_at = 0.0
+_uploaded_voice_names_lock = threading.Lock()
 _request_slots = threading.BoundedSemaphore(MAX_SYNTHESIS_REQUESTS)
 _active_slots = threading.BoundedSemaphore(ACTIVE_SYNTHESIS_LIMIT)
 _metrics_lock = threading.Lock()
@@ -186,8 +190,53 @@ def _voice_profile(payload, language):
     profile = profile or DEFAULT_VOICE_PROFILE
     if not profile:
         raise ValueError("Qwen3-TTS requires a named voice profile")
+    if profile != DEFAULT_VOICE_PROFILE and _is_uploaded_voice(profile):
+        return profile
     suffix = "-" + language
     return profile if profile.lower().endswith(suffix) else profile + suffix
+
+
+def _cache_uploaded_voices(payload):
+    global _uploaded_voice_names, _uploaded_voice_names_updated_at
+    uploaded = payload.get("uploaded_voices", []) if isinstance(payload, dict) else []
+    names = {
+        str(item.get("name", "")).strip()
+        for item in uploaded
+        if isinstance(item, dict) and str(item.get("name", "")).strip()
+    }
+    with _uploaded_voice_names_lock:
+        _uploaded_voice_names = names
+        _uploaded_voice_names_updated_at = time.monotonic()
+
+
+def _remember_uploaded_voice(response_body):
+    global _uploaded_voice_names_updated_at
+    try:
+        payload = json.loads(response_body.decode("utf-8"))
+        name = str(payload.get("voice", {}).get("name", "")).strip()
+    except (ValueError, TypeError, AttributeError):
+        return
+    if name:
+        with _uploaded_voice_names_lock:
+            _uploaded_voice_names.add(name)
+            _uploaded_voice_names_updated_at = time.monotonic()
+
+
+def _is_uploaded_voice(name):
+    if FAKE_MODE:
+        with _uploaded_voice_names_lock:
+            return name in _uploaded_voice_names
+    with _uploaded_voice_names_lock:
+        if name in _uploaded_voice_names:
+            return True
+        stale = time.monotonic() - _uploaded_voice_names_updated_at > 30
+    if stale:
+        try:
+            _list_backend_voices()
+        except Exception:
+            pass
+    with _uploaded_voice_names_lock:
+        return name in _uploaded_voice_names
 
 
 def _backend_request(path, payload=None, timeout=120):
@@ -227,6 +276,13 @@ def _backend_raw_request(path, body, content_type, timeout=120):
         raise RuntimeError("Qwen3-TTS backend is unavailable: " + str(error.reason)) from error
 
 
+def _list_backend_voices():
+    with _backend_request("/v1/audio/voices", timeout=10) as response:
+        payload = json.loads(response.read().decode("utf-8") or "{}")
+    _cache_uploaded_voices(payload)
+    return payload
+
+
 def _read_backend_chunk(response, size=8192):
     read_available = getattr(response, "read1", None)
     if callable(read_available):
@@ -242,8 +298,7 @@ def _expected_voice_profiles():
 
 
 def _missing_qwen_voice_profiles():
-    with _backend_request("/v1/audio/voices", timeout=10) as response:
-        payload = json.loads(response.read().decode("utf-8") or "{}")
+    payload = _list_backend_voices()
     available = {
         str(name).strip()
         for name in payload.get("voices", [])
@@ -1226,8 +1281,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path.split("?", 1)[0] == "/v1/audio/voices" and QWEN_ENGINE:
             try:
-                with _backend_request("/v1/audio/voices", timeout=10) as response:
-                    payload = json.loads(response.read().decode("utf-8") or "{}")
+                payload = _list_backend_voices()
                 _json_response(self, 200, payload)
             except Exception as error:
                 _json_response(self, 503, {"status": "error", "message": str(error)})
@@ -1258,6 +1312,7 @@ class Handler(BaseHTTPRequestHandler):
                 content_type = self.headers.get("Content-Type", "application/octet-stream")
                 with _backend_raw_request(route, body, content_type) as response:
                     response_body = response.read()
+                    _remember_uploaded_voice(response_body)
                     self.send_response(response.status)
                     self.send_header("Content-Type", response.headers.get("Content-Type", "application/json"))
                     self.send_header("Content-Length", str(len(response_body)))
@@ -1306,6 +1361,37 @@ class Handler(BaseHTTPRequestHandler):
             _json_response(self, 400, {"status": "error", "message": str(error)})
         except Exception as error:
             _write_status("failed", False, str(error))
+            _json_response(self, 503, {"status": "error", "message": str(error)})
+
+    def do_DELETE(self):
+        prefix = "/v1/audio/voices/"
+        route = self.path.split("?", 1)[0]
+        if not QWEN_ENGINE or not route.startswith(prefix):
+            _json_response(self, 404, {"status": "error", "message": "not found"})
+            return
+        name = urllib.parse.unquote(route[len(prefix):])
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", name):
+            _json_response(self, 400, {"status": "error", "message": "invalid voice name"})
+            return
+        try:
+            request = urllib.request.Request(BACKEND_URL + prefix + name, method="DELETE")
+            with urllib.request.urlopen(request, timeout=120) as response:
+                body = response.read()
+                with _uploaded_voice_names_lock:
+                    _uploaded_voice_names.discard(name)
+                self.send_response(response.status)
+                self.send_header("Content-Type", response.headers.get("Content-Type", "application/json"))
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        except urllib.error.HTTPError as error:
+            body = error.read()
+            self.send_response(error.code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except Exception as error:
             _json_response(self, 503, {"status": "error", "message": str(error)})
 
     def log_message(self, fmt, *args):
