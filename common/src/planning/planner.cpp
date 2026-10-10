@@ -27,7 +27,7 @@ bool UsesVllmRuntime(const DesiredState& state) {
 std::optional<ComposeVolume> BuildDirectModelCacheVolume(
     const DesiredState& state,
     const InstanceSpec& instance) {
-  if (!(UsesLlamaRpcRuntime(state) || UsesVllmRuntime(state)) ||
+  if (!(state.inference.runtime_engine == "llama.cpp" || UsesVllmRuntime(state)) ||
       (instance.role != InstanceRole::Infer &&
        instance.role != InstanceRole::Worker) ||
       !state.bootstrap_model.has_value() || !state.bootstrap_model->local_path.has_value() ||
