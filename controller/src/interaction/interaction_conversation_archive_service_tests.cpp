@@ -106,7 +106,16 @@ void TestArchivesInactiveSessions() {
             R"({"role":"user","content":"hello"})",
             "{}",
             "2020-01-01 00:00:00",
-        }});
+        },
+         naim::InteractionMessageRecord{
+             session.session_id,
+             1,
+             "user",
+             "user",
+             R"({"role":"user","content":"Покажи количество моих сообщений"})",
+             "{}",
+             "2020-01-01 00:00:01",
+         }});
     store.ReplaceInteractionSummaries(
         session.session_id,
         {naim::InteractionSummaryRecord{
@@ -132,6 +141,12 @@ void TestArchivesInactiveSessions() {
     Expect(search.at("matches").size() == 1 &&
                search.at("matches").at(0).at("archived") == true,
            "owner-scoped search should find archived source messages without restoring them");
+    const auto folded_search = naim::controller::InteractionConversationService()
+        .SearchMessagesPayload(db_path, "plane-a", principal,
+                               "покажи количество моих сообщений", 20);
+    Expect(folded_search.at("matches").size() == 1 &&
+               folded_search.at("matches").at(0).at("archived") == true,
+           "archived conversation search did not fold Unicode case");
     Expect(archived->state == "archived", "inactive session should become archived");
     Expect(!archived->archive_path.empty(), "archived session should store archive path");
     Expect(std::filesystem::exists(archived->archive_path),
@@ -269,7 +284,7 @@ void TestConversationSearchRespectsOwner() {
       store.UpsertInteractionSession(session);
       store.ReplaceInteractionMessages(session.session_id,
           {naim::InteractionMessageRecord{session.session_id, 0, "user", "user",
-              R"({"role":"user","content":"private report 100% ready"})",
+              R"({"role":"user","content":"private report 100% ready. Покажи количество моих сообщений"})",
               "{}", session.created_at}});
     }
     const auto owned = store.LoadInteractionSessionsForOwner(
@@ -282,6 +297,11 @@ void TestConversationSearchRespectsOwner() {
     const auto wildcard = store.SearchInteractionMessagesForOwner(
         "plane-a", "service_account:a", std::nullopt, "%", 20);
     Expect(wildcard.size() == 1, "wildcard characters must be treated as literal query text");
+    const auto folded = store.SearchInteractionMessagesForOwner(
+        "plane-a", "service_account:a", std::nullopt,
+        "покажи количество моих сообщений", 20);
+    Expect(folded.size() == 1 && folded.front().session_id == "service_account:a",
+           "active conversation search did not fold Unicode case or keep owner scope");
     std::filesystem::remove_all(root);
   } catch (...) {
     std::filesystem::remove_all(root);
