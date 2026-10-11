@@ -192,8 +192,12 @@ def _voice_profile(payload, language):
         raise ValueError("Qwen3-TTS requires a named voice profile")
     if profile != DEFAULT_VOICE_PROFILE and _is_uploaded_voice(profile):
         return profile
+    for supported_language in SUPPORTED_LANGUAGES:
+        if profile.lower().endswith("-" + supported_language):
+            profile = profile[: -(len(supported_language) + 1)]
+            break
     suffix = "-" + language
-    return profile if profile.lower().endswith(suffix) else profile + suffix
+    return profile + suffix
 
 
 def _cache_uploaded_voices(payload):

@@ -61,6 +61,10 @@ class VoiceMakerServerTests(unittest.TestCase):
                 server_module._voice_profile({"voice": "female-neutral-v1"}, "en"),
                 "female-neutral-v1-en",
             )
+            self.assertEqual(
+                server_module._voice_profile({"voice": "female-neutral-v1-en"}, "ru"),
+                "female-neutral-v1-ru",
+            )
 
     def test_qwen_voice_delete_forwards_and_updates_cached_names(self):
         with tempfile.TemporaryDirectory() as temp:
