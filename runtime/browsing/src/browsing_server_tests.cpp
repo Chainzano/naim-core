@@ -266,9 +266,8 @@ void TestFreeSearchRecoveryAndCache() {
       {"query", "RocksDB write ahead log documentation"}};
   auto response = server.HandleSearchPayload(query);
   Expect(calls == 6 && response.at("results").empty() &&
-             response.at("status") == "unavailable",
-         "Bing failure must continue through free providers and report no "
-         "verified results");
+             response.at("status") == "no_results",
+         "a provider response without matches must differ from provider failure");
   server.HandleSearchPayload(query);
   Expect(calls == 6,
          "negative search cache must suppress repeated public requests");
@@ -331,6 +330,51 @@ void TestFreeSearchRecoveryAndCache() {
              response.at("results")[0].at("domain") == "github.com",
          "search must resolve and validate opaque provider destinations");
   std::cout << "ok: free-search-recovery-cache-and-provider-status\n";
+}
+
+void TestDdgsSearchAndVersionEvidence() {
+  TempDir temp;
+  naim::browsing::BrowsingRuntimeConfig config;
+  config.state_root = temp.path();
+  config.search_helper_path = temp.path() / "search_ddgs.py";
+  std::ofstream(config.search_helper_path) << "# test helper\n";
+  config.policy.rendered_browser_enabled = false;
+  naim::browsing::BrowsingServer server(config);
+  int helper_calls = 0;
+  server.search_transport_ = [&](const naim::browsing::CommandRequest& request) {
+    if (request.args.size() > 9 && request.args[5] == config.search_helper_path.string()) {
+      ++helper_calls;
+      Expect(request.args[6] == "site:reddit.com Python 3.13 discussion" &&
+                 request.args[8] == "reddit.com" &&
+                 request.args[9] == "Python 3.13 discussion",
+             "DDGS must receive a scoped query and an unscoped fallback");
+      return naim::browsing::CommandResult{0, nlohmann::json{
+          {"results", nlohmann::json::array({
+              {{"url", "https://reddit.com/r/Python/comments/313"},
+               {"title", "Python 3.13 release"}, {"snippet", "Users compare Python 3.13 features."}},
+              {{"url", "https://reddit.com/r/Python/comments/312"},
+               {"title", "Python 3.12 release"}, {"snippet", "Python 3.12 discussion."}},
+              {{"url", "https://outside.example/313"},
+               {"title", "Python 3.13"}, {"snippet", "Wrong domain."}},
+              {{"url", "http://127.0.0.1/private"},
+               {"title", "Python 3.13"}, {"snippet", "Unsafe URL."}}
+          })}}.dump()};
+    }
+    return naim::browsing::CommandResult{28, ""};
+  };
+  const nlohmann::json query{{"query", "Python 3.13 discussion"},
+                              {"domains", nlohmann::json::array({"reddit.com"})}};
+  const auto response = server.HandleSearchPayload(query);
+  Expect(response.at("status") == "ready" && response.at("results").size() == 1 &&
+             response.at("results")[0].at("backend") == "ddgs" &&
+             response.at("results")[0].at("url") == "https://reddit.com/r/Python/comments/313",
+         "DDGS must retain the exact version without requiring the word discussion");
+  server.HandleSearchPayload(query);
+  Expect(helper_calls == 1, "DDGS result should use the search cache");
+  auto fresh = query;
+  fresh["no_cache"] = true;
+  server.HandleSearchPayload(fresh);
+  Expect(helper_calls == 2, "no_cache must rerun DDGS");
 }
 
 void TestSearchRelevanceFiltering() {
@@ -1081,6 +1125,7 @@ void TestWebGatewayReviewRemovesUnverifiedStructuredSources() {
 int browsing_server_tests() {
   TestLargeSearchHtmlDoesNotExhaustStack();
   TestFreeSearchRecoveryAndCache();
+  TestDdgsSearchAndVersionEvidence();
   TestPolicyParsing();
   TestSafeUrlValidation();
   TestSearchParsing();

@@ -9,6 +9,8 @@ RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       bash \
       curl \
+      python3 \
+      python3-venv \
       libasound2t64 \
       libatk-bridge2.0-0 \
       libatk1.0-0 \
@@ -35,6 +37,9 @@ RUN apt-get update \
       libxrandr2 \
       libxshmfence1 \
     && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -m venv /runtime/webgateway-venv \
+    && /runtime/webgateway-venv/bin/pip install --no-cache-dir ddgs==9.16.0
 
 COPY runtime/browsing /runtime/browsing
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-webgatewayd /runtime/bin/naim-webgatewayd
