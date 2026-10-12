@@ -349,6 +349,20 @@ int desired_state_v2_projector_tests() {
     ExpectRoundTrip(
         json{
             {"version", 2},
+            {"plane_name", "local-llama-round-trip"},
+            {"plane_mode", "llm"},
+            {"model", {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+                       {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+                       {"served_model_name", "qwen-local"}}},
+            {"runtime", {{"engine", "llama.cpp"}, {"distributed_backend", "local"}, {"workers", 1}}},
+            {"infer", {{"replicas", 1}}},
+            {"app", {{"enabled", false}}},
+        },
+        "local-llama-round-trip");
+
+    ExpectRoundTrip(
+        json{
+            {"version", 2},
             {"plane_name", "maglev-backend"},
             {"plane_mode", "llm"},
             {"model",

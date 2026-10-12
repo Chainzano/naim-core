@@ -524,8 +524,7 @@ void DesiredStateV2Projector::ProjectInfer() {
     infer["node"] = infer_instance_->node_name;
   }
   const int replicas = InferReplicaCount();
-  if (state_.plane_mode == PlaneMode::Llm && state_.inference.runtime_engine == "llama.cpp" &&
-      state_.inference.distributed_backend == "llama_rpc") {
+  if (state_.plane_mode == PlaneMode::Llm && state_.inference.runtime_engine == "llama.cpp") {
     infer["replicas"] = std::max(1, replicas);
   }
   const auto storage =
