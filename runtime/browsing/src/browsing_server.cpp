@@ -1870,7 +1870,10 @@ void ReRankSearchResultsByQuery(
              ContainsSearchTerm(snippet, term) || ContainsSearchTerm(url, term);
     });
     if (distinct_matches < minimum_distinct_matches || !version_match) {
-      if (distinct_matches > 0) fallback.push_back(std::move(result));
+      if (distinct_matches > 0) {
+        result.score = std::min(result.score, 0.30);
+        fallback.push_back(std::move(result));
+      }
       continue;
     }
 
@@ -3425,7 +3428,7 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
   auto accept = [&](std::vector<SearchResult> candidates, bool rendered,
                     const std::string& backend = "broker_search") {
     for (auto &result : candidates) {
-      if (results.size() >= static_cast<std::size_t>(limit))
+      if (results.size() >= std::max<std::size_t>(20, static_cast<std::size_t>(limit * 3)))
         break;
       if (!urls.insert(result.url).second)
         continue;
@@ -3594,6 +3597,11 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
       std::filesystem::remove_all(worker, cleanup_error);
     }
   }
+  std::stable_sort(results.begin(), results.end(), [](const auto& left, const auto& right) {
+    if (left.score == right.score) return left.url < right.url;
+    return left.score > right.score;
+  });
+  if (results.size() > static_cast<std::size_t>(limit)) results.resize(static_cast<std::size_t>(limit));
   AppendAuditLog(
       nlohmann::json{{"ts", UtcNow()},
                      {"kind", "search"},
