@@ -4088,6 +4088,7 @@ std::optional<FetchResult> BrowsingServer::FetchUrlViaBroker(
         .args =
             {"/usr/bin/curl",
              "-fsSL",
+             "--compressed",
              "--proto",
              "=https,http",
              "--connect-timeout",
