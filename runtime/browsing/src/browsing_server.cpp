@@ -1838,7 +1838,8 @@ int CountDistinctMatchedTerms(
 void ReRankSearchResultsByQuery(
     const std::string& query,
     int limit,
-    std::vector<SearchResult>* results) {
+    std::vector<SearchResult>* results,
+    bool allow_domain_fallback) {
   if (results == nullptr || results->empty()) {
     return;
   }
@@ -1883,7 +1884,7 @@ void ReRankSearchResultsByQuery(
     ranked.push_back(std::move(result));
   }
 
-  if (ranked.empty()) {
+  if (ranked.empty() && allow_domain_fallback) {
     std::stable_sort(fallback.begin(), fallback.end(), [](const auto& left, const auto& right) {
       return left.score > right.score;
     });
@@ -2177,7 +2178,7 @@ std::vector<SearchResult> BrowsingServer::ParseBingRssResults(
       ++index;
     }
   }
-  ReRankSearchResultsByQuery(query, limit, &results);
+  ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
   return results;
 }
 
@@ -2232,7 +2233,7 @@ std::vector<SearchResult> BrowsingServer::ParseBingHtmlResults(
   }
 
   if (!results.empty()) {
-    ReRankSearchResultsByQuery(query, limit, &results);
+    ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
     return results;
   }
 
@@ -2272,7 +2273,7 @@ std::vector<SearchResult> BrowsingServer::ParseBingHtmlResults(
       ++index;
     }
   }
-  ReRankSearchResultsByQuery(query, limit, &results);
+  ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
   return results;
 }
 
@@ -2312,7 +2313,7 @@ std::vector<SearchResult> BrowsingServer::ParseBraveHtmlResults(
       ++index;
     }
   }
-  ReRankSearchResultsByQuery(query, limit, &results);
+  ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
   return results;
 }
 
@@ -2376,7 +2377,7 @@ std::vector<SearchResult> BrowsingServer::ParseGoogleHtmlResults(
     result.score = 1.0;
     results.push_back(std::move(result));
   }
-  ReRankSearchResultsByQuery(query, limit, &results);
+  ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
   return results;
 }
 
@@ -2423,7 +2424,7 @@ std::vector<SearchResult> BrowsingServer::ParseYahooHtmlResults(
       ++index;
     }
   }
-  ReRankSearchResultsByQuery(query, limit, &results);
+  ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
   return results;
 }
 
@@ -2552,7 +2553,7 @@ std::vector<SearchResult> ParseDuckDuckGoHtmlResults(
       }
     }
   }
-  ReRankSearchResultsByQuery(query, limit, &results);
+  ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
   return results;
 }
 
@@ -3470,7 +3471,7 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
         item.score = std::max(0.0, 1.0 - static_cast<double>(index++) * 0.05);
         if (!item.title.empty()) candidates.push_back(std::move(item));
       }
-      ReRankSearchResultsByQuery(query, limit, &candidates);
+      ReRankSearchResultsByQuery(query, limit, &candidates, !requested_domains.empty());
     }
     {
       std::lock_guard lock(search_mutex_);
