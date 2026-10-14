@@ -18,8 +18,8 @@ class Encoder(nn.Module):
         self.config = SimpleNamespace(output_proj_dims=8)
         self.linear = nn.Linear(8, 8)
 
-    def forward(self, input_features, input_features_mask, return_dict=True):
-        return SimpleNamespace(last_hidden_state=self.linear(input_features), attention_mask=input_features_mask)
+    def forward(self, input_features, attention_mask, return_dict=True):
+        return SimpleNamespace(last_hidden_state=self.linear(input_features), attention_mask=attention_mask)
 
 
 def check_reader(decoder, root):

@@ -178,7 +178,7 @@ class CTCReader(nn.Module):
 
     def forward(self, input_features, input_features_mask, labels=None):
         features = self.encoder(input_features=input_features,
-                                input_features_mask=input_features_mask, return_dict=True)
+                                attention_mask=input_features_mask, return_dict=True)
         hidden = self.reader(features.last_hidden_state.float())
         if self.decoder == "subword":
             logits = self.head(hidden)
