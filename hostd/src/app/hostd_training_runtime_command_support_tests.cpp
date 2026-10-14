@@ -80,7 +80,8 @@ int hostd_training_runtime_command_support_tests() {
       naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
           command_support, payload, output_root / "training-job.json", image);
 
-  Expect(Contains(command, " run --rm --gpus all"), "training command should run docker with GPU access");
+  Expect(Contains(command, " run --detach"),
+         "training command should run a supervised container");
   Expect(Contains(command, "NAIM_TRAINING_JOB_ID=train-test"), "training command should pass job id");
   Expect(
       Contains(command, "NAIM_TRAINING_OUTPUT_ROOT=" + output_root.string()),
@@ -96,6 +97,18 @@ int hostd_training_runtime_command_support_tests() {
       Contains(command, "python3 /runtime/training/runner.py --job-file"),
       "training command should invoke the training runner");
 
+  json distributed = payload;
+  distributed["training_config"] =
+      json{{"gpu_ids", json::array({"GPU-a", "GPU-b"})}};
+  const auto distributed_command =
+      naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+          command_support, distributed, output_root / "job.json", image);
+  Expect(Contains(distributed_command, "device=GPU-a,GPU-b"),
+         "only selected GPUs must be visible");
+  Expect(!Contains(distributed_command, "--gpus all"),
+         "all-GPU access must not be used");
+  Expect(Contains(distributed_command, "--nproc_per_node=2"),
+         "two selected GPUs need two ranks");
   try {
     naim::hostd::HostdTrainingRuntimeCommandSupport::ValidatePayload(
         json{{"job_id", "missing-model"}});

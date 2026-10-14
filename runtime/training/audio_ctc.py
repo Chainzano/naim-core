@@ -1,0 +1,319 @@
+"""Portable CTC training with a pretrained audio tower and two reader types."""
+import hashlib
+import itertools
+import json
+import os
+import re
+import shutil
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torch.nn import functional as F
+
+from progress import Progress, atomic_json, trainer_callback
+
+
+def normalize(text):
+    return " ".join(re.findall(r"\w+(?:['’]\w+)*", str(text).casefold(), flags=re.UNICODE))
+
+
+def load_manifest(path, dataset_root=None):
+    import soundfile as sf
+    path = Path(path).resolve()
+    root = Path(dataset_root or path.parent).resolve()
+    rows, seen = [], set()
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        audio = (root / row["audio_path"]).resolve()
+        if not audio.is_relative_to(root):
+            raise ValueError(f"audio path leaves dataset root at line {number}")
+        info = sf.info(audio)
+        text = normalize(row["text"])
+        if not text or info.frames == 0 or info.samplerate <= 0:
+            raise ValueError(f"empty audio or transcript at line {number}")
+        identity = str(audio)
+        if identity in seen:
+            raise ValueError(f"duplicate audio at line {number}")
+        seen.add(identity)
+        rows.append({**row, "audio_path": str(audio), "text": text,
+                     "duration_seconds": info.duration, "sample_rate": info.samplerate})
+    if not rows:
+        raise ValueError("speech dataset is empty")
+    return rows
+
+
+def read_audio(path, target_rate=16000):
+    import soundfile as sf
+    from scipy.signal import resample_poly
+    from math import gcd
+    audio, rate = sf.read(path, dtype="float32", always_2d=True)
+    audio = audio.mean(axis=1)
+    if rate != target_rate:
+        common = gcd(rate, target_rate)
+        audio = resample_poly(audio, target_rate // common, rate // common).astype(np.float32)
+    if not np.isfinite(audio).all():
+        raise ValueError("audio contains non-finite samples")
+    return audio
+
+
+def load_encoder(base, dtype=torch.bfloat16):
+    from safetensors import safe_open
+    from transformers import AutoConfig, Gemma4AudioModel
+    base = Path(base)
+    if (base / "audio_encoder" / "config.json").exists():
+        return Gemma4AudioModel.from_pretrained(base / "audio_encoder", dtype=dtype)
+    config = AutoConfig.from_pretrained(base)
+    if getattr(config, "audio_config", None) is None:
+        raise ValueError("base model has no supported audio encoder")
+    encoder = Gemma4AudioModel(config.audio_config).to(dtype=dtype)
+    weights = {}
+    for shard in sorted(base.glob("*.safetensors")):
+        with safe_open(shard, framework="pt", device="cpu") as source:
+            for key in source.keys():
+                prefix = "audio_tower."
+                if key.startswith(prefix):
+                    weights[key[len(prefix):]] = source.get_tensor(key)
+    if not weights:
+        raise ValueError("pretrained audio tower weights are missing")
+    encoder.load_state_dict(weights, strict=True)
+    return encoder
+
+
+class Vocabulary:
+    def __init__(self, root, decoder):
+        self.root, self.decoder = Path(root), decoder
+        if decoder == "subword":
+            import sentencepiece as spm
+            self.processor = spm.SentencePieceProcessor(model_file=str(self.root / "tokens.model"))
+            self.size = self.processor.vocab_size() + 1
+        else:
+            self.words = json.loads((self.root / "words.json").read_text(encoding="utf-8"))
+            self.ids = {word: index + 1 for index, word in enumerate(self.words)}
+            self.size = len(self.words) + 1
+
+    def encode(self, text):
+        text = normalize(text)
+        if self.decoder == "subword":
+            return [value + 1 for value in self.processor.encode(text)]
+        return [self.ids.get(word, 1) for word in text.split()]
+
+    def decode(self, ids):
+        ids = [value for value, _ in itertools.groupby(map(int, ids)) if value > 0]
+        if self.decoder == "subword":
+            return self.processor.decode([value - 1 for value in ids])
+        return " ".join(self.words[value - 1] for value in ids)
+
+
+def build_vocabulary(base, rows, artifact, config, device):
+    artifact.mkdir(parents=True, exist_ok=True)
+    decoder = config.get("decoder", "subword")
+    if decoder == "subword":
+        import sentencepiece as spm
+        texts = artifact / "training-text.txt"
+        texts.write_text("\n".join(row["text"] for row in rows), encoding="utf-8")
+        spm.SentencePieceTrainer.train(input=str(texts), model_prefix=str(artifact / "tokens"),
+                                      vocab_size=int(config.get("vocab_size", 2048)), model_type="unigram",
+                                      character_coverage=1.0, bos_id=-1, eos_id=-1,
+                                      hard_vocab_limit=False, byte_fallback=True)
+        texts.unlink()
+    elif decoder == "word_embeddings":
+        from safetensors.torch import save_file
+        from transformers import AutoConfig, AutoModel, AutoTokenizer
+        words = ["<unk>"] + [word for word, _ in Counter(
+            word for row in rows for word in row["text"].split()).most_common(int(config.get("word_vocab_size", 50000)))]
+        atomic_json(artifact / "words.json", words)
+        model_config = AutoConfig.from_pretrained(base)
+        model_config.audio_config = model_config.vision_config = None
+        model = AutoModel.from_pretrained(base, config=model_config, dtype=torch.bfloat16).to(device).eval()
+        tokenizer = AutoTokenizer.from_pretrained(base)
+        vectors = []
+        with torch.inference_mode():
+            for offset in range(0, len(words), 64):
+                tokens = tokenizer(words[offset:offset + 64], padding=True, return_tensors="pt").to(device)
+                features = model(**tokens).last_hidden_state.float()
+                mask = tokens.attention_mask[..., None].float()
+                vectors.append(F.normalize((features * mask).sum(1) / mask.sum(1).clamp_min(1), dim=-1).cpu())
+        save_file({"prototypes": torch.cat(vectors)}, str(artifact / "prototypes.safetensors"))
+        del model
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    else:
+        raise ValueError("decoder must be subword or word_embeddings")
+    return Vocabulary(artifact, decoder)
+
+
+class CTCReader(nn.Module):
+    def __init__(self, encoder, vocabulary, config):
+        super().__init__()
+        self.encoder = encoder
+        self.decoder = vocabulary.decoder
+        width = int(config.get("reader_hidden_size", 512))
+        self.reader = nn.Sequential(nn.LayerNorm(encoder.config.output_proj_dims),
+                                    nn.Linear(encoder.config.output_proj_dims, width), nn.GELU())
+        if self.decoder == "subword":
+            self.head = nn.Linear(width, vocabulary.size)
+        else:
+            from safetensors.torch import load_file
+            prototypes = load_file(str(vocabulary.root / "prototypes.safetensors"))["prototypes"]
+            self.register_buffer("prototypes", prototypes)
+            self.head = nn.Linear(width, prototypes.shape[-1])
+            self.blank = nn.Linear(width, 1)
+            self.log_scale = nn.Parameter(torch.tensor(3.0))
+        self.loss = nn.CTCLoss(blank=0, zero_infinity=False)
+        self.train_encoder = config.get("method") == "ctc_lora"
+
+    def train(self, mode=True):
+        super().train(mode)
+        if not self.train_encoder:
+            self.encoder.eval()
+        return self
+
+    def forward(self, input_features, input_features_mask, labels=None):
+        features = self.encoder(input_features=input_features,
+                                input_features_mask=input_features_mask, return_dict=True)
+        hidden = self.reader(features.last_hidden_state.float())
+        if self.decoder == "subword":
+            logits = self.head(hidden)
+        else:
+            scores = F.normalize(self.head(hidden), dim=-1) @ self.prototypes.float().T
+            logits = torch.cat((self.blank(hidden), scores * self.log_scale.exp().clamp(max=100)), -1)
+        lengths = features.attention_mask.sum(-1).long()
+        result = {"logits": logits}
+        if labels is not None:
+            mask = labels >= 0
+            target_lengths = mask.sum(-1)
+            repeats = ((labels[:, 1:] == labels[:, :-1]) & mask[:, 1:]).sum(-1)
+            if ((target_lengths + repeats) > lengths).any():
+                raise ValueError("CTC transcript needs more frames than the audio provides")
+            result["loss"] = self.loss(logits.float().log_softmax(-1).transpose(0, 1),
+                                       labels.masked_select(mask), lengths, target_lengths)
+            if not torch.isfinite(result["loss"]):
+                raise ValueError("CTC loss is not finite")
+        return result
+
+
+class SpeechDataset(torch.utils.data.Dataset):
+    def __init__(self, rows, vocabulary):
+        self.rows, self.vocabulary = rows, vocabulary
+
+    def __len__(self):
+        return len(self.rows)
+
+    def __getitem__(self, index):
+        row = self.rows[index]
+        return {"audio": read_audio(row["audio_path"]), "labels": self.vocabulary.encode(row["text"])}
+
+
+def collator(extractor):
+    def collate(rows):
+        features = extractor([row["audio"] for row in rows], sampling_rate=16000,
+                             padding=True, return_tensors="pt")
+        labels = torch.full((len(rows), max(len(row["labels"]) for row in rows)), -100, dtype=torch.long)
+        for index, row in enumerate(rows):
+            labels[index, :len(row["labels"])] = torch.tensor(row["labels"])
+        return {"input_features": features["input_features"],
+                "input_features_mask": features["input_features_mask"], "labels": labels}
+    return collate
+
+
+def train(job):
+    from transformers import AutoFeatureExtractor, Trainer, TrainingArguments, set_seed
+    from safetensors.torch import save_file
+    import jiwer
+    config = {**job.get("training_config", {}), "method": job["method"]}
+    set_seed(int(config.get("seed", 42)))
+    progress = Progress(job)
+    root, base = Path(job["output_root"]), Path(job["base_model_path"])
+    artifact = root / "asr"
+    local_rank = int(os.environ.get("LOCAL_RANK", "0"))
+    device = torch.device(f"cuda:{local_rank}" if torch.cuda.is_available() else "cpu")
+    dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+    if device.type == "cuda":
+        torch.cuda.set_device(device)
+    if int(os.environ.get("WORLD_SIZE", "1")) > 1 and not torch.distributed.is_initialized():
+        torch.distributed.init_process_group("nccl" if device.type == "cuda" else "gloo")
+    rows = load_manifest(job["dataset_source"], config.get("dataset_root"))
+    validation_path = Path(config.get("validation_source", Path(job["dataset_source"]).with_name("validation.jsonl")))
+    validation = load_manifest(validation_path, config.get("dataset_root")) if validation_path.exists() else []
+    if {row["audio_path"] for row in rows} & {row["audio_path"] for row in validation}:
+        raise ValueError("training and validation audio overlap")
+    resume = config.get("resume_from_checkpoint")
+    if progress.rank == 0 and not resume:
+        initial_reader = config.get("initial_reader_path")
+        if initial_reader:
+            shutil.copytree(initial_reader, artifact, dirs_exist_ok=True)
+        else:
+            build_vocabulary(base, rows, artifact, config, device)
+    if torch.distributed.is_initialized():
+        torch.distributed.barrier()
+    vocabulary = Vocabulary(artifact, config.get("decoder", "subword"))
+    encoder = load_encoder(base, dtype)
+    encoder.requires_grad_(False)
+    if job["method"] == "ctc_lora":
+        from peft import LoraConfig, get_peft_model
+        targets = [name for name, module in encoder.named_modules()
+                   if isinstance(module, nn.Linear) and re.fullmatch(r"layers\.\d+\.self_attn\.(q_proj|v_proj)\.linear", name)]
+        if not targets:
+            raise ValueError("audio attention LoRA targets were not found")
+        encoder = get_peft_model(encoder, LoraConfig(r=int(config.get("lora_r", 16)),
+                                                   lora_alpha=int(config.get("lora_alpha", 32)), target_modules=targets))
+    model = CTCReader(encoder, vocabulary, config)
+    if config.get("initial_reader_path"):
+        from safetensors.torch import load_file
+        missing, unexpected = model.load_state_dict(load_file(str(artifact / "reader.safetensors")), strict=False)
+        if unexpected or any(not name.startswith("encoder.") for name in missing):
+            raise ValueError("initial CTC reader does not match the training configuration")
+    extractor = AutoFeatureExtractor.from_pretrained(base)
+
+    def metrics(prediction):
+        hypotheses = [normalize(vocabulary.decode(ids)) for ids in np.argmax(prediction.predictions, axis=-1)]
+        references = [normalize(vocabulary.decode([0] + [int(value) for value in ids if value >= 0]))
+                      for ids in prediction.label_ids]
+        # Label sequences are not CTC paths: preserve repeated target tokens.
+        if vocabulary.decoder == "subword":
+            references = [normalize(vocabulary.processor.decode([int(value) - 1 for value in ids if value > 0]))
+                          for ids in prediction.label_ids]
+        else:
+            references = [" ".join(vocabulary.words[int(value) - 1] for value in ids if value > 0)
+                          for ids in prediction.label_ids]
+        return {"wer": jiwer.wer(references, hypotheses), "cer": jiwer.cer(references, hypotheses)}
+
+    evaluations = {language: SpeechDataset([row for row in validation if row.get("language") == language], vocabulary)
+                   for language in sorted({row.get("language", "unknown") for row in validation})}
+    arguments = TrainingArguments(output_dir=str(root), max_steps=int(config.get("max_steps", -1)),
+        num_train_epochs=float(config.get("num_train_epochs", 10)),
+        per_device_train_batch_size=int(config.get("per_device_train_batch_size", 2)),
+        per_device_eval_batch_size=int(config.get("per_device_eval_batch_size", 2)),
+        gradient_accumulation_steps=int(config.get("gradient_accumulation_steps", 4)),
+        learning_rate=float(config.get("learning_rate", 0.001)), bf16=device.type == "cuda",
+        logging_steps=int(config.get("logging_steps", 10)), save_steps=int(config.get("save_steps", 100)),
+        save_total_limit=int(config.get("save_total_limit", 2)), eval_strategy="no",
+        report_to=[], remove_unused_columns=False, ddp_find_unused_parameters=False,
+        seed=int(config.get("seed", 42)))
+    trainer = Trainer(model=model, args=arguments, train_dataset=SpeechDataset(rows, vocabulary),
+                      eval_dataset=evaluations or None, data_collator=collator(extractor),
+                      compute_metrics=metrics, callbacks=[trainer_callback(progress)])
+    trainer.train(resume_from_checkpoint=resume)
+    evaluation = trainer.evaluate() if evaluations and not progress.stop_reason else {}
+    if trainer.is_world_process_zero():
+        state = {name: value.detach().cpu().contiguous() for name, value in model.state_dict().items()
+                 if not name.startswith("encoder.")}
+        save_file(state, str(artifact / "reader.safetensors"))
+        if job["method"] == "ctc_lora":
+            model.encoder.save_pretrained(artifact / "adapter")
+        exported_encoder = model.encoder.merge_and_unload() if job["method"] == "ctc_lora" else model.encoder
+        exported_encoder.save_pretrained(artifact / "audio_encoder")
+        extractor.save_pretrained(artifact)
+        atomic_json(artifact / "asr-config.json", {"decoder": vocabulary.decoder, "method": job["method"],
+                    "base_model_path": str(base), "reader_hidden_size": config.get("reader_hidden_size", 512),
+                    "sample_rate": 16000, "languages": sorted({row["language"] for row in rows}),
+                    "dataset_sha256": hashlib.sha256(Path(job["dataset_source"]).read_bytes()).hexdigest()})
+        progress.report("stopped" if progress.stop_reason else "completed", artifact_type="asr",
+                        artifact_path=str(artifact), step=trainer.state.global_step, evaluation=evaluation)
+    if torch.distributed.is_initialized():
+        torch.distributed.destroy_process_group()

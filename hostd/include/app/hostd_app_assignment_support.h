@@ -7,8 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "app/hostd_bootstrap_model_support_factory.h"
 #include "app/hostd_app_observation_support.h"
+#include "app/hostd_bootstrap_model_support_factory.h"
 #include "app/hostd_bootstrap_transfer_support.h"
 #include "app/hostd_command_support.h"
 #include "app/hostd_compose_runtime_support.h"
@@ -95,6 +95,9 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const std::string& node_name,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const override;
+  void ReconcileModelTrainingJobs(const std::string &node_name,
+                                  HostdBackend *backend) const override;
+  void ControlModelTrainingJob(const nlohmann::json &payload) const override;
   void RunModelTrainingJob(
       const nlohmann::json& payload,
       const std::string& node_name,

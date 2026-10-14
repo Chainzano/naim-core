@@ -5,8 +5,8 @@
 #include <stdexcept>
 
 #include "backend/local_db_hostd_backend.h"
-#include "naim/state/state_json.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/state_json.h"
 #include "state_apply/hostd_assignment_lock.h"
 
 namespace naim::hostd {
@@ -213,6 +213,7 @@ void HostdAssignmentService::ApplyNextAssignment(
       onboarding_key_file,
       node_name,
       storage_root);
+  support_.ReconcileModelTrainingJobs(node_name, backend.get());
   std::size_t drain_count = 0;
   while (drain_count < RuntimeProxyDrainLimit()) {
     const auto assignment = backend->ClaimNextHostAssignment(node_name);
@@ -329,6 +330,14 @@ void HostdAssignmentService::ApplyClaimedAssignment(
           "info");
       return;
     }
+    if (assignment->assignment_type == "model-training-control") {
+      support_.ControlModelTrainingJob(
+          nlohmann::json::parse(assignment->desired_state_json));
+      backend->TransitionClaimedHostAssignment(
+          assignment->id, naim::HostAssignmentStatus::Applied,
+          "training control delivered");
+      return;
+    }
     if (assignment->assignment_type == "model-training-run") {
       support_.PublishAssignmentProgress(
           backend.get(),
@@ -345,28 +354,8 @@ void HostdAssignmentService::ApplyClaimedAssignment(
           node_name,
           backend.get(),
           assignment->id);
-      backend->TransitionClaimedHostAssignment(
-          assignment->id,
-          naim::HostAssignmentStatus::Applied,
-          "completed model training job on attempt " +
-              std::to_string(assignment->attempt_count) + "/" +
-              std::to_string(assignment->max_attempts));
-      support_.AppendHostdEvent(
-          *backend,
-          "model-training",
-          "completed",
-          "completed model training job on node " + node_name,
-          nlohmann::json{
-              {"assignment_type", assignment->assignment_type},
-              {"attempt_count", assignment->attempt_count},
-              {"max_attempts", assignment->max_attempts},
-          },
-          assignment->plane_name,
-          node_name,
-          "",
-          assignment->id,
-          std::nullopt,
-          "info");
+      // The supervisor reports the terminal state after the detached container
+      // exits.
       return;
     }
     if (assignment->assignment_type == "model-artifact-read-chunk") {
@@ -517,8 +506,9 @@ void HostdAssignmentService::ApplyClaimedAssignment(
                              : (is_delete_assignment
                                     ? "deleting plane state for desired generation "
                              : (is_eviction_assignment
-                                    ? "evicting rollout workers for desired generation "
-                                    : "applying desired generation ")))) +
+                                    ? "evicting rollout workers for desired "
+                                    "generation "
+                                  : "applying desired generation ")))) +
         std::to_string(assignment->desired_generation) + assignment_context;
     const std::string apply_trace_label =
         is_drain_assignment
@@ -582,8 +572,9 @@ void HostdAssignmentService::ApplyClaimedAssignment(
                                    : (is_stop_assignment
                                           ? "stopped plane state for desired generation "
                                    : (is_eviction_assignment
-                                          ? "evicted rollout workers for desired generation "
-                                          : "applied desired generation "))) +
+                                          ? "evicted rollout workers for desired "
+                                   "generation "
+                                 : "applied desired generation "))) +
                   std::to_string(assignment->desired_generation) + assignment_context),
           "hostd observed-state-update");
     });

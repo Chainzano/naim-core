@@ -19,8 +19,8 @@
 #include "app/controller_time_support.h"
 
 #include "naim/core/host_protocol_limits.h"
-#include "naim/security/crypto_utils.h"
 #include "naim/runtime/runtime_status.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 #include "training/training_progress_store.h"
@@ -66,7 +66,21 @@ void UpdateTrainingJobFromAssignmentProgress(
   if (!job.has_value()) {
     return;
   }
-  job->status = "running";
+  for (const auto &other : store.LoadHostAssignments(
+           job->node_name, std::nullopt, "training:" + job_id)) {
+    if (other.assignment_type == "model-training-run" &&
+        other.id > assignment.id)
+      return;
+  }
+  if (job->status == "stopping" &&
+      body.value("phase", std::string{}) != "stopped" &&
+      body.value("phase", std::string{}) != "failed") {
+    AppendTrainingProgressIfPossible(
+        *job, body.value("event_kind", std::string("event")), body);
+    return;
+  }
+  job->status =
+      body.value("phase", std::string{}) == "stopped" ? "stopped" : "running";
   job->phase = body.value("phase", std::string("running"));
   job->error_message.clear();
   job->updated_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
@@ -91,9 +105,15 @@ void CompleteTrainingJobFromAssignment(
   if (!job.has_value()) {
     return;
   }
-  job->status = status;
-  job->phase = phase;
-  job->error_message = error_message;
+  for (const auto &other : store.LoadHostAssignments(
+           job->node_name, std::nullopt, "training:" + job_id)) {
+    if (other.assignment_type == "model-training-run" &&
+        other.id > assignment.id)
+      return;
+  }
+  job->status = job->status == "stopped" ? "stopped" : status;
+  job->phase = job->status == "stopped" ? "stopped" : phase;
+  job->error_message = status == "failed" ? error_message : "";
   job->updated_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
   store.UpsertModelTrainingJob(*job);
   AppendTrainingProgressIfPossible(
@@ -486,7 +506,8 @@ HostInventorySummary BuildInventorySummary(
   }
   if (!observation.disk_telemetry_json.empty()) {
     const auto disks = naim::DeserializeDiskTelemetryJson(observation.disk_telemetry_json);
-    // The authenticated current inventory overrides the initial registration path.
+    // The authenticated current inventory overrides the initial registration
+    // path.
     for (const auto& item : disks.items) {
       if (item.disk_name == "storage-root" && !item.mount_point.empty()) {
         summary.storage_root = item.mount_point;
@@ -1461,7 +1482,8 @@ HttpResponse HostdHttpService::HandleHostPath(
         return support_.build_json_response(
             400,
             json{{"status", "bad_request"},
-                 {"message", "missing required boolean field or query parameter 'enabled'"}},
+                 {"message", "missing required boolean field or query "
+                             "parameter 'enabled'"}},
             {});
       }
       std::optional<std::string> message;
@@ -2146,7 +2168,8 @@ HttpResponse HostdHttpService::HandleModelArtifactChunkPoll(
       return context.Json(
           403,
           json{{"status", "forbidden"},
-               {"message", "model artifact chunk assignment belongs to another requester"}});
+               {"message", "model artifact chunk assignment "
+                                           "belongs to another requester"}});
     }
     json progress = json::object();
     if (!assignment->progress_json.empty()) {
@@ -2352,7 +2375,8 @@ HttpResponse HostdHttpService::HandleModelArtifactManifestPoll(
       return context.Json(
           403,
           json{{"status", "forbidden"},
-               {"message", "model artifact manifest assignment belongs to another requester"}});
+               {"message", "model artifact manifest assignment "
+                                           "belongs to another requester"}});
     }
     json progress = json::object();
     if (!assignment->progress_json.empty()) {

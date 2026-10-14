@@ -1,0 +1,77 @@
+"""Rank-zero progress, bounded execution, and cooperative checkpoint control."""
+import json
+import os
+import time
+from pathlib import Path
+
+
+def atomic_json(path, value):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+class Progress:
+    def __init__(self, job):
+        self.job = job
+        self.root = Path(job["output_root"])
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.config = job.get("training_config", {})
+        self.started = time.monotonic()
+        self.rank = int(os.environ.get("RANK", "0"))
+        self.attempt = job.get("assignment_id", 0)
+        self.stop_reason = ""
+
+    def emit(self, kind, **values):
+        if self.rank != 0:
+            return
+        event = {"job_id": self.job["job_id"], "attempt": self.attempt,
+                 "ts": int(time.time()), "elapsed_seconds": round(time.monotonic() - self.started, 3), **values}
+        with (self.root / (kind + ".jsonl")).open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n")
+
+    def should_stop(self):
+        # All ranks check the same control file at a training step boundary.
+        limit = float(self.config.get("max_runtime_seconds", 0))
+        if limit > 0 and time.monotonic() - self.started >= limit:
+            self.stop_reason = "time_limit"
+        control_path = self.root / "control.json"
+        if control_path.exists():
+            control = json.loads(control_path.read_text(encoding="utf-8"))
+            if control.get("action") == "stop" and control.get("assignment_id") == self.attempt:
+                self.stop_reason = "operator_stop"
+        return bool(self.stop_reason)
+
+    def report(self, status, **values):
+        if self.rank == 0:
+            atomic_json(self.root / "training-report.json", {
+                "job_id": self.job["job_id"], "assignment_id": self.attempt,
+                "status": status, "dry_run": bool(self.config.get("dry_run", False)),
+                "elapsed_seconds": round(time.monotonic() - self.started, 3),
+                "world_size": int(os.environ.get("WORLD_SIZE", "1")),
+                "stop_reason": self.stop_reason, **values})
+
+
+def trainer_callback(progress):
+    from transformers import TrainerCallback
+    import torch
+
+    class Callback(TrainerCallback):
+        def on_log(self, args, state, control, logs=None, **kwargs):
+            progress.emit("metrics", step=state.global_step, max_steps=state.max_steps,
+                          progress_percent=100 * state.global_step / max(1, state.max_steps), **(logs or {}))
+
+        def on_step_end(self, args, state, control, **kwargs):
+            stop = progress.should_stop()
+            if torch.distributed.is_initialized():
+                flag = torch.tensor(int(stop), device=args.device)
+                torch.distributed.all_reduce(flag, op=torch.distributed.ReduceOp.MAX)
+                stop = bool(flag.item())
+            if stop:
+                control.should_training_stop = True
+                control.should_save = True
+            return control
+
+    return Callback()

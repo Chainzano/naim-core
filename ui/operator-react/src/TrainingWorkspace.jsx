@@ -1,0 +1,249 @@
+import React, { useEffect, useRef, useState } from "react";
+import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+
+const activeStates = new Set(["queued", "running", "stopping"]);
+const stages = ["Goal", "Model", "Dataset", "Resources", "Review"];
+const initialConfig = { learning_rate: 0.0002, per_device_train_batch_size: 1,
+  gradient_accumulation_steps: 8, num_train_epochs: 1, save_steps: 100, save_total_limit: 2,
+  logging_steps: 1, seed: 42, max_runtime_seconds: 3600 };
+
+export function trainingGpuDevices(node, observations) {
+  const observation = observations.find((item) => item.node_name === node);
+  return observation?.gpu?.devices || [];
+}
+
+function Chart({ data, title, metric }) {
+  const points = data.filter((item) => Number.isFinite(item[metric]));
+  if (!points.length) return <div className="training-chart-empty">{title}: waiting for measurements</div>;
+  return <section className="training-chart" aria-label={title}>
+    <h4>{title}</h4>
+    <ResponsiveContainer width="100%" height={180}>
+      <LineChart data={points} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
+        <CartesianGrid stroke="var(--grid)" /><XAxis dataKey="step" stroke="var(--text-dim)" />
+        <YAxis width={54} stroke="var(--text-dim)" /><Tooltip />
+        <Line dataKey={metric} stroke="var(--blue)" dot={false} isAnimationActive={false} />
+      </LineChart>
+    </ResponsiveContainer>
+    <span className="list-detail">Latest: {points.at(-1)[metric]} at step {points.at(-1).step}</span>
+  </section>;
+}
+
+export default function TrainingWorkspace({ jobs, presets, nodes, observations, fetchJson, path, refreshJobs }) {
+  const [stage, setStage] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [setup, setSetup] = useState({ method: "sft_lora", runner_profile: "hf-trl-sft",
+    dataset_format: "json", base_model_path: "", dataset_source: "", node_name: "", output_root: "",
+    output_name: "", model_id: "", training_config: initialConfig });
+  const [advanced, setAdvanced] = useState(JSON.stringify(initialConfig, null, 2));
+  const [preflight, setPreflight] = useState(null);
+  const [inspection, setInspection] = useState(null);
+  const [selected, setSelected] = useState("");
+  const [details, setDetails] = useState(null);
+  const [metrics, setMetrics] = useState([]);
+  const [logs, setLogs] = useState([]);
+  const [events, setEvents] = useState([]);
+  const cursors = useRef({ metrics: 0, logs: 0, events: 0 });
+  const [compare, setCompare] = useState([]);
+  const [comparisons, setComparisons] = useState([]);
+  const speech = setup.runner_profile === "hf-audio-ctc";
+  const devices = trainingGpuDevices(setup.node_name, observations);
+
+  function update(values) { setSetup((current) => ({ ...current, ...values })); setPreflight(null); }
+  function configure(values) {
+    const next = { ...setup.training_config, ...values };
+    update({ training_config: next }); setAdvanced(JSON.stringify(next, null, 2));
+  }
+  async function act(callback) {
+    setBusy(true); setError("");
+    try { return await callback(); } catch (failure) { setError(failure.message || String(failure)); }
+    finally { setBusy(false); }
+  }
+  async function check() {
+    const response = await fetchJson(path("preflight"), { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(setup) });
+    setPreflight(response.preflight); return response.preflight;
+  }
+  async function queue(dryRun = false) {
+    if (!setup.node_name || !setup.output_root) throw new Error("Select a training node and its output directory.");
+    if (!dryRun && !setup.training_config.gpu_ids?.length) throw new Error("Select at least one GPU.");
+    const checked = await check();
+    if (!checked?.ok) throw new Error("Resolve the setup errors before starting training.");
+    const response = await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...setup, training_config: { ...setup.training_config, dry_run: dryRun } }) });
+    setSelected(response.job.id); await refreshJobs();
+  }
+  async function control(job, action) {
+    await fetchJson(path(`jobs/${encodeURIComponent(job.id)}${action === "delete" ? "" : `/${action}`}`),
+      { method: action === "delete" ? "DELETE" : "POST", headers: { "Content-Type": "application/json" }, body: action === "delete" ? undefined : "{}" });
+    if (action === "delete") setSelected("");
+    await refreshJobs();
+  }
+
+  useEffect(() => {
+    if (!selected) return;
+    let live = true;
+    let polling = false;
+    cursors.current = { metrics: 0, logs: 0, events: 0 };
+    setMetrics([]); setLogs([]); setEvents([]); setDetails(null);
+    async function poll() {
+      if (polling) return;
+      polling = true;
+      try {
+        const root = `jobs/${encodeURIComponent(selected)}`;
+        const [job, measured, recorded, activity] = await Promise.all([
+          fetchJson(path(root)), fetchJson(path(`${root}/metrics?limit=200&after=${cursors.current.metrics}`)),
+          fetchJson(path(`${root}/logs?limit=200&after=${cursors.current.logs}`)), fetchJson(path(`${root}/events?limit=200&after=${cursors.current.events}`))]);
+        if (!live) return;
+        setDetails(job.job);
+        for (const [stream, response, setter] of [["metrics", measured, setMetrics], ["logs", recorded, setLogs], ["events", activity, setEvents]]) {
+          const items = response.events || [];
+          if (items.length) cursors.current[stream] = items.at(-1).sequence;
+          setter((current) => [...current, ...items.map((item) => item.payload)].slice(-2000));
+        }
+      } catch (failure) { if (live) setError(failure.message); }
+      finally { polling = false; }
+    }
+    poll(); const timer = setInterval(poll, 5000);
+    return () => { live = false; clearInterval(timer); };
+  }, [selected, fetchJson, path]);
+
+  useEffect(() => {
+    let live = true;
+    Promise.all(compare.map((id) => fetchJson(path(`jobs/${encodeURIComponent(id)}`))))
+      .then((results) => { if (live) setComparisons(results.map((item) => item.job)); })
+      .catch((failure) => { if (live) setError(failure.message); });
+    return () => { live = false; };
+  }, [compare, jobs, fetchJson, path]);
+
+  const field = (label, key, placeholder = "") => <label className="training-field" key={key}>
+    <span>{label}</span><input className="text-input" value={setup[key]} placeholder={placeholder}
+      onChange={(event) => update({ [key]: event.target.value })} spellCheck="false" />
+  </label>;
+  const number = (label, key, min = 1) => <label className="training-field" key={key}>
+    <span>{label}</span><input className="text-input" type="number" min={min} step={key === "learning_rate" ? "any" : 1}
+      value={setup.training_config[key] ?? ""} onChange={(event) => configure({ [key]: Number(event.target.value) })} />
+  </label>;
+
+  return <div className="training-workspace">
+    {error && <div role="alert" className="training-error">{error}</div>}
+    <section className="subpanel training-create">
+      <div className="subpanel-header"><div><div className="section-label">Train and evaluate</div>
+        <h3>New training run</h3></div><span className="tag">{speech ? "Speech" : "Text"}</span></div>
+      <nav className="training-stages" aria-label="Training setup">
+        {stages.map((name, index) => <button key={name} type="button" className={`ghost-button ${stage === index ? "is-current" : ""}`}
+          aria-current={stage === index ? "step" : undefined} onClick={() => setStage(index)}><span>{index + 1}</span>{name}</button>)}
+      </nav>
+      <div className="training-step">
+        {stage === 0 && <>
+          <label className="training-field"><span>Task</span><select className="text-input" value={setup.runner_profile}
+            onChange={(event) => update(event.target.value === "hf-audio-ctc"
+              ? { runner_profile: "hf-audio-ctc", method: "ctc_head", dataset_format: "speech_jsonl" }
+              : { runner_profile: "hf-trl-sft", method: "sft_lora", dataset_format: "json" })}>
+            <option value="hf-trl-sft">Text fine-tuning</option><option value="hf-audio-ctc">Speech recognition</option></select></label>
+          <label className="training-field"><span>Method</span><select className="text-input" value={setup.method}
+            onChange={(event) => update({ method: event.target.value })}>
+            {(speech ? [["ctc_head", "CTC reader · frozen encoder"], ["ctc_lora", "CTC reader + audio LoRA"]]
+              : [["sft_lora", "LoRA"], ["sft_qlora", "QLoRA · 4-bit base model"]]).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select></label>
+          <label className="training-field"><span>Preset</span><select className="text-input" value="" onChange={(event) => {
+            const preset = presets.find((item) => item.id === event.target.value);
+            if (preset) { update({ method: preset.method, runner_profile: preset.runner_profile,
+              dataset_format: preset.dataset_format, training_config: { ...initialConfig, ...preset.training_config } });
+              setAdvanced(JSON.stringify({ ...initialConfig, ...preset.training_config }, null, 2)); }
+          }}><option value="">Choose a preset</option>{presets.filter((item) => item.runner_profile === setup.runner_profile)
+            .map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+          {speech && <label className="training-field"><span>Decoder</span><select className="text-input" value={setup.training_config.decoder || "subword"}
+            onChange={(event) => configure({ decoder: event.target.value })}><option value="subword">Subword CTC</option>
+            <option value="word_embeddings">Whole words · text embeddings</option></select></label>}
+          <div className="training-field-grid">{number("Learning rate", "learning_rate", 0)}{number("Batch size per GPU", "per_device_train_batch_size")}
+            {number("Gradient accumulation", "gradient_accumulation_steps")}{number("Epochs", "num_train_epochs")}</div>
+        </>}
+        {stage === 1 && <>{field("Base model on the training node", "base_model_path", "/models/base-model")}
+          {field("Model Library id (optional)", "model_id")}
+          <p className="list-detail">Speech training requires pretrained audio encoder weights. Text training requires a Hugging Face causal language model.</p></>}
+        {stage === 2 && <>
+          {field("Dataset manifest on the training node", "dataset_source", "/datasets/train.jsonl")}
+          <label className="training-field"><span>Format</span><select className="text-input" value={setup.dataset_format}
+            onChange={(event) => update({ dataset_format: event.target.value })}>
+            {(speech ? ["speech_jsonl"] : ["json", "chat_messages"]).map((item) => <option key={item}>{item}</option>)}</select></label>
+          {speech && <label className="training-field"><span>Audio dataset root</span><input className="text-input"
+            value={setup.training_config.dataset_root || ""} onChange={(event) => configure({ dataset_root: event.target.value })} /></label>}
+          <button type="button" className="ghost-button" disabled={busy} onClick={() => act(async () => {
+            const result = await fetchJson(path("datasets/inspect"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(setup) });
+            setInspection(result.inspection);
+          })}>Inspect dataset</button>
+          {inspection && <div className="training-checks"><strong>Dataset inspection</strong><pre>{JSON.stringify(inspection, null, 2)}</pre></div>}
+          <p className="list-detail">Training and validation must use separate recordings. Node file checks run before training starts.</p>
+        </>}
+        {stage === 3 && <>
+          <label className="training-field"><span>Training node</span><select className="text-input" value={setup.node_name}
+            onChange={(event) => { update({ node_name: event.target.value }); configure({ gpu_ids: [] }); }}>
+            <option value="">Select a node</option>{nodes.map((node) => <option key={node.value || node.node_name} value={node.value || node.node_name}>{node.label || node.node_name}</option>)}</select></label>
+          <fieldset className="training-gpus"><legend>GPUs · distributed training when two or more are selected</legend>
+            {devices.map((gpu) => { const id = String(gpu.uuid || gpu.index); return <label className="training-gpu" key={id}>
+              <input type="checkbox" checked={setup.training_config.gpu_ids?.includes(id) || false}
+                onChange={(event) => configure({ gpu_ids: event.target.checked ? [...(setup.training_config.gpu_ids || []), id] : setup.training_config.gpu_ids.filter((value) => value !== id) })} />
+              <span><strong>GPU {gpu.index} · {gpu.name || "NVIDIA"}</strong><span className="list-detail">{gpu.free_vram_mb ?? "Unknown"} MiB free · {gpu.utilization_percent ?? "Unknown"}% use</span></span>
+            </label>; })}
+            {!devices.length && <p className="list-detail">GPU telemetry is unavailable. Enter explicit GPU UUIDs in the advanced settings; the node will verify them before launch.</p>}
+          </fieldset>
+          {number("Maximum run time (seconds)", "max_runtime_seconds")}
+          <p className="list-detail">GPU-hours = elapsed hours × selected GPU count. Other GPUs remain unavailable to this run.</p>
+          {field("Output directory on the training node", "output_root", "/storage/training-runs/run-name")}
+        </>}
+        {stage === 4 && <>
+          {field("Run name", "output_name")}
+          <dl className="training-summary"><dt>Method</dt><dd>{setup.method}</dd><dt>Node</dt><dd>{setup.node_name || "Not selected"}</dd>
+            <dt>GPUs</dt><dd>{setup.training_config.gpu_ids?.join(", ") || "Not selected"}</dd><dt>Time limit</dt><dd>{setup.training_config.max_runtime_seconds}s</dd></dl>
+          <details className="training-advanced"><summary>Advanced settings</summary>
+            <label className="training-field"><span>Training config JSON</span><textarea className="editor-textarea" rows={10} value={advanced} onChange={(event) => setAdvanced(event.target.value)} /></label>
+            <button type="button" className="ghost-button" onClick={() => act(async () => {
+              const config = JSON.parse(advanced); if (!config || Array.isArray(config) || typeof config !== "object") throw new Error("Settings must be a JSON object.");
+              update({ training_config: config });
+            })}>Apply settings</button>
+          </details>
+          {preflight && <div className="training-checks" role="status"><strong>{preflight.ok ? "Controller checks passed" : "Resolve these checks"}</strong>
+            {(preflight.checks || []).map((item, index) => <p key={index}><span className={`tag ${item.severity === "error" ? "is-critical" : ""}`}>{item.severity}</span> {item.message}</p>)}</div>}
+          <div className="training-actions"><button type="button" className="ghost-button" disabled={busy} onClick={() => act(check)}>Check setup</button>
+            <button type="button" className="ghost-button" disabled={busy} onClick={() => act(() => queue(true))}>Check launch only</button>
+            <button type="button" className="ghost-button warning-button" disabled={busy} onClick={() => act(() => queue(false))}>{busy ? "Working…" : "Start training"}</button></div>
+          <p className="list-detail">Check launch only does not train weights or create a usable model.</p>
+        </>}
+      </div>
+      <div className="training-actions"><button type="button" className="ghost-button" disabled={stage === 0} onClick={() => setStage(stage - 1)}>Back</button>
+        <span className="list-detail" role="status">Step {stage + 1} of {stages.length}</span>
+        <button type="button" className="ghost-button" disabled={stage === stages.length - 1} onClick={() => setStage(stage + 1)}>Next</button></div>
+    </section>
+    <section className="subpanel training-runs"><div className="subpanel-header"><div><div className="section-label">History</div><h3>Training runs</h3></div>
+      <span className="tag">{jobs.filter((job) => activeStates.has(job.status)).length} active</span></div>
+      {!jobs.length && <p className="list-detail">No training runs. Set up a model and dataset to start.</p>}
+      <div className="training-run-list">{jobs.map((job) => <article className={`list-card ${selected === job.id ? "is-selected" : ""}`} key={job.id}>
+        <button type="button" className="training-run-open" onClick={() => setSelected(job.id)}><strong>{job.output_name || job.id}</strong>
+          <span className={`tag ${job.status === "failed" ? "is-critical" : ""}`}>{job.status}</span><span className="list-detail">{job.method} · {job.node_name || "No node"}</span></button>
+        <label className="training-compare"><input type="checkbox" checked={compare.includes(job.id)} onChange={(event) => setCompare(event.target.checked ? [...compare, job.id] : compare.filter((id) => id !== job.id))} />Compare</label>
+      </article>)}</div>
+      {details && <section className="training-details"><div className="card-row"><h4>{details.output_name || details.id}</h4><span className="tag">{details.phase}</span></div>
+        <p className="list-detail">Heartbeat: {details.latest_heartbeat?.ts ? new Date(details.latest_heartbeat.ts * 1000).toLocaleTimeString() : "Not received"}</p>
+        <div className="training-actions">
+          <button className="ghost-button" type="button" disabled={busy || !["queued", "running"].includes(details.status)} onClick={() => act(() => control(details, "stop"))}>Stop and save</button>
+          <button className="ghost-button" type="button" disabled={busy || !["stopped", "failed"].includes(details.status)} onClick={() => act(() => control(details, "resume"))}>Resume</button>
+          <button className="ghost-button" type="button" disabled={busy || activeStates.has(details.status)} onClick={() => act(() => control(details, "hide"))}>Hide</button>
+          <button className="ghost-button danger-button" type="button" disabled={busy || activeStates.has(details.status)} onClick={() => {
+            if (window.confirm("Delete this run's metadata? Model files and checkpoints are kept.")) act(() => control(details, "delete"));
+          }}>Delete</button>
+        </div>
+        {details.error_message && <p role="alert" className="training-error">{details.error_message}</p>}
+        <Chart title="Training loss" data={metrics} metric="loss" />
+        {Array.from(new Set(metrics.flatMap((item) => Object.keys(item).filter((key) => /^eval.*_(wer|cer)$/.test(key)))))
+          .map((metric) => <Chart key={metric} title={metric.replaceAll("_", " ")} data={metrics} metric={metric} />)}
+        <details><summary>Result and checkpoints</summary><pre>{JSON.stringify(details.result || { status: "No result yet", output_root: details.output_root }, null, 2)}</pre></details>
+        <details><summary>Logs ({logs.length})</summary><pre>{logs.map((item) => item.message || JSON.stringify(item)).join("\n") || "No logs yet"}</pre></details>
+        <details><summary>Activity ({events.length})</summary><pre>{events.map((item) => item.message || item.phase || JSON.stringify(item)).join("\n") || "No events yet"}</pre></details>
+      </section>}
+    </section>
+    {comparisons.length > 0 && <section className="subpanel training-comparison"><h3>Compare runs</h3><div className="table-wrap"><table><thead><tr><th>Run</th><th>Method</th><th>Steps</th><th>GPU-hours</th><th>Evaluation</th></tr></thead>
+      <tbody>{comparisons.map((job) => <tr key={job.id}><td>{job.output_name || job.id}</td><td>{job.method}</td><td>{job.result?.step ?? "—"}</td>
+        <td>{job.result ? (job.result.elapsed_seconds * job.result.world_size / 3600).toFixed(3) : "—"}</td><td><pre>{JSON.stringify(job.result?.evaluation || {}, null, 2)}</pre></td></tr>)}</tbody></table></div></section>}
+  </div>;
+}

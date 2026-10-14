@@ -6,6 +6,8 @@ import os
 import time
 from pathlib import Path
 
+from progress import Progress, trainer_callback
+
 
 def load_job(path: Path) -> dict:
     with path.open("r", encoding="utf-8") as handle:
@@ -53,7 +55,7 @@ def trust_remote_code_enabled(config: dict) -> bool:
 def build_model_load_kwargs(job: dict, config: dict, quantization_config_factory=None) -> dict:
     kwargs = {
         "trust_remote_code": trust_remote_code_enabled(config),
-        "device_map": config.get("device_map", "auto"),
+        "device_map": {"": int(os.environ["LOCAL_RANK"])} if "LOCAL_RANK" in os.environ else config.get("device_map", "auto"),
     }
     if job.get("method") != "sft_qlora":
         return kwargs
@@ -118,7 +120,7 @@ def run_dry_job(job: dict) -> None:
     adapter_root = Path(job.get("adapter_artifact_path") or output_root / "adapter")
     metrics_path = output_root / "metrics.jsonl"
     logs_path = output_root / "logs.jsonl"
-    adapter_root.mkdir(parents=True, exist_ok=True)
+    progress = Progress(job)
     for step in range(1, 4):
         append_jsonl(
             metrics_path,
@@ -139,7 +141,7 @@ def run_dry_job(job: dict) -> None:
         )
         time.sleep(0.05)
     write_json(
-        adapter_root / "adapter_config.json",
+        output_root / "dry-run.json",
         {
             "job_id": job.get("job_id"),
             "base_model_path": job.get("base_model_path"),
@@ -147,15 +149,7 @@ def run_dry_job(job: dict) -> None:
             "dry_run": True,
         },
     )
-    write_json(
-        output_root / "training-report.json",
-        {
-            "status": "completed",
-            "job_id": job.get("job_id"),
-            "adapter_artifact_path": str(adapter_root),
-            "dry_run": True,
-        },
-    )
+    progress.report("completed", artifact_type="dry_run")
 
 
 def run_trl_sft(job: dict) -> None:
@@ -220,6 +214,10 @@ def run_trl_sft(job: dict) -> None:
         "logging_steps": int(config.get("logging_steps", 1)),
         "save_steps": int(config.get("save_steps", 100)),
         "save_total_limit": int(config.get("save_total_limit", 2)),
+        "max_steps": int(config.get("max_steps", -1)),
+        "seed": int(config.get("seed", 42)),
+        "bf16": bool(config.get("bf16", False)),
+        "ddp_find_unused_parameters": False,
         "report_to": [],
     }
     max_seq_length = int(config.get("max_seq_length", 2048))
@@ -256,19 +254,15 @@ def run_trl_sft(job: dict) -> None:
         trainer_args["dataset_text_field"] = dataset_text_field
     if "max_seq_length" in trainer_params:
         trainer_args["max_seq_length"] = max_seq_length
+    progress = Progress(job)
+    trainer_args["callbacks"] = [trainer_callback(progress)]
     trainer = SFTTrainer(**trainer_args)
     trainer.train(resume_from_checkpoint=config.get("resume_from_checkpoint"))
-    trainer.model.save_pretrained(adapter_root)
-    tokenizer.save_pretrained(adapter_root)
-    write_json(
-        output_root / "training-report.json",
-        {
-            "status": "completed",
-            "job_id": job.get("job_id"),
-            "adapter_artifact_path": str(adapter_root),
-            "dry_run": False,
-        },
-    )
+    if trainer.is_world_process_zero():
+        trainer.model.save_pretrained(adapter_root)
+        tokenizer.save_pretrained(adapter_root)
+        progress.report("stopped" if progress.stop_reason else "completed",
+                        adapter_artifact_path=str(adapter_root), step=trainer.state.global_step)
 
 
 def main() -> int:
@@ -287,10 +281,22 @@ def main() -> int:
             "ts": int(time.time()),
         },
     )
-    if is_dry_run(job):
-        run_dry_job(job)
-    else:
-        run_trl_sft(job)
+    progress = Progress(job)
+    try:
+        if is_dry_run(job):
+            run_dry_job(job)
+            progress.report("completed", artifact_type="dry_run")
+        elif job.get("runner_profile", "hf-trl-sft") == "hf-audio-ctc":
+            from audio_ctc import train
+            train(job)
+        elif job.get("runner_profile", "hf-trl-sft") == "hf-trl-sft":
+            run_trl_sft(job)
+        else:
+            raise ValueError("unsupported training runner profile")
+    except Exception as error:
+        progress.emit("logs", level="error", message=str(error))
+        progress.report("failed", error_message=str(error))
+        raise
     append_jsonl(
         output_root / "logs.jsonl",
         {

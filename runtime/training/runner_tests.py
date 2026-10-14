@@ -36,7 +36,8 @@ def test_dry_run_contract(runner) -> None:
         loaded = runner.load_job(root / "job.json")
         assert runner.is_dry_run(loaded)
         runner.run_dry_job(loaded)
-        assert (output_root / "adapter" / "adapter_config.json").exists()
+        assert (output_root / "dry-run.json").exists()
+        assert not (output_root / "adapter" / "adapter_config.json").exists()
         assert (output_root / "metrics.jsonl").exists()
         assert (output_root / "logs.jsonl").exists()
         report = json.loads((output_root / "training-report.json").read_text(encoding="utf-8"))
@@ -230,7 +231,8 @@ def test_real_sft_contract_if_enabled(runner) -> None:
                 },
             }
         )
-        assert (output_root / "adapter" / "adapter_config.json").exists()
+        assert (output_root / "dry-run.json").exists()
+        assert not (output_root / "adapter" / "adapter_config.json").exists()
         assert (output_root / "training-report.json").exists()
 
 

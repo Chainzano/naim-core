@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -295,61 +296,209 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     throw std::runtime_error("model-training-run requires a controller assignment");
   }
   HostdTrainingRuntimeCommandSupport::ValidatePayload(payload);
-  const std::string job_id = payload.value("job_id", std::string{});
-  const std::string output_root = payload.value("output_root", std::string{});
+  nlohmann::json job = payload;
+  job["assignment_id"] = *assignment_id;
+  job["node_name"] = node_name;
 
-  const std::filesystem::path output_path(output_root);
+  const std::filesystem::path output_path(
+      job.at("output_root").get<std::string>());
+  const auto config = job.value("training_config", nlohmann::json::object());
+  for (const auto &key : {"base_model_path", "dataset_source"}) {
+    if (!std::filesystem::exists(job.at(key).get<std::string>())) {
+      throw std::runtime_error(
+          std::string("training input does not exist on node: ") + key);
+    }
+  }
   std::filesystem::create_directories(output_path);
-  const std::filesystem::path job_file = output_path / "training-job.json";
+  const auto available = std::filesystem::space(output_path).available;
+  if (available < config.value("min_free_disk_bytes",
+                               std::uintmax_t{5ULL * 1024 * 1024 * 1024})) {
+    throw std::runtime_error(
+        "training output disk has insufficient free space");
+  }
+  const std::filesystem::path job_file = output_path /
+      ("training-job-" + std::to_string(*assignment_id) + ".json");
+  const std::string docker = command_support_.ResolvedDockerCommand();
+  const std::string name = "naim-training-" + std::to_string(*assignment_id);
+  if (command_support_.RunCommandOk(docker + " inspect " +
+                                    command_support_.ShellQuote(name) +
+                                    " >/dev/null 2>&1")) {
+    return; // The same assignment can be delivered again after a hostd restart.
+  }
+  for (const auto &id : config.value("gpu_ids", nlohmann::json::array())) {
+    if (!config.value("dry_run", false)) {
+      const auto free_text =
+          command_support_.Trim(command_support_.RunCommandCapture(
+              "nvidia-smi -i " +
+              command_support_.ShellQuote(id.get<std::string>()) +
+              " --query-gpu=memory.free --format=csv,noheader,nounits "
+              "2>/dev/null"));
+      if (free_text.empty() ||
+          std::stoull(free_text) < config.value("min_free_gpu_mib", 4096ULL)) {
+        throw std::runtime_error(
+            "selected training GPU has insufficient free memory");
+      }
+    }
+  }
   {
     std::ofstream out(job_file, std::ios::binary | std::ios::trunc);
-    if (!out.is_open()) {
-      throw std::runtime_error("failed to write training job file: " + job_file.string());
-    }
-    out << payload.dump(2) << "\n";
+    if (!out)
+      throw std::runtime_error("cannot write training job file");
+    out << job.dump(2) << "\n";
+  }
+  const std::string image =
+      HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(job);
+  const auto command =
+      HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+          command_support_, job, job_file, image);
+  if (!command_support_.RunCommandOk(command)) {
+      throw std::runtime_error("training container could not start");
   }
 
   backend->UpdateHostAssignmentProgress(
       *assignment_id,
       nlohmann::json{
           {"phase", "starting"},
-          {"title", "Starting model training"},
-          {"detail", "Hostd is preparing the model training runtime."},
-          {"percent", 5},
-          {"job_id", job_id},
+          {"job_id", job.at("job_id")},
           {"node_name", node_name},
-          {"output_root", output_root}});
+          {"image", image},
+          {"gpu_ids", config.value("gpu_ids", nlohmann::json::array())}});
+}
 
-  const std::string image = HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(payload);
-  const std::string command = HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
-      command_support_, payload, job_file, image);
+void HostdAppAssignmentSupport::ControlModelTrainingJob(
+    const nlohmann::json &payload) const {
+  const auto output =
+      std::filesystem::path(payload.at("output_root").get<std::string>());
+  if (!output.is_absolute() || output.lexically_normal() == "/") {
+    throw std::runtime_error("invalid training control output path");
+  }
+  std::filesystem::create_directories(output);
+  const auto temporary = output / "control.json.tmp";
+  {
+    std::ofstream out(temporary);
+    if (!out)
+      throw std::runtime_error("cannot write training control");
+    out << payload.dump() << "\n";
+  }
+  std::filesystem::rename(temporary, output / "control.json");
+}
 
-  backend->UpdateHostAssignmentProgress(
-      *assignment_id,
+void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
+    const std::string &node_name, HostdBackend *backend) const {
+  const std::string docker = command_support_.ResolvedDockerCommand();
+  std::istringstream names(command_support_.RunCommandCapture(
+      docker + " ps -a --filter " +
+      command_support_.ShellQuote("label=naim.training.node=" + node_name) +
+      " --format '{{.Names}}'"));
+  std::string name;
+  while (std::getline(names, name)) {
+    if (name.empty())
+      continue;
+    const auto raw = command_support_.RunCommandCapture(
+        docker + " inspect --format " +
+        command_support_.ShellQuote(
+            "{\"labels\":{{json .Config.Labels}},\"state\":{{json .State}}}") +
+        " " + command_support_.ShellQuote(name));
+    const auto container = nlohmann::json::parse(raw, nullptr, false);
+    if (!container.is_object())
+      continue;
+    const auto labels = container.at("labels");
+    const int assignment_id =
+        std::stoi(labels.at("naim.training.assignment").get<std::string>());
+
+  const std::filesystem::path output(
+        labels.at("naim.training.output").get<std::string>());
+    const auto cursor_path =
+        output / ("supervisor-" + std::to_string(assignment_id) + ".json");
+    nlohmann::json cursors = nlohmann::json::object();
+    {
+      std::ifstream file(cursor_path);
+      if (file) {
+        file >> cursors;
+      }
+    }
+    bool delivered = true;
+    for (const std::string stream : {"metrics", "logs", "events"}) {
+      std::ifstream file(output / (stream + ".jsonl"), std::ios::binary);
+      if (!file)
+        continue;
+      const auto offset = cursors.value(stream, std::uint64_t{0});
+      file.seekg(static_cast<std::streamoff>(offset));
+      std::string line;
+      std::uint64_t position = offset;
+      // Bound each poll so a large log does not block node assignments.
+      for (int count = 0; count < 200 && std::getline(file, line); ++count) {
+        if (file.eof())
+          break; // A writer can still be completing the last line.
+        const auto event = nlohmann::json::parse(line, nullptr, false);
+        if (event.is_object() &&
+            event.value("attempt", assignment_id) == assignment_id) {
+          auto progress = event;
+          progress["event_kind"] = stream == "metrics" ? "metric"
+                                   : stream == "logs"  ? "log"
+                                                       : "event";
+          progress["phase"] = "running";
+          progress["source_offset"] = position;
+          if (!backend->UpdateHostAssignmentProgress(assignment_id, progress)) {
+            delivered = false;
+            break;
+          }
+        }
+        position = static_cast<std::uint64_t>(file.tellg());
+        cursors[stream] = position;
+      }
+    }
+    {
+      std::ofstream file(cursor_path.string() + ".tmp");
+      file << cursors.dump();
+    }
+    std::filesystem::rename(cursor_path.string() + ".tmp", cursor_path);
+    const bool running = container.at("state").value("Running", false);
+    if (running) {
+      backend->UpdateHostAssignmentProgress(
+          assignment_id,
       nlohmann::json{
           {"phase", "running"},
-          {"title", "Training runtime started"},
-          {"detail", "The model training container is running."},
-          {"percent", 20},
-          {"job_id", job_id},
-          {"node_name", node_name},
-          {"image", image}});
-
-  if (!command_support_.RunCommandOk(command)) {
-    throw std::runtime_error("model training runtime failed for job " + job_id);
-  }
-
-  backend->UpdateHostAssignmentProgress(
-      *assignment_id,
+          {"event_kind", "heartbeat"},
+          {"job_id", labels.at("naim.training.job")}});
+      continue;
+    }
+    if (!delivered)
+      continue;
+    nlohmann::json report;
+    {
+      std::ifstream file(output / "training-report.json");
+      if (file)
+        file >> report;
+    }
+    const bool valid_report =
+        report.is_object() &&
+        report.value("assignment_id", -1) == assignment_id;
+    const auto status =
+        valid_report ? report.value("status", std::string("failed")) : "failed";
+    const bool success = valid_report &&
+                         (status == "completed" || status == "stopped") &&
+                         container.at("state").value("ExitCode", -1) == 0;
+    const std::string error = report.value(
+        "error_message",
+        std::string("training container exited without a valid result"));
+    backend->UpdateHostAssignmentProgress(
+        assignment_id,
       nlohmann::json{
-          {"phase", "completed"},
-          {"title", "Training completed"},
-          {"detail", "The model training container completed successfully."},
-          {"percent", 100},
-          {"job_id", job_id},
-          {"node_name", node_name},
-          {"output_root", output_root},
-          {"adapter_artifact_path", payload.value("adapter_artifact_path", std::string{})}});
+          {"phase", success ? status : "failed"},
+          {"event_kind", "event"},
+          {"report", report},
+          {"job_id", labels.at("naim.training.job")},
+          {"error_message", success ? "" : error}});
+    if (backend->TransitionClaimedHostAssignment(
+            assignment_id,
+            success ? naim::HostAssignmentStatus::Applied
+                    : naim::HostAssignmentStatus::Failed,
+            success ? "training " + status : error)) {
+      command_support_.RunCommandOk(
+          docker + " rm " + command_support_.ShellQuote(name) + " >/dev/null");
+    }
+  }
 }
 
 void HostdAppAssignmentSupport::ReadModelArtifactChunk(

@@ -1,6 +1,9 @@
 #include "app/hostd_training_runtime_command_support.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
+#include <set>
 #include <stdexcept>
 
 namespace naim::hostd {
@@ -39,6 +42,36 @@ void HostdTrainingRuntimeCommandSupport::ValidatePayload(const nlohmann::json& p
   RequiredString(payload, "base_model_path");
   RequiredString(payload, "dataset_source");
   RequiredString(payload, "output_root");
+  for (const std::string key :
+       {"base_model_path", "dataset_source", "output_root"}) {
+    const std::filesystem::path path(payload.at(key).get<std::string>());
+    if (!path.is_absolute() || path.lexically_normal() == "/") {
+      throw std::runtime_error(
+          "training path must be absolute and must not be root: " + key);
+    }
+  }
+  const auto config =
+      payload.value("training_config", nlohmann::json::object());
+  const auto devices = config.value("gpu_ids", nlohmann::json::array());
+  if (!devices.is_array() ||
+      (!config.value("dry_run", false) && devices.empty())) {
+    throw std::runtime_error(
+        "real training requires explicit training_config.gpu_ids");
+  }
+  std::set<std::string> selected;
+  for (const auto &item : devices) {
+    if (!item.is_string())
+      throw std::runtime_error("GPU ids must be strings");
+    const auto id = item.get<std::string>();
+    if (id.empty() ||
+        !std::all_of(
+            id.begin(), id.end(),
+            [](unsigned char ch) { return std::isalnum(ch) || ch == '-'; }) ||
+        !selected.insert(id).second) {
+      throw std::runtime_error(
+          "GPU ids must be unique device indices or UUIDs");
+    }
+  }
 }
 
 std::string HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(
@@ -49,6 +82,10 @@ std::string HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(
         env_image != nullptr && std::string(env_image).empty() == false) {
       image = env_image;
     }
+  }
+  if (image.empty()) {
+    image = payload.value("training_config", nlohmann::json::object())
+                .value("training_image", std::string{});
   }
   if (image.empty()) {
     image = "naim/training-runtime:dev";
@@ -68,16 +105,47 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   const std::string output_root = payload.value("output_root", std::string{});
   const std::filesystem::path output_path(output_root);
 
-  std::string command = command_support.ResolvedDockerCommand() + " run --rm --gpus all";
+  const auto config =
+      payload.value("training_config", nlohmann::json::object());
+  const auto devices = config.value("gpu_ids", nlohmann::json::array());
+  const auto assignment_id = payload.value("assignment_id", 0);
+  std::string command = command_support.ResolvedDockerCommand() + " run --detach --shm-size=1g";
+  command += " --name " + command_support.ShellQuote(
+                              "naim-training-" + std::to_string(assignment_id));
+  for (const auto &label :
+       {std::string("naim.training.node=") +
+            payload.value("node_name", std::string{}),
+        std::string("naim.training.assignment=") +
+            std::to_string(assignment_id),
+        std::string("naim.training.job=") + job_id,
+        std::string("naim.training.output=") + output_root}) {
+    command += " --label " + command_support.ShellQuote(label);
+  }
+  if (!devices.empty() && !config.value("dry_run", false)) {
+    std::string list;
+    for (const auto &device : devices) {
+      if (!list.empty())
+        list += ",";
+      list += device.get<std::string>();
+    }
+    command +=
+        " --gpus " + command_support.ShellQuote("\"device=" + list + "\"");
+  }
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_JOB_ID=" + job_id);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_OUTPUT_ROOT=" + output_root);
   command += MountParent(command_support, base_model_path, true);
-  command += MountParent(command_support, dataset_source, true);
+  const std::string dataset_root = config.value("dataset_root", std::string{});
+  command += MountParent(command_support,
+                  dataset_root.empty() ? dataset_source : dataset_root, true);
   command += " -v " +
              command_support.ShellQuote(output_path.string() + ":" + output_path.string() + ":rw");
   command += " " + command_support.ShellQuote(image);
-  command += " python3 /runtime/training/runner.py --job-file " +
-             command_support.ShellQuote(job_file.string());
+  command += devices.size() > 1 && !config.value("dry_run", false)
+                 ? " torchrun --standalone --nproc_per_node=" +
+                       std::to_string(devices.size()) +
+                       " /runtime/training/runner.py --job-file "
+                 : " python3 /runtime/training/runner.py --job-file ";
+  command += command_support.ShellQuote(job_file.string());
   return command;
 }
 
