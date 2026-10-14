@@ -1705,6 +1705,8 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
   if (!backend || !fs::is_regular_file(source_path)) return false;
   const auto size = transfer_support_.FileSizeIfExists(source_path);
   if (!size.has_value() || *size == 0) return false;
+  PublishAssignmentProgress(backend, assignment_id, "verifying-artifact", "Verifying artifact",
+      "Calculating the checksum before storage upload.", 86, "training-artifact", node_name);
   const auto sha256 = naim::ComputeFileSha256Hex(source_path);
   try {
     const nlohmann::json ticket = backend->RequestFileUploadTicket(
@@ -1746,6 +1748,7 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
     }
     std::array<char, 4 * 1024 * 1024> buffer{};
     std::uintmax_t offset = 0;
+    auto next_progress = std::chrono::steady_clock::now();
     while (input.good()) {
       input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
       const auto count = input.gcount();
@@ -1763,6 +1766,8 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
               {"X-Naim-Offset", std::to_string(offset)},
           });
       offset += static_cast<std::uintmax_t>(count);
+      if (offset != *size && std::chrono::steady_clock::now() < next_progress) continue;
+      next_progress = std::chrono::steady_clock::now() + std::chrono::seconds(1);
       PublishAssignmentProgress(
           backend,
           assignment_id,
