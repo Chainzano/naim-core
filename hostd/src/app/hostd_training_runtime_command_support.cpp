@@ -84,15 +84,11 @@ void HostdTrainingRuntimeCommandSupport::ValidatePayload(const nlohmann::json& p
 std::string HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(
     const nlohmann::json& payload) {
   std::string image = payload.value("training_image", std::string{});
+  if (image.empty()) image = payload.value("training_config", nlohmann::json::object()).value("training_image", std::string{});
   if (image.empty()) {
-    if (const char* env_image = std::getenv("NAIM_TRAINING_IMAGE");
-        env_image != nullptr && std::string(env_image).empty() == false) {
+    if (const char* env_image = std::getenv("NAIM_TRAINING_IMAGE"); env_image != nullptr && !std::string(env_image).empty()) {
       image = env_image;
     }
-  }
-  if (image.empty()) {
-    image = payload.value("training_config", nlohmann::json::object())
-                .value("training_image", std::string{});
   }
   if (image.empty()) {
     image = "naim/training-runtime:dev";
