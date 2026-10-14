@@ -1690,7 +1690,7 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
 bool HostdBootstrapModelSupport::UploadStorageArtifact(
     const std::string& source_path, const std::string& target_node,
     const std::string& relative_path, const std::string& node_name,
-    HostdBackend* backend, const std::optional<int>& assignment_id, bool if_missing) const {
+    HostdBackend* backend, const std::optional<int>& assignment_id, bool if_missing, std::string* failure_reason) const {
   if (!backend || !fs::is_regular_file(source_path)) return false;
   const auto size = transfer_support_.FileSizeIfExists(source_path);
   if (!size.has_value() || *size == 0) return false;
@@ -1704,6 +1704,7 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
         *size,
         if_missing);
     if (ticket.value("status", std::string{}) != "issued") {
+      if (failure_reason) *failure_reason = ticket.value("message", std::string("upload ticket unavailable"));
       PublishAssignmentProgress(
           backend,
           assignment_id,
@@ -1773,6 +1774,7 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
            (complete_json.value("status", std::string{}) == "completed" ||
             complete_json.value("status", std::string{}) == "already_exists");
   } catch (const std::exception& error) {
+    if (failure_reason) *failure_reason = error.what();
     PublishAssignmentProgress(backend, assignment_id, "writeback-pending", "Storage upload pending",
         error.what(), 92, "training-artifact", node_name);
     return false;

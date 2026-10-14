@@ -10,6 +10,8 @@
 
 #include "app/hostd_command_support.h"
 #include "app/hostd_training_runtime_command_support.h"
+#include "app/hostd_app_assignment_support.h"
+#include "backend/local_db_hostd_backend.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -140,6 +142,70 @@ int hostd_training_runtime_command_support_tests() {
   }
 
   std::error_code error;
+  {
+    const auto db_path = (root / "publication-recovery.sqlite").string();
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    naim::HostAssignment assignment;
+    assignment.node_name = "compute";
+    assignment.plane_name = "training:retained-compute";
+    assignment.assignment_type = "model-training-run";
+    assignment.desired_state_json = "{}";
+    assignment.max_attempts = 3;
+    store.EnqueueHostAssignments({assignment});
+    const auto claimed = store.ClaimNextHostAssignment("compute");
+    Expect(claimed.has_value(), "recovery assignment should be claimed");
+    json recovery = payload;
+    recovery["job_id"] = "retained-compute";
+    recovery["base_model_path"] = (root / "missing-model").string();
+    recovery["dataset_source"] = (root / "missing-dataset.jsonl").string();
+    fs::create_directories(output_root / "reports");
+    const auto saved_path = output_root / "reports" /
+        ("assignment-" + std::to_string(claimed->id) + ".json");
+    const json completed{{"job_id", "retained-compute"}, {"assignment_id", claimed->id},
+                         {"status", "completed"}, {"gpu_budget_used_hours", 1.03}};
+    { std::ofstream saved(saved_path); saved << completed.dump(); }
+    naim::hostd::LocalDbHostdBackend backend(db_path);
+    naim::hostd::HostdAppAssignmentSupport support;
+    support.RunModelTrainingJob(recovery, "compute", &backend, claimed->id);
+    Expect(store.LoadHostAssignment(claimed->id)->status == naim::HostAssignmentStatus::Applied,
+           "a finished compute report should complete recovery without model inputs or Docker");
+    std::ifstream preserved(saved_path);
+    json original;
+    preserved >> original;
+    Expect(original == completed, "recovery must preserve the original compute and budget record");
+    { std::ofstream failed(saved_path); failed << json{{"job_id", "retained-compute"},
+        {"assignment_id", claimed->id}, {"status", "failed"}}.dump(); }
+    bool repeat_rejected = false;
+    try {
+      support.RunModelTrainingJob(recovery, "compute", &backend, claimed->id);
+    } catch (const std::runtime_error& rejected) {
+      repeat_rejected = std::string(rejected.what()).find("new assignment") != std::string::npos;
+    }
+    Expect(repeat_rejected, "retry must not run GPU computation twice under one budget entry");
+
+    assignment.plane_name = "training:publication-failure";
+    store.EnqueueHostAssignments({assignment});
+    const auto publication = store.ClaimNextHostAssignment("compute");
+    Expect(publication.has_value(), "publication assignment should be claimed");
+    const auto archive = output_root / ("publication-" + std::to_string(publication->id) + ".tar");
+    { std::ofstream saved(archive); saved << "retained archive"; }
+    json retained = completed;
+    retained["assignment_id"] = publication->id;
+    { std::ofstream saved(output_root / "reports" /
+          ("assignment-" + std::to_string(publication->id) + ".json")); saved << retained.dump(); }
+    recovery["training_config"]["storage_publication"] = {
+        {"node_name", "storage"}, {"relative_root", "training"}};
+    support.RunModelTrainingJob(recovery, "compute", &backend, publication->id);
+    std::ifstream failed_output(output_root / "training-report.json");
+    json failed_publication;
+    failed_output >> failed_publication;
+    Expect(failed_publication.at("status") == "failed" && fs::exists(archive),
+           "publication failure must keep the compute output and transfer archive");
+    Expect(failed_publication.at("storage_publication").at("error").get<std::string>().find(
+               "requires a controller backend") != std::string::npos,
+           "publication failure must retain the transport cause");
+  }
   fs::remove_all(root, error);
   std::cout << "ok: hostd-training-runtime-command-support\n";
   return 0;

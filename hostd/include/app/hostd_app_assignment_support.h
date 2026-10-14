@@ -170,6 +170,10 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const std::string& severity) const override;
 
  private:
+  void FinalizeModelTrainingJob(
+      const nlohmann::json& job, const std::string& node_name, HostdBackend* backend,
+      int assignment_id, nlohmann::json report, int exit_code,
+      const std::string& container_name = {}) const;
   HostdDesiredStatePathSupport path_support_;
   HostdRuntimeTelemetrySupport runtime_telemetry_support_;
   HostdLocalStatePathSupport local_state_path_support_;

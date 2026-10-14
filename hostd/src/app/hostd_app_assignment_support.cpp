@@ -303,6 +303,20 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
   const std::filesystem::path output_path(
       job.at("output_root").get<std::string>());
   std::filesystem::create_directories(output_path);
+  const auto computation_report = output_path / "reports" /
+      ("assignment-" + std::to_string(*assignment_id) + ".json");
+  if (std::filesystem::is_regular_file(computation_report)) {
+    std::ifstream saved(computation_report);
+    nlohmann::json report;
+    saved >> report;
+    if (report.value("assignment_id", -1) != *assignment_id ||
+        report.value("job_id", "") != job.at("job_id").get<std::string>() ||
+        (report.value("status", "") != "completed" && report.value("status", "") != "stopped")) {
+      throw std::runtime_error("finished compute attempt cannot run again; resume with a new assignment");
+    }
+    FinalizeModelTrainingJob(job, node_name, backend, *assignment_id, std::move(report), 0);
+    return;
+  }
   const auto config = job.value("training_config", nlohmann::json::object());
   if (config.contains("gpu_budget_path")) {
     const std::filesystem::path budget = config.at("gpu_budget_path").get<std::string>();
@@ -518,63 +532,66 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
       if (file)
         file >> report;
     }
-    const bool valid_report =
-        report.is_object() &&
-        report.value("assignment_id", -1) == assignment_id;
-    const auto status =
-        valid_report ? report.value("status", std::string("failed")) : "failed";
-    bool success = valid_report &&
-                         (status == "completed" || status == "stopped") &&
-                         container.at("state").value("ExitCode", -1) == 0;
-    const std::string missing_report = "training container exited without a valid result";
-    std::string error = valid_report
-        ? report.value("error_message", missing_report) : missing_report;
-    if (success) {
-      std::ifstream job_file(output / ("training-job-" + std::to_string(assignment_id) + ".json"));
-      nlohmann::json job;
-      job_file >> job;
-      const auto config = job.value("training_config", nlohmann::json::object());
-      if (config.contains("storage_publication")) {
-        const auto& publication = config.at("storage_publication");
-        const auto archive = output / ("publication-" + std::to_string(assignment_id) + ".tar");
-        const std::string target = publication.at("node_name").get<std::string>();
-        const std::string relative = publication.at("relative_root").get<std::string>() + "/" +
-            labels.at("naim.training.job").get<std::string>() + "/assignment-" + std::to_string(assignment_id) + ".tar";
-        if (!std::filesystem::exists(archive)) {
-          const auto command = "tar --exclude='publication-*.tar' --exclude='*.partial' -cf " +
-              command_support_.ShellQuote(archive.string()) + " -C " + command_support_.ShellQuote(output.string()) + " .";
-          success = command_support_.RunCommandOk(command);
-        }
-        if (success) success = bootstrap_model_support_.UploadStorageArtifact(
-            archive.string(), target, relative, node_name, backend, assignment_id);
-        report["storage_publication"] = {{"node_name", target}, {"relative_path", relative},
-                                         {"status", success ? "verified" : "failed"}};
-        if (!success) {
-          error = "training output is saved locally; storage publication failed";
-          report["status"] = "failed";
-          report["error_message"] = error;
-        }
-        std::ofstream saved(output / "training-report.json");
-        saved << report.dump(2) << "\n";
-      }
+    std::ifstream job_file(output / ("training-job-" + std::to_string(assignment_id) + ".json"));
+    nlohmann::json job;
+    job_file >> job;
+    FinalizeModelTrainingJob(job, node_name, backend, assignment_id, std::move(report),
+        container.at("state").value("ExitCode", -1), name);
+  }
+}
+
+void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
+    const nlohmann::json& job, const std::string& node_name, HostdBackend* backend,
+    int assignment_id, nlohmann::json report, int exit_code,
+    const std::string& container_name) const {
+  const std::filesystem::path output(job.at("output_root").get<std::string>());
+  const auto job_id = job.at("job_id").get<std::string>();
+  const bool valid_report = report.is_object() &&
+      report.value("assignment_id", -1) == assignment_id && report.value("job_id", "") == job_id;
+  const auto status = valid_report ? report.value("status", std::string("failed")) : "failed";
+  bool success = valid_report && (status == "completed" || status == "stopped") && exit_code == 0;
+  std::string error = valid_report ? report.value("error_message", std::string{})
+      : "training container exited without a valid result";
+  const auto config = job.value("training_config", nlohmann::json::object());
+  if (success && config.contains("storage_publication")) {
+    const auto& publication = config.at("storage_publication");
+    const auto archive = output / ("publication-" + std::to_string(assignment_id) + ".tar");
+    const std::string target = publication.at("node_name").get<std::string>();
+    const std::string relative = publication.at("relative_root").get<std::string>() + "/" +
+        job_id + "/assignment-" + std::to_string(assignment_id) + ".tar";
+    if (!std::filesystem::exists(archive)) {
+      const auto command = "tar --exclude='publication-*.tar' --exclude='*.partial' -cf " +
+          command_support_.ShellQuote(archive.string()) + " -C " + command_support_.ShellQuote(output.string()) + " .";
+      success = command_support_.RunCommandOk(command);
+      if (!success) error = "training output archive could not be created";
     }
-    const bool final_delivered = backend->UpdateHostAssignmentProgress(
-        assignment_id,
-        nlohmann::json{
-          {"phase", success ? status : "failed"},
-          {"event_kind", "event"},
-          {"report", report},
-          {"job_id", labels.at("naim.training.job")},
-          {"error_message", success ? "" : error}});
-    if (!final_delivered) continue;
-    if (backend->TransitionClaimedHostAssignment(
-            assignment_id,
-            success ? naim::HostAssignmentStatus::Applied
-                    : naim::HostAssignmentStatus::Failed,
-            success ? "training " + status : error)) {
-      command_support_.RunCommandOk(
-          docker + " rm " + command_support_.ShellQuote(name) + " >/dev/null");
+    if (success) success = bootstrap_model_support_.UploadStorageArtifact(
+        archive.string(), target, relative, node_name, backend, assignment_id, true, &error);
+    report["storage_publication"] = {{"node_name", target}, {"relative_path", relative},
+                                     {"status", success ? "verified" : "failed"}};
+    if (!success) {
+      if (error.empty()) error = "storage publication failed";
+      error = "training output is saved locally; " + error;
+      report["storage_publication"]["error"] = error;
+      report["status"] = "failed";
+      report["error_message"] = error;
     }
+  }
+  {
+    std::ofstream saved(output / "training-report.json");
+    saved << report.dump(2) << "\n";
+  }
+  if (!backend->UpdateHostAssignmentProgress(assignment_id, nlohmann::json{
+      {"phase", success ? status : "failed"}, {"event_kind", "event"}, {"report", report},
+      {"job_id", job_id}, {"error_message", success ? "" : error}})) return;
+  if (!backend->TransitionClaimedHostAssignment(assignment_id,
+          success ? naim::HostAssignmentStatus::Applied : naim::HostAssignmentStatus::Failed,
+          success ? "training " + status : error)) return;
+  if (!container_name.empty()) command_support_.RunCommandOk(
+      command_support_.ResolvedDockerCommand() + " rm " + command_support_.ShellQuote(container_name) + " >/dev/null");
+  if (success && config.contains("storage_publication")) {
+    std::error_code ignored;
+    std::filesystem::remove(output / ("publication-" + std::to_string(assignment_id) + ".tar"), ignored);
   }
 }
 
