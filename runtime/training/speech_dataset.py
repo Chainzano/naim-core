@@ -151,7 +151,7 @@ def prepare(job, progress):
     if shutil.disk_usage(root).free < int(config.get("min_free_disk_bytes", 200 * 1024 ** 3)):
         raise ValueError("insufficient storage capacity for speech preparation")
     progress.emit("events", phase="downloading", message="Downloading speech archives on the storage node")
-    entries = recipe["archives"]
+    entries = recipe.get("archives", [])
     def acquire(entry):
         path = root / "archives" / (entry["name"] + ".tar.gz")
         download(entry["url"], path, entry["md5"], progress.should_stop)
@@ -160,12 +160,16 @@ def prepare(job, progress):
         return {**entry, "sha256": digest(path), "size_bytes": path.stat().st_size}
     with concurrent.futures.ThreadPoolExecutor(max_workers=int(config.get("download_workers", 3))) as pool:
         sources = list(pool.map(acquire, entries))
+    speech_entries = [entry for entry in entries if not entry.get("text_only")]
+    if recipe.get("huggingface_source"):
+        speech_entries, hub_source = acquire_librispeech_hub(root, recipe["huggingface_source"], progress)
+        sources.append(hub_source)
+    if recipe.get("punctuation_hub_source"):
+        sources.append(acquire_punctuation_text(root, recipe["punctuation_hub_source"], progress))
     progress.emit("events", phase="validating", message="Checking decoded audio and split boundaries")
     splits = {"train": [], "validation": [], "test": []}
     rejects = []
-    for entry in entries:
-        if entry.get("text_only"):
-            continue
+    for entry in speech_entries:
         rows, rejected = scan_librispeech(root, entry["name"])
         splits[entry["split"]].extend(rows)
         rejects.extend(rejected)
@@ -208,7 +212,10 @@ def prepare(job, progress):
     files = []
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
-        if not path.is_file() or relative.parts[0] in {"archives", "reports", "package"} or path.name.startswith(("training-", "control")) or path.name in {"logs.jsonl", "metrics.jsonl", "events.jsonl", "dataset-artifact.json"}:
+        retained = {"sources", "audio", "licenses", "words.json", "quality.json", "sources.json", "train.jsonl",
+                    "validation.jsonl", "test.jsonl", "punctuation.jsonl", "train-clean-100.jsonl",
+                    "train-clean-360.jsonl", "train-other-500.jsonl"}
+        if not path.is_file() or relative.parts[0] not in retained:
             continue
         files.append({"path": str(relative), "size_bytes": path.stat().st_size, "sha256": digest(path)})
     manifest = {"format": "naim-speech-dataset-v1", "storage_node_name": job["node_name"],
@@ -292,6 +299,70 @@ def prepare_fleurs(job, progress):
     atomic_json(root / "dataset-version.json", {"format": "naim-speech-dataset-v1", "storage_node_name": job["node_name"],
                 "version": recipe["version"], "files": files, "quality": quality})
     publish_archive(job, progress)
+
+
+def acquire_librispeech_hub(root, source, progress):
+    from datasets import Audio, load_dataset
+    revision = source["revision"]
+    progress.emit("events", phase="downloading", message="Downloading the OpenSLR Hugging Face snapshot", revision=revision)
+    data = load_dataset(source["repo_id"], source.get("config", "all"), revision=revision,
+                        cache_dir=str(root / "download-cache"))
+    entries = []
+    split_map = {"train.clean.100": ("train-clean-100", "train"), "train.clean.360": ("train-clean-360", "train"),
+                 "train.other.500": ("train-other-500", "train"), "validation.clean": ("dev-clean", "validation"),
+                 "validation.other": ("dev-other", "validation"), "test.clean": ("test-clean", "test"),
+                 "test.other": ("test-other", "test")}
+    for split, (subset, destination_split) in split_map.items():
+        texts = {}
+        for item in data[split].cast_column("audio", Audio(decode=False)):
+            if progress.should_stop():
+                raise InterruptedError("LibriSpeech preparation stopped")
+            identity = item["id"]
+            speaker, chapter, _ = identity.split("-")
+            directory = root / "sources" / subset / "LibriSpeech" / subset / speaker / chapter
+            directory.mkdir(parents=True, exist_ok=True)
+            audio = item["audio"]
+            target = directory / (identity + ".flac")
+            if audio.get("bytes"):
+                target.write_bytes(audio["bytes"])
+            else:
+                shutil.copyfile(audio["path"], target)
+            texts.setdefault(directory, []).append(identity + " " + item["text"])
+        for directory, lines in texts.items():
+            (directory / (directory.parent.name + "-" + directory.name + ".trans.txt")).write_text("\n".join(lines) + "\n")
+        entries.append({"name": subset, "split": destination_split})
+    return entries, {**source, "license": "CC-BY-4.0", "source": "https://huggingface.co/datasets/openslr/librispeech_asr",
+                     "format": "Parquet mirror of the original LibriSpeech recordings and official splits"}
+
+
+def acquire_punctuation_text(root, source, progress):
+    import pyarrow.parquet as pq
+    from huggingface_hub import HfApi, HfFileSystem
+    repository, revision = source["repo_id"], source["revision"]
+    info = HfApi().dataset_info(repository, revision=revision)
+    fs = HfFileSystem()
+    count = 0
+    for entry in info.siblings:
+        if not entry.rfilename.startswith("data/train.clean.100/") or not entry.rfilename.endswith(".parquet"):
+            continue
+        if progress.should_stop():
+            raise InterruptedError("punctuation text preparation stopped")
+        # Parquet range reads fetch text columns without downloading audio columns.
+        with fs.open(f"datasets/{repository}@{revision}/{entry.rfilename}", "rb", block_size=1024 * 1024) as reader:
+            table = pq.read_table(reader, columns=["text_original", "speaker_id", "id"])
+        for row in table.to_pylist():
+            speaker = str(row["speaker_id"])
+            identifier = str(row["id"])
+            if not speaker.isdigit() or not all(ch.isalnum() or ch in "-_" for ch in identifier):
+                raise ValueError("unsafe punctuation source identifier")
+            path = root / "sources" / "libritts-text" / speaker / "chapter" / (identifier + ".original.txt")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(row["text_original"], encoding="utf-8")
+            count += 1
+    if not count:
+        raise ValueError("punctuation source has no training text")
+    progress.emit("events", phase="punctuation-text-ready", rows=count)
+    return {**source, "rows": count, "license": "CC-BY-4.0", "original_source": "https://www.openslr.org/60/"}
 
 
 def materialize(job):

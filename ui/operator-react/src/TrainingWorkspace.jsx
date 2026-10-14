@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import englishRecipe from "../../../runtime/training/recipes/embeddinggemma2-en.json";
+import englishRecipe from "../../../runtime/training/recipes/embeddinggemma2-en-hub.json";
 
 const activeStates = new Set(["queued", "running", "stopping"]);
 const stages = ["Goal", "Model", "Dataset", "Resources", "Review"];
@@ -81,7 +81,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     const cache = setup.training_config.dataset_root || (base ? `${base}/training/dataset-cache/${result.dataset_artifact.version}` : "");
     configure({ dataset_artifact: result.dataset_artifact, dataset_root: cache,
       validation_source: "validation.jsonl", word_vocabulary_source: "words.json", punctuation_source: "punctuation.jsonl" });
-    setSetup((current) => ({ ...current, dataset_source: `${cache || "/dataset-cache"}/prepared/train.jsonl` }));
+    setSetup((current) => ({ ...current, dataset_source: `${cache || "/dataset-cache"}/prepared/${punctuation ? "punctuation" : "train"}.jsonl` }));
   }
 
   function update(values) { setSetup((current) => ({ ...current, ...values })); setPreflight(null); setInspection(null); }
@@ -204,7 +204,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
           <label className="training-field"><span>Task</span><select className="text-input" value={setup.runner_profile}
             onChange={(event) => update(event.target.value === "hf-audio-ctc"
               ? { runner_profile: "hf-audio-ctc", method: "ctc_head", dataset_format: "speech_jsonl" }
-              : event.target.value === "hf-audio-punct" ? { runner_profile: "hf-audio-punct", method: "punctuation_head", dataset_format: "speech_jsonl" }
+              : event.target.value === "hf-audio-punct" ? { runner_profile: "hf-audio-punct", method: "punctuation_head", dataset_format: "punctuation_jsonl" }
               : { runner_profile: "hf-trl-sft", method: "sft_lora", dataset_format: "json" })}>
             <option value="hf-trl-sft">Text fine-tuning</option><option value="hf-audio-ctc">Speech recognition</option>
             <option value="hf-audio-punct">Speech punctuation and case</option></select></label>
@@ -276,13 +276,14 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
           {field("Dataset manifest on the training node", "dataset_source", "/datasets/train.jsonl")}
           <label className="training-field"><span>Format</span><select className="text-input" value={setup.dataset_format}
             onChange={(event) => update({ dataset_format: event.target.value })}>
-            {(speech ? ["speech_jsonl"] : ["json", "chat_messages"]).map((item) => <option key={item}>{item}</option>)}</select></label>
+            {(punctuation ? ["punctuation_jsonl"] : speech ? ["speech_jsonl"] : ["json", "chat_messages"]).map((item) => <option key={item}>{item}</option>)}</select></label>
           {speech && datasetMode === "local" && <label className="training-field"><span>Audio dataset root</span><input className="text-input"
             value={setup.training_config.dataset_root || ""} onChange={(event) => configure({ dataset_root: event.target.value })} /></label>}
           {speech && <label className="training-field"><span>Validation manifest on the training node</span><input className="text-input"
             placeholder="validation.jsonl beside the training manifest" value={setup.training_config.validation_source || ""}
             onChange={(event) => configure({ validation_source: event.target.value })} /></label>}
-          {speech && <details className="training-preparation"><summary>Reader and GPU feature cache</summary>
+          {speech && <details className="training-preparation"><summary>{punctuation ? "Word vectors" : "Reader and GPU feature cache"}</summary>
+            {!punctuation && <>
             <label className="training-field"><span>Audio features</span><select className="text-input" value={setup.training_config.audio_feature_layer || "projected"}
               onChange={(event) => configure({ audio_feature_layer: event.target.value })}>
               <option value="last_audio_layer">Last audio layer · before projection</option><option value="projected">Projected features · baseline</option>
@@ -290,7 +291,8 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
             {number("Reader layers (0 for pointwise baseline)", "reader_layers", 0)}
             {number("Reader width", "reader_hidden_size")}
             {number("Attention heads", "reader_attention_heads")}
-            {[["Feature cache directory", "feature_cache_path"], ["Vocabulary directory", "vocabulary_root"]].map(([label, key]) =>
+            </>}
+            {(punctuation ? [["Vocabulary directory", "vocabulary_root"]] : [["Feature cache directory", "feature_cache_path"], ["Vocabulary directory", "vocabulary_root"]]).map(([label, key]) =>
               <label key={key} className="training-field"><span>{label}</span><input className="text-input" value={setup.training_config[key] || ""}
                 onChange={(event) => configure({ [key]: event.target.value })} /></label>)}
           </details>}

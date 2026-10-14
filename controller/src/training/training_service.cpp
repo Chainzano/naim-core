@@ -115,7 +115,7 @@ void QueueTrainingRun(ControllerStore &store, const ModelTrainingJobRecord &job,
 
 bool IsSupportedDatasetFormat(const std::string& format) {
   return format == "json" || format == "chat_messages" ||
-         format == "speech_jsonl";
+         format == "speech_jsonl" || format == "punctuation_jsonl";
 }
 
 std::string ShortPreview(const std::string& value) {
