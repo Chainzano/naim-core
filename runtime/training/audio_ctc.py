@@ -115,7 +115,7 @@ class Vocabulary:
         return " ".join(self.words[value - 1] for value in ids)
 
 
-def build_vocabulary(base, rows, artifact, config, device):
+def build_vocabulary(base, rows, artifact, config, device, progress=None):
     artifact.mkdir(parents=True, exist_ok=True)
     decoder = config.get("decoder", "subword")
     if decoder == "subword":
@@ -146,11 +146,15 @@ def build_vocabulary(base, rows, artifact, config, device):
         batch_size = int(config.get("prototype_batch_size", 256))
         with torch.inference_mode():
             for offset in range(0, len(words), batch_size):
+                if progress and progress.should_stop():
+                    raise InterruptedError("word-vector preparation stopped before completion")
                 tokens = tokenizer(words[offset:offset + batch_size], padding=True, return_tensors="pt").to(device)
                 features = model(**tokens).last_hidden_state.float()
                 mask = tokens.attention_mask[..., None].float()
                 vectors.append(F.normalize((features * mask).sum(1) / mask.sum(1).clamp_min(1), dim=-1).cpu())
-        save_file({"prototypes": torch.cat(vectors).to(torch.bfloat16).contiguous()}, str(artifact / "prototypes.safetensors"))
+        temporary = artifact / "prototypes.safetensors.partial"
+        save_file({"prototypes": torch.cat(vectors).to(torch.bfloat16).contiguous()}, str(temporary))
+        temporary.replace(artifact / "prototypes.safetensors")
         del model
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -321,7 +325,7 @@ def train(job, progress=None):
         if initial_reader:
             shutil.copytree(initial_reader, artifact, dirs_exist_ok=True)
         else:
-            build_vocabulary(base, rows, artifact, config, device)
+            build_vocabulary(base, rows, artifact, config, device, progress)
     if torch.distributed.is_initialized():
         torch.distributed.barrier()
     vocabulary = Vocabulary(artifact, config.get("decoder", "subword"))

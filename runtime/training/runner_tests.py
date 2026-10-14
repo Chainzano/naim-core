@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 
 def load_runner():
@@ -52,6 +53,21 @@ def test_validation_contract(runner) -> None:
         assert "output_root" in str(error)
     else:
         raise AssertionError("job_output_root should reject jobs without output_root")
+
+
+def test_preparation_cancellation_contract(runner) -> None:
+    with tempfile.TemporaryDirectory(prefix="naim-training-cancel-") as temp:
+        root = Path(temp)
+        job = {"job_id": "cancelled-preparation", "assignment_id": 7,
+               "output_root": str(root / "out"), "runner_profile": "speech-data",
+               "method": "dataset_prepare", "training_config": {}}
+        write_json(root / "job.json", job)
+        with patch("sys.argv", ["runner", "--job-file", str(root / "job.json")]), \
+             patch("speech_dataset.prepare", side_effect=InterruptedError("operator stop")):
+            assert runner.main() == 0
+        report = json.loads((root / "out/training-report.json").read_text())
+        assert report["status"] == "stopped"
+        assert "error_message" not in report
 
 
 def test_model_load_kwargs_contract(runner) -> None:
@@ -240,6 +256,7 @@ def main() -> int:
     runner = load_runner()
     test_dry_run_contract(runner)
     test_validation_contract(runner)
+    test_preparation_cancellation_contract(runner)
     test_model_load_kwargs_contract(runner)
     test_dataset_format_contract(runner)
     test_chat_messages_format_contract(runner)

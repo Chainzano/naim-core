@@ -82,8 +82,11 @@ def build(job, progress):
     rows = load_manifest(job["dataset_source"], config.get("dataset_root"))
     validation = load_manifest(config["validation_source"], config.get("dataset_root"))
     vocabulary_file = "words.json" if config.get("decoder") == "word_embeddings" else "tokens.model"
-    if rank == 0 and not (root / "vocabulary" / vocabulary_file).exists():
-        build_vocabulary(job["base_model_path"], rows, root / "vocabulary", config, device)
+    vocabulary_ready = (root / "vocabulary" / vocabulary_file).exists()
+    if config.get("decoder") == "word_embeddings":
+        vocabulary_ready = vocabulary_ready and (root / "vocabulary" / "prototypes.safetensors").exists()
+    if rank == 0 and not vocabulary_ready:
+        build_vocabulary(job["base_model_path"], rows, root / "vocabulary", config, device, progress)
     if world > 1:
         torch.distributed.barrier()
     encoder = load_encoder(job["base_model_path"]).to(device).eval().requires_grad_(False)

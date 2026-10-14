@@ -167,9 +167,6 @@ def run_trl_sft(job: dict, progress=None) -> None:
             from trl import SFTConfig
         except Exception:
             SFTConfig = None
-    except InterruptedError as error:
-        progress.emit("logs", level="info", message=str(error))
-        progress.report("stopped", artifact_type="speech_dataset")
     except Exception as error:
         raise RuntimeError(
             "training runtime dependencies are unavailable; rebuild naim/training-python-deps"
@@ -308,6 +305,9 @@ def main() -> int:
             run_trl_sft(job, progress)
         else:
             raise ValueError("unsupported training runner profile")
+    except InterruptedError as error:
+        progress.emit("logs", level="info", message=str(error))
+        progress.report("stopped")
     except Exception as error:
         progress.emit("logs", level="error", message=str(error))
         progress.report("failed", error_message=str(error))

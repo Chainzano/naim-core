@@ -106,11 +106,13 @@ def write_rows(path, rows):
     temporary.replace(path)
 
 
-def scan_librispeech(root, subset):
+def scan_librispeech(root, subset, progress=None):
     import soundfile as sf
     rows, rejected = [], []
     for transcript in sorted((root / "sources" / subset).rglob("*.trans.txt")):
         for line in transcript.read_text(encoding="utf-8").splitlines():
+            if progress and progress.should_stop():
+                raise InterruptedError("speech validation stopped")
             identity, original = line.split(" ", 1)
             audio = transcript.parent / (identity + ".flac")
             try:
@@ -184,9 +186,11 @@ def prepare(job, progress):
     splits = {"train": [], "validation": [], "test": []}
     rejects = []
     for entry in speech_entries:
-        rows, rejected = scan_librispeech(root, entry["name"])
+        rows, rejected = scan_librispeech(root, entry["name"], progress)
         splits[entry["split"]].extend(rows)
         rejects.extend(rejected)
+        progress.emit("events", phase="validating", subset=entry["name"],
+                      recordings=len(rows), rejected_recordings=len(rejected))
     text_overlap = check_splits(splits)
     # Preserve official test sets. Remove repeated evaluation transcripts from train only.
     evaluation_text = {normalize(row["text"]) for split in ["validation", "test"] for row in splits[split]}
