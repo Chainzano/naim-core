@@ -20,6 +20,8 @@ class SpeechEngine:
         self.artifact = Path(artifact)
         self.config = json.loads((self.artifact / "asr-config.json").read_text(encoding="utf-8"))
         self.device = torch.device(device)
+        if self.device.type not in {"cpu", "cuda"}:
+            raise ValueError("ASR supports CPU or CUDA execution")
         dtype = torch.bfloat16 if self.device.type == "cuda" else torch.float32
         encoder = load_encoder(self.artifact, dtype=dtype).requires_grad_(False)
         self.vocabulary = Vocabulary(self.artifact, self.config["decoder"])

@@ -89,11 +89,11 @@ bool HttpHostdBackend::TransitionClaimedHostAssignment(
 bool HttpHostdBackend::UpdateHostAssignmentProgress(
     const int assignment_id, const nlohmann::json &progress) {
   EnsureSession(configured_node_name_, "updating assignment progress");
-  SendEncryptedControllerJsonRequest(
+  const auto result = SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/assignments/" + std::to_string(assignment_id) +
           "/progress",
       progress, "assignments/" + std::to_string(assignment_id) + "/progress");
-  return true;
+  return result.value("updated", false);
 }
 
 nlohmann::json HttpHostdBackend::RequestModelArtifactChunk(

@@ -7,8 +7,8 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
   const requests = [];
-  const gpus = [0, 3].map((index) => ({ index, uuid: `GPU-test-${index}`, name: "RTX PRO 6000",
-    total_vram_mb: 97887, free_vram_mb: 95000, utilization_percent: 0 }));
+  const gpus = [0, 3].map((index) => ({ gpu_device: String(index), name: "RTX PRO 6000",
+    total_vram_mb: 97887, free_vram_mb: 95000, gpu_utilization_pct: 0 }));
   const node = { node_name: "buildhost", session_state: "connected", capacity_summary: { gpu_count: 4 } };
   const job = { id: "ctc-test", output_name: "Speech reader · UI fixture", node_name: "buildhost", method: "ctc_head",
     runner_profile: "hf-audio-ctc", status: "running", phase: "running", output_root: "/storage/training/ctc-test",
@@ -66,7 +66,7 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await page.getByRole("button", { name: "Start training", exact: true }).click();
   await expect(page.getByRole("button", { name: "Stop and save", exact: true })).toBeEnabled();
-  expect(requests.at(-1).training_config.gpu_ids).toEqual(["GPU-test-0", "GPU-test-3"]);
+  expect(requests.at(-1).training_config.gpu_ids).toEqual(["0", "3"]);
   expect(requests.at(-1).runner_profile).toBe("hf-audio-ctc");
   await screenshot("running");
   await page.getByRole("button", { name: "Stop and save", exact: true }).click();

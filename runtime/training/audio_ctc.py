@@ -271,17 +271,13 @@ def train(job, progress=None):
             raise ValueError("initial CTC reader does not match the training configuration")
     extractor = AutoFeatureExtractor.from_pretrained(base)
 
+    evaluation_references = []
+
     def metrics(prediction):
         hypotheses = [normalize(vocabulary.decode(ids)) for ids in np.argmax(prediction.predictions, axis=-1)]
-        references = [normalize(vocabulary.decode([0] + [int(value) for value in ids if value >= 0]))
-                      for ids in prediction.label_ids]
-        # Label sequences are not CTC paths: preserve repeated target tokens.
-        if vocabulary.decoder == "subword":
-            references = [normalize(vocabulary.processor.decode([int(value) - 1 for value in ids if value > 0]))
-                          for ids in prediction.label_ids]
-        else:
-            references = [" ".join(vocabulary.words[int(value) - 1] for value in ids if value > 0)
-                          for ids in prediction.label_ids]
+        references = evaluation_references
+        if len(references) != len(hypotheses):
+            raise ValueError("evaluation predictions do not match the original transcripts")
         return {"wer": jiwer.wer(references, hypotheses), "cer": jiwer.cer(references, hypotheses)}
 
     evaluations = {language: SpeechDataset([row for row in validation if row.get("language") == language], vocabulary)
@@ -300,7 +296,15 @@ def train(job, progress=None):
                       eval_dataset=evaluations or None, data_collator=collator(extractor),
                       compute_metrics=metrics, callbacks=[trainer_callback(progress)])
     trainer.train(resume_from_checkpoint=resume)
-    evaluation = trainer.evaluate() if evaluations and not progress.stop_reason else {}
+    evaluation = {}
+    if evaluations and not progress.stop_reason:
+        for language, dataset in evaluations.items():
+            evaluation_references = [row["text"] for row in dataset.rows]
+            measured = trainer.evaluate(eval_dataset=dataset, metric_key_prefix=f"eval_{language}")
+            if vocabulary.decoder == "word_embeddings":
+                words = [word for row in dataset.rows for word in row["text"].split()]
+                measured[f"eval_{language}_oov_rate"] = sum(word not in vocabulary.ids for word in words) / max(1, len(words))
+            evaluation.update(measured)
     if trainer.is_world_process_zero():
         state = {name: value.detach().cpu().contiguous() for name, value in model.state_dict().items()
                  if not name.startswith("encoder.")}

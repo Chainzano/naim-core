@@ -79,6 +79,25 @@ int NextTrainingGeneration(ControllerStore &store,
   return generation + 1;
 }
 
+void ReconcileTrainingJob(ControllerStore& store, ModelTrainingJobRecord& job) {
+  std::optional<HostAssignment> latest;
+  for (const auto& assignment : store.LoadHostAssignments(job.node_name, std::nullopt, "training:" + job.id)) {
+    if (assignment.assignment_type == "model-training-run" && (!latest.has_value() || assignment.id > latest->id)) latest = assignment;
+  }
+  if (!latest.has_value() || (job.status != "queued" && job.status != "running" && job.status != "stopping")) return;
+  if (latest->status == HostAssignmentStatus::Failed || latest->status == HostAssignmentStatus::Superseded) {
+    job.status = job.phase = "failed";
+    job.error_message = latest->status_message;
+  } else if (latest->status == HostAssignmentStatus::Applied) {
+    const auto progress = json::parse(latest->progress_json, nullptr, false);
+    const auto report = progress.is_object() ? progress.value("report", json::object()) : json::object();
+    job.status = job.phase = report.value("status", std::string("completed"));
+    job.error_message.clear();
+  } else return;
+  job.updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
+  store.UpsertModelTrainingJob(job);
+}
+
 void QueueTrainingRun(ControllerStore &store, const ModelTrainingJobRecord &job,
                       const std::string &artifacts_root) {
   HostAssignment assignment;
@@ -1008,7 +1027,7 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
   }
   if (request.path == "/api/v1/training/datasets/inspect") {
     if (request.method == "POST") {
-      return InspectDataset(request);
+      return InspectDataset(db_path, request);
     }
     return BuildJson(405, json{{"status", "method_not_allowed"}});
   }
@@ -1029,6 +1048,21 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
       return BuildJson(405, json{{"status", "method_not_allowed"}});
     }
     return BuildJson(405, json{{"status", "method_not_allowed"}});
+  }
+
+  constexpr std::string_view inspection_prefix = "/api/v1/training/inspections/";
+  if (request.method == "GET" && request.path.starts_with(inspection_prefix)) {
+    try {
+      ControllerStore store(db_path); store.Initialize();
+      const auto suffix = request.path.substr(inspection_prefix.size());
+      if (suffix.empty() || !std::all_of(suffix.begin(), suffix.end(), [](unsigned char ch) { return std::isdigit(ch); }))
+        return BuildJson(400, json{{"message", "invalid inspection id"}});
+      const auto assignment = store.LoadHostAssignment(std::stoi(suffix));
+      if (!assignment.has_value() || assignment->assignment_type != "model-training-inspect") return BuildJson(404, json{{"message", "inspection not found"}});
+      const auto progress = json::parse(assignment->progress_json, nullptr, false);
+      return BuildJson(200, json{{"status", ToString(assignment->status)}, {"message", assignment->status_message},
+                                {"inspection", progress.is_object() && progress.contains("report") ? progress.at("report").value("inspection", json::object()) : json::object()}});
+    } catch (const std::exception& error) { return BuildJson(400, json{{"message", error.what()}}); }
   }
 
   std::string job_id;
@@ -1138,9 +1172,24 @@ HttpResponse TrainingService::PreflightJob(
   }
 }
 
-HttpResponse TrainingService::InspectDataset(const HttpRequest& request) const {
+HttpResponse TrainingService::InspectDataset(const std::string& db_path, const HttpRequest& request) const {
   try {
     const json body = request_support_.ParseJsonRequestBody(request);
+    const auto node = ReadString(body, "node_name");
+    if (!node.empty()) {
+      if (ReadString(body, "dataset_source").empty()) return BuildJson(422, json{{"message", "dataset_source is required"}});
+      ControllerStore store(db_path);
+      store.Initialize();
+      HostAssignment assignment;
+      assignment.node_name = node;
+      assignment.plane_name = "training-inspection:" + GenerateTrainingJobId();
+      assignment.desired_generation = 1;
+      assignment.assignment_type = "model-training-inspect";
+      assignment.desired_state_json = body.dump();
+      store.EnqueueHostAssignments({assignment}, "inspect training dataset");
+      const auto saved = store.LoadHostAssignments(node, std::nullopt, assignment.plane_name);
+      return BuildJson(202, json{{"status", "queued"}, {"inspection_assignment_id", saved.back().id}});
+    }
     const json inspection = BuildDatasetInspection(body);
     return BuildJson(200, json{{"status", "ok"}, {"inspection", inspection}});
   } catch (const std::exception& error) {
@@ -1297,7 +1346,8 @@ HttpResponse TrainingService::ListJobs(
     ControllerStore store(db_path);
     store.Initialize();
     json jobs = json::array();
-    for (const auto& job : store.LoadModelTrainingJobs(status)) {
+    for (auto job : store.LoadModelTrainingJobs(status)) {
+      ReconcileTrainingJob(store, job);
       if (!job.hidden) {
         jobs.push_back(BuildJobPayload(job));
       }
@@ -1313,10 +1363,11 @@ HttpResponse TrainingService::GetJob(
     const std::string& job_id) const {
   ControllerStore store(db_path);
   store.Initialize();
-  const auto job = store.LoadModelTrainingJob(job_id);
+  auto job = store.LoadModelTrainingJob(job_id);
   if (!job.has_value()) {
     return BuildJson(404, json{{"status", "not_found"}, {"job_id", job_id}});
   }
+  ReconcileTrainingJob(store, *job);
   json payload = BuildJobPayload(*job);
   for (const auto &assignment : store.LoadHostAssignments(
            job->node_name, std::nullopt, "training:" + job_id)) {

@@ -48,8 +48,16 @@ void AppendTrainingProgressIfPossible(
   }
   naim::controller::TrainingProgressStore store(job.progress_store_path);
   store.Open();
-  store.Append(kind, payload);
-
+  if (payload.contains("batch")) {
+    if (!payload.at("batch").is_array() || payload.at("batch").size() > 200) throw std::runtime_error("invalid training progress batch");
+    for (const auto& event : payload.at("batch")) {
+      const auto event_kind = event.value("event_kind", std::string{});
+      if (event_kind != "metric" && event_kind != "log" && event_kind != "event") throw std::runtime_error("invalid training progress kind");
+      store.Append(event_kind, event);
+    }
+  } else {
+    store.Append(kind, payload);
+  }
 }
 
 void UpdateTrainingJobFromAssignmentProgress(
@@ -1870,7 +1878,7 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
           }
         }
       }
-      if (assignment->assignment_type == "model-training-run") {
+      if (updated && assignment->assignment_type == "model-training-run") {
         UpdateTrainingJobFromAssignmentProgress(context.store(), *assignment, body);
       }
       return context.EncryptedResponse(

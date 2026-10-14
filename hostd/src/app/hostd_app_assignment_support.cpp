@@ -440,27 +440,28 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
       file.seekg(static_cast<std::streamoff>(offset));
       std::string line;
       std::uint64_t position = offset;
-      // Bound each poll so a large log does not block node assignments.
-      for (int count = 0; count < 200 && std::getline(file, line); ++count) {
-        if (file.eof())
-          break; // A writer can still be completing the last line.
-        const auto event = nlohmann::json::parse(line, nullptr, false);
-        if (event.is_object() &&
-            event.value("attempt", assignment_id) == assignment_id) {
-          auto progress = event;
-          progress["event_kind"] = stream == "metrics" ? "metric"
-                                   : stream == "logs"  ? "log"
-                                                       : "event";
-          progress["phase"] = "running";
-          progress["source_offset"] = position;
-          if (!backend->UpdateHostAssignmentProgress(assignment_id, progress)) {
-            delivered = false;
-            break;
-          }
+      nlohmann::json batch = nlohmann::json::array();
+      const auto flush = [&]() {
+        if (!batch.empty() && !backend->UpdateHostAssignmentProgress(assignment_id,
+              nlohmann::json{{"phase", "running"}, {"batch", batch}, {"job_id", labels.at("naim.training.job")}})) return false;
+        cursors[stream] = position;
+        batch = nlohmann::json::array();
+        return true;
+      };
+      // Transfer bounded batches so fast jobs do not leave a growing HTTP backlog.
+      for (int count = 0; count < 2000 && std::getline(file, line); ++count) {
+        if (file.eof()) break;
+        auto event = nlohmann::json::parse(line, nullptr, false);
+        if (event.is_object() && event.value("attempt", assignment_id) == assignment_id) {
+          event["event_kind"] = stream == "metrics" ? "metric" : stream == "logs" ? "log" : "event";
+          event["attempt"] = assignment_id;
+          event["source_offset"] = position;
+          batch.push_back(std::move(event));
         }
         position = static_cast<std::uint64_t>(file.tellg());
-        cursors[stream] = position;
+        if (batch.size() >= 200 && !flush()) { delivered = false; break; }
       }
+      if (delivered && !flush()) delivered = false;
       if (file.good() && file.peek() != std::char_traits<char>::eof()) delivered = false;
     }
     {

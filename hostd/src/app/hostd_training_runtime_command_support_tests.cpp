@@ -82,6 +82,9 @@ int hostd_training_runtime_command_support_tests() {
 
   Expect(Contains(command, " run --detach"),
          "training command should run a supervised container");
+  Expect(Contains(command, "--name " + command_support.ShellQuote(
+             naim::hostd::HostdTrainingRuntimeCommandSupport::ContainerName(payload))),
+         "container launch and redelivery must use the same deterministic name");
   Expect(Contains(command, "NAIM_TRAINING_JOB_ID=train-test"), "training command should pass job id");
   Expect(
       Contains(command, "NAIM_TRAINING_OUTPUT_ROOT=" + output_root.string()),

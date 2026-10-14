@@ -34,7 +34,7 @@ class TrainingService final {
   HttpResponse PreflightJob(
       const std::string& artifacts_root,
       const HttpRequest& request) const;
-  HttpResponse InspectDataset(const HttpRequest& request) const;
+  HttpResponse InspectDataset(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse PrepareDatasetRequest(
       const std::string& artifacts_root,
       const HttpRequest& request) const;

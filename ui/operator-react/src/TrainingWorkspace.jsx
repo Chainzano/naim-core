@@ -5,11 +5,12 @@ const activeStates = new Set(["queued", "running", "stopping"]);
 const stages = ["Goal", "Model", "Dataset", "Resources", "Review"];
 const initialConfig = { learning_rate: 0.0002, per_device_train_batch_size: 1,
   gradient_accumulation_steps: 8, num_train_epochs: 1, save_steps: 100, save_total_limit: 2,
-  logging_steps: 1, seed: 42, max_runtime_seconds: 3600 };
+  logging_steps: 1, seed: 42, max_runtime_seconds: 3600, lora_r: 16, lora_alpha: 32, max_seq_length: 2048 };
 
 export function trainingGpuDevices(node, observations) {
   const observation = observations.find((item) => item.node_name === node);
-  return observation?.gpu_telemetry?.devices || observation?.gpu?.devices || [];
+  return (observation?.gpu_telemetry?.devices || []).map((gpu) => ({ ...gpu,
+    index: gpu.gpu_device, utilization_percent: gpu.gpu_utilization_pct }));
 }
 
 function Chart({ data, title, metric }) {
@@ -28,7 +29,7 @@ function Chart({ data, title, metric }) {
   </section>;
 }
 
-export default function TrainingWorkspace({ jobs, presets, nodes, observations, fetchJson, path, refreshJobs }) {
+export default function TrainingWorkspace({ jobs, presets, nodes, models, observations, fetchJson, path, refreshJobs }) {
   const [stage, setStage] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -49,7 +50,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, observations, 
   const speech = setup.runner_profile === "hf-audio-ctc";
   const devices = trainingGpuDevices(setup.node_name, observations);
 
-  function update(values) { setSetup((current) => ({ ...current, ...values })); setPreflight(null); }
+  function update(values) { setSetup((current) => ({ ...current, ...values })); setPreflight(null); setInspection(null); }
   function configure(values) {
     const next = { ...setup.training_config, ...values };
     update({ training_config: next }); setAdvanced(JSON.stringify(next, null, 2));
@@ -116,6 +117,24 @@ export default function TrainingWorkspace({ jobs, presets, nodes, observations, 
     return () => { live = false; };
   }, [compare, jobs, fetchJson, path]);
 
+  const nodeControl = () => <label className="training-field"><span>Training node</span>
+    <select className="text-input" value={setup.node_name} onChange={(event) => {
+      update({ node_name: event.target.value, training_config: { ...setup.training_config, gpu_ids: [] } });
+      setAdvanced(JSON.stringify({ ...setup.training_config, gpu_ids: [] }, null, 2));
+    }}><option value="">Select a node</option>{nodes.map((node) => <option key={node.value || node.node_name} value={node.value || node.node_name}>{node.label || node.node_name}</option>)}</select>
+  </label>;
+  async function inspectOnNode() {
+    const result = await fetchJson(path("datasets/inspect"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(setup) });
+    if (!result.inspection_assignment_id) { setInspection(result.inspection); return; }
+    setInspection({ status: "Inspecting files on " + setup.node_name });
+    for (let attempt = 0; attempt < 60; attempt++) {
+      const checked = await fetchJson(path(`inspections/${result.inspection_assignment_id}`));
+      if (checked.status === "applied") { setInspection(checked.inspection); return; }
+      if (["failed", "superseded"].includes(checked.status)) throw new Error(checked.message || "Node inspection failed.");
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    throw new Error("The node inspection is still pending. Retry after the node finishes its current assignments.");
+  }
   const field = (label, key, placeholder = "") => <label className="training-field" key={key}>
     <span>{label}</span><input className="text-input" value={setup[key]} placeholder={placeholder}
       onChange={(event) => update({ [key]: event.target.value })} spellCheck="false" />
@@ -157,9 +176,17 @@ export default function TrainingWorkspace({ jobs, presets, nodes, observations, 
             onChange={(event) => configure({ decoder: event.target.value })}><option value="subword">Subword CTC</option>
             <option value="word_embeddings">Whole words · text embeddings</option></select></label>}
           <div className="training-field-grid">{number("Learning rate", "learning_rate", 0)}{number("Batch size per GPU", "per_device_train_batch_size")}
-            {number("Gradient accumulation", "gradient_accumulation_steps")}{number("Epochs", "num_train_epochs")}</div>
+            {number("Gradient accumulation", "gradient_accumulation_steps")}{number("Epochs", "num_train_epochs")}
+            {setup.method !== "ctc_head" && <>{number("LoRA rank", "lora_r")}{number("LoRA alpha", "lora_alpha")}</>}
+            {!speech && number("Maximum sequence length", "max_seq_length")}</div>
         </>}
-        {stage === 1 && <>{field("Base model on the training node", "base_model_path", "/models/base-model")}
+        {stage === 1 && <>{nodeControl()}
+          <label className="training-field"><span>Model Library</span><select className="text-input" value="" onChange={(event) => {
+            const item = (models || []).find((model) => model.path === event.target.value);
+            if (item) update({ base_model_path: item.path, model_id: item.model_id || "", node_name: item.node_name || setup.node_name });
+          }}><option value="">Select a model or enter its path</option>{(models || []).filter((model) => !setup.node_name || model.node_name === setup.node_name)
+            .map((model) => <option key={model.path} value={model.path}>{model.name || model.model_id || model.path}</option>)}</select></label>
+          {field("Base model on the training node", "base_model_path", "/models/base-model")}
           {field("Model Library id (optional)", "model_id")}
           <p className="list-detail">Speech training requires pretrained audio encoder weights. Text training requires a Hugging Face causal language model.</p></>}
         {stage === 2 && <>
@@ -169,19 +196,14 @@ export default function TrainingWorkspace({ jobs, presets, nodes, observations, 
             {(speech ? ["speech_jsonl"] : ["json", "chat_messages"]).map((item) => <option key={item}>{item}</option>)}</select></label>
           {speech && <label className="training-field"><span>Audio dataset root</span><input className="text-input"
             value={setup.training_config.dataset_root || ""} onChange={(event) => configure({ dataset_root: event.target.value })} /></label>}
-          <button type="button" className="ghost-button" disabled={busy} onClick={() => act(async () => {
-            const result = await fetchJson(path("datasets/inspect"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(setup) });
-            setInspection(result.inspection);
-          })}>Inspect dataset</button>
+          <button type="button" className="ghost-button" disabled={busy} onClick={() => act(inspectOnNode)}>Inspect dataset</button>
           {inspection && <div className="training-checks"><strong>Dataset inspection</strong><pre>{JSON.stringify(inspection, null, 2)}</pre></div>}
           <p className="list-detail">Training and validation must use separate recordings. Node file checks run before training starts.</p>
         </>}
         {stage === 3 && <>
-          <label className="training-field"><span>Training node</span><select className="text-input" value={setup.node_name}
-            onChange={(event) => { update({ node_name: event.target.value }); configure({ gpu_ids: [] }); }}>
-            <option value="">Select a node</option>{nodes.map((node) => <option key={node.value || node.node_name} value={node.value || node.node_name}>{node.label || node.node_name}</option>)}</select></label>
+          {nodeControl()}
           <fieldset className="training-gpus"><legend>GPUs · distributed training when two or more are selected</legend>
-            {devices.map((gpu) => { const id = String(gpu.uuid || gpu.index); return <label className="training-gpu" key={id}>
+            {devices.map((gpu) => { const id = String(gpu.index); return <label className="training-gpu" key={id}>
               <input type="checkbox" checked={setup.training_config.gpu_ids?.includes(id) || false}
                 onChange={(event) => configure({ gpu_ids: event.target.checked ? [...(setup.training_config.gpu_ids || []), id] : setup.training_config.gpu_ids.filter((value) => value !== id) })} />
               <span><strong>GPU {gpu.index} · {gpu.name || "NVIDIA"}</strong><span className="list-detail">{gpu.free_vram_mb ?? "Unknown"} MiB free · {gpu.utilization_percent ?? "Unknown"}% use</span></span>

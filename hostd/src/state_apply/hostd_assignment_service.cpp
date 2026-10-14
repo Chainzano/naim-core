@@ -330,6 +330,18 @@ void HostdAssignmentService::ApplyClaimedAssignment(
           "info");
       return;
     }
+    if (assignment->assignment_type == "model-training-inspect") {
+      auto inspection = nlohmann::json::parse(assignment->desired_state_json);
+      inspection["job_id"] = "inspection-" + std::to_string(assignment->id);
+      inspection["output_root"] = (std::filesystem::path(storage_root) / "training-inspections" / std::to_string(assignment->id)).string();
+      if (inspection.value("base_model_path", std::string{}).empty()) {
+        inspection["base_model_path"] = std::filesystem::path(inspection.at("dataset_source").get<std::string>()).parent_path().string();
+      }
+      inspection["training_config"]["dry_run"] = true;
+      inspection["training_config"]["inspection_only"] = true;
+      support_.RunModelTrainingJob(inspection, node_name, backend.get(), assignment->id);
+      return;
+    }
     if (assignment->assignment_type == "model-training-control") {
       support_.ControlModelTrainingJob(
           nlohmann::json::parse(assignment->desired_state_json));

@@ -276,7 +276,10 @@ def main() -> int:
     progress = Progress(job)
     progress.emit("logs", level="info", message="training runner started")
     try:
-        if is_dry_run(job):
+        if job.get("training_config", {}).get("inspection_only"):
+            from inspection import inspect_job
+            inspect_job(job, progress)
+        elif is_dry_run(job):
             run_dry_job(job)
             progress.report("completed", artifact_type="dry_run")
         elif job.get("runner_profile", "hf-trl-sft") == "hf-audio-ctc":

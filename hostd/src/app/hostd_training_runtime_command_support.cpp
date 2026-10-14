@@ -113,8 +113,7 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   const auto devices = config.value("gpu_ids", nlohmann::json::array());
   const auto assignment_id = payload.value("assignment_id", 0);
   std::string command = command_support.ResolvedDockerCommand() + " run --detach --shm-size=1g";
-  command += " --name " + command_support.ShellQuote(
-                              "naim-training-" + std::to_string(assignment_id));
+  command += " --name " + command_support.ShellQuote(ContainerName(payload));
   for (const auto &label :
        {std::string("naim.training.node=") +
             payload.value("node_name", std::string{}),
