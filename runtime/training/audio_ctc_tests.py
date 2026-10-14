@@ -10,6 +10,7 @@ from safetensors.torch import save_file
 
 from audio_ctc import CTCReader, TemporalReader, Vocabulary, load_manifest, normalize
 from progress import Progress, atomic_json
+from speech_punctuation import labelled_words
 
 
 class Encoder(nn.Module):
@@ -78,6 +79,7 @@ def main():
         assert vocabulary.decode([0, 2, 2, 0, 3, 0, 3]) == "чай tea tea"
         assert vocabulary.encode("чай неизвестно") == [2, 1]
         assert normalize("Tea, ЧАЙ!") == "tea чай"
+        assert labelled_words("NASA, don't change 2026?") == [("nasa", 1, 2), ("don't", 0, 0), ("change", 0, 0), ("2026", 3, 0)]
         progress = Progress({"job_id": "control", "output_root": str(root), "assignment_id": 2})
         atomic_json(root / "control.json", {"action": "stop", "assignment_id": 1})
         assert not progress.should_stop()

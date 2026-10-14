@@ -80,8 +80,11 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     const base = storageRoot(setup.node_name);
     const cache = setup.training_config.dataset_root || (base ? `${base}/training/dataset-cache/${result.dataset_artifact.version}` : "");
     configure({ dataset_artifact: result.dataset_artifact, dataset_root: cache,
-      validation_source: "validation.jsonl", word_vocabulary_source: "words.json", punctuation_source: "punctuation.jsonl" });
-    setSetup((current) => ({ ...current, dataset_source: `${cache || "/dataset-cache"}/prepared/${punctuation ? "punctuation" : "train"}.jsonl` }));
+      validation_source: "validation.jsonl", word_vocabulary_source: Number.isFinite(result.inspection.word_count) ? "words.json" : undefined,
+      punctuation_source: "punctuation.jsonl", storage_publication: {
+        node_name: result.dataset_artifact.storage_node_name, relative_root: "training/outputs" } });
+    const manifest = punctuation ? "punctuation" : setup.method === "ctc_evaluate" ? "test" : "train";
+    setSetup((current) => ({ ...current, dataset_source: `${cache || "/dataset-cache"}/prepared/${manifest}.jsonl` }));
   }
 
   function update(values) { setSetup((current) => ({ ...current, ...values })); setPreflight(null); setInspection(null); }
@@ -313,6 +316,14 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
           {number("Maximum run time (seconds)", "max_runtime_seconds")}
           <p className="list-detail">GPU-hours = elapsed hours × selected GPU count. Each GPU holds a full model replica. Other GPUs remain unavailable to this run.</p>
           {field("Output directory on the training node", "output_root", "/storage/training-runs/run-name")}
+          <label className="training-field"><span>Store completed outputs on</span><select className="text-input"
+            value={setup.training_config.storage_publication?.node_name || ""} onChange={(event) => configure({
+              storage_publication: event.target.value ? { node_name: event.target.value,
+                relative_root: setup.training_config.storage_publication?.relative_root || "training/outputs" } : undefined })}>
+            <option value="">Keep on the training node</option>{nodes.filter((node) => (node.value || node.node_name) !== setup.node_name).map((node) =>
+              <option key={node.value || node.node_name} value={node.value || node.node_name}>{node.label || node.node_name}</option>)}
+          </select></label>
+          {setup.training_config.storage_publication && <p className="list-detail">NAIM releases the GPU, then verifies the output archive on the selected storage node.</p>}
         </>}
         {stage === 4 && <>
           {field("Run name", "output_name")}
@@ -362,9 +373,10 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
           <p className="list-detail">Stored on {details.result.dataset_artifact.storage_node_name}. Files and split checks passed.</p>
           <div className="training-table-wrap"><table><caption>Verified speech splits</caption><thead><tr><th>Split</th><th>Recordings</th><th>Hours</th><th>Vocabulary gaps</th></tr></thead>
             <tbody>{Object.entries(details.result.inspection?.splits || {}).map(([name, item]) => <tr key={name}>
-              <th scope="row">{name}</th><td>{item.rows?.toLocaleString()}</td><td>{item.hours?.toFixed(1)}</td><td>{(item.oov_rate * 100).toFixed(2)}%</td>
+              <th scope="row">{name}</th><td>{item.rows?.toLocaleString()}</td><td>{item.hours?.toFixed(1)}</td><td>{Number.isFinite(item.oov_rate) ? `${(item.oov_rate * 100).toFixed(2)}%` : "Not measured"}</td>
             </tr>)}</tbody></table></div>
         </section>}
+        {details.result?.storage_publication && <p className="list-detail" role="status">Output storage: {details.result.storage_publication.node_name} · {details.result.storage_publication.status}</p>}
         {metrics.some((item) => Number.isFinite(item.cached_audio_hours)) && <Chart title="Cached audio hours" data={metrics} metric="cached_audio_hours" />}
         <Chart title="Training loss" data={metrics} metric="loss" />
         {Array.from(new Set(metrics.flatMap((item) => Object.keys(item).filter((key) => /^eval.*_(wer|cer)$/.test(key)))))

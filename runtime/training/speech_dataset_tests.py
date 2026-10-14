@@ -6,11 +6,25 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from speech_dataset import check_splits, digest, extract, materialize, publish_archive
+from speech_dataset import check_splits, digest, extract, materialize, publish_archive, read_normalized_audio
 from speech_text import normalize
 
 
 class DatasetTests(unittest.TestCase):
+    def test_floating_wav_keeps_its_signal(self):
+        try:
+            import numpy as np
+            import soundfile as sf
+        except ImportError:
+            self.skipTest("audio dependencies are checked in the training image")
+        original = np.array([0.0, 0.125, -0.25, 0.5], dtype=np.float32)
+        stream = io.BytesIO()
+        sf.write(stream, original, 16000, format="WAV", subtype="FLOAT")
+        stream.seek(0)
+        actual, rate = read_normalized_audio(stream)
+        self.assertEqual(rate, 16000)
+        np.testing.assert_array_equal(actual[:, 0], original)
+
     def test_split_leak_is_rejected(self):
         row = {"text": "Hello", "speaker_id": "one", "pcm_sha256": "abc"}
         with self.assertRaisesRegex(ValueError, "overlap"):

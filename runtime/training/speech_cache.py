@@ -8,6 +8,9 @@ from safetensors import safe_open
 from safetensors.torch import save_file
 
 from progress import atomic_json, frozen_parameter_hash
+from speech_dataset import digest
+
+_verified_caches = set()
 
 
 def identity(row):
@@ -21,6 +24,13 @@ class CachedSpeechDataset(torch.utils.data.Dataset):
     def __init__(self, cache, rows, vocabulary):
         self.root, self.rows, self.vocabulary = Path(cache), rows, vocabulary
         report = json.loads((self.root / "feature-cache.json").read_text())
+        cache_key = (str(self.root.resolve()), digest(self.root / "feature-cache.json"))
+        if cache_key not in _verified_caches:
+            for shard in report.get("shards", []):
+                path = (self.root / shard["path"]).resolve()
+                if not path.is_relative_to(self.root.resolve()) or digest(path) != shard["sha256"]:
+                    raise ValueError("cached feature shard checksum mismatch")
+            _verified_caches.add(cache_key)
         self.encoder_sha256 = report["encoder_sha256"]
         self.layer = report["audio_feature_layer"]
         entries = [entry for path in sorted(self.root.glob("index-rank-*.json"))
@@ -68,7 +78,8 @@ def build(job, progress):
     root = Path(job["output_root"])
     rows = load_manifest(job["dataset_source"], config.get("dataset_root"))
     validation = load_manifest(config["validation_source"], config.get("dataset_root"))
-    if rank == 0:
+    vocabulary_file = "words.json" if config.get("decoder") == "word_embeddings" else "tokens.model"
+    if rank == 0 and not (root / "vocabulary" / vocabulary_file).exists():
         build_vocabulary(job["base_model_path"], rows, root / "vocabulary", config, device)
     if world > 1:
         torch.distributed.barrier()
@@ -78,8 +89,25 @@ def build(job, progress):
     frontend = GpuAudioFrontend(extractor, device)
     extractor.save_pretrained(root / "vocabulary") if rank == 0 else None
     pre_projection = config.get("audio_feature_layer") == "last_audio_layer"
-    entries, pending, tensors = [], [], []
-    shard_index, frame_offset = 0, 0
+    metadata = {"encoder_sha256": encoder_sha, "audio_feature_layer": config.get("audio_feature_layer", "projected"),
+                "world_size": world, "training_manifest_sha256": digest(job["dataset_source"]),
+                "validation_manifest_sha256": digest(config["validation_source"]),
+                "vocabulary_sha256": digest(root / "vocabulary" / vocabulary_file),
+                "runtime_image": os.environ.get("NAIM_TRAINING_RUNTIME_IMAGE", config.get("training_image", "unrecorded"))}
+    if config.get("word_vocabulary_source") and config.get("decoder") == "word_embeddings":
+        if json.loads(Path(config["word_vocabulary_source"]).read_text()) != json.loads((root / "vocabulary" / "words.json").read_text()):
+            raise ValueError("cached word vocabulary differs from the selected dataset vocabulary")
+    if (root / "cache-source.json").exists() and json.loads((root / "cache-source.json").read_text()) != metadata:
+        raise ValueError("existing feature cache belongs to another model, dataset or rank layout")
+    if rank == 0:
+        atomic_json(root / "cache-source.json", metadata)
+    index_path = root / f"index-rank-{rank}.json"
+    entries = json.loads(index_path.read_text()) if index_path.exists() else []
+    existing = {entry["id"] for entry in entries}
+    if any(not (root / entry["shard"]).is_file() for entry in entries):
+        raise ValueError("an indexed feature shard is missing")
+    pending, tensors = [], []
+    shard_index, frame_offset = len({entry["shard"] for entry in entries}), 0
 
     def flush():
         nonlocal shard_index, frame_offset
@@ -96,7 +124,7 @@ def build(job, progress):
         frame_offset = 0
 
     # Cache all development clips first, so every saved reader can be evaluated.
-    assigned = (validation + rows)[rank::world]
+    assigned = [row for row in (validation + rows)[rank::world] if identity(row) not in existing]
     batch_size = int(config.get("feature_batch_size", 16))
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
         for offset in range(0, len(assigned), batch_size):
@@ -130,11 +158,20 @@ def build(job, progress):
     if world > 1:
         torch.distributed.barrier()
     if rank == 0:
+        from speech_dataset import write_rows
         all_entries = [entry for path in root.glob("index-rank-*.json") for entry in json.loads(path.read_text())]
+        available = {entry["id"] for entry in all_entries}
+        cached_rows = [row for row in rows if identity(row) in available]
+        if any(identity(row) not in available for row in validation):
+            raise ValueError("the time budget expired before the development features were ready")
+        write_rows(root / "cached-train.jsonl", cached_rows)
+        write_rows(root / "cached-validation.jsonl", validation)
         report = {"encoder_sha256": encoder_sha, "audio_feature_layer": config.get("audio_feature_layer", "projected"),
                   "recordings": len(all_entries), "expected_recordings": len(rows) + len(validation),
                   "complete": len(all_entries) == len(rows) + len(validation),
-                  "cached_audio_hours": sum(e["duration_seconds"] for e in all_entries) / 3600}
+                  "cached_audio_hours": sum(e["duration_seconds"] for e in all_entries) / 3600,
+                  "training_audio_hours": sum(row["duration_seconds"] for row in cached_rows) / 3600,
+                  "shards": [{"path": path.name, "sha256": digest(path)} for path in sorted(root.glob("features-*.safetensors"))]}
         atomic_json(root / "feature-cache.json", report)
         progress.report("stopped" if progress.stop_reason else "completed", artifact_type="speech_features", **report)
     if world > 1:

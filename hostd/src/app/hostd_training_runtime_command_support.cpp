@@ -140,6 +140,7 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   }
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_JOB_ID=" + job_id);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_OUTPUT_ROOT=" + output_root);
+  command += " -e " + command_support.ShellQuote("NAIM_TRAINING_RUNTIME_IMAGE=" + image);
   const bool preparation = payload.value("method", "") == "dataset_prepare";
   if (!preparation) command += MountParent(command_support, base_model_path, true);
   const std::string dataset_root = config.value("dataset_root", std::string{});

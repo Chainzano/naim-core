@@ -22,6 +22,17 @@ def digest(path, algorithm="sha256"):
     return value.hexdigest()
 
 
+def read_normalized_audio(source):
+    import numpy as np
+    import soundfile as sf
+    # libsndfile does not scale floating WAV samples when dtype=int16 is requested.
+    # Always decode to normalized float32 before a representation change.
+    pcm, rate = sf.read(source, dtype="float32", always_2d=True)
+    if not np.isfinite(pcm).all():
+        raise ValueError("audio contains non-finite samples")
+    return pcm, rate
+
+
 def download(url, target, expected_md5, stop=lambda: False):
     """Resume an archive, then check the publisher's digest before extraction."""
     target = Path(target)
@@ -258,6 +269,7 @@ def publish_archive(job, progress):
 
 def prepare_fleurs(job, progress):
     import io
+    import numpy as np
     import soundfile as sf
     from datasets import Audio, load_dataset
     from huggingface_hub import HfApi
@@ -273,13 +285,16 @@ def prepare_fleurs(job, progress):
             if progress.should_stop():
                 raise InterruptedError("FLEURS preparation stopped")
             encoded = item["audio"]
-            pcm, rate = sf.read(io.BytesIO(encoded["bytes"]) if encoded.get("bytes") else encoded["path"], dtype="int16", always_2d=True)
+            pcm, rate = read_normalized_audio(io.BytesIO(encoded["bytes"]) if encoded.get("bytes") else encoded["path"])
             if rate != 16000 or pcm.shape[1] != 1 or not len(pcm) or not normalize(item["transcription"]):
                 raise ValueError("invalid FLEURS audio or transcript")
-            relative = Path("audio") / split / f"{index:06d}.flac"
+            relative = Path("audio") / split / f"{index:06d}.wav"
             path = root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
-            sf.write(path, pcm, rate, format="FLAC", subtype="PCM_16")
+            sf.write(path, pcm, rate, format="WAV", subtype="FLOAT")
+            restored, restored_rate = read_normalized_audio(path)
+            if restored_rate != rate or not np.array_equal(pcm, restored):
+                raise ValueError("prepared audio differs from its normalized source waveform")
             rows.append({"audio_path": str(relative), "text": normalize(item["transcription"]),
                          "text_original": item.get("raw_transcription", item["transcription"]), "language": "en",
                          "source": "fleurs", "subset": "fleurs-" + split, "source_id": str(item["id"]),
