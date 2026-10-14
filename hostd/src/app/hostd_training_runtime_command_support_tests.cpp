@@ -10,6 +10,7 @@
 
 #include "app/hostd_command_support.h"
 #include "app/hostd_training_runtime_command_support.h"
+#include "naim/state/sqlite_store.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;
