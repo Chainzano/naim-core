@@ -11,6 +11,7 @@ namespace naim::hostd {
 
 class HostdTrainingRuntimeCommandSupport final {
  public:
+  static std::string ContainerName(const nlohmann::json& payload);
   static void ValidatePayload(const nlohmann::json& payload);
   static std::string ResolveTrainingImage(const nlohmann::json& payload);
   static std::string BuildDockerRunCommand(

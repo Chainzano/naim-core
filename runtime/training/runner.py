@@ -152,7 +152,7 @@ def run_dry_job(job: dict) -> None:
     progress.report("completed", artifact_type="dry_run")
 
 
-def run_trl_sft(job: dict) -> None:
+def run_trl_sft(job: dict, progress=None) -> None:
     try:
         from datasets import load_dataset
         from peft import LoraConfig
@@ -254,7 +254,7 @@ def run_trl_sft(job: dict) -> None:
         trainer_args["dataset_text_field"] = dataset_text_field
     if "max_seq_length" in trainer_params:
         trainer_args["max_seq_length"] = max_seq_length
-    progress = Progress(job)
+    progress = progress or Progress(job)
     trainer_args["callbacks"] = [trainer_callback(progress)]
     trainer = SFTTrainer(**trainer_args)
     trainer.train(resume_from_checkpoint=config.get("resume_from_checkpoint"))
@@ -272,40 +272,24 @@ def main() -> int:
 
     job = load_job(Path(args.job_file))
     output_root = job_output_root(job)
-    append_jsonl(
-        output_root / "logs.jsonl",
-        {
-            "level": "info",
-            "message": "training runner started",
-            "job_id": job.get("job_id"),
-            "ts": int(time.time()),
-        },
-    )
     progress = Progress(job)
+    progress.emit("logs", level="info", message="training runner started")
     try:
         if is_dry_run(job):
             run_dry_job(job)
             progress.report("completed", artifact_type="dry_run")
         elif job.get("runner_profile", "hf-trl-sft") == "hf-audio-ctc":
             from audio_ctc import train
-            train(job)
+            train(job, progress)
         elif job.get("runner_profile", "hf-trl-sft") == "hf-trl-sft":
-            run_trl_sft(job)
+            run_trl_sft(job, progress)
         else:
             raise ValueError("unsupported training runner profile")
     except Exception as error:
         progress.emit("logs", level="error", message=str(error))
         progress.report("failed", error_message=str(error))
         raise
-    append_jsonl(
-        output_root / "logs.jsonl",
-        {
-            "level": "info",
-            "message": "training runner completed",
-            "job_id": job.get("job_id"),
-            "ts": int(time.time()),
-        },
-    )
+    progress.emit("logs", level="info", message="training runner completed")
     return 0
 
 

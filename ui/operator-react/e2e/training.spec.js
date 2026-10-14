@@ -38,7 +38,7 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   });
   await page.addInitScript(axe.source);
   await page.goto("/?page=models");
-  await page.getByRole("button", { name: "Training", exact: true }).click();
+  await page.getByRole("tab", { name: /^Training/ }).click();
   await expect(page.getByRole("heading", { name: "New training run" })).toBeVisible();
   const gallery = process.env.NAIM_TRAINING_GALLERY;
   async function screenshot(name) {
@@ -48,7 +48,7 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
     const findings = await page.evaluate(async () => (await axe.run(document.querySelector(".training-workspace"), { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] } })).violations.filter((item) => ["serious", "critical"].includes(item.impact)));
     expect(findings).toEqual([]);
   }
-  await page.getByLabel("Task", { exact: true }).selectOption("hf-audio-ctc");
+  await page.getByRole("combobox", { name: "Task", exact: true }).selectOption("hf-audio-ctc");
   await screenshot("goal");
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await page.getByLabel("Base model on the training node").fill("/models/embeddinggemma-2");
@@ -58,7 +58,7 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   await page.getByRole("button", { name: "Inspect dataset", exact: true }).click();
   await screenshot("dataset");
   await page.getByRole("button", { name: "Next", exact: true }).click();
-  await page.getByLabel("Training node", { exact: true }).selectOption("buildhost");
+  await page.getByRole("combobox", { name: "Training node", exact: true }).selectOption("buildhost");
   await page.getByRole("checkbox", { name: /GPU 0/ }).check();
   await page.getByRole("checkbox", { name: /GPU 3/ }).check();
   await page.getByLabel("Output directory on the training node").fill("/storage/training/ctc-test");

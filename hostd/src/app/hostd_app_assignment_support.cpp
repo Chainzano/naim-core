@@ -319,27 +319,41 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
   const std::filesystem::path job_file = output_path /
       ("training-job-" + std::to_string(*assignment_id) + ".json");
   const std::string docker = command_support_.ResolvedDockerCommand();
-  const std::string name = "naim-training-" + std::to_string(*assignment_id);
+  const std::string name = HostdTrainingRuntimeCommandSupport::ContainerName(job);
   if (command_support_.RunCommandOk(docker + " inspect " +
                                     command_support_.ShellQuote(name) +
                                     " >/dev/null 2>&1")) {
     return; // The same assignment can be delivered again after a hostd restart.
   }
-  for (const auto &id : config.value("gpu_ids", nlohmann::json::array())) {
+  nlohmann::json canonical_devices = nlohmann::json::array();
+  for (const auto& id : config.value("gpu_ids", nlohmann::json::array())) {
     if (!config.value("dry_run", false)) {
-      const auto free_text =
-          command_support_.Trim(command_support_.RunCommandCapture(
-              "nvidia-smi -i " +
-              command_support_.ShellQuote(id.get<std::string>()) +
-              " --query-gpu=memory.free --format=csv,noheader,nounits "
-              "2>/dev/null"));
-      if (free_text.empty() ||
-          std::stoull(free_text) < config.value("min_free_gpu_mib", 4096ULL)) {
-        throw std::runtime_error(
-            "selected training GPU has insufficient free memory");
+      const auto free_text = command_support_.Trim(command_support_.RunCommandCapture(
+          "nvidia-smi -i " + command_support_.ShellQuote(id.get<std::string>()) +
+          " --query-gpu=uuid,memory.free --format=csv,noheader,nounits 2>/dev/null"));
+      const auto separator = free_text.find(',');
+      if (separator == std::string::npos || std::stoull(free_text.substr(separator + 1)) <
+              config.value("min_free_gpu_mib", 4096ULL)) {
+        throw std::runtime_error("selected training GPU has insufficient free memory");
+      }
+      canonical_devices.push_back(command_support_.Trim(free_text.substr(0, separator)));
+    }
+  }
+  const auto used_devices = command_support_.RunCommandCapture(docker + " ps --filter " +
+      command_support_.ShellQuote("label=naim.training.node=" + node_name) +
+      " --format " + command_support_.ShellQuote("{{.Label \"naim.training.gpu_ids\"}}"));
+  for (const auto& id : canonical_devices) {
+    std::istringstream rows(used_devices);
+    std::string row;
+    while (std::getline(rows, row)) {
+      std::istringstream devices(row);
+      std::string used;
+      while (std::getline(devices, used, ',')) {
+        if (used == id.get<std::string>()) throw std::runtime_error("selected GPU already has an active training run");
       }
     }
   }
+  if (!config.value("dry_run", false)) job["training_config"]["gpu_ids"] = canonical_devices;
   {
     std::ofstream out(job_file, std::ios::binary | std::ios::trunc);
     if (!out)
@@ -447,6 +461,7 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
         position = static_cast<std::uint64_t>(file.tellg());
         cursors[stream] = position;
       }
+      if (file.good() && file.peek() != std::char_traits<char>::eof()) delivered = false;
     }
     {
       std::ofstream file(cursor_path.string() + ".tmp");
@@ -460,6 +475,7 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
       nlohmann::json{
           {"phase", "running"},
           {"event_kind", "heartbeat"},
+          {"ts", std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()},
           {"job_id", labels.at("naim.training.job")}});
       continue;
     }
@@ -482,7 +498,7 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
     const std::string error = report.value(
         "error_message",
         std::string("training container exited without a valid result"));
-    backend->UpdateHostAssignmentProgress(
+    const bool final_delivered = backend->UpdateHostAssignmentProgress(
         assignment_id,
       nlohmann::json{
           {"phase", success ? status : "failed"},
@@ -490,6 +506,7 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
           {"report", report},
           {"job_id", labels.at("naim.training.job")},
           {"error_message", success ? "" : error}});
+    if (!final_delivered) continue;
     if (backend->TransitionClaimedHostAssignment(
             assignment_id,
             success ? naim::HostAssignmentStatus::Applied

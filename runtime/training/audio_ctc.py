@@ -182,6 +182,7 @@ class CTCReader(nn.Module):
         else:
             scores = F.normalize(self.head(hidden), dim=-1) @ self.prototypes.float().T
             logits = torch.cat((self.blank(hidden), scores * self.log_scale.exp().clamp(max=100)), -1)
+        logits = logits.masked_fill(~features.attention_mask[..., None], -10000)
         lengths = features.attention_mask.sum(-1).long()
         result = {"logits": logits}
         if labels is not None:
@@ -212,7 +213,7 @@ class SpeechDataset(torch.utils.data.Dataset):
 def collator(extractor):
     def collate(rows):
         features = extractor([row["audio"] for row in rows], sampling_rate=16000,
-                             padding=True, return_tensors="pt")
+                             padding=True, max_length=None, truncation=False, return_tensors="pt")
         labels = torch.full((len(rows), max(len(row["labels"]) for row in rows)), -100, dtype=torch.long)
         for index, row in enumerate(rows):
             labels[index, :len(row["labels"])] = torch.tensor(row["labels"])
@@ -221,13 +222,13 @@ def collator(extractor):
     return collate
 
 
-def train(job):
+def train(job, progress=None):
     from transformers import AutoFeatureExtractor, Trainer, TrainingArguments, set_seed
     from safetensors.torch import save_file
     import jiwer
     config = {**job.get("training_config", {}), "method": job["method"]}
     set_seed(int(config.get("seed", 42)))
-    progress = Progress(job)
+    progress = progress or Progress(job)
     root, base = Path(job["output_root"]), Path(job["base_model_path"])
     artifact = root / "asr"
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))

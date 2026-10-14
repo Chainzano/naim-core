@@ -1,0 +1,142 @@
+"""Serve a trained CTC package through the NAIM Voice Listener contract."""
+import io
+import json
+import os
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from audio_ctc import CTCReader, Vocabulary, load_encoder
+
+
+class SpeechEngine:
+    def __init__(self, artifact, device="cuda"):
+        from safetensors.torch import load_file
+        from transformers import AutoFeatureExtractor
+        self.artifact = Path(artifact)
+        self.config = json.loads((self.artifact / "asr-config.json").read_text(encoding="utf-8"))
+        self.device = torch.device(device)
+        dtype = torch.bfloat16 if self.device.type == "cuda" else torch.float32
+        encoder = load_encoder(self.artifact, dtype=dtype).requires_grad_(False)
+        self.vocabulary = Vocabulary(self.artifact, self.config["decoder"])
+        self.model = CTCReader(encoder, self.vocabulary, {**self.config, "method": "ctc_head"})
+        missing, unexpected = self.model.load_state_dict(load_file(str(self.artifact / "reader.safetensors")), strict=False)
+        if unexpected or any(not key.startswith("encoder.") for key in missing):
+            raise ValueError("CTC reader package is incomplete or incompatible")
+        self.model.to(self.device).eval()
+        self.extractor = AutoFeatureExtractor.from_pretrained(self.artifact)
+        self.lock = threading.Lock()
+
+    def transcribe(self, audio, language="auto"):
+        if not len(audio) or not np.isfinite(audio).all():
+            raise ValueError("audio is empty or contains invalid samples")
+        if len(audio) / 16000 > float(os.environ.get("VOICE_MAX_AUDIO_SECONDS", "300")):
+            raise ValueError("audio exceeds the configured duration limit")
+        started = time.monotonic()
+        text, confidence = "", 0.0
+        if np.sqrt(np.mean(np.square(audio, dtype=np.float64))) >= float(os.environ.get("VOICE_ASR_MIN_RMS", "0.0002")):
+            with self.lock, torch.inference_mode():
+                # A list of waveforms is required by the Gemma audio extractor.
+                features = self.extractor([audio], sampling_rate=16000, padding=True,
+                    max_length=None, truncation=False, return_tensors="pt").to(self.device)
+                logits = self.model(input_features=features["input_features"], input_features_mask=features["input_features_mask"])["logits"]
+                probabilities, ids = logits.float().softmax(-1).max(-1)
+                path = ids[0].cpu().tolist()
+                text = self.vocabulary.decode(path)
+                emitted = probabilities[0][ids[0] != 0]
+                confidence = emitted.mean().item() if emitted.numel() else 0.0
+        audio_ms = round(len(audio) / 16)
+        return {"text": text, "transcript": text, "language": language,
+                "asr_confidence": confidence, "confidence_kind": "ctc_posterior_uncalibrated",
+                "segments": [{"text": text, "start_ms": 0, "end_ms": audio_ms, "confidence": confidence}] if text else [],
+                "audio_duration_ms": audio_ms, "duration_ms": round((time.monotonic() - started) * 1000),
+                "request_id": uuid.uuid4().hex, "wake_phrase_detected": False,
+                "wake_phrase": os.environ.get("VOICE_LISTENER_WAKE_PHRASE", ""), "engine": "gemma-ctc"}
+
+
+def create_app(engine):
+    import soundfile as sf
+    from fastapi import FastAPI, Request
+    from fastapi.responses import JSONResponse
+    app = FastAPI(title="NAIM CTC Voice Listener", docs_url=None, redoc_url=None)
+
+    @app.get("/health")
+    def health():
+        return {"status": "ok", "engine": "gemma-ctc", "api_owner": "naim", "model_path": str(engine.artifact),
+                "languages": engine.config.get("languages", [])}
+
+    async def transcribe(request: Request):
+        try:
+            limit = int(os.environ.get("VOICE_BODY_LIMIT_BYTES", "16777216"))
+            raw = bytearray()
+            async for part in request.stream():
+                if len(raw) + len(part) > limit:
+                    return JSONResponse({"error": "audio payload is too large"}, status_code=413)
+                raw.extend(part)
+            # Multipart audio is handled by the standard Starlette parser.
+            content_type = request.headers.get("content-type", "").lower()
+            if "multipart/form-data" in content_type:
+                from starlette.formparsers import MultiPartParser
+                async def multipart_stream():
+                    yield bytes(raw)
+                form = await MultiPartParser(request.headers, multipart_stream(), max_part_size=limit).parse()
+                file = form.get("file") or form.get("audio")
+                if file is None or not hasattr(file, "read"):
+                    raise ValueError("multipart request has no audio file")
+                raw = await file.read()
+                await form.close()
+            if "pcm" in content_type or request.url.path.endswith("/pcm"):
+                rate = int(request.query_params.get("sample_rate", request.query_params.get("sampleRate", request.query_params.get("rate", "16000"))))
+                channels = int(request.query_params.get("channels", "1"))
+                encoding = request.headers.get("x-maglev-pcm-encoding", "s16le")
+                if rate != 16000 or channels != 1 or encoding not in ["s16le", "pcm_s16le", "pcm-s16le"] or len(raw) % 2:
+                    raise ValueError("voice PCM input must be mono 16 kHz signed 16-bit little-endian samples")
+                audio = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768
+            else:
+                from scipy.signal import resample_poly
+                from math import gcd
+                audio, rate = sf.read(io.BytesIO(raw), dtype="float32", always_2d=True)
+                audio = audio.mean(axis=1)
+                if rate != 16000:
+                    common = gcd(rate, 16000)
+                    audio = resample_poly(audio, 16000 // common, rate // common).astype(np.float32)
+            language = request.query_params.get("language", os.environ.get("VOICE_ASR_LANGUAGE", "auto"))
+            from starlette.concurrency import run_in_threadpool
+            result = await run_in_threadpool(engine.transcribe, audio, language)
+            result["input_bytes"] = len(raw)
+            return result
+        except (ValueError, RuntimeError) as error:
+            return JSONResponse({"error": str(error)}, status_code=422)
+
+    app.add_api_route("/v1/transcribe", transcribe, methods=["POST"])
+    app.add_api_route("/v1/transcribe/pcm", transcribe, methods=["POST"])
+    app.add_api_route("/api/asr/transcribe", transcribe, methods=["POST"])
+    return app
+
+
+if __name__ == "__main__":
+    import uvicorn
+    artifact = os.environ.get("VOICE_ASR_MODEL_PATH") or os.environ.get("WHISPER_MODEL_PATH")
+    if not artifact:
+        raise ValueError("VOICE_ASR_MODEL_PATH must select a trained CTC package")
+    from progress import atomic_json
+    status_path = os.environ.get("NAIM_RUNTIME_STATUS_PATH", "")
+    def write_status(phase, ready):
+        if status_path:
+            atomic_json(status_path, {"plane_name": os.environ.get("NAIM_PLANE_NAME", ""),
+                "instance_name": os.environ.get("NAIM_INSTANCE_NAME", ""), "instance_role": "voice-module",
+                "node_name": os.environ.get("NAIM_NODE_NAME", ""), "runtime_backend": "gemma-ctc",
+                "runtime_phase": phase, "model_path": artifact, "runtime_pid": os.getpid(), "engine_pid": os.getpid(),
+                "ready": ready, "launch_ready": ready, "inference_ready": ready, "active_model_ready": ready})
+    write_status("loading", False)
+    try:
+        engine = SpeechEngine(artifact, os.environ.get("VOICE_ASR_DEVICE", "cuda" if torch.cuda.is_available() else "cpu"))
+    except Exception:
+        write_status("failed", False)
+        raise
+    write_status("running", True)
+    uvicorn.run(create_app(engine), host=os.environ.get("HOST", "0.0.0.0"), port=int(os.environ.get("PORT", "18140")))

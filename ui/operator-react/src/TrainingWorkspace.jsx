@@ -20,7 +20,7 @@ function Chart({ data, title, metric }) {
     <ResponsiveContainer width="100%" height={180}>
       <LineChart data={points} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
         <CartesianGrid stroke="var(--grid)" /><XAxis dataKey="step" stroke="var(--text-dim)" />
-        <YAxis width={54} stroke="var(--text-dim)" /><Tooltip />
+        <YAxis width={54} stroke="var(--text-dim)" /><Tooltip contentStyle={{ backgroundColor: "var(--bg-1)", borderColor: "var(--panel-border)", color: "var(--text)" }} labelStyle={{ color: "var(--text)" }} />
         <Line dataKey={metric} stroke="var(--blue)" dot={false} isAnimationActive={false} />
       </LineChart>
     </ResponsiveContainer>
@@ -244,6 +244,6 @@ export default function TrainingWorkspace({ jobs, presets, nodes, observations, 
     </section>
     {comparisons.length > 0 && <section className="subpanel training-comparison"><h3>Compare runs</h3><div className="table-wrap"><table><thead><tr><th>Run</th><th>Method</th><th>Steps</th><th>GPU-hours</th><th>Evaluation</th></tr></thead>
       <tbody>{comparisons.map((job) => <tr key={job.id}><td>{job.output_name || job.id}</td><td>{job.method}</td><td>{job.result?.step ?? "—"}</td>
-        <td>{job.result ? (job.result.elapsed_seconds * job.result.world_size / 3600).toFixed(3) : "—"}</td><td><pre>{JSON.stringify(job.result?.evaluation || {}, null, 2)}</pre></td></tr>)}</tbody></table></div></section>}
+        <td>{job.result ? (job.result.elapsed_seconds * (job.result.gpu_count ?? job.result.world_size) / 3600).toFixed(3) : "—"}</td><td><pre>{JSON.stringify(job.result?.evaluation || {}, null, 2)}</pre></td></tr>)}</tbody></table></div></section>}
   </div>;
 }

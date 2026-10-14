@@ -486,7 +486,7 @@ json InspectDatasetSample(
   summary["invalid_sampled_rows"] = invalid_rows;
   summary["text_rows_in_sample"] = text_rows;
   summary["message_rows_in_sample"] = messages_rows;
-  summary["detected_format"] =
+  summary["detected_format"] = dataset_format == "speech_jsonl" ? "speech_jsonl" :
       messages_rows > text_rows ? "chat_messages" : (text_rows > 0 ? "json" : "unknown");
   summary["preview_rows"] = std::move(preview_rows);
   if (rows == 0) {
@@ -1171,6 +1171,9 @@ HttpResponse TrainingService::CreateJob(
     if (job.id.empty()) {
       job.id = GenerateTrainingJobId();
     }
+    if (job.id.size() > 128 || !std::all_of(job.id.begin(), job.id.end(), [](unsigned char ch) {
+          return std::isalnum(ch) || ch == '-' || ch == '_';
+        })) return BuildJson(422, json{{"message", "training id must use letters, digits, hyphens or underscores"}});
     job.method = ReadString(body, "method");
     if (job.method.empty()) {
       job.method = "sft_lora";

@@ -3,3 +3,6 @@ scipy
 soundfile
 sentencepiece
 jiwer
+fastapi
+uvicorn
+python-multipart

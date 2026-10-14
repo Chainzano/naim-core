@@ -2730,7 +2730,7 @@ body {
 }
 
 /* Training uses the operator workspace surfaces and colours. */
-.training-workspace { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px; }
+.training-workspace { display: grid; align-items: start; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px; }
 .training-workspace > *, .training-step, .training-details { min-width: 0; }
 .training-stages, .training-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .training-stages { margin: 16px 0 24px; }

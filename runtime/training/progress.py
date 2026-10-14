@@ -46,12 +46,17 @@ class Progress:
 
     def report(self, status, **values):
         if self.rank == 0:
-            atomic_json(self.root / "training-report.json", {
+            report = {
                 "job_id": self.job["job_id"], "assignment_id": self.attempt,
                 "status": status, "dry_run": bool(self.config.get("dry_run", False)),
                 "elapsed_seconds": round(time.monotonic() - self.started, 3),
                 "world_size": int(os.environ.get("WORLD_SIZE", "1")),
-                "stop_reason": self.stop_reason, **values})
+                "stop_reason": self.stop_reason,
+                "gpu_count": 0 if self.config.get("dry_run") else len(self.config.get("gpu_ids", [])),
+                "checkpoints": [{"path": str(path), "resumable": (path / "trainer_state.json").exists() and (path / "optimizer.pt").exists()}
+                                for path in sorted(self.root.glob("checkpoint-*")) if path.is_dir()], **values}
+            atomic_json(self.root / "training-report.json", report)
+            atomic_json(self.root / "reports" / f"assignment-{self.attempt}.json", report)
 
 
 def trainer_callback(progress):
@@ -70,6 +75,8 @@ def trainer_callback(progress):
                 torch.distributed.all_reduce(flag, op=torch.distributed.ReduceOp.MAX)
                 stop = bool(flag.item())
             if stop:
+                if not progress.stop_reason:
+                    progress.stop_reason = "distributed_stop"
                 control.should_training_stop = True
                 control.should_save = True
             return control

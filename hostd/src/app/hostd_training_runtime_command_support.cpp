@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <set>
 #include <stdexcept>
+#include "naim/security/crypto_utils.h"
 
 namespace naim::hostd {
 namespace {
@@ -28,6 +29,7 @@ std::string MountParent(
   std::error_code error;
   const std::filesystem::path mount_path =
       std::filesystem::is_directory(path, error) && !error ? path : path.parent_path();
+  if (mount_path == "/") throw std::runtime_error("training must not mount the host root");
   if (mount_path.empty() || !std::filesystem::exists(mount_path, error) || error) {
     return {};
   }
@@ -36,6 +38,11 @@ std::string MountParent(
 }
 
 }  // namespace
+
+std::string HostdTrainingRuntimeCommandSupport::ContainerName(const nlohmann::json& payload) {
+  return "naim-training-" + naim::ComputeSha256Hex(payload.value("node_name", std::string{}) + ":" +
+      payload.value("job_id", std::string{})).substr(0, 12) + "-" + std::to_string(payload.value("assignment_id", 0));
+}
 
 void HostdTrainingRuntimeCommandSupport::ValidatePayload(const nlohmann::json& payload) {
   RequiredString(payload, "job_id");
@@ -118,6 +125,11 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
         std::string("naim.training.assignment=") +
             std::to_string(assignment_id),
         std::string("naim.training.job=") + job_id,
+           std::string("naim.training.gpu_ids=") + [&]() {
+             std::string ids;
+             for (const auto& device : devices) { if (!ids.empty()) ids += ","; ids += device.get<std::string>(); }
+             return ids;
+           }(),
         std::string("naim.training.output=") + output_root}) {
     command += " --label " + command_support.ShellQuote(label);
   }
