@@ -206,7 +206,7 @@ int hostd_training_runtime_command_support_tests() {
     { std::ofstream saved(output_root / "reports" /
           ("assignment-" + std::to_string(failed_compute) + ".json")); saved << json{
         {"job_id", "retained-compute"}, {"assignment_id", failed_compute}, {"status", "failed"}}.dump(); }
-    Expect(command_support.RunCommandOk(invoke), "the rejected recovery command should finish");
+    Expect(!command_support.RunCommandOk(invoke), "the rejected recovery command must return a failure");
     Expect(store.LoadHostAssignment(failed_compute)->status == naim::HostAssignmentStatus::Failed &&
                store.LoadHostAssignment(failed_compute)->status_message.find("new assignment") != std::string::npos,
            "retry must not run GPU computation twice under one budget entry");
