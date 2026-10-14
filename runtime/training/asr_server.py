@@ -58,6 +58,8 @@ class SpeechEngine:
         started = time.monotonic()
         text, confidence = "", 0.0
         if np.sqrt(np.mean(np.square(audio, dtype=np.float64))) >= float(os.environ.get("VOICE_ASR_MIN_RMS", "0.0002")):
+            if len(audio) <= self.extractor.frame_length // 2:
+                raise ValueError("speech recording is too short for the audio frontend")
             with self.lock, torch.inference_mode():
                 paths, posteriors = [], []
                 chunk = int(float(self.config.get("chunk_seconds", 20)) * 16000)
@@ -67,10 +69,15 @@ class SpeechEngine:
                     raise ValueError("chunk duration must exceed twice the overlap")
                 for start in range(0, len(audio), core):
                     end = min(start + core, len(audio))
+                    if np.sqrt(np.mean(np.square(audio[start:end], dtype=np.float64))) < float(os.environ.get("VOICE_ASR_MIN_RMS", "0.0002")):
+                        paths.append(torch.zeros(1, dtype=torch.long))
+                        posteriors.append(torch.empty(0))
+                        continue
                     window_start, window_end = max(0, start - overlap), min(len(audio), end + overlap)
                     features = self.frontend([audio[window_start:window_end]])
                     with torch.autocast("cuda", dtype=torch.bfloat16):
-                        logits = self.model(input_features=features["input_features"], input_features_mask=features["input_features_mask"])["logits"][0]
+                        result = self.model(input_features=features["input_features"], input_features_mask=features["input_features_mask"])
+                        logits = result["logits"][0, :int(result["frame_lengths"][0])]
                     left = round((start - window_start) * len(logits) / (window_end - window_start))
                     right = round((end - window_start) * len(logits) / (window_end - window_start))
                     scores = logits[left:right].float()

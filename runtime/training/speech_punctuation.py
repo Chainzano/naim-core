@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import unicodedata
 from pathlib import Path
 
@@ -131,14 +132,23 @@ def train(job, progress):
         preprocess_logits_for_metrics=lambda logits, labels: tuple(value.argmax(-1) for value in logits))
     trainer.train(resume_from_checkpoint=config.get("resume_from_checkpoint"))
     if trainer.is_world_process_zero():
-        target = Path(job["output_root"]) / "punctuation"
+        root = Path(job["output_root"])
+        base = Path(job["base_model_path"])
+        combined = (base / "asr-config.json").is_file()
+        if combined:
+            shutil.copytree(base, root / "asr", dirs_exist_ok=True)
+        target = root / "asr" / "punctuation" if combined else root / "punctuation"
         target.mkdir(exist_ok=True)
         save_file({name: value.detach().cpu().contiguous() for name, value in model.state_dict().items()
                    if name != "prototypes"}, str(target / "head.safetensors"))
         atomic_json(target / "config.json", {"hidden_size": 256, "window_words": 96, "punctuation": PUNCTUATION,
                      "vocabulary_sha256": hashlib.sha256((vocabulary / "words.json").read_bytes()).hexdigest()})
-        progress.report("stopped" if progress.stop_reason else "completed", artifact_type="speech_punctuation",
-                        artifact_path=str(target), best_metric=trainer.state.best_metric,
+        if combined:
+            atomic_json(root / "asr" / "provenance" / "punctuation.json", {"job_id": job["job_id"],
+                "best_validation_macro_f1": trainer.state.best_metric, "training_rows": len(training),
+                "validation_rows": len(validation), "split_rule": "speaker SHA-256 modulo 10; zero is development"})
+        progress.report("stopped" if progress.stop_reason else "completed", artifact_type="asr" if combined else "speech_punctuation",
+                        artifact_path=str(root / "asr" if combined else target), best_metric=trainer.state.best_metric,
                         training_rows=len(training), validation_rows=len(validation))
 
 

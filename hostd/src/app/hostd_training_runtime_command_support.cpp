@@ -21,7 +21,7 @@ std::string RequiredString(const nlohmann::json& payload, const std::string& key
 std::string MountParent(
     const HostdCommandSupport& command_support,
     const std::string& source_path,
-    bool read_only) {
+    bool read_only, std::set<std::string>& mounted) {
   std::filesystem::path path(source_path);
   if (path.empty() || !path.is_absolute()) {
     return {};
@@ -33,6 +33,7 @@ std::string MountParent(
   if (mount_path.empty() || !std::filesystem::exists(mount_path, error) || error) {
     return {};
   }
+  if (!mounted.insert(mount_path.string()).second) return {};
   return " -v " + command_support.ShellQuote(
       mount_path.string() + ":" + mount_path.string() + (read_only ? ":ro" : ":rw"));
 }
@@ -112,6 +113,7 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
       payload.value("training_config", nlohmann::json::object());
   const auto devices = config.value("gpu_ids", nlohmann::json::array());
   const auto assignment_id = payload.value("assignment_id", 0);
+  std::set<std::string> mounted;
   std::string command = command_support.ResolvedDockerCommand() + " run --detach --shm-size=1g";
   command += " --name " + command_support.ShellQuote(ContainerName(payload));
   for (const auto &label :
@@ -142,21 +144,21 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_OUTPUT_ROOT=" + output_root);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_RUNTIME_IMAGE=" + image);
   const bool preparation = payload.value("method", "") == "dataset_prepare";
-  if (!preparation) command += MountParent(command_support, base_model_path, true);
+  if (!preparation) command += MountParent(command_support, base_model_path, true, mounted);
   const std::string dataset_root = config.value("dataset_root", std::string{});
   const bool cache_ready = !dataset_root.empty() && std::filesystem::exists(
       std::filesystem::path(dataset_root) / "prepared" / "dataset-version.json");
   if (!preparation) command += MountParent(command_support,
                   dataset_root.empty() ? dataset_source : dataset_root,
-                  !config.contains("dataset_artifact") || cache_ready);
+                  !config.contains("dataset_artifact") || cache_ready, mounted);
   const auto initial_reader = config.value("initial_reader_path", std::string{});
-  if (!initial_reader.empty()) command += MountParent(command_support, initial_reader, true);
+  if (!initial_reader.empty()) command += MountParent(command_support, initial_reader, true, mounted);
   for (const auto& key : {"feature_cache_path", "vocabulary_root"}) {
     const auto path = config.value(key, std::string{});
-    if (!path.empty()) command += MountParent(command_support, path, true);
+    if (!path.empty()) command += MountParent(command_support, path, true, mounted);
   }
   const auto budget_path = config.value("gpu_budget_path", std::string{});
-  if (!budget_path.empty()) command += MountParent(command_support, budget_path, false);
+  if (!budget_path.empty()) command += MountParent(command_support, budget_path, false, mounted);
   command += " -v " +
              command_support.ShellQuote(output_path.string() + ":" + output_path.string() + ":rw");
   command += " " + command_support.ShellQuote(image);

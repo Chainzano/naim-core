@@ -415,6 +415,18 @@ void HostdAppAssignmentSupport::ControlModelTrainingJob(
   std::filesystem::rename(temporary, output / "control.json");
 }
 
+void HostdAppAssignmentSupport::RenewModelTrainingJobLeases(
+    const std::string& node_name, HostdBackend* backend) const {
+  const auto command = command_support_.ResolvedDockerCommand() + " ps -a --filter " +
+      command_support_.ShellQuote("label=naim.training.node=" + node_name) +
+      " --format " + command_support_.ShellQuote("{{.Label \"naim.training.assignment\"}}");
+  std::istringstream assignments(command_support_.RunCommandCapture(command));
+  std::string id;
+  while (std::getline(assignments, id)) {
+    if (!id.empty()) backend->UpdateHostAssignmentProgress(std::stoi(id), nlohmann::json{{"lease_only", true}});
+  }
+}
+
 void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
     const std::string &node_name, HostdBackend *backend) const {
   const std::string docker = command_support_.ResolvedDockerCommand();

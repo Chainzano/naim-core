@@ -122,6 +122,13 @@ int hostd_training_runtime_command_support_tests() {
   Expect(!Contains(preparation_command, "--gpus"), "dataset preparation must not allocate a GPU");
   Expect(!Contains(preparation_command, output_root.string() + ":" + output_root.string() + ":ro"),
          "preparation output must not have duplicate read-only mounts");
+  json shared_vocabulary = payload;
+  shared_vocabulary["training_config"]["vocabulary_root"] = model_dir.string();
+  const auto shared_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, shared_vocabulary, output_root / "job.json", image);
+  const auto mount = model_dir.string() + ":" + model_dir.string() + ":ro";
+  Expect(shared_command.find(mount) == shared_command.rfind(mount),
+         "a model and vocabulary in one directory must share one Docker mount");
   try {
     naim::hostd::HostdTrainingRuntimeCommandSupport::ValidatePayload(
         json{{"job_id", "missing-model"}});

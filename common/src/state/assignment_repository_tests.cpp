@@ -86,6 +86,27 @@ int TraceSqlStatement(
   return 0;
 }
 
+void LeaseRenewalPreservesProgressAndClaim() {
+  const auto db_path = TempDbPath("naim-assignment-training-renewal-test");
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  store.EnqueueHostAssignments({MakeAssignment("training-node", "training:reader", "model-training-run")});
+  const auto claimed = store.ClaimNextHostAssignment("training-node");
+  Expect(claimed.has_value(), "training assignment should be claimed");
+  const std::string progress = "{\"phase\":\"completed\",\"report\":{\"artifact_path\":\"/model\"}}";
+  store.UpdateHostAssignmentProgress(claimed->id, progress);
+  ExecSql(db_path, "UPDATE host_assignments SET updated_at=datetime('now','-65 seconds') WHERE id=" + std::to_string(claimed->id));
+  Expect(store.RenewHostAssignmentLease(claimed->id), "claimed lease should be renewed");
+  Expect(store.LoadHostAssignment(claimed->id)->progress_json == progress,
+         "lease heartbeat must not overwrite a result or progress batch");
+  Expect(!store.ClaimNextHostAssignment("training-node").has_value(),
+         "renewed assignment must not be requeued");
+  store.TransitionClaimedHostAssignment(claimed->id, naim::HostAssignmentStatus::Applied);
+  Expect(!store.RenewHostAssignmentLease(claimed->id), "a heartbeat must not revive a terminal assignment");
+  std::filesystem::remove(db_path);
+  std::cout << "ok: assignment-lease-renewal-preserves-progress\n";
+}
+
 void EmptyAssignmentClaimDoesNotStartWriteTransaction() {
   const auto db_path = TempDbPath("naim-assignment-empty-claim-test");
   {
@@ -489,6 +510,7 @@ void InteractionProxySecretIsPrivateStableAndRotatable() {
 }  // namespace
 
 int assignment_repository_tests() {
+  LeaseRenewalPreservesProgressAndClaim();
   EmptyAssignmentClaimDoesNotStartWriteTransaction();
   RuntimeProxyInteractionClaimsAheadOfWebGatewayStatus();
   RuntimeProxyInteractionClaimsAheadOfFreshRollout();

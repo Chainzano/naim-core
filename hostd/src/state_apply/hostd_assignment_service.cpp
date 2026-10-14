@@ -1,8 +1,12 @@
 #include "state_apply/hostd_assignment_service.h"
 
 #include <fstream>
+#include <atomic>
+#include <condition_variable>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 
 #include "backend/local_db_hostd_backend.h"
 #include "naim/state/sqlite_store.h"
@@ -213,6 +217,21 @@ void HostdAssignmentService::ApplyNextAssignment(
       onboarding_key_file,
       node_name,
       storage_root);
+  std::atomic<int> active_assignment{0};
+  std::jthread lease_renewal([&](std::stop_token stop) {
+    std::condition_variable_any wake;
+    std::mutex mutex;
+    std::unique_lock lock(mutex);
+    while (!stop.stop_requested()) {
+      wake.wait_for(lock, stop, std::chrono::seconds(10), [] { return false; });
+      if (stop.stop_requested()) break;
+      RunBestEffort("training lease renewal", [&] {
+        if (const int id = active_assignment.load(); id > 0)
+          backend->UpdateHostAssignmentProgress(id, nlohmann::json{{"lease_only", true}});
+        support_.RenewModelTrainingJobLeases(node_name, backend.get());
+      });
+    }
+  });
   support_.ReconcileModelTrainingJobs(node_name, backend.get());
   std::size_t drain_count = 0;
   while (drain_count < RuntimeProxyDrainLimit()) {
@@ -224,6 +243,7 @@ void HostdAssignmentService::ApplyNextAssignment(
       break;
     }
 
+    active_assignment.store(assignment->id);
     ApplyClaimedAssignment(
         backend,
         *assignment,
@@ -236,6 +256,7 @@ void HostdAssignmentService::ApplyNextAssignment(
         runtime_root,
         state_root,
         compose_mode);
+    active_assignment.store(0);
     ++drain_count;
     if (!ShouldDrainAfterAssignment(*assignment)) {
       break;

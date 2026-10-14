@@ -170,7 +170,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
   async function inspectOnNode() {
     const request = datasetMode === "storage" && datasetVersion ? { ...setup,
       node_name: datasetVersion.dataset_artifact.storage_node_name,
-      dataset_source: `${datasetVersion.dataset_path}/train.jsonl`,
+      dataset_source: `${datasetVersion.dataset_path}/${punctuation ? "punctuation" : setup.method === "ctc_evaluate" ? "test" : "train"}.jsonl`,
       training_config: { dataset_root: datasetVersion.dataset_path } } : setup;
     const result = await fetchJson(path("datasets/inspect"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
     if (!result.inspection_assignment_id) { setInspection(result.inspection); return; }
@@ -378,7 +378,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
         </section>}
         {details.result?.storage_publication && <p className="list-detail" role="status">Output storage: {details.result.storage_publication.node_name} · {details.result.storage_publication.status}</p>}
         {metrics.some((item) => Number.isFinite(item.cached_audio_hours)) && <Chart title="Cached audio hours" data={metrics} metric="cached_audio_hours" />}
-        <Chart title="Training loss" data={metrics} metric="loss" />
+        {!["dataset_prepare", "ctc_cache", "ctc_evaluate"].includes(details.method) && <Chart title="Training loss" data={metrics} metric="loss" />}
         {Array.from(new Set(metrics.flatMap((item) => Object.keys(item).filter((key) => /^eval.*_(wer|cer)$/.test(key)))))
           .map((metric) => <Chart key={metric} title={metric.replaceAll("_", " ")} data={metrics} metric={metric} />)}
         <details><summary>Result and checkpoints</summary><pre>{JSON.stringify(details.result || { status: "No result yet", output_root: details.output_root }, null, 2)}</pre></details>

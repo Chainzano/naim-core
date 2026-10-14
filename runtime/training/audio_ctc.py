@@ -84,6 +84,12 @@ def load_encoder(base, dtype=torch.bfloat16):
     return encoder
 
 
+def encoder_source_config_sha256(base):
+    base = Path(base)
+    path = base / "audio_encoder" / "config.json" if (base / "audio_encoder" / "config.json").exists() else base / "config.json"
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 class Vocabulary:
     def __init__(self, root, decoder):
         self.root, self.decoder = Path(root), decoder
@@ -234,7 +240,7 @@ class CTCReader(nn.Module):
             logits = torch.cat((self.blank(hidden), scores * self.log_scale.exp().clamp(max=100)), -1)
         logits = logits.masked_fill(~mask[..., None], -10000)
         lengths = mask.sum(-1).long()
-        result = {"logits": logits}
+        result = {"logits": logits, "frame_lengths": lengths}
         if labels is not None:
             mask = labels >= 0
             target_lengths = mask.sum(-1)
@@ -296,6 +302,17 @@ def train(job, progress=None):
     if validation_source and not validation_path.is_file():
         raise ValueError("validation manifest was not found")
     validation = load_manifest(validation_path, config.get("dataset_root")) if validation_path.exists() else []
+    periodic_rows = validation
+    maximum = int(config.get("periodic_validation_max_rows", 0))
+    if maximum and len(validation) > maximum:
+        groups = {}
+        for row in validation:
+            groups.setdefault((row["language"], row.get("subset", "")), []).append(row)
+        periodic_rows = []
+        for key in sorted(groups):
+            group = groups[key]
+            count = min(len(group), max(1, maximum // len(groups)))
+            periodic_rows.extend(group[index] for index in np.linspace(0, len(group) - 1, count, dtype=int))
     if {row["audio_path"] for row in rows} & {row["audio_path"] for row in validation}:
         raise ValueError("training and validation audio overlap")
     resume = config.get("resume_from_checkpoint")
@@ -326,7 +343,7 @@ def train(job, progress=None):
             raise ValueError("initial CTC reader does not match the training configuration")
     extractor = AutoFeatureExtractor.from_pretrained(base)
 
-    evaluation_references = [row["text"] for row in validation]
+    evaluation_references = [row["text"] for row in periodic_rows]
 
     def metrics(prediction):
         hypotheses = [normalize(vocabulary.decode(ids)) for ids in prediction.predictions]
@@ -348,6 +365,8 @@ def train(job, progress=None):
         eval_strategy="steps" if validation else "no", eval_steps=int(config.get("save_steps", 100)),
         load_best_model_at_end=bool(validation), metric_for_best_model="wer", greater_is_better=False,
         warmup_ratio=float(config.get("warmup_ratio", 0.03)), weight_decay=float(config.get("weight_decay", 0.01)),
+        warmup_steps=int(config.get("warmup_steps", 0)),
+        lr_scheduler_type=config.get("lr_scheduler_type", "linear"), lr_scheduler_kwargs=config.get("lr_scheduler_kwargs", {}),
         report_to=[], remove_unused_columns=False, ddp_find_unused_parameters=False,
         seed=int(config.get("seed", 42)))
     train_dataset = SpeechDataset(rows, vocabulary)
@@ -355,16 +374,18 @@ def train(job, progress=None):
     if config.get("feature_cache_path"):
         from speech_cache import CachedSpeechDataset, cached_collator
         train_dataset = CachedSpeechDataset(config["feature_cache_path"], rows, vocabulary)
-        if train_dataset.encoder_sha256 != frozen_parameter_hash(model.encoder) or train_dataset.layer != config.get("audio_feature_layer", "projected"):
+        if (train_dataset.encoder_sha256 != frozen_parameter_hash(model.encoder)
+                or train_dataset.base_config_sha256 != encoder_source_config_sha256(base)
+                or train_dataset.layer != config.get("audio_feature_layer", "projected")):
             raise ValueError("cached features do not match the selected encoder and audio layer")
         data_collator = cached_collator
         evaluations = {language: CachedSpeechDataset(config["feature_cache_path"],
                        [row for row in validation if row.get("language") == language], vocabulary)
                        for language in evaluations}
     if config.get("feature_cache_path"):
-        periodic_validation = CachedSpeechDataset(config["feature_cache_path"], validation, vocabulary) if validation else None
+        periodic_validation = CachedSpeechDataset(config["feature_cache_path"], periodic_rows, vocabulary) if periodic_rows else None
     else:
-        periodic_validation = SpeechDataset(validation, vocabulary) if validation else None
+        periodic_validation = SpeechDataset(periodic_rows, vocabulary) if periodic_rows else None
     trainer = Trainer(model=model, args=arguments, train_dataset=train_dataset,
                       eval_dataset=periodic_validation, data_collator=data_collator,
                       compute_metrics=metrics,
@@ -394,6 +415,19 @@ def train(job, progress=None):
         exported_encoder = model.encoder.merge_and_unload() if job["method"] == "ctc_lora" else model.encoder
         exported_encoder.save_pretrained(artifact / "audio_encoder")
         extractor.save_pretrained(artifact)
+        provenance = artifact / "provenance"
+        provenance.mkdir(exist_ok=True)
+        data_root = Path(config.get("dataset_root", Path(job["dataset_source"]).parent))
+        for name in ["sources.json", "quality.json"]:
+            if (data_root / name).is_file():
+                shutil.copyfile(data_root / name, provenance / name)
+        if (data_root / "licenses").is_dir():
+            shutil.copytree(data_root / "licenses", artifact / "licenses", dirs_exist_ok=True)
+        atomic_json(provenance / "training.json", {"job_id": job["job_id"], "assignment_id": job.get("assignment_id"),
+            "encoder_sha256": frozen_after, "base_model_revision": config.get("base_model_revision"),
+            "runtime_image": os.environ.get("NAIM_TRAINING_RUNTIME_IMAGE"),
+            "dataset_version": config.get("dataset_version"), "training_rows": len(rows),
+            "training_hours": sum(row["duration_seconds"] for row in rows) / 3600})
         atomic_json(artifact / "asr-config.json", {"decoder": vocabulary.decoder, "method": job["method"],
                     "base_model_path": str(base), "reader_hidden_size": config.get("reader_hidden_size", 512),
                     **{key: config[key] for key in ["audio_feature_layer", "reader_layers", "reader_attention_heads",
@@ -404,6 +438,7 @@ def train(job, progress=None):
                         artifact_path=str(artifact), step=trainer.state.global_step, evaluation=evaluation,
                         frozen_parameters_unchanged=True, frozen_parameter_sha256=frozen_after,
                         encoder_training_mode="lora" if job["method"] == "ctc_lora" else "frozen",
-                        trainable_parameters=trainable_count)
+                        trainable_parameters=trainable_count, periodic_validation_rows=len(periodic_rows),
+                        full_validation_rows=len(validation), best_validation_wer=trainer.state.best_metric)
     if torch.distributed.is_initialized():
         torch.distributed.destroy_process_group()

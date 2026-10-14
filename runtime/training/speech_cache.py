@@ -26,12 +26,15 @@ class CachedSpeechDataset(torch.utils.data.Dataset):
         report = json.loads((self.root / "feature-cache.json").read_text())
         cache_key = (str(self.root.resolve()), digest(self.root / "feature-cache.json"))
         if cache_key not in _verified_caches:
-            for shard in report.get("shards", []):
+            if not report["files"]:
+                raise ValueError("feature cache has no file checksums")
+            for shard in report["files"]:
                 path = (self.root / shard["path"]).resolve()
                 if not path.is_relative_to(self.root.resolve()) or digest(path) != shard["sha256"]:
                     raise ValueError("cached feature shard checksum mismatch")
             _verified_caches.add(cache_key)
         self.encoder_sha256 = report["encoder_sha256"]
+        self.base_config_sha256 = report["base_config_sha256"]
         self.layer = report["audio_feature_layer"]
         entries = [entry for path in sorted(self.root.glob("index-rank-*.json"))
                    for entry in json.loads(path.read_text())]
@@ -65,7 +68,7 @@ def cached_collator(rows):
 
 def build(job, progress):
     from transformers import AutoFeatureExtractor
-    from audio_ctc import audio_features, build_vocabulary, load_encoder, load_manifest, read_audio
+    from audio_ctc import audio_features, build_vocabulary, encoder_source_config_sha256, load_encoder, load_manifest, read_audio
     from speech_frontend import GpuAudioFrontend
     if not torch.cuda.is_available():
         raise ValueError("speech feature extraction requires CUDA; CPU fallback is disabled")
@@ -90,6 +93,7 @@ def build(job, progress):
     extractor.save_pretrained(root / "vocabulary") if rank == 0 else None
     pre_projection = config.get("audio_feature_layer") == "last_audio_layer"
     metadata = {"encoder_sha256": encoder_sha, "audio_feature_layer": config.get("audio_feature_layer", "projected"),
+                "base_config_sha256": encoder_source_config_sha256(job["base_model_path"]),
                 "world_size": world, "training_manifest_sha256": digest(job["dataset_source"]),
                 "validation_manifest_sha256": digest(config["validation_source"]),
                 "vocabulary_sha256": digest(root / "vocabulary" / vocabulary_file),
@@ -143,8 +147,12 @@ def build(job, progress):
                               max_absolute_error=(features["input_features"].cpu() - reference["input_features"]).abs().max().item())
             hidden, mask = audio_features(encoder, features["input_features"],
                                          features["input_features_mask"], pre_projection)
+            if not torch.isfinite(hidden).all():
+                raise ValueError("audio encoder produced non-finite features")
             for index, row in enumerate(batch):
                 count = int(mask[index].sum())
+                if not count:
+                    raise ValueError("audio recording has no usable feature frames")
                 value = hidden[index, :count].to(device="cpu", dtype=torch.bfloat16)
                 pending.append({"id": identity(row), "offset": frame_offset, "frames": count,
                                 "duration_seconds": row["duration_seconds"]})
@@ -166,12 +174,15 @@ def build(job, progress):
             raise ValueError("the time budget expired before the development features were ready")
         write_rows(root / "cached-train.jsonl", cached_rows)
         write_rows(root / "cached-validation.jsonl", validation)
-        report = {"encoder_sha256": encoder_sha, "audio_feature_layer": config.get("audio_feature_layer", "projected"),
+        retained = [*root.glob("features-*.safetensors"), *root.glob("index-rank-*.json"),
+                    root / "cache-source.json", root / "cached-train.jsonl", root / "cached-validation.jsonl",
+                    *(path for path in (root / "vocabulary").rglob("*") if path.is_file())]
+        report = {**metadata,
                   "recordings": len(all_entries), "expected_recordings": len(rows) + len(validation),
                   "complete": len(all_entries) == len(rows) + len(validation),
                   "cached_audio_hours": sum(e["duration_seconds"] for e in all_entries) / 3600,
                   "training_audio_hours": sum(row["duration_seconds"] for row in cached_rows) / 3600,
-                  "shards": [{"path": path.name, "sha256": digest(path)} for path in sorted(root.glob("features-*.safetensors"))]}
+                  "files": [{"path": str(path.relative_to(root)), "sha256": digest(path)} for path in sorted(retained)]}
         atomic_json(root / "feature-cache.json", report)
         progress.report("stopped" if progress.stop_reason else "completed", artifact_type="speech_features", **report)
     if world > 1:

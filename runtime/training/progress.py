@@ -48,7 +48,8 @@ class Progress:
                 ledger.seek(0)
                 spent = sum(json.loads(line)["gpu_seconds"] for line in ledger if line.strip())
             current = (time.monotonic() - self.started) * len(self.config.get("gpu_ids", []))
-            if spent + current >= float(self.config["gpu_budget_hours"]) * 3600:
+            shutdown_margin = float(self.config.get("gpu_budget_shutdown_seconds", 0))
+            if spent + current >= float(self.config["gpu_budget_hours"]) * 3600 - shutdown_margin:
                 self.stop_reason = "gpu_budget"
         control_path = self.root / "control.json"
         if control_path.exists():
@@ -68,8 +69,6 @@ class Progress:
                 "gpu_count": 0 if self.config.get("dry_run") else len(self.config.get("gpu_ids", [])),
                 "checkpoints": [{"path": str(path), "resumable": (path / "trainer_state.json").exists() and (path / "optimizer.pt").exists()}
                                 for path in sorted(self.root.glob("checkpoint-*")) if path.is_dir()], **values}
-            atomic_json(self.root / "training-report.json", report)
-            atomic_json(self.root / "reports" / f"assignment-{self.attempt}.json", report)
             budget_path = self.config.get("gpu_budget_path")
             if budget_path and status in {"completed", "stopped", "failed"}:
                 import fcntl
@@ -80,8 +79,13 @@ class Progress:
                     rows = [json.loads(line) for line in ledger if line.strip()]
                     if not any(row["job_id"] == self.job["job_id"] and row["assignment_id"] == self.attempt for row in rows):
                         ledger.seek(0, 2)
-                        ledger.write(json.dumps({"job_id": self.job["job_id"], "assignment_id": self.attempt,
-                            "gpu_seconds": report["elapsed_seconds"] * report["gpu_count"]}) + "\n")
+                        entry = {"job_id": self.job["job_id"], "assignment_id": self.attempt,
+                                 "gpu_seconds": report["elapsed_seconds"] * report["gpu_count"]}
+                        ledger.write(json.dumps(entry) + "\n")
+                        rows.append(entry)
+                    report["gpu_budget_used_hours"] = sum(row["gpu_seconds"] for row in rows) / 3600
+            atomic_json(self.root / "training-report.json", report)
+            atomic_json(self.root / "reports" / f"assignment-{self.attempt}.json", report)
 
 
 def frozen_parameter_hash(module):

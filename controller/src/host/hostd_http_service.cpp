@@ -1852,6 +1852,12 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
     const std::string status_message =
         body.value("status_message", std::string{});
     if (action == "progress") {
+      if (body.value("lease_only", false)) {
+        const bool updated = context.store().RenewHostAssignmentLease(assignment_id);
+        return context.EncryptedResponse(&host,
+            "assignments/" + std::to_string(assignment_id) + "/progress",
+            json{{"service", "naim-controller"}, {"updated", updated}, {"assignment_id", assignment_id}});
+      }
       const bool already_completed_training = assignment->status == naim::HostAssignmentStatus::Applied &&
           (assignment->assignment_type == "model-training-run" || assignment->assignment_type == "model-training-inspect");
       const bool updated = already_completed_training ||

@@ -844,6 +844,7 @@ public:
   ClaimNextHostAssignment(const std::string &node_name);
   bool UpdateHostAssignmentProgress(int assignment_id,
                                     const std::string &progress_json);
+  bool RenewHostAssignmentLease(int assignment_id);
   bool TransitionClaimedHostAssignment(int assignment_id,
                                        HostAssignmentStatus status,
                                        const std::string &status_message = "");
