@@ -372,6 +372,7 @@ def train(job, progress=None):
         warmup_steps=int(config.get("warmup_steps", 0)),
         lr_scheduler_type=config.get("lr_scheduler_type", "linear"), lr_scheduler_kwargs=config.get("lr_scheduler_kwargs", {}),
         report_to=[], remove_unused_columns=False, ddp_find_unused_parameters=False,
+        ddp_broadcast_buffers=False,
         seed=int(config.get("seed", 42)))
     train_dataset = SpeechDataset(rows, vocabulary)
     data_collator = collator(extractor)
