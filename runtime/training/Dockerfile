@@ -4,7 +4,7 @@ FROM ${TRAINING_DEPS_IMAGE}
 
 COPY runtime/training /runtime/training
 
-RUN python3 -m pip install --break-system-packages --no-cache-dir -r /runtime/training/requirements-speech.txt
+RUN python3 -m pip install --break-system-packages --no-cache-dir -r /runtime/training/requirements-speech.txt bitsandbytes==0.50.2
 
 WORKDIR /runtime
 ENTRYPOINT ["/usr/bin/tini", "--"]

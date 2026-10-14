@@ -46,12 +46,10 @@ void AppendTrainingProgressIfPossible(
   if (job.progress_store_path.empty()) {
     return;
   }
-  try {
-    naim::controller::TrainingProgressStore store(job.progress_store_path);
-    store.Open();
-    store.Append(kind, payload);
-  } catch (...) {
-  }
+  naim::controller::TrainingProgressStore store(job.progress_store_path);
+  store.Open();
+  store.Append(kind, payload);
+
 }
 
 void UpdateTrainingJobFromAssignmentProgress(

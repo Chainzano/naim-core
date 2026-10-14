@@ -126,7 +126,8 @@ def run_dry_job(job: dict) -> None:
             metrics_path,
             {
                 "step": step,
-                "loss": round(1.0 / step, 4),
+                "simulated": True,
+                "attempt": job.get("assignment_id", 0),
                 "progress_percent": step * 30,
                 "ts": int(time.time()),
             },
@@ -135,7 +136,7 @@ def run_dry_job(job: dict) -> None:
             logs_path,
             {
                 "level": "info",
-                "message": f"dry-run training step {step}/3",
+                "message": f"launch validation step {step}/3",
                 "ts": int(time.time()),
             },
         )
