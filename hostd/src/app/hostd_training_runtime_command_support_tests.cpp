@@ -187,7 +187,6 @@ int hostd_training_runtime_command_support_tests() {
         {"node_name", "storage"}, {"relative_root", "training"}};
     const int publication = enqueue("training:publication-failure");
     const auto archive = output_root / ("publication-" + std::to_string(publication) + ".tar");
-    { std::ofstream saved(archive); saved << "retained archive"; }
     json retained = completed;
     retained["assignment_id"] = publication;
     { std::ofstream saved(output_root / "reports" /
@@ -196,7 +195,8 @@ int hostd_training_runtime_command_support_tests() {
     std::ifstream failed_output(output_root / "training-report.json");
     json failed_publication;
     failed_output >> failed_publication;
-    Expect(failed_publication.at("status") == "failed" && fs::exists(archive),
+    Expect(failed_publication.at("status") == "failed" && fs::exists(archive) &&
+               !fs::exists(archive.string() + ".partial"),
            "publication failure must keep the compute output and transfer archive");
     Expect(failed_publication.at("storage_publication").at("error").get<std::string>().find(
                "upload ticket unavailable") != std::string::npos,

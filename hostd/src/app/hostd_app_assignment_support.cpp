@@ -560,9 +560,11 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
     const std::string relative = publication.at("relative_root").get<std::string>() + "/" +
         job_id + "/assignment-" + std::to_string(assignment_id) + ".tar";
     if (!std::filesystem::exists(archive)) {
+      const auto partial = archive.string() + ".partial";
       const auto command = "tar --exclude='publication-*.tar' --exclude='*.partial' -cf " +
-          command_support_.ShellQuote(archive.string()) + " -C " + command_support_.ShellQuote(output.string()) + " .";
+          command_support_.ShellQuote(partial) + " -C " + command_support_.ShellQuote(output.string()) + " .";
       success = command_support_.RunCommandOk(command);
+      if (success) std::filesystem::rename(partial, archive);
       if (!success) error = "training output archive could not be created";
     }
     if (success) success = bootstrap_model_support_.UploadStorageArtifact(
