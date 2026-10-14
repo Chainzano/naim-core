@@ -6,3 +6,4 @@ jiwer
 fastapi
 uvicorn
 python-multipart
+wordfreq==3.1.1

@@ -1,0 +1,232 @@
+"""Prepare a versioned speech dataset on its storage node before GPU allocation."""
+import concurrent.futures
+import hashlib
+import json
+import os
+import shutil
+import tarfile
+import time
+import urllib.request
+from collections import Counter
+from pathlib import Path
+
+from progress import atomic_json
+from speech_text import normalize
+
+
+def digest(path, algorithm="sha256"):
+    value = hashlib.new(algorithm)
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+            value.update(block)
+    return value.hexdigest()
+
+
+def download(url, target, expected_md5, stop=lambda: False):
+    """Resume an archive, then check the publisher's digest before extraction."""
+    target = Path(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.is_file() and digest(target, "md5") == expected_md5:
+        return
+    partial = target.with_suffix(target.suffix + ".part")
+    for attempt in range(5):
+        if stop():
+            raise InterruptedError("dataset preparation stopped")
+        offset = partial.stat().st_size if partial.exists() else 0
+        headers = {"User-Agent": "NAIM-Training/1", **({"Range": f"bytes={offset}-"} if offset else {})}
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120) as response:
+                append = offset > 0 and response.status == 206
+                with partial.open("ab" if append else "wb") as stream:
+                    while block := response.read(8 * 1024 * 1024):
+                        if stop():
+                            raise InterruptedError("dataset preparation stopped")
+                        stream.write(block)
+            if digest(partial, "md5") != expected_md5:
+                partial.unlink()
+                raise ValueError(f"archive checksum mismatch: {target.name}")
+            partial.replace(target)
+            return
+        except InterruptedError:
+            raise
+        except Exception:
+            if attempt == 4:
+                raise
+            time.sleep(min(2 ** attempt, 16))
+
+
+def extract(archive, destination, text_only=False):
+    """Use a staging root; reject traversal, links and special files."""
+    destination = Path(destination)
+    marker = destination / ".extracted.json"
+    archive_sha = digest(archive)
+    if marker.exists() and json.loads(marker.read_text())["archive_sha256"] == archive_sha:
+        return
+    staging = destination.with_name(destination.name + ".partial")
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+    with tarfile.open(archive, "r:gz") as source:
+        for member in source:
+            path = Path(member.name)
+            if path.is_absolute() or ".." in path.parts or not (member.isfile() or member.isdir()):
+                raise ValueError(f"unsafe archive entry: {member.name}")
+            if text_only and not member.name.endswith(".txt"):
+                continue
+            target = staging / path
+            if member.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with source.extractfile(member) as reader, target.open("wb") as writer:
+                    shutil.copyfileobj(reader, writer)
+    atomic_json(staging / ".extracted.json", {"archive_sha256": archive_sha})
+    if destination.exists():
+        raise ValueError("an incomplete extraction exists outside staging; use a new dataset version")
+    staging.replace(destination)
+
+
+def write_rows(path, rows):
+    path = Path(path)
+    temporary = path.with_suffix(".jsonl.partial")
+    with temporary.open("w", encoding="utf-8") as stream:
+        for row in rows:
+            stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+    temporary.replace(path)
+
+
+def scan_librispeech(root, subset):
+    import soundfile as sf
+    rows, rejected = [], []
+    for transcript in sorted((root / "sources" / subset).rglob("*.trans.txt")):
+        for line in transcript.read_text(encoding="utf-8").splitlines():
+            identity, original = line.split(" ", 1)
+            audio = transcript.parent / (identity + ".flac")
+            try:
+                info = sf.info(audio)
+                # Decode the entire file. A valid header alone does not prove a valid recording.
+                pcm, rate = sf.read(audio, dtype="int16", always_2d=True)
+                if rate != 16000 or pcm.shape[1] != 1 or not len(pcm) or not normalize(original):
+                    raise ValueError("expected nonempty 16 kHz mono speech and transcript")
+                rows.append({"audio_path": str(audio.relative_to(root)), "text": normalize(original),
+                             "text_original": original, "language": "en", "source": "librispeech",
+                             "subset": subset, "source_id": identity, "speaker_id": "ls:" + identity.split("-")[0],
+                             "duration_seconds": info.duration, "sample_rate": rate,
+                             "sha256": digest(audio), "pcm_sha256": hashlib.sha256(pcm.tobytes()).hexdigest()})
+            except Exception as error:
+                rejected.append({"source_id": identity, "reason": str(error)})
+    if not rows:
+        raise ValueError(f"no valid recordings in {subset}")
+    return rows, rejected
+
+
+def check_splits(splits):
+    audio_owners, speaker_owners, text_owners = {}, {}, {}
+    duplicate_texts = Counter()
+    for split, rows in splits.items():
+        for row in rows:
+            for key, owners in [("pcm_sha256", audio_owners), ("speaker_id", speaker_owners)]:
+                value = row.get(key)
+                if value and value in owners and owners[value] != split:
+                    raise ValueError(f"{key} overlap between {owners[value]} and {split}")
+                if value:
+                    owners[value] = split
+            text = normalize(row["text"])
+            if text in text_owners and text_owners[text] != split:
+                duplicate_texts[f"{text_owners[text]}/{split}"] += 1
+            text_owners.setdefault(text, split)
+    return dict(duplicate_texts)
+
+
+def prepare(job, progress):
+    config = job["training_config"]
+    root = Path(job["output_root"]).resolve()
+    recipe = config["dataset_recipe"]
+    root.mkdir(parents=True, exist_ok=True)
+    if (root / "dataset-version.json").exists():
+        raise ValueError("published dataset versions are immutable; choose a new output directory")
+    if shutil.disk_usage(root).free < int(config.get("min_free_disk_bytes", 200 * 1024 ** 3)):
+        raise ValueError("insufficient storage capacity for speech preparation")
+    progress.emit("events", phase="downloading", message="Downloading speech archives on the storage node")
+    entries = recipe["archives"]
+    def acquire(entry):
+        path = root / "archives" / (entry["name"] + ".tar.gz")
+        download(entry["url"], path, entry["md5"], progress.should_stop)
+        progress.emit("events", phase="extracting", archive=entry["name"], bytes=path.stat().st_size)
+        extract(path, root / "sources" / entry["name"], entry.get("text_only", False))
+        return {**entry, "sha256": digest(path), "size_bytes": path.stat().st_size}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=int(config.get("download_workers", 3))) as pool:
+        sources = list(pool.map(acquire, entries))
+    progress.emit("events", phase="validating", message="Checking decoded audio and split boundaries")
+    splits = {"train": [], "validation": [], "test": []}
+    rejects = []
+    for entry in entries:
+        if entry.get("text_only"):
+            continue
+        rows, rejected = scan_librispeech(root, entry["name"])
+        splits[entry["split"]].extend(rows)
+        rejects.extend(rejected)
+    text_overlap = check_splits(splits)
+    # Preserve official test sets. Remove repeated evaluation transcripts from train only.
+    evaluation_text = {normalize(row["text"]) for split in ["validation", "test"] for row in splits[split]}
+    before = len(splits["train"])
+    splits["train"] = [row for row in splits["train"] if normalize(row["text"]) not in evaluation_text]
+    for split, rows in splits.items():
+        write_rows(root / (split + ".jsonl"), rows)
+    for subset in ["train-clean-100", "train-clean-360", "train-other-500"]:
+        write_rows(root / (subset + ".jsonl"), [row for row in splits["train"] if row["subset"] == subset])
+    words = build_words(splits["train"], int(recipe.get("word_vocab_size", 229457)))
+    atomic_json(root / "words.json", words)
+    vocabulary = set(words)
+    summary = {}
+    for split, rows in splits.items():
+        tokens = Counter(word for row in rows for word in normalize(row["text"]).split())
+        summary[split] = {"rows": len(rows), "hours": sum(row["duration_seconds"] for row in rows) / 3600,
+                          "speakers": len({row["speaker_id"] for row in rows}),
+                          "oov_rate": sum(count for word, count in tokens.items() if word not in vocabulary) / max(1, tokens.total())}
+    punct = []
+    for original in sorted((root / "sources").rglob("*.original.txt")):
+        text = original.read_text(encoding="utf-8").strip()
+        if not text or normalize(text) in evaluation_text:
+            continue
+        # LibriTTS train-clean-100 uses the same train speakers as LibriSpeech.
+        punct.append({"text_original": text, "text": normalize(text), "language": "en",
+                      "source_id": original.stem, "speaker_id": original.parent.parent.name})
+    write_rows(root / "punctuation.jsonl", punct)
+    quality = {"valid": not rejects, "splits": summary, "rejected": rejects,
+               "cross_split_text_matches": text_overlap, "training_text_duplicates_removed": before - len(splits["train"]),
+               "word_count": len(words), "punctuation_rows": len(punct)}
+    atomic_json(root / "quality.json", quality)
+    atomic_json(root / "sources.json", {"archives": sources, "word_list": {"library": "wordfreq==3.1.1",
+                "data_license": "CC-BY-SA-4.0", "attribution": "Robyn Speer and wordfreq data contributors",
+                "source": "https://github.com/rspeer/wordfreq", "training_words_included": True}})
+    if rejects:
+        raise ValueError("audio validation failed; inspect quality.json before publishing")
+    files = []
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        if not path.is_file() or relative.parts[0] in {"archives", "reports"} or path.name.startswith(("training-", "control")) or path.name in {"logs.jsonl", "metrics.jsonl", "events.jsonl"}:
+            continue
+        files.append({"path": str(relative), "size_bytes": path.stat().st_size, "sha256": digest(path)})
+    manifest = {"format": "naim-speech-dataset-v1", "storage_node_name": job["node_name"],
+                "version": recipe["version"], "files": files, "quality": quality}
+    atomic_json(root / "dataset-version.json", manifest)
+    progress.report("completed", artifact_type="speech_dataset", dataset_path=str(root),
+                    dataset_manifest_sha256=digest(root / "dataset-version.json"), inspection=quality)
+
+
+def build_words(rows, size):
+    from wordfreq import iter_wordlist
+    training = Counter(word for row in rows for word in normalize(row["text"]).split())
+    words = ["<unk>"] + [word for word, _ in training.most_common()]
+    seen = set(words)
+    for candidate in iter_wordlist("en", wordlist="large"):
+        word = normalize(candidate)
+        if word and " " not in word and word not in seen:
+            words.append(word)
+            seen.add(word)
+        if len(words) >= size:
+            break
+    if len(words) < size:
+        raise ValueError("the selected independent vocabulary is too small")
+    return words

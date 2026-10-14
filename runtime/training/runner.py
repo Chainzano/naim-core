@@ -279,6 +279,9 @@ def main() -> int:
         if job.get("training_config", {}).get("inspection_only"):
             from inspection import inspect_job
             inspect_job(job, progress)
+        elif job.get("runner_profile") == "speech-data" and not is_dry_run(job):
+            from speech_dataset import prepare
+            prepare(job, progress)
         elif is_dry_run(job):
             run_dry_job(job)
             progress.report("completed", artifact_type="dry_run")

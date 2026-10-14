@@ -61,7 +61,7 @@ void HostdTrainingRuntimeCommandSupport::ValidatePayload(const nlohmann::json& p
       payload.value("training_config", nlohmann::json::object());
   const auto devices = config.value("gpu_ids", nlohmann::json::array());
   if (!devices.is_array() ||
-      (!config.value("dry_run", false) && devices.empty())) {
+      (!config.value("dry_run", false) && payload.value("method", "") != "dataset_prepare" && devices.empty())) {
     throw std::runtime_error(
         "real training requires explicit training_config.gpu_ids");
   }

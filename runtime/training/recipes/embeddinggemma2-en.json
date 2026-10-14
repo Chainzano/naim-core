@@ -1,0 +1,14 @@
+{
+  "version": "embeddinggemma2-en-20261014-v1",
+  "word_vocab_size": 229457,
+  "archives": [
+    {"name":"train-clean-100","split":"train","url":"https://www.openslr.org/resources/12/train-clean-100.tar.gz","md5":"2a93770f6d5c6c964bc36631d331a522","license":"CC-BY-4.0","source":"https://www.openslr.org/12/"},
+    {"name":"train-clean-360","split":"train","url":"https://www.openslr.org/resources/12/train-clean-360.tar.gz","md5":"c0e676e450a7ff2f54aeade5171606fa","license":"CC-BY-4.0","source":"https://www.openslr.org/12/"},
+    {"name":"train-other-500","split":"train","url":"https://www.openslr.org/resources/12/train-other-500.tar.gz","md5":"d1a0fd59409feb2c614ce4d30c387708","license":"CC-BY-4.0","source":"https://www.openslr.org/12/"},
+    {"name":"dev-clean","split":"validation","url":"https://www.openslr.org/resources/12/dev-clean.tar.gz","md5":"42e2234ba48799c1f50f24a7926300a1","license":"CC-BY-4.0","source":"https://www.openslr.org/12/"},
+    {"name":"dev-other","split":"validation","url":"https://www.openslr.org/resources/12/dev-other.tar.gz","md5":"c8d0bcc9cca99d4f8b62fcc847357931","license":"CC-BY-4.0","source":"https://www.openslr.org/12/"},
+    {"name":"test-clean","split":"test","url":"https://www.openslr.org/resources/12/test-clean.tar.gz","md5":"32fa31d27d2e1cad72775fee3f4849a9","license":"CC-BY-4.0","source":"https://www.openslr.org/12/"},
+    {"name":"test-other","split":"test","url":"https://www.openslr.org/resources/12/test-other.tar.gz","md5":"fb5a50374b501bb3bac4815ee91d3135","license":"CC-BY-4.0","source":"https://www.openslr.org/12/"},
+    {"name":"libritts-train-clean-100","text_only":true,"url":"https://www.openslr.org/resources/60/train-clean-100.tar.gz","md5":"4a8c202b78fe1bc0c47916a98f3a2ea8","license":"CC-BY-4.0","source":"https://www.openslr.org/60/"}
+  ]
+}

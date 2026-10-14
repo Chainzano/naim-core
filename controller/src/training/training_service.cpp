@@ -47,14 +47,15 @@ std::string GenerateTrainingJobId() {
 
 bool IsAllowedMethod(const std::string& method) {
   return method == "sft_lora" || method == "sft_qlora" ||
-         method == "ctc_head" || method == "ctc_lora";
+         method == "ctc_head" || method == "ctc_lora" || method == "dataset_prepare";
 }
 
 bool IsRunnerMethodPair(const std::string &profile, const std::string &method) {
   return (profile == "hf-trl-sft" &&
           (method == "sft_lora" || method == "sft_qlora")) ||
          (profile == "hf-audio-ctc" &&
-          (method == "ctc_head" || method == "ctc_lora"));
+          (method == "ctc_head" || method == "ctc_lora")) ||
+         (profile == "speech-data" && method == "dataset_prepare");
 }
 
 json TrainingAssignmentPayload(const ModelTrainingJobRecord &job) {
@@ -1285,7 +1286,7 @@ HttpResponse TrainingService::CreateJob(
     }
 
     const auto configuration = json::parse(job.training_config_json);
-    if (!configuration.value("dry_run", false) && !job.node_name.empty() &&
+    if (job.method != "dataset_prepare" && !configuration.value("dry_run", false) && !job.node_name.empty() &&
         (!configuration.contains("gpu_ids") ||
          !configuration.at("gpu_ids").is_array() ||
          configuration.at("gpu_ids").empty())) {
