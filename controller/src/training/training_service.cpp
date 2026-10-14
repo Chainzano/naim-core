@@ -47,15 +47,17 @@ std::string GenerateTrainingJobId() {
 
 bool IsAllowedMethod(const std::string& method) {
   return method == "sft_lora" || method == "sft_qlora" ||
-         method == "ctc_head" || method == "ctc_lora" || method == "ctc_cache" || method == "dataset_prepare";
+         method == "ctc_head" || method == "ctc_lora" || method == "ctc_cache" ||
+         method == "ctc_evaluate" || method == "punctuation_head" || method == "dataset_prepare";
 }
 
 bool IsRunnerMethodPair(const std::string &profile, const std::string &method) {
   return (profile == "hf-trl-sft" &&
           (method == "sft_lora" || method == "sft_qlora")) ||
          (profile == "hf-audio-ctc" &&
-          (method == "ctc_head" || method == "ctc_lora" || method == "ctc_cache")) ||
-         (profile == "speech-data" && method == "dataset_prepare");
+          (method == "ctc_head" || method == "ctc_lora" || method == "ctc_cache" || method == "ctc_evaluate")) ||
+         (profile == "speech-data" && method == "dataset_prepare") ||
+         (profile == "hf-audio-punct" && method == "punctuation_head");
 }
 
 json TrainingAssignmentPayload(const ModelTrainingJobRecord &job) {
@@ -1140,6 +1142,16 @@ json TrainingService::BuildJobPayload(const ModelTrainingJobRecord& job) const {
 
 HttpResponse TrainingService::ListPresets() const {
   auto presets = BuildTrainingPresets();
+  presets.push_back(json{{"id", "embeddinggemma2_contextual_reader"},
+      {"label", "EmbeddingGemma 2: contextual word reader"},
+      {"description", "Train a contextual reader on frozen pre-projection audio features."},
+      {"method", "ctc_head"}, {"runner_profile", "hf-audio-ctc"}, {"dataset_format", "speech_jsonl"},
+      {"training_config", json{{"decoder", "word_embeddings"}, {"audio_feature_layer", "last_audio_layer"},
+          {"reader_layers", 12}, {"reader_hidden_size", 768}, {"reader_attention_heads", 12},
+          {"reader_intermediate_size", 3072}, {"reader_position_kernel", 15},
+          {"learning_rate", 0.0003}, {"warmup_ratio", 0.03}, {"save_steps", 500},
+          {"logging_steps", 20}, {"per_device_train_batch_size", 2}, {"gradient_accumulation_steps", 4},
+          {"num_train_epochs", 20}, {"max_runtime_seconds", 8100}, {"seed", 42}}}});
   for (const std::string decoder : {"subword", "word_embeddings"}) {
     presets.push_back(json{
         {"id", "ctc_" + decoder},

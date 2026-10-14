@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import englishRecipe from "../../../runtime/training/recipes/embeddinggemma2-en.json";
 
 const activeStates = new Set(["queued", "running", "stopping"]);
 const stages = ["Goal", "Model", "Dataset", "Resources", "Review"];
@@ -48,8 +49,40 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
   const cursors = useRef({ metrics: 0, logs: 0, events: 0 });
   const [compare, setCompare] = useState([]);
   const [comparisons, setComparisons] = useState([]);
-  const speech = setup.runner_profile === "hf-audio-ctc";
+  const [datasetMode, setDatasetMode] = useState("local");
+  const [storageNode, setStorageNode] = useState("");
+  const [preparationRoot, setPreparationRoot] = useState("");
+  const [datasetVersion, setDatasetVersion] = useState(null);
+  const punctuation = setup.runner_profile === "hf-audio-punct";
+  const speech = setup.runner_profile === "hf-audio-ctc" || punctuation;
   const devices = trainingGpuDevices(setup.node_name, observations);
+  const preparedJobs = jobs.filter((job) => job.method === "dataset_prepare" && job.status === "completed");
+  function storageRoot(nodeName) {
+    const node = nodes.find((item) => (item.value || item.node_name) === nodeName);
+    return node?.storage_root || node?.capabilities?.storage_root || node?.capacity_summary?.storage_root || "";
+  }
+  async function prepareDataset() {
+    if (!storageNode || !preparationRoot.startsWith("/")) throw new Error("Select a storage node and an absolute dataset directory.");
+    const response = await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ method: "dataset_prepare", runner_profile: "speech-data", dataset_format: "speech_jsonl",
+        node_name: storageNode, base_model_path: preparationRoot, dataset_source: preparationRoot,
+        output_root: preparationRoot, output_name: `English speech dataset · ${storageNode}`,
+        training_config: { dataset_recipe: englishRecipe, gpu_ids: [], max_runtime_seconds: 21600,
+          min_free_disk_bytes: 200 * 1024 ** 3, download_workers: 3 } }) });
+    setSelected(response.job.id); await refreshJobs();
+  }
+  async function chooseDataset(id) {
+    if (!id) { setDatasetVersion(null); return; }
+    const response = await fetchJson(path(`jobs/${encodeURIComponent(id)}`));
+    const result = response.job?.result;
+    if (!result?.dataset_artifact || !result.inspection?.valid) throw new Error("This dataset has no verified version. Finish its preparation first.");
+    setDatasetVersion({ ...result, jobId: id });
+    const base = storageRoot(setup.node_name);
+    const cache = setup.training_config.dataset_root || (base ? `${base}/training/dataset-cache/${result.dataset_artifact.version}` : "");
+    configure({ dataset_artifact: result.dataset_artifact, dataset_root: cache,
+      validation_source: "validation.jsonl", word_vocabulary_source: "words.json", punctuation_source: "punctuation.jsonl" });
+    setSetup((current) => ({ ...current, dataset_source: `${cache || "/dataset-cache"}/prepared/train.jsonl` }));
+  }
 
   function update(values) { setSetup((current) => ({ ...current, ...values })); setPreflight(null); setInspection(null); }
   function configure(values) {
@@ -74,6 +107,8 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
   async function queue(dryRun = false) {
     if (!setup.node_name || !setup.output_root) throw new Error("Select a training node and its output directory.");
     if (!dryRun && !setup.training_config.gpu_ids?.length) throw new Error("Select at least one GPU.");
+    if (datasetMode === "storage" && (!datasetVersion || !setup.training_config.dataset_root?.startsWith("/")))
+      throw new Error("Select a verified dataset version and its working cache directory.");
     const checked = await check();
     if (!checked?.ok) throw new Error("Resolve the setup errors before starting training.");
     const response = await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" },
@@ -130,9 +165,13 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     }}><option value="">Select a node</option>{nodes.map((node) => <option key={node.value || node.node_name} value={node.value || node.node_name}>{node.label || node.node_name}</option>)}</select>
   </label>;
   async function inspectOnNode() {
-    const result = await fetchJson(path("datasets/inspect"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(setup) });
+    const request = datasetMode === "storage" && datasetVersion ? { ...setup,
+      node_name: datasetVersion.dataset_artifact.storage_node_name,
+      dataset_source: `${datasetVersion.dataset_path}/train.jsonl`,
+      training_config: { dataset_root: datasetVersion.dataset_path } } : setup;
+    const result = await fetchJson(path("datasets/inspect"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
     if (!result.inspection_assignment_id) { setInspection(result.inspection); return; }
-    setInspection({ status: "Inspecting files on " + setup.node_name });
+    setInspection({ status: "Inspecting files on " + request.node_name });
     for (let attempt = 0; attempt < 60; attempt++) {
       const checked = await fetchJson(path(`inspections/${result.inspection_assignment_id}`));
       if (checked.status === "applied") { setInspection(checked.inspection); return; }
@@ -165,11 +204,13 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
           <label className="training-field"><span>Task</span><select className="text-input" value={setup.runner_profile}
             onChange={(event) => update(event.target.value === "hf-audio-ctc"
               ? { runner_profile: "hf-audio-ctc", method: "ctc_head", dataset_format: "speech_jsonl" }
+              : event.target.value === "hf-audio-punct" ? { runner_profile: "hf-audio-punct", method: "punctuation_head", dataset_format: "speech_jsonl" }
               : { runner_profile: "hf-trl-sft", method: "sft_lora", dataset_format: "json" })}>
-            <option value="hf-trl-sft">Text fine-tuning</option><option value="hf-audio-ctc">Speech recognition</option></select></label>
+            <option value="hf-trl-sft">Text fine-tuning</option><option value="hf-audio-ctc">Speech recognition</option>
+            <option value="hf-audio-punct">Speech punctuation and case</option></select></label>
           <label className="training-field"><span>Method</span><select className="text-input" value={setup.method}
             onChange={(event) => update({ method: event.target.value })}>
-            {(speech ? [["ctc_head", "CTC reader · frozen encoder"], ["ctc_lora", "CTC reader + audio LoRA"]]
+            {(punctuation ? [["punctuation_head", "Punctuation head · fixed word vectors"]] : speech ? [["ctc_head", "CTC reader · frozen encoder"], ["ctc_lora", "CTC reader + audio LoRA"], ["ctc_cache", "Prepare GPU feature cache"], ["ctc_evaluate", "Evaluate a speech package"]]
               : [["sft_lora", "LoRA"], ["sft_qlora", "QLoRA · 4-bit base model"]]).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select></label>
           <label className="training-field"><span>Preset</span><select className="text-input" value="" onChange={(event) => {
@@ -179,12 +220,12 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
               setAdvanced(JSON.stringify({ ...initialConfig, ...preset.training_config }, null, 2)); }
           }}><option value="">Choose a preset</option>{presets.filter((item) => item.runner_profile === setup.runner_profile)
             .map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
-          {speech && <label className="training-field"><span>Decoder</span><select className="text-input" value={setup.training_config.decoder || "subword"}
+          {speech && !punctuation && <label className="training-field"><span>Decoder</span><select className="text-input" value={setup.training_config.decoder || "subword"}
             onChange={(event) => configure({ decoder: event.target.value })}><option value="subword">Subword CTC</option>
             <option value="word_embeddings">Whole words · text embeddings</option></select></label>}
           <div className="training-field-grid">{number("Learning rate", "learning_rate", 0)}{number("Batch size per GPU", "per_device_train_batch_size")}
             {number("Gradient accumulation", "gradient_accumulation_steps")}{number("Epochs", "num_train_epochs")}
-            {setup.method !== "ctc_head" && <>{number("LoRA rank", "lora_r")}{number("LoRA alpha", "lora_alpha")}</>}
+            {["sft_lora", "sft_qlora", "ctc_lora"].includes(setup.method) && <>{number("LoRA rank", "lora_r")}{number("LoRA alpha", "lora_alpha")}</>}
             {!speech && number("Maximum sequence length", "max_seq_length")}</div>
         </>}
         {stage === 1 && <>{nodeControl()}
@@ -197,15 +238,62 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
           {field("Model Library id (optional)", "model_id")}
           <p className="list-detail">Speech training requires pretrained audio encoder weights. Text training requires a Hugging Face causal language model.</p></>}
         {stage === 2 && <>
+          {speech && <label className="training-field"><span>Dataset location</span><select className="text-input" value={datasetMode}
+            onChange={(event) => { setDatasetMode(event.target.value); setDatasetVersion(null);
+              configure({ dataset_artifact: undefined }); }}>
+            <option value="local">Files on the training node</option><option value="storage">Version on a storage node</option>
+          </select></label>}
+          {speech && datasetMode === "storage" && <>
+            <label className="training-field"><span>Verified dataset version</span><select className="text-input"
+              value={datasetVersion?.jobId || ""} onChange={(event) => act(() => chooseDataset(event.target.value))}>
+              <option value="">Select a completed preparation</option>{preparedJobs.map((job) =>
+                <option key={job.id} value={job.id}>{job.output_name || job.id} · {job.node_name}</option>)}
+            </select></label>
+            {datasetVersion && <section className="training-dataset-summary" aria-label="Verified dataset">
+              <strong>{datasetVersion.dataset_artifact.version}</strong>
+              <span className="list-detail">Stored on {datasetVersion.dataset_artifact.storage_node_name} · checks passed</span>
+              <dl><dt>Training audio</dt><dd>{datasetVersion.inspection.splits?.train?.hours?.toFixed(1)} hours</dd>
+                <dt>Vocabulary</dt><dd>{datasetVersion.inspection.word_count?.toLocaleString()} words</dd></dl>
+            </section>}
+            <label className="training-field"><span>Working cache on the training node</span><input className="text-input"
+              value={setup.training_config.dataset_root || ""} placeholder="/storage/training/dataset-cache/version"
+              onChange={(event) => { configure({ dataset_root: event.target.value });
+                setSetup((current) => ({ ...current, dataset_source: `${event.target.value}/prepared/${current.dataset_source.split("/").at(-1) || "train.jsonl"}` })); }} /></label>
+            <p className="list-detail">NAIM transfers this version from storage and checks its files before training. The local copy is a working cache.</p>
+            <details className="training-preparation"><summary>Prepare an English speech dataset</summary>
+              <p className="list-detail">LibriSpeech 960 hours, separate evaluation sets and LibriTTS punctuation text. Download and file checks run on storage without a GPU.</p>
+              <label className="training-field"><span>Storage node</span><select className="text-input" value={storageNode}
+                onChange={(event) => { const node = event.target.value; setStorageNode(node);
+                  const base = storageRoot(node); setPreparationRoot(base ? `${base}/training/datasets/${englishRecipe.version}` : ""); }}>
+                <option value="">Select a storage node</option>{nodes.map((node) => <option key={node.value || node.node_name}
+                  value={node.value || node.node_name}>{node.label || node.node_name}</option>)}
+              </select></label>
+              <label className="training-field"><span>Dataset directory on storage</span><input className="text-input" value={preparationRoot}
+                onChange={(event) => setPreparationRoot(event.target.value)} placeholder="/storage/training/datasets/version" /></label>
+              <button type="button" className="ghost-button" onClick={() => act(prepareDataset)}>Prepare dataset on storage</button>
+            </details>
+          </>}
           {field("Dataset manifest on the training node", "dataset_source", "/datasets/train.jsonl")}
           <label className="training-field"><span>Format</span><select className="text-input" value={setup.dataset_format}
             onChange={(event) => update({ dataset_format: event.target.value })}>
             {(speech ? ["speech_jsonl"] : ["json", "chat_messages"]).map((item) => <option key={item}>{item}</option>)}</select></label>
-          {speech && <label className="training-field"><span>Audio dataset root</span><input className="text-input"
+          {speech && datasetMode === "local" && <label className="training-field"><span>Audio dataset root</span><input className="text-input"
             value={setup.training_config.dataset_root || ""} onChange={(event) => configure({ dataset_root: event.target.value })} /></label>}
           {speech && <label className="training-field"><span>Validation manifest on the training node</span><input className="text-input"
             placeholder="validation.jsonl beside the training manifest" value={setup.training_config.validation_source || ""}
             onChange={(event) => configure({ validation_source: event.target.value })} /></label>}
+          {speech && <details className="training-preparation"><summary>Reader and GPU feature cache</summary>
+            <label className="training-field"><span>Audio features</span><select className="text-input" value={setup.training_config.audio_feature_layer || "projected"}
+              onChange={(event) => configure({ audio_feature_layer: event.target.value })}>
+              <option value="last_audio_layer">Last audio layer · before projection</option><option value="projected">Projected features · baseline</option>
+            </select></label>
+            {number("Reader layers (0 for pointwise baseline)", "reader_layers", 0)}
+            {number("Reader width", "reader_hidden_size")}
+            {number("Attention heads", "reader_attention_heads")}
+            {[["Feature cache directory", "feature_cache_path"], ["Vocabulary directory", "vocabulary_root"]].map(([label, key]) =>
+              <label key={key} className="training-field"><span>{label}</span><input className="text-input" value={setup.training_config[key] || ""}
+                onChange={(event) => configure({ [key]: event.target.value })} /></label>)}
+          </details>}
           <button type="button" className="ghost-button" disabled={busy} onClick={() => act(inspectOnNode)}>Inspect dataset</button>
           {inspection && <div className="training-checks"><strong>Dataset inspection</strong><pre>{JSON.stringify(inspection, null, 2)}</pre></div>}
           <p className="list-detail">Training and validation must use separate recordings. Node file checks run before training starts.</p>
@@ -267,6 +355,15 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
           }}>Delete</button>
         </div>
         {details.error_message && <p role="alert" className="training-error">{details.error_message}</p>}
+        {details.result?.dataset_artifact && <section className="training-dataset-summary" aria-label="Prepared dataset result">
+          <h4>Dataset ready</h4><strong>{details.result.dataset_artifact.version}</strong>
+          <p className="list-detail">Stored on {details.result.dataset_artifact.storage_node_name}. Files and split checks passed.</p>
+          <div className="training-table-wrap"><table><caption>Verified speech splits</caption><thead><tr><th>Split</th><th>Recordings</th><th>Hours</th><th>Vocabulary gaps</th></tr></thead>
+            <tbody>{Object.entries(details.result.inspection?.splits || {}).map(([name, item]) => <tr key={name}>
+              <th scope="row">{name}</th><td>{item.rows?.toLocaleString()}</td><td>{item.hours?.toFixed(1)}</td><td>{(item.oov_rate * 100).toFixed(2)}%</td>
+            </tr>)}</tbody></table></div>
+        </section>}
+        {metrics.some((item) => Number.isFinite(item.cached_audio_hours)) && <Chart title="Cached audio hours" data={metrics} metric="cached_audio_hours" />}
         <Chart title="Training loss" data={metrics} metric="loss" />
         {Array.from(new Set(metrics.flatMap((item) => Object.keys(item).filter((key) => /^eval.*_(wer|cer)$/.test(key)))))
           .map((metric) => <Chart key={metric} title={metric.replaceAll("_", " ")} data={metrics} metric={metric} />)}

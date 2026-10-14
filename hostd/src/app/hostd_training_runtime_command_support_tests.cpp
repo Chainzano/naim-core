@@ -112,6 +112,16 @@ int hostd_training_runtime_command_support_tests() {
          "all-GPU access must not be used");
   Expect(Contains(distributed_command, "--nproc_per_node=2"),
          "two selected GPUs need two ranks");
+  json preparation = payload;
+  preparation["method"] = "dataset_prepare";
+  preparation["base_model_path"] = output_root.string();
+  preparation["dataset_source"] = output_root.string();
+  preparation["training_config"] = json{{"gpu_ids", json::array()}};
+  const auto preparation_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, preparation, output_root / "job.json", image);
+  Expect(!Contains(preparation_command, "--gpus"), "dataset preparation must not allocate a GPU");
+  Expect(!Contains(preparation_command, output_root.string() + ":" + output_root.string() + ":ro"),
+         "preparation output must not have duplicate read-only mounts");
   try {
     naim::hostd::HostdTrainingRuntimeCommandSupport::ValidatePayload(
         json{{"job_id", "missing-model"}});

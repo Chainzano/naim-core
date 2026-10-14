@@ -145,6 +145,9 @@ def prepare(job, progress):
     if (root / "dataset-version.json").exists():
         publish_archive(job, progress)
         return
+    if recipe.get("type") == "fleurs":
+        prepare_fleurs(job, progress)
+        return
     if shutil.disk_usage(root).free < int(config.get("min_free_disk_bytes", 200 * 1024 ** 3)):
         raise ValueError("insufficient storage capacity for speech preparation")
     progress.emit("events", phase="downloading", message="Downloading speech archives on the storage node")
@@ -240,6 +243,55 @@ def publish_archive(job, progress):
     atomic_json(root / "dataset-artifact.json", reference)
     progress.report("completed", artifact_type="speech_dataset", dataset_path=str(root),
                     dataset_artifact=reference, inspection=manifest["quality"])
+
+
+def prepare_fleurs(job, progress):
+    import io
+    import soundfile as sf
+    from datasets import Audio, load_dataset
+    from huggingface_hub import HfApi
+    root = Path(job["output_root"])
+    recipe = job["training_config"]["dataset_recipe"]
+    revision = recipe.get("revision") or HfApi().dataset_info("google/fleurs").sha
+    splits, summary = {}, {}
+    for split in ["train", "validation", "test"]:
+        data = load_dataset("google/fleurs", "en_us", revision=revision,
+                            split=split, cache_dir=str(root / "download-cache")).cast_column("audio", Audio(decode=False))
+        rows = []
+        for index, item in enumerate(data):
+            if progress.should_stop():
+                raise InterruptedError("FLEURS preparation stopped")
+            encoded = item["audio"]
+            pcm, rate = sf.read(io.BytesIO(encoded["bytes"]) if encoded.get("bytes") else encoded["path"], dtype="int16", always_2d=True)
+            if rate != 16000 or pcm.shape[1] != 1 or not len(pcm) or not normalize(item["transcription"]):
+                raise ValueError("invalid FLEURS audio or transcript")
+            relative = Path("audio") / split / f"{index:06d}.flac"
+            path = root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            sf.write(path, pcm, rate, format="FLAC", subtype="PCM_16")
+            rows.append({"audio_path": str(relative), "text": normalize(item["transcription"]),
+                         "text_original": item.get("raw_transcription", item["transcription"]), "language": "en",
+                         "source": "fleurs", "subset": "fleurs-" + split, "source_id": str(item["id"]),
+                         "duration_seconds": len(pcm) / rate, "sample_rate": rate,
+                         "sha256": digest(path), "pcm_sha256": hashlib.sha256(pcm.tobytes()).hexdigest()})
+        splits[split] = rows
+    overlap = check_splits(splits)
+    evaluation_text = {row["text"] for split in ["validation", "test"] for row in splits[split]}
+    splits["train"] = [row for row in splits["train"] if row["text"] not in evaluation_text]
+    for split, rows in splits.items():
+        write_rows(root / (split + ".jsonl"), rows)
+        summary[split] = {"rows": len(rows), "hours": sum(row["duration_seconds"] for row in rows) / 3600,
+                          "speakers": None, "speaker_identity": "not supplied", "oov_rate": None}
+    quality = {"valid": True, "splits": summary, "cross_split_text_matches": overlap}
+    atomic_json(root / "quality.json", quality)
+    atomic_json(root / "sources.json", {"dataset": "google/fleurs", "revision": revision,
+                "config": "en_us", "license": "CC-BY-4.0", "source": "https://huggingface.co/datasets/google/fleurs"})
+    files = [{"path": str(path.relative_to(root)), "size_bytes": path.stat().st_size, "sha256": digest(path)}
+             for path in sorted(root.rglob("*")) if path.is_file() and
+             path.relative_to(root).parts[0] in {"audio", "train.jsonl", "validation.jsonl", "test.jsonl", "quality.json", "sources.json"}]
+    atomic_json(root / "dataset-version.json", {"format": "naim-speech-dataset-v1", "storage_node_name": job["node_name"],
+                "version": recipe["version"], "files": files, "quality": quality})
+    publish_archive(job, progress)
 
 
 def materialize(job):

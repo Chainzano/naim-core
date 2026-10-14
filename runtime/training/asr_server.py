@@ -43,6 +43,11 @@ class SpeechEngine:
         self.extractor = AutoFeatureExtractor.from_pretrained(self.artifact)
         from speech_frontend import GpuAudioFrontend
         self.frontend = GpuAudioFrontend(self.extractor, self.device)
+        self.punctuator = None
+        if (self.artifact / "punctuation" / "config.json").exists():
+            from speech_punctuation import Punctuator
+            self.punctuator = Punctuator(self.artifact / "punctuation", self.vocabulary,
+                                         self.model.prototypes, self.device)
         self.lock = threading.Lock()
 
     def transcribe(self, audio, language="auto"):
@@ -75,6 +80,8 @@ class SpeechEngine:
                     posteriors.append(probabilities[ids != 0].cpu())
                 path = torch.cat(paths).tolist()
                 text = self.vocabulary.decode(path)
+                if self.punctuator and text:
+                    text = self.punctuator(text)
                 emitted = torch.cat(posteriors)
                 confidence = emitted.mean().item() if emitted.numel() else 0.0
         audio_ms = round(len(audio) / 16)

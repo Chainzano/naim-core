@@ -292,9 +292,15 @@ def main() -> int:
             if job.get("method") == "ctc_cache":
                 from speech_cache import build
                 build(job, progress)
+            elif job.get("method") == "ctc_evaluate":
+                from benchmark_asr import run_job
+                run_job(job, progress)
             else:
                 from audio_ctc import train
                 train(job, progress)
+        elif job.get("runner_profile") == "hf-audio-punct":
+            from speech_punctuation import train
+            train(job, progress)
         elif job.get("runner_profile", "hf-trl-sft") == "hf-trl-sft":
             run_trl_sft(job, progress)
         else:

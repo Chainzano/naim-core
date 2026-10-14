@@ -140,10 +140,14 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   }
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_JOB_ID=" + job_id);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_OUTPUT_ROOT=" + output_root);
-  command += MountParent(command_support, base_model_path, true);
+  const bool preparation = payload.value("method", "") == "dataset_prepare";
+  if (!preparation) command += MountParent(command_support, base_model_path, true);
   const std::string dataset_root = config.value("dataset_root", std::string{});
-  command += MountParent(command_support,
-                  dataset_root.empty() ? dataset_source : dataset_root, true);
+  const bool cache_ready = !dataset_root.empty() && std::filesystem::exists(
+      std::filesystem::path(dataset_root) / "prepared" / "dataset-version.json");
+  if (!preparation) command += MountParent(command_support,
+                  dataset_root.empty() ? dataset_source : dataset_root,
+                  !config.contains("dataset_artifact") || cache_ready);
   const auto initial_reader = config.value("initial_reader_path", std::string{});
   if (!initial_reader.empty()) command += MountParent(command_support, initial_reader, true);
   for (const auto& key : {"feature_cache_path", "vocabulary_root"}) {

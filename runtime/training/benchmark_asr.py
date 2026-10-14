@@ -13,14 +13,17 @@ from audio_ctc import load_manifest, normalize, read_audio
 from progress import atomic_json
 
 
-def measure(rows, transcribe):
+def measure(rows, transcribe, progress=None):
     records = []
     for row in rows:
+        if progress and progress.should_stop():
+            break
         audio = read_audio(row["audio_path"])
         started = time.perf_counter()
         result = transcribe(audio, row["language"] if row["language"] in {"en", "ru"} else "auto")
         records.append({"audio_path": row["audio_path"], "language": row["language"],
                         "reference": row["text"], "hypothesis": normalize(result.get("text", result.get("transcript", ""))),
+                        "subset": row.get("subset", "unspecified"),
                         "audio_seconds": len(audio) / 16000, "elapsed_seconds": time.perf_counter() - started})
     groups = defaultdict(list)
     for row in records:
@@ -35,7 +38,29 @@ def measure(rows, transcribe):
                                "latency_p50_seconds": float(np.median([r["elapsed_seconds"] for r in group])),
                                "latency_p95_seconds": float(np.percentile([r["elapsed_seconds"] for r in group], 95))}
     silent = transcribe(np.zeros(32000, dtype=np.float32), "auto")
-    return {"languages": summaries, "silence_text": silent.get("text", silent.get("transcript", "")), "records": records}
+    subsets = {}
+    for subset in sorted({row["subset"] for row in records}):
+        selected = [row for row in records if row["subset"] == subset]
+        subsets[subset] = {"clips": len(selected), "wer": jiwer.wer([row["reference"] for row in selected], [row["hypothesis"] for row in selected]),
+                           "cer": jiwer.cer([row["reference"] for row in selected], [row["hypothesis"] for row in selected])}
+    return {"languages": summaries, "subsets": subsets, "complete": len(records) == len(rows),
+            "silence_text": silent.get("text", silent.get("transcript", "")), "records": records}
+
+
+def run_job(job, progress):
+    import torch
+    from asr_server import SpeechEngine
+    rows = load_manifest(job["dataset_source"], job["training_config"].get("dataset_root"))
+    engine = SpeechEngine(job["base_model_path"], "cuda")
+    engine.transcribe(read_audio(rows[0]["audio_path"]), rows[0]["language"])
+    torch.cuda.reset_peak_memory_stats()
+    result = measure(rows, engine.transcribe, progress)
+    result["peak_allocated_mib"] = torch.cuda.max_memory_allocated() / 2 ** 20
+    result["peak_reserved_mib"] = torch.cuda.max_memory_reserved() / 2 ** 20
+    atomic_json(Path(job["output_root"]) / "evaluation.json", result)
+    progress.emit("metrics", step=1, **{f"eval_{key}_wer": value["wer"] for key, value in result["subsets"].items()})
+    progress.report("stopped" if progress.stop_reason else "completed", artifact_type="speech_evaluation",
+                    evaluation={key: value for key, value in result.items() if key != "records"})
 
 
 def main():

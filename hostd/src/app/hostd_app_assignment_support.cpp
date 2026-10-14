@@ -302,6 +302,7 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
 
   const std::filesystem::path output_path(
       job.at("output_root").get<std::string>());
+  std::filesystem::create_directories(output_path);
   const auto config = job.value("training_config", nlohmann::json::object());
   if (config.contains("gpu_budget_path")) {
     const std::filesystem::path budget = config.at("gpu_budget_path").get<std::string>();
@@ -327,7 +328,6 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
           std::string("training input does not exist on node: ") + key);
     }
   }
-  std::filesystem::create_directories(output_path);
   const auto available = std::filesystem::space(output_path).available;
   if (available < config.value("min_free_disk_bytes",
                                std::uintmax_t{5ULL * 1024 * 1024 * 1024})) {
