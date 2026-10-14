@@ -324,6 +324,7 @@ int training_service_tests() {
   auto stopped_job = store.LoadModelTrainingJob(job_id).value();
   stopped_job.status = "stopped";
   stopped_job.phase = "stopped";
+  stopped_job.error_message = "previous attempt error";
   store.UpsertModelTrainingJob(stopped_job);
   const auto resume_response = service.HandleRequest(
       db_path.string(),
@@ -333,6 +334,8 @@ int training_service_tests() {
          "training resume should update status");
   Expect(Body(*resume_response).at("job").at("status").get<std::string>() == "queued",
          "training resume should set queued status");
+  Expect(Body(*resume_response).at("job").at("error_message").get<std::string>().empty(),
+         "training resume should clear the previous error");
 
   const auto hide_response = service.HandleRequest(
       db_path.string(),

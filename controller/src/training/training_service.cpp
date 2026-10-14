@@ -1371,11 +1371,16 @@ HttpResponse TrainingService::GetJob(
   }
   ReconcileTrainingJob(store, *job);
   json payload = BuildJobPayload(*job);
+  std::optional<HostAssignment> latest_run;
   for (const auto &assignment : store.LoadHostAssignments(
            job->node_name, std::nullopt, "training:" + job_id)) {
     if (assignment.assignment_type != "model-training-run")
       continue;
-    const auto progress = json::parse(assignment.progress_json, nullptr, false);
+    if (!latest_run.has_value() || assignment.id > latest_run->id)
+      latest_run = assignment;
+  }
+  if (latest_run.has_value()) {
+    const auto progress = json::parse(latest_run->progress_json, nullptr, false);
     if (progress.is_object() && progress.contains("report"))
       payload["result"] = progress.at("report");
   }
@@ -1413,6 +1418,7 @@ HttpResponse TrainingService::UpdateJobStatus(
     auto config = json::parse(job->training_config_json);
     config["resume_from_checkpoint"] = true;
     job->training_config_json = config.dump();
+    job->error_message.clear();
     QueueTrainingRun(store, *job,
                      std::filesystem::path(job->progress_store_path)
                          .parent_path()
