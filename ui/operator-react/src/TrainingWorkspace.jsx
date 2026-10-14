@@ -32,6 +32,7 @@ function Chart({ data, title, metric }) {
 export default function TrainingWorkspace({ jobs, presets, nodes, models, observations, fetchJson, path, refreshJobs }) {
   const [stage, setStage] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [controlBusy, setControlBusy] = useState(false);
   const [error, setError] = useState("");
   const [setup, setSetup] = useState({ method: "sft_lora", runner_profile: "hf-trl-sft",
     dataset_format: "json", base_model_path: "", dataset_source: "", node_name: "", output_root: "",
@@ -59,6 +60,11 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     setBusy(true); setError("");
     try { return await callback(); } catch (failure) { setError(failure.message || String(failure)); }
     finally { setBusy(false); }
+  }
+  async function actControl(callback) {
+    setControlBusy(true); setError("");
+    try { await callback(); } catch (failure) { setError(failure.message || String(failure)); }
+    finally { setControlBusy(false); }
   }
   async function check() {
     const response = await fetchJson(path("preflight"), { method: "POST",
@@ -149,6 +155,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     <section className="subpanel training-create">
       <div className="subpanel-header"><div><div className="section-label">Train and evaluate</div>
         <h3>New training run</h3></div><span className="tag">{speech ? "Speech" : "Text"}</span></div>
+      <fieldset className="training-form" disabled={busy}>
       <nav className="training-stages" aria-label="Training setup">
         {stages.map((name, index) => <button key={name} type="button" className={`ghost-button ${stage === index ? "is-current" : ""}`}
           aria-current={stage === index ? "step" : undefined} onClick={() => setStage(index)}><span>{index + 1}</span>{name}</button>)}
@@ -211,7 +218,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
             {!devices.length && <p className="list-detail">GPU telemetry is unavailable. Enter explicit GPU UUIDs in the advanced settings; the node will verify them before launch.</p>}
           </fieldset>
           {number("Maximum run time (seconds)", "max_runtime_seconds")}
-          <p className="list-detail">GPU-hours = elapsed hours × selected GPU count. Other GPUs remain unavailable to this run.</p>
+          <p className="list-detail">GPU-hours = elapsed hours × selected GPU count. Each GPU holds a full model replica. Other GPUs remain unavailable to this run.</p>
           {field("Output directory on the training node", "output_root", "/storage/training-runs/run-name")}
         </>}
         {stage === 4 && <>
@@ -236,6 +243,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
       <div className="training-actions"><button type="button" className="ghost-button" disabled={stage === 0} onClick={() => setStage(stage - 1)}>Back</button>
         <span className="list-detail" role="status">Step {stage + 1} of {stages.length}</span>
         <button type="button" className="ghost-button" disabled={stage === stages.length - 1} onClick={() => setStage(stage + 1)}>Next</button></div>
+      </fieldset>
     </section>
     <section className="subpanel training-runs"><div className="subpanel-header"><div><div className="section-label">History</div><h3>Training runs</h3></div>
       <span className="tag">{jobs.filter((job) => activeStates.has(job.status)).length} active</span></div>
@@ -248,11 +256,11 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
       {details && <section className="training-details"><div className="card-row"><h4>{details.output_name || details.id}</h4><span className="tag">{details.phase}</span></div>
         <p className="list-detail">Heartbeat: {details.latest_heartbeat?.ts ? new Date(details.latest_heartbeat.ts * 1000).toLocaleTimeString() : "Not received"}</p>
         <div className="training-actions">
-          <button className="ghost-button" type="button" disabled={busy || !["queued", "running"].includes(details.status)} onClick={() => act(() => control(details, "stop"))}>Stop and save</button>
-          <button className="ghost-button" type="button" disabled={busy || !["stopped", "failed"].includes(details.status)} onClick={() => act(() => control(details, "resume"))}>Resume</button>
-          <button className="ghost-button" type="button" disabled={busy || activeStates.has(details.status)} onClick={() => act(() => control(details, "hide"))}>Hide</button>
-          <button className="ghost-button danger-button" type="button" disabled={busy || activeStates.has(details.status)} onClick={() => {
-            if (window.confirm("Delete this run's metadata? Model files and checkpoints are kept.")) act(() => control(details, "delete"));
+          <button className="ghost-button" type="button" disabled={controlBusy || !["queued", "running"].includes(details.status)} onClick={() => actControl(() => control(details, "stop"))}>Stop and save</button>
+          <button className="ghost-button" type="button" disabled={controlBusy || !["stopped", "failed"].includes(details.status)} onClick={() => actControl(() => control(details, "resume"))}>Resume</button>
+          <button className="ghost-button" type="button" disabled={controlBusy || activeStates.has(details.status)} onClick={() => actControl(() => control(details, "hide"))}>Hide</button>
+          <button className="ghost-button danger-button" type="button" disabled={controlBusy || activeStates.has(details.status)} onClick={() => {
+            if (window.confirm("Delete this run's metadata? Model files and checkpoints are kept.")) actControl(() => control(details, "delete"));
           }}>Delete</button>
         </div>
         {details.error_message && <p role="alert" className="training-error">{details.error_message}</p>}

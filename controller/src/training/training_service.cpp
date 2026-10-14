@@ -120,7 +120,9 @@ std::string ShortPreview(const std::string& value) {
   if (value.size() <= max_chars) {
     return value;
   }
-  return value.substr(0, max_chars) + "...";
+  std::size_t end = max_chars;
+  while (end > 0 && (static_cast<unsigned char>(value[end]) & 0xc0) == 0x80) --end;
+  return value.substr(0, end) + "...";
 }
 
 std::string LowerAscii(std::string value) {

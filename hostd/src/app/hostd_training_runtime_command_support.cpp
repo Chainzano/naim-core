@@ -144,6 +144,8 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   const std::string dataset_root = config.value("dataset_root", std::string{});
   command += MountParent(command_support,
                   dataset_root.empty() ? dataset_source : dataset_root, true);
+  const auto initial_reader = config.value("initial_reader_path", std::string{});
+  if (!initial_reader.empty()) command += MountParent(command_support, initial_reader, true);
   command += " -v " +
              command_support.ShellQuote(output_path.string() + ":" + output_path.string() + ":rw");
   command += " " + command_support.ShellQuote(image);

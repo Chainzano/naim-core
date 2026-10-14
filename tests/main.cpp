@@ -186,6 +186,7 @@ int main(int argc, char** argv) {
         {"hostd_disk_runtime_support_tests", hostd_disk_runtime_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"hostd_training_runtime_command_support_tests", hostd_training_runtime_command_support_tests},
+        {"http_hostd_backend_tests", http_hostd_backend_tests},
         {"launcher_runtime_lock_tests", launcher_runtime_lock_tests},
         {"process_runner_tests", process_runner_tests},
     };

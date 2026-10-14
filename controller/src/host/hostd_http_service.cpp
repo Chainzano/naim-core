@@ -1852,7 +1852,9 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
     const std::string status_message =
         body.value("status_message", std::string{});
     if (action == "progress") {
-      const bool updated =
+      const bool already_completed_training = assignment->status == naim::HostAssignmentStatus::Applied &&
+          (assignment->assignment_type == "model-training-run" || assignment->assignment_type == "model-training-inspect");
+      const bool updated = already_completed_training ||
           context.store().UpdateHostAssignmentProgress(assignment_id, body.dump());
       if (assignment->assignment_type == "model-library-download") {
         const json assignment_payload =
@@ -1878,7 +1880,7 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
           }
         }
       }
-      if (updated && assignment->assignment_type == "model-training-run") {
+      if (updated && !already_completed_training && assignment->assignment_type == "model-training-run") {
         UpdateTrainingJobFromAssignmentProgress(context.store(), *assignment, body);
       }
       return context.EncryptedResponse(
@@ -1889,8 +1891,9 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
                {"assignment_id", assignment_id}});
     }
     if (action == "applied") {
-      const bool updated = context.store().TransitionClaimedHostAssignment(
-          assignment_id, naim::HostAssignmentStatus::Applied, status_message);
+      const bool updated = (assignment->status == naim::HostAssignmentStatus::Applied &&
+          (assignment->assignment_type == "model-training-run" || assignment->assignment_type == "model-training-inspect")) ||
+          context.store().TransitionClaimedHostAssignment(assignment_id, naim::HostAssignmentStatus::Applied, status_message);
       if (updated && assignment->assignment_type == "model-library-download") {
         const json assignment_payload =
             json::parse(assignment->desired_state_json, nullptr, false);

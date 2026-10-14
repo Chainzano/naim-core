@@ -2764,3 +2764,5 @@ body {
 .training-comparison { grid-column: 1 / -1; }
 @media (max-width: 70rem) { .training-workspace { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 30rem) { .training-field-grid { grid-template-columns: minmax(0, 1fr); } .training-stages { gap: 6px; } .training-stages button { padding: 10px; } }
+
+.training-form { border: 0; margin: 0; padding: 0; min-width: 0; }

@@ -13,7 +13,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from progress import Progress, atomic_json, trainer_callback
+from progress import Progress, atomic_json, trainer_callback, frozen_parameter_hash
 
 
 def normalize(text):
@@ -29,6 +29,9 @@ def load_manifest(path, dataset_root=None):
         if not line.strip():
             continue
         row = json.loads(line)
+        if not isinstance(row, dict) or any(not isinstance(row.get(key), str) or not row[key].strip()
+                                           for key in ["audio_path", "text", "language"]):
+            raise ValueError(f"speech row {number} requires audio_path, text and language strings")
         audio = (root / row["audio_path"]).resolve()
         if not audio.is_relative_to(root):
             raise ValueError(f"audio path leaves dataset root at line {number}")
@@ -274,7 +277,7 @@ def train(job, progress=None):
     evaluation_references = []
 
     def metrics(prediction):
-        hypotheses = [normalize(vocabulary.decode(ids)) for ids in np.argmax(prediction.predictions, axis=-1)]
+        hypotheses = [normalize(vocabulary.decode(ids)) for ids in prediction.predictions]
         references = evaluation_references
         if len(references) != len(hypotheses):
             raise ValueError("evaluation predictions do not match the original transcripts")
@@ -294,7 +297,10 @@ def train(job, progress=None):
         seed=int(config.get("seed", 42)))
     trainer = Trainer(model=model, args=arguments, train_dataset=SpeechDataset(rows, vocabulary),
                       eval_dataset=evaluations or None, data_collator=collator(extractor),
-                      compute_metrics=metrics, callbacks=[trainer_callback(progress)])
+                      compute_metrics=metrics,
+                      preprocess_logits_for_metrics=lambda logits, labels: (logits[0] if isinstance(logits, tuple) else logits).argmax(-1),
+                      callbacks=[trainer_callback(progress)])
+    frozen_before = frozen_parameter_hash(model.encoder) if progress.rank == 0 else None
     trainer.train(resume_from_checkpoint=resume)
     evaluation = {}
     if evaluations and not progress.stop_reason:
@@ -306,9 +312,13 @@ def train(job, progress=None):
                 measured[f"eval_{language}_oov_rate"] = sum(word not in vocabulary.ids for word in words) / max(1, len(words))
             evaluation.update(measured)
     if trainer.is_world_process_zero():
+        frozen_after = frozen_parameter_hash(model.encoder)
+        if frozen_after != frozen_before:
+            raise ValueError("frozen audio encoder parameters changed during training")
         state = {name: value.detach().cpu().contiguous() for name, value in model.state_dict().items()
                  if not name.startswith("encoder.")}
         save_file(state, str(artifact / "reader.safetensors"))
+        trainable_count = sum(value.numel() for value in model.parameters() if value.requires_grad)
         if job["method"] == "ctc_lora":
             model.encoder.save_pretrained(artifact / "adapter")
         exported_encoder = model.encoder.merge_and_unload() if job["method"] == "ctc_lora" else model.encoder
@@ -319,6 +329,9 @@ def train(job, progress=None):
                     "sample_rate": 16000, "languages": sorted({row["language"] for row in rows}),
                     "dataset_sha256": hashlib.sha256(Path(job["dataset_source"]).read_bytes()).hexdigest()})
         progress.report("stopped" if progress.stop_reason else "completed", artifact_type="asr",
-                        artifact_path=str(artifact), step=trainer.state.global_step, evaluation=evaluation)
+                        artifact_path=str(artifact), step=trainer.state.global_step, evaluation=evaluation,
+                        frozen_parameters_unchanged=True, frozen_parameter_sha256=frozen_after,
+                        encoder_training_mode="lora" if job["method"] == "ctc_lora" else "frozen",
+                        trainable_parameters=trainable_count)
     if torch.distributed.is_initialized():
         torch.distributed.destroy_process_group()

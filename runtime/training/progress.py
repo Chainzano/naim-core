@@ -1,5 +1,6 @@
 """Rank-zero progress, bounded execution, and cooperative checkpoint control."""
 import json
+import hashlib
 import os
 import time
 from pathlib import Path
@@ -59,6 +60,16 @@ class Progress:
             atomic_json(self.root / "reports" / f"assignment-{self.attempt}.json", report)
 
 
+def frozen_parameter_hash(module):
+    import torch
+    digest = hashlib.sha256()
+    for name, parameter in module.named_parameters():
+        if not parameter.requires_grad:
+            digest.update(name.encode("utf-8"))
+            digest.update(parameter.detach().cpu().contiguous().view(torch.uint8).numpy().tobytes())
+    return digest.hexdigest()
+
+
 def trainer_callback(progress):
     from transformers import TrainerCallback
     import torch
@@ -71,12 +82,12 @@ def trainer_callback(progress):
         def on_step_end(self, args, state, control, **kwargs):
             stop = progress.should_stop()
             if torch.distributed.is_initialized():
-                flag = torch.tensor(int(stop), device=args.device)
+                reasons = {"": 0, "time_limit": 1, "operator_stop": 2}
+                flag = torch.tensor(reasons[progress.stop_reason], device=args.device)
                 torch.distributed.all_reduce(flag, op=torch.distributed.ReduceOp.MAX)
+                progress.stop_reason = {code: reason for reason, code in reasons.items()}[int(flag.item())]
                 stop = bool(flag.item())
             if stop:
-                if not progress.stop_reason:
-                    progress.stop_reason = "distributed_stop"
                 control.should_training_stop = True
                 control.should_save = True
             return control

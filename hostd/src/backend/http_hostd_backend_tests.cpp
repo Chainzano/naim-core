@@ -79,6 +79,7 @@ public:
       heartbeat_session_failures_remaining -= 1;
       throw std::runtime_error("invalid or missing host session");
     }
+    if (path.ends_with("/progress")) return nlohmann::json{{"updated", progress_updated}};
     return nlohmann::json{{"status", "ok"}};
   }
 
@@ -115,6 +116,7 @@ public:
     std::map<std::string, std::string> headers;
   };
 
+  bool progress_updated = true;
   std::string session_token = naim::RandomTokenBase64(32);
   mutable int heartbeat_session_failures_remaining = 0;
   std::string expected_onboarding_key;
@@ -127,6 +129,18 @@ public:
   mutable std::mutex requests_mutex;
   mutable std::vector<Request> requests;
 };
+
+void TestProgressRequiresControllerAcknowledgement() {
+  const auto keypair = naim::GenerateSigningKeypair();
+  FakeHttpHostdBackendSupport support;
+  naim::hostd::HttpHostdBackend backend("http://controller", keypair.private_key_base64, "", "", "", "buildhost", "/storage", support);
+  support.progress_updated = false;
+  Expect(!backend.UpdateHostAssignmentProgress(42, nlohmann::json{{"phase", "running"}}),
+         "rejected progress must not advance the supervisor cursor");
+  support.progress_updated = true;
+  Expect(backend.UpdateHostAssignmentProgress(42, nlohmann::json{{"phase", "running"}}),
+         "accepted progress must acknowledge the supervisor");
+}
 
 void TestTransitionOpensSessionWhenNeeded() {
   const auto keypair = naim::GenerateSigningKeypair();
@@ -258,6 +272,7 @@ void TestOnboardingFileIsConsumedAfterRegistration() {
 } // namespace
 
 int http_hostd_backend_tests() {
+  TestProgressRequiresControllerAcknowledgement();
   TestAssignmentClaimUsesLongPollWindow();
   std::cout << "ok: http-hostd-backend-assignment-long-poll\n";
   TestTransitionOpensSessionWhenNeeded();
