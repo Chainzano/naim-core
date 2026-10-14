@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -11,6 +12,15 @@ import numpy as np
 import torch
 
 from audio_ctc import CTCReader, Vocabulary, load_encoder
+
+
+def language_hint(*values):
+    for value in values:
+        value = str(value or "").strip().lower()
+        value = {"russian": "ru", "русский": "ru", "english": "en"}.get(value, value)
+        if value != "auto" and re.fullmatch(r"[a-z0-9_-]{2,8}", value):
+            return value
+    return ""
 
 
 class SpeechEngine:
@@ -52,18 +62,23 @@ class SpeechEngine:
                 emitted = probabilities[0][ids[0] != 0]
                 confidence = emitted.mean().item() if emitted.numel() else 0.0
         audio_ms = round(len(audio) / 16)
+        wake_phrase = os.environ.get("VOICE_LISTENER_WAKE_PHRASE", os.environ.get("NAIM_VOICE_LISTENER_WAKE_PHRASE", "")).strip()
+        wake_match = re.match(re.escape(wake_phrase) + r"(?=$|[\s,.:;\-])", text, re.IGNORECASE) if wake_phrase else None
+        if wake_match:
+            text = text[wake_match.end():].lstrip(" ,.:;-\t\n")
         return {"text": text, "transcript": text, "language": language,
                 "asr_confidence": confidence, "confidence_kind": "ctc_posterior_uncalibrated",
                 "segments": [{"text": text, "start_ms": 0, "end_ms": audio_ms, "confidence": confidence}] if text else [],
                 "audio_duration_ms": audio_ms, "duration_ms": round((time.monotonic() - started) * 1000),
-                "request_id": uuid.uuid4().hex, "wake_phrase_detected": False,
-                "wake_phrase": os.environ.get("VOICE_LISTENER_WAKE_PHRASE", ""), "engine": "gemma-ctc"}
+                "request_id": uuid.uuid4().hex, "wake_phrase_detected": bool(wake_match),
+                "wake_phrase": wake_phrase, "engine": "gemma-ctc"}
 
 
 def create_app(engine):
     import soundfile as sf
     from fastapi import FastAPI, Request
     from fastapi.responses import JSONResponse
+    from starlette.formparsers import MultiPartException, MultiPartParser
     app = FastAPI(title="NAIM CTC Voice Listener", docs_url=None, redoc_url=None)
 
     @app.get("/health")
@@ -81,16 +96,19 @@ def create_app(engine):
                 raw.extend(part)
             # Multipart audio is handled by the standard Starlette parser.
             content_type = request.headers.get("content-type", "").lower()
+            form_language = ""
             if "multipart/form-data" in content_type:
-                from starlette.formparsers import MultiPartParser
                 async def multipart_stream():
                     yield bytes(raw)
                 form = await MultiPartParser(request.headers, multipart_stream(), max_part_size=limit).parse()
-                file = form.get("file") or form.get("audio")
-                if file is None or not hasattr(file, "read"):
-                    raise ValueError("multipart request has no audio file")
-                raw = await file.read()
-                await form.close()
+                try:
+                    file = form.get("file") or form.get("audio")
+                    if file is None or not hasattr(file, "read"):
+                        raise ValueError("multipart request has no audio file")
+                    raw = await file.read()
+                    form_language = language_hint(*(form.get(key) for key in ("language", "preferred_language", "preferredLanguage")))
+                finally:
+                    await form.close()
             if "pcm" in content_type or request.url.path.endswith("/pcm"):
                 rate = int(request.query_params.get("sample_rate", request.query_params.get("sampleRate", request.query_params.get("rate", "16000"))))
                 channels = int(request.query_params.get("channels", "1"))
@@ -106,12 +124,13 @@ def create_app(engine):
                 if rate != 16000:
                     common = gcd(rate, 16000)
                     audio = resample_poly(audio, 16000 // common, rate // common).astype(np.float32)
-            language = request.query_params.get("language", os.environ.get("VOICE_ASR_LANGUAGE", "auto"))
+            language = language_hint(*(request.query_params.get(key) for key in ("language", "preferred_language", "preferredLanguage")),
+                form_language, request.headers.get("x-naim-voice-language"), request.headers.get("x-maglev-voice-language")) or os.environ.get("VOICE_ASR_LANGUAGE", "auto")
             from starlette.concurrency import run_in_threadpool
             result = await run_in_threadpool(engine.transcribe, audio, language)
             result["input_bytes"] = len(raw)
             return result
-        except (ValueError, RuntimeError) as error:
+        except (ValueError, RuntimeError, MultiPartException) as error:
             return JSONResponse({"error": str(error)}, status_code=422)
 
     app.add_api_route("/v1/transcribe", transcribe, methods=["POST"])

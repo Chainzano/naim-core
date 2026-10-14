@@ -203,6 +203,9 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
             {(speech ? ["speech_jsonl"] : ["json", "chat_messages"]).map((item) => <option key={item}>{item}</option>)}</select></label>
           {speech && <label className="training-field"><span>Audio dataset root</span><input className="text-input"
             value={setup.training_config.dataset_root || ""} onChange={(event) => configure({ dataset_root: event.target.value })} /></label>}
+          {speech && <label className="training-field"><span>Validation manifest on the training node</span><input className="text-input"
+            placeholder="validation.jsonl beside the training manifest" value={setup.training_config.validation_source || ""}
+            onChange={(event) => configure({ validation_source: event.target.value })} /></label>}
           <button type="button" className="ghost-button" disabled={busy} onClick={() => act(inspectOnNode)}>Inspect dataset</button>
           {inspection && <div className="training-checks"><strong>Dataset inspection</strong><pre>{JSON.stringify(inspection, null, 2)}</pre></div>}
           <p className="list-detail">Training and validation must use separate recordings. Node file checks run before training starts.</p>

@@ -242,7 +242,10 @@ def train(job, progress=None):
     if int(os.environ.get("WORLD_SIZE", "1")) > 1 and not torch.distributed.is_initialized():
         torch.distributed.init_process_group("nccl" if device.type == "cuda" else "gloo")
     rows = load_manifest(job["dataset_source"], config.get("dataset_root"))
-    validation_path = Path(config.get("validation_source", Path(job["dataset_source"]).with_name("validation.jsonl")))
+    validation_source = config.get("validation_source")
+    validation_path = Path(validation_source or Path(job["dataset_source"]).with_name("validation.jsonl"))
+    if validation_source and not validation_path.is_file():
+        raise ValueError("validation manifest was not found")
     validation = load_manifest(validation_path, config.get("dataset_root")) if validation_path.exists() else []
     if {row["audio_path"] for row in rows} & {row["audio_path"] for row in validation}:
         raise ValueError("training and validation audio overlap")
