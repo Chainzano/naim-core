@@ -14,10 +14,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from progress import Progress, atomic_json, trainer_callback, frozen_parameter_hash
-
-
-def normalize(text):
-    return " ".join(re.findall(r"\w+(?:['’]\w+)*", str(text).casefold(), flags=re.UNICODE))
+from speech_text import normalize
 
 
 def load_manifest(path, dataset_root=None):
@@ -127,21 +124,27 @@ def build_vocabulary(base, rows, artifact, config, device):
     elif decoder == "word_embeddings":
         from safetensors.torch import save_file
         from transformers import AutoConfig, AutoModel, AutoTokenizer
-        words = ["<unk>"] + [word for word, _ in Counter(
-            word for row in rows for word in row["text"].split()).most_common(int(config.get("word_vocab_size", 50000)))]
+        if config.get("word_vocabulary_source"):
+            words = json.loads(Path(config["word_vocabulary_source"]).read_text())
+            if not isinstance(words, list) or not words or words[0] != "<unk>" or len(set(words)) != len(words):
+                raise ValueError("word vocabulary must contain unique words and start with <unk>")
+        else:
+            words = ["<unk>"] + [word for word, _ in Counter(
+                word for row in rows for word in row["text"].split()).most_common(int(config.get("word_vocab_size", 50000)))]
         atomic_json(artifact / "words.json", words)
         model_config = AutoConfig.from_pretrained(base)
         model_config.audio_config = model_config.vision_config = None
         model = AutoModel.from_pretrained(base, config=model_config, dtype=torch.bfloat16).to(device).eval()
         tokenizer = AutoTokenizer.from_pretrained(base)
         vectors = []
+        batch_size = int(config.get("prototype_batch_size", 256))
         with torch.inference_mode():
-            for offset in range(0, len(words), 64):
-                tokens = tokenizer(words[offset:offset + 64], padding=True, return_tensors="pt").to(device)
+            for offset in range(0, len(words), batch_size):
+                tokens = tokenizer(words[offset:offset + batch_size], padding=True, return_tensors="pt").to(device)
                 features = model(**tokens).last_hidden_state.float()
                 mask = tokens.attention_mask[..., None].float()
                 vectors.append(F.normalize((features * mask).sum(1) / mask.sum(1).clamp_min(1), dim=-1).cpu())
-        save_file({"prototypes": torch.cat(vectors)}, str(artifact / "prototypes.safetensors"))
+        save_file({"prototypes": torch.cat(vectors).to(torch.bfloat16).contiguous()}, str(artifact / "prototypes.safetensors"))
         del model
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -150,14 +153,53 @@ def build_vocabulary(base, rows, artifact, config, device):
     return Vocabulary(artifact, decoder)
 
 
+class TemporalReader(nn.Module):
+    """A contextual reader built from standard PyTorch sequence layers."""
+    def __init__(self, input_size, config):
+        super().__init__()
+        width = int(config.get("reader_hidden_size", 768))
+        self.input = nn.Sequential(nn.LayerNorm(input_size), nn.Linear(input_size, width))
+        kernel = int(config.get("reader_position_kernel", 15))
+        if kernel < 1 or kernel % 2 != 1:
+            raise ValueError("reader position kernel must be a positive odd number")
+        self.position = nn.Conv1d(width, width, kernel, padding=kernel // 2, groups=width)
+        layer = nn.TransformerEncoderLayer(width, int(config.get("reader_attention_heads", 12)),
+                dim_feedforward=int(config.get("reader_intermediate_size", width * 4)),
+                dropout=float(config.get("reader_dropout", 0.1)), activation="gelu", batch_first=True, norm_first=True)
+        self.layers = nn.TransformerEncoder(layer, int(config.get("reader_layers", 12)),
+                                            norm=nn.LayerNorm(width), enable_nested_tensor=False)
+
+    def forward(self, hidden, mask):
+        hidden = self.input(hidden).masked_fill(~mask[..., None], 0)
+        hidden = hidden + self.position(hidden.transpose(1, 2)).transpose(1, 2)
+        return self.layers(hidden, src_key_padding_mask=~mask)
+
+
+def audio_features(encoder, input_features, mask, pre_projection):
+    if pre_projection:
+        # Use the public hidden-state capture API; keep pretrained weights intact.
+        encoder.config.tie_last_hidden_states = False
+        result = encoder(input_features=input_features, attention_mask=mask,
+                         output_hidden_states=[encoder.config.num_hidden_layers - 1], return_dict=True)
+        hidden = result.hidden_states[-1]
+        if hidden.shape[-1] != encoder.config.hidden_size:
+            raise ValueError("audio layer capture did not return pre-projection features")
+        return hidden, result.attention_mask
+    result = encoder(input_features=input_features, attention_mask=mask, return_dict=True)
+    return result.last_hidden_state, result.attention_mask
+
+
 class CTCReader(nn.Module):
     def __init__(self, encoder, vocabulary, config):
         super().__init__()
         self.encoder = encoder
         self.decoder = vocabulary.decoder
+        self.pre_projection = config.get("audio_feature_layer", "projected") == "last_audio_layer"
         width = int(config.get("reader_hidden_size", 512))
-        self.reader = nn.Sequential(nn.LayerNorm(encoder.config.output_proj_dims),
-                                    nn.Linear(encoder.config.output_proj_dims, width), nn.GELU())
+        feature_width = encoder.config.hidden_size if self.pre_projection else encoder.config.output_proj_dims
+        self.contextual = int(config.get("reader_layers", 0)) > 0
+        self.reader = TemporalReader(feature_width, config) if self.contextual else nn.Sequential(
+            nn.LayerNorm(feature_width), nn.Linear(feature_width, width), nn.GELU())
         if self.decoder == "subword":
             self.head = nn.Linear(width, vocabulary.size)
         else:
@@ -176,17 +218,22 @@ class CTCReader(nn.Module):
             self.encoder.eval()
         return self
 
-    def forward(self, input_features, input_features_mask, labels=None):
-        features = self.encoder(input_features=input_features,
-                                attention_mask=input_features_mask, return_dict=True)
-        hidden = self.reader(features.last_hidden_state.float())
+    def forward(self, input_features=None, input_features_mask=None, labels=None,
+                cached_features=None, cached_mask=None):
+        if cached_features is None:
+            features, mask = audio_features(self.encoder, input_features, input_features_mask, self.pre_projection)
+        else:
+            if self.train_encoder:
+                raise ValueError("audio LoRA cannot use frozen cached features")
+            features, mask = cached_features, cached_mask
+        hidden = self.reader(features.float(), mask) if self.contextual else self.reader(features.float())
         if self.decoder == "subword":
             logits = self.head(hidden)
         else:
             scores = F.normalize(self.head(hidden), dim=-1) @ self.prototypes.float().T
             logits = torch.cat((self.blank(hidden), scores * self.log_scale.exp().clamp(max=100)), -1)
-        logits = logits.masked_fill(~features.attention_mask[..., None], -10000)
-        lengths = features.attention_mask.sum(-1).long()
+        logits = logits.masked_fill(~mask[..., None], -10000)
+        lengths = mask.sum(-1).long()
         result = {"logits": logits}
         if labels is not None:
             mask = labels >= 0
@@ -235,8 +282,10 @@ def train(job, progress=None):
     root, base = Path(job["output_root"]), Path(job["base_model_path"])
     artifact = root / "asr"
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
-    device = torch.device(f"cuda:{local_rank}" if torch.cuda.is_available() else "cpu")
-    dtype = torch.bfloat16 if device.type == "cuda" else torch.float32
+    if not torch.cuda.is_available():
+        raise ValueError("speech model training requires a CUDA GPU; CPU fallback is disabled")
+    device = torch.device(f"cuda:{local_rank}")
+    dtype = torch.bfloat16
     if device.type == "cuda":
         torch.cuda.set_device(device)
     if int(os.environ.get("WORLD_SIZE", "1")) > 1 and not torch.distributed.is_initialized():
@@ -251,7 +300,7 @@ def train(job, progress=None):
         raise ValueError("training and validation audio overlap")
     resume = config.get("resume_from_checkpoint")
     if progress.rank == 0 and not resume:
-        initial_reader = config.get("initial_reader_path")
+        initial_reader = config.get("initial_reader_path") or config.get("vocabulary_root")
         if initial_reader:
             shutil.copytree(initial_reader, artifact, dirs_exist_ok=True)
         else:
@@ -277,7 +326,7 @@ def train(job, progress=None):
             raise ValueError("initial CTC reader does not match the training configuration")
     extractor = AutoFeatureExtractor.from_pretrained(base)
 
-    evaluation_references = []
+    evaluation_references = [row["text"] for row in validation]
 
     def metrics(prediction):
         hypotheses = [normalize(vocabulary.decode(ids)) for ids in prediction.predictions]
@@ -295,11 +344,29 @@ def train(job, progress=None):
         gradient_accumulation_steps=int(config.get("gradient_accumulation_steps", 4)),
         learning_rate=float(config.get("learning_rate", 0.001)), bf16=device.type == "cuda",
         logging_steps=int(config.get("logging_steps", 10)), save_steps=int(config.get("save_steps", 100)),
-        save_total_limit=int(config.get("save_total_limit", 2)), eval_strategy="no",
+        save_total_limit=int(config.get("save_total_limit", 2)),
+        eval_strategy="steps" if validation else "no", eval_steps=int(config.get("save_steps", 100)),
+        load_best_model_at_end=bool(validation), metric_for_best_model="wer", greater_is_better=False,
+        warmup_ratio=float(config.get("warmup_ratio", 0.03)), weight_decay=float(config.get("weight_decay", 0.01)),
         report_to=[], remove_unused_columns=False, ddp_find_unused_parameters=False,
         seed=int(config.get("seed", 42)))
-    trainer = Trainer(model=model, args=arguments, train_dataset=SpeechDataset(rows, vocabulary),
-                      eval_dataset=evaluations or None, data_collator=collator(extractor),
+    train_dataset = SpeechDataset(rows, vocabulary)
+    data_collator = collator(extractor)
+    if config.get("feature_cache_path"):
+        from speech_cache import CachedSpeechDataset, cached_collator
+        train_dataset = CachedSpeechDataset(config["feature_cache_path"], rows, vocabulary)
+        if train_dataset.encoder_sha256 != frozen_parameter_hash(model.encoder) or train_dataset.layer != config.get("audio_feature_layer", "projected"):
+            raise ValueError("cached features do not match the selected encoder and audio layer")
+        data_collator = cached_collator
+        evaluations = {language: CachedSpeechDataset(config["feature_cache_path"],
+                       [row for row in validation if row.get("language") == language], vocabulary)
+                       for language in evaluations}
+    if config.get("feature_cache_path"):
+        periodic_validation = CachedSpeechDataset(config["feature_cache_path"], validation, vocabulary) if validation else None
+    else:
+        periodic_validation = SpeechDataset(validation, vocabulary) if validation else None
+    trainer = Trainer(model=model, args=arguments, train_dataset=train_dataset,
+                      eval_dataset=periodic_validation, data_collator=data_collator,
                       compute_metrics=metrics,
                       preprocess_logits_for_metrics=lambda logits, labels: (logits[0] if isinstance(logits, tuple) else logits).argmax(-1),
                       callbacks=[trainer_callback(progress)])
@@ -329,6 +396,8 @@ def train(job, progress=None):
         extractor.save_pretrained(artifact)
         atomic_json(artifact / "asr-config.json", {"decoder": vocabulary.decoder, "method": job["method"],
                     "base_model_path": str(base), "reader_hidden_size": config.get("reader_hidden_size", 512),
+                    **{key: config[key] for key in ["audio_feature_layer", "reader_layers", "reader_attention_heads",
+                         "reader_intermediate_size", "reader_position_kernel", "reader_dropout"] if key in config},
                     "sample_rate": 16000, "languages": sorted({row["language"] for row in rows}),
                     "dataset_sha256": hashlib.sha256(Path(job["dataset_source"]).read_bytes()).hexdigest()})
         progress.report("stopped" if progress.stop_reason else "completed", artifact_type="asr",

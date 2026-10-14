@@ -30,9 +30,9 @@ class SpeechEngine:
         self.artifact = Path(artifact)
         self.config = json.loads((self.artifact / "asr-config.json").read_text(encoding="utf-8"))
         self.device = torch.device(device)
-        if self.device.type not in {"cpu", "cuda"}:
-            raise ValueError("ASR supports CPU or CUDA execution")
-        dtype = torch.bfloat16 if self.device.type == "cuda" else torch.float32
+        if self.device.type != "cuda" or not torch.cuda.is_available():
+            raise ValueError("ASR requires a CUDA GPU; CPU fallback is disabled")
+        dtype = torch.bfloat16
         encoder = load_encoder(self.artifact, dtype=dtype).requires_grad_(False)
         self.vocabulary = Vocabulary(self.artifact, self.config["decoder"])
         self.model = CTCReader(encoder, self.vocabulary, {**self.config, "method": "ctc_head"})
@@ -41,25 +41,41 @@ class SpeechEngine:
             raise ValueError("CTC reader package is incomplete or incompatible")
         self.model.to(self.device).eval()
         self.extractor = AutoFeatureExtractor.from_pretrained(self.artifact)
+        from speech_frontend import GpuAudioFrontend
+        self.frontend = GpuAudioFrontend(self.extractor, self.device)
         self.lock = threading.Lock()
 
     def transcribe(self, audio, language="auto"):
         if not len(audio) or not np.isfinite(audio).all():
             raise ValueError("audio is empty or contains invalid samples")
-        if len(audio) / 16000 > float(os.environ.get("VOICE_MAX_AUDIO_SECONDS", "300")):
+        if len(audio) / 16000 > float(os.environ.get("VOICE_MAX_AUDIO_SECONDS", "3600")):
             raise ValueError("audio exceeds the configured duration limit")
         started = time.monotonic()
         text, confidence = "", 0.0
         if np.sqrt(np.mean(np.square(audio, dtype=np.float64))) >= float(os.environ.get("VOICE_ASR_MIN_RMS", "0.0002")):
             with self.lock, torch.inference_mode():
-                # A list of waveforms is required by the Gemma audio extractor.
-                features = self.extractor([audio], sampling_rate=16000, padding=True,
-                    max_length=None, truncation=False, return_tensors="pt").to(self.device)
-                logits = self.model(input_features=features["input_features"], input_features_mask=features["input_features_mask"])["logits"]
-                probabilities, ids = logits.float().softmax(-1).max(-1)
-                path = ids[0].cpu().tolist()
+                paths, posteriors = [], []
+                chunk = int(float(self.config.get("chunk_seconds", 20)) * 16000)
+                overlap = int(float(self.config.get("overlap_seconds", 1)) * 16000)
+                core = chunk - 2 * overlap
+                if core <= 0:
+                    raise ValueError("chunk duration must exceed twice the overlap")
+                for start in range(0, len(audio), core):
+                    end = min(start + core, len(audio))
+                    window_start, window_end = max(0, start - overlap), min(len(audio), end + overlap)
+                    features = self.frontend([audio[window_start:window_end]])
+                    with torch.autocast("cuda", dtype=torch.bfloat16):
+                        logits = self.model(input_features=features["input_features"], input_features_mask=features["input_features_mask"])["logits"][0]
+                    left = round((start - window_start) * len(logits) / (window_end - window_start))
+                    right = round((end - window_start) * len(logits) / (window_end - window_start))
+                    scores = logits[left:right].float()
+                    values, ids = scores.max(-1)
+                    probabilities = (values - scores.logsumexp(-1)).exp()
+                    paths.append(ids.cpu())
+                    posteriors.append(probabilities[ids != 0].cpu())
+                path = torch.cat(paths).tolist()
                 text = self.vocabulary.decode(path)
-                emitted = probabilities[0][ids[0] != 0]
+                emitted = torch.cat(posteriors)
                 confidence = emitted.mean().item() if emitted.numel() else 0.0
         audio_ms = round(len(audio) / 16)
         wake_phrase = os.environ.get("VOICE_LISTENER_WAKE_PHRASE", os.environ.get("NAIM_VOICE_LISTENER_WAKE_PHRASE", "")).strip()
@@ -84,11 +100,12 @@ def create_app(engine):
     @app.get("/health")
     def health():
         return {"status": "ok", "engine": "gemma-ctc", "api_owner": "naim", "model_path": str(engine.artifact),
-                "languages": engine.config.get("languages", [])}
+                "languages": engine.config.get("languages", []), "device": str(getattr(engine, "device", "unknown")),
+                "cpu_fallback": False}
 
     async def transcribe(request: Request):
         try:
-            limit = int(os.environ.get("VOICE_BODY_LIMIT_BYTES", "16777216"))
+            limit = int(os.environ.get("VOICE_BODY_LIMIT_BYTES", "134217728"))
             raw = bytearray()
             async for part in request.stream():
                 if len(raw) + len(part) > limit:
@@ -155,7 +172,7 @@ if __name__ == "__main__":
                 "ready": ready, "launch_ready": ready, "inference_ready": ready, "active_model_ready": ready})
     write_status("loading", False)
     try:
-        engine = SpeechEngine(artifact, os.environ.get("VOICE_ASR_DEVICE", "cuda" if torch.cuda.is_available() else "cpu"))
+        engine = SpeechEngine(artifact, os.environ.get("VOICE_ASR_DEVICE", "cuda"))
     except Exception:
         write_status("failed", False)
         raise

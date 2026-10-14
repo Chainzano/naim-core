@@ -276,6 +276,9 @@ def main() -> int:
     progress = Progress(job)
     progress.emit("logs", level="info", message="training runner started")
     try:
+        if job.get("training_config", {}).get("dataset_artifact"):
+            from speech_dataset import materialize
+            materialize(job)
         if job.get("training_config", {}).get("inspection_only"):
             from inspection import inspect_job
             inspect_job(job, progress)
@@ -286,8 +289,12 @@ def main() -> int:
             run_dry_job(job)
             progress.report("completed", artifact_type="dry_run")
         elif job.get("runner_profile", "hf-trl-sft") == "hf-audio-ctc":
-            from audio_ctc import train
-            train(job, progress)
+            if job.get("method") == "ctc_cache":
+                from speech_cache import build
+                build(job, progress)
+            else:
+                from audio_ctc import train
+                train(job, progress)
         elif job.get("runner_profile", "hf-trl-sft") == "hf-trl-sft":
             run_trl_sft(job, progress)
         else:

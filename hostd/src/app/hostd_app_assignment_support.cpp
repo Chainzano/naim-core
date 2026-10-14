@@ -303,7 +303,25 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
   const std::filesystem::path output_path(
       job.at("output_root").get<std::string>());
   const auto config = job.value("training_config", nlohmann::json::object());
+  if (config.contains("gpu_budget_path")) {
+    const std::filesystem::path budget = config.at("gpu_budget_path").get<std::string>();
+    if (!budget.is_absolute() || budget.parent_path() == "/")
+      throw std::runtime_error("GPU budget ledger requires an absolute non-root directory");
+    std::filesystem::create_directories(budget.parent_path());
+  }
+  if (config.contains("dataset_artifact")) {
+    const auto& source = config.at("dataset_artifact");
+    const std::filesystem::path cache = config.at("dataset_root").get<std::string>();
+    if (!cache.is_absolute() || cache.lexically_normal() == "/")
+      throw std::runtime_error("dataset cache must be an absolute non-root path");
+    std::filesystem::create_directories(cache);
+    bootstrap_model_support_.AcquireStorageArtifact(
+        source.at("storage_node_name").get<std::string>(), source.at("archive_path").get<std::string>(),
+        (cache / "dataset.tar").string(), source.at("archive_sha256").get<std::string>(),
+        node_name, backend, assignment_id);
+  }
   for (const auto &key : {"base_model_path", "dataset_source"}) {
+    if (std::string(key) == "dataset_source" && config.contains("dataset_artifact")) continue;
     if (!std::filesystem::exists(job.at(key).get<std::string>())) {
       throw std::runtime_error(
           std::string("training input does not exist on node: ") + key);

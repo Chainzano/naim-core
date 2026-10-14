@@ -880,6 +880,32 @@ void HostdBootstrapModelSupport::PruneUnusedSharedBootstrapArtifactsForReference
   }
 }
 
+void HostdBootstrapModelSupport::AcquireStorageArtifact(
+    const std::string& source_node, const std::string& source_path,
+    const std::string& target_path, const std::string& sha256,
+    const std::string& node_name, HostdBackend* backend,
+    const std::optional<int>& assignment_id) const {
+  if (source_node.empty() || source_node == node_name || sha256.size() != 64 ||
+      !std::all_of(sha256.begin(), sha256.end(), [](unsigned char ch) { return std::isxdigit(ch); })) {
+    throw std::runtime_error("remote training artifact requires another storage node and SHA-256");
+  }
+  if (fs::is_regular_file(target_path) &&
+      NormalizeLowercase(naim::ComputeFileSha256Hex(target_path)) == NormalizeLowercase(sha256)) return;
+  if (fs::exists(source_path)) {
+    throw std::runtime_error("remote artifact source path also exists locally; refusing ambiguous source");
+  }
+  naim::DesiredState state;
+  state.plane_name = "training-input";
+  naim::BootstrapModelSpec source;
+  source.source_node_name = source_node;
+  source.local_path = source_path;
+  if (!TryAcquireControllerRelayedBootstrapModel(state, node_name, source, target_path,
+                                                false, backend, assignment_id) ||
+      NormalizeLowercase(naim::ComputeFileSha256Hex(target_path)) != NormalizeLowercase(sha256)) {
+    throw std::runtime_error("training artifact checksum mismatch");
+  }
+}
+
 bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     const naim::DesiredState& state,
     const std::string& node_name,

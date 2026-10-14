@@ -146,6 +146,12 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
                   dataset_root.empty() ? dataset_source : dataset_root, true);
   const auto initial_reader = config.value("initial_reader_path", std::string{});
   if (!initial_reader.empty()) command += MountParent(command_support, initial_reader, true);
+  for (const auto& key : {"feature_cache_path", "vocabulary_root"}) {
+    const auto path = config.value(key, std::string{});
+    if (!path.empty()) command += MountParent(command_support, path, true);
+  }
+  const auto budget_path = config.value("gpu_budget_path", std::string{});
+  if (!budget_path.empty()) command += MountParent(command_support, budget_path, false);
   command += " -v " +
              command_support.ShellQuote(output_path.string() + ":" + output_path.string() + ":rw");
   command += " " + command_support.ShellQuote(image);

@@ -38,6 +38,18 @@ class Progress:
         limit = float(self.config.get("max_runtime_seconds", 0))
         if limit > 0 and time.monotonic() - self.started >= limit:
             self.stop_reason = "time_limit"
+        budget_path = self.config.get("gpu_budget_path")
+        if budget_path and self.config.get("gpu_budget_hours"):
+            import fcntl
+            path = Path(budget_path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a+", encoding="utf-8") as ledger:
+                fcntl.flock(ledger, fcntl.LOCK_SH)
+                ledger.seek(0)
+                spent = sum(json.loads(line)["gpu_seconds"] for line in ledger if line.strip())
+            current = (time.monotonic() - self.started) * len(self.config.get("gpu_ids", []))
+            if spent + current >= float(self.config["gpu_budget_hours"]) * 3600:
+                self.stop_reason = "gpu_budget"
         control_path = self.root / "control.json"
         if control_path.exists():
             control = json.loads(control_path.read_text(encoding="utf-8"))
@@ -58,6 +70,18 @@ class Progress:
                                 for path in sorted(self.root.glob("checkpoint-*")) if path.is_dir()], **values}
             atomic_json(self.root / "training-report.json", report)
             atomic_json(self.root / "reports" / f"assignment-{self.attempt}.json", report)
+            budget_path = self.config.get("gpu_budget_path")
+            if budget_path and status in {"completed", "stopped", "failed"}:
+                import fcntl
+                Path(budget_path).parent.mkdir(parents=True, exist_ok=True)
+                with Path(budget_path).open("a+", encoding="utf-8") as ledger:
+                    fcntl.flock(ledger, fcntl.LOCK_EX)
+                    ledger.seek(0)
+                    rows = [json.loads(line) for line in ledger if line.strip()]
+                    if not any(row["job_id"] == self.job["job_id"] and row["assignment_id"] == self.attempt for row in rows):
+                        ledger.seek(0, 2)
+                        ledger.write(json.dumps({"job_id": self.job["job_id"], "assignment_id": self.attempt,
+                            "gpu_seconds": report["elapsed_seconds"] * report["gpu_count"]}) + "\n")
 
 
 def frozen_parameter_hash(module):
@@ -82,7 +106,7 @@ def trainer_callback(progress):
         def on_step_end(self, args, state, control, **kwargs):
             stop = progress.should_stop()
             if torch.distributed.is_initialized():
-                reasons = {"": 0, "time_limit": 1, "operator_stop": 2}
+                reasons = {"": 0, "time_limit": 1, "operator_stop": 2, "gpu_budget": 3}
                 flag = torch.tensor(reasons[progress.stop_reason], device=args.device)
                 torch.distributed.all_reduce(flag, op=torch.distributed.ReduceOp.MAX)
                 progress.stop_reason = {code: reason for reason, code in reasons.items()}[int(flag.item())]

@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from safetensors.torch import save_file
 
-from audio_ctc import CTCReader, Vocabulary, load_manifest, normalize
+from audio_ctc import CTCReader, TemporalReader, Vocabulary, load_manifest, normalize
 from progress import Progress, atomic_json
 
 
@@ -58,6 +58,21 @@ def main():
         root = Path(directory)
         for decoder in ["subword", "word_embeddings"]:
             check_reader(decoder, root)
+        reader = TemporalReader(8, {"reader_hidden_size": 16, "reader_layers": 2,
+                                  "reader_attention_heads": 4, "reader_dropout": 0}).eval()
+        hidden = torch.randn(1, 8, 8)
+        mask = torch.tensor([[True, True, True, True, False, False, False, False]])
+        baseline = reader(hidden, mask)[:, :4]
+        hidden[:, 4:] = 10000
+        assert torch.allclose(baseline, reader(hidden, mask)[:, :4], atol=1e-5), "padding must not change valid reader outputs"
+        budget = root / "gpu-budget.jsonl"
+        budget.write_text(json.dumps({"job_id": "earlier", "assignment_id": 1, "gpu_seconds": 3600}) + "\n")
+        limited = Progress({"job_id": "limited", "assignment_id": 3, "output_root": str(root),
+                            "training_config": {"gpu_ids": ["0"], "gpu_budget_path": str(budget), "gpu_budget_hours": 1}})
+        assert limited.should_stop() and limited.stop_reason == "gpu_budget"
+        limited.report("stopped")
+        limited.report("stopped")
+        assert len(budget.read_text().splitlines()) == 2, "repeated reports must not charge an attempt twice"
         atomic_json(root / "words.json", ["<unk>", "чай", "tea"])
         vocabulary = Vocabulary(root, "word_embeddings")
         assert vocabulary.decode([0, 2, 2, 0, 3, 0, 3]) == "чай tea tea"

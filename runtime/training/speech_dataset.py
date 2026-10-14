@@ -2,7 +2,6 @@
 import concurrent.futures
 import hashlib
 import json
-import os
 import shutil
 import tarfile
 import time
@@ -144,7 +143,8 @@ def prepare(job, progress):
     recipe = config["dataset_recipe"]
     root.mkdir(parents=True, exist_ok=True)
     if (root / "dataset-version.json").exists():
-        raise ValueError("published dataset versions are immutable; choose a new output directory")
+        publish_archive(job, progress)
+        return
     if shutil.disk_usage(root).free < int(config.get("min_free_disk_bytes", 200 * 1024 ** 3)):
         raise ValueError("insufficient storage capacity for speech preparation")
     progress.emit("events", phase="downloading", message="Downloading speech archives on the storage node")
@@ -205,14 +205,85 @@ def prepare(job, progress):
     files = []
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
-        if not path.is_file() or relative.parts[0] in {"archives", "reports"} or path.name.startswith(("training-", "control")) or path.name in {"logs.jsonl", "metrics.jsonl", "events.jsonl"}:
+        if not path.is_file() or relative.parts[0] in {"archives", "reports", "package"} or path.name.startswith(("training-", "control")) or path.name in {"logs.jsonl", "metrics.jsonl", "events.jsonl", "dataset-artifact.json"}:
             continue
         files.append({"path": str(relative), "size_bytes": path.stat().st_size, "sha256": digest(path)})
     manifest = {"format": "naim-speech-dataset-v1", "storage_node_name": job["node_name"],
                 "version": recipe["version"], "files": files, "quality": quality}
     atomic_json(root / "dataset-version.json", manifest)
+    publish_archive(job, progress)
+
+
+def publish_archive(job, progress):
+    root = Path(job["output_root"])
+    manifest = json.loads((root / "dataset-version.json").read_text())
+    if not manifest["quality"]["valid"] or manifest["version"] != job["training_config"]["dataset_recipe"]["version"]:
+        raise ValueError("the published dataset version does not match this preparation job")
+    if (root / "dataset-artifact.json").exists():
+        reference = json.loads((root / "dataset-artifact.json").read_text())
+        if digest(reference["archive_path"]) != reference["archive_sha256"]:
+            raise ValueError("the published transfer archive has changed")
+        progress.report("completed", artifact_type="speech_dataset", dataset_path=str(root),
+                        dataset_artifact=reference, inspection=manifest["quality"])
+        return
+    progress.emit("events", phase="packaging", message="Publishing the verified transfer archive")
+    archive = root / "package" / "dataset.tar"
+    archive.parent.mkdir(exist_ok=True)
+    with tarfile.open(archive.with_suffix(".tar.partial"), "w") as writer:
+        for item in manifest["files"]:
+            writer.add(root / item["path"], arcname=item["path"], recursive=False)
+        writer.add(root / "dataset-version.json", arcname="dataset-version.json", recursive=False)
+    archive.with_suffix(".tar.partial").replace(archive)
+    reference = {"storage_node_name": job["node_name"], "version": manifest["version"],
+                 "archive_path": str(archive), "archive_sha256": digest(archive),
+                 "manifest_sha256": digest(root / "dataset-version.json")}
+    atomic_json(root / "dataset-artifact.json", reference)
     progress.report("completed", artifact_type="speech_dataset", dataset_path=str(root),
-                    dataset_manifest_sha256=digest(root / "dataset-version.json"), inspection=quality)
+                    dataset_artifact=reference, inspection=manifest["quality"])
+
+
+def materialize(job):
+    config = job.get("training_config", {})
+    reference = config.get("dataset_artifact")
+    if not reference:
+        return
+    root = Path(config["dataset_root"]).resolve()
+    archive = root / "dataset.tar"
+    if digest(archive) != reference["archive_sha256"]:
+        raise ValueError("dataset transfer archive checksum mismatch")
+    target = root / "prepared"
+    marker = target / "dataset-version.json"
+    if not marker.exists():
+        staging = root / "prepared.partial"
+        staging.mkdir(exist_ok=True)
+        with tarfile.open(archive, "r:") as source:
+            for member in source:
+                path = Path(member.name)
+                if path.is_absolute() or ".." in path.parts or not member.isfile():
+                    raise ValueError("unsafe dataset archive entry")
+                destination = staging / path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with source.extractfile(member) as reader, destination.open("wb") as writer:
+                    shutil.copyfileobj(reader, writer)
+        if digest(staging / "dataset-version.json") != reference["manifest_sha256"]:
+            raise ValueError("dataset version checksum mismatch")
+        staging.replace(target)
+    if digest(marker) != reference["manifest_sha256"]:
+        raise ValueError("cached dataset version differs from the job input")
+    manifest = json.loads(marker.read_text())
+    if manifest["version"] != reference["version"] or not manifest["quality"]["valid"]:
+        raise ValueError("dataset version is invalid or does not match")
+    for entry in manifest["files"]:
+        path = (target / entry["path"]).resolve()
+        if not path.is_relative_to(target) or path.stat().st_size != entry["size_bytes"] or digest(path) != entry["sha256"]:
+            raise ValueError("cached dataset file checksum mismatch: " + entry["path"])
+    # Runtime paths are derived from the verified version, never from a storage host's path.
+    source_name = Path(job["dataset_source"]).name
+    job["dataset_source"] = str(target / source_name)
+    config["dataset_root"] = str(target)
+    for key in ["validation_source", "test_source", "word_vocabulary_source", "punctuation_source"]:
+        if config.get(key):
+            config[key] = str(target / Path(config[key]).name)
 
 
 def build_words(rows, size):
