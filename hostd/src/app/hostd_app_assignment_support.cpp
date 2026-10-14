@@ -420,7 +420,7 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
     const int assignment_id =
         std::stoi(labels.at("naim.training.assignment").get<std::string>());
 
-  const std::filesystem::path output(
+    const std::filesystem::path output(
         labels.at("naim.training.output").get<std::string>());
     const auto cursor_path =
         output / ("supervisor-" + std::to_string(assignment_id) + ".json");
@@ -473,7 +473,7 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
     if (running) {
       backend->UpdateHostAssignmentProgress(
           assignment_id,
-      nlohmann::json{
+          nlohmann::json{
           {"phase", "running"},
           {"event_kind", "heartbeat"},
           {"ts", std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count()},
@@ -496,12 +496,12 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
     const bool success = valid_report &&
                          (status == "completed" || status == "stopped") &&
                          container.at("state").value("ExitCode", -1) == 0;
-    const std::string error = report.value(
-        "error_message",
-        std::string("training container exited without a valid result"));
+    const std::string missing_report = "training container exited without a valid result";
+    const std::string error = valid_report
+        ? report.value("error_message", missing_report) : missing_report;
     const bool final_delivered = backend->UpdateHostAssignmentProgress(
         assignment_id,
-      nlohmann::json{
+        nlohmann::json{
           {"phase", success ? status : "failed"},
           {"event_kind", "event"},
           {"report", report},
