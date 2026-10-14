@@ -145,7 +145,7 @@ if __name__ == "__main__":
     if not artifact:
         raise ValueError("VOICE_ASR_MODEL_PATH must select a trained CTC package")
     from progress import atomic_json
-    status_path = os.environ.get("NAIM_RUNTIME_STATUS_PATH", "")
+    status_path = os.environ.get("NAIM_VOICE_MODULE_RUNTIME_STATUS_PATH") or os.environ.get("NAIM_RUNTIME_STATUS_PATH", "")
     def write_status(phase, ready):
         if status_path:
             atomic_json(status_path, {"plane_name": os.environ.get("NAIM_PLANE_NAME", ""),
