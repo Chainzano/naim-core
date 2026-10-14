@@ -84,11 +84,21 @@ PeerHttpResponse SendPeerHttpRawRequest(
     const std::string& path,
     const std::string& body,
     const std::string& content_type,
-    const std::map<std::string, std::string>& extra_headers);
+    const std::map<std::string, std::string>& extra_headers,
+    int timeout_seconds = kPeerHttpTimeoutSeconds);
 
 std::string NormalizeLowercase(std::string value);
 
-void ApplyPeerSocketTimeouts(naim::platform::SocketHandle fd) {
+int PeerFinalizeTimeoutSeconds() {
+  const char* value = std::getenv("NAIM_HOSTD_PEER_FINALIZE_TIMEOUT_SECONDS");
+  const int seconds = value ? std::stoi(value) : 900;
+  if (seconds < 1 || seconds > 3600)
+    throw std::runtime_error("peer finalize timeout must be between 1 and 3600 seconds");
+  return seconds;
+}
+
+void ApplyPeerSocketTimeouts(naim::platform::SocketHandle fd,
+                             int timeout_seconds = kPeerHttpTimeoutSeconds) {
   const int receive_buffer_bytes = 16 * 1024 * 1024;
   const int send_buffer_bytes = 1024 * 1024;
   setsockopt(
@@ -104,7 +114,7 @@ void ApplyPeerSocketTimeouts(naim::platform::SocketHandle fd) {
       reinterpret_cast<const char*>(&send_buffer_bytes),
       sizeof(send_buffer_bytes));
 #if defined(_WIN32)
-  const DWORD timeout_ms = kPeerHttpTimeoutSeconds * 1000;
+  const DWORD timeout_ms = timeout_seconds * 1000;
   setsockopt(
       fd,
       SOL_SOCKET,
@@ -119,7 +129,7 @@ void ApplyPeerSocketTimeouts(naim::platform::SocketHandle fd) {
       sizeof(timeout_ms));
 #else
   timeval timeout{};
-  timeout.tv_sec = kPeerHttpTimeoutSeconds;
+  timeout.tv_sec = timeout_seconds;
   timeout.tv_usec = 0;
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
@@ -359,10 +369,10 @@ PeerChunkStreamResult StreamPeerChunkToOutput(
 PeerHttpResponse SendPeerHttpRequest(
     const std::string& endpoint,
     const std::string& path,
-    const nlohmann::json& payload) {
+    const nlohmann::json& payload, int timeout_seconds = kPeerHttpTimeoutSeconds) {
   std::map<std::string, std::string> headers;
   const std::string body = payload.dump();
-  return SendPeerHttpRawRequest(endpoint, path, body, "application/json", headers);
+  return SendPeerHttpRawRequest(endpoint, path, body, "application/json", headers, timeout_seconds);
 }
 
 PeerHttpResponse SendPeerHttpRawRequest(
@@ -370,7 +380,7 @@ PeerHttpResponse SendPeerHttpRawRequest(
     const std::string& path,
     const std::string& body,
     const std::string& content_type,
-    const std::map<std::string, std::string>& extra_headers) {
+    const std::map<std::string, std::string>& extra_headers, int timeout_seconds) {
   const PeerEndpoint target = ParsePeerEndpoint(endpoint);
   naim::platform::EnsureSocketsInitialized();
   addrinfo hints{};
@@ -461,7 +471,8 @@ PeerHttpResponse SendPeerHttpRawRequest(
           while (!value.empty() && value.front() == ' ') {
             value.erase(value.begin());
           }
-          try {
+          ApplyPeerSocketTimeouts(fd, timeout_seconds);
+  try {
             const std::size_t content_length =
                 static_cast<std::size_t>(std::stoull(value));
             response_text.reserve(headers_end + 4 + content_length);
@@ -524,11 +535,11 @@ PeerHttpResponse SendPeerHttpRequestWithRetries(
     const std::string& endpoint,
     const std::string& path,
     const nlohmann::json& payload,
-    const std::string& operation) {
+    const std::string& operation, int timeout_seconds = kPeerHttpTimeoutSeconds) {
   std::string last_error;
   for (int attempt = 1; attempt <= kPeerHttpAttempts; ++attempt) {
     try {
-      return SendPeerHttpRequest(endpoint, path, payload);
+      return SendPeerHttpRequest(endpoint, path, payload, timeout_seconds);
     } catch (const std::exception& error) {
       last_error = error.what();
       if (attempt == kPeerHttpAttempts) {
@@ -1768,7 +1779,7 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
         endpoint,
         "/peer/v1/files/upload-complete",
         nlohmann::json{{"ticket_id", ticket_id}},
-        "peer upload complete request");
+        "peer upload complete request", PeerFinalizeTimeoutSeconds());
     const auto complete_json = nlohmann::json::parse(complete.body, nullptr, false);
     return !complete_json.is_discarded() &&
            (complete_json.value("status", std::string{}) == "completed" ||
