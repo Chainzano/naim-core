@@ -171,6 +171,9 @@ def main():
     parser.add_argument("--state", required=True)
     args = parser.parse_args()
     cycle = Cycle(json.loads(Path(args.config).read_text()), json.loads(Path(args.credential_file).read_text()), args.state)
+    cycle.state["status"] = "running"
+    cycle.state.pop("error", None)
+    cycle.save()
     try:
         cycle.run()
     except Exception as error:
