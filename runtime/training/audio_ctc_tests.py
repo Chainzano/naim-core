@@ -1,0 +1,84 @@
+"""Exercise CTC gradients, frozen weights, masking, and control without a model download."""
+import json
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+
+import torch
+from torch import nn
+from safetensors.torch import save_file
+
+from audio_ctc import CTCReader, Vocabulary, load_manifest, normalize
+from progress import Progress, atomic_json
+
+
+class Encoder(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.config = SimpleNamespace(output_proj_dims=8)
+        self.linear = nn.Linear(8, 8)
+
+    def forward(self, input_features, input_features_mask, return_dict=True):
+        return SimpleNamespace(last_hidden_state=self.linear(input_features), attention_mask=input_features_mask)
+
+
+def check_reader(decoder, root):
+    torch.manual_seed(42)
+    encoder = Encoder().requires_grad_(False)
+    before = {name: value.clone() for name, value in encoder.state_dict().items()}
+    vocabulary = SimpleNamespace(decoder=decoder, size=4, root=root)
+    if decoder == "word_embeddings":
+        save_file({"prototypes": torch.nn.functional.normalize(torch.randn(3, 8), dim=-1)}, str(root / "prototypes.safetensors"))
+    model = CTCReader(encoder, vocabulary, {"reader_hidden_size": 16}).train()
+    optimizer = torch.optim.AdamW([value for value in model.parameters() if value.requires_grad], lr=0.03)
+    inputs = {"input_features": torch.randn(2, 16, 8), "input_features_mask": torch.ones(2, 16, dtype=torch.bool),
+              "labels": torch.tensor([[2, 3], [3, -100]])}
+    initial = model(**inputs)["loss"].item()
+    for _ in range(25):
+        optimizer.zero_grad()
+        loss = model(**inputs)["loss"]
+        loss.backward()
+        assert all(torch.isfinite(value.grad).all() for value in model.parameters() if value.grad is not None)
+        optimizer.step()
+    assert loss.item() < initial, (decoder, initial, loss.item())
+    assert all(torch.equal(before[name], value) for name, value in encoder.state_dict().items())
+    assert all(value.grad is None for value in encoder.parameters())
+    inputs["input_features_mask"] = torch.zeros(2, 16, dtype=torch.bool)
+    try:
+        model(**inputs)
+    except ValueError as error:
+        assert "frames" in str(error)
+    else:
+        raise AssertionError("impossible CTC alignment must fail")
+
+
+def main():
+    torch.set_num_threads(1)
+    with tempfile.TemporaryDirectory(prefix="naim-ctc-") as directory:
+        root = Path(directory)
+        for decoder in ["subword", "word_embeddings"]:
+            check_reader(decoder, root)
+        atomic_json(root / "words.json", ["<unk>", "чай", "tea"])
+        vocabulary = Vocabulary(root, "word_embeddings")
+        assert vocabulary.decode([0, 2, 2, 0, 3, 0, 3]) == "чай tea tea"
+        assert vocabulary.encode("чай неизвестно") == [2, 1]
+        assert normalize("Tea, ЧАЙ!") == "tea чай"
+        progress = Progress({"job_id": "control", "output_root": str(root), "assignment_id": 2})
+        atomic_json(root / "control.json", {"action": "stop", "assignment_id": 1})
+        assert not progress.should_stop()
+        atomic_json(root / "control.json", {"action": "stop", "assignment_id": 2})
+        assert progress.should_stop()
+        progress.report("stopped", step=3)
+        assert json.loads((root / "training-report.json").read_text())["assignment_id"] == 2
+        (root / "bad.jsonl").write_text('{"audio_path":"../outside.wav","text":"test","language":"en"}\n')
+        try:
+            load_manifest(root / "bad.jsonl")
+        except ValueError as error:
+            assert "root" in str(error)
+        else:
+            raise AssertionError("audio files outside the dataset root must fail")
+    print("ok: CTC gradients, masking, vocabulary, frozen encoder and attempt control")
+
+
+if __name__ == "__main__":
+    main()

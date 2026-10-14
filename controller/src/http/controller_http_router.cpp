@@ -67,6 +67,9 @@ RequiredControllerServiceScope(const HttpRequest &request) {
   if (request.method == "GET" || request.method == "HEAD") {
     return "controller:read";
   }
+  if (ControllerHttpServerSupport::StartsWithPath(request.path, "/api/v1/training")) {
+    return "training:write";
+  }
   if (ControllerHttpServerSupport::StartsWithPath(request.path,
                                                   "/api/v1/model-library")) {
     return "model-library:write";

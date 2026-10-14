@@ -9,7 +9,7 @@ const initialConfig = { learning_rate: 0.0002, per_device_train_batch_size: 1,
 
 export function trainingGpuDevices(node, observations) {
   const observation = observations.find((item) => item.node_name === node);
-  return observation?.gpu?.devices || [];
+  return observation?.gpu_telemetry?.devices || observation?.gpu?.devices || [];
 }
 
 function Chart({ data, title, metric }) {
