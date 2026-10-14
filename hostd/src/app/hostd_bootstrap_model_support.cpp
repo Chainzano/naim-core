@@ -409,6 +409,7 @@ PeerHttpResponse SendPeerHttpRawRequest(
   if (!naim::platform::IsSocketValid(fd)) {
     throw std::runtime_error("failed to connect to peer endpoint: " + target.raw);
   }
+  ApplyPeerSocketTimeouts(fd, timeout_seconds);
   std::ostringstream request;
   request << "POST " << path << " HTTP/1.1\r\n";
   request << "Host: " << target.host << ":" << target.port << "\r\n";
@@ -471,8 +472,7 @@ PeerHttpResponse SendPeerHttpRawRequest(
           while (!value.empty() && value.front() == ' ') {
             value.erase(value.begin());
           }
-          ApplyPeerSocketTimeouts(fd, timeout_seconds);
-  try {
+          try {
             const std::size_t content_length =
                 static_cast<std::size_t>(std::stoull(value));
             response_text.reserve(headers_end + 4 + content_length);
@@ -531,15 +531,12 @@ PeerHttpResponse SendPeerHttpRawRequest(
   return response;
 }
 
-PeerHttpResponse SendPeerHttpRequestWithRetries(
-    const std::string& endpoint,
-    const std::string& path,
-    const nlohmann::json& payload,
-    const std::string& operation, int timeout_seconds = kPeerHttpTimeoutSeconds) {
+template <typename Send>
+PeerHttpResponse RetryPeerRequest(const std::string& operation, Send&& send_request) {
   std::string last_error;
   for (int attempt = 1; attempt <= kPeerHttpAttempts; ++attempt) {
     try {
-      return SendPeerHttpRequest(endpoint, path, payload, timeout_seconds);
+      return send_request();
     } catch (const std::exception& error) {
       last_error = error.what();
       if (attempt == kPeerHttpAttempts) {
@@ -551,6 +548,14 @@ PeerHttpResponse SendPeerHttpRequestWithRetries(
   throw std::runtime_error(
       operation + " failed after " + std::to_string(kPeerHttpAttempts) +
       " attempts: " + last_error);
+}
+
+PeerHttpResponse SendPeerHttpRequestWithRetries(
+    const std::string& endpoint, const std::string& path, const nlohmann::json& payload,
+    const std::string& operation, int timeout_seconds = kPeerHttpTimeoutSeconds) {
+  return RetryPeerRequest(operation, [&] {
+    return SendPeerHttpRequest(endpoint, path, payload, timeout_seconds);
+  });
 }
 
 std::optional<std::uintmax_t> JsonUintmax(const nlohmann::json& payload, const std::string& key) {
@@ -1756,7 +1761,8 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
         break;
       }
       const std::string body(buffer.data(), static_cast<std::size_t>(count));
-      SendPeerHttpRawRequest(
+      RetryPeerRequest("peer upload chunk request", [&] {
+        return SendPeerHttpRawRequest(
           endpoint,
           "/peer/v1/files/upload-chunk",
           body,
@@ -1765,6 +1771,7 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
               {"X-Naim-Ticket-Id", ticket_id},
               {"X-Naim-Offset", std::to_string(offset)},
           });
+      });
       offset += static_cast<std::uintmax_t>(count);
       if (offset != *size && std::chrono::steady_clock::now() < next_progress) continue;
       next_progress = std::chrono::steady_clock::now() + std::chrono::seconds(1);
