@@ -75,3 +75,52 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   await screenshot("stopped");
   expect(errors).toEqual([]);
 });
+
+test("a verified storage version is selected before speech training", async ({ page }, testInfo) => {
+  const prepared = { id: "prepared-ui-fixture", method: "dataset_prepare", status: "completed", phase: "completed",
+    node_name: "storage-fixture", output_name: "English dataset · UI fixture", result: {
+      dataset_path: "/storage/datasets/english-v1", dataset_artifact: { version: "english-v1-ui-fixture",
+        storage_node_name: "storage-fixture", archive_path: "/storage/datasets/english-v1/package/dataset.tar",
+        archive_sha256: "a".repeat(64), manifest_sha256: "b".repeat(64) },
+      inspection: { valid: true, word_count: 229457, splits: { train: { rows: 280000, hours: 960, oov_rate: 0.001 },
+        validation: { rows: 5500, hours: 10.5, oov_rate: 0.002 }, test: { rows: 5500, hours: 10.5, oov_rate: 0.002 } } } } };
+  const nodes = [{ node_name: "compute-fixture", storage_root: "/compute", session_state: "connected" },
+    { node_name: "storage-fixture", storage_root: "/storage", session_state: "connected" }];
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/api/v1/**", async (route) => {
+    const name = new URL(route.request().url()).pathname;
+    const json = (data) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(data) });
+    if (name.endsWith("/stream")) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+    if (name.endsWith("/auth/state")) return json({ authenticated: true, setup_required: false, user: { username: "operator", role: "admin" } });
+    if (name.endsWith("/hostd/hosts")) return json({ hosts: nodes, items: nodes });
+    if (name.endsWith("/model-library")) return json({ items: [], roots: [], nodes });
+    if (name.endsWith("/training/jobs")) return json({ jobs: [prepared] });
+    if (name.endsWith("/training/jobs/prepared-ui-fixture")) return json({ job: prepared });
+    return json({ items: [], nodes: [], groups: [], skills: [], events: [], presets: [], observations: [] });
+  });
+  await page.addInitScript(axe.source);
+  await page.goto("/?page=models");
+  await page.getByRole("tab", { name: /^Training/ }).click();
+  await page.getByRole("combobox", { name: "Task", exact: true }).selectOption("hf-audio-ctc");
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await page.getByRole("combobox", { name: "Training node", exact: true }).selectOption("compute-fixture");
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await page.getByRole("combobox", { name: "Dataset location", exact: true }).selectOption("storage");
+  await page.getByRole("combobox", { name: "Verified dataset version", exact: true }).selectOption(prepared.id);
+  await expect(page.getByRole("region", { name: "Verified dataset", exact: true })).toContainText("Stored on storage-fixture");
+  await expect(page.getByLabel("Working cache on the training node", { exact: true })).toHaveValue("/compute/training/dataset-cache/english-v1-ui-fixture");
+  await page.getByText("Prepare an English speech dataset", { exact: true }).click();
+  await page.getByRole("combobox", { name: "Storage node", exact: true }).selectOption("storage-fixture");
+  await expect(page.getByLabel("Dataset directory on storage", { exact: true })).toHaveValue(/\/storage\/training\/datasets\//);
+  const gallery = process.env.NAIM_TRAINING_GALLERY;
+  if (gallery) await page.screenshot({ path: join(gallery, `${testInfo.project.name}-storage-version-fixture.png`), fullPage: true });
+  await page.getByRole("button", { name: /^English dataset · UI fixture/ }).click();
+  await expect(page.getByRole("region", { name: "Prepared dataset result", exact: true })).toBeVisible();
+  if (gallery) await page.screenshot({ path: join(gallery, `${testInfo.project.name}-dataset-ready-fixture.png`), fullPage: true });
+  const findings = await page.evaluate(async () => (await axe.run(document.querySelector(".training-workspace"),
+    { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] } })).violations.filter((item) => ["serious", "critical"].includes(item.impact)));
+  expect(findings).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+  expect(errors).toEqual([]);
+});

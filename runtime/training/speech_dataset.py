@@ -2,6 +2,7 @@
 import concurrent.futures
 import hashlib
 import json
+import os
 import shutil
 import tarfile
 import time
@@ -140,6 +141,8 @@ def check_splits(splits):
 def prepare(job, progress):
     config = job["training_config"]
     root = Path(job["output_root"]).resolve()
+    os.environ.setdefault("HF_HOME", str(root / "hub-cache"))
+    os.environ.setdefault("HF_XET_HIGH_PERFORMANCE", "1")
     recipe = config["dataset_recipe"]
     root.mkdir(parents=True, exist_ok=True)
     if (root / "dataset-version.json").exists():
@@ -207,6 +210,7 @@ def prepare(job, progress):
     atomic_json(root / "sources.json", {"archives": sources, "word_list": {"library": "wordfreq==3.1.1",
                 "data_license": "CC-BY-SA-4.0", "attribution": "Robyn Speer and wordfreq data contributors",
                 "source": "https://github.com/rspeer/wordfreq", "training_words_included": True}})
+    retain_wordfreq_licences(root)
     if rejects:
         raise ValueError("audio validation failed; inspect quality.json before publishing")
     files = []
@@ -282,14 +286,21 @@ def prepare_fleurs(job, progress):
                          "duration_seconds": len(pcm) / rate, "sample_rate": rate,
                          "sha256": digest(path), "pcm_sha256": hashlib.sha256(pcm.tobytes()).hexdigest()})
         splits[split] = rows
-    overlap = check_splits(splits)
+    held_out_audio = {row["pcm_sha256"] for split in ["validation", "test"] for row in splits[split]}
+    removed = [row["source_id"] for row in splits["train"] if row["pcm_sha256"] in held_out_audio]
+    splits["train"] = [row for row in splits["train"] if row["pcm_sha256"] not in held_out_audio]
+    overlap = check_splits({"train": splits["train"], "evaluation": splits["validation"] + splits["test"]})
+    validation_audio = {row["pcm_sha256"] for row in splits["validation"]}
+    held_out_overlap = sum(row["pcm_sha256"] in validation_audio for row in splits["test"])
     evaluation_text = {row["text"] for split in ["validation", "test"] for row in splits[split]}
     splits["train"] = [row for row in splits["train"] if row["text"] not in evaluation_text]
     for split, rows in splits.items():
         write_rows(root / (split + ".jsonl"), rows)
         summary[split] = {"rows": len(rows), "hours": sum(row["duration_seconds"] for row in rows) / 3600,
                           "speakers": None, "speaker_identity": "not supplied", "oov_rate": None}
-    quality = {"valid": True, "splits": summary, "cross_split_text_matches": overlap}
+    quality = {"valid": True, "splits": summary, "cross_split_text_matches": overlap,
+               "training_audio_overlap_removed": removed, "validation_test_audio_matches": held_out_overlap,
+               "official_evaluation_sets_preserved": True}
     atomic_json(root / "quality.json", quality)
     atomic_json(root / "sources.json", {"dataset": "google/fleurs", "revision": revision,
                 "config": "en_us", "license": "CC-BY-4.0", "source": "https://huggingface.co/datasets/google/fleurs"})
@@ -319,6 +330,8 @@ def acquire_librispeech_hub(root, source, progress):
                 raise InterruptedError("LibriSpeech preparation stopped")
             identity = item["id"]
             speaker, chapter, _ = identity.split("-")
+            if not all(part.isdigit() for part in identity.split("-")):
+                raise ValueError("unsafe speech source identifier")
             directory = root / "sources" / subset / "LibriSpeech" / subset / speaker / chapter
             directory.mkdir(parents=True, exist_ok=True)
             audio = item["audio"]
@@ -366,13 +379,29 @@ def acquire_punctuation_text(root, source, progress):
 
 
 def materialize(job):
+    import fcntl
+    config = job.get("training_config", {})
+    if not config.get("dataset_artifact"):
+        return
+    root = Path(config["dataset_root"])
+    root.mkdir(parents=True, exist_ok=True)
+    lock_path = root / "materialize.lock"
+    with lock_path.open("r" if lock_path.exists() else "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _materialize(job)
+
+
+def _materialize(job):
     config = job.get("training_config", {})
     reference = config.get("dataset_artifact")
     if not reference:
         return
     root = Path(config["dataset_root"]).resolve()
     archive = root / "dataset.tar"
-    if digest(archive) != reference["archive_sha256"]:
+    stamp = Path(job["output_root"]) / "verified-input.json"
+    attempt = {"job_id": job["job_id"], "assignment_id": job.get("assignment_id"), "reference": reference}
+    already_checked = stamp.is_file() and json.loads(stamp.read_text()) == attempt
+    if not already_checked and digest(archive) != reference["archive_sha256"]:
         raise ValueError("dataset transfer archive checksum mismatch")
     target = root / "prepared"
     marker = target / "dataset-version.json"
@@ -396,10 +425,12 @@ def materialize(job):
     manifest = json.loads(marker.read_text())
     if manifest["version"] != reference["version"] or not manifest["quality"]["valid"]:
         raise ValueError("dataset version is invalid or does not match")
-    for entry in manifest["files"]:
-        path = (target / entry["path"]).resolve()
-        if not path.is_relative_to(target) or path.stat().st_size != entry["size_bytes"] or digest(path) != entry["sha256"]:
-            raise ValueError("cached dataset file checksum mismatch: " + entry["path"])
+    if not already_checked:
+        for entry in manifest["files"]:
+            path = (target / entry["path"]).resolve()
+            if not path.is_relative_to(target) or path.stat().st_size != entry["size_bytes"] or digest(path) != entry["sha256"]:
+                raise ValueError("cached dataset file checksum mismatch: " + entry["path"])
+        atomic_json(stamp, attempt)
     # Runtime paths are derived from the verified version, never from a storage host's path.
     source_name = Path(job["dataset_source"]).name
     job["dataset_source"] = str(target / source_name)
@@ -424,3 +455,14 @@ def build_words(rows, size):
     if len(words) < size:
         raise ValueError("the selected independent vocabulary is too small")
     return words
+
+
+def retain_wordfreq_licences(root):
+    from importlib.metadata import distribution
+    package = distribution("wordfreq")
+    target = root / "licenses" / "wordfreq"
+    target.mkdir(parents=True, exist_ok=True)
+    for entry in package.files:
+        if Path(entry).name.lower().startswith("license"):
+            shutil.copyfile(package.locate_file(entry), target / Path(entry).name)
+    (target / "README.txt").write_text(package.metadata.get_payload(), encoding="utf-8")

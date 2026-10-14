@@ -1,11 +1,12 @@
 import hashlib
 import io
+import json
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
-from speech_dataset import check_splits, extract
+from speech_dataset import check_splits, digest, extract, materialize, publish_archive
 from speech_text import normalize
 
 
@@ -45,6 +46,34 @@ class DatasetTests(unittest.TestCase):
 
     def test_normalization_preserves_word_identity(self):
         self.assertEqual(normalize("DON’T, change ２０２６."), "don't change 2026")
+
+    def test_published_cache_is_rechecked_for_each_assignment(self):
+        class Progress:
+            def emit(self, *args, **kwargs):
+                pass
+            def report(self, *args, **kwargs):
+                self.result = kwargs
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, cache, output = root / "source", root / "cache", root / "run"
+            for path in [source, cache, output]:
+                path.mkdir()
+            (source / "train.jsonl").write_text("data")
+            manifest = {"version": "one", "quality": {"valid": True}, "files": [
+                {"path": "train.jsonl", "size_bytes": 4, "sha256": digest(source / "train.jsonl")}]}
+            (source / "dataset-version.json").write_text(json.dumps(manifest))
+            progress = Progress()
+            publish_archive({"node_name": "storage", "output_root": str(source),
+                "training_config": {"dataset_recipe": {"version": "one"}}}, progress)
+            (cache / "dataset.tar").write_bytes(Path(progress.result["dataset_artifact"]["archive_path"]).read_bytes())
+            def job(attempt):
+                return {"job_id": "reader", "assignment_id": attempt, "dataset_source": "/cache/train.jsonl", "output_root": str(output),
+                        "training_config": {"dataset_root": str(cache), "dataset_artifact": progress.result["dataset_artifact"]}}
+            materialize(job(1))
+            materialize(job(1))  # The other distributed rank uses the same checked input.
+            (cache / "prepared/train.jsonl").write_text("bad!")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                materialize(job(2))
 
 
 if __name__ == "__main__":
