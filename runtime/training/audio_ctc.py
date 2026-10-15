@@ -240,7 +240,10 @@ class CTCReader(nn.Module):
         if self.decoder == "subword":
             logits = self.head(hidden)
         else:
-            scores = F.normalize(self.head(hidden), dim=-1) @ self.prototypes.float().T
+            projected = F.normalize(self.head(hidden), dim=-1)
+            # Autocast handles matmul inputs; do not expand the fixed dictionary first.
+            prototypes = self.prototypes if torch.is_autocast_enabled(projected.device.type) else self.prototypes.to(projected.dtype)
+            scores = projected @ prototypes.T
             logits = torch.cat((self.blank(hidden), scores * self.log_scale.exp().clamp(max=100)), -1)
         logits = logits.masked_fill(~mask[..., None], -10000)
         lengths = mask.sum(-1).long()

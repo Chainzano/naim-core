@@ -29,11 +29,21 @@ def check_reader(decoder, root):
     before = {name: value.clone() for name, value in encoder.state_dict().items()}
     vocabulary = SimpleNamespace(decoder=decoder, size=4, root=root)
     if decoder == "word_embeddings":
-        save_file({"prototypes": torch.nn.functional.normalize(torch.randn(3, 8), dim=-1)}, str(root / "prototypes.safetensors"))
+        save_file({"prototypes": torch.nn.functional.normalize(torch.randn(3, 8), dim=-1).to(torch.bfloat16)}, str(root / "prototypes.safetensors"))
     model = CTCReader(encoder, vocabulary, {"reader_hidden_size": 16}).train()
     optimizer = torch.optim.AdamW([value for value in model.parameters() if value.requires_grad], lr=0.03)
     inputs = {"input_features": torch.randn(2, 16, 8), "input_features_mask": torch.ones(2, 16, dtype=torch.bool),
               "labels": torch.tensor([[2, 3], [3, -100]])}
+    if decoder == "word_embeddings":
+        captured = []
+        hook = model.head.register_forward_hook(lambda _module, _inputs, value: captured.append(value.detach()))
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            logits = model(**inputs)["logits"]
+            # Preserve the previous FP32-dictionary formula under mixed precision.
+            reference = torch.nn.functional.normalize(captured[-1], dim=-1) @ model.prototypes.float().T
+            reference = reference * model.log_scale.exp().clamp(max=100)
+        hook.remove()
+        assert torch.equal(logits[..., 1:], reference), "dictionary cast removal must preserve mixed-precision logits"
     initial = model(**inputs)["loss"].item()
     for _ in range(25):
         optimizer.zero_grad()
