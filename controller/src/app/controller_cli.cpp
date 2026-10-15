@@ -313,9 +313,9 @@ std::optional<int> ControllerCli::TryRun() const {
   if (command == "serve") {
     return serve_service_.Serve(
         command_line_.listen_host().value_or("127.0.0.1"),
-        command_line_.listen_port().value_or(18080),
-        command_line_.ui_root(),
-        command_line_.skills_factory_upstream());
+        command_line_.listen_port().value_or(18080), command_line_.ui_root(),
+        command_line_.skills_factory_upstream(),
+        command_line_.internal_listen_host());
   }
 
   if (command == "serve-skills-factory") {

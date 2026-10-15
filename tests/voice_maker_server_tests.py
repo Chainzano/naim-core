@@ -1,3 +1,4 @@
+import http.client
 import importlib.util
 import io
 import json
@@ -10,6 +11,7 @@ import unittest
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
+from unittest import mock
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -42,6 +44,73 @@ def read_json(url):
 
 
 class VoiceMakerServerTests(unittest.TestCase):
+    def test_uploaded_qwen_voice_keeps_its_name_across_languages(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server_module = load_server(
+                pathlib.Path(temp), fake=True, prewarm=False, engine="qwen3-tts-vllm-omni"
+            )
+            server_module._cache_uploaded_voices({
+                "uploaded_voices": [{"name": "my-cloned-voice"}]
+            })
+            for language in ("ru", "en", "de"):
+                self.assertEqual(
+                    server_module._voice_profile({"voice": "my-cloned-voice"}, language),
+                    "my-cloned-voice",
+                )
+            self.assertEqual(
+                server_module._voice_profile({"voice": "female-neutral-v1"}, "en"),
+                "female-neutral-v1-en",
+            )
+            self.assertEqual(
+                server_module._voice_profile({"voice": "female-neutral-v1-en"}, "ru"),
+                "female-neutral-v1-ru",
+            )
+
+    def test_qwen_voice_delete_forwards_and_updates_cached_names(self):
+        with tempfile.TemporaryDirectory() as temp:
+            server_module = load_server(
+                pathlib.Path(temp), fake=True, prewarm=False, engine="qwen3-tts-vllm-omni"
+            )
+            server_module._cache_uploaded_voices({
+                "uploaded_voices": [{"name": "my-cloned-voice"}]
+            })
+
+            class Response(io.BytesIO):
+                status = 200
+                headers = {"Content-Type": "application/json"}
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_args):
+                    return False
+
+            calls = []
+
+            def fake_urlopen(request, timeout):
+                calls.append((request.full_url, request.get_method(), timeout))
+                return Response(b'{"success":true}')
+
+            httpd = ThreadingHTTPServer(("127.0.0.1", 0), server_module.Handler)
+            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with mock.patch.object(server_module.urllib.request, "urlopen", fake_urlopen):
+                    client = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=2)
+                    client.request("DELETE", "/v1/audio/voices/my-cloned-voice")
+                    response = client.getresponse()
+                    status = response.status
+                    payload = json.loads(response.read())
+                    client.close()
+                self.assertEqual(status, 200)
+                self.assertTrue(payload["success"])
+                self.assertEqual(calls[0][1], "DELETE")
+                self.assertNotIn("my-cloned-voice", server_module._uploaded_voice_names)
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+                thread.join(timeout=2)
+
     def test_qwen_request_uses_fixed_language_voice_profile(self):
         with tempfile.TemporaryDirectory() as temp:
             server_module = load_server(

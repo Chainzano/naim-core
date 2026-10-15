@@ -23,6 +23,7 @@ bool LocalDbHostdBackend::TransitionClaimedHostAssignment(
 bool LocalDbHostdBackend::UpdateHostAssignmentProgress(
     const int assignment_id,
     const nlohmann::json& progress) {
+  if (progress.value("lease_only", false)) return store_.RenewHostAssignmentLease(assignment_id);
   return store_.UpdateHostAssignmentProgress(assignment_id, progress.dump());
 }
 

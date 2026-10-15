@@ -22,6 +22,7 @@ public:
   std::optional<std::string> plane() const;
   std::optional<std::string> artifacts_root() const;
   std::optional<std::string> listen_host() const;
+  std::optional<std::string> internal_listen_host() const;
   std::optional<int> listen_port() const;
   std::optional<std::string> ui_root() const;
   std::optional<std::string> web_ui_root() const;

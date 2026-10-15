@@ -12,6 +12,7 @@
 #include "interaction/interaction_conversation_record_builder.h"
 #include "interaction/interaction_request_identity_support.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/text/unicode_casefold.h"
 #include "skills/plane_skills_service.h"
 
 namespace naim::controller {
@@ -424,13 +425,7 @@ nlohmann::json InteractionConversationService::SearchMessagesPayload(
                        {"content", json::parse(message.content_json, nullptr, false)},
                        {"created_at", message.created_at}});
   }
-  const auto lowered_query = [&]() {
-    std::string result = query;
-    std::transform(result.begin(), result.end(), result.begin(), [](unsigned char ch) {
-      return static_cast<char>(std::tolower(ch));
-    });
-    return result;
-  }();
+  const auto folded_query = naim::CaseFoldUtf8(query);
   const InteractionConversationArchiveService archive_service;
   json warnings = json::array();
   for (const auto &session : store.LoadInteractionSessionsForOwner(
@@ -454,10 +449,7 @@ nlohmann::json InteractionConversationService::SearchMessagesPayload(
       std::string content = message.at("content").is_string()
           ? message.at("content").get<std::string>()
           : message.at("content").dump();
-      std::transform(content.begin(), content.end(), content.begin(), [](unsigned char ch) {
-        return static_cast<char>(std::tolower(ch));
-      });
-      if (content.find(lowered_query) == std::string::npos) continue;
+      if (naim::CaseFoldUtf8(content).find(folded_query) == std::string::npos) continue;
       matches.push_back({{"session_id", session.session_id},
                          {"seq", static_cast<int>(index - 1)},
                          {"role", message.value("role", std::string{})},

@@ -22,6 +22,22 @@ export const MODEL_LIBRARY_QUANTIZATION_FILTERS = [
   "VLLM_FP8_SCALES",
 ];
 
+export function countModelsUsedByRunningPlanes(planes) {
+  const modelKeys = new Set();
+  for (const plane of planes) {
+    if (plane?.state !== "running") {
+      continue;
+    }
+    for (const model of plane.model_refs || []) {
+      const key = String(model?.source_path || model?.name || "").trim();
+      if (key) {
+        modelKeys.add(key);
+      }
+    }
+  }
+  return modelKeys.size;
+}
+
 export function normalizeModelDownloadSourceUrls(value) {
   if (Array.isArray(value)) {
     return value.map((item) => String(item || "").trim()).filter(Boolean);

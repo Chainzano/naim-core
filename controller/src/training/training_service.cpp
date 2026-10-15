@@ -1,11 +1,11 @@
 #include "training/training_service.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
-#include <fstream>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -46,11 +46,76 @@ std::string GenerateTrainingJobId() {
 }
 
 bool IsAllowedMethod(const std::string& method) {
-  return method == "sft_lora" || method == "sft_qlora";
+  return method == "sft_lora" || method == "sft_qlora" ||
+         method == "ctc_head" || method == "ctc_lora" || method == "ctc_cache" ||
+         method == "ctc_evaluate" || method == "punctuation_head" || method == "dataset_prepare";
+}
+
+bool IsRunnerMethodPair(const std::string &profile, const std::string &method) {
+  return (profile == "hf-trl-sft" &&
+          (method == "sft_lora" || method == "sft_qlora")) ||
+         (profile == "hf-audio-ctc" &&
+          (method == "ctc_head" || method == "ctc_lora" || method == "ctc_cache" || method == "ctc_evaluate")) ||
+         (profile == "speech-data" && method == "dataset_prepare") ||
+         (profile == "hf-audio-punct" && method == "punctuation_head");
+}
+
+json TrainingAssignmentPayload(const ModelTrainingJobRecord &job) {
+  return json{{"job_id", job.id},
+              {"method", job.method},
+              {"runner_profile", job.runner_profile},
+              {"base_model_path", job.base_model_path},
+              {"dataset_source", job.dataset_source},
+              {"dataset_format", job.dataset_format},
+              {"output_root", job.output_root},
+              {"adapter_artifact_path", job.adapter_artifact_path},
+              {"training_config", json::parse(job.training_config_json)}};
+}
+
+int NextTrainingGeneration(ControllerStore &store,
+                           const ModelTrainingJobRecord &job) {
+  int generation = 0;
+  for (const auto &assignment : store.LoadHostAssignments(
+           job.node_name, std::nullopt, "training:" + job.id)) {
+    generation = std::max(generation, assignment.desired_generation);
+  }
+  return generation + 1;
+}
+
+void ReconcileTrainingJob(ControllerStore& store, ModelTrainingJobRecord& job) {
+  std::optional<HostAssignment> latest;
+  for (const auto& assignment : store.LoadHostAssignments(job.node_name, std::nullopt, "training:" + job.id)) {
+    if (assignment.assignment_type == "model-training-run" && (!latest.has_value() || assignment.id > latest->id)) latest = assignment;
+  }
+  if (!latest.has_value() || (job.status != "queued" && job.status != "running" && job.status != "stopping")) return;
+  if (latest->status == HostAssignmentStatus::Failed || latest->status == HostAssignmentStatus::Superseded) {
+    job.status = job.phase = "failed";
+    job.error_message = latest->status_message;
+  } else if (latest->status == HostAssignmentStatus::Applied) {
+    const auto progress = json::parse(latest->progress_json, nullptr, false);
+    const auto report = progress.is_object() ? progress.value("report", json::object()) : json::object();
+    job.status = job.phase = report.value("status", std::string("completed"));
+    job.error_message.clear();
+  } else return;
+  job.updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
+  store.UpsertModelTrainingJob(job);
+}
+
+void QueueTrainingRun(ControllerStore &store, const ModelTrainingJobRecord &job,
+                      const std::string &artifacts_root) {
+  HostAssignment assignment;
+  assignment.node_name = job.node_name;
+  assignment.plane_name = "training:" + job.id;
+  assignment.desired_generation = NextTrainingGeneration(store, job);
+  assignment.assignment_type = "model-training-run";
+  assignment.desired_state_json = TrainingAssignmentPayload(job).dump();
+  assignment.artifacts_root = artifacts_root;
+  store.EnqueueHostAssignments({assignment}, "queue training job");
 }
 
 bool IsSupportedDatasetFormat(const std::string& format) {
-  return format == "json" || format == "chat_messages";
+  return format == "json" || format == "chat_messages" ||
+         format == "speech_jsonl" || format == "punctuation_jsonl";
 }
 
 std::string ShortPreview(const std::string& value) {
@@ -58,7 +123,9 @@ std::string ShortPreview(const std::string& value) {
   if (value.size() <= max_chars) {
     return value;
   }
-  return value.substr(0, max_chars) + "...";
+  std::size_t end = max_chars;
+  while (end > 0 && (static_cast<unsigned char>(value[end]) & 0xc0) == 0x80) --end;
+  return value.substr(0, end) + "...";
 }
 
 std::string LowerAscii(std::string value) {
@@ -196,7 +263,8 @@ json BuildTrainingPresets() {
   return json::array(
       {json{{"id", "lora_quick_smoke"},
             {"label", "LoRA quick smoke"},
-            {"description", "Fast validation run for model, dataset, runtime image, and output path."},
+            {"description", "Fast validation run for model, dataset, runtime "
+                            "image, and output path."},
             {"method", "sft_lora"},
             {"runner_profile", "hf-trl-sft"},
             {"dataset_format", "json"},
@@ -232,7 +300,8 @@ json BuildTrainingPresets() {
                   {"device_map", "auto"}}}},
        json{{"id", "chat_messages_sft"},
             {"label", "Chat messages SFT"},
-            {"description", "Conversational JSONL with messages arrays normalized by NAIM before TRL."},
+            {"description", "Conversational JSONL with messages arrays "
+                            "normalized by NAIM before TRL."},
             {"method", "sft_lora"},
             {"runner_profile", "hf-trl-sft"},
             {"dataset_format", "chat_messages"},
@@ -269,7 +338,8 @@ json BuildTrainingPresets() {
                   {"device_map", "auto"}}}},
        json{{"id", "dry_run_contract"},
             {"label", "Dry-run contract"},
-            {"description", "No real training; validates controller, hostd, mounts, and artifact writing."},
+            {"description", "No real training; validates controller, hostd, "
+                            "mounts, and artifact writing."},
             {"method", "sft_lora"},
             {"runner_profile", "hf-trl-sft"},
             {"dataset_format", "json"},
@@ -310,13 +380,17 @@ json InspectDatasetSample(
     return summary;
   }
   if (!std::filesystem::exists(dataset_path, error) || error) {
-    AddCheck(checks, "info", "dataset_not_local", "dataset_source is not readable by the controller; hostd will validate it on the target node.");
+    AddCheck(checks, "info", "dataset_not_local",
+             "dataset_source is not readable by the controller; hostd will "
+             "validate it on the target node.");
     summary["available"] = false;
     summary["reason"] = "not_local";
     return summary;
   }
   if (std::filesystem::is_directory(dataset_path, error) && !error) {
-    AddCheck(checks, "info", "dataset_directory", "dataset_source is a directory; runtime loader must support the selected format.");
+    AddCheck(checks, "info", "dataset_directory",
+             "dataset_source is a directory; runtime loader must support the "
+             "selected format.");
     summary["available"] = true;
     summary["kind"] = "directory";
     return summary;
@@ -363,6 +437,10 @@ json InspectDatasetSample(
     }
     const bool has_text = row.contains(text_field) && row.at(text_field).is_string();
     const bool has_messages = row.contains(messages_field) && row.at(messages_field).is_array();
+    const bool has_audio =
+        row.contains("audio_path") && row.at("audio_path").is_string() &&
+        !row.at("audio_path").get<std::string>().empty() &&
+        row.contains("language") && row.at("language").is_string();
     if (has_text) {
       ++text_rows;
       sample_texts.push_back(row.at(text_field).get<std::string>());
@@ -379,7 +457,12 @@ json InspectDatasetSample(
     }
     if (preview_rows.size() < 3) {
       json preview{{"line", total_rows}};
-      if (has_text) {
+      if (has_text && has_audio) {
+        preview["shape"] = "speech_jsonl";
+        preview["audio_path"] = row.at("audio_path");
+        preview["language"] = row.at("language");
+        preview["text"] = ShortPreview(row.at(text_field).get<std::string>());
+      } else if (has_text) {
         preview["shape"] = "text";
         preview["text"] = ShortPreview(row.at(text_field).get<std::string>());
       } else if (has_messages) {
@@ -402,6 +485,11 @@ json InspectDatasetSample(
       } else {
         ++invalid_rows;
       }
+    } else if (dataset_format == "speech_jsonl") {
+      if (has_text && has_audio)
+        ++valid_rows;
+      else
+        ++invalid_rows;
     } else if (dataset_format == "chat_messages") {
       if (has_messages) {
         ++valid_rows;
@@ -414,13 +502,15 @@ json InspectDatasetSample(
       ++invalid_rows;
     }
   }
+  if (dataset_format == "speech_jsonl")
+    summary["detected_format"] = "speech_jsonl";
   summary["total_rows"] = total_rows;
   summary["sampled_rows"] = rows;
   summary["valid_sampled_rows"] = valid_rows;
   summary["invalid_sampled_rows"] = invalid_rows;
   summary["text_rows_in_sample"] = text_rows;
   summary["message_rows_in_sample"] = messages_rows;
-  summary["detected_format"] =
+  summary["detected_format"] = dataset_format == "speech_jsonl" ? "speech_jsonl" :
       messages_rows > text_rows ? "chat_messages" : (text_rows > 0 ? "json" : "unknown");
   summary["preview_rows"] = std::move(preview_rows);
   if (rows == 0) {
@@ -428,12 +518,16 @@ json InspectDatasetSample(
   } else if (valid_rows == 0) {
     AddCheck(checks, "error", "dataset_shape", "sample rows do not match dataset_format and training_config fields.");
   } else if (valid_rows < rows) {
-    AddCheck(checks, "warning", "dataset_partial_shape", "some sampled rows do not match dataset_format and training_config fields.");
+    AddCheck(checks, "warning", "dataset_partial_shape",
+             "some sampled rows do not match dataset_format and "
+             "training_config fields.");
   } else {
     AddCheck(checks, "ok", "dataset_sample", "sampled dataset rows match the selected format.");
   }
   if (total_rows > 0 && total_rows < 10) {
-    AddCheck(checks, "warning", "dataset_tiny", "dataset has fewer than 10 rows; use dry-run or add more examples before real training.");
+    AddCheck(checks, "warning", "dataset_tiny",
+             "dataset has fewer than 10 rows; use dry-run or add more examples "
+             "before real training.");
   }
   AddDatasetQualityChecks(checks, summary, sample_texts);
   return summary;
@@ -500,16 +594,21 @@ json BuildRecommendationNotes(
   const std::uint64_t row_count = dataset_summary.value("total_rows", std::uint64_t{0});
   const int total_vram_mb = node_profile.value("total_gpu_vram_mb", 0);
   if (method == "sft_qlora") {
-    notes.push_back("QLoRA keeps GPU memory lower, but requires BitsAndBytes support in the training image.");
+    notes.push_back("QLoRA keeps GPU memory lower, but requires BitsAndBytes "
+                    "support in the training image.");
   } else if (total_vram_mb > 0 && total_vram_mb < 16000) {
-    notes.push_back("Selected node appears VRAM-constrained; prefer QLoRA or keep the recommended shorter sequence length.");
+    notes.push_back("Selected node appears VRAM-constrained; prefer QLoRA or "
+                    "keep the recommended shorter sequence length.");
   }
   if (!dataset_summary.value("available", false)) {
-    notes.push_back("Dataset is not locally readable by the controller; final validation will happen on the selected hostd node.");
+    notes.push_back("Dataset is not locally readable by the controller; final "
+                    "validation will happen on the selected hostd node.");
   } else if (row_count < 10) {
-    notes.push_back("Dataset is tiny; use dry-run first and avoid drawing quality conclusions from the result.");
+    notes.push_back("Dataset is tiny; use dry-run first and avoid drawing "
+                    "quality conclusions from the result.");
   } else if (row_count < 500) {
-    notes.push_back("Small dataset detected; conservative sequence length and accumulation are recommended.");
+    notes.push_back("Small dataset detected; conservative sequence length and "
+                    "accumulation are recommended.");
   } else {
     notes.push_back("Dataset has enough rows for the default small SFT recipe.");
   }
@@ -580,12 +679,13 @@ json BuildTrainingPreflight(
   if (IsAllowedMethod(method)) {
     AddCheck(checks, "ok", "method", "training method is supported.");
   } else {
-    AddCheck(checks, "error", "method", "training method must be sft_lora or sft_qlora.");
+    AddCheck(checks, "error", "method", "training method is not supported.");
   }
-  if (runner_profile == "hf-trl-sft") {
+  if (IsRunnerMethodPair(runner_profile, method)) {
     AddCheck(checks, "ok", "runner_profile", "runner_profile is supported.");
   } else {
-    AddCheck(checks, "error", "runner_profile", "v1 supports runner_profile=hf-trl-sft.");
+    AddCheck(checks, "error", "runner_profile",
+             "runner profile and training method are not compatible.");
   }
   if (base_model_path.empty()) {
     AddCheck(checks, "error", "base_model_path", "base_model_path is required.");
@@ -598,7 +698,9 @@ json BuildTrainingPreflight(
       if (std::filesystem::exists(model_path, error) && !error) {
         AddCheck(checks, "ok", "base_model_local", "base_model_path is visible to the controller.");
       } else {
-        AddCheck(checks, "info", "base_model_not_local", "base_model_path is not visible to the controller; hostd will validate it on the target node.");
+        AddCheck(checks, "info", "base_model_not_local",
+                 "base_model_path is not visible to the controller; hostd will "
+                 "validate it on the target node.");
       }
     }
   }
@@ -610,10 +712,14 @@ json BuildTrainingPreflight(
   if (IsSupportedDatasetFormat(dataset_format)) {
     AddCheck(checks, "ok", "dataset_format", "dataset_format is directly supported by NAIM runner.");
   } else {
-    AddCheck(checks, "warning", "dataset_format", "dataset_format will be passed to datasets.load_dataset without NAIM shape normalization.");
+    AddCheck(checks, "warning", "dataset_format",
+             "dataset_format will be passed to datasets.load_dataset without "
+             "NAIM shape normalization.");
   }
   if (node_name.empty()) {
-    AddCheck(checks, "warning", "node_name", "node_name is empty; the job will be stored but not assigned to hostd automatically.");
+    AddCheck(checks, "warning", "node_name",
+             "node_name is empty; the job will be stored but not assigned to "
+             "hostd automatically.");
   } else {
     AddCheck(checks, "ok", "node_name", "job will be assigned to the selected node.");
   }
@@ -818,7 +924,9 @@ json PrepareDataset(
   }
   const std::filesystem::path source_path(dataset_source);
   if (!source_path.is_absolute()) {
-    AddCheck(checks, "error", "dataset_relative_path", "dataset_source must be an absolute local path for dataset preparation.");
+    AddCheck(checks, "error", "dataset_relative_path",
+             "dataset_source must be an absolute local path for dataset "
+             "preparation.");
     return json{{"ok", false}, {"checks", checks}};
   }
   std::error_code error;
@@ -924,7 +1032,7 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
   }
   if (request.path == "/api/v1/training/datasets/inspect") {
     if (request.method == "POST") {
-      return InspectDataset(request);
+      return InspectDataset(db_path, request);
     }
     return BuildJson(405, json{{"status", "method_not_allowed"}});
   }
@@ -945,6 +1053,21 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
       return BuildJson(405, json{{"status", "method_not_allowed"}});
     }
     return BuildJson(405, json{{"status", "method_not_allowed"}});
+  }
+
+  constexpr std::string_view inspection_prefix = "/api/v1/training/inspections/";
+  if (request.method == "GET" && request.path.starts_with(inspection_prefix)) {
+    try {
+      ControllerStore store(db_path); store.Initialize();
+      const auto suffix = request.path.substr(inspection_prefix.size());
+      if (suffix.empty() || !std::all_of(suffix.begin(), suffix.end(), [](unsigned char ch) { return std::isdigit(ch); }))
+        return BuildJson(400, json{{"message", "invalid inspection id"}});
+      const auto assignment = store.LoadHostAssignment(std::stoi(suffix));
+      if (!assignment.has_value() || assignment->assignment_type != "model-training-inspect") return BuildJson(404, json{{"message", "inspection not found"}});
+      const auto progress = json::parse(assignment->progress_json, nullptr, false);
+      return BuildJson(200, json{{"status", ToString(assignment->status)}, {"message", assignment->status_message},
+                                {"inspection", progress.is_object() && progress.contains("report") ? progress.at("report").value("inspection", json::object()) : json::object()}});
+    } catch (const std::exception& error) { return BuildJson(400, json{{"message", error.what()}}); }
   }
 
   std::string job_id;
@@ -1018,7 +1141,38 @@ json TrainingService::BuildJobPayload(const ModelTrainingJobRecord& job) const {
 }
 
 HttpResponse TrainingService::ListPresets() const {
-  return BuildJson(200, json{{"status", "ok"}, {"presets", BuildTrainingPresets()}});
+  auto presets = BuildTrainingPresets();
+  presets.push_back(json{{"id", "embeddinggemma2_contextual_reader"},
+      {"label", "EmbeddingGemma 2: contextual word reader"},
+      {"description", "Train a contextual reader on frozen pre-projection audio features."},
+      {"method", "ctc_head"}, {"runner_profile", "hf-audio-ctc"}, {"dataset_format", "speech_jsonl"},
+      {"training_config", json{{"decoder", "word_embeddings"}, {"audio_feature_layer", "last_audio_layer"},
+          {"reader_layers", 12}, {"reader_hidden_size", 768}, {"reader_attention_heads", 12},
+          {"reader_intermediate_size", 3072}, {"reader_position_kernel", 15},
+          {"learning_rate", 0.0003}, {"warmup_steps", 0.03}, {"save_steps", 500},
+          {"logging_steps", 20}, {"per_device_train_batch_size", 2}, {"gradient_accumulation_steps", 4},
+          {"num_train_epochs", 20}, {"max_runtime_seconds", 8100}, {"seed", 42}}}});
+  for (const std::string decoder : {"subword", "word_embeddings"}) {
+    presets.push_back(json{
+        {"id", "ctc_" + decoder},
+        {"label", "Speech CTC: " + decoder},
+        {"description",
+         "Train a CTC reader with a frozen EmbeddingGemma 2 audio encoder."},
+        {"method", "ctc_head"},
+        {"runner_profile", "hf-audio-ctc"},
+        {"dataset_format", "speech_jsonl"},
+        {"training_config", json{{"decoder", decoder},
+                                 {"learning_rate", 0.001},
+                                 {"per_device_train_batch_size", 2},
+                                 {"gradient_accumulation_steps", 4},
+                                 {"num_train_epochs", 10},
+                                 {"logging_steps", 10},
+                                 {"save_steps", 100},
+                                 {"save_total_limit", 2},
+                                 {"seed", 42},
+                                 {"max_runtime_seconds", 3600}}}});
+  }
+  return BuildJson(200, json{{"status", "ok"}, {"presets", presets}});
 }
 
 HttpResponse TrainingService::PreflightJob(
@@ -1033,9 +1187,24 @@ HttpResponse TrainingService::PreflightJob(
   }
 }
 
-HttpResponse TrainingService::InspectDataset(const HttpRequest& request) const {
+HttpResponse TrainingService::InspectDataset(const std::string& db_path, const HttpRequest& request) const {
   try {
     const json body = request_support_.ParseJsonRequestBody(request);
+    const auto node = ReadString(body, "node_name");
+    if (!node.empty()) {
+      if (ReadString(body, "dataset_source").empty()) return BuildJson(422, json{{"message", "dataset_source is required"}});
+      ControllerStore store(db_path);
+      store.Initialize();
+      HostAssignment assignment;
+      assignment.node_name = node;
+      assignment.plane_name = "training-inspection:" + GenerateTrainingJobId();
+      assignment.desired_generation = 1;
+      assignment.assignment_type = "model-training-inspect";
+      assignment.desired_state_json = body.dump();
+      store.EnqueueHostAssignments({assignment}, "inspect training dataset");
+      const auto saved = store.LoadHostAssignments(node, std::nullopt, assignment.plane_name);
+      return BuildJson(202, json{{"status", "queued"}, {"inspection_assignment_id", saved.back().id}});
+    }
     const json inspection = BuildDatasetInspection(body);
     return BuildJson(200, json{{"status", "ok"}, {"inspection", inspection}});
   } catch (const std::exception& error) {
@@ -1066,6 +1235,9 @@ HttpResponse TrainingService::CreateJob(
     if (job.id.empty()) {
       job.id = GenerateTrainingJobId();
     }
+    if (job.id.size() > 128 || !std::all_of(job.id.begin(), job.id.end(), [](unsigned char ch) {
+          return std::isalnum(ch) || ch == '-' || ch == '_';
+        })) return BuildJson(422, json{{"message", "training id must use letters, digits, hyphens or underscores"}});
     job.method = ReadString(body, "method");
     if (job.method.empty()) {
       job.method = "sft_lora";
@@ -1105,13 +1277,14 @@ HttpResponse TrainingService::CreateJob(
       return BuildJson(
           422,
           json{{"status", "validation_error"},
-               {"message", "training method must be sft_lora or sft_qlora"}});
+               {"message", "training method is not supported"}});
     }
-    if (job.runner_profile != "hf-trl-sft") {
+    if (!IsRunnerMethodPair(job.runner_profile, job.method)) {
       return BuildJson(
           422,
           json{{"status", "validation_error"},
-               {"message", "v1 supports runner_profile=hf-trl-sft"}});
+               {"message",
+                     "runner profile and training method are not compatible"}});
     }
     if (job.base_model_path.empty()) {
       return BuildJson(
@@ -1124,7 +1297,38 @@ HttpResponse TrainingService::CreateJob(
           json{{"status", "validation_error"}, {"message", "dataset_source is required"}});
     }
 
-    std::filesystem::create_directories(job.output_root);
+    const auto configuration = json::parse(job.training_config_json);
+    if (job.method != "dataset_prepare" && !configuration.value("dry_run", false) && !job.node_name.empty() &&
+        (!configuration.contains("gpu_ids") ||
+         !configuration.at("gpu_ids").is_array() ||
+         configuration.at("gpu_ids").empty())) {
+      return BuildJson(
+          422, json{{"status", "validation_error"},
+                    {"message", "select explicit gpu_ids for real training"}});
+    }
+    if (job.runner_profile == "hf-audio-ctc" &&
+        job.dataset_format != "speech_jsonl") {
+      return BuildJson(
+          422, json{{"message", "speech training requires speech_jsonl"}});
+    }
+    ControllerStore duplicate_store(db_path);
+    duplicate_store.Initialize();
+    if (duplicate_store.LoadModelTrainingJob(job.id).has_value())
+      return BuildJson(409, json{{"message", "training id already exists"}});
+    if (!job.node_name.empty() && ReadString(body, "output_root").empty()) {
+      return BuildJson(
+          422,
+          json{{"status", "validation_error"},
+               {"message", "output_root on the training node is required"}});
+    }
+    if (!job.node_name.empty()) {
+      job.progress_store_path =
+          (std::filesystem::path(artifacts_root) / "training-progress" /
+           job.id / "progress.rocksdb")
+              .string();
+    } else {
+      std::filesystem::create_directories(job.output_root);
+    }
     TrainingProgressStore progress_store(job.progress_store_path);
     progress_store.Open();
     progress_store.Append(
@@ -1135,24 +1339,7 @@ HttpResponse TrainingService::CreateJob(
     store.Initialize();
     store.UpsertModelTrainingJob(job);
     if (!job.node_name.empty()) {
-      HostAssignment assignment;
-      assignment.node_name = job.node_name;
-      assignment.plane_name = "training:" + job.id;
-      assignment.desired_generation = 1;
-      assignment.assignment_type = "model-training-run";
-      assignment.desired_state_json =
-          json{{"job_id", job.id},
-               {"method", job.method},
-               {"runner_profile", job.runner_profile},
-               {"base_model_path", job.base_model_path},
-               {"dataset_source", job.dataset_source},
-               {"dataset_format", job.dataset_format},
-               {"output_root", job.output_root},
-               {"adapter_artifact_path", job.adapter_artifact_path},
-               {"progress_store_path", job.progress_store_path},
-               {"training_config", json::parse(job.training_config_json)}}.dump();
-      assignment.artifacts_root = artifacts_root;
-      store.EnqueueHostAssignments({assignment}, "queue training job");
+      QueueTrainingRun(store, job, artifacts_root);
     }
     return BuildJson(202, json{{"status", "queued"}, {"job", BuildJobPayload(job)}});
   } catch (const std::exception& error) {
@@ -1174,7 +1361,8 @@ HttpResponse TrainingService::ListJobs(
     ControllerStore store(db_path);
     store.Initialize();
     json jobs = json::array();
-    for (const auto& job : store.LoadModelTrainingJobs(status)) {
+    for (auto job : store.LoadModelTrainingJobs(status)) {
+      ReconcileTrainingJob(store, job);
       if (!job.hidden) {
         jobs.push_back(BuildJobPayload(job));
       }
@@ -1190,11 +1378,25 @@ HttpResponse TrainingService::GetJob(
     const std::string& job_id) const {
   ControllerStore store(db_path);
   store.Initialize();
-  const auto job = store.LoadModelTrainingJob(job_id);
+  auto job = store.LoadModelTrainingJob(job_id);
   if (!job.has_value()) {
     return BuildJson(404, json{{"status", "not_found"}, {"job_id", job_id}});
   }
+  ReconcileTrainingJob(store, *job);
   json payload = BuildJobPayload(*job);
+  std::optional<HostAssignment> latest_run;
+  for (const auto &assignment : store.LoadHostAssignments(
+           job->node_name, std::nullopt, "training:" + job_id)) {
+    if (assignment.assignment_type != "model-training-run")
+      continue;
+    if (!latest_run.has_value() || assignment.id > latest_run->id)
+      latest_run = assignment;
+  }
+  if (latest_run.has_value()) {
+    const auto progress = json::parse(latest_run->progress_json, nullptr, false);
+    if (progress.is_object() && progress.contains("report"))
+      payload["result"] = progress.at("report");
+  }
   try {
     TrainingProgressStore progress_store(job->progress_store_path);
     progress_store.Open();
@@ -1218,10 +1420,51 @@ HttpResponse TrainingService::UpdateJobStatus(
   if (!job.has_value()) {
     return BuildJson(404, json{{"status", "not_found"}, {"job_id", job_id}});
   }
-  if (IsTerminalStatus(job->status) && status != "queued") {
+  if (status == "queued") {
+    if (job->status != "stopped" && job->status != "failed") {
     return BuildJson(
         409,
-        json{{"status", "conflict"}, {"message", "terminal training job cannot be updated"}});
+        json{{"status", "conflict"}, {"message", "only stopped or failed training can resume"}});
+    }
+    if (job->node_name.empty())
+      return BuildJson(409, json{{"message", "training node is required"}});
+    auto config = json::parse(job->training_config_json);
+    config["resume_from_checkpoint"] = true;
+    job->training_config_json = config.dump();
+    job->error_message.clear();
+    QueueTrainingRun(store, *job,
+                     std::filesystem::path(job->progress_store_path)
+                         .parent_path()
+                         .parent_path()
+                         .parent_path()
+                         .string());
+  } else if (status == "stopping") {
+    if (job->status != "queued" && job->status != "running" &&
+        job->status != "stopping") {
+      return BuildJson(409, json{{"status", "conflict"},
+                                 {"message", "training is not active"}});
+    }
+    if (job->status == "stopping")
+      return BuildJson(200,
+                       json{{"status", "ok"}, {"job", BuildJobPayload(*job)}});
+    int current_id = 0;
+    for (const auto &assignment : store.LoadHostAssignments(
+             job->node_name, std::nullopt, "training:" + job->id)) {
+      if (assignment.assignment_type == "model-training-run")
+        current_id = std::max(current_id, assignment.id);
+    }
+    HostAssignment command;
+    command.node_name = job->node_name;
+    command.plane_name = "training-control:" + job->id;
+    command.desired_generation = NextTrainingGeneration(store, *job);
+    command.assignment_type = "model-training-control";
+    command.desired_state_json = json{
+        {"job_id", job->id},
+        {"output_root", job->output_root},
+        {"action", "stop"},
+        {"assignment_id",
+         current_id}}.dump();
+    store.EnqueueHostAssignments({command}, "stop training job");
   }
   job->status = status;
   job->phase = phase;
@@ -1258,6 +1501,13 @@ HttpResponse TrainingService::DeleteJob(
     const std::string& job_id) const {
   ControllerStore store(db_path);
   store.Initialize();
+  const auto job = store.LoadModelTrainingJob(job_id);
+  if (job.has_value() && !IsTerminalStatus(job->status) &&
+      job->status != "stopped") {
+    return BuildJson(
+        409, json{{"status", "conflict"},
+                  {"message", "stop training before deleting its metadata"}});
+  }
   const bool deleted = store.DeleteModelTrainingJob(job_id);
   return BuildJson(deleted ? 200 : 404, json{{"status", deleted ? "deleted" : "not_found"}});
 }

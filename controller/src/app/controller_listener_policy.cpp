@@ -4,8 +4,23 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <stdexcept>
 
 namespace naim::controller::serve_support {
+
+std::vector<std::string> ControllerListenerPolicy::AdditionalListenHosts(
+    const std::string &primary,
+    const std::optional<std::string> &internal) const {
+  if (!internal.has_value() || internal->empty() || *internal == primary ||
+      IsWildcardHost(primary)) {
+    return {};
+  }
+  if (IsWildcardHost(*internal)) {
+    throw std::invalid_argument(
+        "internal listener must use a specific address");
+  }
+  return {*internal};
+}
 
 bool ControllerListenerPolicy::WebGatewayRoutesEnabledForListener(
     const std::string& listen_host) const {

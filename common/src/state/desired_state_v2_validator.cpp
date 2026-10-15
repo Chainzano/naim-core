@@ -40,7 +40,7 @@ bool IsSupportedDistributedBackend(
     const std::string& engine,
     const std::string& distributed_backend) {
   if (engine == "llama.cpp") {
-    return distributed_backend == "llama_rpc";
+    return distributed_backend == "llama_rpc" || distributed_backend == "local";
   }
   if (engine == "vllm") {
     return distributed_backend == "mp" || distributed_backend == "ray" ||
@@ -1408,13 +1408,15 @@ void DesiredStateV2Validator::ValidateInfer() const {
     if (!infer.at("replicas").is_number_integer() || infer.at("replicas").get<int>() <= 0) {
       throw std::runtime_error("desired-state v2 infer.replicas must be a positive integer");
     }
-    if (!(engine == "llama.cpp" && distributed_backend == "llama_rpc")) {
-      throw std::runtime_error(
-          "desired-state v2 infer.replicas is currently supported only for llama.cpp "
-          "runtime.distributed_backend=llama_rpc");
-    }
     const int workers = runtime.at("workers").get<int>();
     const int replicas = infer.at("replicas").get<int>();
+    if (!(engine == "llama.cpp" &&
+          (distributed_backend == "llama_rpc" ||
+           (distributed_backend == "local" && workers == 1 && replicas == 1)))) {
+      throw std::runtime_error(
+          "desired-state v2 infer.replicas requires llama.cpp with llama_rpc, or local "
+          "with one worker and one replica");
+    }
     if (workers % replicas != 0) {
       throw std::runtime_error(
           "desired-state v2 infer.replicas requires runtime.workers to be divisible by replicas");

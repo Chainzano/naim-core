@@ -300,6 +300,20 @@ void TestObservationUpdatesStoredStorageRoot() {
   Expect(json::parse(updated->capabilities_json).at("storage_root") == "/srv/current",
          "authenticated inventory must update the persisted storage root for model placement");
   Expect(updated->derived_role == "storage", "updated inventory must preserve eligibility");
+
+  const auto heartbeat = EncryptedHostRequest(
+      "/api/v1/hostd/session/heartbeat", node, token, "session/heartbeat", 2,
+      json{{"node_name", node}});
+  Expect(Send(service, db_path, heartbeat).status_code == 200,
+         "the next encrypted heartbeat should succeed");
+  const auto replay = Send(service, db_path, heartbeat);
+  Expect(replay.status_code == 409,
+         "a repeated sequence must remain rejected as a recoverable conflict");
+  Expect(json::parse(replay.body).at("error").at("message") ==
+             "stale or replayed host session request",
+         "the backend must receive the session conflict instead of a redacted 500");
+  Expect(store.LoadRegisteredHost(node)->session_host_sequence == 2,
+         "a rejected replay must not change the accepted sequence");
 }
 
 }  // namespace

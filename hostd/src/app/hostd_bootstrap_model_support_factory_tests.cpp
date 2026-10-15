@@ -7,6 +7,9 @@
 #include <iostream>
 #include <map>
 #include <optional>
+#include <thread>
+#include <cstdlib>
+#include <exception>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -17,6 +20,12 @@
 #include "app/hostd_bootstrap_model_support_factory.h"
 #include "backend/hostd_backend.h"
 #include "naim/security/crypto_utils.h"
+
+#if !defined(_WIN32)
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -268,6 +277,8 @@ public:
     std::uintmax_t,
     bool) override {
     ++upload_ticket_requests;
+    if (!upload_endpoint.empty()) return nlohmann::json{
+        {"status", "issued"}, {"ticket_id", "upload-test"}, {"target_endpoint", upload_endpoint}};
     return nlohmann::json{{"status", "not_available"}};
   }
 
@@ -289,6 +300,7 @@ public:
 
   std::vector<nlohmann::json> progress_updates;
   int upload_ticket_requests = 0;
+  std::string upload_endpoint;
 
 private:
   struct Request {
@@ -332,6 +344,74 @@ int hostd_bootstrap_model_support_factory_tests() {
     std::ofstream output(source_model_path, std::ios::binary | std::ios::trunc);
     output << "gguf";
   }
+
+#if !defined(_WIN32)
+  {
+    const int listener = socket(AF_INET, SOCK_STREAM, 0);
+    Expect(listener >= 0, "upload test socket should open");
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Expect(bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == 0,
+           "upload test socket should bind");
+    socklen_t size = sizeof(address);
+    getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size);
+    Expect(listen(listener, 4) == 0, "upload test socket should listen");
+    std::exception_ptr server_error;
+    std::thread server([&] {
+      try {
+        for (int index = 0; index < 4; ++index) {
+          const int client = accept(listener, nullptr, nullptr);
+          Expect(client >= 0, "upload test should accept a connection");
+          std::string request;
+          char buffer[4096];
+          while (true) {
+            const auto count = recv(client, buffer, sizeof(buffer), 0);
+            Expect(count > 0, "upload test should read a complete request");
+            request.append(buffer, static_cast<std::size_t>(count));
+            const auto headers = request.find("\r\n\r\n");
+            const auto length = request.find("Content-Length: ");
+            if (headers != std::string::npos && length != std::string::npos &&
+                request.size() >= headers + 4 + std::stoull(request.substr(length + 16))) break;
+          }
+          const bool chunk = index == 1 || index == 2;
+          Expect(request.find(chunk ? "/upload-chunk " : index == 0 ? "/upload-start " : "/upload-complete ") != std::string::npos,
+                 "upload should retry the same chunk before completion");
+          if (chunk) {
+            Expect(request.substr(request.find("\r\n\r\n") + 4) == "gguf" &&
+                       request.find("X-Naim-Offset: 0") != std::string::npos,
+                   "a chunk retry must preserve bytes and offset");
+          }
+          if (index == 3) {
+            if (const char* delay = std::getenv("NAIM_TEST_PEER_UPLOAD_FINALIZE_DELAY_SECONDS"))
+              std::this_thread::sleep_for(std::chrono::seconds(std::stoi(delay)));
+          }
+          const std::string body = index == 1 ? "{\"message\":\"temporary session conflict\"}" :
+              index == 0 ? "{\"status\":\"ready\"}" : index == 2 ? "{\"status\":\"chunk_written\"}" : "{\"status\":\"completed\"}";
+          const std::string response = "HTTP/1.1 " + std::string(index == 1 ? "500 Error" : "200 OK") +
+              "\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+#if defined(__APPLE__)
+          int no_sigpipe = 1;
+          setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe));
+          send(client, response.data(), response.size(), 0);
+#else
+          send(client, response.data(), response.size(), MSG_NOSIGNAL);
+#endif
+          close(client);
+        }
+      } catch (...) { server_error = std::current_exception(); }
+      close(listener);
+    });
+    RelayHostdBackend backend("gguf");
+    backend.upload_endpoint = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port));
+    auto support = factory.Create();
+    const bool uploaded = support.UploadStorageArtifact(source_model_path.string(), "storage", "test/model.gguf",
+        "node-a", &backend, 77);
+    server.join();
+    if (server_error) std::rethrow_exception(server_error);
+    Expect(uploaded, "upload should recover a transient chunk failure and wait for checksum completion");
+  }
+#endif
 
   {
     auto state = BuildBootstrapState((temp_root / "shared").string(), source_model_path.string());

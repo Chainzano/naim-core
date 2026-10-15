@@ -184,6 +184,23 @@ void TestExecutionNodeRegistryPayload() {
   skills.image = "example/skills:dev";
   state.instances.push_back(skills);
 
+  naim::InstanceSpec voice_maker;
+  voice_maker.name = "voice-maker-placement-plane";
+  voice_maker.role = naim::InstanceRole::VoiceMaker;
+  voice_maker.plane_name = state.plane_name;
+  voice_maker.node_name = "worker-a";
+  naim::AppModelMountSpec voice_model;
+  voice_model.name = "Qwen/Qwen3-TTS-12Hz-1.7B-Base";
+  voice_model.source_path = "/models/qwen3-tts";
+  voice_model.mount_path = "/models/qwen3-tts";
+  voice_model.env_var = "QWEN3_TTS_MODEL_PATH";
+  naim::VoiceMakerFeatureSpec voice_feature;
+  voice_feature.enabled = true;
+  voice_feature.model = voice_model;
+  state.voice_maker = voice_feature;
+  voice_maker.app_model_mounts.push_back(voice_model);
+  state.instances.push_back(voice_maker);
+
   store.ReplaceDesiredState(state);
 
   const auto lifecycle_support =
@@ -196,6 +213,11 @@ void TestExecutionNodeRegistryPayload() {
 
   const auto payload = service.BuildPlanesPayload(db_path);
   const auto item = FindPlaneItem(payload, "placement-plane");
+  Expect(item.at("model_refs").size() == 2,
+         "registry payload should include the LLM and Voice Maker models: " +
+             item.at("model_refs").dump());
+  Expect(item.at("model_refs").at(1).at("source_path") == "/models/qwen3-tts",
+         "registry payload should expose the Voice Maker model source");
   const auto& placement = item.at("placement");
   Expect(
     placement.at("mode").get<std::string>() == "execution-node",

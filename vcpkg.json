@@ -12,6 +12,7 @@
       ]
     },
     "sqlite3",
+    "icu",
     "zstd",
     "boost-json",
     "boost-regex",

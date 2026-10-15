@@ -7,7 +7,7 @@ namespace naim::controller {
 
 inline const std::set<std::string>& ServiceAccountScopes() {
   static const std::set<std::string> scopes{
-      "controller:read", "model-library:write", "planes:write",
+      "controller:read", "model-library:write", "planes:write", "training:write",
       "service-accounts:write", "hostd:write", "knowledge:read",
       "knowledge:write", "knowledge:delete", "knowledge:reconcile",
       "knowledge:archive:read",

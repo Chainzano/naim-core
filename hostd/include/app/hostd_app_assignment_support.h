@@ -7,8 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "app/hostd_bootstrap_model_support_factory.h"
 #include "app/hostd_app_observation_support.h"
+#include "app/hostd_bootstrap_model_support_factory.h"
 #include "app/hostd_bootstrap_transfer_support.h"
 #include "app/hostd_command_support.h"
 #include "app/hostd_compose_runtime_support.h"
@@ -95,6 +95,10 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const std::string& node_name,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const override;
+  void ReconcileModelTrainingJobs(const std::string &node_name,
+                                  HostdBackend *backend) const override;
+  void RenewModelTrainingJobLeases(const std::string& node_name, HostdBackend* backend) const override;
+  void ControlModelTrainingJob(const nlohmann::json &payload) const override;
   void RunModelTrainingJob(
       const nlohmann::json& payload,
       const std::string& node_name,
@@ -166,6 +170,10 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const std::string& severity) const override;
 
  private:
+  void FinalizeModelTrainingJob(
+      const nlohmann::json& job, const std::string& node_name, HostdBackend* backend,
+      int assignment_id, nlohmann::json report, int exit_code,
+      const std::string& container_name = {}) const;
   HostdDesiredStatePathSupport path_support_;
   HostdRuntimeTelemetrySupport runtime_telemetry_support_;
   HostdLocalStatePathSupport local_state_path_support_;

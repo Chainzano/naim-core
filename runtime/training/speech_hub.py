@@ -1,0 +1,144 @@
+"""Prepare a pinned Parquet speech source on a storage node."""
+import hashlib
+import io
+import json
+import shutil
+import time
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import pyarrow.parquet as pq
+import soundfile as sf
+from huggingface_hub import HfApi, HfFileSystem, hf_hub_download
+
+from progress import atomic_json
+from speech_dataset import digest, publish_archive, read_normalized_audio, write_rows
+from speech_text import normalize
+
+
+def prepare_hub(job, progress):
+    root = Path(job["output_root"])
+    recipe = job["training_config"]["dataset_recipe"]
+    repository, revision = recipe["repo_id"], recipe["revision"]
+    columns = recipe["columns"]
+    progress.emit("events", phase="source-metadata", source=recipe["name"], repository=repository, revision=revision)
+    license_root = root / "licenses"
+    license_root.mkdir(exist_ok=True)
+    card = hf_hub_download(repository, "README.md", repo_type="dataset", revision=revision, cache_dir=str(root / "download-cache"))
+    shutil.copyfile(card, license_root / "source-README.md")
+    files = [entry.rfilename for entry in HfApi().dataset_info(repository, revision=revision).siblings
+             if entry.rfilename.endswith(".parquet")]
+    fs = HfFileSystem()
+    partitions = []
+    for part in recipe["partitions"]:
+        matched = [name for name in files if name.startswith(part["prefix"])]
+        if not matched:
+            raise ValueError("no Parquet files for " + part["prefix"])
+        partitions.extend((part, name) for name in sorted(matched))
+    held_speakers, held_ids, held_text = set(), set(), set()
+    metadata_columns = list(dict.fromkeys(columns[key] for key in ["id", "speaker", "text"]))
+    # Range reads fetch only metadata. Both English configurations share a speaker namespace.
+    for part, filename in partitions:
+        if part["split"] == "train":
+            continue
+        progress.emit("events", phase="source-metadata", source=recipe["name"], file=filename)
+        with fs.open(f"datasets/{repository}@{revision}/{filename}", "rb", block_size=1024 ** 2) as stream:
+            for row in pq.read_table(stream, columns=metadata_columns).to_pylist():
+                if row.get(columns["speaker"]):
+                    held_speakers.add(str(row[columns["speaker"]]))
+                held_ids.add(str(row[columns["id"]]))
+                held_text.add(normalize(row[columns["text"]]))
+    splits = {part["split"]: [] for part, _ in partitions}
+    rejected, source_files, invalid_audio = Counter(), [], []
+    # Read official held-outs first so PCM exclusions are known before training audio is retained.
+    held_pcm = set()
+    processed_rows = 0
+    last_progress = 0
+    for file_index, (part, filename) in enumerate(sorted(partitions, key=lambda item: item[0]["split"] == "train"), 1):
+        if progress.should_stop():
+            raise InterruptedError("speech source preparation stopped")
+        progress.emit("events", phase="downloading", source=recipe["name"], file=filename,
+                      source_file_index=file_index, source_file_count=len(partitions))
+        path = Path(hf_hub_download(repository, filename, repo_type="dataset", revision=revision,
+                                  cache_dir=str(root / "download-cache"), tqdm_class=progress.download_progress(
+                                      phase="downloading", source=recipe["name"], file=filename,
+                                      source_file_index=file_index, source_file_count=len(partitions))))
+        source_files.append({"path": filename, "sha256": digest(path), "size_bytes": path.stat().st_size})
+        progress.emit("events", phase="preparing", source=recipe["name"], file=filename,
+                      source_file_index=file_index, source_file_count=len(partitions))
+        for batch in pq.ParquetFile(path).iter_batches(batch_size=16):
+            for row in batch.to_pylist():
+                if progress.should_stop():
+                    raise InterruptedError("speech source preparation stopped")
+                processed_rows += 1
+                text, identity = normalize(row[columns["text"]]), str(row[columns["id"]])
+                speaker = str(row[columns["speaker"]]) if row.get(columns["speaker"]) else None
+                reason = None
+                if part["split"] == "train":
+                    if speaker in held_speakers:
+                        reason = "held_out_speaker"
+                    elif identity in held_ids:
+                        reason = "held_out_source_id"
+                    elif text in held_text:
+                        reason = "held_out_text"
+                if not text:
+                    reason = "empty_text"
+                if reason:
+                    rejected[reason] += 1
+                    continue
+                encoded = row[columns["audio"]]
+                pcm, rate = read_normalized_audio(io.BytesIO(encoded["bytes"]) if encoded.get("bytes") else encoded["path"])
+                if rate != 16000 or pcm.shape[1] != 1:
+                    raise ValueError(f"unsupported audio format for {identity}: {rate} Hz, {pcm.shape[1]} channels")
+                if not len(pcm):
+                    invalid_audio.append({"source_id": identity, "split": part["split"], "reason": "empty_audio"})
+                    if part["split"] == "train":
+                        rejected["empty_audio"] += 1
+                        continue
+                pcm_sha = hashlib.sha256(pcm.tobytes()).hexdigest()
+                if part["split"] == "train" and pcm_sha in held_pcm:
+                    rejected["held_out_pcm"] += 1
+                    continue
+                if part["split"] != "train":
+                    held_pcm.add(pcm_sha)
+                relative = Path("audio") / part["split"] / (hashlib.sha256((part["prefix"] + identity).encode()).hexdigest() + ".wav")
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                sf.write(target, pcm, rate, format="WAV", subtype="FLOAT")
+                restored, actual_rate = read_normalized_audio(target)
+                if actual_rate != rate or not np.array_equal(restored, pcm):
+                    raise ValueError("prepared waveform differs from source")
+                splits[part["split"]].append({"audio_path": str(relative), "text": text,
+                    "text_original": row.get(columns.get("original_text"), text), "language": recipe["language"],
+                    "source": recipe["name"], "subset": part["subset"], "source_id": identity,
+                    "speaker_id": recipe["speaker_namespace"] + ":" + speaker if speaker else None,
+                    "duration_seconds": len(pcm) / rate, "sample_rate": rate,
+                    "pcm_sha256": pcm_sha, "source_audio_valid": bool(len(pcm)), "sha256": digest(target)})
+            if time.monotonic() - last_progress >= 2:
+                progress.emit("metrics", phase="preparing", file=filename, processed_rows=processed_rows,
+                              prepared_recordings=sum(map(len, splits.values())), excluded=dict(rejected),
+                              source_file_index=file_index, source_file_count=len(partitions))
+                last_progress = time.monotonic()
+        progress.emit("metrics", phase="preparing", file=filename, processed_rows=processed_rows,
+                      prepared_recordings=sum(map(len, splits.values())), excluded=dict(rejected),
+                      source_file_index=file_index, source_file_count=len(partitions))
+    summary = {}
+    for split, rows in splits.items():
+        write_rows(root / (split + ".jsonl"), rows)
+        summary[split] = {"rows": len(rows), "hours": sum(row["duration_seconds"] for row in rows) / 3600,
+                          "speakers": len({row["speaker_id"] for row in rows if row["speaker_id"]})}
+    if not splits.get("train") or not splits.get("validation"):
+        raise ValueError("speech source needs nonempty train and development sets")
+    quality = {"valid": True, "splits": summary, "training_exclusions": dict(rejected),
+               "held_out_speakers": len(held_speakers), "invalid_source_audio": invalid_audio, "official_evaluation_sets_preserved": True}
+    atomic_json(root / "quality.json", quality)
+    atomic_json(root / "sources.json", {"dataset": repository, "revision": revision,
+                "license": recipe["license"], "license_url": recipe.get("license_url"), "url": "https://huggingface.co/datasets/" + repository,
+                "partitions": recipe["partitions"], "files": source_files})
+    files = [{"path": str(path.relative_to(root)), "size_bytes": path.stat().st_size, "sha256": digest(path)}
+             for path in sorted(root.rglob("*")) if path.is_file() and path.relative_to(root).parts[0]
+             in {"audio", "licenses", "quality.json", "sources.json", *(split + ".jsonl" for split in splits)}]
+    atomic_json(root / "dataset-version.json", {"format": "naim-speech-dataset-v1", "storage_node_name": job["node_name"],
+                "version": recipe["version"], "files": files, "quality": quality})
+    publish_archive(job, progress)

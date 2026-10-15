@@ -555,6 +555,13 @@ int ControllerHttpServer::Serve(const Config& config) {
   auto state = std::make_shared<SharedState>();
   state->stop_requested.store(false);
   InstallSignalHandlers(&state->stop_requested);
+  struct SignalScope {
+    std::shared_ptr<SharedState> state;
+    ~SignalScope() {
+      state->stop_requested.store(true);
+      g_controller_http_server_stop_requested = nullptr;
+    }
+  } signal_scope{state};
 
   naim::ControllerStore store(config.db_path);
   store.Initialize();
@@ -562,12 +569,30 @@ int ControllerHttpServer::Serve(const Config& config) {
     TelemetryLiveStore::Instance().ConfigureFromEnvironment(config.db_path);
   }
 
-  const SocketHandle listen_fd = ControllerNetworkManager::CreateListenSocket(
-      config.listen_host,
-      config.listen_port);
+  struct ListenSockets {
+    std::vector<SocketHandle> handles;
+    ~ListenSockets() {
+      for (const auto fd : handles)
+        ControllerNetworkManager::CloseSocket(fd);
+    }
+  } sockets;
+  std::vector<std::string> hosts{config.listen_host};
+  hosts.insert(hosts.end(), config.additional_listen_hosts.begin(),
+               config.additional_listen_hosts.end());
+  std::vector<naim::platform::PollFd> listeners;
+  for (const auto &host : hosts) {
+    const auto fd =
+        ControllerNetworkManager::CreateListenSocket(host, config.listen_port);
+    sockets.handles.push_back(fd);
+    naim::platform::PollFd item{};
+    item.fd = fd;
+    item.events = POLLIN;
+    listeners.push_back(item);
+  }
   std::cout << "naim-controller serve\n";
-  std::cout << "listen=" << config.listen_host << ":" << config.listen_port
-            << "\n";
+  for (const auto &host : hosts) {
+    std::cout << "listen=" << host << ":" << config.listen_port << "\n";
+  }
   std::cout << "db=" << config.db_path << "\n";
   std::cout << "artifacts_root=" << config.artifacts_root << "\n";
   if (config.ui_root.has_value()) {
@@ -577,25 +602,27 @@ int ControllerHttpServer::Serve(const Config& config) {
   std::cout.flush();
 
   while (!state->stop_requested.load()) {
-    naim::platform::PollFd fd_state{};
-    fd_state.fd = listen_fd;
-    fd_state.events = POLLIN;
-    const int poll_result = naim::platform::Poll(&fd_state, 1, 250);
+
+    const int poll_result =
+        naim::platform::Poll(listeners.data(), listeners.size(), 250);
     if (poll_result < 0) {
       if (state->stop_requested.load() ||
           naim::platform::LastSocketErrorWasInterrupted()) {
         continue;
       }
-      const std::string error = ControllerNetworkManager::SocketErrorMessage();
-      ControllerNetworkManager::CloseSocket(listen_fd);
-      throw std::runtime_error("poll failed: " + error);
+
+      throw std::runtime_error("poll failed: " +
+                               ControllerNetworkManager::SocketErrorMessage());
     }
-    if (poll_result == 0) {
+    const auto ready =
+        std::find_if(listeners.begin(), listeners.end(), [](const auto &item) {
+          return (item.revents & POLLIN) != 0;
+        });
+    if (ready == listeners.end())
       continue;
-    }
-    if ((fd_state.revents & POLLIN) == 0) {
-      continue;
-    }
+    const SocketHandle listen_fd = ready->fd;
+    const std::string listener_host =
+        hosts[std::distance(listeners.begin(), ready)];
 
     sockaddr_in client_address{};
     socklen_t client_address_size = sizeof(client_address);
@@ -609,7 +636,6 @@ int ControllerHttpServer::Serve(const Config& config) {
         continue;
       }
       const std::string error = ControllerNetworkManager::SocketErrorMessage();
-      ControllerNetworkManager::CloseSocket(listen_fd);
       throw std::runtime_error("accept failed: " + error);
     }
     if (state->active_connections.fetch_add(1) >= kMaxConcurrentConnections) {
@@ -628,7 +654,8 @@ int ControllerHttpServer::Serve(const Config& config) {
         remote_address_text == nullptr ? std::string{} : remote_address_text;
     const auto deps = deps_;
     const std::string db_path = config.db_path;
-    std::thread([client_fd, db_path, deps, state, remote_address]() {
+    std::thread([client_fd, db_path, deps, state, remote_address,
+                 listener_host]() {
       ActiveConnectionGuard connection_guard(&state->active_connections);
       std::string request_data;
       std::array<char, 8192> buffer{};
@@ -698,6 +725,7 @@ int ControllerHttpServer::Serve(const Config& config) {
 
       HttpRequest request = ControllerHttpServerSupport::ParseHttpRequest(request_data);
       request.remote_address = remote_address;
+      request.listener_host = listener_host;
       if (request.method == "GET" && request.path == "/api/v1/telemetry/stream") {
         StreamTelemetrySse(client_fd, request, state);
         return;
@@ -728,7 +756,6 @@ int ControllerHttpServer::Serve(const Config& config) {
     }).detach();
   }
 
-  ControllerNetworkManager::CloseSocket(listen_fd);
   return 0;
 }
 

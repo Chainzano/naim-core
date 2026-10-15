@@ -66,6 +66,14 @@ class HostdPeerService final {
     std::uintmax_t max_chunk_bytes = 0;
     std::time_t expires_at_epoch = 0;
   };
+  struct CachedUploadTicket {
+    std::string relative_path;
+    std::string sha256;
+    std::uintmax_t size_bytes = 0;
+    std::uintmax_t max_chunk_bytes = 0;
+    bool if_missing = true;
+    std::time_t expires_at_epoch = 0;
+  };
 
   void BeaconLoop();
   void ListenLoop();
@@ -153,6 +161,7 @@ class HostdPeerService final {
   mutable std::mutex backend_mutex_;
   mutable std::unique_ptr<naim::hostd::HttpHostdBackend> cached_backend_;
   mutable std::map<std::string, CachedTransferTicket> transfer_ticket_cache_;
+  mutable std::map<std::string, CachedUploadTicket> upload_ticket_cache_;
 };
 
 }  // namespace naim::launcher

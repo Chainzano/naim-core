@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <iomanip>
+#include <map>
+#include <mutex>
 #include <sstream>
 #include <stdexcept>
 
-#include <rocksdb/db.h>
 #include <rocksdb/cache.h>
+#include <rocksdb/db.h>
 #include <rocksdb/iterator.h>
 #include <rocksdb/options.h>
 #include <rocksdb/table.h>
@@ -32,6 +34,29 @@ TrainingProgressStore::TrainingProgressStore(std::filesystem::path store_path)
 TrainingProgressStore::~TrainingProgressStore() = default;
 
 void TrainingProgressStore::Open() {
+  struct CachedDatabase {
+    std::shared_ptr<rocksdb::DB> db;
+    std::shared_ptr<std::mutex> append_mutex;
+  };
+  static std::mutex cache_mutex;
+  static std::map<std::string, CachedDatabase> cache;
+  const std::scoped_lock lock(cache_mutex);
+  const auto key =
+      std::filesystem::absolute(store_path_).lexically_normal().string();
+  if (const auto found = cache.find(key); found != cache.end()) {
+    db_ = found->second.db;
+    append_mutex_ = found->second.append_mutex;
+    return;
+  }
+  // Evict only unused handles. Active requests keep their shared handle.
+  if (cache.size() >= 16) {
+    for (auto item = cache.begin(); item != cache.end();) {
+      if (item->second.db.use_count() == 1)
+        item = cache.erase(item);
+      else
+        ++item;
+    }
+  }
   std::filesystem::create_directories(store_path_);
   rocksdb::Options options;
   options.create_if_missing = true;
@@ -48,14 +73,27 @@ void TrainingProgressStore::Open() {
   table_options.block_cache = rocksdb::NewLRUCache(8U * 1024U * 1024U);
   table_options.cache_index_and_filter_blocks = true;
   options.table_factory.reset(rocksdb::NewBlockBasedTableFactory(table_options));
+  rocksdb::DB *database = nullptr;
   CheckStatus(
-      rocksdb::DB::Open(options, store_path_.string(), &db_),
+      rocksdb::DB::Open(options, store_path_.string(), &database),
       "open training progress store");
+  db_.reset(database);
+  append_mutex_ = std::make_shared<std::mutex>();
+  cache.emplace(key, CachedDatabase{db_, append_mutex_});
 }
 
 std::uint64_t TrainingProgressStore::Append(
     const std::string& kind,
     const nlohmann::json& payload) {
+  const std::scoped_lock lock(*append_mutex_);
+  std::string duplicate_key;
+  if (payload.contains("source_offset") && payload.contains("attempt")) {
+    duplicate_key = "seen:" + payload.at("attempt").dump() + ":" + kind + ":" +
+                    payload.at("source_offset").dump();
+    std::string stored;
+    if (db_->Get(rocksdb::ReadOptions{}, duplicate_key, &stored).ok())
+      return std::stoull(stored);
+  }
   std::string latest_raw;
   const auto latest_status =
       db_->Get(rocksdb::ReadOptions{}, std::string(kLatestSequenceKey), &latest_raw);
@@ -74,6 +112,8 @@ std::uint64_t TrainingProgressStore::Append(
   rocksdb::WriteBatch batch;
   batch.Put(SequenceKey(kind, sequence), event.dump());
   batch.Put(std::string(kLatestSequenceKey), std::to_string(sequence));
+  if (!duplicate_key.empty())
+    batch.Put(duplicate_key, std::to_string(sequence));
   if (kind == "heartbeat") {
     batch.Put(std::string(kLatestHeartbeatKey), event.dump());
   }

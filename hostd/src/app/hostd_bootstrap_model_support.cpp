@@ -84,11 +84,21 @@ PeerHttpResponse SendPeerHttpRawRequest(
     const std::string& path,
     const std::string& body,
     const std::string& content_type,
-    const std::map<std::string, std::string>& extra_headers);
+    const std::map<std::string, std::string>& extra_headers,
+    int timeout_seconds = kPeerHttpTimeoutSeconds);
 
 std::string NormalizeLowercase(std::string value);
 
-void ApplyPeerSocketTimeouts(naim::platform::SocketHandle fd) {
+int PeerFinalizeTimeoutSeconds() {
+  const char* value = std::getenv("NAIM_HOSTD_PEER_FINALIZE_TIMEOUT_SECONDS");
+  const int seconds = value ? std::stoi(value) : 900;
+  if (seconds < 1 || seconds > 3600)
+    throw std::runtime_error("peer finalize timeout must be between 1 and 3600 seconds");
+  return seconds;
+}
+
+void ApplyPeerSocketTimeouts(naim::platform::SocketHandle fd,
+                             int timeout_seconds = kPeerHttpTimeoutSeconds) {
   const int receive_buffer_bytes = 16 * 1024 * 1024;
   const int send_buffer_bytes = 1024 * 1024;
   setsockopt(
@@ -104,7 +114,7 @@ void ApplyPeerSocketTimeouts(naim::platform::SocketHandle fd) {
       reinterpret_cast<const char*>(&send_buffer_bytes),
       sizeof(send_buffer_bytes));
 #if defined(_WIN32)
-  const DWORD timeout_ms = kPeerHttpTimeoutSeconds * 1000;
+  const DWORD timeout_ms = timeout_seconds * 1000;
   setsockopt(
       fd,
       SOL_SOCKET,
@@ -119,7 +129,7 @@ void ApplyPeerSocketTimeouts(naim::platform::SocketHandle fd) {
       sizeof(timeout_ms));
 #else
   timeval timeout{};
-  timeout.tv_sec = kPeerHttpTimeoutSeconds;
+  timeout.tv_sec = timeout_seconds;
   timeout.tv_usec = 0;
   setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
   setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
@@ -359,10 +369,10 @@ PeerChunkStreamResult StreamPeerChunkToOutput(
 PeerHttpResponse SendPeerHttpRequest(
     const std::string& endpoint,
     const std::string& path,
-    const nlohmann::json& payload) {
+    const nlohmann::json& payload, int timeout_seconds = kPeerHttpTimeoutSeconds) {
   std::map<std::string, std::string> headers;
   const std::string body = payload.dump();
-  return SendPeerHttpRawRequest(endpoint, path, body, "application/json", headers);
+  return SendPeerHttpRawRequest(endpoint, path, body, "application/json", headers, timeout_seconds);
 }
 
 PeerHttpResponse SendPeerHttpRawRequest(
@@ -370,7 +380,7 @@ PeerHttpResponse SendPeerHttpRawRequest(
     const std::string& path,
     const std::string& body,
     const std::string& content_type,
-    const std::map<std::string, std::string>& extra_headers) {
+    const std::map<std::string, std::string>& extra_headers, int timeout_seconds) {
   const PeerEndpoint target = ParsePeerEndpoint(endpoint);
   naim::platform::EnsureSocketsInitialized();
   addrinfo hints{};
@@ -399,6 +409,7 @@ PeerHttpResponse SendPeerHttpRawRequest(
   if (!naim::platform::IsSocketValid(fd)) {
     throw std::runtime_error("failed to connect to peer endpoint: " + target.raw);
   }
+  ApplyPeerSocketTimeouts(fd, timeout_seconds);
   std::ostringstream request;
   request << "POST " << path << " HTTP/1.1\r\n";
   request << "Host: " << target.host << ":" << target.port << "\r\n";
@@ -520,15 +531,12 @@ PeerHttpResponse SendPeerHttpRawRequest(
   return response;
 }
 
-PeerHttpResponse SendPeerHttpRequestWithRetries(
-    const std::string& endpoint,
-    const std::string& path,
-    const nlohmann::json& payload,
-    const std::string& operation) {
+template <typename Send>
+PeerHttpResponse RetryPeerRequest(const std::string& operation, Send&& send_request) {
   std::string last_error;
   for (int attempt = 1; attempt <= kPeerHttpAttempts; ++attempt) {
     try {
-      return SendPeerHttpRequest(endpoint, path, payload);
+      return send_request();
     } catch (const std::exception& error) {
       last_error = error.what();
       if (attempt == kPeerHttpAttempts) {
@@ -540,6 +548,14 @@ PeerHttpResponse SendPeerHttpRequestWithRetries(
   throw std::runtime_error(
       operation + " failed after " + std::to_string(kPeerHttpAttempts) +
       " attempts: " + last_error);
+}
+
+PeerHttpResponse SendPeerHttpRequestWithRetries(
+    const std::string& endpoint, const std::string& path, const nlohmann::json& payload,
+    const std::string& operation, int timeout_seconds = kPeerHttpTimeoutSeconds) {
+  return RetryPeerRequest(operation, [&] {
+    return SendPeerHttpRequest(endpoint, path, payload, timeout_seconds);
+  });
 }
 
 std::optional<std::uintmax_t> JsonUintmax(const nlohmann::json& payload, const std::string& key) {
@@ -877,6 +893,32 @@ void HostdBootstrapModelSupport::PruneUnusedSharedBootstrapArtifactsForReference
           "failed to remove unused plane bootstrap artifact '" + entry_path.string() +
           "': " + error.message());
     }
+  }
+}
+
+void HostdBootstrapModelSupport::AcquireStorageArtifact(
+    const std::string& source_node, const std::string& source_path,
+    const std::string& target_path, const std::string& sha256,
+    const std::string& node_name, HostdBackend* backend,
+    const std::optional<int>& assignment_id) const {
+  if (source_node.empty() || source_node == node_name || sha256.size() != 64 ||
+      !std::all_of(sha256.begin(), sha256.end(), [](unsigned char ch) { return std::isxdigit(ch); })) {
+    throw std::runtime_error("remote training artifact requires another storage node and SHA-256");
+  }
+  if (fs::is_regular_file(target_path) &&
+      NormalizeLowercase(naim::ComputeFileSha256Hex(target_path)) == NormalizeLowercase(sha256)) return;
+  if (fs::exists(source_path)) {
+    throw std::runtime_error("remote artifact source path also exists locally; refusing ambiguous source");
+  }
+  naim::DesiredState state;
+  state.plane_name = "training-input";
+  naim::BootstrapModelSpec source;
+  source.source_node_name = source_node;
+  source.local_path = source_path;
+  if (!TryAcquireControllerRelayedBootstrapModel(state, node_name, source, target_path,
+                                                false, backend, assignment_id) ||
+      NormalizeLowercase(naim::ComputeFileSha256Hex(target_path)) != NormalizeLowercase(sha256)) {
+    throw std::runtime_error("training artifact checksum mismatch");
   }
 }
 
@@ -1661,6 +1703,107 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
   return true;
 }
 
+bool HostdBootstrapModelSupport::UploadStorageArtifact(
+    const std::string& source_path, const std::string& target_node,
+    const std::string& relative_path, const std::string& node_name,
+    HostdBackend* backend, const std::optional<int>& assignment_id, bool if_missing, std::string* failure_reason) const {
+  if (!backend || !fs::is_regular_file(source_path)) return false;
+  const auto size = transfer_support_.FileSizeIfExists(source_path);
+  if (!size.has_value() || *size == 0) return false;
+  PublishAssignmentProgress(backend, assignment_id, "verifying-artifact", "Verifying artifact",
+      "Calculating the checksum before storage upload.", 86, "training-artifact", node_name);
+  const auto sha256 = naim::ComputeFileSha256Hex(source_path);
+  try {
+    const nlohmann::json ticket = backend->RequestFileUploadTicket(
+        node_name,
+        target_node,
+        relative_path,
+        sha256,
+        *size,
+        if_missing);
+    if (ticket.value("status", std::string{}) != "issued") {
+      if (failure_reason) *failure_reason = ticket.value("message", std::string("upload ticket unavailable"));
+      PublishAssignmentProgress(
+          backend,
+          assignment_id,
+          "writeback-pending",
+          "Storage writeback pending",
+          "Artifact storage upload is pending: " +
+              ticket.value("message", std::string("upload ticket unavailable")),
+          92,
+          std::string("training-artifact"),
+          node_name);
+      return false;
+    }
+    const std::string endpoint = ticket.value("target_endpoint", std::string{});
+    const std::string ticket_id = ticket.value("ticket_id", std::string{});
+    const PeerHttpResponse start = SendPeerHttpRequestWithRetries(
+        endpoint,
+        "/peer/v1/files/upload-start",
+        nlohmann::json{{"ticket_id", ticket_id}},
+        "peer upload start request");
+    const auto start_json = nlohmann::json::parse(start.body, nullptr, false);
+    if (!start_json.is_discarded() &&
+        start_json.value("status", std::string{}) == "already_exists") {
+      return true;
+    }
+    std::ifstream input(source_path, std::ios::binary);
+    if (!input.is_open()) {
+      return false;
+    }
+    std::array<char, 4 * 1024 * 1024> buffer{};
+    std::uintmax_t offset = 0;
+    auto next_progress = std::chrono::steady_clock::now();
+    while (input.good()) {
+      input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+      const auto count = input.gcount();
+      if (count <= 0) {
+        break;
+      }
+      const std::string body(buffer.data(), static_cast<std::size_t>(count));
+      RetryPeerRequest("peer upload chunk request", [&] {
+        return SendPeerHttpRawRequest(
+          endpoint,
+          "/peer/v1/files/upload-chunk",
+          body,
+          "application/octet-stream",
+          {
+              {"X-Naim-Ticket-Id", ticket_id},
+              {"X-Naim-Offset", std::to_string(offset)},
+          });
+      });
+      offset += static_cast<std::uintmax_t>(count);
+      if (offset != *size && std::chrono::steady_clock::now() < next_progress) continue;
+      next_progress = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+      PublishAssignmentProgress(
+          backend,
+          assignment_id,
+          "writeback-artifact",
+          "Writing artifact to storage",
+          "Uploading artifact to storage node " + target_node + ".",
+          std::clamp(86 + static_cast<int>((static_cast<double>(offset) / *size) * 10.0), 86, 96),
+          std::string("training-artifact"),
+          node_name,
+          offset,
+          *size);
+    }
+    const PeerHttpResponse complete = SendPeerHttpRequestWithRetries(
+        endpoint,
+        "/peer/v1/files/upload-complete",
+        nlohmann::json{{"ticket_id", ticket_id}},
+        "peer upload complete request", PeerFinalizeTimeoutSeconds());
+    const auto complete_json = nlohmann::json::parse(complete.body, nullptr, false);
+    return !complete_json.is_discarded() &&
+           (complete_json.value("status", std::string{}) == "completed" ||
+            complete_json.value("status", std::string{}) == "already_exists");
+  } catch (const std::exception& error) {
+    if (failure_reason) *failure_reason = error.what();
+    PublishAssignmentProgress(backend, assignment_id, "writeback-pending", "Storage upload pending",
+        error.what(), 92, "training-artifact", node_name);
+    return false;
+  }
+}
+
 bool HostdBootstrapModelSupport::TryWriteBackPreparedModel(
     const naim::DesiredState& state,
     const std::string& node_name,
@@ -1715,82 +1858,8 @@ bool HostdBootstrapModelSupport::TryWriteBackPreparedModel(
         "prepared/" + SanitizePathPart(bootstrap_model.model_id) + "/" +
         SanitizePathPart(quantization) + "/" +
         SanitizePathPart(fs::path(prepared_path).filename().string());
-    const nlohmann::json ticket = backend->RequestFileUploadTicket(
-        node_name,
-        target_node,
-        relative_path,
-        sha256,
-        *size,
-        bootstrap_model.writeback_if_missing);
-    if (ticket.value("status", std::string{}) != "issued") {
-      PublishAssignmentProgress(
-          backend,
-          assignment_id,
-          "writeback-pending",
-          "Storage writeback pending",
-          "Prepared model is running locally; storage writeback is pending: " +
-              ticket.value("message", std::string("upload ticket unavailable")),
-          92,
-          state.plane_name,
-          node_name);
-      return false;
-    }
-    const std::string endpoint = ticket.value("target_endpoint", std::string{});
-    const std::string ticket_id = ticket.value("ticket_id", std::string{});
-    const PeerHttpResponse start = SendPeerHttpRequestWithRetries(
-        endpoint,
-        "/peer/v1/files/upload-start",
-        nlohmann::json{{"ticket_id", ticket_id}},
-        "peer upload start request");
-    const auto start_json = nlohmann::json::parse(start.body, nullptr, false);
-    if (!start_json.is_discarded() &&
-        start_json.value("status", std::string{}) == "already_exists") {
-      return true;
-    }
-    std::ifstream input(prepared_path, std::ios::binary);
-    if (!input.is_open()) {
-      return false;
-    }
-    std::array<char, 4 * 1024 * 1024> buffer{};
-    std::uintmax_t offset = 0;
-    while (input.good()) {
-      input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-      const auto count = input.gcount();
-      if (count <= 0) {
-        break;
-      }
-      const std::string body(buffer.data(), static_cast<std::size_t>(count));
-      SendPeerHttpRawRequest(
-          endpoint,
-          "/peer/v1/files/upload-chunk",
-          body,
-          "application/octet-stream",
-          {
-              {"X-Naim-Ticket-Id", ticket_id},
-              {"X-Naim-Offset", std::to_string(offset)},
-          });
-      offset += static_cast<std::uintmax_t>(count);
-      PublishAssignmentProgress(
-          backend,
-          assignment_id,
-          "writeback-model",
-          "Writing model back to storage",
-          "Uploading prepared model variant to storage node " + target_node + ".",
-          std::clamp(86 + static_cast<int>((static_cast<double>(offset) / *size) * 10.0), 86, 96),
-          state.plane_name,
-          node_name,
-          offset,
-          *size);
-    }
-    const PeerHttpResponse complete = SendPeerHttpRequestWithRetries(
-        endpoint,
-        "/peer/v1/files/upload-complete",
-        nlohmann::json{{"ticket_id", ticket_id}},
-        "peer upload complete request");
-    const auto complete_json = nlohmann::json::parse(complete.body, nullptr, false);
-    return !complete_json.is_discarded() &&
-           (complete_json.value("status", std::string{}) == "completed" ||
-            complete_json.value("status", std::string{}) == "already_exists");
+    return UploadStorageArtifact(prepared_path, target_node, relative_path,
+                                 node_name, backend, assignment_id, bootstrap_model.writeback_if_missing);
   } catch (const std::exception& error) {
     PublishAssignmentProgress(
         backend,

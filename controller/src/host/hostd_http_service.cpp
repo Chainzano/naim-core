@@ -19,8 +19,8 @@
 #include "app/controller_time_support.h"
 
 #include "naim/core/host_protocol_limits.h"
-#include "naim/security/crypto_utils.h"
 #include "naim/runtime/runtime_status.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 #include "training/training_progress_store.h"
@@ -46,11 +46,17 @@ void AppendTrainingProgressIfPossible(
   if (job.progress_store_path.empty()) {
     return;
   }
-  try {
-    naim::controller::TrainingProgressStore store(job.progress_store_path);
-    store.Open();
+  naim::controller::TrainingProgressStore store(job.progress_store_path);
+  store.Open();
+  if (payload.contains("batch")) {
+    if (!payload.at("batch").is_array() || payload.at("batch").size() > 200) throw std::runtime_error("invalid training progress batch");
+    for (const auto& event : payload.at("batch")) {
+      const auto event_kind = event.value("event_kind", std::string{});
+      if (event_kind != "metric" && event_kind != "log" && event_kind != "event") throw std::runtime_error("invalid training progress kind");
+      store.Append(event_kind, event);
+    }
+  } else {
     store.Append(kind, payload);
-  } catch (...) {
   }
 }
 
@@ -66,7 +72,21 @@ void UpdateTrainingJobFromAssignmentProgress(
   if (!job.has_value()) {
     return;
   }
-  job->status = "running";
+  for (const auto &other : store.LoadHostAssignments(
+           job->node_name, std::nullopt, "training:" + job_id)) {
+    if (other.assignment_type == "model-training-run" &&
+        other.id > assignment.id)
+      return;
+  }
+  if (job->status == "stopping" &&
+      body.value("phase", std::string{}) != "stopped" &&
+      body.value("phase", std::string{}) != "failed") {
+    AppendTrainingProgressIfPossible(
+        *job, body.value("event_kind", std::string("event")), body);
+    return;
+  }
+  job->status =
+      body.value("phase", std::string{}) == "stopped" ? "stopped" : "running";
   job->phase = body.value("phase", std::string("running"));
   job->error_message.clear();
   job->updated_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
@@ -91,9 +111,15 @@ void CompleteTrainingJobFromAssignment(
   if (!job.has_value()) {
     return;
   }
-  job->status = status;
-  job->phase = phase;
-  job->error_message = error_message;
+  for (const auto &other : store.LoadHostAssignments(
+           job->node_name, std::nullopt, "training:" + job_id)) {
+    if (other.assignment_type == "model-training-run" &&
+        other.id > assignment.id)
+      return;
+  }
+  job->status = job->status == "stopped" ? "stopped" : status;
+  job->phase = job->status == "stopped" ? "stopped" : phase;
+  job->error_message = status == "failed" ? error_message : "";
   job->updated_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
   store.UpsertModelTrainingJob(*job);
   AppendTrainingProgressIfPossible(
@@ -486,7 +512,8 @@ HostInventorySummary BuildInventorySummary(
   }
   if (!observation.disk_telemetry_json.empty()) {
     const auto disks = naim::DeserializeDiskTelemetryJson(observation.disk_telemetry_json);
-    // The authenticated current inventory overrides the initial registration path.
+    // The authenticated current inventory overrides the initial registration
+    // path.
     for (const auto& item : disks.items) {
       if (item.disk_name == "storage-root" && !item.mount_point.empty()) {
         summary.storage_root = item.mount_point;
@@ -1461,7 +1488,8 @@ HttpResponse HostdHttpService::HandleHostPath(
         return support_.build_json_response(
             400,
             json{{"status", "bad_request"},
-                 {"message", "missing required boolean field or query parameter 'enabled'"}},
+                 {"message", "missing required boolean field or query "
+                             "parameter 'enabled'"}},
             {});
       }
       std::optional<std::string> message;
@@ -1824,7 +1852,15 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
     const std::string status_message =
         body.value("status_message", std::string{});
     if (action == "progress") {
-      const bool updated =
+      if (body.value("lease_only", false)) {
+        const bool updated = context.store().RenewHostAssignmentLease(assignment_id);
+        return context.EncryptedResponse(&host,
+            "assignments/" + std::to_string(assignment_id) + "/progress",
+            json{{"service", "naim-controller"}, {"updated", updated}, {"assignment_id", assignment_id}});
+      }
+      const bool already_completed_training = assignment->status == naim::HostAssignmentStatus::Applied &&
+          (assignment->assignment_type == "model-training-run" || assignment->assignment_type == "model-training-inspect");
+      const bool updated = already_completed_training ||
           context.store().UpdateHostAssignmentProgress(assignment_id, body.dump());
       if (assignment->assignment_type == "model-library-download") {
         const json assignment_payload =
@@ -1850,7 +1886,7 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
           }
         }
       }
-      if (assignment->assignment_type == "model-training-run") {
+      if (updated && !already_completed_training && assignment->assignment_type == "model-training-run") {
         UpdateTrainingJobFromAssignmentProgress(context.store(), *assignment, body);
       }
       return context.EncryptedResponse(
@@ -1861,8 +1897,9 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
                {"assignment_id", assignment_id}});
     }
     if (action == "applied") {
-      const bool updated = context.store().TransitionClaimedHostAssignment(
-          assignment_id, naim::HostAssignmentStatus::Applied, status_message);
+      const bool updated = (assignment->status == naim::HostAssignmentStatus::Applied &&
+          (assignment->assignment_type == "model-training-run" || assignment->assignment_type == "model-training-inspect")) ||
+          context.store().TransitionClaimedHostAssignment(assignment_id, naim::HostAssignmentStatus::Applied, status_message);
       if (updated && assignment->assignment_type == "model-library-download") {
         const json assignment_payload =
             json::parse(assignment->desired_state_json, nullptr, false);
@@ -2146,7 +2183,8 @@ HttpResponse HostdHttpService::HandleModelArtifactChunkPoll(
       return context.Json(
           403,
           json{{"status", "forbidden"},
-               {"message", "model artifact chunk assignment belongs to another requester"}});
+               {"message", "model artifact chunk assignment "
+                                           "belongs to another requester"}});
     }
     json progress = json::object();
     if (!assignment->progress_json.empty()) {
@@ -2352,7 +2390,8 @@ HttpResponse HostdHttpService::HandleModelArtifactManifestPoll(
       return context.Json(
           403,
           json{{"status", "forbidden"},
-               {"message", "model artifact manifest assignment belongs to another requester"}});
+               {"message", "model artifact manifest assignment "
+                                           "belongs to another requester"}});
     }
     json progress = json::object();
     if (!assignment->progress_json.empty()) {

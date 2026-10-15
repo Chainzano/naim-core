@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  countModelsUsedByRunningPlanes,
   defaultModelDownloadTarget,
   detectModelSourceFormat,
   eligibleModelStorageNodes,
@@ -9,6 +10,26 @@ import {
   normalizeModelLibraryItemQuantization,
   shouldShowGgufConversionOptions,
 } from "./modelLibrary.js";
+
+describe("models used by running planes", () => {
+  it("counts the LLM and voice models once per source", () => {
+    expect(countModelsUsedByRunningPlanes([
+      {
+        state: "running",
+        model_refs: [
+          { name: "llm", source_path: "/models/llm.gguf" },
+          { name: "Qwen3-TTS", source_path: "/models/qwen3-tts" },
+          { name: "Qwen3-TTS", source_path: "/models/qwen3-tts" },
+          { name: "Whisper", source_path: "/models/whisper.bin" },
+        ],
+      },
+      {
+        state: "stopped",
+        model_refs: [{ name: "other", source_path: "/models/other.gguf" }],
+      },
+    ])).toBe(3);
+  });
+});
 
 describe("model library uploader helpers", () => {
   it("detects GGUF and safetensors sources from URLs", () => {

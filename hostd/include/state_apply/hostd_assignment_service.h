@@ -7,8 +7,8 @@
 
 #include "backend/hostd_backend_factory.h"
 #include "cli/hostd_command_line.h"
-#include "observation/hostd_observation_service.h"
 #include "naim/state/models.h"
+#include "observation/hostd_observation_service.h"
 
 namespace naim::hostd {
 
@@ -71,6 +71,10 @@ class IHostdAssignmentSupport {
       const std::string& node_name,
       HostdBackend* backend,
       const std::optional<int>& assignment_id) const = 0;
+  virtual void ReconcileModelTrainingJobs(const std::string &node_name,
+                                          HostdBackend *backend) const = 0;
+  virtual void RenewModelTrainingJobLeases(const std::string&, HostdBackend*) const {}
+  virtual void ControlModelTrainingJob(const nlohmann::json &payload) const = 0;
   virtual void RunModelTrainingJob(
       const nlohmann::json& payload,
       const std::string& node_name,

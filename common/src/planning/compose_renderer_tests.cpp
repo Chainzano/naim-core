@@ -245,14 +245,15 @@ int compose_renderer_tests() {
     [](const naim::NodeComposePlan& plan) { return plan.node_name == "node-a"; });
   Expect(node_a_plan != reference_plans.end(),
          "planner should include the reference-model node");
-  const auto has_direct_model_mount = [&](const std::string& service_name) {
+  const auto has_direct_model_mount = [&](const naim::NodeComposePlan& node_plan,
+                                          const std::string& service_name) {
     const auto service = std::find_if(
-      node_a_plan->services.begin(),
-      node_a_plan->services.end(),
+      node_plan.services.begin(),
+      node_plan.services.end(),
       [&](const naim::ComposeService& candidate) {
         return candidate.name == service_name;
       });
-    Expect(service != node_a_plan->services.end(),
+    Expect(service != node_plan.services.end(),
            "planner should include service " + service_name);
     return std::any_of(
       service->volumes.begin(),
@@ -262,12 +263,25 @@ int compose_renderer_tests() {
                volume.target == direct_model_path && volume.read_only;
       });
   };
-  Expect(has_direct_model_mount("infer-main"),
+  Expect(has_direct_model_mount(*node_a_plan, "infer-main"),
          "reference-model infer should receive the direct model mount");
-  Expect(has_direct_model_mount("worker-a"),
+  Expect(has_direct_model_mount(*node_a_plan, "worker-a"),
          "reference-model worker should receive the direct model mount");
-  Expect(!has_direct_model_mount("app-reference-test"),
+  Expect(!has_direct_model_mount(*node_a_plan, "app-reference-test"),
          "non-inference services must not pin the direct model file");
+
+  auto local_reference_state = reference_state;
+  local_reference_state.inference.distributed_backend = "local";
+  const auto local_reference_plans = naim::BuildNodeComposePlans(local_reference_state);
+  const auto local_node_plan = std::find_if(
+      local_reference_plans.begin(), local_reference_plans.end(),
+      [](const naim::NodeComposePlan& plan) { return plan.node_name == "node-a"; });
+  Expect(local_node_plan != local_reference_plans.end(),
+         "planner should include the local reference-model node");
+  Expect(has_direct_model_mount(*local_node_plan, "infer-main"),
+         "local llama infer should receive the direct model mount");
+  Expect(has_direct_model_mount(*local_node_plan, "worker-a"),
+         "local llama worker should receive the direct model mount");
 
   auto vllm_state = naim::BuildDemoState();
   vllm_state.inference.runtime_engine = "vllm";

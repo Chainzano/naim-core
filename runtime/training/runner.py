@@ -6,6 +6,8 @@ import os
 import time
 from pathlib import Path
 
+from progress import Progress, trainer_callback
+
 
 def load_job(path: Path) -> dict:
     with path.open("r", encoding="utf-8") as handle:
@@ -53,7 +55,7 @@ def trust_remote_code_enabled(config: dict) -> bool:
 def build_model_load_kwargs(job: dict, config: dict, quantization_config_factory=None) -> dict:
     kwargs = {
         "trust_remote_code": trust_remote_code_enabled(config),
-        "device_map": config.get("device_map", "auto"),
+        "device_map": {"": int(os.environ["LOCAL_RANK"])} if "LOCAL_RANK" in os.environ else config.get("device_map", "auto"),
     }
     if job.get("method") != "sft_qlora":
         return kwargs
@@ -118,13 +120,14 @@ def run_dry_job(job: dict) -> None:
     adapter_root = Path(job.get("adapter_artifact_path") or output_root / "adapter")
     metrics_path = output_root / "metrics.jsonl"
     logs_path = output_root / "logs.jsonl"
-    adapter_root.mkdir(parents=True, exist_ok=True)
+    progress = Progress(job)
     for step in range(1, 4):
         append_jsonl(
             metrics_path,
             {
                 "step": step,
-                "loss": round(1.0 / step, 4),
+                "simulated": True,
+                "attempt": job.get("assignment_id", 0),
                 "progress_percent": step * 30,
                 "ts": int(time.time()),
             },
@@ -133,13 +136,13 @@ def run_dry_job(job: dict) -> None:
             logs_path,
             {
                 "level": "info",
-                "message": f"dry-run training step {step}/3",
+                "message": f"launch validation step {step}/3",
                 "ts": int(time.time()),
             },
         )
         time.sleep(0.05)
     write_json(
-        adapter_root / "adapter_config.json",
+        output_root / "dry-run.json",
         {
             "job_id": job.get("job_id"),
             "base_model_path": job.get("base_model_path"),
@@ -147,18 +150,10 @@ def run_dry_job(job: dict) -> None:
             "dry_run": True,
         },
     )
-    write_json(
-        output_root / "training-report.json",
-        {
-            "status": "completed",
-            "job_id": job.get("job_id"),
-            "adapter_artifact_path": str(adapter_root),
-            "dry_run": True,
-        },
-    )
+    progress.report("completed", artifact_type="dry_run")
 
 
-def run_trl_sft(job: dict) -> None:
+def run_trl_sft(job: dict, progress=None) -> None:
     try:
         from datasets import load_dataset
         from peft import LoraConfig
@@ -220,6 +215,10 @@ def run_trl_sft(job: dict) -> None:
         "logging_steps": int(config.get("logging_steps", 1)),
         "save_steps": int(config.get("save_steps", 100)),
         "save_total_limit": int(config.get("save_total_limit", 2)),
+        "max_steps": int(config.get("max_steps", -1)),
+        "seed": int(config.get("seed", 42)),
+        "bf16": bool(config.get("bf16", False)),
+        "ddp_find_unused_parameters": False,
         "report_to": [],
     }
     max_seq_length = int(config.get("max_seq_length", 2048))
@@ -256,19 +255,15 @@ def run_trl_sft(job: dict) -> None:
         trainer_args["dataset_text_field"] = dataset_text_field
     if "max_seq_length" in trainer_params:
         trainer_args["max_seq_length"] = max_seq_length
+    progress = progress or Progress(job)
+    trainer_args["callbacks"] = [trainer_callback(progress)]
     trainer = SFTTrainer(**trainer_args)
     trainer.train(resume_from_checkpoint=config.get("resume_from_checkpoint"))
-    trainer.model.save_pretrained(adapter_root)
-    tokenizer.save_pretrained(adapter_root)
-    write_json(
-        output_root / "training-report.json",
-        {
-            "status": "completed",
-            "job_id": job.get("job_id"),
-            "adapter_artifact_path": str(adapter_root),
-            "dry_run": False,
-        },
-    )
+    if trainer.is_world_process_zero():
+        trainer.model.save_pretrained(adapter_root)
+        tokenizer.save_pretrained(adapter_root)
+        progress.report("stopped" if progress.stop_reason else "completed",
+                        adapter_artifact_path=str(adapter_root), step=trainer.state.global_step)
 
 
 def main() -> int:
@@ -278,28 +273,49 @@ def main() -> int:
 
     job = load_job(Path(args.job_file))
     output_root = job_output_root(job)
-    append_jsonl(
-        output_root / "logs.jsonl",
-        {
-            "level": "info",
-            "message": "training runner started",
-            "job_id": job.get("job_id"),
-            "ts": int(time.time()),
-        },
-    )
-    if is_dry_run(job):
-        run_dry_job(job)
-    else:
-        run_trl_sft(job)
-    append_jsonl(
-        output_root / "logs.jsonl",
-        {
-            "level": "info",
-            "message": "training runner completed",
-            "job_id": job.get("job_id"),
-            "ts": int(time.time()),
-        },
-    )
+    progress = Progress(job)
+    progress.emit("logs", level="info", message="training runner started")
+    try:
+        if job.get("training_config", {}).get("dataset_artifact"):
+            from speech_dataset import materialize
+            materialize(job)
+        if not is_dry_run(job) and job.get("method") != "dataset_prepare" and progress.should_stop():
+            progress.report("stopped")
+            return 0
+        if job.get("training_config", {}).get("inspection_only"):
+            from inspection import inspect_job
+            inspect_job(job, progress)
+        elif job.get("runner_profile") == "speech-data" and not is_dry_run(job):
+            from speech_dataset import prepare
+            prepare(job, progress)
+        elif is_dry_run(job):
+            run_dry_job(job)
+            progress.report("completed", artifact_type="dry_run")
+        elif job.get("runner_profile", "hf-trl-sft") == "hf-audio-ctc":
+            if job.get("method") == "ctc_cache":
+                from speech_cache import build
+                build(job, progress)
+            elif job.get("method") == "ctc_evaluate":
+                from benchmark_asr import run_job
+                run_job(job, progress)
+            else:
+                from audio_ctc import train
+                train(job, progress)
+        elif job.get("runner_profile") == "hf-audio-punct":
+            from speech_punctuation import train
+            train(job, progress)
+        elif job.get("runner_profile", "hf-trl-sft") == "hf-trl-sft":
+            run_trl_sft(job, progress)
+        else:
+            raise ValueError("unsupported training runner profile")
+    except InterruptedError as error:
+        progress.emit("logs", level="info", message=str(error))
+        progress.report("stopped")
+    except Exception as error:
+        progress.emit("logs", level="error", message=str(error))
+        progress.report("failed", error_message=str(error))
+        raise
+    progress.emit("logs", level="info", message="training runner completed")
     return 0
 
 

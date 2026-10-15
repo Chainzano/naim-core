@@ -1,5 +1,7 @@
 #include "http/controller_http_router.h"
 
+#include "app/controller_listener_policy.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -76,6 +78,9 @@ std::optional<std::string>
 RequiredControllerServiceScope(const HttpRequest &request) {
   if (request.method == "GET" || request.method == "HEAD") {
     return "controller:read";
+  }
+  if (ControllerHttpServerSupport::StartsWithPath(request.path, "/api/v1/training")) {
+    return "training:write";
   }
   if (ControllerHttpServerSupport::StartsWithPath(request.path,
                                                   "/api/v1/model-library")) {
@@ -1191,7 +1196,12 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
     const bool voice_request = IsPlaneVoiceRequest(request.path);
     const bool voice_maker_request = IsPlaneVoiceMakerRequest(request.path);
     const bool app_request = IsPlaneAppRequest(request.path);
-    if (browsing_request && !webgateway_routes_enabled_) {
+    const bool webgateway_routes_enabled =
+        request.listener_host.empty()
+            ? webgateway_routes_enabled_
+            : serve_support::ControllerListenerPolicy{}
+                  .WebGatewayRoutesEnabledForListener(request.listener_host);
+    if (browsing_request && !webgateway_routes_enabled) {
       return deps_.build_json_response(404,
                                        json{{"status", "not_found"},
                                             {"path", request.path},

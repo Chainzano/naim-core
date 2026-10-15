@@ -552,6 +552,10 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(Boost REQUIRED COMPONENTS json regex)
 find_package(nlohmann_json_schema_validator CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
+set(_naim_disable_find_package_icu "${CMAKE_DISABLE_FIND_PACKAGE_ICU}")
+set(CMAKE_DISABLE_FIND_PACKAGE_ICU FALSE)
+find_package(ICU REQUIRED COMPONENTS uc)
+set(CMAKE_DISABLE_FIND_PACKAGE_ICU "${_naim_disable_find_package_icu}")
 if(NOT TARGET OpenSSL::Crypto AND OPENSSL_CRYPTO_LIBRARY)
   add_library(OpenSSL::Crypto UNKNOWN IMPORTED)
   set_target_properties(OpenSSL::Crypto PROPERTIES
@@ -626,6 +630,7 @@ target_link_libraries(
     unofficial::sqlite3::sqlite3
     RocksDB::rocksdb
     Boost::headers
+    ICU::uc
 )
 naim_enable_strict_warnings(naim-common)
 

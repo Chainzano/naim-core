@@ -10,6 +10,7 @@
 
 #include "app/hostd_command_support.h"
 #include "app/hostd_training_runtime_command_support.h"
+#include "naim/state/sqlite_store.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -80,7 +81,11 @@ int hostd_training_runtime_command_support_tests() {
       naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
           command_support, payload, output_root / "training-job.json", image);
 
-  Expect(Contains(command, " run --rm --gpus all"), "training command should run docker with GPU access");
+  Expect(Contains(command, " run --detach"),
+         "training command should run a supervised container");
+  Expect(Contains(command, "--name " + command_support.ShellQuote(
+             naim::hostd::HostdTrainingRuntimeCommandSupport::ContainerName(payload))),
+         "container launch and redelivery must use the same deterministic name");
   Expect(Contains(command, "NAIM_TRAINING_JOB_ID=train-test"), "training command should pass job id");
   Expect(
       Contains(command, "NAIM_TRAINING_OUTPUT_ROOT=" + output_root.string()),
@@ -96,6 +101,47 @@ int hostd_training_runtime_command_support_tests() {
       Contains(command, "python3 /runtime/training/runner.py --job-file"),
       "training command should invoke the training runner");
 
+  json distributed = payload;
+  distributed["training_config"] =
+      json{{"gpu_ids", json::array({"GPU-a", "GPU-b"})}};
+  const auto distributed_command =
+      naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+          command_support, distributed, output_root / "job.json", image);
+  Expect(Contains(distributed_command, "device=GPU-a,GPU-b"),
+         "only selected GPUs must be visible");
+  Expect(!Contains(distributed_command, "--gpus all"),
+         "all-GPU access must not be used");
+  Expect(Contains(distributed_command, "--nproc_per_node=2"),
+         "two selected GPUs need two ranks");
+  json preparation = payload;
+  preparation["method"] = "dataset_prepare";
+  preparation["base_model_path"] = output_root.string();
+  preparation["dataset_source"] = output_root.string();
+  preparation["training_config"] = json{{"gpu_ids", json::array()}};
+  const auto preparation_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, preparation, output_root / "job.json", image);
+  Expect(!Contains(preparation_command, "--gpus"), "dataset preparation must not allocate a GPU");
+  Expect(!Contains(preparation_command, output_root.string() + ":" + output_root.string() + ":ro"),
+         "preparation output must not have duplicate read-only mounts");
+  json shared_vocabulary = payload;
+  shared_vocabulary["training_config"]["vocabulary_root"] = model_dir.string();
+  const auto shared_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, shared_vocabulary, output_root / "job.json", image);
+  const auto mount = model_dir.string() + ":" + model_dir.string() + ":ro";
+  Expect(shared_command.find(mount) == shared_command.rfind(mount),
+         "a model and vocabulary in one directory must share one Docker mount");
+  json mixture = preparation;
+  mixture["training_config"]["dataset_recipe"]["sources"] = json::array({
+      json{{"name", "source"}, {"dataset_root", dataset_dir.string()}}});
+  const auto mixture_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, mixture, output_root / "job.json", image);
+  Expect(Contains(mixture_command, dataset_dir.string() + ":" + dataset_dir.string() + ":ro"),
+         "mixture preparation must read source versions without copying them");
+  distributed["training_config"]["feature_cache_paths"] = json::array({dataset_dir.string(), model_dir.string()});
+  const auto caches_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, distributed, output_root / "job.json", image);
+  Expect(Contains(caches_command, dataset_dir.string() + ":" + dataset_dir.string() + ":ro"),
+         "multiple feature caches must be mounted read-only");
   try {
     naim::hostd::HostdTrainingRuntimeCommandSupport::ValidatePayload(
         json{{"job_id", "missing-model"}});
@@ -107,6 +153,77 @@ int hostd_training_runtime_command_support_tests() {
   }
 
   std::error_code error;
+  if (const char* binary = std::getenv("NAIM_HOSTD_TEST_BINARY")) {
+    const auto db_path = (root / "publication-recovery.sqlite").string();
+    naim::ControllerStore store(db_path);
+    store.Initialize();
+    json recovery = payload;
+    recovery["job_id"] = "retained-compute";
+    recovery["base_model_path"] = (root / "missing-model").string();
+    recovery["dataset_source"] = (root / "missing-dataset.jsonl").string();
+    const auto config_file = root / "local-config.json";
+    { std::ofstream config(config_file); config << "{}"; }
+    const std::string invoke = command_support.ShellQuote(binary) +
+        " apply-next-assignment --db " + command_support.ShellQuote(db_path) +
+        " --node compute --state-root " + command_support.ShellQuote((root / "state").string()) +
+        " --storage-root " + command_support.ShellQuote(root.string()) +
+        " --config " + command_support.ShellQuote(config_file.string()) + " --compose-mode skip";
+    const auto enqueue = [&](const std::string& plane) {
+      naim::HostAssignment assignment;
+      assignment.node_name = "compute";
+      assignment.plane_name = plane;
+      assignment.assignment_type = "model-training-run";
+      assignment.desired_state_json = recovery.dump();
+      assignment.max_attempts = 3;
+      store.EnqueueHostAssignments({assignment});
+      const auto claimed = store.ClaimNextHostAssignment("compute");
+      Expect(claimed.has_value(), "recovery assignment should be claimed");
+      store.TransitionClaimedHostAssignment(claimed->id, naim::HostAssignmentStatus::Pending);
+      return claimed->id;
+    };
+    const int id = enqueue("training:retained-compute");
+    fs::create_directories(output_root / "reports");
+    const auto saved_path = output_root / "reports" / ("assignment-" + std::to_string(id) + ".json");
+    const json completed{{"job_id", "retained-compute"}, {"assignment_id", id},
+                         {"status", "completed"}, {"gpu_budget_used_hours", 1.03}};
+    { std::ofstream saved(saved_path); saved << completed.dump(); }
+    Expect(command_support.RunCommandOk(invoke), "the recovery command should finish");
+    Expect(store.LoadHostAssignment(id)->status == naim::HostAssignmentStatus::Applied,
+           "a finished compute report should complete recovery without model inputs or a compute container");
+    std::ifstream preserved(saved_path);
+    json original;
+    preserved >> original;
+    Expect(original == completed, "recovery must preserve the original compute and budget record");
+
+    recovery["training_config"]["storage_publication"] = {
+        {"node_name", "storage"}, {"relative_root", "training"}};
+    const int publication = enqueue("training:publication-failure");
+    const auto archive = output_root / ("publication-" + std::to_string(publication) + ".tar");
+    json retained = completed;
+    retained["assignment_id"] = publication;
+    { std::ofstream saved(output_root / "reports" /
+          ("assignment-" + std::to_string(publication) + ".json")); saved << retained.dump(); }
+    Expect(command_support.RunCommandOk(invoke), "the publication recovery command should finish");
+    std::ifstream failed_output(output_root / "training-report.json");
+    json failed_publication;
+    failed_output >> failed_publication;
+    Expect(failed_publication.at("status") == "failed" && fs::exists(archive) &&
+               !fs::exists(archive.string() + ".partial"),
+           "publication failure must keep the compute output and transfer archive");
+    Expect(failed_publication.at("storage_publication").at("error").get<std::string>().find(
+               "upload ticket unavailable") != std::string::npos,
+           "publication failure must retain the transport cause");
+
+    const int failed_compute = enqueue("training:failed-compute");
+    { std::ofstream saved(output_root / "reports" /
+          ("assignment-" + std::to_string(failed_compute) + ".json")); saved << json{
+        {"job_id", "retained-compute"}, {"assignment_id", failed_compute}, {"status", "failed"}}.dump(); }
+    Expect(!command_support.RunCommandOk(invoke), "the rejected recovery command must return a failure");
+    Expect(store.LoadHostAssignment(failed_compute)->status != naim::HostAssignmentStatus::Applied &&
+               store.LoadHostAssignment(failed_compute)->status_message.find("new assignment") != std::string::npos,
+           "retry must not run GPU computation twice under one budget entry");
+
+  }
   fs::remove_all(root, error);
   std::cout << "ok: hostd-training-runtime-command-support\n";
   return 0;

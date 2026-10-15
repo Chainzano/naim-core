@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -11,7 +12,7 @@
 namespace rocksdb {
 class DB;
 class Status;
-}
+} // namespace rocksdb
 
 namespace naim::controller {
 
@@ -47,7 +48,8 @@ class TrainingProgressStore final {
   static nlohmann::json ParseJsonOrObject(const std::string& text);
 
   std::filesystem::path store_path_;
-  std::unique_ptr<rocksdb::DB> db_;
+  std::shared_ptr<rocksdb::DB> db_;
+  std::shared_ptr<std::mutex> append_mutex_;
 };
 
 }  // namespace naim::controller

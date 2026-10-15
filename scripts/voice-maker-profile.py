@@ -9,6 +9,7 @@ import mimetypes
 import pathlib
 import secrets
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -69,12 +70,24 @@ def main() -> int:
     upload.add_argument("--consent", required=True)
     upload.add_argument("--ref-text", default="")
     upload.add_argument("--description", default="")
+    delete = subparsers.add_parser("delete", help="Delete one uploaded voice profile")
+    delete.add_argument("--name", required=True)
+    delete.add_argument("--confirm", action="store_true")
     args = parser.parse_args()
 
     url = voices_url(args.api_base)
     headers = authorization_headers(args.token)
     if args.command == "list":
         request = urllib.request.Request(url, headers=headers, method="GET")
+    elif args.command == "delete":
+        if not args.confirm:
+            raise ValueError("delete requires --confirm")
+        name = args.name.strip()
+        if not name or "/" in name:
+            raise ValueError("--name must identify one voice profile")
+        request = urllib.request.Request(
+            url + "/" + urllib.parse.quote(name), headers=headers, method="DELETE"
+        )
     else:
         if not args.audio.is_file():
             raise ValueError("--audio must identify a readable audio file")

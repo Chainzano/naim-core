@@ -120,6 +120,20 @@ int desired_state_v2_validator_tests() {
            {"plane_mode", "compute"},
            {"runtime", {{"engine", "custom"}, {"workers", 1}}}},
       "safe-plane-name");
+  json local_llama_state{{"version", 2},
+           {"plane_name", "local-llama"},
+           {"plane_mode", "llm"},
+           {"model",
+            {{"source", {{"type", "local"}, {"path", "/models/qwen"}}},
+             {"materialization", {{"mode", "reference"}, {"local_path", "/models/qwen"}}},
+             {"served_model_name", "qwen-local"}}},
+           {"runtime",
+            {{"engine", "llama.cpp"}, {"distributed_backend", "local"}, {"workers", 1}}},
+           {"infer", {{"replicas", 1}}},
+           {"app", {{"enabled", false}}}};
+  RenderValid(local_llama_state, "local-llama-backend");
+  local_llama_state["infer"]["replicas"] = 2;
+  ExpectInvalid(local_llama_state, "local-llama-multiple-replicas");
     {
       const json topology_state{
           {"version", 2},

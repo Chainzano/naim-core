@@ -633,10 +633,6 @@ std::vector<std::string> ExpandDiscoveryDomains(const std::vector<std::string>& 
       append_domain("x.com");
       append_domain("twitter.com");
     }
-    if (EndsWithDomain(normalized, "reddit.com") || EndsWithDomain(normalized, "old.reddit.com")) {
-      append_domain("reddit.com");
-      append_domain("old.reddit.com");
-    }
   }
 
   return expanded;
@@ -1764,9 +1760,14 @@ std::vector<std::string> TokenizeSearchTerms(const std::string& value) {
       current.clear();
     }
   };
-  for (unsigned char ch : lowered) {
+  for (std::size_t index = 0; index < lowered.size(); ++index) {
+    const auto ch = static_cast<unsigned char>(lowered[index]);
     if (std::isalnum(ch) != 0 || ch == '_' || ch >= 0x80) {
       current.push_back(static_cast<char>(ch));
+    } else if (ch == '.' && index > 0 && index + 1 < lowered.size() &&
+               std::isdigit(static_cast<unsigned char>(lowered[index - 1])) != 0 &&
+               std::isdigit(static_cast<unsigned char>(lowered[index + 1])) != 0) {
+      current.push_back('.');
     } else {
       flush();
     }
@@ -1812,10 +1813,31 @@ std::vector<std::string> SignificantQueryTerms(const std::string& query) {
   return terms;
 }
 
+bool IsDottedNumericTerm(const std::string& term) {
+  return term.find('.') != std::string::npos &&
+         std::all_of(term.begin(), term.end(), [](unsigned char ch) {
+           return std::isdigit(ch) != 0 || ch == '.';
+         });
+}
+
+bool ContainsSearchTerm(const std::string& text, const std::string& term) {
+  if (!IsDottedNumericTerm(term)) return text.find(term) != std::string::npos;
+  for (auto offset = text.find(term); offset != std::string::npos;
+       offset = text.find(term, offset + 1)) {
+    const bool left_ok = offset == 0 ||
+        (std::isdigit(static_cast<unsigned char>(text[offset - 1])) == 0 && text[offset - 1] != '.');
+    const auto end = offset + term.size();
+    const bool right_ok = end == text.size() ||
+        std::isdigit(static_cast<unsigned char>(text[end])) == 0;
+    if (left_ok && right_ok) return true;
+  }
+  return false;
+}
+
 int CountMatchedTerms(const std::string& text, const std::vector<std::string>& terms) {
   int count = 0;
   for (const auto& term : terms) {
-    if (!term.empty() && text.find(term) != std::string::npos) {
+    if (!term.empty() && ContainsSearchTerm(text, term)) {
       ++count;
     }
   }
@@ -1829,15 +1851,16 @@ int CountDistinctMatchedTerms(
     const std::vector<std::string>& terms) {
   return static_cast<int>(std::ranges::count_if(terms, [&](const std::string& term) {
     return !term.empty() &&
-           (title.find(term) != std::string::npos || snippet.find(term) != std::string::npos ||
-            url.find(term) != std::string::npos);
+           (ContainsSearchTerm(title, term) || ContainsSearchTerm(snippet, term) ||
+            ContainsSearchTerm(url, term));
   }));
 }
 
 void ReRankSearchResultsByQuery(
     const std::string& query,
     int limit,
-    std::vector<SearchResult>* results) {
+    std::vector<SearchResult>* results,
+    bool allow_domain_fallback) {
   if (results == nullptr || results->empty()) {
     return;
   }
@@ -1847,6 +1870,7 @@ void ReRankSearchResultsByQuery(
   }
 
   std::vector<SearchResult> ranked;
+  std::vector<SearchResult> fallback;
   ranked.reserve(results->size());
   for (auto& result : *results) {
     const std::string title = LowercaseCopy(result.title);
@@ -1862,7 +1886,15 @@ void ReRankSearchResultsByQuery(
     // node label that resembles a public product name from dominating the
     // result set after the Brain has removed topology details from the query.
     const int minimum_distinct_matches = terms.size() >= 4 ? 3 : terms.size() > 1 ? 2 : 1;
-    if (distinct_matches < minimum_distinct_matches) {
+    const bool version_match = std::all_of(terms.begin(), terms.end(), [&](const auto& term) {
+      return !IsDottedNumericTerm(term) || ContainsSearchTerm(title, term) ||
+             ContainsSearchTerm(snippet, term) || ContainsSearchTerm(url, term);
+    });
+    if (distinct_matches < minimum_distinct_matches || !version_match) {
+      if (distinct_matches > 0) {
+        result.score = std::min(result.score, 0.30);
+        fallback.push_back(std::move(result));
+      }
       continue;
     }
 
@@ -1874,6 +1906,15 @@ void ReRankSearchResultsByQuery(
     score += std::min(0.10, static_cast<double>(total_matches) * 0.02);
     result.score = std::min(1.0, score);
     ranked.push_back(std::move(result));
+  }
+
+  if (ranked.empty() && allow_domain_fallback) {
+    std::stable_sort(fallback.begin(), fallback.end(), [](const auto& left, const auto& right) {
+      return left.score > right.score;
+    });
+    fallback.resize(std::min(fallback.size(), static_cast<std::size_t>(std::min(limit, 3))));
+    *results = std::move(fallback);
+    return;
   }
 
   std::stable_sort(
@@ -2161,7 +2202,7 @@ std::vector<SearchResult> BrowsingServer::ParseBingRssResults(
       ++index;
     }
   }
-  ReRankSearchResultsByQuery(query, limit, &results);
+  ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
   return results;
 }
 
@@ -2216,7 +2257,7 @@ std::vector<SearchResult> BrowsingServer::ParseBingHtmlResults(
   }
 
   if (!results.empty()) {
-    ReRankSearchResultsByQuery(query, limit, &results);
+    ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
     return results;
   }
 
@@ -2256,7 +2297,7 @@ std::vector<SearchResult> BrowsingServer::ParseBingHtmlResults(
       ++index;
     }
   }
-  ReRankSearchResultsByQuery(query, limit, &results);
+  ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
   return results;
 }
 
@@ -2296,7 +2337,7 @@ std::vector<SearchResult> BrowsingServer::ParseBraveHtmlResults(
       ++index;
     }
   }
-  ReRankSearchResultsByQuery(query, limit, &results);
+  ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
   return results;
 }
 
@@ -2360,7 +2401,7 @@ std::vector<SearchResult> BrowsingServer::ParseGoogleHtmlResults(
     result.score = 1.0;
     results.push_back(std::move(result));
   }
-  ReRankSearchResultsByQuery(query, limit, &results);
+  ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
   return results;
 }
 
@@ -2407,7 +2448,7 @@ std::vector<SearchResult> BrowsingServer::ParseYahooHtmlResults(
       ++index;
     }
   }
-  ReRankSearchResultsByQuery(query, limit, &results);
+  ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
   return results;
 }
 
@@ -2536,7 +2577,7 @@ std::vector<SearchResult> ParseDuckDuckGoHtmlResults(
       }
     }
   }
-  ReRankSearchResultsByQuery(query, limit, &results);
+  ReRankSearchResultsByQuery(query, limit, &results, !requested_domains.empty());
   return results;
 }
 
@@ -3422,10 +3463,11 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
        parser(ParseYahooHtmlResults), true}};
   std::vector<SearchResult> results;
   std::set<std::string> urls;
+  bool any_provider_response = false;
   auto accept = [&](std::vector<SearchResult> candidates, bool rendered,
                     const std::string& backend = "broker_search") {
     for (auto &result : candidates) {
-      if (results.size() >= static_cast<std::size_t>(limit))
+      if (results.size() >= std::max<std::size_t>(20, static_cast<std::size_t>(limit * 3)))
         break;
       if (!urls.insert(result.url).second)
         continue;
@@ -3443,18 +3485,18 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
     const auto command = search_transport_(CommandRequest{
         .args = {"/usr/bin/timeout", "-k", "1s", "9s",
                  "/runtime/webgateway-venv/bin/python3",
-                 config_.search_helper_path.string(), effective_query,
-                 "20",
+                 config_.search_helper_path.string(), effective_query, "20",
                  requested_domains.size() == 1 ? requested_domains.front() : std::string{},
-                 requested_domains.size() == 1 ? query + " site:" + requested_domains.front() : effective_query},
+                 query},
         .environment = {},
         .working_directory = std::nullopt,
         .clear_environment = false,
         .merge_stderr_into_stdout = false});
     std::vector<SearchResult> candidates;
     const auto data = nlohmann::json::parse(command.output, nullptr, false);
-    if (command.exit_code == 0 && data.is_object() &&
-        data.value("results", nlohmann::json::array()).is_array()) {
+    if (data.is_object() && data.value("results", nlohmann::json::array()).is_array()) {
+      const auto error = data.value("error", std::string{});
+      if (command.exit_code == 0 || error == "No results found") any_provider_response = true;
       int index = 0;
       for (const auto& row : data.at("results")) {
         if (!row.is_object()) continue;
@@ -3471,13 +3513,12 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
         item.score = std::max(0.0, 1.0 - static_cast<double>(index++) * 0.05);
         if (!item.title.empty()) candidates.push_back(std::move(item));
       }
-      ReRankSearchResultsByQuery(query, limit, &candidates);
+      ReRankSearchResultsByQuery(query, limit, &candidates, !requested_domains.empty());
     }
     {
       std::lock_guard lock(search_mutex_);
-      auto& state = search_providers_["ddgs"];
-      state.outcome = command.exit_code != 0 ? "transport_error" :
-          candidates.empty() ? "no_relevant_results" : "ready";
+      search_providers_["ddgs"].outcome = candidates.empty()
+          ? (any_provider_response ? "no_relevant_results" : "transport_error") : "ready";
     }
     accept(std::move(candidates), false, "ddgs");
   }
@@ -3530,6 +3571,7 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
     auto candidates = command.exit_code == 0 && status == 200 && !challenge
                           ? provider.parse(body)
                           : std::vector<SearchResult>{};
+    if (command.exit_code == 0 && status == 200 && !challenge) any_provider_response = true;
     const auto outcome = blocked                  ? "blocked"
                          : command.exit_code != 0 ? "transport_error"
                          : status >= 500          ? "upstream_error"
@@ -3580,6 +3622,7 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
       auto candidates = rendered && !rendered->html_source.empty()
                             ? provider.parse(rendered->html_source)
                             : std::vector<SearchResult>{};
+      if (rendered && !rendered->html_source.empty()) any_provider_response = true;
       {
         std::lock_guard lock(search_mutex_);
         auto &state = search_providers_[provider.name];
@@ -3593,6 +3636,11 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
       std::filesystem::remove_all(worker, cleanup_error);
     }
   }
+  std::stable_sort(results.begin(), results.end(), [](const auto& left, const auto& right) {
+    if (left.score == right.score) return left.url < right.url;
+    return left.score > right.score;
+  });
+  if (results.size() > static_cast<std::size_t>(limit)) results.resize(static_cast<std::size_t>(limit));
   AppendAuditLog(
       nlohmann::json{{"ts", UtcNow()},
                      {"kind", "search"},
@@ -3618,13 +3666,13 @@ nlohmann::json BrowsingServer::HandleSearchPayload(const nlohmann::json& payload
   nlohmann::json response = {
       {"query", query},
       {"backend", results.empty() ? "none" : results.front().backend},
-      {"status", results.empty() ? "unavailable" : "ready"},
-      {"reason", results.empty() ? "no_verified_search_results"
-                                 : "relevant_results_found"},
+      {"status", !results.empty() ? "ready" : any_provider_response ? "no_results" : "unavailable"},
+      {"reason", !results.empty() ? "relevant_results_found" :
+                     any_provider_response ? "no_matching_results" : "all_providers_unavailable"},
       {"results", std::move(items)}};
   {
     std::lock_guard lock(search_mutex_);
-    search_outcome_ = results.empty() ? "unavailable" : "ready";
+    search_outcome_ = results.empty() ? (any_provider_response ? "no_results" : "unavailable") : "ready";
     if (!results.empty())
       search_verified_at_ = SearchClock::now();
     const auto bytes = response.dump().size() + cache_key.size();
@@ -4173,6 +4221,7 @@ std::optional<FetchResult> BrowsingServer::FetchUrlViaBroker(
         .args =
             {"/usr/bin/curl",
              "-fsSL",
+             "--compressed",
              "--proto",
              "=https,http",
              "--connect-timeout",

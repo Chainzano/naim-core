@@ -320,6 +320,14 @@ std::optional<HostAssignment> AssignmentRepository::ClaimNextHostAssignment(
   }
 }
 
+bool AssignmentRepository::RenewHostAssignmentLease(int assignment_id) {
+  Statement statement(db_, "UPDATE host_assignments SET updated_at = CURRENT_TIMESTAMP "
+                           "WHERE id = ?1 AND status = 'claimed';");
+  statement.BindInt(1, assignment_id);
+  statement.StepDone();
+  return sqlite3_changes(db_) > 0;
+}
+
 bool AssignmentRepository::UpdateHostAssignmentProgress(
     int assignment_id,
     const std::string& progress_json) {

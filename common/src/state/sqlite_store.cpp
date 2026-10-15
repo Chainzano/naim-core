@@ -2019,6 +2019,10 @@ bool ControllerStore::UpdateHostAssignmentProgress(
       .UpdateHostAssignmentProgress(assignment_id, progress_json);
 }
 
+bool ControllerStore::RenewHostAssignmentLease(int assignment_id) {
+  return AssignmentRepository(AsSqlite(db_)).RenewHostAssignmentLease(assignment_id);
+}
+
 bool ControllerStore::TransitionClaimedHostAssignment(
     int assignment_id, HostAssignmentStatus status,
     const std::string &status_message) {

@@ -1463,6 +1463,10 @@ bool HostdPeerService::ValidateTicketForPath(
 }
 
 void HostdPeerService::PruneTransferTicketsLocked(const std::time_t now) const {
+  for (auto ticket = upload_ticket_cache_.begin(); ticket != upload_ticket_cache_.end();) {
+    if (ticket->second.expires_at_epoch <= now) ticket = upload_ticket_cache_.erase(ticket);
+    else ++ticket;
+  }
   for (auto ticket = transfer_ticket_cache_.begin();
        ticket != transfer_ticket_cache_.end();) {
     if (ticket->second.expires_at_epoch <= now) {
@@ -1524,53 +1528,56 @@ bool HostdPeerService::ValidateUploadTicket(
     std::uintmax_t* size_bytes,
     bool* if_missing,
     std::uintmax_t* max_chunk_bytes) const {
-  if (ticket_id.empty() || options_.storage_root.empty()) {
-    return false;
-  }
+  if (ticket_id.empty() || options_.storage_root.empty()) return false;
   std::lock_guard<std::mutex> lock(backend_mutex_);
+  const auto now = std::time(nullptr);
+  PruneTransferTicketsLocked(now);
+  const auto assign = [&](const CachedUploadTicket& ticket) {
+    if (target_relative_path) *target_relative_path = ticket.relative_path;
+    if (sha256) *sha256 = ticket.sha256;
+    if (size_bytes) *size_bytes = ticket.size_bytes;
+    if (if_missing) *if_missing = ticket.if_missing;
+    if (max_chunk_bytes) *max_chunk_bytes = ticket.max_chunk_bytes;
+    return true;
+  };
+  if (const auto found = upload_ticket_cache_.find(ticket_id); found != upload_ticket_cache_.end())
+    return assign(found->second);
   static LauncherHostdBackendSupport support;
-  naim::hostd::HttpHostdBackend backend(
-      options_.controller_url,
-      ReadPrivateKey(),
-      options_.controller_fingerprint,
-      options_.onboarding_key,
-      options_.onboarding_key_file.string(),
-      options_.node_name,
-      options_.storage_root,
-      support);
-  const json response = backend.ValidateFileUploadTicket(options_.node_name, ticket_id);
-  if (response.value("status", std::string{}) != "valid") {
-    return false;
+  if (!cached_backend_) cached_backend_ = std::make_unique<naim::hostd::HttpHostdBackend>(
+      options_.controller_url, ReadPrivateKey(), options_.controller_fingerprint,
+      options_.onboarding_key, options_.onboarding_key_file.string(), options_.node_name,
+      options_.storage_root, support);
+  json response;
+  try {
+    response = cached_backend_->ValidateFileUploadTicket(options_.node_name, ticket_id);
+  } catch (const std::exception&) {
+    cached_backend_.reset();
+    throw;
   }
-  const std::string relative_path =
-      std::filesystem::path(response.value("target_relative_path", std::string{}))
-          .lexically_normal()
-          .generic_string();
-  if (relative_path.empty() || relative_path == "." || relative_path.front() == '/' ||
-      relative_path == ".." || relative_path.rfind("../", 0) == 0) {
-    return false;
+  if (response.value("status", std::string{}) != "valid") return false;
+  CachedUploadTicket ticket;
+  ticket.relative_path = std::filesystem::path(response.value("target_relative_path", std::string{}))
+      .lexically_normal().generic_string();
+  if (ticket.relative_path.empty() || ticket.relative_path == "." || ticket.relative_path.front() == '/' ||
+      ticket.relative_path == ".." || ticket.relative_path.rfind("../", 0) == 0 ||
+      ticket.relative_path.size() > kMaxTicketSourcePathBytes) return false;
+  ticket.sha256 = response.value("sha256", std::string{});
+  ticket.size_bytes = response.value("size_bytes", std::uintmax_t{0});
+  ticket.if_missing = response.value("if_missing", true);
+  ticket.max_chunk_bytes = response.value("max_chunk_bytes", kMaxPeerTransferChunkBytes);
+  if (!ticket.max_chunk_bytes) ticket.max_chunk_bytes = kMaxPeerTransferChunkBytes;
+  ticket.max_chunk_bytes = std::min<std::uintmax_t>(ticket.max_chunk_bytes, kMaxPeerTransferChunkBytes);
+  ticket.expires_at_epoch = ParseSqlTimestampUtc(response.value("expires_at", std::string{}));
+  if (ticket.expires_at_epoch <= now || ticket.sha256.empty() || !ticket.size_bytes) return false;
+  if (upload_ticket_cache_.size() >= max_transfer_tickets_) {
+    const auto earliest = std::min_element(upload_ticket_cache_.begin(), upload_ticket_cache_.end(),
+        [](const auto& left, const auto& right) {
+          return left.second.expires_at_epoch < right.second.expires_at_epoch;
+        });
+    upload_ticket_cache_.erase(earliest);
   }
-  if (target_relative_path != nullptr) {
-    *target_relative_path = relative_path;
-  }
-  if (sha256 != nullptr) {
-    *sha256 = response.value("sha256", std::string{});
-  }
-  if (size_bytes != nullptr) {
-    *size_bytes = response.value("size_bytes", static_cast<std::uintmax_t>(0));
-  }
-  if (if_missing != nullptr) {
-    *if_missing = response.value("if_missing", true);
-  }
-  if (max_chunk_bytes != nullptr) {
-    *max_chunk_bytes = response.value("max_chunk_bytes", static_cast<std::uintmax_t>(0));
-    if (*max_chunk_bytes == 0) {
-      *max_chunk_bytes = kMaxPeerTransferChunkBytes;
-    }
-    *max_chunk_bytes =
-        std::min<std::uintmax_t>(*max_chunk_bytes, kMaxPeerTransferChunkBytes);
-  }
-  return true;
+  upload_ticket_cache_[ticket_id] = std::move(ticket);
+  return assign(upload_ticket_cache_.at(ticket_id));
 }
 
 std::filesystem::path HostdPeerService::ResolveUploadTargetPath(

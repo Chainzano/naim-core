@@ -4,6 +4,8 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
+from types import SimpleNamespace
 
 
 def load_runner():
@@ -36,12 +38,54 @@ def test_dry_run_contract(runner) -> None:
         loaded = runner.load_job(root / "job.json")
         assert runner.is_dry_run(loaded)
         runner.run_dry_job(loaded)
-        assert (output_root / "adapter" / "adapter_config.json").exists()
+        assert (output_root / "dry-run.json").exists()
+        assert not (output_root / "adapter" / "adapter_config.json").exists()
         assert (output_root / "metrics.jsonl").exists()
         assert (output_root / "logs.jsonl").exists()
         report = json.loads((output_root / "training-report.json").read_text(encoding="utf-8"))
         assert report["status"] == "completed"
         assert report["dry_run"] is True
+
+
+def test_download_progress_contract() -> None:
+    from progress import Progress
+    with tempfile.TemporaryDirectory(prefix="naim-download-progress-") as temp:
+        progress = Progress({"job_id": "download", "output_root": temp})
+        bar_type = progress.download_progress(phase="downloading", file="source.parquet")
+        with patch("progress.time.monotonic", return_value=progress.started + 1):
+            bar = bar_type(total=100, initial=20, disable=True)
+            bar.update(10)
+        with patch("progress.time.monotonic", return_value=progress.started + 4):
+            bar.update(30)
+            bar.close()
+        rows = [json.loads(line) for line in (Path(temp) / "metrics.jsonl").read_text().splitlines()]
+        assert [row["download_bytes"] for row in rows] == [20, 60]
+        assert all(row["download_total_bytes"] == 100 for row in rows)
+        assert all(row["phase"] == "downloading" and row["file"] == "source.parquet" for row in rows)
+        # Closing a partial transfer must report its actual count, never the total.
+        with bar_type(total=100, disable=True) as bar:
+            bar.update(7)
+        rows = [json.loads(line) for line in (Path(temp) / "metrics.jsonl").read_text().splitlines()]
+        assert rows[-1]["download_bytes"] == 7
+
+
+def test_step_progress_without_loss_log() -> None:
+    from progress import Progress, trainer_callback
+    with tempfile.TemporaryDirectory(prefix="naim-step-progress-") as temp:
+        progress = Progress({"job_id": "steps", "output_root": temp})
+        callback = trainer_callback(progress)
+        state = SimpleNamespace(global_step=5, max_steps=10)
+        control = SimpleNamespace()
+        with patch("progress.time.monotonic", return_value=progress.started + 1):
+            callback.on_step_end(SimpleNamespace(), state, control)
+            state.global_step = 6
+            callback.on_step_end(SimpleNamespace(), state, control)
+        with patch("progress.time.monotonic", return_value=progress.started + 4):
+            state.global_step = 7
+            callback.on_step_end(SimpleNamespace(), state, control)
+        rows = [json.loads(line) for line in (Path(temp) / "metrics.jsonl").read_text().splitlines()]
+        assert [row["step"] for row in rows] == [5, 7]
+        assert [row["progress_percent"] for row in rows] == [50, 70]
 
 
 def test_validation_contract(runner) -> None:
@@ -51,6 +95,21 @@ def test_validation_contract(runner) -> None:
         assert "output_root" in str(error)
     else:
         raise AssertionError("job_output_root should reject jobs without output_root")
+
+
+def test_preparation_cancellation_contract(runner) -> None:
+    with tempfile.TemporaryDirectory(prefix="naim-training-cancel-") as temp:
+        root = Path(temp)
+        job = {"job_id": "cancelled-preparation", "assignment_id": 7,
+               "output_root": str(root / "out"), "runner_profile": "speech-data",
+               "method": "dataset_prepare", "training_config": {}}
+        write_json(root / "job.json", job)
+        with patch("sys.argv", ["runner", "--job-file", str(root / "job.json")]), \
+             patch("speech_dataset.prepare", side_effect=InterruptedError("operator stop")):
+            assert runner.main() == 0
+        report = json.loads((root / "out/training-report.json").read_text())
+        assert report["status"] == "stopped"
+        assert "error_message" not in report
 
 
 def test_model_load_kwargs_contract(runner) -> None:
@@ -230,14 +289,40 @@ def test_real_sft_contract_if_enabled(runner) -> None:
                 },
             }
         )
-        assert (output_root / "adapter" / "adapter_config.json").exists()
+        assert (output_root / "dry-run.json").exists()
+        assert not (output_root / "adapter" / "adapter_config.json").exists()
         assert (output_root / "training-report.json").exists()
 
 
+def test_budget_stops_before_model_load(runner):
+    for shared in [False, True]:
+        with tempfile.TemporaryDirectory(prefix="naim-budget-launch-") as temporary:
+            root = Path(temporary)
+            output = root / "run"; output.mkdir()
+            ledger = (root if shared else output) / "gpu-budget.jsonl"
+            ledger.write_text(json.dumps({"job_id": "earlier", "assignment_id": 1, "gpu_seconds": 3600}) + "\n")
+            config = {"gpu_ids": ["0", "3"], "gpu_budget_hours": 1}
+            if shared: config["gpu_budget_path"] = str(ledger)
+            job = {"job_id": "budget-launch", "assignment_id": 2, "method": "ctc_head", "runner_profile": "hf-audio-ctc",
+                   "base_model_path": "/missing/model", "dataset_source": "/missing/train.jsonl", "output_root": str(output),
+                   "training_config": config}
+            write_json(root / "job.json", job)
+            with patch("sys.argv", ["runner", "--job-file", str(root / "job.json")]):
+                assert runner.main() == 0
+            report = json.loads((output / "training-report.json").read_text())
+            assert report["status"] == "stopped" and report["stop_reason"] == "gpu_budget"
+            assert report["gpu_budget_used_hours"] >= 1
+            assert len(ledger.read_text().splitlines()) == 2
+
+
 def main() -> int:
+    test_download_progress_contract()
+    test_step_progress_without_loss_log()
     runner = load_runner()
     test_dry_run_contract(runner)
     test_validation_contract(runner)
+    test_preparation_cancellation_contract(runner)
+    test_budget_stops_before_model_load(runner)
     test_model_load_kwargs_contract(runner)
     test_dataset_format_contract(runner)
     test_chat_messages_format_contract(runner)

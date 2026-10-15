@@ -1,8 +1,12 @@
 #include "state_apply/hostd_assignment_service.h"
 
 #include <fstream>
+#include <atomic>
+#include <condition_variable>
 #include <iostream>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 
 #include "backend/local_db_hostd_backend.h"
 #include "naim/runtime/hugging_face_auth.h"
@@ -215,6 +219,31 @@ void HostdAssignmentService::ApplyNextAssignment(
       onboarding_key_file,
       node_name,
       storage_root);
+  std::atomic<int> active_assignment{0};
+  std::jthread lease_renewal([&](std::stop_token stop) {
+    std::condition_variable_any wake;
+    std::mutex mutex;
+    std::unique_lock lock(mutex);
+    auto next_observation = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!stop.stop_requested()) {
+      wake.wait_for(lock, stop, std::chrono::seconds(10), [] { return false; });
+      if (stop.stop_requested()) break;
+      RunBestEffort("training lease renewal", [&] {
+        if (const int id = active_assignment.load(); id > 0)
+          backend->UpdateHostAssignmentProgress(id, nlohmann::json{{"lease_only", true}});
+        support_.RenewModelTrainingJobLeases(node_name, backend.get());
+      });
+      if (std::chrono::steady_clock::now() >= next_observation) {
+        RunBestEffort("assignment host observation", [&] {
+          observation_service_.ReportLocalObservedState(
+              db_path, controller_url, host_private_key_path, controller_fingerprint,
+              onboarding_key, onboarding_key_file, node_name, storage_root, state_root);
+        });
+        next_observation = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+      }
+    }
+  });
+  support_.ReconcileModelTrainingJobs(node_name, backend.get());
   std::size_t drain_count = 0;
   while (drain_count < RuntimeProxyDrainLimit()) {
     const auto assignment = backend->ClaimNextHostAssignment(node_name);
@@ -225,6 +254,7 @@ void HostdAssignmentService::ApplyNextAssignment(
       break;
     }
 
+    active_assignment.store(assignment->id);
     ApplyClaimedAssignment(
         backend,
         *assignment,
@@ -237,6 +267,7 @@ void HostdAssignmentService::ApplyNextAssignment(
         runtime_root,
         state_root,
         compose_mode);
+    active_assignment.store(0);
     ++drain_count;
     if (!ShouldDrainAfterAssignment(*assignment)) {
       break;
@@ -347,6 +378,26 @@ void HostdAssignmentService::ApplyClaimedAssignment(
           "info");
       return;
     }
+    if (assignment->assignment_type == "model-training-inspect") {
+      auto inspection = nlohmann::json::parse(assignment->desired_state_json);
+      inspection["job_id"] = "inspection-" + std::to_string(assignment->id);
+      inspection["output_root"] = (std::filesystem::path(storage_root) / "training-inspections" / std::to_string(assignment->id)).string();
+      if (inspection.value("base_model_path", std::string{}).empty()) {
+        inspection["base_model_path"] = std::filesystem::path(inspection.at("dataset_source").get<std::string>()).parent_path().string();
+      }
+      inspection["training_config"]["dry_run"] = true;
+      inspection["training_config"]["inspection_only"] = true;
+      support_.RunModelTrainingJob(inspection, node_name, backend.get(), assignment->id);
+      return;
+    }
+    if (assignment->assignment_type == "model-training-control") {
+      support_.ControlModelTrainingJob(
+          nlohmann::json::parse(assignment->desired_state_json));
+      backend->TransitionClaimedHostAssignment(
+          assignment->id, naim::HostAssignmentStatus::Applied,
+          "training control delivered");
+      return;
+    }
     if (assignment->assignment_type == "model-training-run") {
       support_.PublishAssignmentProgress(
           backend.get(),
@@ -363,28 +414,8 @@ void HostdAssignmentService::ApplyClaimedAssignment(
           node_name,
           backend.get(),
           assignment->id);
-      backend->TransitionClaimedHostAssignment(
-          assignment->id,
-          naim::HostAssignmentStatus::Applied,
-          "completed model training job on attempt " +
-              std::to_string(assignment->attempt_count) + "/" +
-              std::to_string(assignment->max_attempts));
-      support_.AppendHostdEvent(
-          *backend,
-          "model-training",
-          "completed",
-          "completed model training job on node " + node_name,
-          nlohmann::json{
-              {"assignment_type", assignment->assignment_type},
-              {"attempt_count", assignment->attempt_count},
-              {"max_attempts", assignment->max_attempts},
-          },
-          assignment->plane_name,
-          node_name,
-          "",
-          assignment->id,
-          std::nullopt,
-          "info");
+      // The supervisor reports the terminal state after the detached container
+      // exits.
       return;
     }
     if (assignment->assignment_type == "model-artifact-read-chunk") {
@@ -535,8 +566,9 @@ void HostdAssignmentService::ApplyClaimedAssignment(
                              : (is_delete_assignment
                                     ? "deleting plane state for desired generation "
                              : (is_eviction_assignment
-                                    ? "evicting rollout workers for desired generation "
-                                    : "applying desired generation ")))) +
+                                    ? "evicting rollout workers for desired "
+                                    "generation "
+                                  : "applying desired generation ")))) +
         std::to_string(assignment->desired_generation) + assignment_context;
     const std::string apply_trace_label =
         is_drain_assignment
@@ -600,8 +632,9 @@ void HostdAssignmentService::ApplyClaimedAssignment(
                                    : (is_stop_assignment
                                           ? "stopped plane state for desired generation "
                                    : (is_eviction_assignment
-                                          ? "evicted rollout workers for desired generation "
-                                          : "applied desired generation "))) +
+                                          ? "evicted rollout workers for desired "
+                                   "generation "
+                                 : "applied desired generation "))) +
                   std::to_string(assignment->desired_generation) + assignment_context),
           "hostd observed-state-update");
     });

@@ -4,6 +4,7 @@
 #include <stdexcept>
 
 #include "naim/state/sqlite_statement.h"
+#include "naim/text/unicode_casefold.h"
 
 namespace naim {
 
@@ -251,28 +252,46 @@ std::vector<InteractionMessageRecord> InteractionRepository::SearchInteractionMe
     const std::string& plane_name, const std::string& owner_kind,
     const std::optional<int>& owner_user_id, const std::string& query,
     int limit) const {
+  const bool unicode_query = std::any_of(query.begin(), query.end(),
+      [](unsigned char ch) { return ch >= 0x80; });
   std::string pattern = "%";
-  for (char ch : query) {
-    if (ch == '%' || ch == '_' || ch == '\\') pattern.push_back('\\');
-    pattern.push_back(ch);
+  if (!unicode_query) {
+    for (char ch : query) {
+      if (ch == '%' || ch == '_' || ch == '\\') pattern.push_back('\\');
+      pattern.push_back(ch);
+    }
+    pattern.push_back('%');
   }
-  pattern.push_back('%');
+  const std::string content_expression =
+      "CASE WHEN json_valid(m.content_json) "
+      "THEN COALESCE(json_extract(m.content_json, '$.content'), '') "
+      "ELSE '' END";
   Statement statement(
       db_,
-      "SELECT m.session_id, m.seq, m.role, m.kind, m.content_json, m.usage_json, m.created_at "
+      "SELECT m.session_id, m.seq, m.role, m.kind, m.content_json, m.usage_json, m.created_at, " +
+      content_expression + " " +
       "FROM interaction_messages m JOIN interaction_sessions s ON s.session_id = m.session_id "
       "WHERE s.plane_name = ?1 AND" + OwnerWhereClause() +
-      " AND (CASE WHEN json_valid(m.content_json) "
-      "THEN COALESCE(json_extract(m.content_json, '$.content'), '') "
-      "ELSE '' END) LIKE ?5 ESCAPE '\\' "
-      "ORDER BY m.created_at DESC, m.session_id DESC, m.seq DESC LIMIT ?6;");
+      (unicode_query ? "" : " AND (" + content_expression + ") LIKE ?5 ESCAPE '\\'") +
+      " ORDER BY m.created_at DESC, m.session_id DESC, m.seq DESC" +
+      (unicode_query ? ";" : " LIMIT ?6;"));
   statement.BindText(1, plane_name);
   int index = 2;
   BindOwnerFilters(statement, &index, owner_kind, owner_user_id);
-  statement.BindText(5, pattern);
-  statement.BindInt(6, std::clamp(limit, 1, 50));
+  if (!unicode_query) {
+    statement.BindText(5, pattern);
+    statement.BindInt(6, std::clamp(limit, 1, 50));
+  }
   std::vector<InteractionMessageRecord> messages;
-  while (statement.StepRow()) messages.push_back(ReadInteractionMessage(statement.raw()));
+  const auto folded_query = unicode_query ? CaseFoldUtf8(query) : std::string{};
+  const auto result_limit = static_cast<std::size_t>(std::clamp(limit, 1, 50));
+  while (messages.size() < result_limit && statement.StepRow()) {
+    if (unicode_query && CaseFoldUtf8(ToColumnText(statement.raw(), 7)).find(folded_query) ==
+                             std::string::npos) {
+      continue;
+    }
+    messages.push_back(ReadInteractionMessage(statement.raw()));
+  }
   return messages;
 }
 

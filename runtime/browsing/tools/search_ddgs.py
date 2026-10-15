@@ -40,10 +40,20 @@ def main() -> int:
     except Exception as failure:
         rows = []
         error = str(failure)
-    if not rows:
+    if not rows or (domain and fallback_query and fallback_query != query):
         try:
-            rows = on_domain(DDGS(timeout=4).text(
+            fallback_rows = on_domain(DDGS(timeout=4).text(
                 fallback_query or query, max_results=limit, backend="auto"))
+            seen = {str(row.get("href") or row.get("url") or "") for row in rows if isinstance(row, dict)}
+            for row in fallback_rows:
+                if not isinstance(row, dict):
+                    continue
+                url = str(row.get("href") or row.get("url") or "")
+                if url not in seen:
+                    rows.append(row)
+                    seen.add(url)
+                if len(rows) >= limit:
+                    break
         except Exception as failure:
             error = str(failure)
     if not rows:

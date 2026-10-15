@@ -78,11 +78,13 @@ int training_service_tests() {
   }
   {
     std::ofstream out(chat_dataset_path);
-    out << "{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"},{\"role\":\"assistant\",\"content\":\"hi\"}]}\n";
+    out << "{\"messages\":[{\"role\":\"user\",\"content\":\"hello\"},{\"role\":"
+           "\"assistant\",\"content\":\"hi\"}]}\n";
   }
   {
     std::ofstream out(docs_dataset_path);
-    out << "# Operator note\n\nNAIM training datasets can be prepared from markdown files.\n";
+    out << "# Operator note\n\nNAIM training datasets can be prepared from "
+           "markdown files.\n";
   }
 
   naim::ControllerStore store(db_path.string());
@@ -195,7 +197,8 @@ int training_service_tests() {
             return check.value("code", std::string{}) == "node_name" &&
                    check.value("severity", std::string{}) == "warning";
           }),
-      "valid preflight without node should warn that assignment will not run automatically");
+      "valid preflight without node should warn that assignment will not run "
+      "automatically");
 
   const auto missing_model_response = service.HandleRequest(
       db_path.string(),
@@ -248,6 +251,7 @@ int training_service_tests() {
               {"dataset_source", dataset_path.string()},
               {"dataset_format", "json"},
               {"node_name", "train-node-a"},
+                      {"output_root", (root / "node-output").string()},
               {"training_config", json{{"dry_run", true}, {"max_seq_length", 256}}},
           }));
   Expect(create_response.has_value(), "create training response should be handled");
@@ -317,6 +321,11 @@ int training_service_tests() {
   Expect(Body(*stop_response).at("job").at("status").get<std::string>() == "stopping",
          "training stop should set stopping status");
 
+  auto stopped_job = store.LoadModelTrainingJob(job_id).value();
+  stopped_job.status = "stopped";
+  stopped_job.phase = "stopped";
+  stopped_job.error_message = "previous attempt error";
+  store.UpsertModelTrainingJob(stopped_job);
   const auto resume_response = service.HandleRequest(
       db_path.string(),
       artifacts_root.string(),
@@ -325,6 +334,8 @@ int training_service_tests() {
          "training resume should update status");
   Expect(Body(*resume_response).at("job").at("status").get<std::string>() == "queued",
          "training resume should set queued status");
+  Expect(Body(*resume_response).at("job").at("error_message").get<std::string>().empty(),
+         "training resume should clear the previous error");
 
   const auto hide_response = service.HandleRequest(
       db_path.string(),
@@ -347,6 +358,9 @@ int training_service_tests() {
       hidden_get_response.has_value() && hidden_get_response->status_code == 200,
       "hidden training job should remain readable by id");
 
+  stopped_job = store.LoadModelTrainingJob(job_id).value();
+  stopped_job.status = "stopped";
+  store.UpsertModelTrainingJob(stopped_job);
   const auto delete_response = service.HandleRequest(
       db_path.string(),
       artifacts_root.string(),

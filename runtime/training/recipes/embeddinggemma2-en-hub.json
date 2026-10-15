@@ -1,0 +1,14 @@
+{
+  "version": "embeddinggemma2-en-20261014-v1",
+  "word_vocab_size": 229457,
+  "archives": [],
+  "huggingface_source": {
+    "repo_id": "openslr/librispeech_asr",
+    "config": "all",
+    "revision": "71cacbfb7e2354c4226d01e70d77d5fca3d04ba1"
+  },
+  "punctuation_hub_source": {
+    "repo_id": "blabble-io/libritts",
+    "revision": "35f26bdafa9883b5524f17931216af78632db8eb"
+  }
+}

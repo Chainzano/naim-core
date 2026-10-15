@@ -11,6 +11,14 @@ HttpResponse HostdHttpSupport::build_json_response(
     int status_code,
     const nlohmann::json& payload,
     const std::map<std::string, std::string>& headers) const {
+  // A resumed session can race another client for the same host. Keep the
+  // rejection recoverable; the generic HTTP 500 response hides its cause.
+  if (status_code == 500 &&
+      payload.value("message", std::string{}) ==
+          "stale or replayed host session request") {
+    return naim::controller::composition_support::BuildJsonResponse(
+        409, payload, headers);
+  }
   return naim::controller::composition_support::BuildJsonResponse(
       status_code,
       payload,
