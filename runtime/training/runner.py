@@ -276,9 +276,12 @@ def main() -> int:
     progress = Progress(job)
     progress.emit("logs", level="info", message="training runner started")
     try:
+        if not is_dry_run(job) and job.get("method") != "dataset_prepare" and progress.should_stop():
+            progress.report("stopped")
+            return 0
         if job.get("training_config", {}).get("dataset_artifact"):
             from speech_dataset import materialize
-            materialize(job)
+            materialize(job, progress)
         if not is_dry_run(job) and job.get("method") != "dataset_prepare" and progress.should_stop():
             progress.report("stopped")
             return 0

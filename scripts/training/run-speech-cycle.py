@@ -36,15 +36,17 @@ class Cycle:
 
     def metrics(self, job_id):
         cursor = self.state["cursors"].get(job_id, 0)
-        latest = {}
+        latest = dict(self.state.setdefault("latest_metrics", {}).get(job_id, {}))
         while True:
             response = self.request(f"jobs/{job_id}/metrics?limit=200&after={cursor}")
             rows = response.get("events", [])
             if not rows:
                 break
             cursor = rows[-1]["sequence"]
-            latest = rows[-1]["payload"]
+            for row in rows:
+                latest.update(row["payload"])
         self.state["cursors"][job_id] = cursor
+        self.state["latest_metrics"][job_id] = latest
         return latest
 
     def check_control(self):

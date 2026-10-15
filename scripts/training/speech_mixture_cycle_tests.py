@@ -21,7 +21,7 @@ class ControlTests(unittest.TestCase):
                     elif path.endswith("/stop"):
                         self.job["status"] = "stopped"
                         self.job["result"] = {"step": self.step, "world_size": 2,
-                            "checkpoints": [{"resumable": True}], "elapsed_seconds": 10, "gpu_count": 2}
+                            "checkpoints": [{"resumable": True}], "elapsed_seconds": 10, "gpu_count": 2, "stop_reason": "operator_stop"}
                     return {"job": self.job}
                 def metrics(self, _):
                     self.step += 3
@@ -63,6 +63,26 @@ class ControlTests(unittest.TestCase):
             cycle = MixtureCycle(config, {"token": "test-only"}, Path(temporary) / "state.json")
             with self.assertRaisesRegex(ValueError, "NAIM job ID"):
                 cycle.ensure_run()
+
+    def test_auxiliary_metrics_do_not_erase_the_last_step(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            class FakeCycle(MixtureCycle):
+                def request(self, path, body=None):
+                    if path.endswith("after=0"):
+                        return {"events": [{"sequence": 1, "payload": {"step": 9}},
+                                           {"sequence": 2, "payload": {"elapsed_seconds": 4}}]}
+                    return {"events": []}
+            cycle = FakeCycle({}, {"token": "test-only"}, Path(temporary) / "state.json")
+            self.assertEqual(cycle.metrics("job")["step"], 9)
+            self.assertEqual(cycle.metrics("job")["step"], 9)
+
+    def test_time_limit_is_not_a_verified_operator_stop(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cycle = MixtureCycle({}, {"token": "test-only"}, Path(temporary) / "state.json")
+            cycle.state["gate"] = {"stop": {"step": 1, "stop_reason": "time_limit"}}
+            with patch.object(cycle, "create", return_value="job"):
+                with self.assertRaisesRegex(RuntimeError, "operator stop"):
+                    cycle.gate({})
 
 
 if __name__ == "__main__":

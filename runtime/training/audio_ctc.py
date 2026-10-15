@@ -361,6 +361,7 @@ def train(job, progress=None):
     if torch.distributed.is_initialized():
         torch.distributed.barrier()
     vocabulary = Vocabulary(artifact, config.get("decoder", "subword"))
+    progress.emit("events", phase="loading-model")
     encoder = load_encoder(base, dtype)
     encoder.requires_grad_(False)
     if job["method"] == "ctc_lora":
@@ -403,17 +404,17 @@ def train(job, progress=None):
     caches = config.get("feature_cache_paths") or config.get("feature_cache_path")
     if caches:
         from speech_cache import CachedSpeechDataset, cached_collator
-        train_dataset = CachedSpeechDataset(caches, rows, vocabulary)
+        train_dataset = CachedSpeechDataset(caches, rows, vocabulary, progress)
         if (train_dataset.encoder_sha256 != frozen_parameter_hash(model.encoder)
                 or train_dataset.base_config_sha256 != encoder_source_config_sha256(base)
                 or train_dataset.layer != config.get("audio_feature_layer", "projected")):
             raise ValueError("cached features do not match the selected encoder and audio layer")
         data_collator = cached_collator
         evaluations = {language: CachedSpeechDataset(caches,
-                       [row for row in validation if row.get("language") == language], vocabulary)
+                       [row for row in validation if row.get("language") == language], vocabulary, progress)
                        for language in evaluations}
     if caches:
-        periodic_validation = CachedSpeechDataset(caches, periodic_rows, vocabulary) if periodic_rows else None
+        periodic_validation = CachedSpeechDataset(caches, periodic_rows, vocabulary, progress) if periodic_rows else None
     else:
         periodic_validation = SpeechDataset(periodic_rows, vocabulary) if periodic_rows else None
     from speech_sampling import EpochWeightedSampler, eligible, mixture_weights
@@ -455,6 +456,7 @@ def train(job, progress=None):
                       callbacks=[trainer_callback(progress)])
     frozen_before = frozen_parameter_hash(model.encoder) if progress.rank == 0 else None
     if config.get("dataset_sources") and not resume:
+        progress.emit("events", phase="evaluating-baseline")
         baseline = trainer.evaluate()
         selection["baseline_metrics"] = baseline
         selection["objective_best"] = baseline["eval_" + config.get("selection_metric", "wer").removeprefix("eval_")]
@@ -466,6 +468,7 @@ def train(job, progress=None):
             atomic_json(selection_path, selection)
     elif resume:
         constraints = selection.get("constraints", constraints)
+    progress.emit("events", phase="training")
     trainer.train(resume_from_checkpoint=resume)
     if config.get("dataset_sources") and not trainer.state.best_model_checkpoint:
         # A failed constraint must never replace the original selected reader.
@@ -473,6 +476,7 @@ def train(job, progress=None):
         model.load_state_dict(load_file(str(artifact / "reader.safetensors")), strict=False)
     evaluation = {}
     if evaluations and not progress.stop_reason:
+        progress.emit("events", phase="evaluating")
         for language, dataset in evaluations.items():
             evaluation_references = [row["text"] for row in dataset.rows]
             evaluation_rows = dataset.rows
@@ -482,6 +486,7 @@ def train(job, progress=None):
                 measured[f"eval_{language}_oov_rate"] = sum(word not in vocabulary.ids for word in words) / max(1, len(words))
             evaluation.update(measured)
     if trainer.is_world_process_zero():
+        progress.emit("events", phase="exporting")
         frozen_after = frozen_parameter_hash(model.encoder)
         if frozen_after != frozen_before:
             raise ValueError("frozen audio encoder parameters changed during training")

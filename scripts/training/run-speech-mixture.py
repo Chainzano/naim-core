@@ -84,6 +84,8 @@ class MixtureCycle(Cycle):
         identifier = self.create(name, payload)
         for phase in ["stop", "resume"]:
             if phase in self.state.get("gate", {}):
+                if self.state["gate"][phase].get("stop_reason") != "operator_stop":
+                    raise RuntimeError("saved distributed control did not verify an operator stop")
                 continue
             if phase == "resume":
                 current = self.request("jobs/" + identifier)["job"]
@@ -107,6 +109,8 @@ class MixtureCycle(Cycle):
                 time.sleep(60)
             final = self.wait(name, identifier, allow_stopped=True)
             result = final["result"]
+            if result.get("stop_reason") != "operator_stop":
+                raise RuntimeError("distributed control was not stopped by its operator command")
             if result.get("world_size") != 2 or result.get("step", 0) <= previous:
                 raise RuntimeError("distributed control did not advance both-rank training")
             if not any(checkpoint["resumable"] for checkpoint in result.get("checkpoints", [])):
@@ -173,7 +177,13 @@ class MixtureCycle(Cycle):
         gate_config = {**c["reader_config"], **reader_inputs, "max_runtime_seconds": 600, "save_steps": 1000,
                        "logging_steps": 5, "periodic_validation_max_rows": 16, "selection_constraints": {},
                        "selection_baseline_constraints": [], "early_stopping_patience": 0}
-        self.gate(compute("ctc_head", root + "/control-check", mixed_cache + "/prepared/train.jsonl", gate_config))
+        gate_payload = compute("ctc_head", root + "/control-check/" + self.job_id("distributed-control"), mixed_cache + "/prepared/train.jsonl", gate_config)
+        gate_payload["training_config"]["max_runtime_seconds"] = int(c.get("control_check_runtime_seconds", 1800))
+        # On restart, let an already submitted reader finish before any GPU control checks.
+        # Earlier completed stages remain idempotent; this also avoids competing with its GPUs.
+        reader_exists = self.existing_job("reader")
+        if not reader_exists:
+            self.gate(gate_payload)
         existing_budget_check = self.existing_job("budget-check")
         budget_limit = existing_budget_check["training_config"]["gpu_budget_hours"] if existing_budget_check else self.spent_hours() + .001
         budget_check = self.submit("budget-check", compute("ctc_head", root + "/budget-check", mixed_cache + "/prepared/train.jsonl", {
@@ -186,12 +196,15 @@ class MixtureCycle(Cycle):
         if reader["result"].get("step", 0) <= 0:
             raise RuntimeError("reader has no optimization steps")
         self.finish_stage("reader")
+        self.gate(gate_payload)
         package = reader["result"]["artifact_path"]
         for source in local_sources:
             for split in source["splits"]:
                 if split in {"train", "validation"}:
                     continue
-                check_cost = sum(result["elapsed_seconds"] * result["gpu_count"] / 3600 for result in self.state["gate"].values())
+                control_results = [self.state["gate"], *(entry["results"] for entry in self.state.get("gate_history", []))]
+                check_cost = sum(result["elapsed_seconds"] * result["gpu_count"] / 3600
+                                 for results in control_results for result in results.values())
                 check_cost += sum(value["result"]["elapsed_seconds"] * value["result"]["gpu_count"] / 3600
                                   for key, value in self.state["steps"].items() if (key.startswith("test-") or key == "budget-check") and value.get("result"))
                 test_name = "test-" + source["name"] + "-" + split

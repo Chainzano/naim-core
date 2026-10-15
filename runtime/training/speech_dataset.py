@@ -14,11 +14,18 @@ from progress import atomic_json
 from speech_text import normalize
 
 
-def digest(path, algorithm="sha256"):
+def digest(path, algorithm="sha256", progress=None):
     value = hashlib.new(algorithm)
-    with Path(path).open("rb") as stream:
+    path = Path(path)
+    total, done = path.stat().st_size, 0
+    if progress:
+        progress.verification_progress(path, done, total)
+    with path.open("rb") as stream:
         for block in iter(lambda: stream.read(8 * 1024 * 1024), b""):
             value.update(block)
+            done += len(block)
+            if progress:
+                progress.verification_progress(path, done, total)
     return value.hexdigest()
 
 
@@ -405,7 +412,7 @@ def acquire_punctuation_text(root, source, progress):
     return {**source, "rows": count, "license": "CC-BY-4.0", "original_source": "https://www.openslr.org/60/"}
 
 
-def materialize(job):
+def materialize(job, progress=None):
     import fcntl
     config = job.get("training_config", {})
     if not config.get("dataset_artifact"):
@@ -415,20 +422,22 @@ def materialize(job):
     lock_path = root / "materialize.lock"
     with lock_path.open("r" if lock_path.exists() else "a+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        _materialize(job)
+        _materialize(job, progress)
 
 
-def _materialize(job):
+def _materialize(job, progress=None):
     config = job.get("training_config", {})
     reference = config.get("dataset_artifact")
     if not reference:
         return
+    if progress:
+        progress.emit("events", phase="verifying-dataset", message="Checking the selected dataset archive and files")
     root = Path(config["dataset_root"]).resolve()
     archive = root / "dataset.tar"
     stamp = Path(job["output_root"]) / "verified-input.json"
     attempt = {"job_id": job["job_id"], "assignment_id": job.get("assignment_id"), "reference": reference}
     already_checked = stamp.is_file() and json.loads(stamp.read_text()) == attempt
-    if not already_checked and digest(archive) != reference["archive_sha256"]:
+    if not already_checked and digest(archive, progress=progress) != reference["archive_sha256"]:
         raise ValueError("dataset transfer archive checksum mismatch")
     target = root / "prepared"
     marker = target / "dataset-version.json"
@@ -444,10 +453,10 @@ def _materialize(job):
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 with source.extractfile(member) as reader, destination.open("wb") as writer:
                     shutil.copyfileobj(reader, writer)
-        if digest(staging / "dataset-version.json") != reference["manifest_sha256"]:
+        if digest(staging / "dataset-version.json", progress=progress) != reference["manifest_sha256"]:
             raise ValueError("dataset version checksum mismatch")
         staging.replace(target)
-    if digest(marker) != reference["manifest_sha256"]:
+    if digest(marker, progress=progress) != reference["manifest_sha256"]:
         raise ValueError("cached dataset version differs from the job input")
     manifest = json.loads(marker.read_text())
     if manifest["version"] != reference["version"] or not manifest["quality"]["valid"]:
@@ -455,7 +464,7 @@ def _materialize(job):
     if not already_checked:
         for entry in manifest["files"]:
             path = (target / entry["path"]).resolve()
-            if not path.is_relative_to(target) or path.stat().st_size != entry["size_bytes"] or digest(path) != entry["sha256"]:
+            if not path.is_relative_to(target) or path.stat().st_size != entry["size_bytes"] or digest(path, progress=progress) != entry["sha256"]:
                 raise ValueError("cached dataset file checksum mismatch: " + entry["path"])
         atomic_json(stamp, attempt)
     # Runtime paths are derived from the verified version, never from a storage host's path.
@@ -466,7 +475,7 @@ def _materialize(job):
         if config.get(key) and not Path(config[key]).is_absolute():
             config[key] = str(target / Path(config[key]).name)
     from speech_mixture import validate_mixture_sources
-    validate_mixture_sources(job)
+    validate_mixture_sources(job, progress)
 
 
 def build_words(rows, size):

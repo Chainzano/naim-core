@@ -22,12 +22,14 @@ def identity(row):
 
 
 class CachedSpeechDataset(torch.utils.data.Dataset):
-    def __init__(self, cache, rows, vocabulary):
+    def __init__(self, cache, rows, vocabulary, progress=None):
         self.rows, self.vocabulary = rows, vocabulary
         self.entries = {}
         compatibility = None
         for value in (cache if isinstance(cache, list) else [cache]):
             root = Path(value).resolve()
+            if progress:
+                progress.emit("events", phase="verifying-feature-cache", file=root.name)
             report = json.loads((root / "feature-cache.json").read_text())
             signature = tuple(report[key] for key in ["encoder_sha256", "base_config_sha256", "audio_feature_layer", "vocabulary_sha256"])
             if compatibility is not None and signature != compatibility:
@@ -39,7 +41,7 @@ class CachedSpeechDataset(torch.utils.data.Dataset):
                     raise ValueError("feature cache has no file checksums")
                 for shard in report["files"]:
                     path = (root / shard["path"]).resolve()
-                    if not path.is_relative_to(root) or digest(path) != shard["sha256"]:
+                    if not path.is_relative_to(root) or digest(path, progress=progress) != shard["sha256"]:
                         raise ValueError("cached feature shard checksum mismatch")
                 _verified_caches.add(cache_key)
             for path in sorted(root.glob("index-rank-*.json")):

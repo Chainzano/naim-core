@@ -89,6 +89,40 @@ class DatasetTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "checksum mismatch"):
                 materialize(job(2))
 
+    def test_checksum_stop_does_not_publish_a_digest(self):
+        class Stop:
+            def __init__(self):
+                self.bytes = []
+            def verification_progress(self, path, done, total):
+                self.bytes.append(done)
+                if done:
+                    raise InterruptedError("stop requested")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "input"
+            with path.open("wb") as stream:
+                stream.truncate(8 * 1024 * 1024 + 1)
+            progress = Stop()
+            with self.assertRaisesRegex(InterruptedError, "stop requested"):
+                digest(path, progress=progress)
+            self.assertEqual(progress.bytes, [0, 8 * 1024 * 1024])
+
+    def test_verification_reports_real_bytes_and_honors_budget(self):
+        from progress import Progress
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            progress = Progress({"job_id": "verify", "output_root": directory,
+                                 "training_config": {"max_runtime_seconds": 3}})
+            with patch("progress.time.monotonic", return_value=progress.started + 1):
+                progress.verification_progress(Path(directory) / "input", 10, 100)
+                progress.verification_progress(Path(directory) / "input", 20, 100)
+            rows = [json.loads(line) for line in (Path(directory) / "metrics.jsonl").read_text().splitlines()]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["verification_file_bytes"], 10)
+            with patch("progress.time.monotonic", return_value=progress.started + 4):
+                with self.assertRaises(InterruptedError):
+                    progress.verification_progress(Path(directory) / "input", 30, 100)
+            self.assertEqual(progress.stop_reason, "time_limit")
+
 
 if __name__ == "__main__":
     unittest.main()

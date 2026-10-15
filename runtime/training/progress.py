@@ -26,6 +26,7 @@ class Progress:
         self.rank = int(os.environ.get("RANK", "0"))
         self.attempt = job.get("assignment_id", 0)
         self.stop_reason = ""
+        self._last_verification = float("-inf")
 
     def emit(self, kind, **values):
         if self.rank != 0:
@@ -42,6 +43,16 @@ class Progress:
                  "ts": int(time.time()), "elapsed_seconds": round(time.monotonic() - self.started, 3), **values}
         with (self.root / (kind + ".jsonl")).open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n")
+
+    def verification_progress(self, path, done, total):
+        now = time.monotonic()
+        if now - self._last_verification < 2:
+            return
+        self._last_verification = now
+        if self.should_stop():
+            raise InterruptedError("input verification stopped: " + self.stop_reason)
+        self.emit("metrics", verification_file=Path(path).name,
+                  verification_file_bytes=done, verification_file_total_bytes=total)
 
     def download_progress(self, **context):
         """Use the Hub's progress hook without terminal-only progress output."""

@@ -301,7 +301,8 @@ def test_budget_stops_before_model_load(runner):
             output = root / "run"; output.mkdir()
             ledger = (root if shared else output) / "gpu-budget.jsonl"
             ledger.write_text(json.dumps({"job_id": "earlier", "assignment_id": 1, "gpu_seconds": 3600}) + "\n")
-            config = {"gpu_ids": ["0", "3"], "gpu_budget_hours": 1}
+            config = {"gpu_ids": ["0", "3"], "gpu_budget_hours": 1,
+                      "dataset_artifact": {"version": "must-not-be-opened"}, "dataset_root": "/missing/cache"}
             if shared: config["gpu_budget_path"] = str(ledger)
             job = {"job_id": "budget-launch", "assignment_id": 2, "method": "ctc_head", "runner_profile": "hf-audio-ctc",
                    "base_model_path": "/missing/model", "dataset_source": "/missing/train.jsonl", "output_root": str(output),

@@ -9,18 +9,18 @@ from speech_dataset import digest, publish_archive, write_rows
 from speech_text import normalize
 
 
-def verify_source(source):
+def verify_source(source, progress=None):
     root = Path(source["dataset_root"]).resolve()
     reference = source["dataset_artifact"]
     marker = root / "dataset-version.json"
-    if digest(marker) != reference["manifest_sha256"]:
+    if digest(marker, progress=progress) != reference["manifest_sha256"]:
         raise ValueError("source version checksum mismatch: " + source["name"])
     manifest = json.loads(marker.read_text())
     if manifest["version"] != reference["version"] or not manifest["quality"]["valid"]:
         raise ValueError("invalid source version: " + source["name"])
     for entry in manifest["files"]:
         path = (root / entry["path"]).resolve()
-        if not path.is_relative_to(root) or path.stat().st_size != entry["size_bytes"] or digest(path) != entry["sha256"]:
+        if not path.is_relative_to(root) or path.stat().st_size != entry["size_bytes"] or digest(path, progress=progress) != entry["sha256"]:
             raise ValueError("source file checksum mismatch: " + entry["path"])
     return root
 
@@ -96,7 +96,7 @@ def prepare_mixture(job, progress):
     publish_archive(job, progress)
 
 
-def validate_mixture_sources(job):
+def validate_mixture_sources(job, progress=None):
     """Verify local copies and bind them to the immutable mixture descriptor."""
     config = job["training_config"]
     sources = config.get("dataset_sources", [])
@@ -107,6 +107,9 @@ def validate_mixture_sources(job):
     if {source["name"] for source in sources} != set(expected):
         raise ValueError("mixture source list differs from its version")
     for index, source in enumerate(sources):
+        if progress:
+            progress.emit("events", phase="verifying-source", file=source["name"],
+                          source_file_index=index + 1, source_file_count=len(sources))
         selected = expected[source["name"]]
         if any(source[key] != selected[key] for key in ["dataset_artifact", "sampling_weight"]):
             raise ValueError("mixture source reference or weight differs from its version")
@@ -119,9 +122,9 @@ def validate_mixture_sources(job):
                 child_output.mkdir(exist_ok=True)
                 child = {**job, "output_root": str(child_output), "dataset_source": "train.jsonl",
                          "training_config": {"dataset_root": source["cache_root"], "dataset_artifact": source["dataset_artifact"]}}
-                materialize(child)
+                materialize(child, progress)
                 if Path(child["training_config"]["dataset_root"]).resolve() != Path(source["dataset_root"]).resolve():
                     raise ValueError("source working root differs from its verified cache")
             else:
-                verify_source(source)
+                verify_source(source, progress)
             atomic_json(stamp, identity)
