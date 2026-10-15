@@ -85,5 +85,33 @@ class ModelPlacementTests(unittest.TestCase):
                 prepare_model(job, Progress(job))
 
 
+class DatasetSubsetTests(unittest.TestCase):
+    def test_subset_is_versioned_without_changing_the_source(self):
+        from dataset_subset import prepare
+        from progress import Progress
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, output = root / "source", root / "subset"
+            source.mkdir()
+            output.mkdir()
+            files = []
+            for split in ["train", "validation", "test"]:
+                path = source / (split + ".jsonl")
+                path.write_text("".join(json.dumps({"text": split + str(i)}) + "\n" for i in range(3)))
+                files.append({"path": path.name, "size_bytes": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+            original = (source / "train.jsonl").read_bytes()
+            marker = source / "dataset-version.json"
+            marker.write_text(json.dumps({"format": "naim-text-dataset-v1", "version": "original", "quality": {"valid": True, "dataset_format": "json"}, "files": files}))
+            reference = {"version": "original", "manifest_sha256": hashlib.sha256(marker.read_bytes()).hexdigest()}
+            job = {"job_id": "subset", "assignment_id": 10, "node_name": "storage", "output_root": str(output), "training_config": {"gpu_ids": [], "dataset_recipe": {"version": "small", "max_rows_per_split": 1, "sources": [{"dataset_root": str(source), "dataset_artifact": reference}]}}}
+            prepare(job, Progress(job))
+            report = json.loads((output / "training-report.json").read_text())
+            self.assertEqual(report["status"], "completed")
+            self.assertEqual(report["gpu_count"], 0)
+            self.assertEqual(report["dataset_artifact"]["version"], "small")
+            self.assertEqual(len((output / "train.jsonl").read_text().splitlines()), 1)
+            self.assertEqual((source / "train.jsonl").read_bytes(), original)
+
+
 if __name__ == "__main__":
     unittest.main()
