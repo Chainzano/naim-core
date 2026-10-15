@@ -2836,3 +2836,5 @@ a:any-link:focus-visible {
   .training-stage-open { grid-template-columns: auto minmax(0, 1fr); }
   .training-stage-open > .tag { grid-column: 2; justify-self: start; }
 }
+
+.training-cycle > .training-actions { justify-content: flex-start; gap: 12px; }

@@ -126,8 +126,8 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   await expect(page.getByRole("button", { name: "Stop and save", exact: true })).toBeEnabled();
   expect(requests.at(-1).training_config.gpu_ids).toEqual(["0", "3"]);
   expect(requests.at(-1).runner_profile).toBe("hf-audio-ctc");
-  await expect(page.getByRole("progressbar", { name: "Training run progress", exact: true })).toHaveAttribute("value", "4");
-  await expect(page.getByRole("region", { name: "Run progress", exact: true })).toContainText("4.0% of the time limit");
+  await expect(page.getByRole("progressbar", { name: "Training stage progress", exact: true })).toHaveAttribute("value", "4");
+  await expect(page.getByRole("region", { name: "Stage progress", exact: true })).toContainText("4.0% of the time limit");
   await expect(page.getByRole("region", { name: "Dataset mixture", exact: true })).toContainText("50.0%");
   await expect(page.getByRole("region", { name: "Dataset mixture", exact: true })).toContainText("18.00%");
   await expect(page.getByRole("region", { name: "Dataset mixture", exact: true })).toContainText("0.750 / 16 h");
@@ -137,7 +137,7 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   await expect(page.getByRole("button", { name: "Resume", exact: true })).toBeEnabled({ timeout: 10000 });
   await screenshot("stopped");
   job.status = "completed"; job.phase = "completed"; job.result = { gpu_budget_used_hours: .75, elapsed_seconds: 40, step: 4, model_selection: { selected_step: 2 } };
-  await expect(page.getByRole("progressbar", { name: "Training run progress", exact: true })).toHaveAttribute("value", "100", { timeout: 10000 });
+  await expect(page.getByRole("progressbar", { name: "Training stage progress", exact: true })).toHaveAttribute("value", "100", { timeout: 10000 });
   await screenshot("completed");
   expect(errors).toEqual([]);
 });
