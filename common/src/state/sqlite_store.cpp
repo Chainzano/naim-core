@@ -652,6 +652,9 @@ CREATE TABLE IF NOT EXISTS host_assignments (
 CREATE INDEX IF NOT EXISTS idx_host_assignments_node_status_updated
     ON host_assignments(node_name, status, updated_at, id);
 
+CREATE INDEX IF NOT EXISTS idx_host_assignments_plane_node_id
+    ON host_assignments(plane_name, node_name, id);
+
 CREATE TABLE IF NOT EXISTS node_availability_overrides (
     node_name TEXT PRIMARY KEY,
     availability TEXT NOT NULL,

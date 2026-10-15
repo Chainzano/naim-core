@@ -109,11 +109,12 @@ int NextTrainingGeneration(ControllerStore &store,
 }
 
 void ReconcileTrainingJob(ControllerStore& store, ModelTrainingJobRecord& job) {
+  if (!ActiveTrainingStatus(job.status)) return;
   std::optional<HostAssignment> latest;
   for (const auto& assignment : store.LoadHostAssignments(job.node_name, std::nullopt, "training:" + job.id)) {
     if (assignment.assignment_type == "model-training-run" && (!latest.has_value() || assignment.id > latest->id)) latest = assignment;
   }
-  if (!latest.has_value() || (job.status != "queued" && job.status != "running" && job.status != "stopping")) return;
+  if (!latest.has_value()) return;
   if (latest->status == HostAssignmentStatus::Failed || latest->status == HostAssignmentStatus::Superseded) {
     job.status = job.phase = "failed";
     job.error_message = latest->status_message;
@@ -1380,6 +1381,8 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
     const std::string& db_path,
     const std::string& artifacts_root,
     const HttpRequest& request) const {
+  if (!request.path.starts_with("/api/v1/training/"))
+    return std::nullopt;
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
   if (auto response = HandleRuns(db_path, request))
     return response;

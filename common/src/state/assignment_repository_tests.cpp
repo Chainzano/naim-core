@@ -1,12 +1,14 @@
 #include "naim/state/assignment_repository.h"
 #include "naim/state/interaction_direct_proxy_secret.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/sqlite_statement.h"
 #include "naim/state/state_json.h"
 
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -84,6 +86,48 @@ int TraceSqlStatement(
     static_cast<std::vector<std::string>*>(context)->emplace_back(sql);
   }
   return 0;
+}
+
+void PlaneAssignmentHistoryUsesAnOrderedLookup() {
+  const auto db_path = TempDbPath("naim-assignment-plane-lookup-test");
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  store.EnqueueHostAssignments({
+      MakeAssignment("training-node", "training:reader", "model-training-run"),
+      MakeAssignment("training-node", "other-plane"),
+      MakeAssignment("other-node", "training:reader", "model-training-run"),
+      MakeAssignment("training-node", "training:reader", "model-training-run")});
+  const auto assignments = store.LoadHostAssignments(
+      "training-node", std::nullopt, "training:reader");
+  Expect(assignments.size() == 2 && assignments[0].id < assignments[1].id,
+         "plane history must retain only matching attempts in ID order");
+
+  sqlite3 *raw = nullptr;
+  const int opened = sqlite3_open_v2(
+      db_path.string().c_str(), &raw, SQLITE_OPEN_READONLY, nullptr);
+  std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+  Expect(opened == SQLITE_OK, "plane lookup test database must open");
+  {
+    naim::SqliteStatement statement(
+        db.get(), "EXPLAIN QUERY PLAN SELECT id FROM host_assignments "
+                  "WHERE node_name = ?1 AND plane_name = ?2 ORDER BY id ASC;");
+    statement.BindText(1, "training-node");
+    statement.BindText(2, "training:reader");
+    bool bounded_lookup = false;
+    while (statement.StepRow()) {
+      const std::string detail = reinterpret_cast<const char *>(
+          sqlite3_column_text(statement.raw(), 3));
+      Expect(detail.find("TEMP B-TREE") == std::string::npos,
+             "plane history must not sort unrelated assignment history");
+      bounded_lookup = bounded_lookup ||
+          (detail.find("plane_name=? AND node_name=?") != std::string::npos);
+    }
+    Expect(bounded_lookup,
+           "plane history must search by both plane and node");
+  }
+  db.reset();
+  std::filesystem::remove(db_path);
+  std::cout << "ok: assignment-plane-ordered-lookup\n";
 }
 
 void LeaseRenewalPreservesProgressAndClaim() {
@@ -510,6 +554,7 @@ void InteractionProxySecretIsPrivateStableAndRotatable() {
 }  // namespace
 
 int assignment_repository_tests() {
+  PlaneAssignmentHistoryUsesAnOrderedLookup();
   LeaseRenewalPreservesProgressAndClaim();
   EmptyAssignmentClaimDoesNotStartWriteTransaction();
   RuntimeProxyInteractionClaimsAheadOfWebGatewayStatus();
