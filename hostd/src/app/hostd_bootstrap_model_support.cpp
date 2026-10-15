@@ -13,6 +13,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 #include <netdb.h>
 #include <sodium.h>
@@ -269,7 +270,7 @@ PeerChunkStreamResult StreamPeerChunkToOutput(
             payload.dump(),
             "application/json"));
 
-    std::array<char, 1024 * 1024> buffer{};
+    std::vector<char> buffer(1024 * 1024);
     std::string response_prefix;
     std::size_t headers_end = std::string::npos;
     while (headers_end == std::string::npos) {
@@ -434,7 +435,7 @@ PeerHttpResponse SendPeerHttpRawRequest(
     remaining -= static_cast<std::size_t>(written);
   }
   std::string response_text;
-  std::array<char, 1024 * 1024> buffer{};
+  std::vector<char> buffer(1024 * 1024);
   bool reserved_body = false;
   while (true) {
     const ssize_t read_count = recv(fd, buffer.data(), buffer.size(), 0);
@@ -1751,7 +1752,7 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
     if (!input.is_open()) {
       return false;
     }
-    std::array<char, 4 * 1024 * 1024> buffer{};
+    std::vector<char> buffer(4 * 1024 * 1024);
     std::uintmax_t offset = 0;
     auto next_progress = std::chrono::steady_clock::now();
     while (input.good()) {
