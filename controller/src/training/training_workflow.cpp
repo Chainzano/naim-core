@@ -408,6 +408,9 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
         ".jsonl";
     job["base_model_path"] = model.at("model_path");
     job["model_id"] = model.value("model_id", std::string{});
+    if (type == "train" && method.starts_with("ctc_") &&
+        model.value("artifact_type", std::string{}) == "asr")
+      config["initial_reader_path"] = model.at("model_path");
     if (method == "sft_evaluate" && model.contains("base_model_path")) {
       job["base_model_path"] = model.at("base_model_path");
       config["adapter_path"] = model.at("model_path");

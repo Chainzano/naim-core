@@ -47,7 +47,14 @@ R"CATALOG({
       "version": 1,
       "label": "Prepare dataset",
       "description": "Download and check a speech dataset on storage.",
-      "inputs": [],
+      "inputs": [
+        {
+          "key": "after",
+          "type": "report",
+          "required": false,
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
+        }
+      ],
       "output": "dataset",
       "fields": [
         {
@@ -150,7 +157,14 @@ R"CATALOG({
       "version": 1,
       "label": "Prepare text dataset",
       "description": "Download and check text or conversation data on storage.",
-      "inputs": [],
+      "inputs": [
+        {
+          "key": "after",
+          "type": "report",
+          "required": false,
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
+        }
+      ],
       "output": "dataset",
       "fields": [
         {
@@ -259,6 +273,12 @@ R"CATALOG({
           "key": "source_b",
           "type": "dataset",
           "required": true
+        },
+        {
+          "key": "after",
+          "type": "report",
+          "required": false,
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
         }
       ],
       "output": "dataset",
@@ -319,6 +339,12 @@ R"CATALOG({
           "key": "features",
           "type": "features",
           "required": false
+        },
+        {
+          "key": "after",
+          "type": "report",
+          "required": false,
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
         }
       ],
       "output": "dataset",
@@ -356,6 +382,12 @@ R"CATALOG({
           "key": "dataset",
           "type": "dataset",
           "required": true
+        },
+        {
+          "key": "after",
+          "type": "report",
+          "required": false,
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
         }
       ],
       "output": "features",
@@ -379,7 +411,8 @@ R"CATALOG({
           "label": "GPUs",
           "type": "gpus",
           "default": [],
-          "help": "Select explicit GPUs. Every selected GPU holds a model replica. Select devices with enough free memory; other devices stay outside this job."
+          "help": "Select explicit GPUs. Every selected GPU holds a model replica. Select devices with enough free memory; other devices stay outside this job.",
+          "when_empty": "reuse_job_id"
         },
         {
           "key": "max_minutes",
@@ -388,7 +421,8 @@ R"CATALOG({
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
           "min": 0.01,
-          "max": 10080
+          "max": 10080,
+          "when_empty": "reuse_job_id"
         },
         {
           "key": "audio_feature_layer",
@@ -429,6 +463,12 @@ R"CATALOG({
           "key": "features",
           "type": "features",
           "required": false
+        },
+        {
+          "key": "after",
+          "type": "report",
+          "required": false,
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
         }
       ],
       "output": "model",
@@ -675,6 +715,12 @@ R"CATALOG({
           "key": "dataset",
           "type": "dataset",
           "required": true
+        },
+        {
+          "key": "after",
+          "type": "report",
+          "required": false,
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
         }
       ],
       "output": "report",
@@ -748,6 +794,12 @@ R"CATALOG({
           "key": "model",
           "type": "model",
           "required": true
+        },
+        {
+          "key": "after",
+          "type": "report",
+          "required": false,
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
         }
       ],
       "output": "model",
@@ -785,6 +837,12 @@ R"CATALOG({
           "key": "dataset",
           "type": "dataset",
           "required": true
+        },
+        {
+          "key": "after",
+          "type": "report",
+          "required": false,
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
         }
       ],
       "output": "report",
