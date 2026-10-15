@@ -1,6 +1,7 @@
 """GPU feature extraction and indexed safetensors shards for frozen speech readers."""
 import json
 import os
+import shutil
 from pathlib import Path
 
 import torch
@@ -22,23 +23,36 @@ def identity(row):
 
 class CachedSpeechDataset(torch.utils.data.Dataset):
     def __init__(self, cache, rows, vocabulary):
-        self.root, self.rows, self.vocabulary = Path(cache), rows, vocabulary
-        report = json.loads((self.root / "feature-cache.json").read_text())
-        cache_key = (str(self.root.resolve()), digest(self.root / "feature-cache.json"))
-        if cache_key not in _verified_caches:
-            if not report["files"]:
-                raise ValueError("feature cache has no file checksums")
-            for shard in report["files"]:
-                path = (self.root / shard["path"]).resolve()
-                if not path.is_relative_to(self.root.resolve()) or digest(path) != shard["sha256"]:
-                    raise ValueError("cached feature shard checksum mismatch")
-            _verified_caches.add(cache_key)
-        self.encoder_sha256 = report["encoder_sha256"]
-        self.base_config_sha256 = report["base_config_sha256"]
-        self.layer = report["audio_feature_layer"]
-        entries = [entry for path in sorted(self.root.glob("index-rank-*.json"))
-                   for entry in json.loads(path.read_text())]
-        self.entries = {entry["id"]: entry for entry in entries}
+        self.rows, self.vocabulary = rows, vocabulary
+        self.entries = {}
+        compatibility = None
+        for value in (cache if isinstance(cache, list) else [cache]):
+            root = Path(value).resolve()
+            report = json.loads((root / "feature-cache.json").read_text())
+            signature = tuple(report[key] for key in ["encoder_sha256", "base_config_sha256", "audio_feature_layer", "vocabulary_sha256"])
+            if compatibility is not None and signature != compatibility:
+                raise ValueError("feature caches have incompatible encoders, layers or vocabularies")
+            compatibility = signature
+            cache_key = (str(root), digest(root / "feature-cache.json"))
+            if cache_key not in _verified_caches:
+                if not report["files"]:
+                    raise ValueError("feature cache has no file checksums")
+                for shard in report["files"]:
+                    path = (root / shard["path"]).resolve()
+                    if not path.is_relative_to(root) or digest(path) != shard["sha256"]:
+                        raise ValueError("cached feature shard checksum mismatch")
+                _verified_caches.add(cache_key)
+            for path in sorted(root.glob("index-rank-*.json")):
+                for entry in json.loads(path.read_text()):
+                    if not (root / entry["shard"]).resolve().is_relative_to(root):
+                        raise ValueError("feature shard leaves its cache root")
+                    self.entries.setdefault(entry["id"], (root, entry))
+        if compatibility is None:
+            raise ValueError("no feature caches selected")
+        self.encoder_sha256, self.base_config_sha256, self.layer, vocabulary_sha = compatibility
+        vocabulary_file = "words.json" if vocabulary.decoder == "word_embeddings" else "tokens.model"
+        if digest(vocabulary.root / vocabulary_file) != vocabulary_sha:
+            raise ValueError("cached vocabulary differs from the reader dictionary")
         missing = [row for row in rows if identity(row) not in self.entries]
         if missing:
             raise ValueError(f"feature cache is incomplete for {len(missing)} requested recordings")
@@ -48,8 +62,8 @@ class CachedSpeechDataset(torch.utils.data.Dataset):
 
     def __getitem__(self, index):
         row = self.rows[index]
-        entry = self.entries[identity(row)]
-        with safe_open(self.root / entry["shard"], framework="pt", device="cpu") as source:
+        root, entry = self.entries[identity(row)]
+        with safe_open(root / entry["shard"], framework="pt", device="cpu") as source:
             hidden = source.get_slice("features")[entry["offset"]:entry["offset"] + entry["frames"]]
         return {"cached_features": hidden, "labels": self.vocabulary.encode(row["text"])}
 
@@ -79,12 +93,18 @@ def build(job, progress):
     if world > 1:
         torch.distributed.init_process_group("nccl")
     root = Path(job["output_root"])
-    rows = load_manifest(job["dataset_source"], config.get("dataset_root"))
-    validation = load_manifest(config["validation_source"], config.get("dataset_root"))
+    rows = load_manifest(job["dataset_source"], config.get("dataset_root"), config.get("dataset_sources"))
+    validation = load_manifest(config["validation_source"], config.get("dataset_root"), config.get("dataset_sources"))
     vocabulary_file = "words.json" if config.get("decoder") == "word_embeddings" else "tokens.model"
     vocabulary_ready = (root / "vocabulary" / vocabulary_file).exists()
     if config.get("decoder") == "word_embeddings":
         vocabulary_ready = vocabulary_ready and (root / "vocabulary" / "prototypes.safetensors").exists()
+    if rank == 0 and not vocabulary_ready and config.get("vocabulary_root"):
+        shutil.copytree(config["vocabulary_root"], root / "vocabulary", dirs_exist_ok=True)
+        vocabulary_ready = (root / "vocabulary" / vocabulary_file).exists() and (
+            config.get("decoder") != "word_embeddings" or (root / "vocabulary" / "prototypes.safetensors").exists())
+        if not vocabulary_ready:
+            raise ValueError("selected vocabulary is incomplete")
     if rank == 0 and not vocabulary_ready:
         build_vocabulary(job["base_model_path"], rows, root / "vocabulary", config, device, progress)
     if world > 1:

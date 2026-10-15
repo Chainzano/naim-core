@@ -60,6 +60,36 @@ function RunProgress({ job, metrics }) {
   </section>;
 }
 
+function MixtureSummary({ job, metrics = [], events = [], onSourceChange }) {
+  const sources = job.training_config?.dataset_sources || job.result?.dataset_sources || [];
+  if (!sources.length) return null;
+  const total = sources.reduce((sum, source) => sum + Number(source.sampling_weight || 0), 0);
+  const measured = Object.assign({}, ...metrics);
+  const selection = job.result?.model_selection;
+  const selected = selection?.selected_step ?? events.findLast((event) => event.phase === "checkpoint-selection")?.selected_step;
+  const used = job.result?.gpu_budget_used_hours ?? measured.gpu_budget_used_hours;
+  const limit = job.training_config?.gpu_budget_hours;
+  return <section className="training-dataset-summary training-mixture" aria-label="Dataset mixture">
+    <div className="card-row"><h4>Dataset mixture</h4><span className="tag">By example</span></div>
+    <div className="training-table-wrap"><table><caption>Sources and development word errors</caption>
+      <thead><tr><th scope="col">Source version</th><th scope="col">Share</th><th scope="col">Dev WER</th></tr></thead>
+      <tbody>{sources.map((source) => <tr key={source.name}><th scope="row"><strong>{source.name}</strong>
+        <span className="list-detail">{source.dataset_artifact?.version}</span></th>
+        <td>{total > 0 ? `${(100 * source.sampling_weight / total).toFixed(1)}%` : "—"}</td>
+        <td>{Number.isFinite(measured[`eval_${source.name}_wer`]) ? `${(100 * measured[`eval_${source.name}_wer`]).toFixed(2)}%` : "Pending"}</td></tr>)}</tbody>
+    </table></div>
+    {onSourceChange && sources.map((source, index) => <div className="training-field-grid" key={source.name}>
+      <label className="training-field"><span>{source.name} working cache</span><input className="text-input" value={source.cache_root || ""}
+        onChange={(event) => onSourceChange(index, { cache_root: event.target.value, dataset_root: `${event.target.value}/prepared` })} /></label>
+      <label className="training-field"><span>{source.name} feature cache</span><input className="text-input" value={job.training_config?.feature_cache_paths?.[index] || ""}
+        onChange={(event) => onSourceChange(index, null, event.target.value)} /></label>
+    </div>)}
+    {!onSourceChange && <dl className="training-run-stats"><div><dt>Selected checkpoint</dt><dd>{selected === 0 ? "Original reader" : Number.isFinite(selected) ? `Step ${selected.toLocaleString()}` : "Pending"}</dd></div>
+      <div><dt>GPU budget used</dt><dd>{Number.isFinite(used) ? used.toFixed(3) : "—"}{limit > 0 ? ` / ${limit} h` : " h"}</dd></div></dl>}
+    {selection?.last_feasible === false && <p className="list-detail">The latest checkpoint exceeds a quality limit. The selected checkpoint is kept.</p>}
+  </section>;
+}
+
 export default function TrainingWorkspace({ jobs, presets, nodes, models, observations, fetchJson, path, refreshJobs }) {
   const [stage, setStage] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -83,6 +113,9 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
   const [storageNode, setStorageNode] = useState("");
   const [preparationRoot, setPreparationRoot] = useState("");
   const [datasetVersion, setDatasetVersion] = useState(null);
+  const [mixtureSources, setMixtureSources] = useState([]);
+  const [mixtureVersion, setMixtureVersion] = useState("");
+  const [mixtureRoot, setMixtureRoot] = useState("");
   const punctuation = setup.runner_profile === "hf-audio-punct";
   const speech = setup.runner_profile === "hf-audio-ctc" || punctuation;
   const devices = trainingGpuDevices(setup.node_name, observations);
@@ -101,6 +134,27 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
           min_free_disk_bytes: 200 * 1024 ** 3, download_workers: 3 } }) });
     setSelected(response.job.id); await refreshJobs();
   }
+  async function addMixtureSource(id) {
+    if (!id) return;
+    const response = await fetchJson(path(`jobs/${encodeURIComponent(id)}`));
+    const result = response.job?.result;
+    if (!result?.inspection?.valid || !result.dataset_artifact) throw new Error("Select a verified source version.");
+    if (result.dataset_sources?.length) throw new Error("Select individual sources for a mixture.");
+    setMixtureSources((current) => [...current, { name: result.dataset_artifact.version,
+      dataset_root: result.dataset_path, dataset_artifact: result.dataset_artifact, sampling_weight: 1,
+      vocabulary: current.length === 0, splits: Object.keys(result.inspection.splits || {}) }]);
+  }
+  async function prepareMixture() {
+    if (!storageNode || !mixtureVersion.trim() || !mixtureRoot.startsWith("/") || mixtureSources.length < 2)
+      throw new Error("Select storage, a version, an absolute output directory and at least two source versions.");
+    if (mixtureSources.some((source) => source.dataset_artifact.storage_node_name !== storageNode))
+      throw new Error("All source versions must be on the selected storage node.");
+    const response = await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+      method: "dataset_prepare", runner_profile: "speech-data", dataset_format: "speech_jsonl", node_name: storageNode,
+      base_model_path: mixtureRoot, dataset_source: mixtureRoot, output_root: mixtureRoot, output_name: mixtureVersion,
+      training_config: { gpu_ids: [], dataset_recipe: { type: "mixture", version: mixtureVersion, sources: mixtureSources } } }) });
+    setSelected(response.job.id); await refreshJobs();
+  }
   async function chooseDataset(id) {
     if (!id) { setDatasetVersion(null); return; }
     const response = await fetchJson(path(`jobs/${encodeURIComponent(id)}`));
@@ -108,8 +162,13 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     if (!result?.dataset_artifact || !result.inspection?.valid) throw new Error("This dataset has no verified version. Finish its preparation first.");
     setDatasetVersion({ ...result, jobId: id });
     const base = storageRoot(setup.node_name);
-    const cache = setup.training_config.dataset_root || (base ? `${base}/training/dataset-cache/${result.dataset_artifact.version}` : "");
-    configure({ dataset_artifact: result.dataset_artifact, dataset_root: cache,
+    const cache = (setup.training_config.dataset_artifact?.version === result.dataset_artifact.version ? setup.training_config.dataset_root : "") || (base ? `${base}/training/dataset-cache/${result.dataset_artifact.version}` : "");
+    const sources = (result.dataset_sources || []).map((source) => {
+      const cacheRoot = base ? `${base}/training/dataset-cache/${source.dataset_artifact.version}` : "";
+      return { ...source, cache_root: cacheRoot, dataset_root: `${cacheRoot}/prepared` };
+    });
+    configure({ dataset_artifact: result.dataset_artifact, dataset_root: cache, dataset_sources: sources,
+      feature_cache_paths: sources.length ? sources.map(() => "") : undefined,
       validation_source: "validation.jsonl", word_vocabulary_source: Number.isFinite(result.inspection.word_count) ? "words.json" : undefined,
       punctuation_source: "punctuation.jsonl", storage_publication: {
         node_name: result.dataset_artifact.storage_node_name, relative_root: "training/outputs" } });
@@ -288,6 +347,10 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
               <dl><dt>Training audio</dt><dd>{datasetVersion.inspection.splits?.train?.hours?.toFixed(1)} hours</dd>
                 <dt>Vocabulary</dt><dd>{datasetVersion.inspection.word_count?.toLocaleString()} words</dd></dl>
             </section>}
+            <MixtureSummary job={setup} onSourceChange={(index, values, featurePath) => {
+              if (values) configure({ dataset_sources: setup.training_config.dataset_sources.map((source, current) => current === index ? { ...source, ...values } : source) });
+              else configure({ feature_cache_paths: setup.training_config.feature_cache_paths.map((value, current) => current === index ? featurePath : value) });
+            }} />
             <label className="training-field"><span>Working cache on the training node</span><input className="text-input"
               value={setup.training_config.dataset_root || ""} placeholder="/storage/training/dataset-cache/version"
               onChange={(event) => { configure({ dataset_root: event.target.value });
@@ -304,6 +367,26 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
               <label className="training-field"><span>Dataset directory on storage</span><input className="text-input" value={preparationRoot}
                 onChange={(event) => setPreparationRoot(event.target.value)} placeholder="/storage/training/datasets/version" /></label>
               <button type="button" className="ghost-button" onClick={() => act(prepareDataset)}>Prepare dataset on storage</button>
+            </details>
+            <details className="training-preparation"><summary>Prepare a dataset mixture</summary>
+              <label className="training-field"><span>Mixture storage node</span><select className="text-input" value={storageNode} onChange={(event) => setStorageNode(event.target.value)}>
+                <option value="">Select a storage node</option>{nodes.map((node) => <option key={node.value || node.node_name} value={node.value || node.node_name}>{node.label || node.node_name}</option>)}
+              </select></label>
+              <p className="list-detail">Choose source versions on one storage node. Audio stays in its source version. The first source supplies the fixed dictionary.</p>
+              <label className="training-field"><span>Add source version</span><select className="text-input" value="" onChange={(event) => act(() => addMixtureSource(event.target.value))}>
+                <option value="">Select a source</option>{preparedJobs.filter((job) => !mixtureSources.some((source) => source.dataset_artifact.version === job.result?.dataset_artifact?.version))
+                  .map((job) => <option key={job.id} value={job.id}>{job.output_name || job.id}</option>)}
+              </select></label>
+              {mixtureSources.map((source, index) => <fieldset key={index} className="training-mixture-source"><legend>{source.dataset_artifact.version}</legend>
+                <div className="training-field-grid"><label className="training-field"><span>Source {index + 1} name</span><input className="text-input" value={source.name}
+                  onChange={(event) => setMixtureSources((current) => current.map((item, position) => position === index ? { ...item, name: event.target.value } : item))} /></label>
+                  <label className="training-field"><span>Source {index + 1} weight</span><input className="text-input" type="number" min="0.001" step="any" value={source.sampling_weight}
+                    onChange={(event) => setMixtureSources((current) => current.map((item, position) => position === index ? { ...item, sampling_weight: Number(event.target.value) } : item))} /></label></div>
+                <button className="ghost-button" type="button" aria-label={`Remove source ${index + 1}`} onClick={() => setMixtureSources((current) => current.filter((_, position) => position !== index).map((item, position) => ({ ...item, vocabulary: position === 0 })))}>Remove</button>
+              </fieldset>)}
+              <label className="training-field"><span>Mixture version</span><input className="text-input" value={mixtureVersion} onChange={(event) => setMixtureVersion(event.target.value)} /></label>
+              <label className="training-field"><span>Mixture directory on storage</span><input className="text-input" value={mixtureRoot} onChange={(event) => setMixtureRoot(event.target.value)} /></label>
+              <button type="button" className="ghost-button" onClick={() => act(prepareMixture)}>Prepare mixture on storage</button>
             </details>
           </>}
           {field("Dataset manifest on the training node", "dataset_source", "/datasets/train.jsonl")}
@@ -344,6 +427,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
             {!devices.length && <p className="list-detail">GPU telemetry is unavailable. Enter explicit GPU UUIDs in the advanced settings; the node will verify them before launch.</p>}
           </fieldset>
           {number("Maximum run time (seconds)", "max_runtime_seconds")}
+          {speech && number("GPU budget (hours)", "gpu_budget_hours", 0)}
           <p className="list-detail">GPU-hours = elapsed hours × selected GPU count. Each GPU holds a full model replica. Other GPUs remain unavailable to this run.</p>
           {field("Output directory on the training node", "output_root", "/storage/training-runs/run-name")}
           <label className="training-field"><span>Store completed outputs on</span><select className="text-input"
@@ -399,11 +483,12 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
         </div>
         {details.error_message && <p role="alert" className="training-error">{details.error_message}</p>}
         {!["dataset_prepare", "ctc_cache", "ctc_evaluate"].includes(details.method) && <RunProgress job={details} metrics={metrics} />}
+        <MixtureSummary job={details} metrics={metrics} events={events} />
         {details.result?.dataset_artifact && <section className="training-dataset-summary" aria-label="Prepared dataset result">
           <h4>Dataset ready</h4><strong>{details.result.dataset_artifact.version}</strong>
           <p className="list-detail">Stored on {details.result.dataset_artifact.storage_node_name}. Files and split checks passed.</p>
           <div className="training-table-wrap"><table><caption>Verified speech splits</caption><thead><tr><th>Split</th><th>Recordings</th><th>Hours</th><th>Vocabulary gaps</th></tr></thead>
-            <tbody>{Object.entries(details.result.inspection?.splits || {}).map(([name, item]) => <tr key={name}>
+            <tbody>{Object.entries(details.result.inspection?.splits || {}).flatMap(([split, item]) => Number.isFinite(item.rows) ? [[split, item]] : Object.entries(item).map(([source, stats]) => [`${split} · ${source}`, stats])).map(([name, item]) => <tr key={name}>
               <th scope="row">{name}</th><td>{item.rows?.toLocaleString()}</td><td>{item.hours?.toFixed(1)}</td><td>{Number.isFinite(item.oov_rate) ? `${(item.oov_rate * 100).toFixed(2)}%` : "Not measured"}</td>
             </tr>)}</tbody></table></div>
         </section>}

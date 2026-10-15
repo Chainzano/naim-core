@@ -17,11 +17,12 @@ from progress import Progress, atomic_json, trainer_callback, frozen_parameter_h
 from speech_text import normalize
 
 
-def load_manifest(path, dataset_root=None):
+def load_manifest(path, dataset_root=None, dataset_sources=None):
     import soundfile as sf
     path = Path(path).resolve()
     root = Path(dataset_root or path.parent).resolve()
     rows, seen = [], set()
+    sources = {source["name"]: Path(source["dataset_root"]).resolve() for source in dataset_sources or []}
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
@@ -29,8 +30,13 @@ def load_manifest(path, dataset_root=None):
         if not isinstance(row, dict) or any(not isinstance(row.get(key), str) or not row[key].strip()
                                            for key in ["audio_path", "text", "language"]):
             raise ValueError(f"speech row {number} requires audio_path, text and language strings")
-        audio = (root / row["audio_path"]).resolve()
-        if not audio.is_relative_to(root):
+        source_root = root
+        if row.get("dataset_source_name"):
+            if row["dataset_source_name"] not in sources:
+                raise ValueError("speech row refers to an unknown dataset source")
+            source_root = sources[row["dataset_source_name"]]
+        audio = (source_root / row["audio_path"]).resolve()
+        if not audio.is_relative_to(source_root):
             raise ValueError(f"audio path leaves dataset root at line {number}")
         info = sf.info(audio)
         text = normalize(row["text"])
@@ -299,7 +305,7 @@ def build_training_arguments(config, root, device, has_validation):
         logging_steps=int(config.get("logging_steps", 10)), save_steps=int(config.get("save_steps", 100)),
         save_total_limit=int(config.get("save_total_limit", 2)),
         eval_strategy="steps" if has_validation else "no", eval_steps=int(config.get("save_steps", 100)),
-        load_best_model_at_end=has_validation, metric_for_best_model="wer", greater_is_better=False,
+        load_best_model_at_end=has_validation, metric_for_best_model=config.get("selection_metric", "wer"), greater_is_better=False,
         weight_decay=float(config.get("weight_decay", 0.01)),
         warmup_steps=float(config.get("warmup_steps", 0.03)),
         lr_scheduler_type=config.get("lr_scheduler_type", "linear"), lr_scheduler_kwargs=config.get("lr_scheduler_kwargs", {}),
@@ -326,12 +332,12 @@ def train(job, progress=None):
         torch.cuda.set_device(device)
     if int(os.environ.get("WORLD_SIZE", "1")) > 1 and not torch.distributed.is_initialized():
         torch.distributed.init_process_group("nccl" if device.type == "cuda" else "gloo")
-    rows = load_manifest(job["dataset_source"], config.get("dataset_root"))
+    rows = load_manifest(job["dataset_source"], config.get("dataset_root"), config.get("dataset_sources"))
     validation_source = config.get("validation_source")
     validation_path = Path(validation_source or Path(job["dataset_source"]).with_name("validation.jsonl"))
     if validation_source and not validation_path.is_file():
         raise ValueError("validation manifest was not found")
-    validation = load_manifest(validation_path, config.get("dataset_root")) if validation_path.exists() else []
+    validation = load_manifest(validation_path, config.get("dataset_root"), config.get("dataset_sources")) if validation_path.exists() else []
     periodic_rows = validation
     maximum = int(config.get("periodic_validation_max_rows", 0))
     if maximum and len(validation) > maximum:
@@ -374,45 +380,102 @@ def train(job, progress=None):
     extractor = AutoFeatureExtractor.from_pretrained(base)
 
     evaluation_references = [row["text"] for row in periodic_rows]
+    evaluation_rows = periodic_rows
 
     def metrics(prediction):
         hypotheses = [normalize(vocabulary.decode(ids)) for ids in prediction.predictions]
         references = evaluation_references
         if len(references) != len(hypotheses):
             raise ValueError("evaluation predictions do not match the original transcripts")
-        return {"wer": jiwer.wer(references, hypotheses), "cer": jiwer.cer(references, hypotheses)}
+        measured = {"wer": jiwer.wer(references, hypotheses), "cer": jiwer.cer(references, hypotheses)}
+        for key in ["source", "subset", "dataset_source_name"]:
+            for value in sorted({row.get(key, "unknown") for row in evaluation_rows}):
+                indices = [index for index, row in enumerate(evaluation_rows) if row.get(key, "unknown") == value]
+                measured[value + "_wer"] = jiwer.wer([references[index] for index in indices],
+                                                     [hypotheses[index] for index in indices])
+        return measured
 
     evaluations = {language: SpeechDataset([row for row in validation if row.get("language") == language], vocabulary)
                    for language in sorted({row.get("language", "unknown") for row in validation})}
     arguments = build_training_arguments(config, root, device, bool(validation))
     train_dataset = SpeechDataset(rows, vocabulary)
     data_collator = collator(extractor)
-    if config.get("feature_cache_path"):
+    caches = config.get("feature_cache_paths") or config.get("feature_cache_path")
+    if caches:
         from speech_cache import CachedSpeechDataset, cached_collator
-        train_dataset = CachedSpeechDataset(config["feature_cache_path"], rows, vocabulary)
+        train_dataset = CachedSpeechDataset(caches, rows, vocabulary)
         if (train_dataset.encoder_sha256 != frozen_parameter_hash(model.encoder)
                 or train_dataset.base_config_sha256 != encoder_source_config_sha256(base)
                 or train_dataset.layer != config.get("audio_feature_layer", "projected")):
             raise ValueError("cached features do not match the selected encoder and audio layer")
         data_collator = cached_collator
-        evaluations = {language: CachedSpeechDataset(config["feature_cache_path"],
+        evaluations = {language: CachedSpeechDataset(caches,
                        [row for row in validation if row.get("language") == language], vocabulary)
                        for language in evaluations}
-    if config.get("feature_cache_path"):
-        periodic_validation = CachedSpeechDataset(config["feature_cache_path"], periodic_rows, vocabulary) if periodic_rows else None
+    if caches:
+        periodic_validation = CachedSpeechDataset(caches, periodic_rows, vocabulary) if periodic_rows else None
     else:
         periodic_validation = SpeechDataset(periodic_rows, vocabulary) if periodic_rows else None
-    trainer = Trainer(model=model, args=arguments, train_dataset=train_dataset,
+    from speech_sampling import EpochWeightedSampler, eligible, mixture_weights
+    selection_path = root / "model-selection.json"
+    selection = json.loads(selection_path.read_text()) if resume and selection_path.exists() else {}
+    constraints = dict(config.get("selection_constraints", {}))
+
+    class SpeechTrainer(Trainer):
+        def _get_train_sampler(self, train_dataset=None):
+            if config.get("dataset_sources"):
+                return EpochWeightedSampler(mixture_weights(rows, config["dataset_sources"]), arguments.seed)
+            return super()._get_train_sampler(train_dataset)
+
+        def _determine_best_metric(self, measured, trial):
+            metric = "eval_" + config.get("selection_metric", "wer").removeprefix("eval_")
+            value = measured[metric]
+            improved = value < selection.get("objective_best", float("inf")) - float(config.get("early_stopping_threshold", 0.001))
+            selection["objective_best"] = value if improved else selection.get("objective_best", value)
+            selection["checks_without_improvement"] = 0 if improved else selection.get("checks_without_improvement", 0) + 1
+            allowed = eligible(measured, constraints)
+            baseline_value = selection.get("baseline_metrics", {}).get(metric, float("inf"))
+            selected = super()._determine_best_metric(measured, trial) if allowed and value < baseline_value else False
+            if selected:
+                selection.update(selected_step=self.state.global_step, selected_metrics=measured)
+            selection.update(last_metrics=measured, last_feasible=allowed, constraints=constraints)
+            patience = int(config.get("early_stopping_patience", 0))
+            if patience and selection["checks_without_improvement"] >= patience:
+                self.control.should_training_stop = True
+            if self.is_world_process_zero():
+                atomic_json(selection_path, selection)
+                progress.emit("events", phase="checkpoint-selection", selected_step=selection.get("selected_step", 0),
+                              feasible=allowed, checks_without_improvement=selection["checks_without_improvement"])
+            return selected
+
+    trainer = SpeechTrainer(model=model, args=arguments, train_dataset=train_dataset,
                       eval_dataset=periodic_validation, data_collator=data_collator,
                       compute_metrics=metrics,
                       preprocess_logits_for_metrics=lambda logits, labels: (logits[0] if isinstance(logits, tuple) else logits).argmax(-1),
                       callbacks=[trainer_callback(progress)])
     frozen_before = frozen_parameter_hash(model.encoder) if progress.rank == 0 else None
+    if config.get("dataset_sources") and not resume:
+        baseline = trainer.evaluate()
+        selection["baseline_metrics"] = baseline
+        selection["objective_best"] = baseline["eval_" + config.get("selection_metric", "wer").removeprefix("eval_")]
+        for name in config.get("selection_baseline_constraints", []):
+            constraints[name] = baseline[name]
+        selection["constraints"] = constraints
+        selection["selected_step"] = 0
+        if trainer.is_world_process_zero():
+            atomic_json(selection_path, selection)
+    elif resume:
+        constraints = selection.get("constraints", constraints)
     trainer.train(resume_from_checkpoint=resume)
+    if config.get("dataset_sources") and not trainer.state.best_model_checkpoint:
+        # A failed constraint must never replace the original selected reader.
+        from safetensors.torch import load_file
+        model.load_state_dict(load_file(str(artifact / "reader.safetensors")), strict=False)
     evaluation = {}
     if evaluations and not progress.stop_reason:
         for language, dataset in evaluations.items():
             evaluation_references = [row["text"] for row in dataset.rows]
+            evaluation_rows = dataset.rows
             measured = trainer.evaluate(eval_dataset=dataset, metric_key_prefix=f"eval_{language}")
             if vocabulary.decoder == "word_embeddings":
                 words = [word for row in dataset.rows for word in row["text"].split()]
@@ -455,6 +518,8 @@ def train(job, progress=None):
                         frozen_parameters_unchanged=True, frozen_parameter_sha256=frozen_after,
                         encoder_training_mode="lora" if job["method"] == "ctc_lora" else "frozen",
                         trainable_parameters=trainable_count, periodic_validation_rows=len(periodic_rows),
-                        full_validation_rows=len(validation), best_validation_wer=trainer.state.best_metric)
+                        full_validation_rows=len(validation), best_validation_wer=trainer.state.best_metric,
+                        model_selection={**selection, "checkpoint": trainer.state.best_model_checkpoint or config.get("initial_reader_path")},
+                        dataset_sources=config.get("dataset_sources", []))
     if torch.distributed.is_initialized():
         torch.distributed.destroy_process_group()

@@ -161,6 +161,10 @@ def prepare(job, progress):
     if (root / "dataset-version.json").exists():
         publish_archive(job, progress)
         return
+    if recipe.get("type") == "mixture":
+        from speech_mixture import prepare_mixture
+        prepare_mixture(job, progress)
+        return
     if recipe.get("type") == "hub_speech":
         from speech_hub import prepare_hub
         prepare_hub(job, progress)
@@ -257,7 +261,7 @@ def publish_archive(job, progress):
         if digest(reference["archive_path"]) != reference["archive_sha256"]:
             raise ValueError("the published transfer archive has changed")
         progress.report("completed", artifact_type="speech_dataset", dataset_path=str(root),
-                        dataset_artifact=reference, inspection=manifest["quality"])
+                        dataset_artifact=reference, inspection=manifest["quality"], dataset_sources=manifest.get("sources", []))
         return
     progress.emit("events", phase="packaging", message="Publishing the verified transfer archive")
     archive = root / "package" / "dataset.tar"
@@ -272,7 +276,7 @@ def publish_archive(job, progress):
                  "manifest_sha256": digest(root / "dataset-version.json")}
     atomic_json(root / "dataset-artifact.json", reference)
     progress.report("completed", artifact_type="speech_dataset", dataset_path=str(root),
-                    dataset_artifact=reference, inspection=manifest["quality"])
+                    dataset_artifact=reference, inspection=manifest["quality"], dataset_sources=manifest.get("sources", []))
 
 
 def prepare_fleurs(job, progress):
@@ -459,8 +463,10 @@ def _materialize(job):
     job["dataset_source"] = str(target / source_name)
     config["dataset_root"] = str(target)
     for key in ["validation_source", "test_source", "word_vocabulary_source", "punctuation_source"]:
-        if config.get(key):
+        if config.get(key) and not Path(config[key]).is_absolute():
             config[key] = str(target / Path(config[key]).name)
+    from speech_mixture import validate_mixture_sources
+    validate_mixture_sources(job)
 
 
 def build_words(rows, size):

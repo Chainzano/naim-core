@@ -28,6 +28,14 @@ class Progress:
     def emit(self, kind, **values):
         if self.rank != 0:
             return
+        if kind == "metrics" and self.config.get("gpu_budget_path"):
+            import fcntl
+            path = Path(self.config["gpu_budget_path"])
+            if path.exists():
+                with path.open(encoding="utf-8") as ledger:
+                    fcntl.flock(ledger, fcntl.LOCK_SH)
+                    spent = sum(json.loads(line)["gpu_seconds"] for line in ledger if line.strip())
+                values["gpu_budget_used_hours"] = (spent + (time.monotonic() - self.started) * len(self.config.get("gpu_ids", []))) / 3600
         event = {"job_id": self.job["job_id"], "attempt": self.attempt,
                  "ts": int(time.time()), "elapsed_seconds": round(time.monotonic() - self.started, 3), **values}
         with (self.root / (kind + ".jsonl")).open("a", encoding="utf-8") as handle:

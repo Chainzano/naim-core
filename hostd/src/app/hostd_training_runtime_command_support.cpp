@@ -157,6 +157,19 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
     const auto path = config.value(key, std::string{});
     if (!path.empty()) command += MountParent(command_support, path, true, mounted);
   }
+  for (const auto& path : config.value("feature_cache_paths", nlohmann::json::array())) {
+    command += MountParent(command_support, path.get<std::string>(), true, mounted);
+  }
+  const auto sources = preparation
+      ? config.value("dataset_recipe", nlohmann::json::object()).value("sources", nlohmann::json::array())
+      : config.value("dataset_sources", nlohmann::json::array());
+  for (const auto& source : sources) {
+    const auto root = source.at("dataset_root").get<std::string>();
+    const auto cache = source.value("cache_root", std::string{});
+    const bool ready = std::filesystem::exists(std::filesystem::path(root) / "dataset-version.json");
+    command += MountParent(command_support, cache.empty() || ready ? root : cache,
+                           cache.empty() || ready, mounted);
+  }
   const auto budget_path = config.value("gpu_budget_path", std::string{});
   if (!budget_path.empty()) command += MountParent(command_support, budget_path, false, mounted);
   command += " -v " +

@@ -335,6 +335,19 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
         (cache / "dataset.tar").string(), source.at("archive_sha256").get<std::string>(),
         node_name, backend, assignment_id);
   }
+  for (const auto& source : config.value("dataset_sources", nlohmann::json::array())) {
+    const auto cache_text = source.value("cache_root", std::string{});
+    if (cache_text.empty()) continue;
+    const std::filesystem::path cache(cache_text);
+    if (!cache.is_absolute() || cache.lexically_normal() == "/")
+      throw std::runtime_error("source cache must be an absolute non-root path");
+    std::filesystem::create_directories(cache);
+    const auto& reference = source.at("dataset_artifact");
+    bootstrap_model_support_.AcquireStorageArtifact(
+        reference.at("storage_node_name").get<std::string>(), reference.at("archive_path").get<std::string>(),
+        (cache / "dataset.tar").string(), reference.at("archive_sha256").get<std::string>(),
+        node_name, backend, assignment_id);
+  }
   for (const auto &key : {"base_model_path", "dataset_source"}) {
     if (std::string(key) == "dataset_source" && config.contains("dataset_artifact")) continue;
     if (!std::filesystem::exists(job.at(key).get<std::string>())) {

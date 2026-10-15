@@ -130,6 +130,18 @@ int hostd_training_runtime_command_support_tests() {
   const auto mount = model_dir.string() + ":" + model_dir.string() + ":ro";
   Expect(shared_command.find(mount) == shared_command.rfind(mount),
          "a model and vocabulary in one directory must share one Docker mount");
+  json mixture = preparation;
+  mixture["training_config"]["dataset_recipe"]["sources"] = json::array({
+      json{{"name", "source"}, {"dataset_root", dataset_dir.string()}}});
+  const auto mixture_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, mixture, output_root / "job.json", image);
+  Expect(Contains(mixture_command, dataset_dir.string() + ":" + dataset_dir.string() + ":ro"),
+         "mixture preparation must read source versions without copying them");
+  distributed["training_config"]["feature_cache_paths"] = json::array({dataset_dir.string(), model_dir.string()});
+  const auto caches_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, distributed, output_root / "job.json", image);
+  Expect(Contains(caches_command, dataset_dir.string() + ":" + dataset_dir.string() + ":ro"),
+         "multiple feature caches must be mounted read-only");
   try {
     naim::hostd::HostdTrainingRuntimeCommandSupport::ValidatePayload(
         json{{"job_id", "missing-model"}});

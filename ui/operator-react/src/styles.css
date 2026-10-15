@@ -2779,3 +2779,15 @@ body {
 @media (max-width: 30rem) { .training-field-grid { grid-template-columns: minmax(0, 1fr); } .training-stages { gap: 6px; } .training-stages button { padding: 10px; } }
 
 .training-form { border: 0; margin: 0; padding: 0; min-width: 0; }
+
+.training-mixture-source {
+  min-inline-size: 0;
+  padding: 16px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  margin-block: 12px;
+}
+.training-mixture-source legend { padding-inline: 6px; overflow-wrap: anywhere; }
+.training-mixture td, .training-mixture th { vertical-align: top; }
+.training-mixture th .list-detail { display: block; margin-block-start: 4px; overflow-wrap: anywhere; }
+.training-mixture .training-run-stats { margin-block-start: 16px; }

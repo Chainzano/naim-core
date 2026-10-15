@@ -12,9 +12,12 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   const node = { node_name: "buildhost", session_state: "connected", capacity_summary: { gpu_count: 4 } };
   const job = { id: "ctc-test", output_name: "Speech reader · UI fixture", node_name: "buildhost", method: "ctc_head",
     runner_profile: "hf-audio-ctc", status: "running", phase: "running", output_root: "/storage/training/ctc-test",
-    training_config: { max_runtime_seconds: 1000 }, latest_heartbeat: { ts: Math.floor(Date.now() / 1000) } };
+    training_config: { max_runtime_seconds: 1000, gpu_budget_hours: 16, dataset_sources: [
+      { name: "librispeech", sampling_weight: .5, dataset_artifact: { version: "libri-fixture-v1" } },
+      { name: "voxpopuli", sampling_weight: .45, dataset_artifact: { version: "vox-fixture-v1" } },
+      { name: "fleurs", sampling_weight: .05, dataset_artifact: { version: "fleurs-fixture-v2" } }] }, latest_heartbeat: { ts: Math.floor(Date.now() / 1000) } };
   const measured = [1, 2, 3, 4].map((step) => ({ sequence: step, payload: {
-    step, loss: 7 / step, elapsed_seconds: step * 10, progress_percent: 0.0001 } }));
+    step, loss: 7 / step, eval_librispeech_wer: .08, eval_voxpopuli_wer: .18, eval_fleurs_wer: .20, gpu_budget_used_hours: .75, elapsed_seconds: step * 10, progress_percent: 0.0001 } }));
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
@@ -71,6 +74,9 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   expect(requests.at(-1).runner_profile).toBe("hf-audio-ctc");
   await expect(page.getByRole("progressbar", { name: "Training run progress", exact: true })).toHaveAttribute("value", "4");
   await expect(page.getByRole("region", { name: "Run progress", exact: true })).toContainText("4.0% of the time limit");
+  await expect(page.getByRole("region", { name: "Dataset mixture", exact: true })).toContainText("50.0%");
+  await expect(page.getByRole("region", { name: "Dataset mixture", exact: true })).toContainText("18.00%");
+  await expect(page.getByRole("region", { name: "Dataset mixture", exact: true })).toContainText("0.750 / 16 h");
   await screenshot("running");
   await page.getByRole("button", { name: "Stop and save", exact: true }).click();
   job.status = "stopped"; job.phase = "stopped";

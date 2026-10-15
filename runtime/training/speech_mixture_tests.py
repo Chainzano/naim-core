@@ -1,0 +1,98 @@
+"""Small data checks; no model download, training or inference."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+from progress import atomic_json
+from speech_dataset import digest
+from speech_mixture import protect_training, verify_source
+
+
+class SplitTests(unittest.TestCase):
+    def test_cross_source_text_and_pcm_and_shared_speaker_namespace(self):
+        held = [{"source": "vox", "source_id": "held", "text": "Read this", "speaker_id": "vox:1", "pcm_sha256": "pcm"}]
+        train = [
+            {"source": "other", "source_id": "a", "text": "READ THIS!", "speaker_id": "other:1"},
+            {"source": "vox", "source_id": "b", "text": "different", "speaker_id": "vox:1"},
+            {"source": "other", "source_id": "c", "text": "another", "pcm_sha256": "pcm"},
+            {"source": "vox", "source_id": "held", "text": "same source id"},
+            {"source": "other", "source_id": "held", "text": "keep unknown speaker"}]
+        kept, rejected = protect_training(train, held)
+        self.assertEqual(kept, [train[-1]])
+        self.assertEqual(rejected, {"text": 1, "speaker_id": 1, "pcm_sha256": 1, "source_id": 1})
+        self.assertEqual(held[0]["text"], "Read this")
+
+    def test_source_version_detects_changed_data(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "data").write_text("a")
+            atomic_json(root / "dataset-version.json", {"version": "v1", "quality": {"valid": True}, "files": [
+                {"path": "data", "sha256": digest(root / "data"), "size_bytes": 1}]})
+            source = {"name": "source", "dataset_root": str(root), "dataset_artifact": {
+                "version": "v1", "manifest_sha256": digest(root / "dataset-version.json")}}
+            verify_source(source)
+            (root / "data").write_text("b")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                verify_source(source)
+
+
+class SamplingTests(unittest.TestCase):
+    def test_weighted_distributed_stream_and_resume(self):
+        import torch
+        from accelerate.data_loader import BatchSamplerShard
+        from torch.utils.data import BatchSampler
+        from speech_sampling import EpochWeightedSampler, eligible, mixture_weights
+        rows = [{"dataset_source_name": name} for name, count in [("a", 100), ("b", 500), ("c", 200)] for _ in range(count)]
+        sources = [{"name": name, "sampling_weight": weight} for name, weight in [("a", .5), ("b", .45), ("c", .05)]]
+        weights = mixture_weights(rows, sources)
+        totals = {name: sum(weight for row, weight in zip(rows, weights) if row["dataset_source_name"] == name) for name in ["a", "b", "c"]}
+        for source in sources:
+            self.assertAlmostEqual(totals[source["name"]], source["sampling_weight"])
+        sampler = EpochWeightedSampler(weights, 42)
+        sampler.set_epoch(3)
+        stream = list(sampler)
+        self.assertEqual(stream, list(sampler))
+        sampler.set_epoch(4)
+        self.assertNotEqual(stream, list(sampler))
+        def batches(rank):
+            selected = EpochWeightedSampler(weights, 42)
+            selected.set_epoch(3)
+            return list(BatchSamplerShard(BatchSampler(selected, 2, drop_last=True), num_processes=2, process_index=rank))
+        left, right = batches(0), batches(1)
+        self.assertEqual([value for pair in zip(left, right) for batch in pair for value in batch], stream)
+        # Resume reconstructs the epoch stream, then skips already consumed batches.
+        for rank in [0, 1]:
+            self.assertEqual(batches(rank)[17:], [left, right][rank][17:])
+        self.assertTrue(eligible({"eval_clean": .05}, {"eval_clean": .05}))
+        self.assertFalse(eligible({"eval_clean": .051}, {"eval_clean": .05}))
+        self.assertFalse(eligible({}, {"eval_clean": .05}))
+
+    def test_multiple_caches_require_same_encoder_and_dictionary(self):
+        import torch
+        from safetensors.torch import save_file
+        from speech_cache import CachedSpeechDataset
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            atomic_json(root / "words.json", ["<unk>", "hello"])
+            vocab = SimpleNamespace(root=root, decoder="word_embeddings", encode=lambda _: [2])
+            caches = []
+            for index in range(2):
+                cache = root / str(index); cache.mkdir(); caches.append(str(cache))
+                save_file({"features": torch.ones(3, 8, dtype=torch.bfloat16)}, str(cache / "shard.safetensors"))
+                atomic_json(cache / "index-rank-0.json", [{"id": str(index), "shard": "shard.safetensors", "offset": 0, "frames": 3}])
+                atomic_json(cache / "feature-cache.json", {"encoder_sha256": "same", "base_config_sha256": "config",
+                    "audio_feature_layer": "last", "vocabulary_sha256": digest(root / "words.json"),
+                    "files": [{"path": name, "sha256": digest(cache / name)} for name in ["shard.safetensors", "index-rank-0.json"]]})
+            dataset = CachedSpeechDataset(caches, [{"sha256": str(index), "text": "hello"} for index in range(2)], vocab)
+            self.assertEqual(len(dataset), 2)
+            self.assertEqual(dataset[1]["cached_features"].shape, (3, 8))
+            report = Path(caches[1]) / "feature-cache.json"
+            value = json.loads(report.read_text()); value["encoder_sha256"] = "changed"; atomic_json(report, value)
+            with self.assertRaisesRegex(ValueError, "incompatible"):
+                CachedSpeechDataset(caches, [], vocab)
+
+
+if __name__ == "__main__":
+    unittest.main()
