@@ -59,6 +59,8 @@ class Cycle:
             except (urllib.error.URLError, TimeoutError):
                 time.sleep(60)
                 continue
+            if self.check_control():
+                continue  # A parent stop/resume can replace the fetched attempt state.
             status = job["status"]
             self.state["steps"][name] = job
             if status != previous or time.monotonic() - reported >= 3600:
@@ -77,16 +79,22 @@ class Cycle:
         return self.config.get("job_ids", {}).get(name, self.config["run_prefix"] + "-" + name)
 
     def create(self, name, payload):
-        self.check_control()
         identifier = self.job_id(name)
         payload["id"] = identifier
-        try:
-            self.request("jobs/" + identifier)
-        except urllib.error.HTTPError as error:
-            if error.code != 404:
-                raise
-            self.request("jobs", payload)
-        return identifier
+        while True:
+            self.check_control()
+            try:
+                self.request("jobs/" + identifier)
+                return identifier
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+            try:
+                self.request("jobs", payload)
+                return identifier
+            except urllib.error.HTTPError as error:
+                if error.code != 409 or not self.check_control():
+                    raise
 
     def submit(self, name, payload, allow_stopped=False):
         return self.wait(name, self.create(name, payload), allow_stopped)

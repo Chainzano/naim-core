@@ -158,15 +158,25 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     let id = setupRun;
     if (!id) {
       const response = await fetchJson(path("runs"), { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ output_name: setup.output_name || "New training run", stages: prepare ?
+        body: JSON.stringify({ output_name: setup.output_name || "Model training", stages: prepare ?
           [{ key, label, job_ids: [jobId] }, { key: "training", label: "Training", job_ids: [] }] :
           [{ key, label, job_ids: [jobId] }] }) });
       id = response.run.id; setSetupRun(id);
     } else {
-      await fetchJson(path(`runs/${encodeURIComponent(id)}/stages/${key}`), { method: "PATCH", headers: { "Content-Type": "application/json" },
+      const { run } = await fetchJson(path(`runs/${encodeURIComponent(id)}`));
+      if (setup.output_name && setup.output_name !== run.output_name) await fetchJson(path(`runs/${encodeURIComponent(id)}`), {
+        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ output_name: setup.output_name }) });
+      const stage = run.stages.find((item) => item.key === key);
+      if (stage?.job_ids.length) jobId = stage.job_ids.at(-1);
+      else await fetchJson(path(`runs/${encodeURIComponent(id)}/stages/${key}`), { method: "PATCH", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ job_id: jobId }) });
     }
-    return id;
+    return { runId: id, jobId };
+  }
+  async function submitPlannedJob(payload) {
+    try { await fetchJson(path(`jobs/${encodeURIComponent(payload.id)}`)); return; }
+    catch (failure) { if (failure.status !== 404) throw failure; }
+    await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
   }
   const [details, setDetails] = useState(null);
   const [metrics, setMetrics] = useState([]);
@@ -192,14 +202,12 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
   }
   async function prepareDataset() {
     if (!storageNode || !preparationRoot.startsWith("/")) throw new Error("Select a storage node and an absolute dataset directory.");
-    const jobId = `prepare-${crypto.randomUUID()}`;
-    const runId = await attachSetupStage("dataset", "Prepare dataset", jobId, true);
-    await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id: jobId, method: "dataset_prepare", runner_profile: "speech-data", dataset_format: "speech_jsonl",
+    const { runId, jobId } = await attachSetupStage("dataset", "Prepare dataset", `prepare-${crypto.randomUUID()}`, true);
+    await submitPlannedJob({ id: jobId, method: "dataset_prepare", runner_profile: "speech-data", dataset_format: "speech_jsonl",
         node_name: storageNode, base_model_path: preparationRoot, dataset_source: preparationRoot,
         output_root: preparationRoot, output_name: `English speech dataset · ${storageNode}`,
         training_config: { dataset_recipe: englishRecipe, gpu_ids: [], max_runtime_seconds: 21600,
-          min_free_disk_bytes: 200 * 1024 ** 3, download_workers: 3 } }) });
+          min_free_disk_bytes: 200 * 1024 ** 3, download_workers: 3 } });
     openRun(runId, "run"); await refreshAll();
   }
   async function addMixtureSource(id) {
@@ -224,12 +232,10 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     if (!mixtureSources.some((source) => source.vocabulary)) throw new Error("Add a source with a verified dictionary.");
     if (mixtureSources.some((source) => source.dataset_artifact.storage_node_name !== storageNode))
       throw new Error("All source versions must be on the selected storage node.");
-    const jobId = `mixture-${crypto.randomUUID()}`;
-    const runId = await attachSetupStage("dataset", "Build dataset mixture", jobId, true);
-    await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-      id: jobId, method: "dataset_prepare", runner_profile: "speech-data", dataset_format: "speech_jsonl", node_name: storageNode,
+    const { runId, jobId } = await attachSetupStage("dataset", "Build dataset mixture", `mixture-${crypto.randomUUID()}`, true);
+    await submitPlannedJob({ id: jobId, method: "dataset_prepare", runner_profile: "speech-data", dataset_format: "speech_jsonl", node_name: storageNode,
       base_model_path: mixtureRoot, dataset_source: mixtureRoot, output_root: mixtureRoot, output_name: mixtureVersion,
-      training_config: { gpu_ids: [], dataset_recipe: { type: "mixture", version: mixtureVersion, sources: mixtureSources.map(({ has_dictionary, ...source }) => source) } } }) });
+      training_config: { gpu_ids: [], dataset_recipe: { type: "mixture", version: mixtureVersion, sources: mixtureSources.map(({ has_dictionary, ...source }) => source) } } });
     openRun(runId, "run"); await refreshAll();
   }
   async function chooseDataset(id) {
@@ -283,10 +289,8 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
       throw new Error("Select a verified dataset version and its working cache directory.");
     const checked = await check();
     if (!checked?.ok) throw new Error("Resolve the setup errors before starting training.");
-    const jobId = `train-${crypto.randomUUID()}`;
-    const runId = await attachSetupStage("training", dryRun ? "Validate training setup" : "Training", jobId);
-    await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...setup, id: jobId, training_config: { ...setup.training_config, dry_run: dryRun } }) });
+    const { runId, jobId } = await attachSetupStage("training", dryRun ? "Validate training setup" : "Training", `train-${crypto.randomUUID()}`);
+    await submitPlannedJob({ ...setup, id: jobId, training_config: { ...setup.training_config, dry_run: dryRun } });
     openRun(runId, "run"); setSetupRun(""); await refreshAll();
   }
   async function control(job, action) {
@@ -318,7 +322,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
   const stageKey = selectedStage ?? runDetails?.stages.find((item) => ["running", "queued", "stopping", "awaiting_review"].includes(item.status))?.key
     ?? runDetails?.stages.find((item) => !["completed", "skipped"].includes(item.status))?.key ?? runDetails?.stages[0]?.key;
   const currentStage = runDetails?.stages.find((item) => item.key === stageKey);
-  const selectedJob = selectedKind === "run" ? selectedAttempt || currentStage?.job?.id || "" : selected;
+  const selectedJob = selectedKind === "run" ? (currentStage?.job_ids.includes(selectedAttempt) ? selectedAttempt : currentStage?.job?.id) || "" : selected;
 
   useEffect(() => {
     if (!selectedJob) { setDetails(null); return; }
@@ -647,6 +651,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
         <p className="list-detail">{runDetails.completed_stages} of {runDetails.total_stages} stages completed. Stages have different durations.</p>
         <progress className="model-job-progress-bar" value={runDetails.completed_stages} max={runDetails.total_stages}
           aria-label="Completed stages" aria-valuetext={`${runDetails.completed_stages} of ${runDetails.total_stages} stages completed`} />
+        <p className="list-detail">Wall time: {Math.max(0, (new Date(runDetails.finished_at ? `${runDetails.finished_at.replace(" ", "T")}Z` : Date.now()) - new Date(`${runDetails.created_at.replace(" ", "T")}Z`)) / 3600000).toFixed(2)} h</p>
         <p className="list-detail">Started: {new Date(`${runDetails.created_at.replace(" ", "T")}Z`).toLocaleString(undefined, { hourCycle: "h23" })} · {runDetails.phase}</p>
         <div className="training-actions">
           {runDetails.stages.some((item) => item.key === "training" && !item.job_ids.length) && <button className="ghost-button" type="button"
@@ -666,8 +671,8 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
           <div id={`training-stage-${index}`} hidden={stageKey !== item.key}>
             {stageKey === item.key && <>
               {item.job_ids.length > 1 && <label className="training-field"><span>Execution attempt</span><select className="text-input" value={selectedAttempt || item.job_id}
-                onChange={(event) => setSelectedAttempt(event.target.value)}>{item.job_ids.map((id, attempt) => <option key={id} value={id}>{attempt + 1} · {id}</option>)}</select></label>}
-              {details?.id === selectedJob && (item.job || selectedAttempt) ? renderJobDetails() : <p className="list-detail">{item.manual ? "Checks run on the target device. Results appear here when recorded." : "This stage has not started."}</p>}
+                onChange={(event) => { setSelectedStage(item.key); setSelectedAttempt(event.target.value); }}>{item.job_ids.map((id, attempt) => <option key={id} value={id}>{attempt + 1} · {id}</option>)}</select></label>}
+              {item.job || selectedAttempt ? (details?.id === selectedJob ? renderJobDetails() : <p className="list-detail">Loading stage logs…</p>) : <p className="list-detail">{item.manual ? "Checks run on the target device. Results appear here when recorded." : "This stage has not started."}</p>}
               {item.result && <pre className="training-live-log" tabIndex={0}>{JSON.stringify(item.result, null, 2)}</pre>}
             </>}
           </div>

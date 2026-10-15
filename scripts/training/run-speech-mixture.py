@@ -13,7 +13,7 @@ Cycle = runpy.run_path(str(Path(__file__).with_name("run-speech-cycle.py")))["Cy
 class MixtureCycle(Cycle):
     def ensure_run(self):
         c = self.config
-        self.run_id = c.get("training_run_id", c["run_prefix"])
+        run_id = c.get("training_run_id", c["run_prefix"])
         stages = []
         def stage(key, label, job_id=None, **options):
             ids = c.get("stage_job_ids", {}).get(key, [job_id] if job_id else [])
@@ -39,26 +39,32 @@ class MixtureCycle(Cycle):
                     stage(key, "Evaluate · " + source["name"] + " · " + split, self.job_id(key))
         stage("device-validation", "gpu01 quality, latency and memory checks", manual=True)
         try:
-            existing = self.request("runs/" + self.run_id)["run"]
+            existing = self.request("runs/" + run_id)["run"]
             if [item["key"] for item in existing["stages"]] != [item["key"] for item in stages]:
                 raise ValueError("saved run stages differ from the cycle plan")
         except urllib.error.HTTPError as error:
             if error.code != 404:
                 raise
-            self.request("runs", {"id": self.run_id, "output_name": c.get("run_name", c["run_prefix"]), "stages": stages})
+            self.request("runs", {"id": run_id, "output_name": c.get("run_name", c["run_prefix"]), "stages": stages})
+        self.run_id = run_id
         self.state["training_run_id"] = self.run_id
         self.save()
 
     def check_control(self):
         if not getattr(self, "run_id", None):
             return
+        waited = False
         while True:
             try:
                 run = self.request("runs/" + self.run_id)["run"]
                 if run["control"] == "running":
-                    return
+                    return waited
+            except urllib.error.HTTPError as error:
+                if error.code < 500 and error.code != 429:
+                    raise
             except (urllib.error.URLError, TimeoutError):
                 pass
+            waited = True
             time.sleep(60)
 
     def existing_job(self, name):

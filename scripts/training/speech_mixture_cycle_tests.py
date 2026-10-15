@@ -53,7 +53,7 @@ class ControlTests(unittest.TestCase):
             with patch("time.sleep") as sleep:
                 result = cycle.wait("reader", "reader", allow_stopped=True)
             self.assertEqual(result["status"], "completed")
-            self.assertEqual(cycle.calls, ["runs/cycle", "runs/cycle", "jobs/reader"])
+            self.assertEqual(cycle.calls, ["runs/cycle", "runs/cycle", "jobs/reader", "runs/cycle"])
             sleep.assert_called_once_with(60)
 
     def test_run_plan_requires_a_recorded_cache_source(self):

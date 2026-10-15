@@ -90,6 +90,7 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
     if (path.endsWith(`/training/jobs/${job.id}/stop`)) { job.status = "stopping"; return json({ job }); }
     if (path.endsWith("/training/preflight")) return json({ preflight: { ok: true, checks: [{ severity: "info", message: "UI fixture: node inputs are checked before launch." }] } });
     if (path.endsWith("/training/datasets/inspect")) return json({ inspection: { ok: true, dataset_summary: { total_rows: 2500, format: "speech_jsonl" } } });
+    if (/\/training\/jobs\/[^/]+$/.test(new URL(route.request().url()).pathname)) return route.fulfill({ status: 404, contentType: "application/json", body: '{"message":"job not found"}' });
     return json({ items: [], nodes: [], groups: [], skills: [], events: [] });
   });
   await page.addInitScript(axe.source);
@@ -170,6 +171,7 @@ test("a verified storage version is selected before speech training", async ({ p
     if (name.endsWith("/training/jobs")) return json({ jobs: [prepared] });
     if (name.endsWith("/training/jobs/prepared-ui-fixture")) return json({ job: prepared });
     if (name.endsWith("/training/datasets/inspect")) { inspectionRequests.push(route.request().postDataJSON()); return json({ inspection: { valid: true } }); }
+    if (/\/training\/jobs\/[^/]+$/.test(new URL(route.request().url()).pathname)) return route.fulfill({ status: 404, contentType: "application/json", body: '{"message":"job not found"}' });
     return json({ items: [], nodes: [], groups: [], skills: [], events: [], presets: [], observations: [] });
   });
   await page.addInitScript(axe.source);
@@ -241,6 +243,7 @@ test("a mixture uses source weights and a verified dictionary before preparation
     const source = sources.find((item) => name.endsWith(`/training/jobs/${item.id}`));
     if (source) return json({ job: source });
     if (name.endsWith(`/training/jobs/${queued?.id}`)) return json({ job: queued });
+    if (/\/training\/jobs\/[^/]+$/.test(new URL(route.request().url()).pathname)) return route.fulfill({ status: 404, contentType: "application/json", body: '{"message":"job not found"}' });
     return json({ items: [], nodes: [], presets: [], observations: [], events: [] });
   });
   await page.addInitScript(axe.source);
@@ -299,6 +302,7 @@ test("run status checkboxes and name search combine while progress updates in th
     if (name.endsWith("/training/jobs/run-running")) return json({ job: jobs[1] });
     if (name.endsWith("/run-running/metrics")) return json({ events: metrics.filter((item) => item.sequence > Number(url.searchParams.get("after") || 0)) });
     if (name.endsWith("/run-running/events")) return json({ events: events.filter((item) => item.sequence > Number(url.searchParams.get("after") || 0)) });
+    if (/\/training\/jobs\/[^/]+$/.test(new URL(route.request().url()).pathname)) return route.fulfill({ status: 404, contentType: "application/json", body: '{"message":"job not found"}' });
     return json({ items: [], nodes: [], presets: [], observations: [], events: [], jobs: [] });
   });
   await page.addInitScript(axe.source);
@@ -373,6 +377,7 @@ test("one cycle retains prepared data, stage attempts and pending device checks"
     if (job) return json({ job });
     if (path.endsWith("/features-stage/metrics")) return json({ events: Number(url.searchParams.get("after")) ? [] : [
       { sequence: 20, payload: { ts: 1792064880, cached_recordings: 128, cached_audio_hours: .37, elapsed_seconds: 226.169 } }] });
+    if (/\/training\/jobs\/[^/]+$/.test(new URL(route.request().url()).pathname)) return route.fulfill({ status: 404, contentType: "application/json", body: '{"message":"job not found"}' });
     return json({ items: [], nodes: [], groups: [], presets: [], observations: [], events: [] });
   });
   await page.addInitScript(axe.source);

@@ -1047,6 +1047,7 @@ json TrainingService::BuildRunPayload(
   std::size_t complete = 0;
   bool active = false, failed = false, interrupted = false;
   std::string phase = "Waiting for the next stage";
+  auto finished_at = run.value("updated_at", std::string{});
   for (auto &stage : run["stages"]) {
     std::string status = stage.value("manual_status", "pending");
     if (!stage.at("job_ids").empty()) {
@@ -1056,6 +1057,7 @@ json TrainingService::BuildRunPayload(
       if (job) {
         ReconcileTrainingJob(store, *job);
         stage["job"] = BuildJobPayload(*job);
+        finished_at = std::max(finished_at, job->updated_at);
         status = job->status;
         if (stage.value("confirmed", false) &&
             (status == "completed" || status == "stopped"))
@@ -1088,6 +1090,7 @@ json TrainingService::BuildRunPayload(
       : interrupted       ? "stopped"
                           : "queued";
   run["phase"] = run["status"] == "completed" ? "All stages completed" : phase;
+  if (run["status"] == "completed") run["finished_at"] = finished_at;
   run["has_active_stages"] = active;
   run["completed_stages"] = complete;
   run["total_stages"] = total;
@@ -1231,7 +1234,11 @@ TrainingService::HandleRuns(const std::string &db_path,
       return BuildJson(200, json{{"run", BuildRunPayload(store, *record)}});
     auto run = json::parse(record->payload_json);
     auto current = BuildRunPayload(store, *record);
-    if (action.starts_with("stages/") && request.method == "PATCH") {
+    if (action.empty() && request.method == "PATCH") {
+      const auto name = ReadString(request_support_.ParseJsonRequestBody(request), "output_name");
+      if (name.empty()) return BuildJson(422, json{{"message", "run name is required"}});
+      run["output_name"] = name;
+    } else if (action.starts_with("stages/") && request.method == "PATCH") {
       const auto key = action.substr(7);
       const auto body = request_support_.ParseJsonRequestBody(request);
       auto it = std::find_if(
