@@ -79,6 +79,12 @@ int training_workflow_tests() {
                             {{"revision", draft.at("revision")}}));
   Check(json::parse(again.body).at("run").at("id") == run_id,
         "duplicate start created a different run");
+  const auto subscription = call(Request(
+      "PUT", "runs/" + run_id + "/notifications",
+      {{"enabled", true}, {"events", json::array({"progress", "completed"})}}));
+  Check(subscription.status_code == 200 &&
+            json::parse(subscription.body).at("user_id") == owner.id,
+        "notification change lost the responsible user");
   service.PumpWorkflows(path, (root / "artifacts").string());
   naim::controller::TrainingService restarted(support);
   restarted.PumpWorkflows(path, (root / "artifacts").string());

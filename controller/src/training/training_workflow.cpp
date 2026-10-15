@@ -912,8 +912,11 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         for (const auto &event : settings.value("events", Json::array()))
           if (!event.is_string() || !allowed.contains(event.get<std::string>()))
             throw std::invalid_argument("Unsupported run notification event.");
-        if (auto user = AuthSupportService().AuthenticateControllerUserSession(
-                store, request))
+        if (raw.contains("operator"))
+          settings["user_id"] = raw.at("operator").at("user_id");
+        else if (auto user =
+                     AuthSupportService().AuthenticateControllerUserSession(
+                         store, request))
           settings["user_id"] = user->first.id;
         raw["notifications"] = settings;
         if (!db.SaveRun(*record, raw))
