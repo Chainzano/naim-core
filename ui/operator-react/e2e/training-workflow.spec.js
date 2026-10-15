@@ -223,6 +223,10 @@ test("operator selects storage versions and continues a reader without entering 
   const training = drafts[0].graph.nodes.find(node => node.id === "training");
   expect(model.settings.source_job_id).toBe("previous");
   expect(training.settings.decoder).toBe("word_embeddings");
+  expect(training.settings.method).toBe("ctc_head");
+  await page.locator(".wf-inspector").getByText("Additional settings", { exact: true }).click();
+  await expect(page.locator(".wf-inspector").getByLabel("Speech decoder", { exact: true })).toHaveValue("word_embeddings");
+
   expect(training.advanced.feature_cache_paths).toEqual(["/cache/libri", "/cache/fleurs"]);
   expect(training.advanced).not.toHaveProperty("gpu_budget_hours");
   expect(training.advanced).not.toHaveProperty("dataset_root");

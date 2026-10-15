@@ -182,7 +182,7 @@ export default function TrainingWorkflow({ canManage = true, fetchJson, path, no
     const source = selectedModel?.training_config;
     if (!source) return;
     const defaults = Object.fromEntries(definition.fields.map(field => [field.key, copy(field.default)]));
-    const settings = Object.fromEntries(Object.entries({ ...defaults, ...source, node_name: selectedModel.node_name }).filter(([key]) => key in defaults));
+    const settings = Object.fromEntries(Object.entries({ ...defaults, ...source, method: current.settings.method, node_name: selectedModel.node_name }).filter(([key]) => key in defaults));
     const omitted = new Set(["gpu_ids", "dataset_artifact", "dataset_sources", "dataset_root", "validation_source", "word_vocabulary_source", "initial_reader_path", "resume_from_checkpoint", "storage_publication", "training_image", "gpu_budget_path", "gpu_budget_hours", "gpu_budget_shutdown_seconds", "max_runtime_seconds", "workflow_deadline_seconds", "workflow_reserved_hours"]);
     const advanced = Object.fromEntries(Object.entries(source).filter(([key]) => !(key in defaults) && !omitted.has(key)));
     const inputId = graph.edges.find(edge => edge.target === selected && edge.targetHandle === "dataset")?.source;
