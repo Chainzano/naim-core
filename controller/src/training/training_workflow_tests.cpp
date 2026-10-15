@@ -2,6 +2,7 @@
 #include "training/training_workflow_catalog.h"
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <sqlite3.h>
 #include <stdexcept>
 

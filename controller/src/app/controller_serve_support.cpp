@@ -36,14 +36,18 @@ int ServeControllerHttp(
     IAssignmentOrchestrationService &assignment_orchestration_service) {
   std::jthread training_worker;
   const auto start_training_worker = [&] {
-    training_worker = std::jthread([&training_service, db_path, artifacts_root](std::stop_token stop) {
-    while (!stop.stop_requested()) {
-      try { training_service.PumpWorkflows(db_path, artifacts_root); }
-      catch (const std::exception& error) { std::cerr << "Training workflow: " << error.what() << "\n"; }
-      for (int step = 0; step < 20 && !stop.stop_requested(); ++step)
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-  });
+    training_worker = std::jthread(
+        [&training_service, db_path, artifacts_root](std::stop_token stop) {
+          while (!stop.stop_requested()) {
+            try {
+              training_service.PumpWorkflows(db_path, artifacts_root);
+            } catch (const std::exception& error) {
+              std::cerr << "Training workflow: " << error.what() << "\n";
+            }
+            for (int step = 0; step < 20 && !stop.stop_requested(); ++step)
+              std::this_thread::sleep_for(std::chrono::milliseconds(100));
+          }
+        });
   };
   std::jthread email_worker([db_path](std::stop_token stop) {
     while (!stop.stop_requested()) {

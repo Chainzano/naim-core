@@ -1566,7 +1566,7 @@ HttpResponse TrainingService::InspectDataset(const std::string& db_path, const H
     if (!node.empty()) {
       if (ReadString(body, "dataset_source").empty()) return BuildJson(422, json{{"message", "dataset_source is required"}});
       ControllerStore store(db_path);
-        HostAssignment assignment;
+      HostAssignment assignment;
       assignment.node_name = node;
       assignment.plane_name = "training-inspection:" + GenerateTrainingJobId();
       assignment.desired_generation = 1;
