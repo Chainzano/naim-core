@@ -1340,10 +1340,8 @@ TrainingService::HandleRuns(const std::string &db_path,
         store.UpsertModelTrainingRun({id, run.dump()});
         for (auto &stage : run["stages"]) {
           if (stage.value("manual", false) && stage["job_ids"].empty()) {
-            if (action != "resume" &&
-                stage.value("manual_status", "pending") == "running")
-              stage["manual_status"] = "stopped";
-            else if (action == "resume" &&
+            // An external executor must acknowledge stop after its work exits.
+            if (action == "resume" &&
                      stage.value("manual_status", "pending") == "stopped")
               stage["manual_status"] = "pending";
           }

@@ -473,6 +473,17 @@ int training_service_tests() {
   run = Body(invoke("GET", "runs/full-cycle")).at("run");
   Expect(run.at("status") == "queued" && run.at("completed_stages") == 2,
          "device checks keep the cycle open");
+  Expect(invoke("PATCH", "runs/full-cycle/stages/validation", {{"status", "running"}}).status_code == 200,
+         "external validation can report active work");
+  auto stopping_external = invoke("POST", "runs/full-cycle/stop");
+  Expect(Body(stopping_external).at("run").at("status") == "stopping",
+         "external work stays active until its executor confirms stop");
+  Expect(invoke("PATCH", "runs/full-cycle/stages/validation", {{"status", "stopped"}}).status_code == 200,
+         "external executor can acknowledge stop");
+  Expect(Body(invoke("GET", "runs/full-cycle")).at("run").at("status") == "stopped",
+         "acknowledged external stop stops the run");
+  Expect(invoke("POST", "runs/full-cycle/resume").status_code == 200,
+         "external validation can resume from its pending state");
   Expect(invoke("POST", "runs/full-cycle/fail",
                 {{"message", "Device validation failed"}})
                  .status_code == 200,
