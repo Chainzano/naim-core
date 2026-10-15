@@ -1,6 +1,7 @@
 #include "web/web_ui_service.h"
 
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -46,6 +47,11 @@ int web_ui_service_tests() {
             naim::controller::WebUiComposeMode::Skip) == 0,
         "web UI compose materialization should succeed");
     const std::string compose = ReadText(root / "web-ui" / "docker-compose.yml");
+    if (const char* image = std::getenv("NAIM_WEB_UI_IMAGE");
+        image != nullptr && *image != '\0') {
+      Expect(compose.find("image: " + nlohmann::json(image).dump()) != std::string::npos,
+             "controller startup must keep the configured Web UI image");
+    }
     Expect(
         compose.find("logging:\n      driver: \"local\"\n") != std::string::npos &&
             compose.find("max-size: \"20m\"") != std::string::npos &&

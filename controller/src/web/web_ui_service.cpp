@@ -176,6 +176,10 @@ std::string WebUiService::DefaultWebUiRoot() {
 }
 
 std::string WebUiService::DefaultWebUiImage() {
+  if (const char* image = std::getenv("NAIM_WEB_UI_IMAGE");
+      image != nullptr && *image != '\0') {
+    return image;
+  }
   return "naim/web-ui:dev";
 }
 
