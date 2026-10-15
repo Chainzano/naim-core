@@ -46,6 +46,28 @@ def test_dry_run_contract(runner) -> None:
         assert report["dry_run"] is True
 
 
+def test_download_progress_contract() -> None:
+    from progress import Progress
+    with tempfile.TemporaryDirectory(prefix="naim-download-progress-") as temp:
+        progress = Progress({"job_id": "download", "output_root": temp})
+        bar_type = progress.download_progress(phase="downloading", file="source.parquet")
+        with patch("progress.time.monotonic", return_value=progress.started + 1):
+            bar = bar_type(total=100, initial=20, disable=True)
+            bar.update(10)
+        with patch("progress.time.monotonic", return_value=progress.started + 4):
+            bar.update(30)
+            bar.close()
+        rows = [json.loads(line) for line in (Path(temp) / "metrics.jsonl").read_text().splitlines()]
+        assert [row["download_bytes"] for row in rows] == [20, 60]
+        assert all(row["download_total_bytes"] == 100 for row in rows)
+        assert all(row["phase"] == "downloading" and row["file"] == "source.parquet" for row in rows)
+        # Closing a partial transfer must report its actual count, never the total.
+        with bar_type(total=100, disable=True) as bar:
+            bar.update(7)
+        rows = [json.loads(line) for line in (Path(temp) / "metrics.jsonl").read_text().splitlines()]
+        assert rows[-1]["download_bytes"] == 7
+
+
 def test_validation_contract(runner) -> None:
     try:
         runner.job_output_root({"job_id": "missing-output"})
@@ -274,6 +296,7 @@ def test_budget_stops_before_model_load(runner):
 
 
 def main() -> int:
+    test_download_progress_contract()
     runner = load_runner()
     test_dry_run_contract(runner)
     test_validation_contract(runner)

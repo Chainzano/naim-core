@@ -8,12 +8,14 @@
 #include <optional>
 #include <string>
 
+#include <vector>
+
 #include <nlohmann/json.hpp>
 
 #include "http/controller_http_transport.h"
 #include "http/controller_http_types.h"
-#include "naim/state/models.h"
 #include "naim/core/platform_compat.h"
+#include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -46,6 +48,7 @@ class ControllerHttpServer {
     std::optional<std::filesystem::path> ui_root;
     std::string routes_summary;
     bool restore_telemetry = false;
+    std::vector<std::string> additional_listen_hosts{};
   };
 
   explicit ControllerHttpServer(Deps deps);

@@ -121,6 +121,7 @@ void ControllerCommandLine::PrintUsage(std::ostream &output) const {
       << "  naim-controller render-infer-runtime [--db <path>]\n"
       << "  naim-controller render-compose [--db <path>] [--node <node-name>]\n"
       << "  naim-controller serve [--db <path>] [--listen-host <host>] "
+         "[--internal-listen-host <host>] "
          "[--listen-port <port>] [--ui-root <path>] [--skills-factory-upstream "
          "<http://host:port>]\n"
       << "  naim-controller serve-skills-factory [--db <path>] "
@@ -160,6 +161,10 @@ std::optional<std::string> ControllerCommandLine::artifacts_root() const {
 
 std::optional<std::string> ControllerCommandLine::listen_host() const {
   return FindOptionValue("--listen-host");
+}
+
+std::optional<std::string> ControllerCommandLine::internal_listen_host() const {
+  return FindOptionValue("--internal-listen-host");
 }
 
 std::optional<int> ControllerCommandLine::listen_port() const {

@@ -1386,41 +1386,23 @@ int LauncherRunService::RunControllerSupervisor(
       }));
   signal_manager.TrackChild(static_cast<int>(skills_factory_pid));
 
-  const pid_t internal_controller_pid =
-      static_cast<pid_t>(process_runner_.SpawnCommand({
-          controller_binary.string(),
-          "serve",
-          "--db",
-          options.db_path.string(),
-          "--artifacts-root",
-          options.artifacts_root.string(),
-          "--listen-host",
-          options.internal_listen_host,
-          "--listen-port",
-          std::to_string(options.listen_port),
-          "--skills-factory-upstream",
-          local_skills_factory_url,
-      }));
-  signal_manager.TrackChild(static_cast<int>(internal_controller_pid));
-
-  pid_t controller_pid = internal_controller_pid;
-  if (options.internal_listen_host != options.listen_host) {
-    controller_pid = static_cast<pid_t>(process_runner_.SpawnCommand({
-        controller_binary.string(),
-        "serve",
-        "--db",
-        options.db_path.string(),
-        "--artifacts-root",
-        options.artifacts_root.string(),
-        "--listen-host",
-        options.listen_host,
-        "--listen-port",
-        std::to_string(options.listen_port),
-        "--skills-factory-upstream",
-        local_skills_factory_url,
-    }));
-    signal_manager.TrackChild(static_cast<int>(controller_pid));
-  }
+  const pid_t controller_pid = static_cast<pid_t>(process_runner_.SpawnCommand({
+      controller_binary.string(),
+      "serve",
+      "--db",
+      options.db_path.string(),
+      "--artifacts-root",
+      options.artifacts_root.string(),
+      "--listen-host",
+      options.listen_host,
+      "--internal-listen-host",
+      options.internal_listen_host,
+      "--listen-port",
+      std::to_string(options.listen_port),
+      "--skills-factory-upstream",
+      local_skills_factory_url,
+  }));
+  signal_manager.TrackChild(static_cast<int>(controller_pid));
 
   pid_t hostd_pid = -1;
   if (options.with_hostd) {
@@ -1491,7 +1473,6 @@ int LauncherRunService::RunControllerSupervisor(
     }
     signal_manager.RemoveChild(*exited);
     if (*exited == static_cast<int>(controller_pid) ||
-        *exited == static_cast<int>(internal_controller_pid) ||
         *exited == static_cast<int>(skills_factory_pid) ||
         *exited == static_cast<int>(hostd_pid)) {
       signal_manager.RequestStop();
@@ -1501,11 +1482,6 @@ int LauncherRunService::RunControllerSupervisor(
 
   if (controller_pid > 0) {
     signal_manager.TerminateChildProcess(static_cast<int>(controller_pid));
-  }
-  if (internal_controller_pid > 0 &&
-      internal_controller_pid != controller_pid) {
-    signal_manager.TerminateChildProcess(
-        static_cast<int>(internal_controller_pid));
   }
   if (skills_factory_pid > 0) {
     signal_manager.TerminateChildProcess(static_cast<int>(skills_factory_pid));

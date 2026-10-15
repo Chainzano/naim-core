@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import shutil
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -50,17 +51,25 @@ def prepare_hub(job, progress):
     rejected, source_files, invalid_audio = Counter(), [], []
     # Read official held-outs first so PCM exclusions are known before training audio is retained.
     held_pcm = set()
-    for part, filename in sorted(partitions, key=lambda item: item[0]["split"] == "train"):
+    processed_rows = 0
+    last_progress = 0
+    for file_index, (part, filename) in enumerate(sorted(partitions, key=lambda item: item[0]["split"] == "train"), 1):
         if progress.should_stop():
             raise InterruptedError("speech source preparation stopped")
-        progress.emit("events", phase="downloading", source=recipe["name"], file=filename)
+        progress.emit("events", phase="downloading", source=recipe["name"], file=filename,
+                      source_file_index=file_index, source_file_count=len(partitions))
         path = Path(hf_hub_download(repository, filename, repo_type="dataset", revision=revision,
-                                  cache_dir=str(root / "download-cache")))
+                                  cache_dir=str(root / "download-cache"), tqdm_class=progress.download_progress(
+                                      phase="downloading", source=recipe["name"], file=filename,
+                                      source_file_index=file_index, source_file_count=len(partitions))))
         source_files.append({"path": filename, "sha256": digest(path), "size_bytes": path.stat().st_size})
+        progress.emit("events", phase="preparing", source=recipe["name"], file=filename,
+                      source_file_index=file_index, source_file_count=len(partitions))
         for batch in pq.ParquetFile(path).iter_batches(batch_size=16):
             for row in batch.to_pylist():
                 if progress.should_stop():
                     raise InterruptedError("speech source preparation stopped")
+                processed_rows += 1
                 text, identity = normalize(row[columns["text"]]), str(row[columns["id"]])
                 speaker = str(row[columns["speaker"]]) if row.get(columns["speaker"]) else None
                 reason = None
@@ -104,7 +113,14 @@ def prepare_hub(job, progress):
                     "speaker_id": recipe["speaker_namespace"] + ":" + speaker if speaker else None,
                     "duration_seconds": len(pcm) / rate, "sample_rate": rate,
                     "pcm_sha256": pcm_sha, "source_audio_valid": bool(len(pcm)), "sha256": digest(target)})
-        progress.emit("metrics", prepared_recordings=sum(map(len, splits.values())), excluded=dict(rejected))
+            if time.monotonic() - last_progress >= 2:
+                progress.emit("metrics", phase="preparing", file=filename, processed_rows=processed_rows,
+                              prepared_recordings=sum(map(len, splits.values())), excluded=dict(rejected),
+                              source_file_index=file_index, source_file_count=len(partitions))
+                last_progress = time.monotonic()
+        progress.emit("metrics", phase="preparing", file=filename, processed_rows=processed_rows,
+                      prepared_recordings=sum(map(len, splits.values())), excluded=dict(rejected),
+                      source_file_index=file_index, source_file_count=len(partitions))
     summary = {}
     for split, rows in splits.items():
         write_rows(root / (split + ".jsonl"), rows)

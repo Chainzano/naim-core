@@ -43,6 +43,41 @@ class Progress:
         with (self.root / (kind + ".jsonl")).open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(event, ensure_ascii=False, allow_nan=False) + "\n")
 
+    def download_progress(self, **context):
+        """Use the Hub's progress hook without terminal-only progress output."""
+        from tqdm.auto import tqdm
+        progress = self
+
+        class DownloadProgress(tqdm):
+            def __init__(self, *args, **kwargs):
+                kwargs["disable"] = False
+                super().__init__(*args, **kwargs)
+                self._last_progress = 0
+                self._reported_bytes = None
+                self._report()
+
+            def display(self, *args, **kwargs):
+                pass
+
+            def _report(self):
+                self._last_progress = time.monotonic()
+                self._reported_bytes = self.n
+                progress.emit("metrics", **context, download_bytes=int(self.n),
+                              download_total_bytes=int(self.total) if self.total is not None else None)
+
+            def update(self, n=1):
+                result = super().update(n)
+                if time.monotonic() - self._last_progress >= 2:
+                    self._report()
+                return result
+
+            def close(self):
+                if hasattr(self, "_reported_bytes") and self._reported_bytes != self.n:
+                    self._report()
+                super().close()
+
+        return DownloadProgress
+
     def should_stop(self):
         # All ranks check the same control file at a training step boundary.
         limit = float(self.config.get("max_runtime_seconds", 0))
