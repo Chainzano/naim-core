@@ -66,6 +66,13 @@ test("workflow drafts, graph, touch editing and field explanations", async ({ pa
   await expect(page.locator(".react-flow__node")).toHaveCount(6);
   await page.getByRole("button", { name: "Expand editor", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Expanded training editor", exact: true })).toBeVisible();
+  await expect.poll(() => page.locator(".wf-canvas").evaluate((canvas) => {
+    const bounds = canvas.getBoundingClientRect();
+    return [...canvas.querySelectorAll(".react-flow__node")].every((node) => {
+      const rect = node.getBoundingClientRect();
+      return rect.left >= bounds.left && rect.right <= bounds.right && rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+    });
+  })).toBe(true);
   await screenshot(page, testInfo, "workflow-graph");
   await page.getByRole("button", { name: "Exit expanded view", exact: true }).click();
   await page.getByRole("button", { name: "Steps", exact: true }).click();

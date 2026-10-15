@@ -230,7 +230,7 @@ test("all operator views have no serious WCAG A/AA violations", async ({ page })
     if(route.request().method() === "PUT") { const input=route.request().postDataJSON(); settings={...settings,...input,enabled:input.enabled ?? !settings.configured,configured:true}; }
     await route.fulfill({contentType:"application/json",body:JSON.stringify(settings)});
   });
-  await page.goto("/?page=access");
+  await page.goto("/?page=settings");
   await page.getByRole("textbox",{name:"Recipient email"}).fill("personal@example.com");
   await page.getByRole("button",{name:"Save email settings"}).click();
   const toggle=page.getByRole("checkbox",{name:"Send email notifications"});
