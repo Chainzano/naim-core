@@ -1,0 +1,17 @@
+{
+  "type": "hub_speech",
+  "version": "voxpopuli-en-20261015-v1",
+  "name": "voxpopuli",
+  "repo_id": "facebook/voxpopuli",
+  "revision": "42f01879c780b4a2e90ec0b4f616c2ece526e4f1",
+  "license": "CC0-1.0 (transcripts); CC-BY-NC-4.0 (audio)",
+  "language": "en",
+  "speaker_namespace": "voxpopuli",
+  "columns": {"id": "audio_id", "speaker": "speaker_id", "text": "normalized_text", "original_text": "raw_text", "audio": "audio"},
+  "partitions": [
+    {"prefix": "en/train-", "split": "train", "subset": "voxpopuli-en-train"},
+    {"prefix": "en/validation-", "split": "validation", "subset": "voxpopuli-en-validation"},
+    {"prefix": "en/test-", "split": "test", "subset": "voxpopuli-en-test"},
+    {"prefix": "en_accented/test-", "split": "accented-test", "subset": "voxpopuli-en-accented-test"}
+  ]
+}

@@ -161,6 +161,10 @@ def prepare(job, progress):
     if (root / "dataset-version.json").exists():
         publish_archive(job, progress)
         return
+    if recipe.get("type") == "hub_speech":
+        from speech_hub import prepare_hub
+        prepare_hub(job, progress)
+        return
     if recipe.get("type") == "fleurs":
         prepare_fleurs(job, progress)
         return
