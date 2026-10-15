@@ -260,6 +260,8 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
   for (const auto *k : {"node_name", "max_minutes", "method"})
     config.erase(k);
   config["max_runtime_seconds"] = s.at("max_minutes").get<double>() * 60;
+  if (run.contains("training_image"))
+    config["training_image"] = run.at("training_image");
   Json job{
       {"id", id},
       {"node_name", node},
@@ -729,6 +731,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                    {"events", Json::array({"completed", "failed", "stalled",
                                            "action_required", "goal_not_met"})},
                    {"stall_minutes", 15}}}};
+        if (const auto image =
+                store.LoadControllerSetting("training_workflow_image"))
+          run["training_image"] = *image;
         if (auto user = AuthSupportService().AuthenticateControllerUserSession(
                 store, request))
           run["notifications"]["user_id"] = user->first.id;

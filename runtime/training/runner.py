@@ -55,7 +55,7 @@ def trust_remote_code_enabled(config: dict) -> bool:
 def build_model_load_kwargs(job: dict, config: dict, quantization_config_factory=None) -> dict:
     kwargs = {
         "trust_remote_code": trust_remote_code_enabled(config),
-        "device_map": {"": int(os.environ["LOCAL_RANK"])} if "LOCAL_RANK" in os.environ else config.get("device_map", "auto"),
+        "device_map": {"": int(os.environ["LOCAL_RANK"])} if "LOCAL_RANK" in os.environ else config.get("device_map", {"": 0}),
     }
     if job.get("method") != "sft_qlora":
         return kwargs
@@ -172,6 +172,9 @@ def run_trl_sft(job: dict, progress=None) -> None:
             "training runtime dependencies are unavailable; rebuild naim/training-python-deps"
         ) from error
 
+    import torch
+    if not torch.cuda.is_available():
+        raise ValueError("text training requires CUDA; CPU fallback is disabled")
     output_root = job_output_root(job)
     adapter_root = Path(job.get("adapter_artifact_path") or output_root / "adapter")
     config = job.get("training_config") if isinstance(job.get("training_config"), dict) else {}

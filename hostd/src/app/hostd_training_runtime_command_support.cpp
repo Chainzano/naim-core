@@ -145,11 +145,11 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_OUTPUT_ROOT=" + output_root);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_RUNTIME_IMAGE=" + image);
   const bool preparation = payload.value("method", "") == "dataset_prepare" && !config.value("input_preparation", false);
-  if (!preparation) command += MountParent(command_support, base_model_path, true, mounted);
+  if (!preparation && !config.value("input_preparation",false)) command += MountParent(command_support, base_model_path, true, mounted);
   const std::string dataset_root = config.value("dataset_root", std::string{});
   const bool cache_ready = !dataset_root.empty() && std::filesystem::exists(
       std::filesystem::path(dataset_root) / "prepared" / "dataset-version.json");
-  if (!preparation) command += MountParent(command_support,
+  if (!preparation && (dataset_root.empty()?dataset_source:dataset_root)!=output_root) command += MountParent(command_support,
                   dataset_root.empty() ? dataset_source : dataset_root,
                   !config.value("input_preparation", false) && (!config.contains("dataset_artifact") || cache_ready), mounted);
   const auto initial_reader = config.value("initial_reader_path", std::string{});

@@ -41,6 +41,7 @@ export default function EmailNotifications({ fetchJson }) {
     {message && <p role="status">{message}</p>}
     {!settings ? <p>Loading email settings…</p> : <>
       <p className="subpanel-meta">Service Notifications sends concise English messages. Only new events are sent.</p>
+      <p className="subpanel-meta">Training runs can also subscribe to completion and action-required messages. They use this address and respect the main email switch.</p>
       {!settings.transport_ready && <p role="status">Email delivery is not configured on this server.</p>}
       <form className="list-card access-form-card" onSubmit={(event) => { event.preventDefault(); void act(); }}>
         <label className="field-label" htmlFor="notification-email">Recipient email</label>
