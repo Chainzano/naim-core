@@ -76,7 +76,7 @@ function RunActivity({ job, metrics, events, logs }) {
         ["Cached audio hours", "cached_audio_hours"], ["Processed rows", "processed_rows"]]
         .filter(([, key]) => Number.isFinite(measured[key])).map(([label, key]) =>
           <div key={key}><dt>{label}</dt><dd>{measured[key].toLocaleString()}</dd></div>)}
-      {Number.isFinite(measured.download_bytes) && <div><dt>File download</dt><dd>{(measured.download_bytes / 1024 ** 2).toFixed(1)}
+      {latest?.phase === "downloading" && Number.isFinite(measured.download_bytes) && <div><dt>File download</dt><dd>{(measured.download_bytes / 1024 ** 2).toFixed(1)}
         {measured.download_total_bytes > 0 ? ` / ${(measured.download_total_bytes / 1024 ** 2).toFixed(1)}` : ""} MiB</dd></div>}
       {Number.isFinite(measured.source_file_index) && <div><dt>Source file</dt><dd>{measured.source_file_index} / {measured.source_file_count}</dd></div>}
       <div><dt>Last progress update</dt><dd>{timeline.at(-1)?.ts ? new Date(timeline.at(-1).ts * 1000).toLocaleTimeString() : "Waiting"}</dd></div>

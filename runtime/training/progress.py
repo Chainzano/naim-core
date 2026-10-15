@@ -148,11 +148,17 @@ def trainer_callback(progress):
     import torch
 
     class Callback(TrainerCallback):
+        last_progress = 0
+
         def on_log(self, args, state, control, logs=None, **kwargs):
             progress.emit("metrics", step=state.global_step, max_steps=state.max_steps,
                           progress_percent=100 * state.global_step / max(1, state.max_steps), **(logs or {}))
 
         def on_step_end(self, args, state, control, **kwargs):
+            if progress.rank == 0 and time.monotonic() - self.last_progress >= 2:
+                progress.emit("metrics", step=state.global_step, max_steps=state.max_steps,
+                              progress_percent=100 * state.global_step / max(1, state.max_steps))
+                self.last_progress = time.monotonic()
             stop = progress.should_stop()
             if torch.distributed.is_initialized():
                 reasons = {"": 0, "time_limit": 1, "operator_stop": 2, "gpu_budget": 3}

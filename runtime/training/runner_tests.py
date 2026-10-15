@@ -5,6 +5,7 @@ import os
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
+from types import SimpleNamespace
 
 
 def load_runner():
@@ -66,6 +67,25 @@ def test_download_progress_contract() -> None:
             bar.update(7)
         rows = [json.loads(line) for line in (Path(temp) / "metrics.jsonl").read_text().splitlines()]
         assert rows[-1]["download_bytes"] == 7
+
+
+def test_step_progress_without_loss_log() -> None:
+    from progress import Progress, trainer_callback
+    with tempfile.TemporaryDirectory(prefix="naim-step-progress-") as temp:
+        progress = Progress({"job_id": "steps", "output_root": temp})
+        callback = trainer_callback(progress)
+        state = SimpleNamespace(global_step=5, max_steps=10)
+        control = SimpleNamespace()
+        with patch("progress.time.monotonic", return_value=progress.started + 1):
+            callback.on_step_end(SimpleNamespace(), state, control)
+            state.global_step = 6
+            callback.on_step_end(SimpleNamespace(), state, control)
+        with patch("progress.time.monotonic", return_value=progress.started + 4):
+            state.global_step = 7
+            callback.on_step_end(SimpleNamespace(), state, control)
+        rows = [json.loads(line) for line in (Path(temp) / "metrics.jsonl").read_text().splitlines()]
+        assert [row["step"] for row in rows] == [5, 7]
+        assert [row["progress_percent"] for row in rows] == [50, 70]
 
 
 def test_validation_contract(runner) -> None:
@@ -297,6 +317,7 @@ def test_budget_stops_before_model_load(runner):
 
 def main() -> int:
     test_download_progress_contract()
+    test_step_progress_without_loss_log()
     runner = load_runner()
     test_dry_run_contract(runner)
     test_validation_contract(runner)

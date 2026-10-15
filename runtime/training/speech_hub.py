@@ -22,6 +22,7 @@ def prepare_hub(job, progress):
     recipe = job["training_config"]["dataset_recipe"]
     repository, revision = recipe["repo_id"], recipe["revision"]
     columns = recipe["columns"]
+    progress.emit("events", phase="source-metadata", source=recipe["name"], repository=repository, revision=revision)
     license_root = root / "licenses"
     license_root.mkdir(exist_ok=True)
     card = hf_hub_download(repository, "README.md", repo_type="dataset", revision=revision, cache_dir=str(root / "download-cache"))
@@ -41,6 +42,7 @@ def prepare_hub(job, progress):
     for part, filename in partitions:
         if part["split"] == "train":
             continue
+        progress.emit("events", phase="source-metadata", source=recipe["name"], file=filename)
         with fs.open(f"datasets/{repository}@{revision}/{filename}", "rb", block_size=1024 ** 2) as stream:
             for row in pq.read_table(stream, columns=metadata_columns).to_pylist():
                 if row.get(columns["speaker"]):
