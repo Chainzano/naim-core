@@ -23,6 +23,13 @@ def language_hint(*values):
     return ""
 
 
+def frame_predictions(logits):
+    ids = logits.argmax(-1)
+    spoken = ids != 0
+    probabilities = logits[spoken].softmax(-1, dtype=torch.float32)
+    return ids, probabilities.gather(-1, ids[spoken].unsqueeze(-1)).squeeze(-1)
+
+
 class SpeechEngine:
     def __init__(self, artifact, device="cuda"):
         from safetensors.torch import load_file
@@ -80,11 +87,9 @@ class SpeechEngine:
                         logits = result["logits"][0, :int(result["frame_lengths"][0])]
                     left = round((start - window_start) * len(logits) / (window_end - window_start))
                     right = round((end - window_start) * len(logits) / (window_end - window_start))
-                    scores = logits[left:right].float()
-                    values, ids = scores.max(-1)
-                    probabilities = (values - scores.logsumexp(-1)).exp()
+                    ids, probabilities = frame_predictions(logits[left:right])
                     paths.append(ids.cpu())
-                    posteriors.append(probabilities[ids != 0].cpu())
+                    posteriors.append(probabilities.cpu())
                 path = torch.cat(paths).tolist()
                 text = self.vocabulary.decode(path)
                 if self.punctuator and text:
