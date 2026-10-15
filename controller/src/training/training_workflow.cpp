@@ -713,6 +713,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       if (!it->at("job_ids").empty()) {
         const auto job_id = it->at("job_ids").back().get<std::string>();
         const auto detail = Json::parse(GetJob(db_path, job_id).body).at("job");
+        if (detail.at("status") == "completed")
+          throw Conflict("Completed work cannot be restarted by recovery. "
+                         "Create a new draft.");
         if (Active(detail.at("status")))
           throw Conflict("Reconcile the original execution before starting "
                          "another attempt.");
@@ -805,13 +808,32 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         auto report = job.value("result", Json::object());
         const double allowance = job.value("training_config", Json::object())
                                      .value("workflow_reserved_hours", 0.0);
-        if (Active(job.value("status", std::string{})))
-          reserved += allowance;
-        else if (report.contains("elapsed_seconds"))
-          used += report.at("elapsed_seconds").get<double>() *
-                  report.value("gpu_count", 0) / 3600;
-        else
-          used += allowance; // Unknown compute cost keeps its full reservation.
+        for (const auto &assignment : store.LoadHostAssignments(
+                 job.at("node_name").get<std::string>(), std::nullopt,
+                 "training:" + jid.get<std::string>())) {
+          if (assignment.assignment_type != "model-training-run")
+            continue;
+          const auto progress =
+              Json::parse(assignment.progress_json, nullptr, false);
+          const auto attempt_report =
+              progress.is_object() ? progress.value("report", Json::object())
+                                   : Json::object();
+          const bool live =
+              assignment.status == HostAssignmentStatus::Pending ||
+              assignment.status == HostAssignmentStatus::Claimed;
+          const bool retained =
+              attempt_report.value("compute_status", std::string{}) ==
+                  "completed" ||
+              attempt_report.value("storage_publication", Json::object())
+                      .value("status", std::string{}) == "failed";
+          if (live && !retained)
+            reserved += allowance;
+          else if (attempt_report.contains("elapsed_seconds"))
+            used += attempt_report.at("elapsed_seconds").get<double>() *
+                    attempt_report.value("gpu_count", 0) / 3600;
+          else
+            used += allowance;
+        }
         if (jid == stage["job_ids"].back() && job.at("status") == "completed") {
           stage["manual_status"] = "completed";
           stage["result"] = report;
@@ -850,6 +872,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         std::max(0.0, budget.at("limit_hours").get<double>() - used - reserved);
     if (!db.SaveRun(record, raw))
       continue;
+    std::string expected_payload = raw.dump();
     if (raw.value("control", std::string("running")) != "running")
       continue;
     for (auto &stage : raw["stages"]) {
@@ -967,6 +990,23 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           result["library_name"] = settings.at("name");
           result["library_run_id"] = raw.at("id");
         } else {
+          // A node cannot run two Training jobs on the same GPU. Keep the
+          // dependent block pending instead of failing it inside hostd.
+          const auto selected_gpus = settings.value("gpu_ids", Json::array());
+          bool busy = false;
+          for (const auto &active_job : store.LoadModelTrainingJobs()) {
+            if (active_job.id == jid || !Active(active_job.status) ||
+                active_job.node_name !=
+                    settings.value("node_name", std::string{}))
+              continue;
+            const auto devices = Json::parse(active_job.training_config_json)
+                                     .value("gpu_ids", Json::array());
+            for (const auto &gpu : selected_gpus)
+              busy |= std::find(devices.begin(), devices.end(), gpu) !=
+                      devices.end();
+          }
+          if (busy)
+            continue;
           auto job = MakeJob(store, raw, block, input, jid);
           auto &config = job["training_config"];
           const auto count = config.value("gpu_ids", Json::array()).size();
@@ -985,15 +1025,18 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           if (stage["job_ids"].empty() || stage["job_ids"].back() != jid)
             stage["job_ids"].push_back(jid);
           auto current = store.LoadModelTrainingRun(raw.at("id"));
-          if (!current || Json::parse(current->payload_json)
-                                  .value("control", std::string{}) != "running")
+          if (!current || current->payload_json != expected_payload ||
+              Json::parse(current->payload_json)
+                      .value("control", std::string{}) != "running")
             break;
           budget["reserved_hours"] =
               budget["reserved_hours"].get<double>() + allowance;
           budget["remaining_hours"] =
               budget["remaining_hours"].get<double>() - allowance;
+          db.Renew();
           if (!db.SaveRun(*current, raw))
             break;
+          expected_payload = raw.dump();
           if (!store.LoadModelTrainingJob(jid)) {
             HttpRequest r;
             r.method = "POST";

@@ -263,26 +263,39 @@ void EmailService::Collect() {
       bool run_selected = false;
       if (category == "training") {
         // A run subscription includes completion even when the global severity
-        // filter selects errors only. The saved address and global off switch apply.
-        Statement exists(db_.get(), "SELECT 1 FROM sqlite_master WHERE type='table' AND name='model_training_runs'");
+        // filter selects errors only. The saved address and global off switch
+        // apply.
+        Statement exists(db_.get(),
+                         "SELECT 1 FROM sqlite_master WHERE type='table' AND "
+                         "name='model_training_runs'");
         if (exists.StepRow()) {
-          Statement run(db_.get(), "SELECT payload_json FROM model_training_runs WHERE id=?1");
+          Statement run(
+              db_.get(),
+              "SELECT payload_json FROM model_training_runs WHERE id=?1");
           run.BindText(1, Text(events.raw(), 6));
           if (run.StepRow()) {
             const auto document = Json::parse(Text(run.raw(), 0));
-            const auto subscription = document.value("notifications", Json::object());
-            if (subscription.value("enabled", false) &&
-                (!subscription.contains("user_id") || subscription.at("user_id") == owner)) {
-              run_selected = Contains(subscription.value("events", Json::array()), type);
-              if (!run_selected) continue;
+            const auto subscription =
+                document.value("notifications", Json::object());
+            if (!subscription.empty()) {
+              if (!subscription.value("enabled", false) ||
+                  (subscription.contains("user_id") &&
+                   subscription.at("user_id") != owner))
+                continue;
+              run_selected =
+                  Contains(subscription.value("events", Json::array()), type);
+              if (!run_selected)
+                continue;
             }
           }
         }
       }
       const auto types = settings.at("event_types");
-      if (!run_selected && !Contains(types, "*") && !Contains(types, category + "." + type))
+      if (!run_selected && !Contains(types, "*") &&
+          !Contains(types, category + "." + type))
         continue;
-      bool selected = run_selected || Contains(settings.at("severities"), severity);
+      bool selected =
+          run_selected || Contains(settings.at("severities"), severity);
       const bool problem = severity == "error" || severity == "critical" ||
                            severity == "warning";
       const bool recovered = type == "recovered" || type == "restored" ||
@@ -316,9 +329,10 @@ void EmailService::Collect() {
       if (category == "training") {
         const auto run_id = Text(events.raw(), 6);
         event["run"] = run_id;
-        const char* base = std::getenv("NAIM_PUBLIC_URL");
+        const char *base = std::getenv("NAIM_PUBLIC_URL");
         if (base && std::string(base).starts_with("https://"))
-          event["run_url"] = std::string(base) + "?page=models&tab=training&run=" + run_id;
+          event["run_url"] =
+              std::string(base) + "?page=models&tab=training&run=" + run_id;
       }
       const auto delivery_id = "naim-event-" + std::to_string(owner) + "-" +
                                std::to_string(cursor) + "-" +

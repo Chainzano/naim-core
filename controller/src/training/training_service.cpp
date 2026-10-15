@@ -1781,6 +1781,8 @@ HttpResponse TrainingService::GetJob(
   try {
     TrainingProgressStore progress_store(job->progress_store_path);
     progress_store.Open();
+    const auto latest = progress_store.Tail("metric", 1);
+    if (!latest.empty()) payload["latest_metrics"] = latest.back().payload;
     if (const auto heartbeat = progress_store.LatestHeartbeat(); heartbeat.has_value()) {
       payload["latest_heartbeat"] = *heartbeat;
     }

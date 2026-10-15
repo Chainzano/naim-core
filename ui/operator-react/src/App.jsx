@@ -8825,7 +8825,7 @@ function App() {
             >
               <div className="side-menu-copy">
                 <span className="side-menu-title">Settings</span>
-                <span className="side-menu-meta">Hugging Face model access</span>
+                <span className="side-menu-meta">Email notifications and model access</span>
               </div>
             </button>
             <button

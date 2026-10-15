@@ -118,6 +118,160 @@ int training_workflow_tests() {
       store.LoadHostAssignments("compute", std::nullopt, "training:stable-job")
               .size() == 1,
       "duplicate assignment retained");
+  // A complete managed path dispatches preparation before compute and bounds
+  // compute by one shared budget. The worker reports below are execution
+  // fixtures.
+  naim::RegisteredHostRecord host;
+  host.node_name = "compute";
+  host.capabilities_json = R"({"storage_root":"/compute"})";
+  host.registration_state = "registered";
+  host.session_state = "connected";
+  store.UpsertRegisteredHost(host);
+  naim::ModelTrainingJobRecord source;
+  source.id = "verified-source";
+  source.status = "completed";
+  source.method = "dataset_prepare";
+  source.node_name = "store01";
+  source.output_root = "/storage/dataset";
+  source.progress_store_path = (root / "source-progress").string();
+  source.training_config_json = "{}";
+  store.UpsertModelTrainingJob(source);
+  json dataset = {{"dataset_artifact",
+                   {{"version", "v1"},
+                    {"storage_node_name", "store01"},
+                    {"archive_path", "/storage/data.tar"},
+                    {"archive_sha256", "archive"},
+                    {"manifest_sha256", "manifest"}}},
+                  {"inspection", {{"valid", true}}},
+                  {"dataset_path", "/storage/dataset"}};
+  naim::HostAssignment source_assignment;
+  source_assignment.node_name = "store01";
+  source_assignment.plane_name = "training:verified-source";
+  source_assignment.assignment_type = "model-training-run";
+  source_assignment.desired_generation = 1;
+  source_assignment.progress_json = json{{"report", dataset}}.dump();
+  source_assignment.status = naim::HostAssignmentStatus::Applied;
+  store.EnsureHostAssignment(source_assignment);
+  auto preparation = block("inputs", "verify");
+  preparation["settings"]["node_name"] = "compute";
+  auto dataset_block = block("data", "dataset");
+  dataset_block["settings"]["job_id"] = "verified-source";
+  train["settings"]["node_name"] = "compute";
+  train["settings"]["method"] = "ctc_head";
+  json pipeline = {{"nodes", json::array({graph["nodes"][0], dataset_block,
+                                          preparation, train})},
+                   {"edges", json::array({{{"source", "data"},
+                                           {"target", "inputs"},
+                                           {"targetHandle", "dataset"}},
+                                          {{"source", "inputs"},
+                                           {"target", "train"},
+                                           {"targetHandle", "dataset"}},
+                                          {{"source", "model"},
+                                           {"target", "train"},
+                                           {"targetHandle", "model"}}})}};
+  auto pipeline_draft =
+      json::parse(call(Request("POST", "drafts",
+                               {{"output_name", "Managed training"},
+                                {"graph", pipeline},
+                                {"gpu_budget_hours", .02}}))
+                      .body)
+          .at("draft");
+  auto launched = call(Request(
+      "POST", "drafts/" + pipeline_draft.at("id").get<std::string>() + "/start",
+      {{"revision", pipeline_draft.at("revision")}}));
+  Check(launched.status_code == 202, "managed plan did not launch");
+  auto managed = json::parse(launched.body).at("run");
+  const auto managed_id = managed.at("id").get<std::string>();
+  auto stage_job = [&](const std::string &key) {
+    auto state =
+        json::parse(store.LoadModelTrainingRun(managed_id)->payload_json);
+    for (const auto &stage : state["stages"])
+      if (stage["key"] == key && !stage["job_ids"].empty())
+        return stage["job_ids"].back().get<std::string>();
+    return std::string{};
+  };
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  const auto preparation_id = stage_job("inputs");
+  Check(!preparation_id.empty() && stage_job("train").empty(),
+        "GPU job started before preparation completed");
+  const auto input_job = *store.LoadModelTrainingJob(preparation_id);
+  Check(json::parse(input_job.training_config_json).at("gpu_ids").empty(),
+        "input preparation allocated GPUs");
+  auto finish = [&](const std::string &job_id, json report,
+                    naim::HostAssignmentStatus status) {
+    auto job = *store.LoadModelTrainingJob(job_id);
+    const auto assignments = store.LoadHostAssignments(
+        job.node_name, std::nullopt, "training:" + job_id);
+    const auto original = assignments.back();
+    report["assignment_id"] = original.id;
+    report["job_id"] = job_id;
+    store.UpdateHostAssignmentStatus(original.id,
+                                     naim::HostAssignmentStatus::Claimed,
+                                     "worker fixture started");
+    store.UpdateHostAssignmentProgress(original.id,
+                                       json{{"report", report}}.dump());
+    store.UpdateHostAssignmentStatus(original.id, status,
+                                     "worker fixture acknowledged outcome");
+    job.status = report.value("status", std::string("completed"));
+    store.UpsertModelTrainingJob(job);
+    return original.id;
+  };
+  auto prepared_report = dataset;
+  prepared_report["status"] = "completed";
+  prepared_report["verified_node"] = "compute";
+  prepared_report["elapsed_seconds"] = 5;
+  prepared_report["gpu_count"] = 0;
+  finish(preparation_id, prepared_report, naim::HostAssignmentStatus::Applied);
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  const auto training_id = stage_job("train");
+  Check(!training_id.empty(), "ready training block was not dispatched");
+  const auto training = *store.LoadModelTrainingJob(training_id);
+  const auto cfg = json::parse(training.training_config_json);
+  Check(cfg.at("max_runtime_seconds").get<double>() <= 72.01,
+        "shared budget did not cap block time");
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  Check(store.LoadHostAssignments("compute", std::nullopt,
+                                  "training:" + training_id)
+                .size() == 1,
+        "pump duplicated the live assignment");
+  json retained = {{"status", "failed"},
+                   {"compute_status", "completed"},
+                   {"elapsed_seconds", 10},
+                   {"gpu_count", 1},
+                   {"artifact_path", "/compute/model/asr"},
+                   {"artifact_type", "asr"},
+                   {"storage_publication",
+                    {{"node_name", "store01"}, {"status", "failed"}}}};
+  const auto retained_id =
+      finish(training_id, retained, naim::HostAssignmentStatus::Failed);
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  auto retry =
+      call(Request("POST", "runs/" + managed_id + "/blocks/train/recover",
+                   {{"action", "retry_transfer"}}));
+  Check(retry.status_code == 200, "retained publication could not retry");
+  Check(store.LoadHostAssignment(retained_id)->status ==
+            naim::HostAssignmentStatus::Pending,
+        "publication retry did not use original assignment");
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  auto after_retry =
+      json::parse(store.LoadModelTrainingRun(managed_id)->payload_json);
+  Check(after_retry["budget"]["used_hours"].get<double>() > .0027 &&
+            after_retry["budget"]["reserved_hours"].get<double>() == 0,
+        "publication retry changed compute cost or reserved GPUs");
+  retained["status"] = "completed";
+  retained["storage_publication"]["status"] = "verified";
+  finish(training_id, retained, naim::HostAssignmentStatus::Applied);
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  auto completed_run =
+      json::parse(call(Request("GET", "runs/" + managed_id + "/snapshot")).body)
+          .at("run");
+  Check(completed_run.at("status") == "completed",
+        "managed full path did not complete");
+  Check(store.LoadHostAssignments("compute", std::nullopt,
+                                  "training:" + training_id)
+                .size() == 1,
+        "publication retry repeated compute");
+
   // Long progress reads return current work without replaying every old page.
   naim::controller::TrainingProgressStore progress(root / "progress.rocksdb");
   progress.Open();

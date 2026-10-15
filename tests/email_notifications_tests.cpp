@@ -125,6 +125,39 @@ int main(int argc, char **argv) {
       Expect(recoveries == 0,
              "recovery sent for a problem email that was rejected");
     }
+    {
+      sql("CREATE TABLE model_training_runs(id TEXT PRIMARY KEY,payload_json "
+          "TEXT NOT NULL)");
+      sql(R"(INSERT INTO model_training_runs VALUES('workflow-mail','{"notifications":{"enabled":true,"user_id":2,"events":["completed","failed"]}}'))");
+      naim::controller::EmailService service(path.string());
+      service.Configure(2, {{"enabled", true},
+                            {"severities", json::array({"error", "critical"})},
+                            {"recoveries", false}});
+      sql("INSERT INTO "
+          "event_log(category,event_type,severity,message,plane_name) "
+          "VALUES('training','completed','info','Training "
+          "finished','workflow-mail')");
+      int run_messages = 0;
+      auto deliver = [&](const auto &address, const auto &,
+                         const auto &payload) {
+        Expect(address == "two@example.com",
+               "training used a different recipient");
+        Expect(payload.at("type") == "training.completed",
+               "wrong training notification");
+        ++run_messages;
+      };
+      service.Pump(deliver);
+      service.Pump(deliver);
+      Expect(run_messages == 1,
+             "run completion was filtered or delivered twice");
+      sql(R"(UPDATE model_training_runs SET payload_json='{"notifications":{"enabled":false,"user_id":2,"events":["completed","failed"]}}')");
+      sql("INSERT INTO "
+          "event_log(category,event_type,severity,message,plane_name) "
+          "VALUES('training','failed','error','Training "
+          "failed','workflow-mail')");
+      service.Pump(deliver);
+      Expect(run_messages == 1, "disabled run subscription sent an error");
+    }
     sqlite3_close(db);
     {
       const auto invalid_config = path.string() + ".json";

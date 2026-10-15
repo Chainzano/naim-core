@@ -326,6 +326,11 @@ int training_service_tests() {
   stopped_job.phase = "stopped";
   stopped_job.error_message = "previous attempt error";
   store.UpsertModelTrainingJob(stopped_job);
+  Expect(service.HandleRequest(db_path.string(), artifacts_root.string(),
+      JsonRequest("POST", "/api/v1/training/jobs/" + job_id + "/resume", json::object()))->status_code == 409,
+      "metadata-only stop must not permit duplicate compute");
+  for (const auto& assignment : store.LoadHostAssignments(stopped_job.node_name, std::nullopt, "training:" + job_id))
+    if (assignment.assignment_type == "model-training-run") store.UpdateHostAssignmentStatus(assignment.id, naim::HostAssignmentStatus::Applied, "worker acknowledged stop");
   const auto resume_response = service.HandleRequest(
       db_path.string(),
       artifacts_root.string(),
@@ -459,6 +464,8 @@ int training_service_tests() {
   store.UpsertModelTrainingJob(reader_stage);
   Expect(invoke("POST", "jobs/reader-stage/resume").status_code == 409,
          "direct child resume cannot bypass the parent latch");
+  for (const auto& assignment : store.LoadHostAssignments("buildhost", std::nullopt, "training:reader-stage"))
+    if (assignment.assignment_type == "model-training-run") store.UpdateHostAssignmentStatus(assignment.id, naim::HostAssignmentStatus::Applied, "worker acknowledged stop");
   Expect(invoke("POST", "runs/full-cycle/resume").status_code == 200,
          "parent resume should queue only unfinished work");
   Expect(store.LoadModelTrainingJob("prepared-source")->status == "completed",

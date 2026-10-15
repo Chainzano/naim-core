@@ -139,7 +139,6 @@ Message Render(const std::string &product, const nlohmann::json &event) {
                                    {"node", "Node"},
                                    {"worker", "Worker"},
                                    {"run", "Training run"},
-                                   {"run_url", "Open run"},
                                    {"status", "Status"},
                                    {"code", "Error code"},
                                    {"duration", "Duration"},
@@ -154,6 +153,16 @@ Message Render(const std::string &product, const nlohmann::json &event) {
             "</td><td style=\"padding:10px 12px;border-bottom:1px solid "
             "#355578;color:#eef6ff;overflow-wrap:anywhere\">" +
             Escape(value) + "</td></tr>";
+  }
+  const auto run_url = event.value("run_url", std::string{});
+  if (std::regex_match(
+          run_url,
+          std::regex(
+              R"(https://[A-Za-z0-9.-]+(:[0-9]+)?/[A-Za-z0-9_./?=&%-]*)"))) {
+    result.text += "Open training run: " + run_url + "\n";
+    rows += "<tr><td colspan=\"2\" style=\"padding:16px 12px\"><a "
+            "style=\"color:#78beff\" href=\"" +
+            Escape(run_url) + "\">Open training run</a></td></tr>";
   }
   result.text += "\nService Notifications\nManage email notifications in your "
                  "Settings.\n";
