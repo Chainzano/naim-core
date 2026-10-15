@@ -110,7 +110,7 @@ test("recipient settings are visible in Settings and can queue a test", async ({
 
 test("active progress, recovery and complete results stay in the same workflow", async ({ page }, testInfo) => {
   const state = await fixture(page);
-  const make = (id, type) => ({ id, type, position: { x: 0, y: 0 }, settings: Object.fromEntries(catalogue.blocks.find((b) => b.type === type).fields.map((f) => [f.key, f.default])) });
+  const make = (id, type) => ({ id, type, position: { x: ({ model: 0, data: 0, inputs: 330, training: 660, evaluation: 990, save: 1320 })[id], y: id === "data" ? 280 : 0 }, settings: { ...Object.fromEntries(catalogue.blocks.find((b) => b.type === type).fields.map((f) => [f.key, f.default])), node_name: "buildhost", gpu_ids: ["0"] } });
   const graph = { nodes: [make("model", "model"), make("data", "dataset"), make("inputs", "verify"), make("training", "train"), make("evaluation", "evaluate"), make("save", "publish")], edges: [] };
   const job = { id: "workflow-training", method: "ctc_head", node_name: "buildhost", status: "running", phase: "training", training_config: { max_runtime_seconds: 3600 }, connection: { state: "connected" } };
   state.executionJobs.push(job);
