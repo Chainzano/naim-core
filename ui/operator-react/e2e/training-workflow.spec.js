@@ -7,7 +7,7 @@ const catalogue = JSON.parse(raw.slice(raw.indexOf("(") + 1, raw.lastIndexOf(")C
 const gallery = process.env.NAIM_TRAINING_GALLERY;
 
 async function fixture(page) {
-  const drafts = []; const deliveries = []; const errors = []; const node = { node_name: "buildhost", session_state: "connected", storage_root: "/compute", capabilities: { storage_root: "/compute" }, capacity_summary: { gpu_count: 1 } };
+  const drafts = []; const deliveries = []; const errors = []; const runs = []; const executionJobs = []; const recoveries = []; const node = { node_name: "buildhost", session_state: "connected", storage_root: "/compute", capabilities: { storage_root: "/compute" }, capacity_summary: { gpu_count: 1 } };
   const prepared = { id: "prepared-version", output_name: "Verified English speech · v1", method: "dataset_prepare", status: "completed", created_at: "2026-10-15 10:00:00", training_config: {}, result: { inspection: { valid: true }, dataset_artifact: { version: "english-v1", storage_node_name: "store01", manifest_sha256: "abc" } } };
   let email = { email: "operator@example.com", configured: true, enabled: true, transport_ready: true, event_types: ["*"], severities: ["error", "critical"], recoveries: true };
   page.on("pageerror", (error) => errors.push(error.message));
@@ -22,7 +22,16 @@ async function fixture(page) {
     if (path.endsWith("/model-library")) return reply({ items: [{ path: "/models/base", name: "Speech encoder", node_name: "buildhost" }], roots: [], nodes: [node] });
     if (path.endsWith("/training/presets")) return reply({ presets: [] });
     if (path.endsWith("/training/jobs")) return reply({ jobs: [prepared] });
-    if (path.endsWith("/training/runs")) return reply({ runs: [] });
+    if (path.endsWith("/training/runs")) return reply({ runs });
+    if (path.includes("/training/runs/") && path.endsWith("/snapshot")) return reply({ run: runs[0] });
+    if (path.includes("/training/runs/") && path.endsWith("/recover")) { recoveries.push(route.request().postDataJSON()); return reply({ run: runs[0] }); }
+    if (path.includes("/training/runs/")) return reply({ run: runs[0] });
+    if (path.includes("/training/jobs/")) {
+      const id = path.split("/training/jobs/")[1].split("/")[0]; const job = executionJobs.find((j) => j.id === id);
+      if (path.endsWith("/metrics")) return reply({ events: [{ sequence: 12000, payload: { step: 78000, loss: .5, elapsed_seconds: 900, ts: 1792051200 } }] });
+      if (path.endsWith("/logs") || path.endsWith("/events")) return reply({ events: [{ sequence: 12001, payload: { phase: "training", message: "Execution fixture progress", ts: 1792051200 } }] });
+      if (job) return reply({ job });
+    }
     if (path.endsWith("/training/blocks")) return reply(catalogue);
     if (path.endsWith("/training/drafts")) {
       if (method === "POST") { const draft = { ...route.request().postDataJSON(), id: `draft-${drafts.length + 1}`, revision: 1 }; drafts.unshift(draft); return reply({ draft }, 201); }
@@ -41,7 +50,7 @@ async function fixture(page) {
     return reply({ items: [], nodes: [], groups: [], skills: [], events: [] });
   });
   await page.addInitScript(axe.source);
-  return { drafts, errors };
+  return { drafts, errors, runs, executionJobs, recoveries };
 }
 async function screenshot(page, testInfo, name) {
   if (!gallery) return; await mkdir(gallery, { recursive: true }); await page.screenshot({ path: join(gallery, `${testInfo.project.name}-${name}.png`), fullPage: true });
@@ -96,4 +105,32 @@ test("recipient settings are visible in Settings and can queue a test", async ({
   await page.getByRole("button", { name: "Send test email", exact: true }).click();
   await expect(page.locator(".email-notifications").getByRole("status")).toContainText("Test queued");
   await screenshot(page, testInfo, "email-settings"); expect(errors).toEqual([]);
+});
+
+
+test("active progress, recovery and complete results stay in the same workflow", async ({ page }, testInfo) => {
+  const state = await fixture(page);
+  const make = (id, type) => ({ id, type, position: { x: 0, y: 0 }, settings: Object.fromEntries(catalogue.blocks.find((b) => b.type === type).fields.map((f) => [f.key, f.default])) });
+  const graph = { nodes: [make("model", "model"), make("data", "dataset"), make("inputs", "verify"), make("training", "train"), make("evaluation", "evaluate"), make("save", "publish")], edges: [] };
+  const job = { id: "workflow-training", method: "ctc_head", node_name: "buildhost", status: "running", phase: "training", training_config: { max_runtime_seconds: 3600 }, connection: { state: "connected" } };
+  state.executionJobs.push(job);
+  const run = { id: "workflow-fixture", output_name: "Managed speech experiment · execution fixture", kind: "run", graph, status: "running", created_at: "2026-10-15 10:00:00", completed_stages: 3, total_stages: 6, budget: { limit_hours: 2, used_hours: .25, reserved_hours: 1, remaining_hours: .75 }, notifications: { enabled: true }, stages: graph.nodes.map((n, i) => ({ key: n.id, label: catalogue.blocks.find((b) => b.type === n.type).label, job_ids: n.id === "training" ? [job.id] : [], job_id: n.id === "training" ? job.id : undefined, job: n.id === "training" ? job : undefined, status: i < 3 ? "completed" : i === 3 ? "running" : "pending" })) };
+  state.runs.push(run);
+  await page.goto("/?page=models&tab=training&run=workflow-fixture");
+  await expect(page.getByRole("heading", { name: "Current action", exact: true })).toBeVisible();
+  await expect(page.getByText("Worker connection: connected · Execution: running", { exact: true })).toBeVisible();
+  await screenshot(page, testInfo, "workflow-active");
+  job.status = "failed"; job.phase = "publishing"; job.result = { compute_status: "completed", storage_publication: { node_name: "store01", status: "failed" }, elapsed_seconds: 900, gpu_count: 1 };
+  run.status = "failed"; run.stages[3].status = "failed"; run.stages[3].error_message = "Compute finished. File publication needs retry.";
+  await expect(page.getByRole("button", { name: "Retry file transfer", exact: true })).toBeVisible({ timeout: 10000 });
+  await screenshot(page, testInfo, "workflow-recovery");
+  await page.getByRole("button", { name: "Retry file transfer", exact: true }).click(); expect(state.recoveries.at(-1)).toEqual({ action: "retry_transfer" });
+  job.status = "completed"; run.status = "completed"; run.completed_stages = 6;
+  run.stages.forEach((s) => { s.status = "completed"; });
+  run.stages[4].result = { node_name: "buildhost", split: "test", evaluation: { languages: { en: { wer: .12, cer: .05, latency_p50_seconds: .04 } } } };
+  run.stages[5].result = { library_run_id: run.id, library_name: "Selected speech model", model_path: "/models/selected/asr", storage_publication: { node_name: "store01", status: "verified" } };
+  await expect(page.getByRole("heading", { name: "Experiment results", exact: true })).toBeVisible({ timeout: 10000 });
+  await expect(page.getByRole("link", { name: "Open Model Library", exact: true })).toBeVisible();
+  await expect(page.getByRole("table")).toContainText("12.00%");
+  await screenshot(page, testInfo, "workflow-results"); expect(state.errors).toEqual([]);
 });

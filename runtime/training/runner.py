@@ -53,9 +53,12 @@ def trust_remote_code_enabled(config: dict) -> bool:
 
 
 def build_model_load_kwargs(job: dict, config: dict, quantization_config_factory=None) -> dict:
+    device_map = {"": int(os.environ["LOCAL_RANK"])} if "LOCAL_RANK" in os.environ else config.get("device_map", {"": 0})
+    if not isinstance(device_map, dict) or not device_map or any(not ((isinstance(value, int) and value >= 0) or (isinstance(value, str) and value.startswith("cuda"))) for value in device_map.values()):
+        raise ValueError("training device_map must use explicit CUDA devices; CPU offload is disabled")
     kwargs = {
         "trust_remote_code": trust_remote_code_enabled(config),
-        "device_map": {"": int(os.environ["LOCAL_RANK"])} if "LOCAL_RANK" in os.environ else config.get("device_map", {"": 0}),
+        "device_map": device_map,
     }
     if job.get("method") != "sft_qlora":
         return kwargs

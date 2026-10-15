@@ -13,7 +13,11 @@ def run_job(job, progress):
         raise ValueError("text evaluation requires CUDA; CPU fallback is disabled")
     config = job["training_config"]
     tokenizer = AutoTokenizer.from_pretrained(job["base_model_path"], trust_remote_code=False)
-    model = AutoModelForCausalLM.from_pretrained(job["base_model_path"], torch_dtype=torch.bfloat16, trust_remote_code=False).to("cuda")
+    arguments = {"torch_dtype": torch.bfloat16, "trust_remote_code": False, "device_map": {"": 0}}
+    if config.get("quantization") == "nf4":
+        from transformers import BitsAndBytesConfig
+        arguments["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True)
+    model = AutoModelForCausalLM.from_pretrained(job["base_model_path"], **arguments)
     if config.get("adapter_path"):
         from peft import PeftModel
         model = PeftModel.from_pretrained(model, config["adapter_path"])

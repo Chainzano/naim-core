@@ -405,6 +405,8 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     if (method == "sft_evaluate" && model.contains("base_model_path")) {
       job["base_model_path"] = model.at("base_model_path");
       config["adapter_path"] = model.at("model_path");
+      if (model.value("training_method", std::string{}) == "sft_qlora")
+        config["quantization"] = "nf4";
     }
     if (model.contains("node_name") && model["node_name"] != node)
       throw std::invalid_argument(
@@ -1046,6 +1048,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                     .string();
             stage["result"]["node_name"] = job.at("node_name");
             stage["result"]["base_model_path"] = job.at("base_model_path");
+            stage["result"]["training_method"] = job.at("method");
             stage["result"]["model_id"] = job.value("model_id", std::string{});
           }
           if (type == "cache") {

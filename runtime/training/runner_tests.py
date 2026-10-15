@@ -115,12 +115,19 @@ def test_preparation_cancellation_contract(runner) -> None:
 def test_model_load_kwargs_contract(runner) -> None:
     lora_kwargs = runner.build_model_load_kwargs(
         {"method": "sft_lora"},
-        {"device_map": "cpu"},
+        {"device_map": {"": 0}},
     )
     assert lora_kwargs["trust_remote_code"] is False
-    assert lora_kwargs["device_map"] == "cpu"
+    assert lora_kwargs["device_map"] == {"": 0}
     assert "load_in_4bit" not in lora_kwargs
     assert "quantization_config" not in lora_kwargs
+    for forbidden in ["cpu", "auto", {"": "cpu"}]:
+        try:
+            runner.build_model_load_kwargs({"method": "sft_lora"}, {"device_map": forbidden})
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("CPU offload must be rejected before loading a model")
 
     trusted_kwargs = runner.build_model_load_kwargs(
         {"method": "sft_lora"},
@@ -143,7 +150,7 @@ def test_model_load_kwargs_contract(runner) -> None:
         {},
         lambda **kwargs: {"bitsandbytes": kwargs},
     )
-    assert qlora_kwargs["device_map"] == "auto"
+    assert qlora_kwargs["device_map"] == {"": 0}
     assert qlora_kwargs["quantization_config"] == {"bitsandbytes": {"load_in_4bit": True}}
     assert "load_in_4bit" not in qlora_kwargs
 
