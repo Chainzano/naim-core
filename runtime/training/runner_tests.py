@@ -316,7 +316,22 @@ def test_budget_stops_before_model_load(runner):
             assert len(ledger.read_text().splitlines()) == 2
 
 
+def test_speech_trainer_framework_keywords():
+    import ast
+    import inspect
+    from transformers import Trainer
+    tree = ast.parse(Path(__file__).with_name("audio_ctc.py").read_text())
+    subclass = next(node for node in ast.walk(tree) if isinstance(node, ast.ClassDef) and node.name == "SpeechTrainer")
+    for method in (node for node in subclass.body if isinstance(node, ast.FunctionDef) and node.name.startswith("_")):
+        parent = getattr(Trainer, method.name)
+        keywords = {name for name, parameter in inspect.signature(parent).parameters.items()
+                    if name != "self" and parameter.kind in {parameter.POSITIONAL_OR_KEYWORD, parameter.KEYWORD_ONLY}}
+        accepted = {parameter.arg for parameter in [*method.args.args, *method.args.kwonlyargs]}
+        assert method.args.kwarg or keywords <= accepted, f"{method.name} rejects framework keywords: {keywords - accepted}"
+
+
 def main() -> int:
+    test_speech_trainer_framework_keywords()
     test_download_progress_contract()
     test_step_progress_without_loss_log()
     runner = load_runner()

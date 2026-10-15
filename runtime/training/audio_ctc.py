@@ -428,7 +428,8 @@ def train(job, progress=None):
                 return EpochWeightedSampler(mixture_weights(rows, config["dataset_sources"]), arguments.seed)
             return super()._get_train_sampler(train_dataset)
 
-        def _determine_best_metric(self, measured, trial):
+        def _determine_best_metric(self, metrics, trial):
+            measured = metrics
             metric = "eval_" + config.get("selection_metric", "wer").removeprefix("eval_")
             value = measured[metric]
             improved = value < selection.get("objective_best", float("inf")) - float(config.get("early_stopping_threshold", 0.001))
