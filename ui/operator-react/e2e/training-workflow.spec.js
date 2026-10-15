@@ -6,7 +6,7 @@ const raw = await readFile(new URL("../../../controller/src/training/training_wo
 const catalogue = JSON.parse(raw.slice(raw.indexOf("(") + 1, raw.lastIndexOf(")CATALOG")));
 const gallery = process.env.NAIM_TRAINING_GALLERY;
 
-async function fixture(page) {
+async function fixture(page, role = "admin") {
   const drafts = []; const deliveries = []; const errors = []; const runs = []; const executionJobs = []; const recoveries = []; const node = { node_name: "buildhost", session_state: "connected", storage_root: "/compute", capabilities: { storage_root: "/compute" }, capacity_summary: { gpu_count: 1 } };
   const prepared = { id: "prepared-version", output_name: "Verified English speech · v1", method: "dataset_prepare", status: "completed", created_at: "2026-10-15 10:00:00", training_config: {}, result: { inspection: { valid: true }, dataset_artifact: { version: "english-v1", storage_node_name: "store01", manifest_sha256: "abc" } } };
   let email = { email: "operator@example.com", configured: true, enabled: true, transport_ready: true, event_types: ["*"], severities: ["error", "critical"], recoveries: true };
@@ -15,7 +15,7 @@ async function fixture(page) {
     const url = new URL(route.request().url()); const path = url.pathname; const method = route.request().method();
     const reply = (data, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(data) });
     if (path.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: "" });
-    if (path.endsWith("/auth/state")) return reply({ authenticated: true, setup_required: false, user: { username: "operator", role: "admin" } });
+    if (path.endsWith("/auth/state")) return reply({ authenticated: true, setup_required: false, user: { username: "operator", role } });
     if (path.endsWith("/hostd/hosts")) return reply({ hosts: [node], items: [node] });
     if (path.endsWith("/host-observations")) return reply({ observations: [{ node_name: "buildhost", gpu_telemetry: { devices: [{ gpu_device: "0", name: "CUDA GPU", free_vram_mb: 95000 }] } }] });
     if (path.endsWith("/dashboard")) return reply({ plane: { total: 0 }, runtime: {}, rollout: {}, alerts: {} });
@@ -230,4 +230,14 @@ test("operator selects storage versions and continues a reader without entering 
   expect(drafts[0].gpu_budget_hours).toBe(24);
   await screenshot(page, testInfo, "continued-reader-settings");
   expect(errors).toEqual([]);
+});
+
+
+test("ordinary user can read history but cannot use Training mutation controls", async ({ page }) => {
+  await fixture(page, "user");
+  await page.goto("/?page=models&tab=training");
+  await expect(page.getByRole("button", { name: "New run", exact: true })).toBeDisabled();
+  await expect(page.getByText(/Training history is read-only/)).toBeVisible();
+  await page.getByRole("button", { name: "Job setup", exact: true }).click();
+  await expect(page.locator("fieldset.training-form").getByRole("combobox").first()).toBeDisabled();
 });
