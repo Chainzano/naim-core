@@ -27,10 +27,10 @@ class Cycle:
         temporary.chmod(0o600)
         temporary.replace(self.path)
 
-    def request(self, path, body=None):
+    def request(self, path, body=None, method=None):
         request = urllib.request.Request(self.config["controller_url"].rstrip("/") + "/api/v1/training/" + path,
             data=json.dumps(body).encode() if body is not None else None,
-            headers={"Authorization": "Bearer " + self.token, "Content-Type": "application/json"})
+            headers={"Authorization": "Bearer " + self.token, "Content-Type": "application/json"}, method=method)
         with urllib.request.urlopen(request, timeout=60) as response:
             return json.load(response)
 
@@ -47,9 +47,13 @@ class Cycle:
         self.state["cursors"][job_id] = cursor
         return latest
 
+    def check_control(self):
+        """Subclasses can pause the cycle through a durable run control."""
+
     def wait(self, name, job_id, allow_stopped=False):
         previous, reported = None, 0
         while True:
+            self.check_control()
             try:
                 job = self.request("jobs/" + job_id)["job"]
             except (urllib.error.URLError, TimeoutError):
@@ -73,6 +77,7 @@ class Cycle:
         return self.config.get("job_ids", {}).get(name, self.config["run_prefix"] + "-" + name)
 
     def create(self, name, payload):
+        self.check_control()
         identifier = self.job_id(name)
         payload["id"] = identifier
         try:

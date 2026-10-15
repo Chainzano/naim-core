@@ -32,7 +32,8 @@ bool ActiveTrainingStatus(const std::string& status) {
 
 std::optional<ModelTrainingRunRecord> OwningRun(ControllerStore& store, const std::string& job_id) {
   for (const auto& run : store.LoadModelTrainingRuns()) {
-    for (const auto& stage : json::parse(run.payload_json).at("stages")) {
+    const auto payload = json::parse(run.payload_json);
+    for (const auto& stage : payload.at("stages")) {
       if (stage.value("reused", false)) continue;
       for (const auto& id : stage.at("job_ids")) {
         if (id == job_id) return run;
@@ -1123,6 +1124,7 @@ std::optional<HttpResponse> TrainingService::HandleRuns(
       if (store.LoadModelTrainingRun(id) || store.LoadModelTrainingJob(id))
         return BuildJson(409, json{{"message", "run ID already exists"}});
       json stages = json::array();
+      std::string started_at = now;
       std::set<std::string> keys, jobs;
       for (const auto& source : body.at("stages")) {
         const auto key = ReadString(source, "key"), label = ReadString(source, "label");
@@ -1136,6 +1138,10 @@ std::optional<HttpResponse> TrainingService::HandleRuns(
             return BuildJson(422, json{{"message", "stage job IDs must be valid and distinct"}});
           if (!reused && OwningRun(store, item.get<std::string>()))
             return BuildJson(409, json{{"message", "a job can belong to only one run"}});
+          if (!reused) {
+            const auto job = store.LoadModelTrainingJob(item.get<std::string>());
+            if (job && !job->created_at.empty()) started_at = std::min(started_at, job->created_at);
+          }
           if (reused) {
             auto job = store.LoadModelTrainingJob(item.get<std::string>());
             if (job) ReconcileTrainingJob(store, *job);
@@ -1149,7 +1155,7 @@ std::optional<HttpResponse> TrainingService::HandleRuns(
             {"confirmation_required", source.value("confirmation_required", false)}, {"confirmed", false}});
       }
       json run{{"id", id}, {"output_name", ReadString(body, "output_name")}, {"control", "running"},
-               {"stages", stages}, {"created_at", now}, {"updated_at", now}, {"hidden", false}};
+               {"stages", stages}, {"created_at", started_at}, {"registered_at", now}, {"updated_at", now}, {"hidden", false}};
       ModelTrainingRunRecord record{id, run.dump()};
       store.UpsertModelTrainingRun(record);
       return BuildJson(201, json{{"run", BuildRunPayload(store, record)}});
@@ -1555,7 +1561,7 @@ HttpResponse TrainingService::CreateJob(
       if (parent.value("control", "running") != "running" || parent.value("hidden", false))
         return BuildJson(409, json{{"message", "resume the training run before submitting a stage"}});
     }
-    if (duplicate_store.LoadModelTrainingJob(job.id).has_value())
+    if (duplicate_store.LoadModelTrainingJob(job.id).has_value() || duplicate_store.LoadModelTrainingRun(job.id).has_value())
       return BuildJson(409, json{{"message", "training id already exists"}});
     if (!job.node_name.empty() && ReadString(body, "output_root").empty()) {
       return BuildJson(
