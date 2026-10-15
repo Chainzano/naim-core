@@ -97,6 +97,10 @@ class MixtureCycle(Cycle):
                        "logging_steps": 1, "periodic_validation_max_rows": 16, "selection_constraints": {},
                        "selection_baseline_constraints": [], "early_stopping_patience": 0}
         self.gate(compute("ctc_head", root + "/control-check", mixed_cache + "/prepared/train.jsonl", gate_config))
+        budget_check = self.submit("budget-check", compute("ctc_head", root + "/budget-check", mixed_cache + "/prepared/train.jsonl", {
+            **gate_config, "gpu_budget_hours": self.spent_hours() + .001, "gpu_budget_shutdown_seconds": 0}), True)
+        if budget_check["result"].get("stop_reason") != "gpu_budget":
+            raise RuntimeError("budget control did not stop the launch")
         reader = self.submit("reader", compute("ctc_head", root + "/reader", mixed_cache + "/prepared/train.jsonl", {
             **c["reader_config"], **reader_inputs, "max_runtime_seconds": int(c["reader_gpu_hours"] * 3600 / len(c["gpu_ids"]))}), True)
         if reader["result"].get("step", 0) <= 0:
@@ -108,7 +112,7 @@ class MixtureCycle(Cycle):
                     continue
                 check_cost = sum(result["elapsed_seconds"] * result["gpu_count"] / 3600 for result in self.state["gate"].values())
                 check_cost += sum(value["result"]["elapsed_seconds"] * value["result"]["gpu_count"] / 3600
-                                  for key, value in self.state["steps"].items() if key.startswith("test-") and value.get("result"))
+                                  for key, value in self.state["steps"].items() if (key.startswith("test-") or key == "budget-check") and value.get("result"))
                 test_name = "test-" + source["name"] + "-" + split
                 if check_cost >= c["evaluation_gpu_hours"] and self.state["steps"].get(test_name, {}).get("status") != "completed":
                     raise RuntimeError("buildhost evaluation allocation exhausted")

@@ -502,8 +502,14 @@ def train(job, progress=None):
                 shutil.copyfile(data_root / name, provenance / name)
         if (data_root / "licenses").is_dir():
             shutil.copytree(data_root / "licenses", artifact / "licenses", dirs_exist_ok=True)
+        from speech_dataset import digest
+        if selection:
+            atomic_json(provenance / "model-selection.json", {**selection,
+                "checkpoint": trainer.state.best_model_checkpoint or config.get("initial_reader_path")})
         atomic_json(provenance / "training.json", {"job_id": job["job_id"], "assignment_id": job.get("assignment_id"),
             "encoder_sha256": frozen_after, "base_model_revision": config.get("base_model_revision"),
+            "initial_reader_path": config.get("initial_reader_path"),
+            "initial_reader_sha256": digest(Path(config["initial_reader_path"]) / "reader.safetensors") if config.get("initial_reader_path") else None,
             "runtime_image": os.environ.get("NAIM_TRAINING_RUNTIME_IMAGE"),
             "dataset_version": config.get("dataset_version"), "training_rows": len(rows),
             "training_hours": sum(row["duration_seconds"] for row in rows) / 3600})

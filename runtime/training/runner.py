@@ -279,6 +279,9 @@ def main() -> int:
         if job.get("training_config", {}).get("dataset_artifact"):
             from speech_dataset import materialize
             materialize(job)
+        if not is_dry_run(job) and job.get("method") != "dataset_prepare" and progress.should_stop():
+            progress.report("stopped")
+            return 0
         if job.get("training_config", {}).get("inspection_only"):
             from inspection import inspect_job
             inspect_job(job, progress)

@@ -252,11 +252,28 @@ def test_real_sft_contract_if_enabled(runner) -> None:
         assert (output_root / "training-report.json").exists()
 
 
+def test_budget_stops_before_model_load(runner):
+    with tempfile.TemporaryDirectory(prefix="naim-budget-launch-") as temporary:
+        root = Path(temporary)
+        ledger = root / "gpu-budget.jsonl"
+        ledger.write_text(json.dumps({"job_id": "earlier", "assignment_id": 1, "gpu_seconds": 3600}) + "\n")
+        job = {"job_id": "budget-launch", "assignment_id": 2, "method": "ctc_head", "runner_profile": "hf-audio-ctc",
+               "base_model_path": "/missing/model", "dataset_source": "/missing/train.jsonl", "output_root": str(root / "run"),
+               "training_config": {"gpu_ids": ["0", "3"], "gpu_budget_path": str(ledger), "gpu_budget_hours": 1}}
+        write_json(root / "job.json", job)
+        with patch("sys.argv", ["runner", "--job-file", str(root / "job.json")]):
+            assert runner.main() == 0
+        report = json.loads((root / "run/training-report.json").read_text())
+        assert report["status"] == "stopped" and report["stop_reason"] == "gpu_budget"
+        assert len(ledger.read_text().splitlines()) == 2
+
+
 def main() -> int:
     runner = load_runner()
     test_dry_run_contract(runner)
     test_validation_contract(runner)
     test_preparation_cancellation_contract(runner)
+    test_budget_stops_before_model_load(runner)
     test_model_load_kwargs_contract(runner)
     test_dataset_format_contract(runner)
     test_chat_messages_format_contract(runner)
