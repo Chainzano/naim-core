@@ -321,12 +321,15 @@ int training_workflow_tests() {
     std::ofstream marker(skills_path);
     marker << "temporarily unavailable";
   }
-  auto catalogue = service.HandleRequest(
+  auto isolated_catalogue = service.HandleRequest(
       isolated_path, (root / "artifacts").string(), Request("GET", "blocks"));
-  Check(catalogue && catalogue->status_code == 200,
+  Check(isolated_catalogue && isolated_catalogue->status_code == 200,
         "training catalogue depended on the skills store");
   service.PumpWorkflows(isolated_path, (root / "artifacts").string());
-  Check(service.GetJob(isolated_path, "missing").status_code == 404,
+  const auto missing_job =
+      service.HandleRequest(isolated_path, (root / "artifacts").string(),
+                            Request("GET", "jobs/missing"));
+  Check(missing_job && missing_job->status_code == 404,
         "training progress depended on the skills store");
   std::filesystem::remove(skills_path);
   std::filesystem::rename(saved_skills, skills_path);
