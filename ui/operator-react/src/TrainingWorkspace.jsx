@@ -22,7 +22,7 @@ export function Chart({ data, title, metric }) {
   if (!points.length) return <div className="training-chart-empty">{title}: waiting for measurements</div>;
   return <section className="training-chart" aria-label={title}>
     <h4>{title}</h4>
-    <ResponsiveContainer width="100%" height={180}>
+    <ResponsiveContainer width="100%" height={180} debounce={16}>
       <LineChart data={points} margin={{ top: 8, right: 16, bottom: 0, left: 0 }}>
         <CartesianGrid stroke="var(--grid)" /><XAxis dataKey="step" stroke="var(--text-dim)" />
         <YAxis width={54} stroke="var(--text-dim)" /><Tooltip contentStyle={{ backgroundColor: "var(--bg-1)", borderColor: "var(--panel-border)", color: "var(--text)" }} labelStyle={{ color: "var(--text)" }} />

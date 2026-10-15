@@ -141,6 +141,10 @@ test("active progress, recovery and complete results stay in the same workflow",
   await expect(page.getByRole("link", { name: "Open Model Library", exact: true })).toBeVisible();
   await expect(page.getByRole("table")).toContainText("12.00%");
   await expect(page.getByText("Worker connection: connected · Execution: completed", { exact: true })).toBeVisible({ timeout: 10000 });
+  for (const width of [810, 768, 1024, 810]) {
+    await page.setViewportSize({ width, height: 1080 });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  }
   await screenshot(page, testInfo, "workflow-results"); expect(state.errors).toEqual([]);
 });
 
