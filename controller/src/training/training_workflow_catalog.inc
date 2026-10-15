@@ -259,6 +259,58 @@ R"CATALOG({
       ]
     },
     {
+      "type": "sample",
+      "version": 1,
+      "label": "Sample dataset",
+      "description": "Create a small version for a bounded training check.",
+      "inputs": [
+        {
+          "key": "dataset",
+          "type": "dataset",
+          "required": true
+        },
+        {
+          "key": "after",
+          "type": "report",
+          "required": false
+        }
+      ],
+      "output": "dataset",
+      "fields": [
+        {
+          "key": "node_name",
+          "label": "Execution node",
+          "type": "node",
+          "default": "",
+          "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "version",
+          "label": "Subset version",
+          "type": "string",
+          "default": "",
+          "help": "A name for the new subset. The original dataset stays at its saved version."
+        },
+        {
+          "key": "max_rows_per_split",
+          "label": "Records per split",
+          "type": "number",
+          "min": 1,
+          "default": 100,
+          "help": "Maximum number of records copied from each existing train, validation and test split. Use a small subset to check the training process."
+        },
+        {
+          "key": "max_minutes",
+          "label": "Maximum duration",
+          "type": "number",
+          "default": 60,
+          "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
+          "min": 0.01,
+          "max": 10080
+        }
+      ]
+    },
+    {
       "type": "mix",
       "version": 1,
       "label": "Mix datasets",

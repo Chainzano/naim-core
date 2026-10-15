@@ -299,14 +299,28 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     job["dataset_format"] = "speech_jsonl";
     job["base_model_path"] = job.at("output_root");
     job["dataset_source"] = job.at("output_root");
-  } else if (type == "prepare" || type == "prepare_text" || type == "mix") {
+  } else if (type == "prepare" || type == "prepare_text" || type == "mix" ||
+             type == "sample") {
     job["method"] = "dataset_prepare";
     job["runner_profile"] = "speech-data";
     job["dataset_format"] = "speech_jsonl";
     job["base_model_path"] = job["output_root"];
     job["dataset_source"] = job["output_root"];
     config["gpu_ids"] = Json::array();
-    if (type == "prepare_text") {
+    if (type == "sample") {
+      const auto source = ArtifactDataset(input.at("dataset"));
+      if (source.at("dataset_artifact").at("storage_node_name") != node)
+        throw std::invalid_argument(
+            "Sample data on its canonical storage node.");
+      config["dataset_recipe"] = {
+          {"type", "subset"},
+          {"version", s.at("version")},
+          {"max_rows_per_split", s.at("max_rows_per_split")},
+          {"sources", Json::array({{{"name", "source"},
+                                    {"dataset_root", source.at("dataset_path")},
+                                    {"dataset_artifact",
+                                     source.at("dataset_artifact")}}})}};
+    } else if (type == "prepare_text") {
       config["dataset_recipe"] = {{"type", "text"},
                                   {"version", s.at("version")},
                                   {"repo_id", s.at("repository")},

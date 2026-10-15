@@ -168,6 +168,10 @@ def prepare(job, progress):
     if (root / "dataset-version.json").exists():
         publish_archive(job, progress)
         return
+    if recipe.get("type") == "subset":
+        from dataset_subset import prepare as prepare_subset
+        prepare_subset(job, progress)
+        return
     if recipe.get("type") == "text":
         from text_dataset import prepare as prepare_text
         prepare_text(job, progress)

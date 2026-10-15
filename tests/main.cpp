@@ -177,6 +177,7 @@ int main(int argc, char** argv) {
         {"web_ui_service_tests", web_ui_service_tests},
         {"knowledge_vault_service_tests", knowledge_vault_service_tests},
         {"knowledge_store_tests", knowledge_store_tests},
+        {"model_library_service_tests", model_library_service_tests},
         {"training_service_tests", training_service_tests},
         {"training_workflow_tests", training_workflow_tests},
         {"assignment_repository_tests", assignment_repository_tests},
