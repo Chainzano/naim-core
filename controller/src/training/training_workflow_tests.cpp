@@ -314,9 +314,9 @@ int training_workflow_tests() {
   const auto isolated_path = (root / "isolated.sqlite").string();
   naim::ControllerStore isolated(isolated_path);
   isolated.Initialize();
-  const fs::path skills_path = isolated_path + ".skills.rocksdb";
-  const fs::path saved_skills = isolated_path + ".skills-paused";
-  fs::rename(skills_path, saved_skills);
+  const std::filesystem::path skills_path = isolated_path + ".skills.rocksdb";
+  const std::filesystem::path saved_skills = isolated_path + ".skills-paused";
+  std::filesystem::rename(skills_path, saved_skills);
   {
     std::ofstream marker(skills_path);
     marker << "temporarily unavailable";
@@ -328,8 +328,8 @@ int training_workflow_tests() {
   service.PumpWorkflows(isolated_path, (root / "artifacts").string());
   Check(service.GetJob(isolated_path, "missing").status_code == 404,
         "training progress depended on the skills store");
-  fs::remove(skills_path);
-  fs::rename(saved_skills, skills_path);
+  std::filesystem::remove(skills_path);
+  std::filesystem::rename(saved_skills, skills_path);
 
   // Long progress reads return current work without replaying every old page.
   naim::controller::TrainingProgressStore progress(root / "progress.rocksdb");
