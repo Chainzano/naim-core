@@ -82,7 +82,8 @@ def prepare_mixture(job, progress):
     atomic_json(root / "sources.json", {"sources": source_info, "sampling_unit": "example", "recipe": recipe.get("training", {})})
     atomic_json(root / "words.json", words)
     files = [{"path": str(path.relative_to(root)), "size_bytes": path.stat().st_size, "sha256": digest(path)}
-             for path in sorted(root.glob("*.json*")) if path.name != "dataset-version.json"]
+             for path in sorted(root.glob("*.json*")) if path.name in
+             {"words.json", "sources.json", "quality.json", *(split + ".jsonl" for split in splits)}]
     atomic_json(root / "dataset-version.json", {"format": "naim-speech-mixture-v1", "storage_node_name": job["node_name"],
                 "version": recipe["version"], "sources": source_info, "files": files, "quality": quality})
     publish_archive(job, progress)

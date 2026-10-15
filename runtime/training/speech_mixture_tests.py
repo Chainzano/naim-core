@@ -1,13 +1,14 @@
 """Small data checks; no model download, training or inference."""
 import json
 import tempfile
+import tarfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from progress import atomic_json
+from progress import Progress, atomic_json
 from speech_dataset import digest
-from speech_mixture import protect_training, verify_source
+from speech_mixture import prepare_mixture, protect_training, verify_source
 
 
 class SplitTests(unittest.TestCase):
@@ -36,6 +37,39 @@ class SplitTests(unittest.TestCase):
             (root / "data").write_text("b")
             with self.assertRaisesRegex(ValueError, "checksum"):
                 verify_source(source)
+
+    def test_mixture_archive_excludes_audio_and_mutable_runtime_files(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sources = []
+            for name in ["alpha", "beta"]:
+                source = root / name; source.mkdir()
+                atomic_json(source / "words.json", ["<unk>", "alpha", "beta", "train", "validation", "test"])
+                for split in ["train", "validation", "test"]:
+                    (source / (split + ".wav")).write_bytes(b"audio")
+                    row = {"source": name, "source_id": name + split, "text": name + " " + split,
+                           "speaker_id": name + split, "pcm_sha256": name + split, "language": "en",
+                           "audio_path": split + ".wav", "duration_seconds": 1}
+                    (source / (split + ".jsonl")).write_text(json.dumps(row) + "\n")
+                files = [{"path": path.name, "size_bytes": path.stat().st_size, "sha256": digest(path)} for path in source.iterdir()]
+                atomic_json(source / "dataset-version.json", {"version": name, "quality": {"valid": True}, "files": files})
+                sources.append({"name": name, "dataset_root": str(source), "sampling_weight": 1, "vocabulary": name == "alpha",
+                    "dataset_artifact": {"version": name, "manifest_sha256": digest(source / "dataset-version.json")}})
+            output = root / "mixture"; output.mkdir()
+            (output / "training-job-9.json").write_text("runtime metadata")
+            (output / "logs.jsonl").write_text("runtime logs")
+            job = {"job_id": "mixture", "node_name": "storage", "output_root": str(output),
+                   "training_config": {"dataset_recipe": {"version": "mix", "sources": sources}}}
+            prepare_mixture(job, Progress(job))
+            manifest = json.loads((output / "dataset-version.json").read_text())
+            with tarfile.open(output / "package/dataset.tar") as archive:
+                self.assertEqual(set(archive.getnames()), {"dataset-version.json", "train.jsonl", "validation.jsonl", "test.jsonl",
+                    "words.json", "quality.json", "sources.json"})
+                for item in manifest["files"]:
+                    import hashlib
+                    self.assertEqual(hashlib.sha256(archive.extractfile(item["path"]).read()).hexdigest(), item["sha256"])
+            self.assertEqual(len(manifest["sources"]), 2)
+            self.assertFalse((output / "audio").exists())
 
 
 class SamplingTests(unittest.TestCase):
