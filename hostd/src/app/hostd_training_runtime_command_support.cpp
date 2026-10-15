@@ -159,7 +159,7 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
     if (!path.empty()) command += MountParent(command_support, path, !config.value("input_preparation", false), mounted);
   }
   for (const auto& path : config.value("feature_cache_paths", nlohmann::json::array())) {
-    command += MountParent(command_support, path.get<std::string>(), true, mounted);
+    command += MountParent(command_support, path.get<std::string>(), !config.value("input_preparation", false), mounted);
   }
   const auto sources = preparation
       ? config.value("dataset_recipe", nlohmann::json::object()).value("sources", nlohmann::json::array())

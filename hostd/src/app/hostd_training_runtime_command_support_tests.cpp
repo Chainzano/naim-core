@@ -145,6 +145,15 @@ int hostd_training_runtime_command_support_tests() {
       command_support, distributed, output_root / "job.json", image);
   Expect(Contains(caches_command, dataset_dir.string() + ":" + dataset_dir.string() + ":ro"),
          "multiple feature caches must be mounted read-only");
+  auto verification = preparation;
+  verification["training_config"]["input_preparation"] = true;
+  verification["training_config"]["feature_cache_paths"] = json::array({model_dir.string()});
+  const auto verification_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, verification, output_root / "job.json", image);
+  Expect(Contains(verification_command, model_dir.string() + ":" + model_dir.string() + ":rw"),
+         "CPU verification needs to save checksum receipts beside feature caches");
+  Expect(!Contains(verification_command, "--gpus"), "feature verification must not allocate a GPU");
+
   try {
     naim::hostd::HostdTrainingRuntimeCommandSupport::ValidatePayload(
         json{{"job_id", "missing-model"}});
