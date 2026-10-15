@@ -13,6 +13,30 @@ using sqlite_store_support::ToColumnText;
 
 ModelTrainingRepository::ModelTrainingRepository(sqlite3* db) : db_(db) {}
 
+void ModelTrainingRepository::UpsertModelTrainingRun(const ModelTrainingRunRecord& run) {
+  Statement statement(db_, "INSERT INTO model_training_runs(id, payload_json) VALUES(?1, ?2) "
+                           "ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json;");
+  statement.BindText(1, run.id);
+  statement.BindText(2, run.payload_json);
+  statement.StepDone();
+}
+
+std::optional<ModelTrainingRunRecord> ModelTrainingRepository::LoadModelTrainingRun(const std::string& id) const {
+  Statement statement(db_, "SELECT id, payload_json FROM model_training_runs WHERE id = ?1;");
+  statement.BindText(1, id);
+  if (!statement.StepRow()) return std::nullopt;
+  return ModelTrainingRunRecord{ToColumnText(statement.raw(), 0), ToColumnText(statement.raw(), 1)};
+}
+
+std::vector<ModelTrainingRunRecord> ModelTrainingRepository::LoadModelTrainingRuns() const {
+  Statement statement(db_, "SELECT id, payload_json FROM model_training_runs ORDER BY id DESC;");
+  std::vector<ModelTrainingRunRecord> runs;
+  while (statement.StepRow()) {
+    runs.push_back({ToColumnText(statement.raw(), 0), ToColumnText(statement.raw(), 1)});
+  }
+  return runs;
+}
+
 void ModelTrainingRepository::UpsertModelTrainingJob(const ModelTrainingJobRecord& job) {
   Statement statement(
       db_,

@@ -30,6 +30,8 @@ class TrainingService final {
       const nlohmann::json& payload,
       const std::map<std::string, std::string>& headers = {}) const;
   nlohmann::json BuildJobPayload(const naim::ModelTrainingJobRecord& job) const;
+  nlohmann::json BuildRunPayload(ControllerStore& store, const ModelTrainingRunRecord& run) const;
+  std::optional<HttpResponse> HandleRuns(const std::string& db_path, const HttpRequest& request) const;
   HttpResponse ListPresets() const;
   HttpResponse PreflightJob(
       const std::string& artifacts_root,

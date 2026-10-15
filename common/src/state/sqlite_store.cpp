@@ -379,6 +379,11 @@ CREATE TABLE IF NOT EXISTS model_library_download_jobs (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS model_training_runs (
+    id TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS model_training_jobs (
     id TEXT PRIMARY KEY,
     status TEXT NOT NULL DEFAULT 'queued',
@@ -1539,6 +1544,18 @@ ControllerStore::LoadModelLibraryDownloadJobs(
     const std::optional<std::string> &status) const {
   return ModelLibraryRepository(AsSqlite(db_))
       .LoadModelLibraryDownloadJobs(status);
+}
+
+void ControllerStore::UpsertModelTrainingRun(const ModelTrainingRunRecord& run) {
+  ModelTrainingRepository(AsSqlite(db_)).UpsertModelTrainingRun(run);
+}
+
+std::optional<ModelTrainingRunRecord> ControllerStore::LoadModelTrainingRun(const std::string& id) const {
+  return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingRun(id);
+}
+
+std::vector<ModelTrainingRunRecord> ControllerStore::LoadModelTrainingRuns() const {
+  return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingRuns();
 }
 
 void ControllerStore::UpsertModelTrainingJob(

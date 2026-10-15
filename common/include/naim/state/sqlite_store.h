@@ -404,6 +404,11 @@ struct ModelLibraryDownloadJobRecord {
   std::string updated_at;
 };
 
+struct ModelTrainingRunRecord {
+  std::string id;
+  std::string payload_json;
+};
+
 struct ModelTrainingJobRecord {
   std::string id;
   std::string status = "queued";
@@ -685,6 +690,9 @@ public:
   LoadModelLibraryDownloadJob(const std::string &job_id) const;
   std::vector<ModelLibraryDownloadJobRecord> LoadModelLibraryDownloadJobs(
       const std::optional<std::string> &status = std::nullopt) const;
+  void UpsertModelTrainingRun(const ModelTrainingRunRecord& run);
+  std::optional<ModelTrainingRunRecord> LoadModelTrainingRun(const std::string& id) const;
+  std::vector<ModelTrainingRunRecord> LoadModelTrainingRuns() const;
   void UpsertModelTrainingJob(const ModelTrainingJobRecord &job);
   std::optional<ModelTrainingJobRecord>
   LoadModelTrainingJob(const std::string &job_id) const;

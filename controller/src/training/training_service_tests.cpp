@@ -368,6 +368,70 @@ int training_service_tests() {
   Expect(delete_response.has_value() && delete_response->status_code == 200,
          "training delete should remove metadata");
 
+  // A prepared dataset is a stage, not a completed end-to-end experiment.
+  const auto invoke = [&](const std::string& method, const std::string& path, const json& body = json::object()) {
+    return service.HandleRequest(db_path.string(), artifacts_root.string(), JsonRequest(method, "/api/v1/training/" + path, body)).value();
+  };
+  naim::ModelTrainingJobRecord prepared;
+  prepared.id = "prepared-source"; prepared.status = prepared.phase = "completed";
+  prepared.created_at = prepared.updated_at = "2026-10-15 10:00:00";
+  store.UpsertModelTrainingJob(prepared);
+  const auto plan = json{{"id", "full-cycle"}, {"output_name", "Full speech cycle"}, {"stages", json::array({
+      json{{"key", "data"}, {"label", "Prepare data"}, {"job_ids", {prepared.id}}},
+      json{{"key", "reader"}, {"label", "Train reader"}, {"job_ids", {"reader-stage"}}, {"confirmation_required", true}},
+      json{{"key", "validation"}, {"label", "Device validation"}, {"manual", true}}})}};
+  auto response = invoke("POST", "runs", plan);
+  Expect(response.status_code == 201, "run creation should succeed");
+  auto run = Body(response).at("run");
+  Expect(run.at("status") == "queued" && run.at("completed_stages") == 1 && run.at("total_stages") == 3,
+         "completed data must not complete the planned cycle");
+  Expect(invoke("POST", "runs", plan).status_code == 409, "run creation must not replace an existing plan");
+  auto duplicate_plan = plan; duplicate_plan["id"] = "duplicate-owner";
+  Expect(invoke("POST", "runs", duplicate_plan).status_code == 409, "job ownership must be unique");
+  auto malformed = plan; malformed["id"] = "bad-plan"; malformed["stages"][1]["key"] = "data";
+  Expect(invoke("POST", "runs", malformed).status_code == 422, "stage keys must be unique");
+  auto history = Body(invoke("GET", "runs")).at("runs");
+  Expect(history.size() == 1 && history[0].at("id") == "full-cycle", "history must contain one parent, without member duplicates");
+  Expect(Body(invoke("GET", "jobs")).at("jobs").size() == 1, "source catalogues must retain stage jobs");
+  Expect(invoke("DELETE", "jobs/prepared-source").status_code == 409, "member metadata cannot be deleted independently");
+  Expect(invoke("POST", "runs/full-cycle/stop").status_code == 200, "run can stop between stages");
+  auto child = json{{"id", "reader-stage"}, {"method", "ctc_head"}, {"runner_profile", "hf-audio-ctc"},
+      {"dataset_format", "speech_jsonl"}, {"base_model_path", model_root.string()}, {"dataset_source", dataset_path.string()},
+      {"node_name", "buildhost"}, {"output_root", "/storage/reader-stage"}, {"training_config", {{"gpu_ids", {0, 3}}}}};
+  Expect(invoke("POST", "jobs", child).status_code == 409, "stopped parent must block future job submission");
+  // New service/store instances read the persisted stop latch.
+  naim::controller::TrainingService restarted(request_support);
+  auto durable = restarted.HandleRequest(db_path.string(), artifacts_root.string(), GetRequest("/api/v1/training/runs/full-cycle"));
+  Expect(Body(*durable).at("run").at("status") == "stopped", "run control must survive a controller restart");
+  Expect(invoke("POST", "runs/full-cycle/resume").status_code == 200, "parent can resume before the next stage exists");
+  Expect(invoke("POST", "jobs", child).status_code == 202, "resumed parent allows its planned stage");
+  Expect(Body(invoke("GET", "runs/full-cycle")).at("run").at("status") == "running", "active stage drives overall status");
+  Expect(invoke("PATCH", "runs/full-cycle/stages/reader", {{"status", "completed"}}).status_code == 409,
+         "a running stage cannot be confirmed");
+  Expect(invoke("POST", "runs/full-cycle/stop").status_code == 200, "stop must reach the active stage");
+  Expect(store.LoadModelTrainingJob("reader-stage")->status == "stopping", "parent stop must stop its owned child");
+  auto reader_stage = store.LoadModelTrainingJob("reader-stage").value();
+  reader_stage.status = reader_stage.phase = "stopped";
+  store.UpsertModelTrainingJob(reader_stage);
+  Expect(invoke("POST", "jobs/reader-stage/resume").status_code == 409, "direct child resume cannot bypass the parent latch");
+  Expect(invoke("POST", "runs/full-cycle/resume").status_code == 200, "parent resume should queue only unfinished work");
+  Expect(store.LoadModelTrainingJob("prepared-source")->status == "completed", "resume must retain completed data");
+  reader_stage = store.LoadModelTrainingJob("reader-stage").value(); reader_stage.status = reader_stage.phase = "stopped";
+  store.UpsertModelTrainingJob(reader_stage);
+  Expect(invoke("PATCH", "runs/full-cycle/stages/reader", {{"status", "completed"}}).status_code == 200,
+         "coordinator may accept a bounded training stop after checks");
+  run = Body(invoke("GET", "runs/full-cycle")).at("run");
+  Expect(run.at("status") == "queued" && run.at("completed_stages") == 2, "device checks keep the cycle open");
+  Expect(invoke("POST", "runs/full-cycle/fail", {{"message", "Device validation failed"}}).status_code == 200, "coordinator failure must be recorded");
+  Expect(Body(invoke("GET", "runs/full-cycle")).at("run").at("status") == "failed", "coordinator errors must not look queued");
+  Expect(invoke("POST", "runs/full-cycle/resume").status_code == 200, "coordinator failure can resume");
+  Expect(invoke("PATCH", "runs/full-cycle/stages/validation", {{"status", "completed"}, {"result", {{"passed", true}}}}).status_code == 200,
+         "manual validation can record its result");
+  Expect(Body(invoke("GET", "runs/full-cycle")).at("run").at("status") == "completed", "only all completed stages complete the cycle");
+  Expect(invoke("POST", "runs/full-cycle/hide").status_code == 200, "completed parent can be hidden");
+  Expect(Body(invoke("GET", "runs")).at("runs").empty(), "hidden parents must not expose orphan child entries");
+  Expect(store.LoadModelTrainingJob("prepared-source").has_value(), "hiding must retain all artifacts and execution records");
+
   fs::remove_all(root);
   std::cout << "ok: training-service\n";
   return 0;
