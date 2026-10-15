@@ -126,7 +126,7 @@ function MixtureSummary({ job, metrics = [], events = [], onSourceChange }) {
   </section>;
 }
 
-export default function TrainingWorkspace({ jobs, presets, nodes, models, observations, fetchJson, path, refreshJobs }) {
+export default function TrainingWorkspace({ canManage = true, jobs, presets, nodes, models, observations, fetchJson, path, refreshJobs }) {
   const [stage, setStage] = useState(0);
   const [view, setView] = useState("history");
   const [busy, setBusy] = useState(false);
@@ -444,8 +444,9 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
         aria-pressed={view === "history"} onClick={() => setView("history")}>History</button>
       <button type="button" className={`ghost-button ${view === "setup" ? "is-current" : ""}`}
         aria-pressed={view === "setup"} onClick={() => setView("setup")}>Job setup</button>
-      <button type="button" className={`ghost-button ${view === "workflow" ? "is-current" : ""}`} aria-pressed={view === "workflow"} onClick={() => setView("workflow")}>New run</button>
+      <button type="button" className={`ghost-button ${view === "workflow" ? "is-current" : ""}`} aria-pressed={view === "workflow"} disabled={!canManage} title={!canManage ? "An administrator must grant the training_operator role to start training." : undefined} onClick={() => setView("workflow")}>New run</button>
     </nav>
+    {!canManage && <p className="list-detail">Training history is read-only. An administrator must grant the training_operator role to start or change training.</p>}
     {view === "workflow" && <React.Suspense fallback={<p role="status">Loading workflow editor…</p>}><TrainingWorkflow fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} onStarted={(id) => { openRun(id, "run"); refreshAll(); }} /></React.Suspense>}
     <section className="subpanel training-create" hidden={view !== "setup"}>
       <div className="subpanel-header"><div><div className="section-label">Train and evaluate</div>
