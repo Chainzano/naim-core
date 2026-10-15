@@ -28,3 +28,6 @@
 .wf-dialog{border:0;padding:0;background:transparent;max-width:none;max-height:none;width:100vw;height:100vh;inset:0;margin:0}.wf-dialog::backdrop{background:#0009}.wf-expanded .wf-help-popup{z-index:50}
 
 .wf-help-popup{inset-inline-end:auto;max-height:calc(100dvh - 32px);overflow:auto}
+
+.wf-node-running{border-color:var(--blue)}
+@media(prefers-reduced-motion:reduce){.wf-workspace .react-flow__edge.animated path{animation:none}}

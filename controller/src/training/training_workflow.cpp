@@ -882,6 +882,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                            {{"probe_assignment_id", probe_id},
                             {"message", "Waiting for worker confirmation."}});
         }
+        if (it->value("manual_status", std::string{}) == "completed")
+          throw Conflict("Completed work cannot be restarted by recovery. "
+                         "Create a new draft.");
         if (detail.at("status") == "completed")
           throw Conflict("Completed work cannot be restarted by recovery. "
                          "Create a new draft.");
