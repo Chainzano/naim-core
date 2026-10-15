@@ -69,6 +69,31 @@ class SamplingTests(unittest.TestCase):
         self.assertFalse(eligible({"eval_clean": .051}, {"eval_clean": .05}))
         self.assertFalse(eligible({}, {"eval_clean": .05}))
 
+    def test_empty_official_audio_remains_in_scoring(self):
+        import numpy as np
+        import soundfile as sf
+        from benchmark_asr import measure
+        from audio_ctc import load_manifest
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sf.write(root / "empty.wav", np.zeros(0, dtype=np.float32), 16000, subtype="FLOAT")
+            sf.write(root / "speech.wav", np.ones(1600, dtype=np.float32) * .1, 16000, subtype="FLOAT")
+            rows = [{"audio_path": name, "text": "hello", "language": "en"} for name in ["empty.wav", "speech.wav"]]
+            (root / "test.jsonl").write_text("\n".join(json.dumps(row) for row in rows))
+            with self.assertRaisesRegex(ValueError, "empty"):
+                load_manifest(root / "test.jsonl")
+            loaded = load_manifest(root / "test.jsonl", allow_empty_audio=True)
+            calls = []
+            def transcribe(audio, language):
+                calls.append(len(audio))
+                return {"text": "hello" if np.any(audio) else ""}
+            result = measure(loaded, transcribe)
+            self.assertTrue(result["complete"])
+            self.assertEqual(result["invalid_source_audio"], 1)
+            self.assertEqual(result["languages"]["en"]["clips"], 2)
+            self.assertEqual(result["languages"]["en"]["wer"], .5)
+            self.assertEqual(calls, [1600, 32000])
+
     def test_multiple_caches_require_same_encoder_and_dictionary(self):
         import torch
         from safetensors.torch import save_file

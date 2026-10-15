@@ -20,10 +20,10 @@ def measure(rows, transcribe, progress=None):
             break
         audio = read_audio(row["audio_path"])
         started = time.perf_counter()
-        result = transcribe(audio, row["language"] if row["language"] in {"en", "ru"} else "auto")
+        result = transcribe(audio, row["language"] if row["language"] in {"en", "ru"} else "auto") if len(audio) else {"text": ""}
         records.append({"audio_path": row["audio_path"], "language": row["language"],
                         "reference": row["text"], "hypothesis": normalize(result.get("text", result.get("transcript", ""))),
-                        "subset": row.get("subset", "unspecified"),
+                        "subset": row.get("subset", "unspecified"), "source_audio_valid": bool(len(audio)),
                         "audio_seconds": len(audio) / 16000, "elapsed_seconds": time.perf_counter() - started})
     groups = defaultdict(list)
     for row in records:
@@ -34,7 +34,7 @@ def measure(rows, transcribe, progress=None):
         elapsed, duration = sum(r["elapsed_seconds"] for r in group), sum(r["audio_seconds"] for r in group)
         summaries[language] = {"clips": len(group), "wer": jiwer.wer(refs, hyps), "cer": jiwer.cer(refs, hyps),
                                "audio_seconds": duration, "elapsed_seconds": elapsed,
-                               "real_time_factor": elapsed / duration,
+                               "real_time_factor": elapsed / duration if duration else None,
                                "latency_p50_seconds": float(np.median([r["elapsed_seconds"] for r in group])),
                                "latency_p95_seconds": float(np.percentile([r["elapsed_seconds"] for r in group], 95))}
     silent = transcribe(np.zeros(32000, dtype=np.float32), "auto")
@@ -43,16 +43,18 @@ def measure(rows, transcribe, progress=None):
         selected = [row for row in records if row["subset"] == subset]
         subsets[subset] = {"clips": len(selected), "wer": jiwer.wer([row["reference"] for row in selected], [row["hypothesis"] for row in selected]),
                            "cer": jiwer.cer([row["reference"] for row in selected], [row["hypothesis"] for row in selected])}
-    return {"languages": summaries, "subsets": subsets, "complete": len(records) == len(rows),
+    return {"invalid_source_audio": sum(not row["source_audio_valid"] for row in records),
+            "empty_audio_scoring": "empty hypothesis, reference retained", "languages": summaries, "subsets": subsets, "complete": len(records) == len(rows),
             "silence_text": silent.get("text", silent.get("transcript", "")), "records": records}
 
 
 def run_job(job, progress):
     import torch
     from asr_server import SpeechEngine
-    rows = load_manifest(job["dataset_source"], job["training_config"].get("dataset_root"))
+    rows = load_manifest(job["dataset_source"], job["training_config"].get("dataset_root"), allow_empty_audio=True)
     engine = SpeechEngine(job["base_model_path"], "cuda")
-    engine.transcribe(read_audio(rows[0]["audio_path"]), rows[0]["language"])
+    warmup = next(row for row in rows if row["duration_seconds"] > 0)
+    engine.transcribe(read_audio(warmup["audio_path"]), warmup["language"])
     torch.cuda.reset_peak_memory_stats()
     result = measure(rows, engine.transcribe, progress)
     result["peak_allocated_mib"] = torch.cuda.max_memory_allocated() / 2 ** 20
@@ -73,14 +75,15 @@ def main():
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--output", required=True)
     args = parser.parse_args()
-    rows = load_manifest(args.manifest, args.dataset_root)
+    rows = load_manifest(args.manifest, args.dataset_root, allow_empty_audio=True)
     started = time.perf_counter()
+    warmup = next(row for row in rows if row["duration_seconds"] > 0)
     if args.package:
         import torch
         from asr_server import SpeechEngine
         engine = SpeechEngine(args.package, args.device)
         # Warm the encoder with actual speech; silence bypasses model execution.
-        engine.transcribe(read_audio(rows[0]["audio_path"]), rows[0]["language"])
+        engine.transcribe(read_audio(warmup["audio_path"]), warmup["language"])
         if engine.device.type == "cuda":
             torch.cuda.reset_peak_memory_stats(engine.device)
         transcribe = engine.transcribe
@@ -91,7 +94,7 @@ def main():
                 data=body, headers={"Content-Type": "audio/pcm", "X-Maglev-Pcm-Encoding": "s16le"})
             with urllib.request.urlopen(request, timeout=120) as response:
                 return json.load(response)
-        transcribe(read_audio(rows[0]["audio_path"]), rows[0]["language"])
+        transcribe(read_audio(warmup["audio_path"]), warmup["language"])
     load_seconds = time.perf_counter() - started
     result = measure(rows, transcribe)
     result.update(source=args.package or args.endpoint, device=args.device if args.package else "remote",

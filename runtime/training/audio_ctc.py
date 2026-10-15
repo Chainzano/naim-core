@@ -17,7 +17,7 @@ from progress import Progress, atomic_json, trainer_callback, frozen_parameter_h
 from speech_text import normalize
 
 
-def load_manifest(path, dataset_root=None, dataset_sources=None):
+def load_manifest(path, dataset_root=None, dataset_sources=None, allow_empty_audio=False):
     import soundfile as sf
     path = Path(path).resolve()
     root = Path(dataset_root or path.parent).resolve()
@@ -40,7 +40,7 @@ def load_manifest(path, dataset_root=None, dataset_sources=None):
             raise ValueError(f"audio path leaves dataset root at line {number}")
         info = sf.info(audio)
         text = normalize(row["text"])
-        if not text or info.frames == 0 or info.samplerate <= 0:
+        if not text or (info.frames == 0 and not allow_empty_audio) or info.samplerate <= 0:
             raise ValueError(f"empty audio or transcript at line {number}")
         identity = str(audio)
         if identity in seen:
