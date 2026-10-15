@@ -53,7 +53,7 @@ async function fixture(page) {
   return { drafts, errors, runs, executionJobs, recoveries };
 }
 async function screenshot(page, testInfo, name) {
-  if (!gallery) return; await mkdir(gallery, { recursive: true }); await page.screenshot({ path: join(gallery, `${testInfo.project.name}-${name}.png`), fullPage: true });
+  if (!gallery) return; await mkdir(gallery, { recursive: true }); await page.screenshot({ path: join(gallery, `${testInfo.project.name}-${name}.png`), fullPage: !(await page.locator(".wf-dialog").count()) });
 }
 
 test("workflow drafts, graph, touch editing and field explanations", async ({ page }, testInfo) => {
