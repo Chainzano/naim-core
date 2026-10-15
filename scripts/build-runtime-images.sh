@@ -597,8 +597,9 @@ build_web_ui_image() {
     run
     --rm
     -v "${repo_root}/ui/operator-react:/src:ro"
+    -v "${repo_root}/runtime/training/recipes:/tmp/work/runtime/training/recipes:ro"
     -v "${temp_root}/dist:/out"
-    -w /tmp/work
+    -w /tmp/work/ui/operator-react
     node:20-bookworm-slim
     bash
     -lc
