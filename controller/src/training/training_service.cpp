@@ -1283,7 +1283,7 @@ TrainingService::HandleRuns(const std::string &db_path,
         if (stage.value("manual", false) && stage["job_ids"].empty()) {
           if (status != "pending" && status != "running" &&
               status != "completed" && status != "failed" &&
-              status != "skipped")
+              status != "skipped" && status != "stopped")
             return BuildJson(422,
                              json{{"message", "invalid manual stage status"}});
           if (status == "running" &&
