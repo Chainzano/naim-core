@@ -14,6 +14,8 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
+          if (id.includes("/node_modules/d3-")) return "d3";
+          if (id.includes("/node_modules/@xyflow/") || id.includes("/node_modules/zustand/")) return "workflow-canvas";
           if (id.includes("/node_modules/three/")) return "knowledge-graph";
           if (id.includes("/node_modules/recharts/") || id.includes("/node_modules/d3-")) {
             return "charts";

@@ -156,6 +156,47 @@ std::vector<TrainingProgressEvent> TrainingProgressStore::Read(
   return events;
 }
 
+std::vector<TrainingProgressEvent> TrainingProgressStore::Tail(
+    const std::string& kind, std::size_t limit) const {
+  const auto prefix = PrefixForKind(kind);
+  std::vector<TrainingProgressEvent> events;
+  std::unique_ptr<rocksdb::Iterator> it(db_->NewIterator(rocksdb::ReadOptions{}));
+  it->SeekForPrev(prefix + "~");
+  for (; it->Valid() && events.size() < std::clamp<std::size_t>(limit, 1, 1000); it->Prev()) {
+    const auto key = it->key().ToString();
+    if (!key.starts_with(prefix)) break;
+    events.push_back({ParseSequence(key), kind, ParseJsonOrObject(it->value().ToString())});
+  }
+  CheckStatus(it->status(), "read latest training progress");
+  std::reverse(events.begin(), events.end());
+  return events;
+}
+
+std::vector<TrainingProgressEvent> TrainingProgressStore::Sample(
+    const std::string& kind, std::size_t limit) const {
+  limit = std::clamp<std::size_t>(limit, 2, 1000);
+  const auto tail = Tail(kind, 1);
+  if (tail.empty()) return {};
+  const auto prefix = PrefixForKind(kind);
+  std::unique_ptr<rocksdb::Iterator> it(db_->NewIterator(rocksdb::ReadOptions{}));
+  it->Seek(prefix);
+  if (!it->Valid() || !it->key().ToString().starts_with(prefix)) return {};
+  const auto first = ParseSequence(it->key().ToString());
+  const auto last = tail.back().sequence;
+  std::vector<TrainingProgressEvent> events;
+  for (std::size_t index = 0; index < limit; ++index) {
+    const auto target = first + (last - first) * index / (limit - 1);
+    it->Seek(SequenceKey(kind, target));
+    if (!it->Valid() || !it->key().ToString().starts_with(prefix)) break;
+    const auto sequence = ParseSequence(it->key().ToString());
+    if (events.empty() || sequence != events.back().sequence)
+      events.push_back({sequence, kind, ParseJsonOrObject(it->value().ToString())});
+  }
+  CheckStatus(it->status(), "sample full training history");
+  if (events.empty() || events.back().sequence != last) events.push_back(tail.back());
+  return events;
+}
+
 std::optional<nlohmann::json> TrainingProgressStore::LatestHeartbeat() const {
   std::string raw;
   const auto status = db_->Get(rocksdb::ReadOptions{}, std::string(kLatestHeartbeatKey), &raw);

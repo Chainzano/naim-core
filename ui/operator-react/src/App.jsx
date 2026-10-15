@@ -2253,7 +2253,7 @@ function App() {
   const [huggingFaceToken, setHuggingFaceToken] = useState("");
   const [huggingFaceBusy, setHuggingFaceBusy] = useState(false);
   const [huggingFaceError, setHuggingFaceError] = useState("");
-  const [modelsTab, setModelsTab] = useState("library");
+  const [modelsTab, setModelsTab] = useState(() => new URLSearchParams(window.location.search).get("tab") === "training" ? "training" : "library");
   const [visibleModelCount, setVisibleModelCount] = useState(MODEL_LIBRARY_PAGE_SIZE);
   const [modelJobPage, setModelJobPage] = useState(0);
   const [trainingJobs, setTrainingJobs] = useState([]);
@@ -8241,7 +8241,6 @@ function App() {
             </div>
           </section>
 
-          <EmailNotifications fetchJson={fetchJson} />
 
           {authState.user?.role === "admin" ? (
             <section className="subpanel">
@@ -8374,9 +8373,11 @@ function App() {
         <div className="panel-header">
           <div>
             <div className="section-label">Settings</div>
-            <h2>Hugging Face</h2>
+            <h2>Settings</h2>
           </div>
         </div>
+        <EmailNotifications fetchJson={fetchJson} />
+        <h3>Hugging Face</h3>
         <div className="page-copy">
           Connect a Hugging Face account to import gated models into NAIM Model
           Library. NAIM places each import on an available storage node and sends

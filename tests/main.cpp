@@ -56,6 +56,7 @@ int plane_skills_service_tests();
 int skills_factory_service_tests();
 int telemetry_live_store_tests();
 int training_service_tests();
+int training_workflow_tests();
 int hostd_bootstrap_active_model_support_tests();
 int hostd_bootstrap_model_artifact_support_tests();
 int hostd_bootstrap_model_support_factory_tests();
@@ -177,6 +178,7 @@ int main(int argc, char** argv) {
         {"knowledge_vault_service_tests", knowledge_vault_service_tests},
         {"knowledge_store_tests", knowledge_store_tests},
         {"training_service_tests", training_service_tests},
+        {"training_workflow_tests", training_workflow_tests},
         {"assignment_repository_tests", assignment_repository_tests},
         {"browsing_server_tests", browsing_server_tests},
         {"hostd_controller_transport_support_tests",
@@ -268,6 +270,7 @@ int main(int argc, char** argv) {
     skills_factory_service_tests();
     telemetry_live_store_tests();
     training_service_tests();
+    training_workflow_tests();
     hostd_bootstrap_active_model_support_tests();
     hostd_bootstrap_model_artifact_support_tests();
     hostd_bootstrap_model_support_factory_tests();

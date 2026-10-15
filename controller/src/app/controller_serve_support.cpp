@@ -34,6 +34,14 @@ int ServeControllerHttp(
     ReadModelHttpService &read_model_http_service,
     SchedulerHttpService &scheduler_http_service,
     IAssignmentOrchestrationService &assignment_orchestration_service) {
+  std::jthread training_worker([&training_service, db_path, artifacts_root](std::stop_token stop) {
+    while (!stop.stop_requested()) {
+      try { training_service.PumpWorkflows(db_path, artifacts_root); }
+      catch (const std::exception& error) { std::cerr << "Training workflow: " << error.what() << "\n"; }
+      for (int step = 0; step < 20 && !stop.stop_requested(); ++step)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  });
   std::jthread email_worker([db_path](std::stop_token stop) {
     while (!stop.stop_requested()) {
       try { EmailService(db_path).Pump(); }

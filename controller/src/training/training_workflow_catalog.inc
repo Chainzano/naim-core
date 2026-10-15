@@ -1,0 +1,690 @@
+R"CATALOG({
+  "schema_version": 1,
+  "blocks": [
+    {
+      "type": "model",
+      "version": 1,
+      "label": "Base model",
+      "description": "Select an existing model and its location.",
+      "inputs": [],
+      "output": "model",
+      "fields": [
+        {
+          "key": "model_id",
+          "label": "Model",
+          "type": "model",
+          "default": "",
+          "help": "Select a model from Model Library. Its node location supplies the model files."
+        },
+        {
+          "key": "model_path",
+          "label": "Model directory",
+          "type": "string",
+          "default": "",
+          "help": "Use the directory reported by the selected model location. Change it only for an existing local model."
+        }
+      ]
+    },
+    {
+      "type": "dataset",
+      "version": 1,
+      "label": "Dataset version",
+      "description": "Select a completed, verified dataset version.",
+      "inputs": [],
+      "output": "dataset",
+      "fields": [
+        {
+          "key": "job_id",
+          "label": "Prepared dataset",
+          "type": "dataset",
+          "default": "",
+          "help": "Select a successful preparation job. NAIM uses its immutable version and checksums from the storage node."
+        }
+      ]
+    },
+    {
+      "type": "prepare",
+      "version": 1,
+      "label": "Prepare dataset",
+      "description": "Download and check a speech dataset on storage.",
+      "inputs": [],
+      "output": "dataset",
+      "fields": [
+        {
+          "key": "node_name",
+          "label": "Execution node",
+          "type": "node",
+          "default": "",
+          "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "repository",
+          "label": "Dataset repository",
+          "type": "string",
+          "default": "",
+          "help": "Hugging Face dataset repository. Files are downloaded on the selected storage node."
+        },
+        {
+          "key": "version",
+          "label": "Output version",
+          "type": "string",
+          "default": "",
+          "help": "A distinct name for this prepared version. Existing versions must not be overwritten."
+        },
+        {
+          "key": "train_split",
+          "label": "Training file prefix",
+          "type": "string",
+          "default": "train",
+          "help": "Parquet file prefix within the repository, for example data/train-. Use separate prefixes for each split."
+        },
+        {
+          "key": "validation_split",
+          "label": "Validation file prefix",
+          "type": "string",
+          "default": "validation",
+          "help": "Parquet file prefix within the repository, for example data/train-. Use separate prefixes for each split."
+        },
+        {
+          "key": "test_split",
+          "label": "Test file prefix",
+          "type": "string",
+          "default": "test",
+          "help": "Parquet file prefix within the repository, for example data/train-. Use separate prefixes for each split."
+        },
+        {
+          "key": "max_minutes",
+          "label": "Maximum duration",
+          "type": "number",
+          "default": 60,
+          "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
+          "min": 0.01,
+          "max": 10080
+        },
+        {
+          "key": "revision",
+          "label": "Source revision",
+          "type": "string",
+          "default": "",
+          "help": "Pin an immutable Hugging Face commit revision so the input can be reproduced."
+        },
+        {
+          "key": "language",
+          "label": "Language",
+          "type": "string",
+          "default": "en",
+          "help": "Language code of this dataset."
+        },
+        {
+          "key": "audio_column",
+          "label": "Audio column",
+          "type": "string",
+          "default": "audio",
+          "help": "Parquet column containing encoded audio."
+        },
+        {
+          "key": "text_column",
+          "label": "Transcript column",
+          "type": "string",
+          "default": "text",
+          "help": "Column containing the reference transcript."
+        },
+        {
+          "key": "id_column",
+          "label": "Recording ID column",
+          "type": "string",
+          "default": "id",
+          "help": "Column with a stable identifier for each recording."
+        },
+        {
+          "key": "speaker_column",
+          "label": "Speaker column",
+          "type": "string",
+          "default": "speaker_id",
+          "help": "Column with speaker identity. It is used to keep speakers separate across splits."
+        }
+      ]
+    },
+    {
+      "type": "mix",
+      "version": 1,
+      "label": "Mix datasets",
+      "description": "Combine verified source versions with sampling weights.",
+      "inputs": [
+        {
+          "key": "source_a",
+          "type": "dataset",
+          "required": true
+        },
+        {
+          "key": "source_b",
+          "type": "dataset",
+          "required": true
+        }
+      ],
+      "output": "dataset",
+      "fields": [
+        {
+          "key": "node_name",
+          "label": "Execution node",
+          "type": "node",
+          "default": "",
+          "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "version",
+          "label": "Mixture version",
+          "type": "string",
+          "default": "",
+          "help": "Name of the new mixture. Source recordings stay in their original versions."
+        },
+        {
+          "key": "weight_a",
+          "label": "First source weight",
+          "type": "number",
+          "default": 0.5,
+          "help": "Relative share of examples from the first source. Equal weights give equal shares.",
+          "min": 0.001
+        },
+        {
+          "key": "weight_b",
+          "label": "Second source weight",
+          "type": "number",
+          "default": 0.5,
+          "help": "Relative share of examples from the second source. Weights are normalized together.",
+          "min": 0.001
+        },
+        {
+          "key": "max_minutes",
+          "label": "Maximum duration",
+          "type": "number",
+          "default": 60,
+          "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
+          "min": 0.01,
+          "max": 10080
+        }
+      ]
+    },
+    {
+      "type": "verify",
+      "version": 1,
+      "label": "Prepare inputs",
+      "description": "Transfer and verify input files before GPU allocation.",
+      "inputs": [
+        {
+          "key": "dataset",
+          "type": "dataset",
+          "required": true
+        },
+        {
+          "key": "features",
+          "type": "features",
+          "required": false
+        }
+      ],
+      "output": "dataset",
+      "fields": [
+        {
+          "key": "node_name",
+          "label": "Execution node",
+          "type": "node",
+          "default": "",
+          "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "max_minutes",
+          "label": "Maximum duration",
+          "type": "number",
+          "default": 60,
+          "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
+          "min": 0.01,
+          "max": 10080
+        }
+      ]
+    },
+    {
+      "type": "cache",
+      "version": 1,
+      "label": "Build feature cache",
+      "description": "Compute reusable speech features with CUDA.",
+      "inputs": [
+        {
+          "key": "model",
+          "type": "model",
+          "required": true
+        },
+        {
+          "key": "dataset",
+          "type": "dataset",
+          "required": true
+        }
+      ],
+      "output": "features",
+      "fields": [
+        {
+          "key": "node_name",
+          "label": "Execution node",
+          "type": "node",
+          "default": "",
+          "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "gpu_ids",
+          "label": "GPUs",
+          "type": "gpus",
+          "default": [],
+          "help": "Select explicit GPUs. Every selected GPU holds a model replica. Select devices with enough free memory; other devices stay outside this job."
+        },
+        {
+          "key": "max_minutes",
+          "label": "Maximum duration",
+          "type": "number",
+          "default": 60,
+          "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
+          "min": 0.01,
+          "max": 10080
+        },
+        {
+          "key": "audio_feature_layer",
+          "label": "Audio feature layer",
+          "type": "select",
+          "default": "last_audio_layer",
+          "help": "Choose features before projection or projected features. Cache and reader must use the same setting.",
+          "options": [
+            [
+              "last_audio_layer",
+              "Before projection"
+            ],
+            [
+              "projected",
+              "Projected"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "type": "train",
+      "version": 1,
+      "label": "Train model",
+      "description": "Train weights or an adapter from the selected data.",
+      "inputs": [
+        {
+          "key": "model",
+          "type": "model",
+          "required": true
+        },
+        {
+          "key": "dataset",
+          "type": "dataset",
+          "required": true
+        },
+        {
+          "key": "features",
+          "type": "features",
+          "required": false
+        }
+      ],
+      "output": "model",
+      "fields": [
+        {
+          "key": "node_name",
+          "label": "Execution node",
+          "type": "node",
+          "default": "",
+          "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "method",
+          "label": "Training method",
+          "type": "select",
+          "default": "sft_lora",
+          "help": "LoRA trains a small adapter. QLoRA also loads the base model in 4-bit form. Speech methods train a reader or audio adapter.",
+          "options": [
+            [
+              "sft_lora",
+              "LoRA"
+            ],
+            [
+              "sft_qlora",
+              "QLoRA"
+            ],
+            [
+              "ctc_head",
+              "Speech reader"
+            ],
+            [
+              "ctc_lora",
+              "Speech LoRA"
+            ]
+          ]
+        },
+        {
+          "key": "gpu_ids",
+          "label": "GPUs",
+          "type": "gpus",
+          "default": [],
+          "help": "Select explicit GPUs. Every selected GPU holds a model replica. Select devices with enough free memory; other devices stay outside this job."
+        },
+        {
+          "key": "max_minutes",
+          "label": "Maximum duration",
+          "type": "number",
+          "default": 60,
+          "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
+          "min": 0.01,
+          "max": 10080
+        },
+        {
+          "key": "learning_rate",
+          "label": "Learning rate",
+          "type": "number",
+          "default": 0.0002,
+          "help": "Size of each weight update. A high value can make learning unstable; a low value can make it slow.",
+          "min": 1e-09,
+          "max": 1
+        },
+        {
+          "key": "num_train_epochs",
+          "label": "Epochs",
+          "type": "number",
+          "default": 1,
+          "help": "Maximum passes through the training data. Duration and early stopping can end work sooner.",
+          "min": 0.01
+        },
+        {
+          "key": "max_steps",
+          "label": "Maximum steps",
+          "type": "number",
+          "default": -1,
+          "help": "Maximum weight updates. Use -1 to use the epoch limit instead.",
+          "min": -1
+        },
+        {
+          "key": "save_steps",
+          "label": "Checkpoint interval",
+          "type": "number",
+          "default": 100,
+          "help": "Save training state after this many updates. Frequent saves use more disk and time.",
+          "min": 1
+        },
+        {
+          "key": "early_stopping_patience",
+          "label": "Early stopping patience",
+          "type": "number",
+          "default": 10,
+          "help": "Stop after this many checks without enough quality improvement. Applies when the selected method supports validation.",
+          "min": 1
+        },
+        {
+          "key": "reader_layers",
+          "label": "Speech reader layers",
+          "type": "number",
+          "default": 12,
+          "help": "Number of speech reader layers. More layers can increase capacity, memory use and compute time.",
+          "min": 0,
+          "max": 48
+        },
+        {
+          "key": "lora_r",
+          "label": "LoRA rank",
+          "type": "number",
+          "default": 16,
+          "help": "Adapter capacity for LoRA methods. Higher rank uses more memory and can learn more detail.",
+          "min": 1,
+          "max": 256
+        }
+      ]
+    },
+    {
+      "type": "evaluate",
+      "version": 1,
+      "label": "Evaluate model",
+      "description": "Measure the selected speech package on a held-out dataset using CUDA.",
+      "inputs": [
+        {
+          "key": "model",
+          "type": "model",
+          "required": true
+        },
+        {
+          "key": "dataset",
+          "type": "dataset",
+          "required": true
+        }
+      ],
+      "output": "report",
+      "fields": [
+        {
+          "key": "node_name",
+          "label": "Execution node",
+          "type": "node",
+          "default": "",
+          "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "gpu_ids",
+          "label": "GPUs",
+          "type": "gpus",
+          "default": [],
+          "help": "Select explicit GPUs. Every selected GPU holds a model replica. Select devices with enough free memory; other devices stay outside this job."
+        },
+        {
+          "key": "max_minutes",
+          "label": "Maximum duration",
+          "type": "number",
+          "default": 60,
+          "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
+          "min": 0.01,
+          "max": 10080
+        },
+        {
+          "key": "split",
+          "label": "Evaluation split",
+          "type": "select",
+          "default": "test",
+          "help": "Test measures final quality. Validation is used during model selection.",
+          "options": [
+            [
+              "test",
+              "Test"
+            ],
+            [
+              "validation",
+              "Validation"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "type": "device",
+      "version": 1,
+      "label": "Test on device",
+      "description": "Measure the selected speech package on a held-out dataset using CUDA.",
+      "inputs": [
+        {
+          "key": "model",
+          "type": "model",
+          "required": true
+        },
+        {
+          "key": "dataset",
+          "type": "dataset",
+          "required": true
+        }
+      ],
+      "output": "report",
+      "fields": [
+        {
+          "key": "node_name",
+          "label": "Execution node",
+          "type": "node",
+          "default": "",
+          "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "gpu_ids",
+          "label": "GPUs",
+          "type": "gpus",
+          "default": [],
+          "help": "Select explicit GPUs. Every selected GPU holds a model replica. Select devices with enough free memory; other devices stay outside this job."
+        },
+        {
+          "key": "max_minutes",
+          "label": "Maximum duration",
+          "type": "number",
+          "default": 60,
+          "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
+          "min": 0.01,
+          "max": 10080
+        },
+        {
+          "key": "split",
+          "label": "Evaluation split",
+          "type": "select",
+          "default": "test",
+          "help": "Test measures final quality. Validation is used during model selection.",
+          "options": [
+            [
+              "test",
+              "Test"
+            ],
+            [
+              "validation",
+              "Validation"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "type": "compare",
+      "version": 1,
+      "label": "Compare results",
+      "description": "Compare measurements from the same dataset version and split.",
+      "inputs": [
+        {
+          "key": "candidate",
+          "type": "report",
+          "required": true
+        },
+        {
+          "key": "baseline",
+          "type": "report",
+          "required": true
+        }
+      ],
+      "output": "report",
+      "fields": [
+        {
+          "key": "metric",
+          "label": "Metric",
+          "type": "string",
+          "default": "evaluation.languages.en.wer",
+          "help": "Metric path within the evaluation report. For English word error use evaluation.languages.en.wer. Smaller word error is better."
+        }
+      ]
+    },
+    {
+      "type": "condition",
+      "version": 1,
+      "label": "Check quality goal",
+      "description": "Check a declared target and control downstream work.",
+      "inputs": [
+        {
+          "key": "report",
+          "type": "report",
+          "required": true
+        }
+      ],
+      "output": "report",
+      "fields": [
+        {
+          "key": "metric",
+          "label": "Metric",
+          "type": "string",
+          "default": "evaluation.languages.en.wer",
+          "help": "Metric path to check in the input report."
+        },
+        {
+          "key": "operator",
+          "label": "Comparison",
+          "type": "select",
+          "default": "lte",
+          "help": "At most accepts values below or equal to the target. At least accepts values above or equal to it.",
+          "options": [
+            [
+              "lte",
+              "At most"
+            ],
+            [
+              "gte",
+              "At least"
+            ]
+          ]
+        },
+        {
+          "key": "target",
+          "label": "Target value",
+          "type": "number",
+          "default": 0.1,
+          "help": "The quality target for this experiment. A word error rate of 0.1 means 10%.",
+          "min": 0
+        },
+        {
+          "key": "continue_when",
+          "label": "Continue when",
+          "type": "select",
+          "default": "passed",
+          "help": "Choose which result permits downstream work. The other branch is skipped.",
+          "options": [
+            [
+              "passed",
+              "Goal met"
+            ],
+            [
+              "failed",
+              "Goal not met"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "type": "publish",
+      "version": 1,
+      "label": "Save model",
+      "description": "Verify publication and register the selected output in Model Library.",
+      "inputs": [
+        {
+          "key": "model",
+          "type": "model",
+          "required": true
+        },
+        {
+          "key": "check",
+          "type": "report",
+          "required": false
+        }
+      ],
+      "output": "artifact",
+      "fields": [
+        {
+          "key": "storage_node",
+          "label": "Result storage",
+          "type": "node",
+          "default": "",
+          "help": "Storage node for the final verified archive. Select the same node used by the upstream publication."
+        },
+        {
+          "key": "name",
+          "label": "Model name",
+          "type": "string",
+          "default": "Trained model",
+          "help": "Name shown in Model Library. Production planes are changed only by a separate deployment action."
+        }
+      ]
+    }
+  ]
+})CATALOG"

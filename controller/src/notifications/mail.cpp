@@ -138,6 +138,8 @@ Message Render(const std::string &product, const nlohmann::json &event) {
                                    {"plane", "Plane"},
                                    {"node", "Node"},
                                    {"worker", "Worker"},
+                                   {"run", "Training run"},
+                                   {"run_url", "Open run"},
                                    {"status", "Status"},
                                    {"code", "Error code"},
                                    {"duration", "Duration"},
@@ -154,7 +156,7 @@ Message Render(const std::string &product, const nlohmann::json &event) {
             Escape(value) + "</td></tr>";
   }
   result.text += "\nService Notifications\nManage email notifications in your "
-                 "user profile.\n";
+                 "Settings.\n";
   result.html =
       "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta "
       "name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta "

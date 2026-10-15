@@ -138,6 +138,23 @@ void AssignmentRepository::EnqueueHostAssignments(
   }
 }
 
+int AssignmentRepository::EnsureHostAssignment(const HostAssignment& assignment) {
+  Exec(db_, "BEGIN IMMEDIATE;");
+  try {
+    int id = 0;
+    {
+      Statement q(db_, "SELECT id FROM host_assignments WHERE node_name=?1 AND plane_name=?2 "
+                       "AND assignment_type=?3 AND desired_generation=?4 ORDER BY id DESC LIMIT 1");
+      q.BindText(1, assignment.node_name); q.BindText(2, assignment.plane_name);
+      q.BindText(3, assignment.assignment_type); q.BindInt(4, assignment.desired_generation);
+      if (q.StepRow()) id = sqlite3_column_int(q.raw(), 0);
+    }
+    if (!id) { InsertAssignment(assignment); id = static_cast<int>(sqlite3_last_insert_rowid(db_)); }
+    Exec(db_, "COMMIT;");
+    return id;
+  } catch (...) { Exec(db_, "ROLLBACK;"); throw; }
+}
+
 int AssignmentRepository::SupersedeHostAssignmentsForPlane(
     const std::string& plane_name,
     const std::string& status_message) {

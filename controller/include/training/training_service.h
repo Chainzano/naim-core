@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -24,7 +25,12 @@ class TrainingService final {
       const std::string& artifacts_root,
       const HttpRequest& request) const;
 
+  void PumpWorkflows(const std::string& db_path, const std::string& artifacts_root) const;
+
  private:
+  static std::recursive_mutex& Mutex();
+  std::optional<HttpResponse> HandleWorkflow(const std::string& db_path,
+      const std::string& artifacts_root, const HttpRequest& request) const;
   HttpResponse BuildJson(
       int status_code,
       const nlohmann::json& payload,

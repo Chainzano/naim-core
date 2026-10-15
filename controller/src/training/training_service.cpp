@@ -137,7 +137,8 @@ void QueueTrainingRun(ControllerStore &store, const ModelTrainingJobRecord &job,
   assignment.assignment_type = "model-training-run";
   assignment.desired_state_json = TrainingAssignmentPayload(job).dump();
   assignment.artifacts_root = artifacts_root;
-  store.EnqueueHostAssignments({assignment}, "queue training job");
+  if (job.id.starts_with("wf-")) store.EnsureHostAssignment(assignment);
+  else store.EnqueueHostAssignments({assignment}, "queue training job");
 }
 
 bool IsSupportedDatasetFormat(const std::string& format) {
@@ -1038,6 +1039,8 @@ json PrepareDataset(
 
 }  // namespace
 
+std::recursive_mutex& TrainingService::Mutex() { return training_run_mutex; }
+
 TrainingService::TrainingService(const ControllerRequestSupport& request_support)
     : request_support_(request_support) {}
 
@@ -1384,6 +1387,7 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
   if (!request.path.starts_with("/api/v1/training/"))
     return std::nullopt;
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
+  if (auto response = HandleWorkflow(db_path, artifacts_root, request)) return response;
   if (auto response = HandleRuns(db_path, request))
     return response;
   if (request.path == "/api/v1/training/presets") {
@@ -1814,6 +1818,20 @@ HttpResponse TrainingService::UpdateJobStatus(
     }
     if (job->node_name.empty())
       return BuildJson(409, json{{"message", "training node is required"}});
+    const auto detail = json::parse(GetJob(db_path, job_id).body).at("job");
+    const auto report = detail.value("result", json::object());
+    for (const auto& assignment : store.LoadHostAssignments(job->node_name, std::nullopt, "training:" + job_id)) {
+      if (assignment.assignment_type != "model-training-run") continue;
+      if (assignment.status == HostAssignmentStatus::Claimed || assignment.status == HostAssignmentStatus::Pending)
+        return BuildJson(409, json{{"message", "The original execution is still active. Reconcile it before retrying."}});
+    }
+    if (report.value("storage_publication", json::object()).value("status", std::string{}) == "failed") {
+      if (!store.RetryFailedHostAssignment(report.value("assignment_id", 0), "retry retained training output publication"))
+        return BuildJson(409, json{{"message", "The original publication cannot be retried."}});
+      job->status = "queued"; job->phase = "publishing"; job->error_message.clear();
+      job->updated_at = ControllerTimeSupport::UtcNowSqlTimestamp(); store.UpsertModelTrainingJob(*job);
+      return BuildJson(200, json{{"job", BuildJobPayload(*job)}});
+    }
     auto config = json::parse(job->training_config_json);
     config["resume_from_checkpoint"] = true;
     job->training_config_json = config.dump();
@@ -1925,7 +1943,12 @@ HttpResponse TrainingService::ReadProgress(
     const auto after = QueryUint64(request, "after", 0);
     const auto limit = QuerySize(request, "limit", 200);
     json events = json::array();
-    for (const auto& event : progress_store.Read(kind, after, limit)) {
+    const auto mode = request.query_params.find("mode");
+    const auto records = mode != request.query_params.end() && mode->second == "tail"
+        ? progress_store.Tail(kind, limit)
+        : mode != request.query_params.end() && mode->second == "sample"
+        ? progress_store.Sample(kind, limit) : progress_store.Read(kind, after, limit);
+    for (const auto& event : records) {
       events.push_back(
           json{{"sequence", event.sequence}, {"kind", event.kind}, {"payload", event.payload}});
     }

@@ -793,6 +793,7 @@ add_executable(
   controller/src/model/model_library_support.cpp
   controller/src/training/training_progress_store.cpp
   controller/src/training/training_service.cpp
+  controller/src/training/training_workflow.cpp
   controller/src/plane/plane_http_service.cpp
   controller/src/plane/plane_http_support.cpp
   controller/src/plane/plane_dashboard_skills_summary_service.cpp

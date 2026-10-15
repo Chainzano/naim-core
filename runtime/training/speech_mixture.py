@@ -18,10 +18,8 @@ def verify_source(source, progress=None):
     manifest = json.loads(marker.read_text())
     if manifest["version"] != reference["version"] or not manifest["quality"]["valid"]:
         raise ValueError("invalid source version: " + source["name"])
-    for entry in manifest["files"]:
-        path = (root / entry["path"]).resolve()
-        if not path.is_relative_to(root) or path.stat().st_size != entry["size_bytes"] or digest(path, progress=progress) != entry["sha256"]:
-            raise ValueError("source file checksum mismatch: " + entry["path"])
+    from input_verification import verify_files
+    verify_files(root, manifest["files"], reference["manifest_sha256"], progress)
     return root
 
 

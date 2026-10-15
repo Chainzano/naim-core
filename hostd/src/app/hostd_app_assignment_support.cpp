@@ -566,6 +566,7 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
   std::string error = valid_report ? report.value("error_message", std::string{})
       : "training container exited without a valid result";
   const auto config = job.value("training_config", nlohmann::json::object());
+  report["compute_status"] = status;
   if (success && config.contains("storage_publication")) {
     const auto& publication = config.at("storage_publication");
     const auto archive = output / ("publication-" + std::to_string(assignment_id) + ".tar");

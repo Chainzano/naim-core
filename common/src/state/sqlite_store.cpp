@@ -2009,6 +2009,10 @@ void ControllerStore::ReplaceHostAssignments(
       WithInteractionDirectProxyTokens(this, assignments));
 }
 
+int ControllerStore::EnsureHostAssignment(const HostAssignment& assignment) {
+  return AssignmentRepository(AsSqlite(db_)).EnsureHostAssignment(assignment);
+}
+
 void ControllerStore::EnqueueHostAssignments(
     const std::vector<HostAssignment> &assignments,
     const std::string &supersede_reason) {

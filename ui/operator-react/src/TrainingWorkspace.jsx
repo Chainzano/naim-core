@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+const TrainingWorkflow = React.lazy(() => import("./TrainingWorkflow.jsx"));
 import englishRecipe from "../../../runtime/training/recipes/embeddinggemma2-en-hub.json";
 
 const runTimeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
@@ -137,8 +138,8 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
   const [advanced, setAdvanced] = useState(JSON.stringify(initialConfig, null, 2));
   const [preflight, setPreflight] = useState(null);
   const [inspection, setInspection] = useState(null);
-  const [selected, setSelected] = useState("");
-  const [selectedKind, setSelectedKind] = useState("job");
+  const [selected, setSelected] = useState(() => new URLSearchParams(window.location.search).get("run") || "");
+  const [selectedKind, setSelectedKind] = useState(() => new URLSearchParams(window.location.search).has("run") ? "run" : "job");
   const [runs, setRuns] = useState([]);
   const [runDetails, setRunDetails] = useState(null);
   const [selectedStage, setSelectedStage] = useState(null);
@@ -323,8 +324,10 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     return () => { live = false; clearInterval(timer); };
   }, [selected, selectedKind, fetchJson, path]);
 
-  const stageKey = selectedStage ?? runDetails?.stages.find((item) => ["running", "queued", "stopping", "awaiting_review"].includes(item.status))?.key
-    ?? runDetails?.stages.find((item) => !["completed", "skipped"].includes(item.status))?.key ?? runDetails?.stages[0]?.key;
+  const stageKey = selectedStage ?? runDetails?.stages.find((item) => ["running", "stopping"].includes(item.status))?.key
+    ?? runDetails?.stages.find((item) => item.status === "awaiting_review")?.key
+    ?? runDetails?.stages.find((item) => !["completed", "skipped"].includes(item.status))?.key
+    ?? runDetails?.stages.at(-1)?.key;
   const currentStage = runDetails?.stages.find((item) => item.key === stageKey);
   const selectedJob = selectedKind === "run" ? (currentStage?.job_ids.includes(selectedAttempt) ? selectedAttempt : currentStage?.job?.id) || "" : selected;
 
@@ -340,8 +343,8 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
       try {
         const root = `jobs/${encodeURIComponent(selectedJob)}`;
         const [job, measured, recorded, activity] = await Promise.all([
-          fetchJson(path(root)), fetchJson(path(`${root}/metrics?limit=200&after=${cursors.current.metrics}`)),
-          fetchJson(path(`${root}/logs?limit=200&after=${cursors.current.logs}`)), fetchJson(path(`${root}/events?limit=200&after=${cursors.current.events}`))]);
+          fetchJson(path(root)), fetchJson(path(`${root}/metrics?limit=200&${cursors.current.metrics ? `after=${cursors.current.metrics}` : "mode=sample"}`)),
+          fetchJson(path(`${root}/logs?limit=200&${cursors.current.logs ? `after=${cursors.current.logs}` : "mode=tail"}`)), fetchJson(path(`${root}/events?limit=200&${cursors.current.events ? `after=${cursors.current.events}` : "mode=tail"}`))]);
         if (!live) return;
         setDetails(job.job);
         for (const [stream, response, setter] of [["metrics", measured, setMetrics], ["logs", recorded, setLogs], ["events", activity, setEvents]]) {
@@ -433,8 +436,10 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
       <button type="button" className={`ghost-button ${view === "history" ? "is-current" : ""}`}
         aria-pressed={view === "history"} onClick={() => setView("history")}>History</button>
       <button type="button" className={`ghost-button ${view === "setup" ? "is-current" : ""}`}
-        aria-pressed={view === "setup"} onClick={() => setView("setup")}>New run</button>
+        aria-pressed={view === "setup"} onClick={() => setView("setup")}>Job setup</button>
+      <button type="button" className={`ghost-button ${view === "workflow" ? "is-current" : ""}`} aria-pressed={view === "workflow"} onClick={() => setView("workflow")}>New run</button>
     </nav>
+    {view === "workflow" && <React.Suspense fallback={<p role="status">Loading workflow editor…</p>}><TrainingWorkflow fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} onStarted={(id) => { openRun(id, "run"); refreshAll(); }} /></React.Suspense>}
     <section className="subpanel training-create" hidden={view !== "setup"}>
       <div className="subpanel-header"><div><div className="section-label">Train and evaluate</div>
         <h3>New training run</h3></div><span className="tag">{speech ? "Speech" : "Text"}</span></div>
@@ -650,7 +655,8 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
           <span className={`tag ${job.status === "failed" ? "is-critical" : ""}`}>{job.status}</span><span className="list-detail">{job.kind === "run" ? `${job.completed_stages} / ${job.total_stages} stages` : `${job.method} · ${job.node_name || "No node"}`}</span></button>
         {job.kind !== "run" && <label className="training-compare"><input type="checkbox" checked={compare.includes(job.id)} onChange={(event) => setCompare(event.target.checked ? [...compare, job.id] : compare.filter((id) => id !== job.id))} />Compare</label>}
       </article>)}</div>
-      {runDetails && <section className="training-cycle" aria-label="Training cycle">
+      {runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow runId={runDetails.id} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
+      {runDetails && !runDetails.graph && <section className="training-cycle" aria-label="Training cycle">
         <div className="card-row"><h4>{runDetails.output_name}</h4><span className="tag">{runDetails.status}</span></div>
         <p className="list-detail">{runDetails.completed_stages} of {runDetails.total_stages} stages completed. Stages have different durations.</p>
         <progress className="model-job-progress-bar" value={runDetails.completed_stages} max={runDetails.total_stages}

@@ -143,19 +143,19 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_JOB_ID=" + job_id);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_OUTPUT_ROOT=" + output_root);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_RUNTIME_IMAGE=" + image);
-  const bool preparation = payload.value("method", "") == "dataset_prepare";
+  const bool preparation = payload.value("method", "") == "dataset_prepare" && !config.value("input_preparation", false);
   if (!preparation) command += MountParent(command_support, base_model_path, true, mounted);
   const std::string dataset_root = config.value("dataset_root", std::string{});
   const bool cache_ready = !dataset_root.empty() && std::filesystem::exists(
       std::filesystem::path(dataset_root) / "prepared" / "dataset-version.json");
   if (!preparation) command += MountParent(command_support,
                   dataset_root.empty() ? dataset_source : dataset_root,
-                  !config.contains("dataset_artifact") || cache_ready, mounted);
+                  !config.value("input_preparation", false) && (!config.contains("dataset_artifact") || cache_ready), mounted);
   const auto initial_reader = config.value("initial_reader_path", std::string{});
   if (!initial_reader.empty()) command += MountParent(command_support, initial_reader, true, mounted);
   for (const auto& key : {"feature_cache_path", "vocabulary_root"}) {
     const auto path = config.value(key, std::string{});
-    if (!path.empty()) command += MountParent(command_support, path, true, mounted);
+    if (!path.empty()) command += MountParent(command_support, path, !config.value("input_preparation", false), mounted);
   }
   for (const auto& path : config.value("feature_cache_paths", nlohmann::json::array())) {
     command += MountParent(command_support, path.get<std::string>(), true, mounted);
@@ -168,7 +168,7 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
     const auto cache = source.value("cache_root", std::string{});
     const bool ready = std::filesystem::exists(std::filesystem::path(root) / "dataset-version.json");
     command += MountParent(command_support, cache.empty() || ready ? root : cache,
-                           cache.empty() || ready, mounted);
+                           !config.value("input_preparation", false) && (cache.empty() || ready), mounted);
   }
   const auto budget_path = config.value("gpu_budget_path", std::string{});
   if (!budget_path.empty()) command += MountParent(command_support, budget_path, false, mounted);

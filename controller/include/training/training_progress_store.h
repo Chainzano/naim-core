@@ -38,6 +38,8 @@ class TrainingProgressStore final {
       const std::string& kind,
       std::uint64_t after_sequence,
       std::size_t limit) const;
+  std::vector<TrainingProgressEvent> Tail(const std::string& kind, std::size_t limit) const;
+  std::vector<TrainingProgressEvent> Sample(const std::string& kind, std::size_t limit) const;
   std::optional<nlohmann::json> LatestHeartbeat() const;
 
  private:

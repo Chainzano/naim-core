@@ -96,7 +96,9 @@ if (NAIM_ENABLE_TESTS)
     controller/src/model/model_library_support.cpp
     controller/src/training/training_progress_store.cpp
     controller/src/training/training_service.cpp
+    controller/src/training/training_workflow.cpp
     controller/src/training/training_service_tests.cpp
+    controller/src/training/training_workflow_tests.cpp
     controller/src/observation/plane_observation_matcher.cpp
     controller/src/bundle/bundle_cli_service.cpp
     controller/src/bundle/bundle_cli_service_tests.cpp

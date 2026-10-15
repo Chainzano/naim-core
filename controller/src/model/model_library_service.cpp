@@ -476,6 +476,26 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
         {"skills_factory_worker", worker_path.has_value() && *worker_path == entry.path},
     });
   }
+  // Training owns these artifacts and their retention. Library exposes the
+  // selected model location and the verified storage archive without scanning
+  // logs, checkpoints or dataset files as models.
+  for (const auto& record : store.LoadModelTrainingRuns()) {
+    const auto run = json::parse(record.payload_json);
+    if (!run.contains("graph") || run.value("hidden", false)) continue;
+    for (const auto& stage : run.at("stages")) {
+      const auto result = stage.value("result", json::object());
+      if (!result.contains("library_run_id") || !result.contains("model_path")) continue;
+      const auto model_path = result.at("model_path").get<std::string>();
+      if (std::any_of(items.begin(), items.end(), [&](const json& item) { return item.at("path") == model_path; })) continue;
+      items.push_back(json{{"path", model_path}, {"name", result.value("library_name", run.value("output_name", std::string{}))},
+        {"kind", result.value("artifact_type", std::string{}) == "asr" ? "speech-model" : "adapter"},
+        {"format", result.value("artifact_type", std::string{}) == "asr" ? "asr" : "training-adapter"},
+        {"root", std::filesystem::path(model_path).parent_path().string()}, {"paths", json::array({model_path})},
+        {"size_bytes", result.value("size_bytes", 0)}, {"part_count", 1}, {"referenced_by", json::array()},
+        {"deletable", false}, {"node_name", result.value("node_name", std::string{})},
+        {"source_run_id", run.at("id")}, {"storage_publication", result.value("storage_publication", json::object())}});
+    }
+  }
   json jobs = json::array();
   for (const auto& job : store.LoadModelLibraryDownloadJobs()) {
     if (job.hidden) {

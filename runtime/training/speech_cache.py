@@ -39,10 +39,8 @@ class CachedSpeechDataset(torch.utils.data.Dataset):
             if cache_key not in _verified_caches:
                 if not report["files"]:
                     raise ValueError("feature cache has no file checksums")
-                for shard in report["files"]:
-                    path = (root / shard["path"]).resolve()
-                    if not path.is_relative_to(root) or digest(path, progress=progress) != shard["sha256"]:
-                        raise ValueError("cached feature shard checksum mismatch")
+                from input_verification import verify_files
+                verify_files(root, report["files"], cache_key[1], progress)
                 _verified_caches.add(cache_key)
             for path in sorted(root.glob("index-rank-*.json")):
                 for entry in json.loads(path.read_text()):

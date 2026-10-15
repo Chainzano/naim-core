@@ -56,7 +56,7 @@ export default function EmailNotifications({ fetchJson }) {
         {dirty && <p className="subpanel-meta">Save changes before sending a test.</p>}
       </form>
       <div className="subpanel-header"><h4>Recent deliveries</h4><button className="ghost-button" type="button" onClick={() => fetchJson(`${root}/deliveries`).then((value) => setHistory(value.items)).catch(() => setError("Could not refresh delivery history."))}>Refresh deliveries</button></div>
-      {!history.length ? <p>No email deliveries yet.</p> : <ul className="list-column">{history.map((item) => <li className="list-card" key={item.id}><strong>{item.title}</strong><div>{item.status.replaceAll("_", " ")} · {new Date(item.created_unix * 1000).toLocaleString()} · Attempts: {item.attempts}</div>{item.last_error && <p>Delivery needs attention. Check server email settings.</p>}</li>)}</ul>}
+      {!history.length ? <p>No email deliveries yet.</p> : <ul className="list-column">{history.map((item) => <li className="list-card" key={item.id}><strong>{item.title}</strong><div>{item.status.replaceAll("_", " ")} · {new Date(item.created_unix * 1000).toLocaleString(undefined, { hourCycle: "h23" })} · Attempts: {item.attempts}</div>{item.last_error && <p>Delivery needs attention. Check server email settings.</p>}</li>)}</ul>}
     </>}
   </section>;
 }

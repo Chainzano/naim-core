@@ -18,6 +18,7 @@ class AssignmentRepository final {
   void EnqueueHostAssignments(
       const std::vector<HostAssignment>& assignments,
       const std::string& supersede_reason);
+  int EnsureHostAssignment(const HostAssignment& assignment);
   int SupersedeHostAssignmentsForPlane(
       const std::string& plane_name,
       const std::string& status_message);

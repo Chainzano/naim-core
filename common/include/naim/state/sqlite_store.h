@@ -789,6 +789,7 @@ public:
                                     int applied_generation);
   bool UpdatePlaneArtifactsRoot(const std::string &plane_name,
                                 const std::string &artifacts_root);
+  int EnsureHostAssignment(const HostAssignment& assignment);
   int SupersedeHostAssignmentsForPlane(const std::string &plane_name,
                                        const std::string &status_message);
   void UpsertNodeAvailabilityOverride(
