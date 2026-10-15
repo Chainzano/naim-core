@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import englishRecipe from "../../../runtime/training/recipes/embeddinggemma2-en-hub.json";
 
+const runTimeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 const activeStates = new Set(["queued", "running", "stopping"]);
 const runStates = ["queued", "running", "stopping", "stopped", "completed", "failed"];
 const stages = ["Goal", "Model", "Dataset", "Resources", "Review"];
@@ -79,11 +80,11 @@ function RunActivity({ job, metrics, events, logs }) {
       {latest?.phase === "downloading" && Number.isFinite(measured.download_bytes) && <div><dt>File download</dt><dd>{(measured.download_bytes / 1024 ** 2).toFixed(1)}
         {measured.download_total_bytes > 0 ? ` / ${(measured.download_total_bytes / 1024 ** 2).toFixed(1)}` : ""} MiB</dd></div>}
       {Number.isFinite(measured.source_file_index) && <div><dt>Source file</dt><dd>{measured.source_file_index} / {measured.source_file_count}</dd></div>}
-      <div><dt>Last progress update</dt><dd>{timeline.at(-1)?.ts ? new Date(timeline.at(-1).ts * 1000).toLocaleTimeString() : "Waiting"}</dd></div>
+      <div><dt>Last progress update</dt><dd>{timeline.at(-1)?.ts ? runTimeFormat.format(new Date(timeline.at(-1).ts * 1000)) : "Waiting"}</dd></div>
     </dl>
     <details open><summary>Logs ({timeline.length})</summary><pre className="training-live-log" tabIndex={0} aria-label="Run log">{timeline.map((item) => {
       const { job_id, attempt, ts, sequence, source_offset, event_kind, kind, stream, ...values } = item;
-      const time = ts ? new Date(ts * 1000).toLocaleTimeString() : "";
+      const time = ts ? runTimeFormat.format(new Date(ts * 1000)) : "";
       return `${time} [${stream}] ${JSON.stringify(values)}`;
     }).join("\n") || "Waiting for progress from the node."}</pre></details>
   </section>;
@@ -553,7 +554,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
         <label className="training-compare"><input type="checkbox" checked={compare.includes(job.id)} onChange={(event) => setCompare(event.target.checked ? [...compare, job.id] : compare.filter((id) => id !== job.id))} />Compare</label>
       </article>)}</div>
       {details && <section className="training-details"><div className="card-row"><h4>{details.output_name || details.id}</h4><span className="tag">{details.phase}</span></div>
-        <p className="list-detail">Heartbeat: {details.latest_heartbeat?.ts ? new Date(details.latest_heartbeat.ts * 1000).toLocaleTimeString() : "Not received"}</p>
+        <p className="list-detail">Heartbeat: {details.latest_heartbeat?.ts ? runTimeFormat.format(new Date(details.latest_heartbeat.ts * 1000)) : "Not received"}</p>
         <div className="training-actions">
           <button className="ghost-button" type="button" disabled={controlBusy || !["queued", "running"].includes(details.status)} onClick={() => actControl(() => control(details, "stop"))}>Stop and save</button>
           <button className="ghost-button" type="button" disabled={controlBusy || !["stopped", "failed"].includes(details.status)} onClick={() => actControl(() => control(details, "resume"))}>Resume</button>

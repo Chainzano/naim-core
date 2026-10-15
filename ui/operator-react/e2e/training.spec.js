@@ -3,6 +3,8 @@ import axe from "axe-core";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
+test.use({ locale: "en-US", timezoneId: "Europe/Bratislava" });
+
 test("speech setup selects two GPUs, controls a run, and remains usable at each viewport", async ({ page }, testInfo) => {
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -224,8 +226,9 @@ test("a mixture uses source weights and a verified dictionary before preparation
 test("run status checkboxes and name search combine while progress updates in the open log", async ({ page }, testInfo) => {
   const jobs = ["queued", "running", "stopping", "stopped", "completed", "failed"].map((status) => ({
     id: `run-${status}`, output_name: `${status === "completed" ? "Reader" : "Source"} ${status} · UI fixture`,
-    status, phase: status, method: "dataset_prepare", node_name: "storage-fixture", training_config: { max_runtime_seconds: 1000 } }));
-  const now = Math.floor(Date.now() / 1000);
+    status, phase: status, method: "dataset_prepare", node_name: "storage-fixture",
+    latest_heartbeat: { ts: Date.UTC(2026, 9, 15, 10, 42, 38) / 1000 }, training_config: { max_runtime_seconds: 1000 } }));
+  const now = Date.UTC(2026, 9, 15, 10, 42, 38) / 1000;
   const metrics = [{ sequence: 2, payload: { ts: now, elapsed_seconds: 10, prepared_recordings: 1234 } }];
   const events = [{ sequence: 1, payload: { ts: now, phase: "downloading", file: "en/train-00001.parquet" } }];
   const errors = [];
@@ -267,6 +270,9 @@ test("run status checkboxes and name search combine while progress updates in th
   const activity = page.getByRole("region", { name: "Run activity", exact: true });
   await expect(activity).toContainText("en/train-00001.parquet");
   await expect(activity.locator("pre")).toContainText('"prepared_recordings":1234');
+  await expect(activity.locator("pre")).toContainText("12:42:38");
+  await expect(page.locator(".training-details")).toContainText("Heartbeat: 12:42:38");
+  await expect(page.locator(".training-details")).not.toContainText(/\b(?:AM|PM)\b/);
   metrics.push({ sequence: 4, payload: { ts: now + 5, elapsed_seconds: 15, prepared_recordings: 2345 } });
   events.push({ sequence: 3, payload: { ts: now + 5, phase: "preparing", file: "en/train-00002.parquet" } });
   await expect(activity.locator("pre")).toContainText('"prepared_recordings":2345', { timeout: 10000 });
