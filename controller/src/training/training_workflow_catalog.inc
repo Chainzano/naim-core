@@ -361,6 +361,13 @@ R"CATALOG({
       "output": "features",
       "fields": [
         {
+          "key": "reuse_job_id",
+          "label": "Reuse completed cache",
+          "type": "feature_cache",
+          "default": "",
+          "help": "Reuse a completed cache with the same model, dataset, feature layer and node. Historical GPU time is shown in its source run and is not charged again. Leave empty to build a new cache."
+        },
+        {
           "key": "node_name",
           "label": "Execution node",
           "type": "node",

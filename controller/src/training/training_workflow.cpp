@@ -560,7 +560,10 @@ Json ValidateTrainingWorkflow(const Json &graph) {
              (f.contains("max") && v.get<double>() > f["max"].get<double>())))
           error(id, f.at("label").get<std::string>() +
                         ": use a value within the allowed range.");
-        if (t == "gpus" && !(b.at("type")=="cache" && !settings.value("reuse_job_id",std::string{}).empty()) && (!v.is_array() || v.empty()))
+        if (t == "gpus" &&
+            !(b.at("type") == "cache" &&
+              !settings.value("reuse_job_id", std::string{}).empty()) &&
+            (!v.is_array() || v.empty()))
           error(id, "Select at least one GPU.");
         if (t == "gpus" && v.is_array()) {
           std::set<std::string> devices;
@@ -1214,7 +1217,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             const auto expected = input.at("dataset")
                                       .at("dataset_artifact")
                                       .at("manifest_sha256");
-            if (cached->node_name != settings.at("node_name") ||
+            if (cached->node_name !=
+                    settings.at("node_name").get<std::string>() ||
                 cached->base_model_path !=
                     input.at("model").at("model_path").get<std::string>() ||
                 cfg.value("dataset_artifact", Json::object())

@@ -6934,7 +6934,7 @@ function App() {
                       item.skills_factory_worker ? "warning-button" : ""
                     }`}
                     type="button"
-                    disabled={modelLibraryBusy !== ""}
+                    disabled={modelLibraryBusy !== "" || Boolean(item.source_run_id)}
                     onClick={() => setSkillsFactoryWorker(item)}
                     title={
                       item.skills_factory_worker

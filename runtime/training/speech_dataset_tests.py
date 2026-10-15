@@ -73,7 +73,7 @@ class DatasetTests(unittest.TestCase):
             for path in [source, cache, output]:
                 path.mkdir()
             (source / "train.jsonl").write_text("data")
-            manifest = {"version": "one", "quality": {"valid": True}, "files": [
+            manifest = {"format": "naim-speech-dataset-v1", "version": "one", "quality": {"valid": True}, "files": [
                 {"path": "train.jsonl", "size_bytes": 4, "sha256": digest(source / "train.jsonl")}]}
             (source / "dataset-version.json").write_text(json.dumps(manifest))
             progress = Progress()
