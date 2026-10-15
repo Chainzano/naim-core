@@ -2791,3 +2791,4 @@ body {
 .training-mixture td, .training-mixture th { vertical-align: top; }
 .training-mixture th .list-detail { display: block; margin-block-start: 4px; overflow-wrap: anywhere; }
 .training-mixture .training-run-stats { margin-block-start: 16px; }
+.training-preparation button, .training-mixture-source .training-compare { min-block-size: 44px; }

@@ -195,6 +195,8 @@ test("a mixture uses source weights and a verified dictionary before preparation
   await page.getByLabel("Source 2 name", { exact: true }).fill("libri");
   await page.getByLabel("Source 2 weight", { exact: true }).fill("50");
   await expect(page.getByRole("radio", { name: "Use this dictionary", exact: true })).toBeChecked();
+  const hitArea = await page.getByRole("radio", { name: "Use this dictionary", exact: true }).locator("..").boundingBox();
+  expect(hitArea.height).toBeGreaterThanOrEqual(44);
   await page.getByLabel("Mixture version", { exact: true }).fill("mixed-fixture-v1");
   await page.getByLabel("Mixture directory on storage", { exact: true }).fill("/storage/datasets/mixed-fixture-v1");
   const gallery = process.env.NAIM_TRAINING_GALLERY;
