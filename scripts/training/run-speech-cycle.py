@@ -69,8 +69,11 @@ class Cycle:
                 raise RuntimeError(f"{name}: {job.get('error_message') or status}")
             time.sleep(60)
 
+    def job_id(self, name):
+        return self.config.get("job_ids", {}).get(name, self.config["run_prefix"] + "-" + name)
+
     def submit(self, name, payload, allow_stopped=False):
-        identifier = self.config["run_prefix"] + "-" + name
+        identifier = self.job_id(name)
         payload["id"] = identifier
         try:
             self.request("jobs/" + identifier)
@@ -127,7 +130,7 @@ class Cycle:
         remaining = c["gpu_budget_hours"] - self.spent_hours() - c["punctuation_gpu_hours"] - c["evaluation_gpu_hours"] - 0.1
         if remaining <= 0:
             try:
-                self.request("jobs/" + c["run_prefix"] + "-reader")
+                self.request("jobs/" + self.job_id("reader"))
             except urllib.error.HTTPError:
                 raise RuntimeError("no GPU budget remains for the speech reader")
         reader = self.submit("reader", job("ctc_head", root + "/reader", cache + "/cached-train.jsonl", {
@@ -136,7 +139,7 @@ class Cycle:
             "validation_source": cache + "/cached-validation.jsonl", "feature_cache_path": cache,
             "vocabulary_root": cache + "/vocabulary", "decoder": "word_embeddings", "audio_feature_layer": "last_audio_layer",
             "reader_layers": 12, "reader_hidden_size": 768, "reader_attention_heads": 12, "reader_intermediate_size": 3072,
-            "reader_position_kernel": 15, "reader_dropout": 0.1, "learning_rate": 0.0003, "warmup_ratio": 0,
+            "reader_position_kernel": 15, "reader_dropout": 0.1, "learning_rate": 0.0003, "warmup_steps": 0,
             "lr_scheduler_type": "reduce_lr_on_plateau", "lr_scheduler_kwargs": {"factor": 0.5, "patience": 2, "threshold": 0.001},
             "num_train_epochs": 1000, "per_device_train_batch_size": 2, "per_device_eval_batch_size": 1,
             "gradient_accumulation_steps": 4, "save_steps": 500, "logging_steps": 20,

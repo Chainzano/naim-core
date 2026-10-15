@@ -1149,7 +1149,7 @@ HttpResponse TrainingService::ListPresets() const {
       {"training_config", json{{"decoder", "word_embeddings"}, {"audio_feature_layer", "last_audio_layer"},
           {"reader_layers", 12}, {"reader_hidden_size", 768}, {"reader_attention_heads", 12},
           {"reader_intermediate_size", 3072}, {"reader_position_kernel", 15},
-          {"learning_rate", 0.0003}, {"warmup_ratio", 0.03}, {"save_steps", 500},
+          {"learning_rate", 0.0003}, {"warmup_steps", 0.03}, {"save_steps", 500},
           {"logging_steps", 20}, {"per_device_train_batch_size", 2}, {"gradient_accumulation_steps", 4},
           {"num_train_epochs", 20}, {"max_runtime_seconds", 8100}, {"seed", 42}}}});
   for (const std::string decoder : {"subword", "word_embeddings"}) {

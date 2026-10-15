@@ -8,7 +8,7 @@ import torch
 from torch import nn
 from safetensors.torch import save_file
 
-from audio_ctc import CTCReader, TemporalReader, Vocabulary, load_manifest, normalize
+from audio_ctc import CTCReader, TemporalReader, Vocabulary, build_training_arguments, load_manifest, normalize
 from progress import Progress, atomic_json
 from speech_punctuation import labelled_words
 
@@ -57,6 +57,11 @@ def main():
     torch.set_num_threads(1)
     with tempfile.TemporaryDirectory(prefix="naim-ctc-") as directory:
         root = Path(directory)
+        arguments = build_training_arguments({"warmup_steps": 0.03,
+            "lr_scheduler_type": "reduce_lr_on_plateau", "lr_scheduler_kwargs": {"patience": 2}},
+            root / "arguments", torch.device("cpu"), True)
+        assert arguments.get_warmup_steps(1000) == 30
+        assert arguments.ddp_broadcast_buffers is False and arguments.use_cpu
         for decoder in ["subword", "word_embeddings"]:
             check_reader(decoder, root)
         reader = TemporalReader(8, {"reader_hidden_size": 16, "reader_layers": 2,

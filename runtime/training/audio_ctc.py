@@ -282,8 +282,31 @@ def collator(extractor):
     return collate
 
 
+def build_training_arguments(config, root, device, has_validation):
+    """Validate the runtime configuration without loading or executing a model."""
+    from transformers import TrainingArguments
+    if "warmup_ratio" in config:
+        raise ValueError("use warmup_steps for a warmup fraction or step count")
+    return TrainingArguments(output_dir=str(root), max_steps=int(config.get("max_steps", -1)),
+        num_train_epochs=float(config.get("num_train_epochs", 10)),
+        per_device_train_batch_size=int(config.get("per_device_train_batch_size", 2)),
+        per_device_eval_batch_size=int(config.get("per_device_eval_batch_size", 2)),
+        gradient_accumulation_steps=int(config.get("gradient_accumulation_steps", 4)),
+        learning_rate=float(config.get("learning_rate", 0.001)), bf16=device.type == "cuda", use_cpu=device.type != "cuda",
+        logging_steps=int(config.get("logging_steps", 10)), save_steps=int(config.get("save_steps", 100)),
+        save_total_limit=int(config.get("save_total_limit", 2)),
+        eval_strategy="steps" if has_validation else "no", eval_steps=int(config.get("save_steps", 100)),
+        load_best_model_at_end=has_validation, metric_for_best_model="wer", greater_is_better=False,
+        weight_decay=float(config.get("weight_decay", 0.01)),
+        warmup_steps=float(config.get("warmup_steps", 0.03)),
+        lr_scheduler_type=config.get("lr_scheduler_type", "linear"), lr_scheduler_kwargs=config.get("lr_scheduler_kwargs", {}),
+        report_to=[], remove_unused_columns=False, ddp_find_unused_parameters=False,
+        ddp_broadcast_buffers=False,
+        seed=int(config.get("seed", 42)))
+
+
 def train(job, progress=None):
-    from transformers import AutoFeatureExtractor, Trainer, TrainingArguments, set_seed
+    from transformers import AutoFeatureExtractor, Trainer, set_seed
     from safetensors.torch import save_file
     import jiwer
     config = {**job.get("training_config", {}), "method": job["method"]}
@@ -358,22 +381,7 @@ def train(job, progress=None):
 
     evaluations = {language: SpeechDataset([row for row in validation if row.get("language") == language], vocabulary)
                    for language in sorted({row.get("language", "unknown") for row in validation})}
-    arguments = TrainingArguments(output_dir=str(root), max_steps=int(config.get("max_steps", -1)),
-        num_train_epochs=float(config.get("num_train_epochs", 10)),
-        per_device_train_batch_size=int(config.get("per_device_train_batch_size", 2)),
-        per_device_eval_batch_size=int(config.get("per_device_eval_batch_size", 2)),
-        gradient_accumulation_steps=int(config.get("gradient_accumulation_steps", 4)),
-        learning_rate=float(config.get("learning_rate", 0.001)), bf16=device.type == "cuda",
-        logging_steps=int(config.get("logging_steps", 10)), save_steps=int(config.get("save_steps", 100)),
-        save_total_limit=int(config.get("save_total_limit", 2)),
-        eval_strategy="steps" if validation else "no", eval_steps=int(config.get("save_steps", 100)),
-        load_best_model_at_end=bool(validation), metric_for_best_model="wer", greater_is_better=False,
-        warmup_ratio=float(config.get("warmup_ratio", 0.03)), weight_decay=float(config.get("weight_decay", 0.01)),
-        warmup_steps=int(config.get("warmup_steps", 0)),
-        lr_scheduler_type=config.get("lr_scheduler_type", "linear"), lr_scheduler_kwargs=config.get("lr_scheduler_kwargs", {}),
-        report_to=[], remove_unused_columns=False, ddp_find_unused_parameters=False,
-        ddp_broadcast_buffers=False,
-        seed=int(config.get("seed", 42)))
+    arguments = build_training_arguments(config, root, device, bool(validation))
     train_dataset = SpeechDataset(rows, vocabulary)
     data_collator = collator(extractor)
     if config.get("feature_cache_path"):
