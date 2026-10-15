@@ -908,19 +908,9 @@ R"CATALOG({
         {
           "key": "split",
           "label": "Evaluation split",
-          "type": "select",
+          "type": "split",
           "default": "test",
-          "help": "Test measures final quality. Validation is used during model selection.",
-          "options": [
-            [
-              "test",
-              "Test"
-            ],
-            [
-              "validation",
-              "Validation"
-            ]
-          ]
+          "help": "Select a held-out split from the verified dataset version. Test splits measure final quality. Validation data selects checkpoints during training."
         }
       ]
     },
@@ -1030,19 +1020,9 @@ R"CATALOG({
         {
           "key": "split",
           "label": "Evaluation split",
-          "type": "select",
+          "type": "split",
           "default": "test",
-          "help": "Test measures final quality. Validation is used during model selection.",
-          "options": [
-            [
-              "test",
-              "Test"
-            ],
-            [
-              "validation",
-              "Validation"
-            ]
-          ]
+          "help": "Select a held-out split from the verified dataset version. Test splits measure final quality. Validation data selects checkpoints during training."
         }
       ]
     },

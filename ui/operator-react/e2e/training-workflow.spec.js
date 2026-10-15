@@ -8,7 +8,7 @@ const gallery = process.env.NAIM_TRAINING_GALLERY;
 
 async function fixture(page, role = "admin") {
   const drafts = []; const deliveries = []; const errors = []; const runs = []; const executionJobs = []; const recoveries = []; const node = { node_name: "buildhost", session_state: "connected", storage_root: "/compute", capabilities: { storage_root: "/compute" }, capacity_summary: { gpu_count: 1 } };
-  const prepared = { id: "prepared-version", output_name: "Verified English speech · v1", method: "dataset_prepare", status: "completed", created_at: "2026-10-15 10:00:00", training_config: {}, result: { inspection: { valid: true }, dataset_artifact: { version: "english-v1", storage_node_name: "store01", manifest_sha256: "abc" } } };
+  const prepared = { id: "prepared-version", output_name: "Verified English speech · v1", method: "dataset_prepare", status: "completed", created_at: "2026-10-15 10:00:00", training_config: {}, result: { inspection: { valid: true, splits: { train: {}, validation: {}, test: {}, "accented-test": {} } }, dataset_artifact: { version: "english-v1", storage_node_name: "store01", manifest_sha256: "abc" } } };
   let email = { email: "operator@example.com", configured: true, enabled: true, transport_ready: true, event_types: ["*"], severities: ["error", "critical"], recoveries: true };
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route("**/api/v1/**", async (route) => {
@@ -228,6 +228,11 @@ test("operator selects storage versions and continues a reader without entering 
   expect(training.advanced).not.toHaveProperty("dataset_root");
   expect(drafts[0].operator_username).toBe("operator");
   expect(drafts[0].gpu_budget_hours).toBe(24);
+  await page.locator(".wf-step").filter({ hasText: "Evaluate model" }).click();
+  await page.getByLabel("Evaluation split", { exact: true }).selectOption("accented-test");
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  expect(drafts[0].graph.nodes.find(node => node.id === "evaluation").settings.split).toBe("accented-test");
+
   await screenshot(page, testInfo, "continued-reader-settings");
   expect(errors).toEqual([]);
 });

@@ -619,6 +619,8 @@ Json ValidateTrainingWorkflow(const Json &graph) {
         if ((t == "node" || t == "dataset") &&
             (!v.is_string() || v.get<std::string>().empty()))
           error(id, "Select " + f.at("label").get<std::string>() + ".");
+        if (t == "split" && (!v.is_string() || !ValidId(v.get<std::string>())))
+          error(id, "Select a valid dataset split name.");
         if (t == "select") {
           bool valid = false;
           for (const auto &o : f["options"])

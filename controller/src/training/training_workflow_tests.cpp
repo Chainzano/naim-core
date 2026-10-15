@@ -102,6 +102,13 @@ int training_workflow_tests() {
           settings[f.at("key").get<std::string>()] = f.at("default");
     return json{{"id", key}, {"type", type}, {"settings", settings}};
   };
+  auto unsafe_eval = block("evaluation", "evaluate");
+  unsafe_eval["settings"]["split"] = "../outside";
+  Check(!naim::controller::ValidateTrainingWorkflow(
+             {{"nodes", json::array({unsafe_eval})}, {"edges", json::array()}})
+             .at("ok")
+             .get<bool>(),
+        "evaluation split accepted path traversal");
   auto train = block("train", "train");
   train["settings"]["node_name"] = "compute";
   train["settings"]["gpu_ids"] = {"0"};
