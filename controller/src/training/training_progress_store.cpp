@@ -12,6 +12,7 @@
 #include <rocksdb/iterator.h>
 #include <rocksdb/options.h>
 #include <rocksdb/table.h>
+#include <rocksdb/version.h>
 #include <rocksdb/write_batch.h>
 
 namespace naim::controller {
@@ -73,11 +74,19 @@ void TrainingProgressStore::Open() {
   table_options.block_cache = rocksdb::NewLRUCache(8U * 1024U * 1024U);
   table_options.cache_index_and_filter_blocks = true;
   options.table_factory.reset(rocksdb::NewBlockBasedTableFactory(table_options));
-  rocksdb::DB *database = nullptr;
+#if ROCKSDB_MAJOR >= 10
+  std::unique_ptr<rocksdb::DB> database;
+#else
+  rocksdb::DB* database = nullptr;
+#endif
   CheckStatus(
       rocksdb::DB::Open(options, store_path_.string(), &database),
       "open training progress store");
+#if ROCKSDB_MAJOR >= 10
+  db_ = std::move(database);
+#else
   db_.reset(database);
+#endif
   append_mutex_ = std::make_shared<std::mutex>();
   cache.emplace(key, CachedDatabase{db_, append_mutex_});
 }
