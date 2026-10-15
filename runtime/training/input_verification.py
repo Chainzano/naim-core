@@ -49,6 +49,11 @@ def verify_files(root, files, version, progress=None):
     atomic_json(receipt, state)
 
 
+def artifact_fields(source):
+    excluded = {"status", "job_id", "assignment_id", "dry_run", "elapsed_seconds", "gpu_count", "world_size", "stop_reason", "checkpoints", "gpu_budget_used_hours", "compute_status", "error_message"}
+    return {key: value for key, value in source.items() if key not in excluded}
+
+
 def prepare_inputs(job, progress):
     from speech_dataset import materialize
     config = job["training_config"]
@@ -64,7 +69,7 @@ def prepare_inputs(job, progress):
         report = json.loads(manifest.read_text())
         verify_files(root, report["files"], hashlib.sha256(manifest.read_bytes()).hexdigest(), progress)
     source = config["workflow_dataset"]
-    report = {**source, "verified_node": job["node_name"], "input_preparation": True}
+    report = {**artifact_fields(source), "verified_node": job["node_name"], "input_preparation": True}
     progress.report("stopped" if progress.stop_reason else "completed", **report)
 
 
@@ -101,5 +106,5 @@ def prepare_model(job, progress):
     model_path = (target / subdir).resolve()
     if not model_path.is_relative_to(target) or not model_path.is_dir():
         raise ValueError("the selected model directory is missing from its archive")
-    report = {**config["workflow_model"], "node_name": job["node_name"], "model_path": str(model_path), "verified_node": job["node_name"]}
+    report = {**artifact_fields(config["workflow_model"]), "node_name": job["node_name"], "model_path": str(model_path), "verified_node": job["node_name"]}
     progress.report("completed", **report)

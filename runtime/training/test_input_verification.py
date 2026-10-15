@@ -43,5 +43,47 @@ class InputVerificationTests(unittest.TestCase):
             self.assertNotEqual(original, checked)
 
 
+class ModelPlacementTests(unittest.TestCase):
+    def test_model_transfer_keeps_its_own_execution_identity(self):
+        import io
+        import tarfile
+        from input_verification import prepare_model
+        from progress import Progress
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache, output = root / "cache", root / "output"
+            cache.mkdir()
+            with tarfile.open(cache / "model.tar", "w") as archive:
+                entry = tarfile.TarInfo("asr/config.json")
+                entry.size = 2
+                archive.addfile(entry, io.BytesIO(b"{}"))
+            source = {"status": "completed", "job_id": "source-training", "assignment_id": 10, "artifact_type": "asr", "artifact_relative_path": "asr", "elapsed_seconds": 999, "gpu_count": 2}
+            job = {"job_id": "model-transfer", "assignment_id": 20, "node_name": "target", "output_root": str(output), "training_config": {"gpu_ids": [], "model_cache_root": str(cache), "workflow_model": source,
+                   "model_artifact": {"archive_sha256": hashlib.sha256((cache / "model.tar").read_bytes()).hexdigest()}}}
+            prepare_model(job, Progress(job))
+            result = json.loads((output / "training-report.json").read_text())
+            self.assertEqual(result["job_id"], "model-transfer")
+            self.assertEqual(result["assignment_id"], 20)
+            self.assertEqual(result["gpu_count"], 0)
+            self.assertTrue(Path(result["model_path"]).is_dir())
+
+    def test_model_archive_cannot_create_a_symlink(self):
+        import tarfile
+        from input_verification import prepare_model
+        from progress import Progress
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / "cache"
+            cache.mkdir()
+            with tarfile.open(cache / "model.tar", "w") as archive:
+                entry = tarfile.TarInfo("asr/unsafe")
+                entry.type = tarfile.SYMTYPE
+                entry.linkname = "/outside"
+                archive.addfile(entry)
+            job = {"job_id": "transfer", "assignment_id": 1, "node_name": "target", "output_root": str(root / "output"), "training_config": {"gpu_ids": [], "model_cache_root": str(cache), "workflow_model": {"artifact_relative_path": "asr"}, "model_artifact": {"archive_sha256": hashlib.sha256((cache / "model.tar").read_bytes()).hexdigest()}}}
+            with self.assertRaisesRegex(ValueError, "unsafe model archive"):
+                prepare_model(job, Progress(job))
+
+
 if __name__ == "__main__":
     unittest.main()

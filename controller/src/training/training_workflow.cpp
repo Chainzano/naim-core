@@ -388,6 +388,12 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     const auto method = type == "cache" ? std::string("ctc_cache")
                         : eval ? s.value("method", std::string("ctc_evaluate"))
                                : s.value("method", std::string("sft_lora"));
+    if (method.starts_with("ctc_") &&
+        d.value("inspection", Json::object())
+                .value("dataset_format", std::string("speech_jsonl")) !=
+            "speech_jsonl")
+      throw std::invalid_argument(
+          "Select a speech dataset for speech training or evaluation.");
     job["method"] = method;
     job["runner_profile"] =
         method.starts_with("ctc_") ? "hf-audio-ctc" : "hf-trl-sft";
@@ -412,6 +418,9 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
       throw std::invalid_argument(
           "Move the model to the execution node before this block starts.");
     if (input.contains("features")) {
+      if (type == "train" && method != "ctc_head")
+        throw std::invalid_argument(
+            "Cached audio features require the frozen Speech reader method.");
       config["feature_cache_path"] =
           input.at("features").at("feature_cache_path");
       if (input.at("features").at("node_name") != node)
@@ -455,41 +464,43 @@ Json TrainingWorkflowCatalog() {
 Json TrainingWorkflowBudget(ControllerStore &store, const Json &run) {
   double used = 0, reserved = 0;
   for (const auto &stage : run.at("stages"))
-    for (const auto &id : stage.at("job_ids")) {
-      const auto job = store.LoadModelTrainingJob(id);
-      if (!job)
-        continue;
-      for (const auto &assignment : store.LoadHostAssignments(
-               job->node_name, std::nullopt, "training:" + job->id)) {
-        if (assignment.assignment_type != "model-training-run")
+    if (!stage.value("reused", false))
+      for (const auto &id : stage.at("job_ids")) {
+        const auto job = store.LoadModelTrainingJob(id);
+        if (!job)
           continue;
-        const auto payload =
-            Json::parse(assignment.desired_state_json, nullptr, false);
-        const auto config =
-            payload.is_object()
-                ? payload.value("training_config", Json::object())
-                : Json::object();
-        const double allowance = config.value("workflow_reserved_hours", 0.0);
-        const auto progress =
-            Json::parse(assignment.progress_json, nullptr, false);
-        const auto report = progress.is_object()
-                                ? progress.value("report", Json::object())
-                                : Json::object();
-        const bool live = assignment.status == HostAssignmentStatus::Pending ||
-                          assignment.status == HostAssignmentStatus::Claimed;
-        const bool retained =
-            report.value("compute_status", std::string{}) == "completed" ||
-            report.value("storage_publication", Json::object())
-                    .value("status", std::string{}) == "failed";
-        if (live && !retained)
-          reserved += allowance;
-        else if (report.contains("elapsed_seconds"))
-          used += report.at("elapsed_seconds").get<double>() *
-                  report.value("gpu_count", 0) / 3600;
-        else
-          used += allowance;
+        for (const auto &assignment : store.LoadHostAssignments(
+                 job->node_name, std::nullopt, "training:" + job->id)) {
+          if (assignment.assignment_type != "model-training-run")
+            continue;
+          const auto payload =
+              Json::parse(assignment.desired_state_json, nullptr, false);
+          const auto config =
+              payload.is_object()
+                  ? payload.value("training_config", Json::object())
+                  : Json::object();
+          const double allowance = config.value("workflow_reserved_hours", 0.0);
+          const auto progress =
+              Json::parse(assignment.progress_json, nullptr, false);
+          const auto report = progress.is_object()
+                                  ? progress.value("report", Json::object())
+                                  : Json::object();
+          const bool live =
+              assignment.status == HostAssignmentStatus::Pending ||
+              assignment.status == HostAssignmentStatus::Claimed;
+          const bool retained =
+              report.value("compute_status", std::string{}) == "completed" ||
+              report.value("storage_publication", Json::object())
+                      .value("status", std::string{}) == "failed";
+          if (live && !retained)
+            reserved += allowance;
+          else if (report.contains("elapsed_seconds"))
+            used += report.at("elapsed_seconds").get<double>() *
+                    report.value("gpu_count", 0) / 3600;
+          else
+            used += allowance;
+        }
       }
-    }
   auto budget = run.at("budget");
   budget["used_hours"] = used;
   budget["reserved_hours"] = reserved;
@@ -549,7 +560,7 @@ Json ValidateTrainingWorkflow(const Json &graph) {
              (f.contains("max") && v.get<double>() > f["max"].get<double>())))
           error(id, f.at("label").get<std::string>() +
                         ": use a value within the allowed range.");
-        if (t == "gpus" && (!v.is_array() || v.empty()))
+        if (t == "gpus" && !(b.at("type")=="cache" && !settings.value("reuse_job_id",std::string{}).empty()) && (!v.is_array() || v.empty()))
           error(id, "Select at least one GPU.");
         if (t == "gpus" && v.is_array()) {
           std::set<std::string> devices;
@@ -1192,6 +1203,39 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           result["library_name"] = settings.at("name");
           result["library_run_id"] = raw.at("id");
         } else {
+          if (type == "cache" &&
+              !settings.value("reuse_job_id", std::string{}).empty()) {
+            const auto cached =
+                store.LoadModelTrainingJob(settings.at("reuse_job_id"));
+            if (!cached || cached->method != "ctc_cache" ||
+                cached->status != "completed")
+              throw std::invalid_argument("Select a completed feature cache.");
+            const auto cfg = Json::parse(cached->training_config_json);
+            const auto expected = input.at("dataset")
+                                      .at("dataset_artifact")
+                                      .at("manifest_sha256");
+            if (cached->node_name != settings.at("node_name") ||
+                cached->base_model_path !=
+                    input.at("model").at("model_path").get<std::string>() ||
+                cfg.value("dataset_artifact", Json::object())
+                        .value("manifest_sha256", std::string{}) !=
+                    expected.get<std::string>() ||
+                cfg.value("audio_feature_layer", std::string("projected")) !=
+                    settings.at("audio_feature_layer").get<std::string>())
+              throw std::invalid_argument("The cache must match this model, "
+                                          "dataset, feature layer and node.");
+            result = JobReport(store, cached->id);
+            if (!result.value("complete", false))
+              throw std::invalid_argument(
+                  "The selected feature cache is incomplete.");
+            result["feature_cache_path"] = cached->output_root;
+            result["node_name"] = cached->node_name;
+            stage["result"] = result;
+            stage["reused"] = true;
+            stage["job_ids"] = Json::array({cached->id});
+            stage["manual_status"] = "completed";
+            continue;
+          }
           // A node cannot run two Training jobs on the same GPU. Keep the
           // dependent block pending instead of failing it inside hostd.
           const auto selected_gpus = settings.value("gpu_ids", Json::array());
