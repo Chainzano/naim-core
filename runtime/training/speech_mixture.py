@@ -1,5 +1,6 @@
 """Version references, split protection and sampling for speech mixtures."""
 import json
+import math
 from collections import Counter
 from pathlib import Path
 
@@ -49,8 +50,15 @@ def prepare_mixture(job, progress):
     recipe = job["training_config"]["dataset_recipe"]
     sources = recipe["sources"]
     names = [source["name"] for source in sources]
-    if not sources or len(set(names)) != len(names) or any(source["sampling_weight"] <= 0 for source in sources):
+    if (not sources or any(not isinstance(name, str) or not name.strip() for name in names)
+            or len(set(names)) != len(names)
+            or any(not isinstance(source["sampling_weight"], (int, float))
+                   or not math.isfinite(source["sampling_weight"]) or source["sampling_weight"] <= 0 for source in sources)):
         raise ValueError("mixture requires distinct sources with positive weights")
+    dictionaries = [source for source in sources if source.get("vocabulary")]
+    if len(dictionaries) != 1:
+        raise ValueError("mixture requires exactly one source dictionary")
+    vocabulary_source = dictionaries[0]
     splits, source_info = {}, []
     for source in sources:
         progress.emit("events", phase="verifying-source", source=source["name"])
@@ -63,7 +71,6 @@ def prepare_mixture(job, progress):
                             "storage_dataset_root": str(source_root)})
     held = [row for split, rows in splits.items() if split != "train" for row in rows]
     splits["train"], exclusions = protect_training(splits["train"], held)
-    vocabulary_source = next(source for source in sources if source.get("vocabulary"))
     words = json.loads((Path(vocabulary_source["dataset_root"]) / "words.json").read_text())
     vocabulary = set(words)
     summary = {}

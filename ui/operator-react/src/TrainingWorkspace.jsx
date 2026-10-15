@@ -65,9 +65,10 @@ function MixtureSummary({ job, metrics = [], events = [], onSourceChange }) {
   if (!sources.length) return null;
   const total = sources.reduce((sum, source) => sum + Number(source.sampling_weight || 0), 0);
   const measured = Object.assign({}, ...metrics);
-  const selection = job.result?.model_selection;
+  const result = activeStates.has(job.status) ? null : job.result;
+  const selection = result?.model_selection;
   const selected = selection?.selected_step ?? events.findLast((event) => event.phase === "checkpoint-selection")?.selected_step;
-  const used = job.result?.gpu_budget_used_hours ?? measured.gpu_budget_used_hours;
+  const used = result?.gpu_budget_used_hours ?? measured.gpu_budget_used_hours;
   const limit = job.training_config?.gpu_budget_hours;
   return <section className="training-dataset-summary training-mixture" aria-label="Dataset mixture">
     <div className="card-row"><h4>Dataset mixture</h4><span className="tag">By example</span></div>
@@ -140,19 +141,26 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     const result = response.job?.result;
     if (!result?.inspection?.valid || !result.dataset_artifact) throw new Error("Select a verified source version.");
     if (result.dataset_sources?.length) throw new Error("Select individual sources for a mixture.");
+    if (mixtureSources.some((source) => source.dataset_artifact.version === result.dataset_artifact.version &&
+      source.dataset_artifact.storage_node_name === result.dataset_artifact.storage_node_name)) throw new Error("This source version is already selected.");
+    const hasDictionary = Number.isFinite(result.inspection.word_count) && result.inspection.word_count > 0;
     setMixtureSources((current) => [...current, { name: result.dataset_artifact.version,
       dataset_root: result.dataset_path, dataset_artifact: result.dataset_artifact, sampling_weight: 1,
-      vocabulary: current.length === 0, splits: Object.keys(result.inspection.splits || {}) }]);
+      has_dictionary: hasDictionary, vocabulary: hasDictionary && !current.some((source) => source.vocabulary), splits: Object.keys(result.inspection.splits || {}) }]);
   }
   async function prepareMixture() {
     if (!storageNode || !mixtureVersion.trim() || !mixtureRoot.startsWith("/") || mixtureSources.length < 2)
       throw new Error("Select storage, a version, an absolute output directory and at least two source versions.");
+    if (mixtureSources.some((source) => !source.name.trim() || !Number.isFinite(source.sampling_weight) || source.sampling_weight <= 0) ||
+      new Set(mixtureSources.map((source) => source.name)).size !== mixtureSources.length)
+      throw new Error("Use distinct source names and positive weights.");
+    if (!mixtureSources.some((source) => source.vocabulary)) throw new Error("Add a source with a verified dictionary.");
     if (mixtureSources.some((source) => source.dataset_artifact.storage_node_name !== storageNode))
       throw new Error("All source versions must be on the selected storage node.");
     const response = await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
       method: "dataset_prepare", runner_profile: "speech-data", dataset_format: "speech_jsonl", node_name: storageNode,
       base_model_path: mixtureRoot, dataset_source: mixtureRoot, output_root: mixtureRoot, output_name: mixtureVersion,
-      training_config: { gpu_ids: [], dataset_recipe: { type: "mixture", version: mixtureVersion, sources: mixtureSources } } }) });
+      training_config: { gpu_ids: [], dataset_recipe: { type: "mixture", version: mixtureVersion, sources: mixtureSources.map(({ has_dictionary, ...source }) => source) } } }) });
     setSelected(response.job.id); await refreshJobs();
   }
   async function chooseDataset(id) {
@@ -373,7 +381,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
               <label className="training-field"><span>Mixture storage node</span><select className="text-input" value={storageNode} onChange={(event) => setStorageNode(event.target.value)}>
                 <option value="">Select a storage node</option>{nodes.map((node) => <option key={node.value || node.node_name} value={node.value || node.node_name}>{node.label || node.node_name}</option>)}
               </select></label>
-              <p className="list-detail">Choose source versions on one storage node. Audio stays in its source version. The first source supplies the fixed dictionary.</p>
+              <p className="list-detail">Choose source versions on one storage node. Audio stays in its source version. Choose one source to supply the fixed dictionary.</p>
               <label className="training-field"><span>Add source version</span><select className="text-input" value="" onChange={(event) => act(() => addMixtureSource(event.target.value))}>
                 <option value="">Select a source</option>{preparedJobs.filter((job) => !mixtureSources.some((source) => source.dataset_artifact.version === job.result?.dataset_artifact?.version))
                   .map((job) => <option key={job.id} value={job.id}>{job.output_name || job.id}</option>)}
@@ -383,7 +391,13 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
                   onChange={(event) => setMixtureSources((current) => current.map((item, position) => position === index ? { ...item, name: event.target.value } : item))} /></label>
                   <label className="training-field"><span>Source {index + 1} weight</span><input className="text-input" type="number" min="0.001" step="any" value={source.sampling_weight}
                     onChange={(event) => setMixtureSources((current) => current.map((item, position) => position === index ? { ...item, sampling_weight: Number(event.target.value) } : item))} /></label></div>
-                <button className="ghost-button" type="button" aria-label={`Remove source ${index + 1}`} onClick={() => setMixtureSources((current) => current.filter((_, position) => position !== index).map((item, position) => ({ ...item, vocabulary: position === 0 })))}>Remove</button>
+                {source.has_dictionary && <label className="training-compare"><input type="radio" name="mixture-dictionary" checked={source.vocabulary}
+                  onChange={() => setMixtureSources((current) => current.map((item, position) => ({ ...item, vocabulary: position === index })))} />Use this dictionary</label>}
+                <button className="ghost-button" type="button" aria-label={`Remove source ${index + 1}`} onClick={() => setMixtureSources((current) => {
+                  const next = current.filter((_, position) => position !== index);
+                  if (!next.some((item) => item.vocabulary)) { const first = next.findIndex((item) => item.has_dictionary); return next.map((item, position) => ({ ...item, vocabulary: position === first })); }
+                  return next;
+                })}>Remove</button>
               </fieldset>)}
               <label className="training-field"><span>Mixture version</span><input className="text-input" value={mixtureVersion} onChange={(event) => setMixtureVersion(event.target.value)} /></label>
               <label className="training-field"><span>Mixture directory on storage</span><input className="text-input" value={mixtureRoot} onChange={(event) => setMixtureRoot(event.target.value)} /></label>

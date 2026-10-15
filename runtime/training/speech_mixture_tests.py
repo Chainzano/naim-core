@@ -25,6 +25,20 @@ class SplitTests(unittest.TestCase):
         self.assertEqual(rejected, {"text": 1, "speaker_id": 1, "pcm_sha256": 1, "source_id": 1})
         self.assertEqual(held[0]["text"], "Read this")
 
+    def test_invalid_mixture_settings_fail_before_source_reads(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            sources = [{"name": "", "sampling_weight": 1, "vocabulary": True}, {"name": "b", "sampling_weight": 1}]
+            job = {"job_id": "invalid", "output_root": str(root), "training_config": {"dataset_recipe": {"sources": sources}}}
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                prepare_mixture(job, Progress(job))
+            sources[0]["name"] = "a"; sources[0]["sampling_weight"] = float("nan")
+            with self.assertRaisesRegex(ValueError, "positive"):
+                prepare_mixture(job, Progress(job))
+            sources[0]["sampling_weight"] = 1; sources[0]["vocabulary"] = False
+            with self.assertRaisesRegex(ValueError, "dictionary"):
+                prepare_mixture(job, Progress(job))
+
     def test_source_version_detects_changed_data(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

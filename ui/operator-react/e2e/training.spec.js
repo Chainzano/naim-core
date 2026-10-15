@@ -11,7 +11,7 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
     total_vram_mb: 97887, free_vram_mb: 95000, gpu_utilization_pct: 0 }));
   const node = { node_name: "buildhost", session_state: "connected", capacity_summary: { gpu_count: 4 } };
   const job = { id: "ctc-test", output_name: "Speech reader · UI fixture", node_name: "buildhost", method: "ctc_head",
-    runner_profile: "hf-audio-ctc", status: "running", phase: "running", output_root: "/storage/training/ctc-test",
+    runner_profile: "hf-audio-ctc", status: "running", phase: "running", output_root: "/storage/training/ctc-test", result: { gpu_budget_used_hours: .25, model_selection: { selected_step: 1 } },
     training_config: { max_runtime_seconds: 1000, gpu_budget_hours: 16, dataset_sources: [
       { name: "librispeech", sampling_weight: .5, dataset_artifact: { version: "libri-fixture-v1" } },
       { name: "voxpopuli", sampling_weight: .45, dataset_artifact: { version: "vox-fixture-v1" } },
@@ -82,7 +82,7 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   job.status = "stopped"; job.phase = "stopped";
   await expect(page.getByRole("button", { name: "Resume", exact: true })).toBeEnabled({ timeout: 10000 });
   await screenshot("stopped");
-  job.status = "completed"; job.phase = "completed";
+  job.status = "completed"; job.phase = "completed"; job.result = { gpu_budget_used_hours: .75, elapsed_seconds: 40, step: 4, model_selection: { selected_step: 2 } };
   await expect(page.getByRole("progressbar", { name: "Training run progress", exact: true })).toHaveAttribute("value", "100");
   await screenshot("completed");
   expect(errors).toEqual([]);
@@ -147,4 +147,65 @@ test("a verified storage version is selected before speech training", async ({ p
   expect(findings).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
   expect(errors).toEqual([]);
+});
+
+test("a mixture uses source weights and a verified dictionary before preparation", async ({ page }, testInfo) => {
+  const sources = ["alpha", "beta"].map((name) => ({ id: name, method: "dataset_prepare", status: "completed", phase: "completed",
+    node_name: "storage-fixture", output_name: `${name} source · UI fixture`, result: {
+      dataset_path: `/storage/datasets/${name}`, dataset_artifact: { version: `${name}-v1`, storage_node_name: "storage-fixture",
+        archive_path: `/storage/datasets/${name}/package/dataset.tar`, archive_sha256: "a".repeat(64), manifest_sha256: "b".repeat(64) },
+      inspection: { valid: true, word_count: name === "alpha" ? 229457 : undefined,
+        splits: { train: { rows: 100, hours: 1 }, validation: { rows: 10, hours: .1 }, test: { rows: 10, hours: .1 } } } } }));
+  const captured = [];
+  let queued;
+  const nodes = [{ node_name: "storage-fixture", storage_root: "/storage", session_state: "connected" }];
+  await page.route("**/api/v1/**", async (route) => {
+    const name = new URL(route.request().url()).pathname;
+    const json = (value) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(value) });
+    if (name.endsWith("/stream")) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+    if (name.endsWith("/auth/state")) return json({ authenticated: true, setup_required: false, user: { username: "operator", role: "admin" } });
+    if (name.endsWith("/hostd/hosts")) return json({ hosts: nodes, items: nodes });
+    if (name.endsWith("/model-library")) return json({ items: [], roots: [], nodes });
+    if (name.endsWith("/training/jobs")) {
+      if (route.request().method() === "POST") {
+        const payload = route.request().postDataJSON(); captured.push(payload);
+        queued = { ...payload, id: "mixture-fixture", status: "queued", phase: "queued" };
+        return json({ job: queued });
+      }
+      return json({ jobs: [...sources, ...(queued ? [queued] : [])] });
+    }
+    const source = sources.find((item) => name.endsWith(`/training/jobs/${item.id}`));
+    if (source) return json({ job: source });
+    if (name.endsWith("/training/jobs/mixture-fixture")) return json({ job: queued });
+    return json({ items: [], nodes: [], presets: [], observations: [], events: [] });
+  });
+  await page.addInitScript(axe.source);
+  await page.goto("/?page=models");
+  await page.getByRole("tab", { name: /^Training/ }).click();
+  await page.getByRole("combobox", { name: "Task", exact: true }).selectOption("hf-audio-ctc");
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await page.getByRole("combobox", { name: "Dataset location", exact: true }).selectOption("storage");
+  await page.getByText("Prepare a dataset mixture", { exact: true }).click();
+  await page.getByRole("combobox", { name: "Mixture storage node", exact: true }).selectOption("storage-fixture");
+  await page.getByRole("combobox", { name: "Add source version", exact: true }).selectOption("beta");
+  await page.getByLabel("Source 1 name", { exact: true }).fill("vox");
+  await page.getByLabel("Source 1 weight", { exact: true }).fill("45");
+  await page.getByRole("combobox", { name: "Add source version", exact: true }).selectOption("alpha");
+  await page.getByLabel("Source 2 name", { exact: true }).fill("libri");
+  await page.getByLabel("Source 2 weight", { exact: true }).fill("50");
+  await expect(page.getByRole("radio", { name: "Use this dictionary", exact: true })).toBeChecked();
+  await page.getByLabel("Mixture version", { exact: true }).fill("mixed-fixture-v1");
+  await page.getByLabel("Mixture directory on storage", { exact: true }).fill("/storage/datasets/mixed-fixture-v1");
+  const gallery = process.env.NAIM_TRAINING_GALLERY;
+  if (gallery) { await mkdir(gallery, { recursive: true }); await page.screenshot({ path: join(gallery, `${testInfo.project.name}-mixture-builder-fixture.png`), fullPage: true }); }
+  const findings = await page.evaluate(async () => (await axe.run(document.querySelector(".training-workspace"),
+    { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] } })).violations.filter((item) => ["serious", "critical"].includes(item.impact)));
+  expect(findings).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+  await page.getByRole("button", { name: "Prepare mixture on storage", exact: true }).click();
+  await expect.poll(() => captured.length).toBe(1);
+  expect(captured[0].training_config.gpu_ids).toEqual([]);
+  expect(captured[0].training_config.dataset_recipe.sources.map(({ name, sampling_weight, vocabulary }) => ({ name, sampling_weight, vocabulary })))
+    .toEqual([{ name: "vox", sampling_weight: 45, vocabulary: false }, { name: "libri", sampling_weight: 50, vocabulary: true }]);
 });
