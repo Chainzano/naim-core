@@ -75,6 +75,7 @@ def check_case(build, primary, internal):
                 wait_for(gone, "supervisor left a child running")
                 for host in {"127.0.0.1", internal}:
                     with socket.socket() as listener:
+                        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                         listener.bind((host, port))
                 print(f"ok: {primary} + {internal}: one controller, both listeners, child exit cleanup")
             except Exception:
@@ -82,18 +83,16 @@ def check_case(build, primary, internal):
                 print(output.read())
                 raise
             finally:
-                if process.poll() is None:
+                try:
                     os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                if process.poll() is None:
                     try:
                         process.wait(timeout=10)
                     except subprocess.TimeoutExpired:
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait(timeout=5)
-                for pid in children:
-                    try:
-                        os.kill(pid, signal.SIGTERM)
-                    except ProcessLookupError:
-                        pass
 
 
 def main():
