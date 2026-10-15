@@ -2845,3 +2845,29 @@ a:any-link:focus-visible {
 .email-notifications legend { padding:0 6px; }
 .email-notifications .email-event-list { max-height:240px; overflow:auto; overflow-wrap:anywhere; }
 .email-notifications ul { list-style:none; padding:0; }
+
+
+/* The same section controls serve the full menu and the compact icon rail. */
+.side-menu-header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.navigation-toggle { display:grid; place-items:center; width:44px; min-width:44px; height:44px; padding:10px; border-radius:12px; border:1px solid var(--panel-border); background:var(--bg-1); color:var(--text-dim); cursor:pointer; }
+.navigation-toggle:hover { background:var(--bg-2); color:var(--text); }
+.navigation-toggle svg { width:22px; height:22px; }
+.side-menu { max-height:calc(100dvh - 48px); overflow:auto; scrollbar-gutter:stable; }
+.side-menu-item { gap:10px; }
+.side-menu-copy { flex:1; }
+.side-menu-symbol { display:grid; place-items:center; flex-shrink:0; width:22px; height:22px; color:var(--text-dim); }
+.side-menu-symbol svg { width:22px; height:22px; }
+.side-menu-item.is-active .side-menu-symbol { color:var(--yellow); }
+.side-menu-item:focus-visible,.navigation-toggle:focus-visible { outline:2px solid var(--blue); outline-offset:3px; }
+.main-grid.is-navigation-collapsed { grid-template-columns:76px minmax(0,1fr); }
+.is-navigation-collapsed .side-menu { padding:12px 10px; gap:14px; position:sticky; top:24px; scrollbar-gutter:auto; }
+.is-navigation-collapsed .side-menu-header { justify-content:center; }
+.is-navigation-collapsed .side-menu-header .section-label,
+.is-navigation-collapsed .side-menu-copy,
+.is-navigation-collapsed .side-menu-item>.tag { display:none; }
+.is-navigation-collapsed .side-menu-item { min-height:44px; padding:10px; justify-content:center; border-radius:12px; }
+@media(max-width:640px) {
+  .main-grid.is-navigation-collapsed { grid-template-columns:64px minmax(0,1fr); gap:10px; }
+  .is-navigation-collapsed .side-menu { top:14px; padding:10px 9px; max-height:calc(100dvh - 28px); }
+}
+@media(prefers-reduced-motion:no-preference) { .navigation-toggle:active { transform:scale(.96); } }

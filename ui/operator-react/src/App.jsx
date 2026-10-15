@@ -1,3 +1,4 @@
+import OperatorNavigation from "./OperatorNavigation.jsx";
 import EmailNotifications from "./EmailNotifications.jsx";
 import TrainingWorkspace from "./TrainingWorkspace.jsx";
 import React, { useEffect, useRef, useState, startTransition } from "react";
@@ -293,7 +294,25 @@ async function consumeEventStream(response, onFrame) {
   }
 }
 
+const navigationPaths = {
+    dashboard: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+    planes: "m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5",
+    models: "m12 3 9 5v9l-9 5-9-5V8l9-5Zm0 10 9-5M3 8l9 5v9M7.5 5.5l9 5",
+    "knowledge-vault": "M9 6h6M6 9v6M18 9v6M9 18h6M6 3l3 3-3 3-3-3 3-3Zm12 0 3 3-3 3-3-3 3-3ZM6 15l3 3-3 3-3-3 3-3Zm12 0 3 3-3 3-3-3 3-3Z",
+    protocols: "M3 5h6v6H3zM15 13h6v6h-6zM9 8h6a3 3 0 0 1 3 3v2M15 16H9a3 3 0 0 1-3-3v-2",
+    "skills-factory": "m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z",
+    access: "m12 3 8 3v6c0 4-4 7-8 9-4-2-8-5-8-9V6l8-3Zm-4 9 3 3 5-6",
+    settings: "M4 6h16M4 12h16M4 18h16M8 3v6M16 9v6M10 15v6",
+    "user-storage": "M5 3h14v18H5zM5 9h14M5 15h14M9 6h.01M9 12h.01M9 18h.01",
+    "navigation-collapse": "M4 4h16v16H4zM9 4v16m7-12-4 4 4 4",
+    "navigation-expand": "M4 4h16v16H4zM9 4v16m4-12 4 4-4 4",
+  };
+
 function ActionIcon({ kind }) {
+  if (navigationPaths[kind]) return <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <path d={navigationPaths[kind]} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>;
+
   if (kind === "close") {
     return (
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -2129,6 +2148,14 @@ function buildPeerLinksFromHostRegistry(hosts) {
 }
 
 function App() {
+  const [navigationCollapsed, setNavigationCollapsed] = useState(() => {
+    try { return window.localStorage.getItem("naim.navigation.collapsed") === "1"; }
+    catch { return false; }
+  });
+  useEffect(() => {
+    try { window.localStorage.setItem("naim.navigation.collapsed", navigationCollapsed ? "1" : "0"); }
+    catch { /* Navigation also works when browser storage is unavailable. */ }
+  }, [navigationCollapsed]);
   const appPathname = stripPublicBasePath(window.location.pathname);
   const initialPlane = new URLSearchParams(window.location.search).get("plane") || "";
   const initialPage = new URLSearchParams(window.location.search).get("page") || "dashboard";
@@ -8717,132 +8744,21 @@ function App() {
         </div>
       </header>
 
-      <main className="main-grid">
-        <aside className="panel side-menu">
-          <div className="section-label">Navigation</div>
-          <div className="side-menu-list" role="navigation" aria-label="Operator sections">
-            <button
-              className={`side-menu-item ${selectedPage === "dashboard" ? "is-active" : ""}`}
-              type="button"
-              onClick={() => {
-                setSelectedPage("dashboard");
-                setSelectedTab("status");
-              }}
-            >
-              <div className="side-menu-copy">
-                <span className="side-menu-title">Dashboard</span>
-                <span className="side-menu-meta">{selectedPlane || "Plane detail and live status"}</span>
-              </div>
-            </button>
-            <button
-              className={`side-menu-item ${selectedPage === "planes" ? "is-active" : ""}`}
-              type="button"
-              onClick={() => setSelectedPage("planes")}
-            >
-              <div className="side-menu-copy">
-                <span className="side-menu-title">Planes</span>
-                <span className="side-menu-meta">{planesNavMeta}</span>
-              </div>
-              <span className={`tag ${runningPlaneCount > 0 ? "is-healthy" : "is-booting"}`}>
-                {statusDot(runningPlaneCount > 0 ? "is-healthy" : "is-booting")}
-                <span>{planesNavLabel}</span>
-              </span>
-            </button>
-            <button
-              className={`side-menu-item ${selectedPage === "models" ? "is-active" : ""}`}
-              type="button"
-              onClick={() => setSelectedPage("models")}
-            >
-              <div className="side-menu-copy">
-                <span className="side-menu-title">Models</span>
-                <span className="side-menu-meta">{modelsNavMeta}</span>
-              </div>
-              <span className={`tag ${modelsNavClass}`}>
-                {statusDot(modelsNavClass)}
-                <span>{modelsNavLabel}</span>
-              </span>
-            </button>
-            <button
-              className={`side-menu-item ${selectedPage === "knowledge-vault" ? "is-active" : ""}`}
-              type="button"
-              onClick={() => setSelectedPage("knowledge-vault")}
-            >
-              <div className="side-menu-copy">
-                <span className="side-menu-title">Knowledge Vault</span>
-                <span className="side-menu-meta">{knowledgeVaultNavMeta}</span>
-              </div>
-              <span className={`tag ${knowledgeVaultNavClass}`}>
-                {statusDot(knowledgeVaultNavClass)}
-                <span>{knowledgeGraphSummary.nodeCount} items</span>
-              </span>
-            </button>
-            <button
-              className={`side-menu-item ${selectedPage === "protocols" ? "is-active" : ""}`}
-              type="button"
-              onClick={() => setSelectedPage("protocols")}
-            >
-              <div className="side-menu-copy">
-                <span className="side-menu-title">Protocols</span>
-                <span className="side-menu-meta">Network registry and plane transport</span>
-              </div>
-              <span className="tag">
-                <span>{protocolRegistry.summary?.total ?? protocolRegistry.items?.length ?? 0} items</span>
-              </span>
-            </button>
-            <button
-              className={`side-menu-item ${selectedPage === "skills-factory" ? "is-active" : ""}`}
-              type="button"
-              onClick={() => setSelectedPage("skills-factory")}
-            >
-              <div className="side-menu-copy">
-                <span className="side-menu-title">Skills Factory</span>
-                <span className="side-menu-meta">
-                  {`${skillsFactory.items.length} canonical skill${skillsFactory.items.length === 1 ? "" : "s"}`}
-                </span>
-              </div>
-              <span className={`tag ${skillsFactory.items.length > 0 ? "is-healthy" : "is-booting"}`}>
-                {statusDot(skillsFactory.items.length > 0 ? "is-healthy" : "is-booting")}
-                <span>{skillsFactory.items.length} items</span>
-              </span>
-            </button>
-            <button
-              className={`side-menu-item ${selectedPage === "access" ? "is-active" : ""}`}
-              type="button"
-              onClick={() => setSelectedPage("access")}
-            >
-              <div className="side-menu-copy">
-                <span className="side-menu-title">Access</span>
-                <span className="side-menu-meta">Invites, SSH keys, and logout</span>
-              </div>
-              <span className="tag">
-                <span>{authState.user?.role || "user"}</span>
-              </span>
-            </button>
-            <button
-              className={`side-menu-item ${selectedPage === "settings" ? "is-active" : ""}`}
-              type="button"
-              onClick={() => setSelectedPage("settings")}
-            >
-              <div className="side-menu-copy">
-                <span className="side-menu-title">Settings</span>
-                <span className="side-menu-meta">Email notifications and model access</span>
-              </div>
-            </button>
-            <button
-              className={`side-menu-item ${selectedPage === "user-storage" ? "is-active" : ""}`}
-              type="button"
-              onClick={() => setSelectedPage("user-storage")}
-            >
-              <div className="side-menu-copy">
-                <span className="side-menu-title">User Storage</span>
-                <span className="side-menu-meta">Secured Connection identities</span>
-              </div>
-              <span className="tag">
-                <span>{Array.isArray(userStorage.items) ? userStorage.items.length : 0} users</span>
-              </span>
-            </button>
-          </div>
-        </aside>
+      <main className={`main-grid ${navigationCollapsed ? "is-navigation-collapsed" : ""}`}>
+        <OperatorNavigation collapsed={navigationCollapsed} onToggle={() => setNavigationCollapsed((value) => !value)}
+          selectedPage={selectedPage} Icon={ActionIcon}
+          onSelect={(page) => { setSelectedPage(page); if (page === "dashboard") setSelectedTab("status"); }}
+          items={[
+            { key: "dashboard", label: "Dashboard", meta: selectedPlane || "Plane detail and live status" },
+            { key: "planes", label: "Planes", meta: planesNavMeta, badgeClass: runningPlaneCount > 0 ? "is-healthy" : "is-booting", badge: <>{statusDot(runningPlaneCount > 0 ? "is-healthy" : "is-booting")}<span>{planesNavLabel}</span></> },
+            { key: "models", label: "Models", meta: modelsNavMeta, badgeClass: modelsNavClass, badge: <>{statusDot(modelsNavClass)}<span>{modelsNavLabel}</span></> },
+            { key: "knowledge-vault", label: "Knowledge Vault", meta: knowledgeVaultNavMeta, badgeClass: knowledgeVaultNavClass, badge: <>{statusDot(knowledgeVaultNavClass)}<span>{knowledgeGraphSummary.nodeCount} items</span></> },
+            { key: "protocols", label: "Protocols", meta: "Network registry and plane transport", badge: <span>{protocolRegistry.summary?.total ?? protocolRegistry.items?.length ?? 0} items</span> },
+            { key: "skills-factory", label: "Skills Factory", meta: `${skillsFactory.items.length} canonical skill${skillsFactory.items.length === 1 ? "" : "s"}`, badgeClass: skillsFactory.items.length > 0 ? "is-healthy" : "is-booting", badge: <>{statusDot(skillsFactory.items.length > 0 ? "is-healthy" : "is-booting")}<span>{skillsFactory.items.length} items</span></> },
+            { key: "access", label: "Access", meta: "Invites, SSH keys, and logout", badge: <span>{authState.user?.role || "user"}</span> },
+            { key: "settings", label: "Settings", meta: "Email notifications and model access" },
+            { key: "user-storage", label: "User Storage", meta: "Secured Connection identities", badge: <span>{Array.isArray(userStorage.items) ? userStorage.items.length : 0} users</span> },
+          ]} />
 
         {selectedPage === "planes" ? (
           renderPlanesRegistry()

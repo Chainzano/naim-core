@@ -241,3 +241,53 @@ test("all operator views have no serious WCAG A/AA violations", async ({ page })
   await expect(toggle).not.toBeChecked();
   expect(settings.enabled).toBe(false);
  });
+
+test("navigation rail preserves sections, keyboard focus and browser preference", async ({ page }, testInfo) => {
+  await installApiFixtures(page);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto("/?page=settings");
+  const nav = page.getByRole("navigation", { name: "Operator sections" });
+  const toggle = page.getByRole("button", { name: "Collapse navigation", exact: true });
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const gallery = process.env.NAIM_NAVIGATION_GALLERY;
+  const capture = async (name) => {
+    if (!gallery) return;
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(gallery, { recursive: true });
+    await page.screenshot({ path: `${gallery}/${testInfo.project.name}-${name}.png` });
+  };
+  await capture("expanded");
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  const expand = page.getByRole("button", { name: "Expand navigation", exact: true });
+  await expect(expand).toBeFocused();
+  await expect(expand).toHaveAttribute("aria-expanded", "false");
+  await expect(nav.getByRole("button")).toHaveCount(9);
+  expect((await nav.boundingBox()).width).toBeLessThanOrEqual(56);
+  await expect(nav.getByRole("button", { name: "Models", exact: true })).toHaveAttribute("title", /^Models · /);
+  await capture("collapsed-keyboard");
+  for (const label of ["Dashboard", "Planes", "Models", "Knowledge Vault", "Protocols", "Skills Factory", "Access", "Settings", "User Storage"]) {
+    await nav.getByRole("button", { name: label, exact: true }).click();
+    await expect(nav.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  }
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Expand navigation", exact: true })).toBeVisible();
+  await expect(nav.getByRole("button", { name: "User Storage", exact: true })).toHaveAttribute("aria-current", "page");
+  await page.getByRole("button", { name: "Expand navigation", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Collapse navigation", exact: true })).toBeVisible();
+  await expect(nav.locator(".side-menu-title").first()).toBeVisible();
+  if (testInfo.project.name === "phone-chromium") {
+    await page.setViewportSize({ width: 320, height: 780 });
+    await page.getByRole("button", { name: "Collapse navigation", exact: true }).click();
+    await nav.getByRole("button", { name: "Settings", exact: true }).click();
+    const field = page.getByLabel("Recipient email");
+    await field.scrollIntoViewIfNeeded();
+    const bounds = await field.boundingBox();
+    expect(bounds.x).toBeGreaterThan((await nav.boundingBox()).x + (await nav.boundingBox()).width);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(320);
+    await capture("narrow-320");
+  }
+  expect(errors).toEqual([]);
+});
