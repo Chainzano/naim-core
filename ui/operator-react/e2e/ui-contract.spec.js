@@ -169,7 +169,7 @@ function visibleControlAudit() {
     });
 }
 
-test("all operator views stay within the viewport and expose connected controls", async ({ page }) => {
+test("all operator views stay within the viewport and expose connected controls", async ({ page }, testInfo) => {
   const runtimeErrors = collectRuntimeErrors(page);
   await installApiFixtures(page);
   for (const [view, heading] of views) {
@@ -180,6 +180,11 @@ test("all operator views stay within the viewport and expose connected controls"
         await expect(
           page.locator(".knowledge-cube-graph canvas").or(page.getByTestId("knowledge-graph-fallback")),
         ).toBeVisible();
+      }
+      if (process.env.NAIM_PRISM_GALLERY) {
+        const { mkdir } = await import("node:fs/promises");
+        await mkdir(process.env.NAIM_PRISM_GALLERY, { recursive: true });
+        await page.screenshot({ path: `${process.env.NAIM_PRISM_GALLERY}/${testInfo.project.name}-${view}.png`, fullPage: true });
       }
       const audit = await page.evaluate(visibleControlAudit);
       expect(audit, `${view}: control contract`).toEqual([]);
@@ -290,4 +295,37 @@ test("navigation rail preserves sections, keyboard focus and browser preference"
     await capture("narrow-320");
   }
   expect(errors).toEqual([]);
+});
+
+// Reflow and geometry must work independently of the decorative surface.
+test("prismatic shell keeps focus and reflows at two hundred percent", async ({ page }) => {
+  await installApiFixtures(page);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/?page=settings");
+  await page.evaluate(() => { document.documentElement.style.zoom = "2"; });
+  const field = page.getByLabel("Recipient email");
+  await field.fill("operator@example.com");
+  await field.focus();
+  await expect(field).toBeFocused();
+  expect(await field.evaluate(el => getComputedStyle(el).outlineStyle)).toBe("solid");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  await page.getByRole("button", { name: "Save email settings" }).scrollIntoViewIfNeeded();
+  await expect(page.getByRole("button", { name: "Save email settings" })).toBeVisible();
+});
+
+test("access screens use the shared shell and fit a narrow viewport", async ({ page }, testInfo) => {
+  for (const setup of [false, true]) {
+    await page.route("**/api/v1/auth/state", route => route.fulfill({ contentType:"application/json", body:JSON.stringify({ authenticated:false, setup_required:setup }) }));
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name:setup ? "Create the first admin" : "Sign in with a passkey" })).toBeVisible();
+    const field = page.getByLabel("Username", { exact:true });
+    await field.fill("operator");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    if (process.env.NAIM_PRISM_GALLERY) {
+      const { mkdir } = await import("node:fs/promises");
+      await mkdir(process.env.NAIM_PRISM_GALLERY, { recursive:true });
+      await page.screenshot({ path:`${process.env.NAIM_PRISM_GALLERY}/${testInfo.project.name}-access-${setup ? "setup" : "login"}.png`, fullPage:true });
+    }
+    await page.unroute("**/api/v1/auth/state");
+  }
 });

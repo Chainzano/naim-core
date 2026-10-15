@@ -1746,9 +1746,9 @@ function TelemetryChartDialog({ chart, onClose }) {
                 formatter={(value) => formatMetricChartValue(value, chart.valueFormatter)}
                 labelFormatter={formatMetricHistoryTimestamp}
                 contentStyle={{
-                  borderRadius: 14,
+                  borderRadius: 2,
                   border: "1px solid rgba(120, 190, 255, 0.18)",
-                  background: "rgba(6, 18, 39, 0.96)",
+                  background: "var(--panel-strong)",
                 }}
               />
               <Line
@@ -8480,6 +8480,7 @@ function App() {
         <div className="starfield" aria-hidden="true" />
         <main className="auth-layout">
           <section className="panel auth-panel">
+            <div className="auth-brand"><img className="brand-mark" src={publicPath("/favicon.svg")} alt="" /><span>NAIM</span></div>
             <div className="panel-header">
               <div>
                 <div className="section-label">Protected Access</div>
@@ -8685,6 +8686,7 @@ function App() {
         <div className="starfield" aria-hidden="true" />
         <main className="auth-layout">
           <section className="panel auth-panel">
+            <div className="auth-brand"><img className="brand-mark" src={publicPath("/favicon.svg")} alt="" /><span>NAIM</span></div>
             <div className="panel-header">
               <div>
                 <div className="section-label">Protected Access</div>
@@ -8713,12 +8715,11 @@ function App() {
       <div className="starfield" aria-hidden="true" />
       <header className="hero">
         <div className="hero-copy">
-          <div className="eyebrow">Naim Operator Interface</div>
-          <h1>Constellation Control</h1>
-          <p className="hero-text">
-            Multi-plane control surface for lifecycle, rollout pressure, runtime
-            readiness, and live controller telemetry.
-          </p>
+          <img className="brand-mark" src={publicPath("/favicon.svg")} alt="" />
+          <div>
+            <h1>NAIM</h1>
+            <p className="hero-text">Models · Compute · Knowledge</p>
+          </div>
         </div>
         <div className="hero-meta">
           <div className="meta-card hero-status-card">

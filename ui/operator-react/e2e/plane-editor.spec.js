@@ -1,5 +1,13 @@
 import { expect, test } from "@playwright/test";
 
+async function capturePrism(page, name) {
+  if (!process.env.NAIM_PRISM_GALLERY) return;
+  const { mkdir } = await import("node:fs/promises");
+  await mkdir(process.env.NAIM_PRISM_GALLERY, { recursive:true });
+  const size = page.viewportSize();
+  await page.screenshot({ path:`${process.env.NAIM_PRISM_GALLERY}/${test.info().project.name}-${size.width}-${name}.png`, fullPage:!(await page.getByRole("dialog").count()) });
+}
+
 const LONG_SOURCE_PATH =
   "/mnt/sample-pool/naim/storage/gguf/Qwen/Qwen3.6-35B-A3B/Qwen3.6-35B-A3B-Q8_0.gguf";
 
@@ -553,6 +561,7 @@ test("dashboard renders host roles, capacity, LAN peers, and node overview", asy
   await expect(storageCard.locator(".role-badges .tag", { hasText: "storage" })).toBeVisible();
   await expect(storageCard).toContainText(/1[5-7] TB free/);
 
+  await capturePrism(page, "fleet-populated");
   await hpcCard.getByRole("button", { name: /open node overview/i }).click();
   const overviewDialog = page.getByRole("dialog", { name: /node overview buildhost/i });
   await expect(overviewDialog).toBeVisible();
@@ -560,6 +569,7 @@ test("dashboard renders host roles, capacity, LAN peers, and node overview", asy
   await expect(overviewDialog.getByText("running", { exact: true })).toBeVisible();
   await expect(overviewDialog.getByText("0 ms", { exact: true }).first()).toBeVisible();
   await expect(overviewDialog.getByText("0.0 ms", { exact: true })).toBeVisible();
+  await capturePrism(page, "node-overview");
   expect(pageErrors).toEqual([]);
 });
 
@@ -583,6 +593,7 @@ for (const viewport of viewports) {
     await expectNoHorizontalOverflow(page);
     await expectNoCollapsedPlaneFields(page);
 
+    await capturePrism(page, "plane-editor");
     await page.getByText("Generated JSON", { exact: true }).click();
     await expect(page.locator("#plane-editor-json")).toBeVisible();
     await expect(page.locator("#plane-editor-json")).toContainText(
@@ -683,6 +694,7 @@ for (const viewport of viewports) {
     await expectNoPageHorizontalOverflow(page);
     await expectNoCollapsedModelLibraryControls(page);
 
+    await capturePrism(page, "library-populated");
     await page.getByRole("tab", { name: /Quantization/i }).click();
     await expect(page.getByRole("heading", { name: "Model artifacts" })).toBeVisible();
     await expect(page.getByText("Create FP8 scales")).toBeVisible();
@@ -690,11 +702,13 @@ for (const viewport of viewports) {
     await page.getByRole("button", { name: "Quantize" }).first().click();
     await expect(page.getByRole("dialog", { name: /Qwen3.6-35B-A3B/ })).toBeVisible();
     await expectNoPageHorizontalOverflow(page);
+    await capturePrism(page, "quantize-dialog");
     await page.getByRole("button", { name: "Cancel" }).click();
 
     await page.getByRole("tab", { name: /Downloads/i }).click();
     await expect(page.getByRole("heading", { name: "Download jobs" })).toBeVisible();
     await expect(page.getByText(/39 GB \/ 156 GB/)).toBeVisible();
+    await capturePrism(page, "downloads");
     await expect(page.getByText("HTTP 403 while fetching shard")).toBeVisible();
     await expect(page.getByLabel("Storage node")).toBeVisible();
     await expectNoPageHorizontalOverflow(page);
@@ -703,7 +717,7 @@ for (const viewport of viewports) {
 }
 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
-  test(`response features remain independent at ${viewport.width}px`, async ({ page }) => {
+  test(`response features remain independent at ${viewport.width}px`, async ({ page, browserName }) => {
     await openNewPlaneDialog(page, viewport);
     await page.getByText("Interaction defaults", { exact: true }).click();
     const streaming = page.getByRole("checkbox", { name: "Response streaming", exact: true });
@@ -723,7 +737,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     await streaming.focus();
     await page.keyboard.press("Space");
     await expect(streaming).not.toBeChecked();
-    await page.keyboard.press("Tab");
+    // Safari uses Option-Tab to include native checkboxes in keyboard navigation.
+    await page.keyboard.press(browserName === "webkit" ? "Alt+Tab" : "Tab");
     await expect(actions).toBeFocused();
     await page.keyboard.press("Space");
     await expect(actions).toBeChecked();
