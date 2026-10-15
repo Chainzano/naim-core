@@ -12,8 +12,9 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   const node = { node_name: "buildhost", session_state: "connected", capacity_summary: { gpu_count: 4 } };
   const job = { id: "ctc-test", output_name: "Speech reader · UI fixture", node_name: "buildhost", method: "ctc_head",
     runner_profile: "hf-audio-ctc", status: "running", phase: "running", output_root: "/storage/training/ctc-test",
-    latest_heartbeat: { ts: Math.floor(Date.now() / 1000) } };
-  const measured = [1, 2, 3, 4].map((step) => ({ sequence: step, payload: { step, loss: 7 / step, elapsed_seconds: step * 10 } }));
+    training_config: { max_runtime_seconds: 1000 }, latest_heartbeat: { ts: Math.floor(Date.now() / 1000) } };
+  const measured = [1, 2, 3, 4].map((step) => ({ sequence: step, payload: {
+    step, loss: 7 / step, elapsed_seconds: step * 10, progress_percent: 0.0001 } }));
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
@@ -68,11 +69,16 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   await expect(page.getByRole("button", { name: "Stop and save", exact: true })).toBeEnabled();
   expect(requests.at(-1).training_config.gpu_ids).toEqual(["0", "3"]);
   expect(requests.at(-1).runner_profile).toBe("hf-audio-ctc");
+  await expect(page.getByRole("progressbar", { name: "Training run progress", exact: true })).toHaveAttribute("value", "4");
+  await expect(page.getByRole("region", { name: "Run progress", exact: true })).toContainText("4.0% of the time limit");
   await screenshot("running");
   await page.getByRole("button", { name: "Stop and save", exact: true }).click();
   job.status = "stopped"; job.phase = "stopped";
   await expect(page.getByRole("button", { name: "Resume", exact: true })).toBeEnabled({ timeout: 10000 });
   await screenshot("stopped");
+  job.status = "completed"; job.phase = "completed";
+  await expect(page.getByRole("progressbar", { name: "Training run progress", exact: true })).toHaveAttribute("value", "100");
+  await screenshot("completed");
   expect(errors).toEqual([]);
 });
 

@@ -30,6 +30,36 @@ function Chart({ data, title, metric }) {
   </section>;
 }
 
+function RunProgress({ job, metrics }) {
+  const latest = metrics.at(-1);
+  const result = activeStates.has(job.status) ? null : job.result;
+  const elapsed = result?.elapsed_seconds ?? latest?.elapsed_seconds;
+  const step = result?.step ?? latest?.step;
+  const limit = job.training_config?.max_runtime_seconds;
+  const timePercent = Number.isFinite(elapsed) && limit > 0 ? 100 * elapsed / limit : 0;
+  const stepPercent = Number.isFinite(latest?.progress_percent) ? latest.progress_percent : 0;
+  const completed = job.status === "completed";
+  const percent = Math.min(100, Math.max(0, completed ? 100 : Math.max(timePercent, stepPercent)));
+  const basis = completed ? "Run completed" : timePercent >= stepPercent && limit > 0 ? "of the time limit" : "of planned steps";
+  const duration = (seconds) => {
+    if (!Number.isFinite(seconds)) return "—";
+    const value = Math.max(0, Math.floor(seconds));
+    return [Math.floor(value / 3600), Math.floor(value / 60) % 60, value % 60]
+      .map((part) => String(part).padStart(2, "0")).join(":");
+  };
+  return <section className="training-dataset-summary training-run-progress" aria-label="Run progress">
+    <div className="card-row"><h4>Run progress</h4><span className="list-detail">{completed ? basis : `${percent.toFixed(1)}% ${basis}`}</span></div>
+    {Number.isFinite(elapsed) || completed ? <progress className="model-job-progress-bar" max="100" value={percent}
+      aria-label="Training run progress" aria-valuetext={completed ? basis : `${percent.toFixed(1)}% ${basis}`} />
+      : <p className="list-detail">Waiting for the first measurement.</p>}
+    <dl className="training-run-stats">
+      <div><dt>Elapsed</dt><dd>{duration(elapsed)}</dd></div>
+      <div><dt>Time limit</dt><dd>{limit > 0 ? duration(limit) : "None"}</dd></div>
+      <div><dt>Step</dt><dd>{Number.isFinite(step) ? step.toLocaleString() : "—"}</dd></div>
+    </dl>
+  </section>;
+}
+
 export default function TrainingWorkspace({ jobs, presets, nodes, models, observations, fetchJson, path, refreshJobs }) {
   const [stage, setStage] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -368,6 +398,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
           }}>Delete</button>
         </div>
         {details.error_message && <p role="alert" className="training-error">{details.error_message}</p>}
+        {!["dataset_prepare", "ctc_cache", "ctc_evaluate"].includes(details.method) && <RunProgress job={details} metrics={metrics} />}
         {details.result?.dataset_artifact && <section className="training-dataset-summary" aria-label="Prepared dataset result">
           <h4>Dataset ready</h4><strong>{details.result.dataset_artifact.version}</strong>
           <p className="list-detail">Stored on {details.result.dataset_artifact.storage_node_name}. Files and split checks passed.</p>

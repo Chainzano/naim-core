@@ -2767,6 +2767,11 @@ body {
 .training-run-open .list-detail { width: 100%; }
 .training-compare { display: flex; align-items: center; gap: 8px; color: var(--text-dim); min-height: 40px; font-size: .85rem; }
 .training-details { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--panel-border); }
+.training-run-progress { margin-top: 16px; }
+.training-run-progress .card-row { flex-wrap: wrap; }
+.training-run-progress .training-run-stats { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 12px; }
+.training-run-stats dt { color: var(--text-dim); font-size: .85rem; }
+.training-run-stats dd { margin-top: 4px; font-variant-numeric: tabular-nums; }
 .training-chart { margin-top: 24px; }.training-chart h4 { margin: 0 0 12px; }
 .training-chart-empty { margin-top: 20px; padding: 20px; color: var(--text-dim); border: 1px dashed var(--panel-border); border-radius: var(--radius-md); }
 .training-comparison { grid-column: 1 / -1; }
