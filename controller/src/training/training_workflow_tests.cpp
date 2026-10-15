@@ -234,6 +234,41 @@ int training_workflow_tests() {
                                   "training:" + training_id)
                 .size() == 1,
         "pump duplicated the live assignment");
+  auto stale = *store.LoadModelTrainingJob(training_id);
+  stale.status = "failed";
+  store.UpsertModelTrainingJob(stale);
+  const auto original_training =
+      store
+          .LoadHostAssignments("compute", std::nullopt,
+                               "training:" + training_id)
+          .back();
+  store.UpdateHostAssignmentStatus(original_training.id,
+                                   naim::HostAssignmentStatus::Failed,
+                                   "simulated controller metadata loss");
+  auto reconciliation =
+      call(Request("POST", "runs/" + managed_id + "/blocks/train/recover",
+                   {{"action", "reconcile"}}));
+  Check(reconciliation.status_code == 202, "worker probe was not queued");
+  const int probe_id =
+      json::parse(reconciliation.body).at("probe_assignment_id");
+  store.UpdateHostAssignmentStatus(
+      probe_id, naim::HostAssignmentStatus::Claimed, "worker probe started");
+  store.UpdateHostAssignmentProgress(
+      probe_id, json{{"probe",
+                      {{"job_id", training_id},
+                       {"assignment_id", original_training.id},
+                       {"running", true},
+                       {"state", "running"}}}}
+                    .dump());
+  store.UpdateHostAssignmentStatus(
+      probe_id, naim::HostAssignmentStatus::Applied, "worker probe completed");
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  Check(store.LoadModelTrainingJob(training_id)->status == "running",
+        "worker confirmation did not restore the original job");
+  Check(store.LoadHostAssignments("compute", std::nullopt,
+                                  "training:" + training_id)
+                .size() == 1,
+        "worker reconciliation duplicated compute");
   json retained = {{"status", "failed"},
                    {"compute_status", "completed"},
                    {"elapsed_seconds", 10},

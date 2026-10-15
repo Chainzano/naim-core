@@ -8,6 +8,8 @@ from progress import atomic_json
 
 def verify_files(root, files, version, progress=None):
     root = Path(root).resolve()
+    if not files:
+        raise ValueError("input version has no file checksums")
     checked = []
     for entry in files:
         path = (root / entry["path"]).resolve()

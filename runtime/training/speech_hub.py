@@ -20,7 +20,9 @@ from speech_text import normalize
 def prepare_hub(job, progress):
     root = Path(job["output_root"])
     recipe = job["training_config"]["dataset_recipe"]
-    repository, revision = recipe["repo_id"], recipe["revision"]
+    repository = recipe["repo_id"]
+    revision = HfApi().dataset_info(repository, revision=recipe["revision"]).sha
+    recipe["revision"] = revision
     columns = recipe["columns"]
     progress.emit("events", phase="source-metadata", source=recipe["name"], repository=repository, revision=revision)
     license_root = root / "licenses"

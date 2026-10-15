@@ -1076,8 +1076,15 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
       if (!stage["job_ids"].empty() && stage["job_ids"].back() == jid) {
         auto job = store.LoadModelTrainingJob(jid);
         if (job) {
-          if (Active(job->status))
+          if (Active(job->status)) {
+            const auto host = store.LoadRegisteredHost(job->node_name);
+            if (host && host->session_state != "connected")
+              db.Event(
+                  raw, "offline:" + job->id, "action_required", "warning",
+                  "The selected worker is disconnected. Restore its connection "
+                  "or reconcile the original execution before retrying.");
             continue;
+          }
           if (job->status != "completed") {
             stage["manual_status"] = job->status;
             stage["error_message"] = job->error_message;
@@ -1270,14 +1277,10 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
       } catch (const std::exception &e) {
         stage["manual_status"] = "failed";
         stage["error_message"] = e.what();
-        db.Event(raw,
-                 "failed:" + stage.at("key").get<std::string>() + ":" +
-                     std::to_string(attempt),
-                 "failed", "error", e.what());
       }
     }
     auto latest = store.LoadModelTrainingRun(raw.at("id"));
-    if (latest &&
+    if (latest && latest->payload_json == expected_payload &&
         Json::parse(latest->payload_json).value("control", std::string{}) ==
             "running")
       db.SaveRun(*latest, raw);
