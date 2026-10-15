@@ -143,3 +143,53 @@ test("active progress, recovery and complete results stay in the same workflow",
   await expect(page.getByText("Worker connection: connected · Execution: completed", { exact: true })).toBeVisible({ timeout: 10000 });
   await screenshot(page, testInfo, "workflow-results"); expect(state.errors).toEqual([]);
 });
+
+test("run graph grows around long labels, ports and progress without pale surfaces", async ({ page }, testInfo) => {
+  const state=await fixture(page);
+  const kinds=["model","train","publish"];
+  const graph={nodes:kinds.map((type,index)=>({id:type,type,position:{x:index*400,y:0},settings:{},label:`${catalogue.blocks.find(block=>block.type===type).label} · multilingual speech experiment with a long operator-defined action name and checkpoint reference`})),edges:[]};
+  const job={id:"long-phase",status:"running",phase:"Encoding and validating multilingual audio features before the next checkpoint publication",latest_metrics:{step:123456}};
+  state.runs.push({id:"long-run",kind:"run",output_name:"Long-label experiment",graph,status:"running",budget:{limit_hours:4},stages:graph.nodes.map(node=>({key:node.id,label:node.label,status:"running",job}))});
+  await page.goto("/?page=models&tab=training&run=long-run");
+  await page.getByRole("button",{name:"Graph",exact:true}).click();
+  await expect(page.locator(".wf-node")).toHaveCount(3);
+  await page.getByRole("button",{name:"Expand editor",exact:true}).click();
+  await expect.poll(()=>page.locator(".wf-node").evaluateAll(nodes=>nodes.flatMap((node,index)=>{
+    const box=node.getBoundingClientRect();
+    const parts=[...node.children].filter(el=>!el.classList.contains("react-flow__handle"));
+    const problems=[];
+    parts.forEach((el,i)=>{
+      const rect=el.getBoundingClientRect();
+      if(rect.bottom>box.bottom+1||rect.right>box.right+1)problems.push(`node ${index}: text outside block`);
+      if(i&&rect.top<parts[i-1].getBoundingClientRect().bottom-1)problems.push(`node ${index}: text overlap`);
+    });
+    const style=getComputedStyle(node);
+    const rgb=style.backgroundColor.match(/[\d.]+/g)?.slice(0,3).map(Number)||[255,255,255];
+    if(style.backgroundImage!=="none"||Math.max(...rgb)>90)problems.push(`node ${index}: pale background`);
+    return problems;
+  }))).toEqual([]);
+  await page.locator(".wf-editor").scrollIntoViewIfNeeded();
+  await screenshot(page,testInfo,"workflow-long-labels");
+  expect(state.errors).toEqual([]);
+});
+
+
+test("arrange uses measured heights for parallel training blocks", async ({ page }, testInfo) => {
+  await fixture(page);
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByRole("button",{name:"Create speech workflow"}).click();
+  await page.getByRole("button",{name:"Steps",exact:true}).click();
+  await page.locator(".wf-step").filter({hasText:"Train model"}).click();
+  await page.getByLabel("Action name",{exact:true}).fill("Training pass with a long multilingual experiment name and retained checkpoint reference ".repeat(3));
+  await page.getByRole("button",{name:"Duplicate action",exact:true}).click();
+  await page.getByRole("button",{name:"Graph",exact:true}).click();
+  await expect(page.locator(".wf-node")).toHaveCount(7);
+  await expect.poll(()=>page.locator(".wf-node").evaluateAll(nodes=>nodes.every(node=>node.getBoundingClientRect().height>0))).toBe(true);
+  await page.getByRole("button",{name:"Arrange",exact:true}).click();
+  await expect.poll(()=>page.locator(".react-flow__node").evaluateAll(nodes=>nodes.flatMap((node,index)=>{
+    const a=node.getBoundingClientRect();
+    return nodes.slice(index+1).filter(other=>{const b=other.getBoundingClientRect();return Math.min(a.right,b.right)>Math.max(a.left,b.left)+1&&Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top)+1;}).map(()=>"blocks overlap");
+  }))).toEqual([]);
+  await screenshot(page,testInfo,"workflow-arranged");
+});

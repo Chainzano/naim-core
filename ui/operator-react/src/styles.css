@@ -568,9 +568,12 @@ a:any-link:focus-visible {
 }
 
 .model-library-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
   flex: 0 1 auto;
   min-height: 0;
-  max-height: calc((132px * 10) + (12px * 9));
+  max-height: min(70dvh, 60rem);
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -618,10 +621,24 @@ a:any-link:focus-visible {
 }
 
 .model-library-list .list-card {
-  min-height: 132px;
+  flex: 0 0 auto;
+  align-self: stretch;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  gap: 14px;
+  padding: 18px;
+}
+
+.model-library-list .list-card > .toolbar {
+  margin-top: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--panel-border);
+  gap: 12px;
+}
+
+.model-library-list .toolbar > button {
+  flex-shrink: 0;
 }
 
 .model-library-scroll-sentinel {

@@ -805,3 +805,29 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     expect(state.runtime.reasoning_parser).toBe("configured-parser");
   });
 }
+
+test("large model catalog keeps every action inside its row", async ({ page }) => {
+  const inventory = process.env.NAIM_MODEL_INVENTORY
+    ? JSON.parse(await (await import("node:fs/promises")).readFile(process.env.NAIM_MODEL_INVENTORY, "utf8")).items : [];
+  const samples = inventory.length ? inventory : modelLibraryStressItems;
+  const items = Array.from({ length: 40 }, (_, index) => ({ ...samples[index % samples.length], path: `${samples[index % samples.length].path}-${index}`, name: `${samples[index % samples.length].name} · ${index}`, referenced_by: ["maglev-production-service-on-gpu01", "speech-training-on-buildhost"] }));
+  await mockApi(page, { modelLibrary: { items, roots: [], nodes: hostdHosts, jobs: [] } });
+  await page.goto("/?page=models");
+  await expect(page.getByText("Loaded 24 of 40")).toBeVisible();
+  const list = page.locator(".models-catalog-panel .model-library-list");
+  if (process.env.NAIM_CATALOG_BEFORE) await page.screenshot({path:process.env.NAIM_CATALOG_BEFORE});
+  const problems = await list.evaluate(list => [...list.querySelectorAll(".list-card")].flatMap((card,index,all) => {
+    const box=card.getBoundingClientRect(); const buttons=[...card.querySelectorAll("button")];
+    const issues=buttons.filter(button=>button.getBoundingClientRect().bottom>box.bottom+1).map(()=>`row ${index}: action outside card`);
+    if (all[index+1] && all[index+1].getBoundingClientRect().top<box.bottom+10) issues.push(`row ${index}: next row overlaps`);
+    return issues;
+  }));
+  expect(problems).toEqual([]);
+  for (const index of [0, 12, 23]) {
+    const action=list.locator(".list-card").nth(index).getByRole("button",{name:"Set as Skills Factory Worker"});
+    await action.scrollIntoViewIfNeeded();
+    await action.click({trial:true});
+  }
+  await list.evaluate(list => { list.scrollTop = 0; });
+  await capturePrism(page,"catalog-40-models");
+});
