@@ -378,18 +378,43 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     const auto d = ArtifactDataset(input.at("dataset"));
     const auto model = input.value("model", Json{{"model_path", "/unused"}});
     const auto ref = d.at("dataset_artifact");
-    const auto cache =
+    auto cache =
         root + "/dataset-cache/" + ref.at("manifest_sha256").get<std::string>();
+    Json prior_sources = Json::array();
+    for (const auto &prior : store.LoadModelTrainingJobs()) {
+      if (prior.status != "completed" || prior.node_name != node ||
+          prior.method == "dataset_prepare")
+        continue;
+      const auto previous = Json::parse(prior.training_config_json);
+      if (previous.value("dataset_artifact", Json::object()) == ref &&
+          previous.contains("dataset_root")) {
+        cache = previous.at("dataset_root").get<std::string>();
+        prior_sources = previous.value("dataset_sources", Json::array());
+        break;
+      }
+    }
     config["dataset_artifact"] = ref;
     config["dataset_root"] = cache;
     config["validation_source"] = "validation.jsonl";
     config["word_vocabulary_source"] = "words.json";
     Json sources = Json::array();
     for (auto source : d.value("dataset_sources", Json::array())) {
-      const auto sc = root + "/dataset-cache/" +
-                      source.at("dataset_artifact")
-                          .at("manifest_sha256")
-                          .get<std::string>();
+      auto sc = root + "/dataset-cache/" +
+                source.at("dataset_artifact")
+                    .at("manifest_sha256")
+                    .get<std::string>();
+      for (const auto &prior : prior_sources)
+        if (prior.at("dataset_artifact") == source.at("dataset_artifact")) {
+          if (prior.contains("cache_root"))
+            sc = prior.at("cache_root").get<std::string>();
+          else if (std::filesystem::path(
+                       prior.value("dataset_root", std::string{}))
+                       .filename() == "prepared")
+            sc = std::filesystem::path(
+                     prior.at("dataset_root").get<std::string>())
+                     .parent_path()
+                     .string();
+        }
       source["cache_root"] = sc;
       source["dataset_root"] = sc + "/prepared";
       sources.push_back(source);
@@ -420,7 +445,9 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
         cache + "/prepared/" +
         (eval ? s.value("split", std::string("test")) : std::string("train")) +
         ".jsonl";
-    job["base_model_path"] = model.at("model_path");
+    job["base_model_path"] =
+        eval ? model.at("model_path")
+             : model.value("base_model_path", model.at("model_path"));
     job["model_id"] = model.value("model_id", std::string{});
     if (type == "train" && method.starts_with("ctc_") &&
         model.value("artifact_type", std::string{}) == "asr")
@@ -592,6 +619,8 @@ Json ValidateTrainingWorkflow(const Json &graph) {
         if ((t == "node" || t == "dataset") &&
             (!v.is_string() || v.get<std::string>().empty()))
           error(id, "Select " + f.at("label").get<std::string>() + ".");
+        if (t == "split" && (!v.is_string() || !ValidId(v.get<std::string>())))
+          error(id, "Select a valid dataset split name.");
         if (t == "select") {
           bool valid = false;
           for (const auto &o : f["options"])
@@ -660,7 +689,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                                 const HttpRequest &request) const {
   const std::string root = "/api/v1/training/";
   const auto suffix = request.path.substr(root.size());
-  if (suffix != "blocks" && suffix != "drafts" &&
+  if (suffix != "blocks" && suffix != "resources" && suffix != "drafts" &&
       !suffix.starts_with("drafts/") && suffix != "runs/compare" &&
       !(suffix.starts_with("runs/") &&
         (suffix.ends_with("/snapshot") || suffix.ends_with("/results") ||
@@ -672,6 +701,49 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
     auto body = [&] { return request_support_.ParseJsonRequestBody(request); };
     if (suffix == "blocks" && request.method == "GET")
       return BuildJson(200, TrainingWorkflowCatalog());
+    if (suffix == "resources" && request.method == "GET") {
+      Json datasets = Json::array(), models = Json::array();
+      std::set<std::string> bases;
+      for (const auto &job : store.LoadModelTrainingJobs()) {
+        if (job.status != "completed" || job.hidden)
+          continue;
+        const auto config = Json::parse(job.training_config_json);
+        if (job.method == "dataset_prepare" &&
+            !config.value("input_preparation", false)) {
+          const auto report = JobReport(store, job.id);
+          if (report.contains("dataset_artifact") &&
+              report.value("inspection", Json::object()).value("valid", false))
+            datasets.push_back({{"id", job.id},
+                                {"name", job.output_name},
+                                {"artifact", report.at("dataset_artifact")},
+                                {"inspection", report.at("inspection")}});
+        }
+        if (job.method.starts_with("ctc_") && job.method != "ctc_evaluate") {
+          const auto key = job.node_name + ":" + job.base_model_path;
+          if (bases.insert(key).second)
+            models.push_back(
+                {{"id", "base:" + job.id},
+                 {"name", std::filesystem::path(job.base_model_path)
+                              .filename()
+                              .string()},
+                 {"path", job.base_model_path},
+                 {"node_name", job.node_name}});
+          if (job.method == "ctc_head" || job.method == "ctc_lora") {
+            const auto report = JobReport(store, job.id);
+            if (!report.contains("artifact_path"))
+              continue;
+            models.push_back({{"id", "reader:" + job.id},
+                              {"job_id", job.id},
+                              {"name", job.output_name + " · trained reader"},
+                              {"path", job.base_model_path},
+                              {"node_name", job.node_name},
+                              {"reader_path", report.at("artifact_path")},
+                              {"training_config", config}});
+          }
+        }
+      }
+      return BuildJson(200, {{"datasets", datasets}, {"models", models}});
+    }
     if (suffix == "drafts") {
       if (request.method == "GET") {
         Json items = Json::array();
@@ -753,6 +825,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                  {"control", "running"},
                  {"created_at", now},
                  {"updated_at", now},
+                 {"next_progress_at", Now() + 3600},
                  {"stages", stages},
                  {"budget",
                   {{"limit_hours", budget},
@@ -761,14 +834,28 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                  {"notifications",
                   {{"enabled", true},
                    {"events", Json::array({"completed", "failed", "stalled",
-                                           "action_required", "goal_not_met"})},
+                                           "action_required", "goal_not_met",
+                                           "progress"})},
                    {"stall_minutes", 15}}}};
+        auto operator_name = d.value("operator_username", std::string{});
+        auto current_user =
+            AuthSupportService().AuthenticateControllerUserSession(store,
+                                                                   request);
+        if (operator_name.empty() && current_user)
+          operator_name = current_user->first.username;
+        if (!operator_name.empty()) {
+          const auto responsible = store.LoadUserByUsername(operator_name);
+          if (!responsible || (responsible->role != "admin" &&
+                               responsible->role != "training_operator"))
+            throw std::invalid_argument(
+                "Select an existing administrator or training operator.");
+          run["operator"] = {{"username", responsible->username},
+                             {"user_id", responsible->id}};
+          run["notifications"]["user_id"] = responsible->id;
+        }
         if (const auto image =
                 store.LoadControllerSetting("training_workflow_image"))
           run["training_image"] = *image;
-        if (auto user = AuthSupportService().AuthenticateControllerUserSession(
-                store, request))
-          run["notifications"]["user_id"] = user->first.id;
         // A deterministic run ID makes repeated Start requests idempotent.
         Statement insert(db.db.get(),
                          "INSERT OR IGNORE INTO "
@@ -819,13 +906,17 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
             !settings["enabled"].is_boolean())
           throw std::invalid_argument(
               "Select whether to send run notifications.");
-        const std::set<std::string> allowed{"completed", "failed", "stalled",
-                                            "action_required", "goal_not_met"};
+        const std::set<std::string> allowed{"completed",    "failed",
+                                            "stalled",      "action_required",
+                                            "goal_not_met", "progress"};
         for (const auto &event : settings.value("events", Json::array()))
           if (!event.is_string() || !allowed.contains(event.get<std::string>()))
             throw std::invalid_argument("Unsupported run notification event.");
-        if (auto user = AuthSupportService().AuthenticateControllerUserSession(
-                store, request))
+        if (raw.contains("operator"))
+          settings["user_id"] = raw.at("operator").at("user_id");
+        else if (auto user =
+                     AuthSupportService().AuthenticateControllerUserSession(
+                         store, request))
           settings["user_id"] = user->first.id;
         raw["notifications"] = settings;
         if (!db.SaveRun(*record, raw))
@@ -1096,6 +1187,25 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         }
       }
     }
+    if (Active(projected.value("status", std::string{})) &&
+        raw.value("next_progress_at", Now() + 3600) <= Now()) {
+      std::string message =
+          "Hourly review: " + projected.value("phase", std::string("running"));
+      for (const auto &stage : projected.at("stages")) {
+        if (stage.value("status", std::string{}) != "running" ||
+            !stage.contains("job_id"))
+          continue;
+        const auto detail =
+            Json::parse(GetJob(db_path, stage.at("job_id")).body)
+                .value("job", Json::object());
+        message += " · " + stage.value("label", std::string{});
+        if (detail.contains("latest_metrics"))
+          message += " · metrics " + detail.at("latest_metrics").dump();
+      }
+      db.Event(raw, "hourly:" + std::to_string(Now() / 3600), "progress",
+               "info", message);
+      raw["next_progress_at"] = Now() + 3600;
+    }
     budget = TrainingWorkflowBudget(store, raw);
     if (!db.SaveRun(record, raw))
       continue;
@@ -1161,6 +1271,22 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                 "Select a model location with an absolute path.");
           result = {{"model_id", settings.at("model_id")},
                     {"model_path", path}};
+          if (!settings.value("source_job_id", std::string{}).empty()) {
+            const auto source =
+                store.LoadModelTrainingJob(settings.at("source_job_id"));
+            if (!source || source->status != "completed" ||
+                (source->method != "ctc_head" && source->method != "ctc_lora"))
+              throw std::invalid_argument(
+                  "Select a completed speech training output.");
+            const auto report = JobReport(store, source->id);
+            if (!report.contains("artifact_path"))
+              throw std::invalid_argument(
+                  "The selected reader has no exported model.");
+            result["model_path"] = report.at("artifact_path");
+            result["base_model_path"] = source->base_model_path;
+            result["node_name"] = source->node_name;
+            result["artifact_type"] = "asr";
+          }
           if (settings.contains("node_name") &&
               !settings["node_name"].get<std::string>().empty())
             result["node_name"] = settings["node_name"];
@@ -1238,7 +1364,10 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             if (cached->node_name !=
                     settings.at("node_name").get<std::string>() ||
                 cached->base_model_path !=
-                    input.at("model").at("model_path").get<std::string>() ||
+                    input.at("model")
+                        .value("base_model_path",
+                               input.at("model").at("model_path"))
+                        .get<std::string>() ||
                 cfg.value("dataset_artifact", Json::object())
                         .value("manifest_sha256", std::string{}) !=
                     expected.get<std::string>() ||

@@ -51,7 +51,8 @@ def measure(rows, transcribe, progress=None):
 def run_job(job, progress):
     import torch
     from asr_server import SpeechEngine
-    rows = load_manifest(job["dataset_source"], job["training_config"].get("dataset_root"), allow_empty_audio=True)
+    rows = load_manifest(job["dataset_source"], job["training_config"].get("dataset_root"),
+                         job["training_config"].get("dataset_sources"), allow_empty_audio=True)
     engine = SpeechEngine(job["base_model_path"], "cuda")
     warmup = next(row for row in rows if row["duration_seconds"] > 0)
     engine.transcribe(read_audio(warmup["audio_path"]), warmup["language"])

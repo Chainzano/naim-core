@@ -6,16 +6,16 @@ const raw = await readFile(new URL("../../../controller/src/training/training_wo
 const catalogue = JSON.parse(raw.slice(raw.indexOf("(") + 1, raw.lastIndexOf(")CATALOG")));
 const gallery = process.env.NAIM_TRAINING_GALLERY;
 
-async function fixture(page) {
+async function fixture(page, role = "admin") {
   const drafts = []; const deliveries = []; const errors = []; const runs = []; const executionJobs = []; const recoveries = []; const node = { node_name: "buildhost", session_state: "connected", storage_root: "/compute", capabilities: { storage_root: "/compute" }, capacity_summary: { gpu_count: 1 } };
-  const prepared = { id: "prepared-version", output_name: "Verified English speech · v1", method: "dataset_prepare", status: "completed", created_at: "2026-10-15 10:00:00", training_config: {}, result: { inspection: { valid: true }, dataset_artifact: { version: "english-v1", storage_node_name: "store01", manifest_sha256: "abc" } } };
+  const prepared = { id: "prepared-version", output_name: "Verified English speech · v1", method: "dataset_prepare", status: "completed", created_at: "2026-10-15 10:00:00", training_config: {}, result: { inspection: { valid: true, splits: { train: {}, validation: {}, test: {}, "accented-test": {} } }, dataset_artifact: { version: "english-v1", storage_node_name: "store01", manifest_sha256: "abc" } } };
   let email = { email: "operator@example.com", configured: true, enabled: true, transport_ready: true, event_types: ["*"], severities: ["error", "critical"], recoveries: true };
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url()); const path = url.pathname; const method = route.request().method();
     const reply = (data, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(data) });
     if (path.endsWith("/stream")) return route.fulfill({ contentType: "text/event-stream", body: "" });
-    if (path.endsWith("/auth/state")) return reply({ authenticated: true, setup_required: false, user: { username: "operator", role: "admin" } });
+    if (path.endsWith("/auth/state")) return reply({ authenticated: true, setup_required: false, user: { username: "operator", role } });
     if (path.endsWith("/hostd/hosts")) return reply({ hosts: [node], items: [node] });
     if (path.endsWith("/host-observations")) return reply({ observations: [{ node_name: "buildhost", gpu_telemetry: { devices: [{ gpu_device: "0", name: "CUDA GPU", free_vram_mb: 95000 }] } }] });
     if (path.endsWith("/dashboard")) return reply({ plane: { total: 0 }, runtime: {}, rollout: {}, alerts: {} });
@@ -32,6 +32,7 @@ async function fixture(page) {
       if (path.endsWith("/logs") || path.endsWith("/events")) return reply({ events: [{ sequence: 12001, payload: { phase: "training", message: "Execution fixture progress", ts: 1792051200 } }] });
       if (job) return reply({ job });
     }
+    if (path.endsWith("/training/resources")) return reply({ datasets: [{ id: prepared.id, name: prepared.output_name, artifact: prepared.result.dataset_artifact, inspection: prepared.result.inspection }], models: [{ id: "base:encoder", name: "Speech encoder", path: "/models/base", node_name: "buildhost" }, { id: "reader:previous", job_id: "previous", name: "Selected reader", path: "/models/base", node_name: "buildhost", training_config: { decoder: "word_embeddings", reader_layers: 12, learning_rate: .00003, selection_metric: "fleurs_wer", feature_cache_paths: ["/cache/libri", "/cache/fleurs"], dataset_root: "/old/data", gpu_budget_hours: 16, max_runtime_seconds: 60 } }] });
     if (path.endsWith("/training/blocks")) return reply(catalogue);
     if (path.endsWith("/training/drafts")) {
       if (method === "POST") { const draft = { ...route.request().postDataJSON(), id: `draft-${drafts.length + 1}`, revision: 1 }; drafts.unshift(draft); return reply({ draft }, 201); }
@@ -89,6 +90,7 @@ test("workflow drafts, graph, touch editing and field explanations", async ({ pa
   await expect(page.getByRole("status").filter({ hasText: /^Saved$/ })).toBeVisible();
   expect(drafts[0].graph.nodes.find((n) => n.id === "training").settings.max_minutes).toBe(45);
   await page.reload(); await page.getByRole("button", { name: "New run", exact: true }).click();
+  await page.getByLabel("Open a saved draft", { exact: true }).selectOption(drafts[0].id);
   await page.getByRole("button", { name: "Steps", exact: true }).click();
   await page.locator(".wf-step").filter({ hasText: "Train model" }).click();
   await expect(page.getByLabel("Maximum duration", { exact: true })).toHaveValue("45");
@@ -196,4 +198,51 @@ test("arrange uses measured heights for parallel training blocks", async ({ page
     return nodes.slice(index+1).filter(other=>{const b=other.getBoundingClientRect();return Math.min(a.right,b.right)>Math.max(a.left,b.left)+1&&Math.min(a.bottom,b.bottom)>Math.max(a.top,b.top)+1;}).map(()=>"blocks overlap");
   }))).toEqual([]);
   await screenshot(page,testInfo,"workflow-arranged");
+});
+
+
+test("operator selects storage versions and continues a reader without entering paths", async ({ page }, testInfo) => {
+  const { drafts, errors } = await fixture(page);
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button", { name: "New run", exact: true }).click();
+  await page.getByRole("button", { name: "Create speech workflow" }).click();
+  await page.getByLabel("Run budget · GPU-hours", { exact: true }).fill("24");
+  await page.getByLabel("Responsible user", { exact: true }).fill("operator");
+  await page.getByLabel("Model", { exact: true }).selectOption("reader:previous");
+  await page.getByRole("button", { name: "Steps", exact: true }).click();
+  await page.locator(".wf-step").filter({ hasText: "Dataset version" }).click();
+  await expect(page.getByLabel("Prepared dataset", { exact: true }).locator("option").last()).toHaveText(/store01 · english-v1/);
+  await page.getByLabel("Prepared dataset", { exact: true }).selectOption("prepared-version");
+  await screenshot(page, testInfo, "storage-dataset-selection");
+  await page.locator(".wf-step").filter({ hasText: "Train model" }).click();
+  await page.getByRole("button", { name: "Use previous training settings" }).click();
+  await expect(page.locator(".wf-inspector").getByLabel("Learning rate", { exact: true })).toHaveValue("0.00003");
+  await expect(page.getByText(/Reusing 2 feature caches/)).toBeVisible();
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  const model = drafts[0].graph.nodes.find(node => node.id === "model");
+  const training = drafts[0].graph.nodes.find(node => node.id === "training");
+  expect(model.settings.source_job_id).toBe("previous");
+  expect(training.settings.decoder).toBe("word_embeddings");
+  expect(training.advanced.feature_cache_paths).toEqual(["/cache/libri", "/cache/fleurs"]);
+  expect(training.advanced).not.toHaveProperty("gpu_budget_hours");
+  expect(training.advanced).not.toHaveProperty("dataset_root");
+  expect(drafts[0].operator_username).toBe("operator");
+  expect(drafts[0].gpu_budget_hours).toBe(24);
+  await page.locator(".wf-step").filter({ hasText: "Evaluate model" }).click();
+  await page.getByLabel("Evaluation split", { exact: true }).selectOption("accented-test");
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  expect(drafts[0].graph.nodes.find(node => node.id === "evaluation").settings.split).toBe("accented-test");
+
+  await screenshot(page, testInfo, "continued-reader-settings");
+  expect(errors).toEqual([]);
+});
+
+
+test("ordinary user can read history but cannot use Training mutation controls", async ({ page }) => {
+  await fixture(page, "user");
+  await page.goto("/?page=models&tab=training");
+  await expect(page.getByRole("button", { name: "New run", exact: true })).toBeDisabled();
+  await expect(page.getByText(/Training history is read-only/)).toBeVisible();
+  await page.getByRole("button", { name: "Job setup", exact: true }).click();
+  await expect(page.locator("fieldset.training-form").getByRole("combobox").first()).toBeDisabled();
 });

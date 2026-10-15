@@ -7439,7 +7439,7 @@ function App() {
     );
 
     const renderTrainingTab = () => (
-      <TrainingWorkspace jobs={trainingJobs} presets={trainingPresets} nodes={planeNodeOptions} models={modelLibrary.items}
+      <TrainingWorkspace canManage={["admin", "training_operator"].includes(authState.user?.role)} jobs={trainingJobs} presets={trainingPresets} nodes={planeNodeOptions} models={modelLibrary.items}
         observations={hostObservationItemsFromPayload(globalHostObservations || hostObservations)}
         fetchJson={fetchJson} path={trainingPath} refreshJobs={refreshTrainingJobs} />
     );

@@ -31,6 +31,8 @@ int training_workflow_tests() {
   const auto path = (root / "controller.sqlite").string();
   naim::ControllerStore store(path);
   store.Initialize();
+  const auto owner =
+      store.CreateBootstrapAdmin("operator", "unused-test-password-hash");
   naim::controller::ControllerRequestSupport support;
   naim::controller::TrainingService service(support);
   const auto call = [&](const HttpRequest &r) {
@@ -53,6 +55,7 @@ int training_workflow_tests() {
         "duplicate block accepted");
   auto create = call(Request("POST", "drafts",
                              {{"output_name", "Workflow test"},
+                              {"operator_username", "operator"},
                               {"graph", graph},
                               {"gpu_budget_hours", 1}}));
   Check(create.status_code == 201, "draft not created");
@@ -68,11 +71,20 @@ int training_workflow_tests() {
                             {{"revision", draft.at("revision")}}));
   Check(start.status_code == 202, "workflow not launched");
   auto run = json::parse(start.body).at("run");
+  Check(run.at("operator").at("username") == "operator" &&
+            run.at("notifications").at("user_id") == owner.id,
+        "responsible user did not receive run control and notifications");
   const auto run_id = run.at("id").get<std::string>();
   auto again = call(Request("POST", "drafts/" + id + "/start",
                             {{"revision", draft.at("revision")}}));
   Check(json::parse(again.body).at("run").at("id") == run_id,
         "duplicate start created a different run");
+  const auto subscription = call(Request(
+      "PUT", "runs/" + run_id + "/notifications",
+      {{"enabled", true}, {"events", json::array({"progress", "completed"})}}));
+  Check(subscription.status_code == 200 &&
+            json::parse(subscription.body).at("user_id") == owner.id,
+        "notification change lost the responsible user");
   service.PumpWorkflows(path, (root / "artifacts").string());
   naim::controller::TrainingService restarted(support);
   restarted.PumpWorkflows(path, (root / "artifacts").string());
@@ -96,6 +108,13 @@ int training_workflow_tests() {
           settings[f.at("key").get<std::string>()] = f.at("default");
     return json{{"id", key}, {"type", type}, {"settings", settings}};
   };
+  auto unsafe_eval = block("evaluation", "evaluate");
+  unsafe_eval["settings"]["split"] = "../outside";
+  Check(!naim::controller::ValidateTrainingWorkflow(
+             {{"nodes", json::array({unsafe_eval})}, {"edges", json::array()}})
+             .at("ok")
+             .get<bool>(),
+        "evaluation split accepted path traversal");
   auto train = block("train", "train");
   train["settings"]["node_name"] = "compute";
   train["settings"]["gpu_ids"] = {"0"};
@@ -153,6 +172,32 @@ int training_workflow_tests() {
   source_assignment.progress_json = json{{"report", dataset}}.dump();
   source_assignment.status = naim::HostAssignmentStatus::Applied;
   store.EnsureHostAssignment(source_assignment);
+  const auto resources = json::parse(call(Request("GET", "resources")).body);
+  Check(
+      resources.at("datasets").size() == 1 &&
+          resources.at("datasets")[0].at("artifact").at("storage_node_name") ==
+              "store01",
+      "verified storage dataset is absent from operator resources");
+  naim::ModelTrainingJobRecord reader;
+  reader.id = "previous-reader";
+  reader.status = "completed";
+  reader.method = "ctc_head";
+  reader.node_name = "compute";
+  reader.base_model_path = "/models/base";
+  reader.output_root = "/compute/reader";
+  reader.training_config_json =
+      json{{"dataset_artifact", dataset.at("dataset_artifact")},
+           {"dataset_root", "/compute/verified-cache"}}
+          .dump();
+  store.UpsertModelTrainingJob(reader);
+  auto reader_assignment = source_assignment;
+  reader_assignment.id = 0;
+  reader_assignment.node_name = "compute";
+  reader_assignment.plane_name = "training:previous-reader";
+  reader_assignment.progress_json =
+      json{{"report", {{"artifact_path", "/compute/reader/asr"}}}}.dump();
+  store.EnsureHostAssignment(reader_assignment);
+  graph["nodes"][0]["settings"]["source_job_id"] = reader.id;
   auto preparation = block("inputs", "verify");
   preparation["settings"]["node_name"] = "compute";
   auto dataset_block = block("data", "dataset");
@@ -196,6 +241,9 @@ int training_workflow_tests() {
   Check(!preparation_id.empty() && stage_job("train").empty(),
         "GPU job started before preparation completed");
   const auto input_job = *store.LoadModelTrainingJob(preparation_id);
+  Check(json::parse(input_job.training_config_json).at("dataset_root") ==
+            "/compute/verified-cache",
+        "verified local input replica was copied to a new cache");
   Check(json::parse(input_job.training_config_json).at("gpu_ids").empty(),
         "input preparation allocated GPUs");
   auto finish = [&](const std::string &job_id, json report,
@@ -228,6 +276,9 @@ int training_workflow_tests() {
   Check(!training_id.empty(), "ready training block was not dispatched");
   const auto training = *store.LoadModelTrainingJob(training_id);
   const auto cfg = json::parse(training.training_config_json);
+  Check(training.base_model_path == "/models/base" &&
+            cfg.at("initial_reader_path") == "/compute/reader/asr",
+        "reader continuation confused encoder and exported model paths");
   Check(cfg.at("max_runtime_seconds").get<double>() <= 72.01,
         "shared budget did not cap block time");
   service.PumpWorkflows(path, (root / "artifacts").string());
@@ -235,6 +286,19 @@ int training_workflow_tests() {
                                   "training:" + training_id)
                 .size() == 1,
         "pump duplicated the live assignment");
+  auto hourly = *store.LoadModelTrainingRun(managed_id);
+  auto hourly_payload = json::parse(hourly.payload_json);
+  hourly_payload["next_progress_at"] = 0;
+  hourly.payload_json = hourly_payload.dump();
+  store.UpsertModelTrainingRun(hourly);
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  int progress_events = 0;
+  for (const auto &event : store.LoadEvents())
+    if (event.category == "training" && event.event_type == "progress")
+      ++progress_events;
+  Check(progress_events == 1,
+        "hourly review missing or repeated before the next hour");
   auto stale = *store.LoadModelTrainingJob(training_id);
   stale.status = "failed";
   store.UpsertModelTrainingJob(stale);

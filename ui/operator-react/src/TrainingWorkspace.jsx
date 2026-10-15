@@ -126,7 +126,7 @@ function MixtureSummary({ job, metrics = [], events = [], onSourceChange }) {
   </section>;
 }
 
-export default function TrainingWorkspace({ jobs, presets, nodes, models, observations, fetchJson, path, refreshJobs }) {
+export default function TrainingWorkspace({ canManage = true, jobs, presets, nodes, models, observations, fetchJson, path, refreshJobs }) {
   const [stage, setStage] = useState(0);
   const [view, setView] = useState("history");
   const [busy, setBusy] = useState(false);
@@ -409,10 +409,10 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
   function renderJobDetails() { return (<section className="training-details"><div className="card-row"><h4>{details.output_name || details.id}</h4><span className="tag">{details.phase}</span></div>
         <p className="list-detail">Heartbeat: {details.latest_heartbeat?.ts ? runTimeFormat.format(new Date(details.latest_heartbeat.ts * 1000)) : "Not received"}</p>
         {selectedKind !== "run" && <div className="training-actions">
-          <button className="ghost-button" type="button" disabled={controlBusy || !["queued", "running"].includes(details.status)} onClick={() => actControl(() => control(details, "stop"))}>Stop and save</button>
-          <button className="ghost-button" type="button" disabled={controlBusy || !["stopped", "failed"].includes(details.status)} onClick={() => actControl(() => control(details, "resume"))}>Resume</button>
-          <button className="ghost-button" type="button" disabled={controlBusy || activeStates.has(details.status)} onClick={() => actControl(() => control(details, "hide"))}>Hide</button>
-          <button className="ghost-button danger-button" type="button" disabled={controlBusy || activeStates.has(details.status)} onClick={() => {
+          <button className="ghost-button" type="button" disabled={!canManage || controlBusy || !["queued", "running"].includes(details.status)} onClick={() => actControl(() => control(details, "stop"))}>Stop and save</button>
+          <button className="ghost-button" type="button" disabled={!canManage || controlBusy || !["stopped", "failed"].includes(details.status)} onClick={() => actControl(() => control(details, "resume"))}>Resume</button>
+          <button className="ghost-button" type="button" disabled={!canManage || controlBusy || activeStates.has(details.status)} onClick={() => actControl(() => control(details, "hide"))}>Hide</button>
+          <button className="ghost-button danger-button" type="button" disabled={!canManage || controlBusy || activeStates.has(details.status)} onClick={() => {
             if (window.confirm("Delete this run's metadata? Model files and checkpoints are kept.")) actControl(() => control(details, "delete"));
           }}>Delete</button>
         </div>}
@@ -444,13 +444,14 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
         aria-pressed={view === "history"} onClick={() => setView("history")}>History</button>
       <button type="button" className={`ghost-button ${view === "setup" ? "is-current" : ""}`}
         aria-pressed={view === "setup"} onClick={() => setView("setup")}>Job setup</button>
-      <button type="button" className={`ghost-button ${view === "workflow" ? "is-current" : ""}`} aria-pressed={view === "workflow"} onClick={() => setView("workflow")}>New run</button>
+      <button type="button" className={`ghost-button ${view === "workflow" ? "is-current" : ""}`} aria-pressed={view === "workflow"} disabled={!canManage} title={!canManage ? "An administrator must grant the training_operator role to start training." : undefined} onClick={() => setView("workflow")}>New run</button>
     </nav>
-    {view === "workflow" && <React.Suspense fallback={<p role="status">Loading workflow editor…</p>}><TrainingWorkflow fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} onStarted={(id) => { openRun(id, "run"); refreshAll(); }} /></React.Suspense>}
+    {!canManage && <p className="list-detail">Training history is read-only. An administrator must grant the training_operator role to start or change training.</p>}
+    {view === "workflow" && <React.Suspense fallback={<p role="status">Loading workflow editor…</p>}><TrainingWorkflow canManage={canManage} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} onStarted={(id) => { openRun(id, "run"); refreshAll(); }} /></React.Suspense>}
     <section className="subpanel training-create" hidden={view !== "setup"}>
       <div className="subpanel-header"><div><div className="section-label">Train and evaluate</div>
         <h3>New training run</h3></div><span className="tag">{speech ? "Speech" : "Text"}</span></div>
-      <fieldset className="training-form" disabled={busy}>
+      <fieldset className="training-form" disabled={!canManage || busy}>
       <nav className="training-stages" aria-label="Training setup">
         {stages.map((name, index) => <button key={name} type="button" className={`ghost-button ${stage === index ? "is-current" : ""}`}
           aria-current={stage === index ? "step" : undefined} onClick={() => setStage(index)}><span>{index + 1}</span>{name}</button>)}
@@ -662,7 +663,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
           <span className={`tag ${job.status === "failed" ? "is-critical" : ""}`}>{job.status}</span><span className="list-detail">{job.kind === "run" ? `${job.completed_stages} / ${job.total_stages} stages` : `${job.method} · ${job.node_name || "No node"}`}</span></button>
         {<label className="training-compare"><input type="checkbox" checked={compare.includes(job.id)} onChange={(event) => setCompare(event.target.checked ? [...compare, job.id] : compare.filter((id) => id !== job.id))} />Compare</label>}
       </article>)}</div>
-      {runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow runId={runDetails.id} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
+      {runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow canManage={canManage} runId={runDetails.id} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
       {runDetails && !runDetails.graph && <section className="training-cycle" aria-label="Training cycle">
         <div className="card-row"><h4>{runDetails.output_name}</h4><span className="tag">{runDetails.status}</span></div>
         <p className="list-detail">{runDetails.completed_stages} of {runDetails.total_stages} stages completed. Stages have different durations.</p>
@@ -673,9 +674,9 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
         <div className="training-actions">
           {runDetails.stages.some((item) => item.key === "training" && !item.job_ids.length) && <button className="ghost-button" type="button"
             onClick={() => { setSetupRun(runDetails.id); setView("setup"); }}>Continue setup</button>}
-          <button className="ghost-button" type="button" disabled={controlBusy || (!runDetails.has_active_stages && !["queued", "running", "stopping"].includes(runDetails.status))} onClick={() => actControl(() => control(runDetails, "stop"))}>Stop and save</button>
-          <button className="ghost-button" type="button" disabled={controlBusy || !["stopped", "failed"].includes(runDetails.status)} onClick={() => actControl(() => control(runDetails, "resume"))}>Resume</button>
-          <button className="ghost-button" type="button" disabled={controlBusy || runDetails.has_active_stages || activeStates.has(runDetails.status)} onClick={() => actControl(() => control(runDetails, "hide"))}>Hide</button>
+          <button className="ghost-button" type="button" disabled={!canManage || controlBusy || (!runDetails.has_active_stages && !["queued", "running", "stopping"].includes(runDetails.status))} onClick={() => actControl(() => control(runDetails, "stop"))}>Stop and save</button>
+          <button className="ghost-button" type="button" disabled={!canManage || controlBusy || !["stopped", "failed"].includes(runDetails.status)} onClick={() => actControl(() => control(runDetails, "resume"))}>Resume</button>
+          <button className="ghost-button" type="button" disabled={!canManage || controlBusy || runDetails.has_active_stages || activeStates.has(runDetails.status)} onClick={() => actControl(() => control(runDetails, "hide"))}>Hide</button>
         </div>
         {runDetails.error_message && <p role="alert" className="training-error">{runDetails.error_message}</p>}
         <ol className="training-stage-list">{runDetails.stages.map((item, index) => <li key={item.key}>

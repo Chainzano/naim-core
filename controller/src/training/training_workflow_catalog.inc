@@ -14,7 +14,7 @@ R"CATALOG({
           "label": "Model",
           "type": "model",
           "default": "",
-          "help": "Select a model from Model Library. Its node location supplies the model files."
+          "help": "Select a model or a completed speech reader. The encoder and trained reader are resolved separately on the execution node."
         },
         {
           "key": "model_path",
@@ -749,6 +749,94 @@ R"CATALOG({
           "help": "A fixed seed makes repeated experiments easier to compare.",
           "advanced": true,
           "min": 0
+        },
+        {
+          "key": "audio_feature_layer",
+          "label": "Audio feature layer",
+          "type": "select",
+          "default": "last_audio_layer",
+          "help": "Use the same feature layer as the initial reader and cache.",
+          "advanced": true,
+          "options": [
+            [
+              "last_audio_layer",
+              "Before projection"
+            ],
+            [
+              "projected",
+              "Projected"
+            ]
+          ]
+        },
+        {
+          "key": "selection_metric",
+          "label": "Selection metric",
+          "type": "string",
+          "default": "wer",
+          "help": "Development metric used to select the best checkpoint. For a source mixture use fleurs_wer or wer.",
+          "advanced": true
+        },
+        {
+          "key": "early_stopping_threshold",
+          "label": "Minimum WER improvement",
+          "type": "number",
+          "default": 0.001,
+          "help": "Minimum absolute improvement between development checks. Test results never select a checkpoint.",
+          "advanced": true,
+          "min": 0
+        },
+        {
+          "key": "lr_scheduler_type",
+          "label": "Learning rate schedule",
+          "type": "select",
+          "default": "linear",
+          "help": "How the update size changes during training.",
+          "advanced": true,
+          "options": [
+            [
+              "linear",
+              "Linear decay"
+            ],
+            [
+              "cosine",
+              "Cosine decay"
+            ],
+            [
+              "constant",
+              "Constant"
+            ],
+            [
+              "reduce_lr_on_plateau",
+              "Reduce on a plateau"
+            ]
+          ]
+        },
+        {
+          "key": "warmup_steps",
+          "label": "Warm-up steps",
+          "type": "number",
+          "default": 0,
+          "help": "Gradually increase the learning rate during these initial updates.",
+          "advanced": true,
+          "min": 0
+        },
+        {
+          "key": "per_device_eval_batch_size",
+          "label": "Validation examples per GPU",
+          "type": "number",
+          "default": 1,
+          "help": "Number of recordings evaluated together on each GPU.",
+          "advanced": true,
+          "min": 1
+        },
+        {
+          "key": "periodic_validation_max_rows",
+          "label": "Development sample limit",
+          "type": "number",
+          "default": 0,
+          "help": "Zero uses the complete development set. A smaller sample saves time but gives a less stable quality estimate.",
+          "advanced": true,
+          "min": 0
         }
       ]
     },
@@ -820,19 +908,9 @@ R"CATALOG({
         {
           "key": "split",
           "label": "Evaluation split",
-          "type": "select",
+          "type": "split",
           "default": "test",
-          "help": "Test measures final quality. Validation is used during model selection.",
-          "options": [
-            [
-              "test",
-              "Test"
-            ],
-            [
-              "validation",
-              "Validation"
-            ]
-          ]
+          "help": "Select a held-out split from the verified dataset version. Test splits measure final quality. Validation data selects checkpoints during training."
         }
       ]
     },
@@ -942,19 +1020,9 @@ R"CATALOG({
         {
           "key": "split",
           "label": "Evaluation split",
-          "type": "select",
+          "type": "split",
           "default": "test",
-          "help": "Test measures final quality. Validation is used during model selection.",
-          "options": [
-            [
-              "test",
-              "Test"
-            ],
-            [
-              "validation",
-              "Validation"
-            ]
-          ]
+          "help": "Select a held-out split from the verified dataset version. Test splits measure final quality. Validation data selects checkpoints during training."
         }
       ]
     },

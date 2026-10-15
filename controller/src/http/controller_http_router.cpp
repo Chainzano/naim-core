@@ -1236,7 +1236,9 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         }
         if (request.method != "GET" && request.method != "HEAD" &&
             authenticated_user.has_value() &&
-            authenticated_user->first.role != "admin") {
+            authenticated_user->first.role != "admin" &&
+            !(authenticated_user->first.role == "training_operator" &&
+              request.path.starts_with("/api/v1/training/"))) {
           return deps_.build_json_response(
               403,
               json{{"status", "forbidden"},
