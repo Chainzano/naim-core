@@ -191,7 +191,7 @@ class MixtureCycle(Cycle):
         if budget_check["result"].get("stop_reason") != "gpu_budget":
             raise RuntimeError("budget control did not stop the launch")
         self.finish_stage("budget-check")
-        reader = self.submit("reader", compute("ctc_head", root + "/reader", mixed_cache + "/prepared/train.jsonl", {
+        reader = self.submit("reader", compute("ctc_head", root + "/reader-attempts/" + self.job_id("reader"), mixed_cache + "/prepared/train.jsonl", {
             **c["reader_config"], **reader_inputs, "max_runtime_seconds": int(c["reader_gpu_hours"] * 3600 / len(c["gpu_ids"]))}), True)
         if reader["result"].get("step", 0) <= 0:
             raise RuntimeError("reader has no optimization steps")
