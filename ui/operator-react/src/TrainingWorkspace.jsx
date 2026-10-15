@@ -260,7 +260,8 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     const request = datasetMode === "storage" && datasetVersion ? { ...setup,
       node_name: datasetVersion.dataset_artifact.storage_node_name,
       dataset_source: `${datasetVersion.dataset_path}/${punctuation ? "punctuation" : setup.method === "ctc_evaluate" ? "test" : "train"}.jsonl`,
-      training_config: { dataset_root: datasetVersion.dataset_path } } : setup;
+      training_config: { dataset_root: datasetVersion.dataset_path,
+        dataset_sources: (datasetVersion.dataset_sources || []).map((source) => ({ ...source, dataset_root: source.storage_dataset_root })) } } : setup;
     const result = await fetchJson(path("datasets/inspect"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(request) });
     if (!result.inspection_assignment_id) { setInspection(result.inspection); return; }
     setInspection({ status: "Inspecting files on " + request.node_name });
@@ -344,7 +345,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
             {datasetVersion && <section className="training-dataset-summary" aria-label="Verified dataset">
               <strong>{datasetVersion.dataset_artifact.version}</strong>
               <span className="list-detail">Stored on {datasetVersion.dataset_artifact.storage_node_name} · checks passed</span>
-              <dl><dt>Training audio</dt><dd>{datasetVersion.inspection.splits?.train?.hours?.toFixed(1)} hours</dd>
+              <dl><dt>Training audio</dt><dd>{(datasetVersion.inspection.splits?.train?.hours ?? Object.values(datasetVersion.inspection.splits?.train || {}).reduce((sum, source) => sum + (source.hours || 0), 0)).toFixed(1)} hours</dd>
                 <dt>Vocabulary</dt><dd>{datasetVersion.inspection.word_count?.toLocaleString()} words</dd></dl>
             </section>}
             <MixtureSummary job={setup} onSourceChange={(index, values, featurePath) => {

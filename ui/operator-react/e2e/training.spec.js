@@ -96,6 +96,11 @@ test("a verified storage version is selected before speech training", async ({ p
         archive_sha256: "a".repeat(64), manifest_sha256: "b".repeat(64) },
       inspection: { valid: true, word_count: 229457, splits: { train: { rows: 280000, hours: 960, oov_rate: 0.001 },
         validation: { rows: 5500, hours: 10.5, oov_rate: 0.002 }, test: { rows: 5500, hours: 10.5, oov_rate: 0.002 } } } } };
+  prepared.result.dataset_sources = [
+    { name: "libri", sampling_weight: .5, storage_dataset_root: "/storage/datasets/libri", dataset_artifact: { version: "libri-v1" } },
+    { name: "vox", sampling_weight: .45, storage_dataset_root: "/storage/datasets/vox", dataset_artifact: { version: "vox-v1" } },
+    { name: "fleurs", sampling_weight: .05, storage_dataset_root: "/storage/datasets/fleurs", dataset_artifact: { version: "fleurs-v2" } }];
+  const inspectionRequests = [];
   const nodes = [{ node_name: "compute-fixture", storage_root: "/compute", session_state: "connected" },
     { node_name: "storage-fixture", storage_root: "/storage", session_state: "connected" }];
   const errors = [];
@@ -109,6 +114,7 @@ test("a verified storage version is selected before speech training", async ({ p
     if (name.endsWith("/model-library")) return json({ items: [], roots: [], nodes });
     if (name.endsWith("/training/jobs")) return json({ jobs: [prepared] });
     if (name.endsWith("/training/jobs/prepared-ui-fixture")) return json({ job: prepared });
+    if (name.endsWith("/training/datasets/inspect")) { inspectionRequests.push(route.request().postDataJSON()); return json({ inspection: { valid: true } }); }
     return json({ items: [], nodes: [], groups: [], skills: [], events: [], presets: [], observations: [] });
   });
   await page.addInitScript(axe.source);
@@ -122,6 +128,12 @@ test("a verified storage version is selected before speech training", async ({ p
   await page.getByRole("combobox", { name: "Verified dataset version", exact: true }).selectOption(prepared.id);
   await expect(page.getByRole("region", { name: "Verified dataset", exact: true })).toContainText("Stored on storage-fixture");
   await expect(page.getByLabel("Working cache on the training node", { exact: true })).toHaveValue("/compute/training/dataset-cache/english-v1-ui-fixture");
+  await expect(page.getByRole("region", { name: "Dataset mixture", exact: true })).toContainText("45.0%");
+  await expect(page.getByLabel("libri working cache", { exact: true })).toHaveValue("/compute/training/dataset-cache/libri-v1");
+  await page.getByLabel("libri feature cache", { exact: true }).fill("/compute/features/libri");
+  await page.getByRole("button", { name: "Inspect dataset", exact: true }).click();
+  expect(inspectionRequests.at(-1).training_config.dataset_sources.map((source) => source.dataset_root)).toEqual([
+    "/storage/datasets/libri", "/storage/datasets/vox", "/storage/datasets/fleurs"]);
   await page.getByText("Prepare an English speech dataset", { exact: true }).click();
   await page.getByRole("combobox", { name: "Storage node", exact: true }).selectOption("storage-fixture");
   await expect(page.getByLabel("Dataset directory on storage", { exact: true })).toHaveValue(/\/storage\/training\/datasets\//);

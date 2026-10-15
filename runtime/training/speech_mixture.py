@@ -59,7 +59,8 @@ def prepare_mixture(job, progress):
             for line in (source_root / (split + ".jsonl")).read_text().splitlines():
                 row = json.loads(line)
                 splits.setdefault(split, []).append({**row, "dataset_source_name": source["name"]})
-        source_info.append({key: value for key, value in source.items() if key != "dataset_root"})
+        source_info.append({**{key: value for key, value in source.items() if key != "dataset_root"},
+                            "storage_dataset_root": str(source_root)})
     held = [row for split, rows in splits.items() if split != "train" for row in rows]
     splits["train"], exclusions = protect_training(splits["train"], held)
     vocabulary_source = next(source for source in sources if source.get("vocabulary"))

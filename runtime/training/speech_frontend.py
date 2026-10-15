@@ -14,10 +14,10 @@ class GpuAudioFrontend(nn.Module):
         if self.device.type != "cuda":
             raise ValueError("the speech frontend requires a GPU")
         self.register_buffer("window", torch.as_tensor(extractor.window, dtype=torch.float32, device=device))
-        self.register_buffer("mel_filters", torch.as_tensor(extractor.mel_filters, dtype=torch.float32, device=device))
+        self.register_buffer("mel_filters", torch.as_tensor(extractor.mel_filters, dtype=torch.float64, device=device))
         for name in ["per_bin_mean", "per_bin_stddev"]:
             value = getattr(extractor, name)
-            self.register_buffer(name, torch.as_tensor(value, dtype=torch.float32, device=device) if value is not None else None)
+            self.register_buffer(name, torch.as_tensor(value, dtype=torch.float64, device=device) if value is not None else None)
 
     def forward(self, recordings):
         config = self.extractor
@@ -41,7 +41,9 @@ class GpuAudioFrontend(nn.Module):
         else:
             frames = frames[..., :-1]
         # The pretrained tower expects magnitude mel features, not power mel features.
-        spectrum = torch.fft.rfft(frames * self.window, n=config.fft_length, dim=-1).abs()
+        # Keep sample scaling, preemphasis and windowing in the reference input dtype.
+        # Higher FFT and mel accumulation precision prevents cancellation errors on quiet clips.
+        spectrum = torch.fft.rfft((frames * self.window).to(torch.float64), n=config.fft_length, dim=-1).abs()
         mel = torch.log(spectrum @ self.mel_filters + float(config.mel_floor))
         if self.per_bin_mean is not None:
             mel = mel - self.per_bin_mean
@@ -49,4 +51,4 @@ class GpuAudioFrontend(nn.Module):
             mel = mel / self.per_bin_stddev
         ends = torch.arange(mel.shape[1], device=self.device) * config.hop_length + config.frame_length
         mask = ends[None, :] < (lengths[:, None] + left)
-        return {"input_features": mel.masked_fill(~mask[..., None], 0), "input_features_mask": mask}
+        return {"input_features": mel.to(torch.float32).masked_fill(~mask[..., None], 0), "input_features_mask": mask}

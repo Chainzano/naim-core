@@ -72,7 +72,7 @@ class Cycle:
     def job_id(self, name):
         return self.config.get("job_ids", {}).get(name, self.config["run_prefix"] + "-" + name)
 
-    def submit(self, name, payload, allow_stopped=False):
+    def create(self, name, payload):
         identifier = self.job_id(name)
         payload["id"] = identifier
         try:
@@ -81,7 +81,10 @@ class Cycle:
             if error.code != 404:
                 raise
             self.request("jobs", payload)
-        return self.wait(name, identifier, allow_stopped)
+        return identifier
+
+    def submit(self, name, payload, allow_stopped=False):
+        return self.wait(name, self.create(name, payload), allow_stopped)
 
     def spent_hours(self):
         total = 0

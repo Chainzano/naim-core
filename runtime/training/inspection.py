@@ -12,7 +12,7 @@ def inspect_job(job, progress=None):
     config = job.get("training_config", {})
     if job.get("dataset_format") == "speech_jsonl":
         from audio_ctc import load_manifest
-        rows = load_manifest(source, config.get("dataset_root"))
+        rows = load_manifest(source, config.get("dataset_root"), config.get("dataset_sources"))
         summary = {"format": "speech_jsonl", "rows": len(rows), "valid": True,
                    "audio_seconds": sum(row["duration_seconds"] for row in rows),
                    "languages": dict(Counter(row.get("language", "unknown") for row in rows)),
