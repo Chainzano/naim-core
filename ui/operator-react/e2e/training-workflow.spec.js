@@ -236,6 +236,15 @@ test("operator selects storage versions and continues a reader without entering 
   await page.getByLabel("Evaluation split", { exact: true }).selectOption("accented-test");
   await page.getByRole("button", { name: "Save draft", exact: true }).click();
   expect(drafts[0].graph.nodes.find(node => node.id === "evaluation").settings.split).toBe("accented-test");
+  await page.locator(".wf-inspector").getByRole("button", { name: "Duplicate action", exact: true }).click();
+  await page.getByLabel("Action name", { exact: true }).fill("Additional held-out test");
+  await page.getByLabel("after · optional", { exact: true }).selectOption("evaluation");
+  const additionalId = (await page.getByLabel("Evaluation split", { exact: true }).getAttribute("id")).slice(3, -6);
+  await page.locator(".wf-step").filter({ hasText: "Save model" }).click();
+  await page.getByLabel("check · optional", { exact: true }).selectOption(additionalId);
+  const steps = await page.locator(".wf-step strong").allTextContents();
+  expect(steps.indexOf("Additional held-out test")).toBeLessThan(steps.indexOf("Save model"));
+
 
   await screenshot(page, testInfo, "continued-reader-settings");
   expect(errors).toEqual([]);
