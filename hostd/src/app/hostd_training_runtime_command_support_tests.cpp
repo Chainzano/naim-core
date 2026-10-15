@@ -153,6 +153,15 @@ int hostd_training_runtime_command_support_tests() {
   Expect(Contains(verification_command, model_dir.string() + ":" + model_dir.string() + ":rw"),
          "CPU verification needs to save checksum receipts beside feature caches");
   Expect(!Contains(verification_command, "--gpus"), "feature verification must not allocate a GPU");
+  const auto prepared_source = dataset_dir / "prepared";
+  std::filesystem::create_directories(prepared_source);
+  std::ofstream(prepared_source / "dataset-version.json") << "{}";
+  verification["training_config"]["dataset_sources"] = json::array({json{{"dataset_root", prepared_source.string()}, {"cache_root", dataset_dir.string()}}});
+  const auto source_verification = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, verification, output_root / "job.json", image);
+  Expect(Contains(source_verification, dataset_dir.string() + ":" + dataset_dir.string() + ":rw"),
+         "prepared mixture sources need their cache archive and verification lock mounted");
+
 
   try {
     naim::hostd::HostdTrainingRuntimeCommandSupport::ValidatePayload(
