@@ -600,6 +600,7 @@ int ControllerHttpServer::Serve(const Config& config) {
   }
   std::cout << "routes=" << config.routes_summary << "\n";
   std::cout.flush();
+  if (config.on_ready) config.on_ready();
 
   while (!state->stop_requested.load()) {
 

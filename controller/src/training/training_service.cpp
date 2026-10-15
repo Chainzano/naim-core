@@ -1111,7 +1111,6 @@ TrainingService::HandleRuns(const std::string &db_path,
     return std::nullopt;
   try {
     ControllerStore store(db_path);
-    store.Initialize();
     const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
     const auto valid_id = [](const std::string &id) {
       return !id.empty() && id.size() <= 128 &&
@@ -1431,7 +1430,7 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
   constexpr std::string_view inspection_prefix = "/api/v1/training/inspections/";
   if (request.method == "GET" && request.path.starts_with(inspection_prefix)) {
     try {
-      ControllerStore store(db_path); store.Initialize();
+      ControllerStore store(db_path);
       const auto suffix = request.path.substr(inspection_prefix.size());
       if (suffix.empty() || !std::all_of(suffix.begin(), suffix.end(), [](unsigned char ch) { return std::isdigit(ch); }))
         return BuildJson(400, json{{"message", "invalid inspection id"}});
@@ -1567,8 +1566,7 @@ HttpResponse TrainingService::InspectDataset(const std::string& db_path, const H
     if (!node.empty()) {
       if (ReadString(body, "dataset_source").empty()) return BuildJson(422, json{{"message", "dataset_source is required"}});
       ControllerStore store(db_path);
-      store.Initialize();
-      HostAssignment assignment;
+        HostAssignment assignment;
       assignment.node_name = node;
       assignment.plane_name = "training-inspection:" + GenerateTrainingJobId();
       assignment.desired_generation = 1;
@@ -1685,7 +1683,6 @@ HttpResponse TrainingService::CreateJob(
           422, json{{"message", "speech training requires speech_jsonl"}});
     }
     ControllerStore duplicate_store(db_path);
-    duplicate_store.Initialize();
     if (const auto run = OwningRun(duplicate_store, job.id)) {
       const auto parent = json::parse(run->payload_json);
       if (parent.value("control", "running") != "running" ||
@@ -1718,7 +1715,6 @@ HttpResponse TrainingService::CreateJob(
         json{{"phase", "queued"}, {"message", "Training job was queued."}});
 
     ControllerStore store(db_path);
-    store.Initialize();
     store.UpsertModelTrainingJob(job);
     if (!job.node_name.empty()) {
       QueueTrainingRun(store, job, artifacts_root);
@@ -1741,7 +1737,6 @@ HttpResponse TrainingService::ListJobs(
       status = status_it->second;
     }
     ControllerStore store(db_path);
-    store.Initialize();
     json jobs = json::array();
     for (auto job : store.LoadModelTrainingJobs(status)) {
       ReconcileTrainingJob(store, job);
@@ -1759,7 +1754,6 @@ HttpResponse TrainingService::GetJob(
     const std::string& db_path,
     const std::string& job_id) const {
   ControllerStore store(db_path);
-  store.Initialize();
   auto job = store.LoadModelTrainingJob(job_id);
   if (!job.has_value()) {
     return BuildJson(404, json{{"status", "not_found"}, {"job_id", job_id}});
@@ -1806,7 +1800,6 @@ HttpResponse TrainingService::UpdateJobStatus(
     const std::string& status,
     const std::string& phase) const {
   ControllerStore store(db_path);
-  store.Initialize();
   auto job = store.LoadModelTrainingJob(job_id);
   if (!job.has_value()) {
     return BuildJson(404, json{{"status", "not_found"}, {"job_id", job_id}});
@@ -1914,7 +1907,6 @@ HttpResponse TrainingService::HideJob(
     const std::string& db_path,
     const std::string& job_id) const {
   ControllerStore store(db_path);
-  store.Initialize();
   if (OwningRun(store, job_id))
     return BuildJson(
         409,
@@ -1934,7 +1926,6 @@ HttpResponse TrainingService::DeleteJob(
     const std::string& db_path,
     const std::string& job_id) const {
   ControllerStore store(db_path);
-  store.Initialize();
   if (OwningRun(store, job_id))
     return BuildJson(
         409,
@@ -1957,7 +1948,6 @@ HttpResponse TrainingService::ReadProgress(
     const std::string& kind,
     const HttpRequest& request) const {
   ControllerStore store(db_path);
-  store.Initialize();
   const auto job = store.LoadModelTrainingJob(job_id);
   if (!job.has_value()) {
     return BuildJson(404, json{{"status", "not_found"}, {"job_id", job_id}});

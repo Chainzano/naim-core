@@ -668,7 +668,6 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
     return std::nullopt;
   try {
     ControllerStore store(db_path);
-    store.Initialize();
     WorkflowDb db(db_path);
     auto body = [&] { return request_support_.ParseJsonRequestBody(request); };
     if (suffix == "blocks" && request.method == "GET")
@@ -980,7 +979,6 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                                     const std::string &artifacts_root) const {
   std::lock_guard<std::recursive_mutex> lock(Mutex());
   ControllerStore store(db_path);
-  store.Initialize();
   WorkflowDb db(db_path);
   if (!db.Acquire())
     return;

@@ -49,6 +49,7 @@ class ControllerHttpServer {
     std::string routes_summary;
     bool restore_telemetry = false;
     std::vector<std::string> additional_listen_hosts{};
+    std::function<void()> on_ready{};
   };
 
   explicit ControllerHttpServer(Deps deps);

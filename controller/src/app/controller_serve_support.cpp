@@ -34,7 +34,9 @@ int ServeControllerHttp(
     ReadModelHttpService &read_model_http_service,
     SchedulerHttpService &scheduler_http_service,
     IAssignmentOrchestrationService &assignment_orchestration_service) {
-  std::jthread training_worker([&training_service, db_path, artifacts_root](std::stop_token stop) {
+  std::jthread training_worker;
+  const auto start_training_worker = [&] {
+    training_worker = std::jthread([&training_service, db_path, artifacts_root](std::stop_token stop) {
     while (!stop.stop_requested()) {
       try { training_service.PumpWorkflows(db_path, artifacts_root); }
       catch (const std::exception& error) { std::cerr << "Training workflow: " << error.what() << "\n"; }
@@ -42,6 +44,7 @@ int ServeControllerHttp(
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
   });
+  };
   std::jthread email_worker([db_path](std::stop_token stop) {
     while (!stop.stop_requested()) {
       try { EmailService(db_path).Pump(); }
@@ -166,6 +169,7 @@ int ServeControllerHttp(
           webgateway_routes_enabled),
       true,
       listener_policy.AdditionalListenHosts(listen_host, internal_listen_host),
+      start_training_worker,
   });
 }
 

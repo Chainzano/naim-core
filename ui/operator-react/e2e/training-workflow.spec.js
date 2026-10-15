@@ -132,12 +132,14 @@ test("active progress, recovery and complete results stay in the same workflow",
   await expect(page.getByRole("button", { name: "Retry file transfer", exact: true })).toBeVisible({ timeout: 10000 });
   await screenshot(page, testInfo, "workflow-recovery");
   await page.getByRole("button", { name: "Retry file transfer", exact: true }).click(); expect(state.recoveries.at(-1)).toEqual({ action: "retry_transfer" });
-  job.status = "completed"; run.status = "completed"; run.completed_stages = 6;
-  run.stages.forEach((s) => { s.status = "completed"; });
+  job.status = "completed"; job.phase = "completed"; job.result.storage_publication.status = "verified"; run.status = "completed"; run.completed_stages = 6;
+  run.budget = { limit_hours: 2, used_hours: .25, reserved_hours: 0, remaining_hours: 1.75 };
+  run.stages.forEach((s) => { s.status = "completed"; delete s.error_message; });
   run.stages[4].result = { node_name: "buildhost", split: "test", evaluation: { languages: { en: { wer: .12, cer: .05, latency_p50_seconds: .04 } } } };
   run.stages[5].result = { library_run_id: run.id, library_name: "Selected speech model", model_path: "/models/selected/asr", storage_publication: { node_name: "store01", status: "verified" } };
   await expect(page.getByRole("heading", { name: "Experiment results", exact: true })).toBeVisible({ timeout: 10000 });
   await expect(page.getByRole("link", { name: "Open Model Library", exact: true })).toBeVisible();
   await expect(page.getByRole("table")).toContainText("12.00%");
+  await expect(page.getByText("Worker connection: connected · Execution: completed", { exact: true })).toBeVisible({ timeout: 10000 });
   await screenshot(page, testInfo, "workflow-results"); expect(state.errors).toEqual([]);
 });
