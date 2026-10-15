@@ -3,6 +3,7 @@ import json
 import tempfile
 import tarfile
 import unittest
+from unittest.mock import patch, Mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -141,6 +142,30 @@ class SamplingTests(unittest.TestCase):
             self.assertEqual(result["languages"]["en"]["clips"], 2)
             self.assertEqual(result["languages"]["en"]["wer"], .5)
             self.assertEqual(calls, [1600, 32000])
+
+    def test_managed_evaluation_resolves_storage_source_roots(self):
+        import numpy as np
+        import soundfile as sf
+        from benchmark_asr import run_job
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "source"
+            source.mkdir()
+            sf.write(source / "speech.wav", np.ones(1600, dtype=np.float32) * .1, 16000, subtype="FLOAT")
+            manifest = root / "test.jsonl"
+            manifest.write_text(json.dumps({"audio_path": "speech.wav", "text": "hello", "language": "en", "dataset_source_name": "external"}) + "\n")
+            job = {"base_model_path": str(root), "output_root": str(root), "dataset_source": str(manifest),
+                   "training_config": {"dataset_root": str(root), "dataset_sources": [{"name": "external", "dataset_root": str(source)}]}}
+            progress = Mock()
+            progress.should_stop.return_value = False
+            # This is a transport and report test. No real model runs on CPU.
+            with patch("asr_server.SpeechEngine") as engine, patch("torch.cuda.reset_peak_memory_stats"), patch("torch.cuda.max_memory_allocated", return_value=0), patch("torch.cuda.max_memory_reserved", return_value=0):
+                engine.return_value.transcribe.return_value = {"text": "hello"}
+                run_job(job, progress)
+                engine.assert_called_once_with(str(root), "cuda")
+            report = progress.report.call_args.kwargs
+            self.assertEqual(report["evaluation"]["languages"]["en"]["wer"], 0)
+            self.assertEqual(report["evaluation"]["languages"]["en"]["clips"], 1)
 
     def test_multiple_caches_require_same_encoder_and_dictionary(self):
         import torch

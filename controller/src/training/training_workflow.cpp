@@ -446,7 +446,8 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
         (eval ? s.value("split", std::string("test")) : std::string("train")) +
         ".jsonl";
     job["base_model_path"] =
-        model.value("base_model_path", model.at("model_path"));
+        eval ? model.at("model_path")
+             : model.value("base_model_path", model.at("model_path"));
     job["model_id"] = model.value("model_id", std::string{});
     if (type == "train" && method.starts_with("ctc_") &&
         model.value("artifact_type", std::string{}) == "asr")

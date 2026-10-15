@@ -273,6 +273,19 @@ int training_workflow_tests() {
                                   "training:" + training_id)
                 .size() == 1,
         "pump duplicated the live assignment");
+  auto hourly = *store.LoadModelTrainingRun(managed_id);
+  auto hourly_payload = json::parse(hourly.payload_json);
+  hourly_payload["next_progress_at"] = 0;
+  hourly.payload_json = hourly_payload.dump();
+  store.UpsertModelTrainingRun(hourly);
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  int progress_events = 0;
+  for (const auto &event : store.LoadEvents())
+    if (event.category == "training" && event.event_type == "progress")
+      ++progress_events;
+  Check(progress_events == 1,
+        "hourly review missing or repeated before the next hour");
   auto stale = *store.LoadModelTrainingJob(training_id);
   stale.status = "failed";
   store.UpsertModelTrainingJob(stale);
