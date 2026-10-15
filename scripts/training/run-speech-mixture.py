@@ -4,6 +4,7 @@ import argparse
 import json
 import runpy
 import time
+import urllib.error
 from pathlib import Path
 
 Cycle = runpy.run_path(str(Path(__file__).with_name("run-speech-cycle.py")))["Cycle"]
@@ -22,13 +23,17 @@ class MixtureCycle(Cycle):
                     self.request(f"jobs/{identifier}/resume", {})
             previous = self.state.get("gate", {}).get("stop", {}).get("step", 0)
             while True:
-                job = self.request("jobs/" + identifier)["job"]
-                if job["status"] == "failed":
+                try:
+                    job = self.request("jobs/" + identifier)["job"]
+                except (urllib.error.URLError, TimeoutError):
+                    time.sleep(60)
+                    continue
+                if job["status"] in {"failed", "completed"}:
                     raise RuntimeError(job.get("error_message") or "distributed control failed")
                 if job["status"] == "stopped":
                     break
                 measured = self.metrics(identifier)
-                if measured.get("step", 0) > previous + 1:
+                if job["status"] in {"queued", "running"} and measured.get("step", 0) > previous + 1:
                     self.request(f"jobs/{identifier}/stop", {})
                 time.sleep(60)
             final = self.wait(name, identifier, allow_stopped=True)
@@ -54,13 +59,12 @@ class MixtureCycle(Cycle):
                     "node_name": c["training_node"], "base_model_path": base or c["base_model_path"],
                     "dataset_source": source, "output_root": output, "output_name": c["run_prefix"] + " · " + method,
                     "training_config": {**shared, **config}}
-        prepared, storage_sources, local_sources, caches = {}, [], [], []
+        storage_sources, local_sources, caches = [], [], []
         for source in c["sources"]:
             name = source["name"]
             result = self.wait("dataset-" + name, source["dataset_job_id"])["result"]
             if not result["inspection"]["valid"] or result["dataset_artifact"]["storage_node_name"] != c["storage_node"]:
                 raise RuntimeError("source version is invalid: " + name)
-            prepared[name] = result
             reference = {"name": name, "dataset_artifact": result["dataset_artifact"],
                          "sampling_weight": source["sampling_weight"], "vocabulary": source.get("vocabulary", False),
                          "splits": source.get("splits", ["train", "validation", "test"])}
@@ -93,8 +97,8 @@ class MixtureCycle(Cycle):
         reader_inputs = {"gpu_ids": c["gpu_ids"], "dataset_artifact": mixture["dataset_artifact"],
                          "dataset_root": mixed_cache, "validation_source": "validation.jsonl", "dataset_sources": local_sources,
                          "dataset_version": version, "feature_cache_paths": caches, "initial_reader_path": c["initial_reader_path"]}
-        gate_config = {**c["reader_config"], **reader_inputs, "max_runtime_seconds": 600, "save_steps": 4,
-                       "logging_steps": 1, "periodic_validation_max_rows": 16, "selection_constraints": {},
+        gate_config = {**c["reader_config"], **reader_inputs, "max_runtime_seconds": 600, "save_steps": 1000,
+                       "logging_steps": 5, "periodic_validation_max_rows": 16, "selection_constraints": {},
                        "selection_baseline_constraints": [], "early_stopping_patience": 0}
         self.gate(compute("ctc_head", root + "/control-check", mixed_cache + "/prepared/train.jsonl", gate_config))
         budget_check = self.submit("budget-check", compute("ctc_head", root + "/budget-check", mixed_cache + "/prepared/train.jsonl", {
