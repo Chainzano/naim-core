@@ -81,6 +81,9 @@ int hostd_training_runtime_command_support_tests() {
       naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
           command_support, payload, output_root / "training-job.json", image);
 
+  auto bounded=payload;bounded["training_config"]["workflow_deadline_seconds"]=60;
+  const auto bounded_command=naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(command_support,bounded,output_root/"training-job.json",image);
+  Expect(Contains(bounded_command,"timeout --signal=TERM --kill-after=5s 55s"),"workflow deadline must include a hard process limit");
   Expect(Contains(command, " run --detach"),
          "training command should run a supervised container");
   Expect(Contains(command, "--name " + command_support.ShellQuote(

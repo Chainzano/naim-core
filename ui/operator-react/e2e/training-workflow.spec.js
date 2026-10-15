@@ -55,7 +55,10 @@ test("workflow drafts, graph, touch editing and field explanations", async ({ pa
   await expect(page.getByLabel("Run name", { exact: true })).toHaveValue("Speech training");
   await page.getByRole("button", { name: "Graph", exact: true }).click();
   await expect(page.locator(".react-flow__node")).toHaveCount(6);
+  await page.getByRole("button", { name: "Expand editor", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Expanded training editor", exact: true })).toBeVisible();
   await screenshot(page, testInfo, "workflow-graph");
+  await page.getByRole("button", { name: "Exit expanded view", exact: true }).click();
   await page.getByRole("button", { name: "Steps", exact: true }).click();
   await page.locator(".wf-step").filter({ hasText: "Train model" }).click();
   await page.getByLabel("Execution node", { exact: true }).selectOption("buildhost");

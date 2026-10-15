@@ -146,6 +146,105 @@ R"CATALOG({
       ]
     },
     {
+      "type": "prepare_text",
+      "version": 1,
+      "label": "Prepare text dataset",
+      "description": "Download and check text or conversation data on storage.",
+      "inputs": [],
+      "output": "dataset",
+      "fields": [
+        {
+          "key": "node_name",
+          "label": "Execution node",
+          "type": "node",
+          "default": "",
+          "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "repository",
+          "label": "Dataset repository",
+          "type": "string",
+          "default": "",
+          "help": "Hugging Face dataset repository. Files are downloaded on the selected storage node."
+        },
+        {
+          "key": "version",
+          "label": "Output version",
+          "type": "string",
+          "default": "",
+          "help": "A distinct name for this prepared version. Existing versions must not be overwritten."
+        },
+        {
+          "key": "train_split",
+          "label": "Training split",
+          "type": "string",
+          "default": "train",
+          "help": "The source dataset split name. Training, validation and test must use separate splits."
+        },
+        {
+          "key": "validation_split",
+          "label": "Validation split",
+          "type": "string",
+          "default": "validation",
+          "help": "The source dataset split name. Training, validation and test must use separate splits."
+        },
+        {
+          "key": "test_split",
+          "label": "Test split",
+          "type": "string",
+          "default": "test",
+          "help": "The source dataset split name. Training, validation and test must use separate splits."
+        },
+        {
+          "key": "max_minutes",
+          "label": "Maximum duration",
+          "type": "number",
+          "default": 60,
+          "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
+          "min": 0.01,
+          "max": 10080
+        },
+        {
+          "key": "revision",
+          "label": "Source revision",
+          "type": "string",
+          "default": "",
+          "help": "Pin an immutable Hugging Face commit revision so the input can be reproduced."
+        },
+        {
+          "key": "configuration",
+          "label": "Dataset configuration",
+          "type": "string",
+          "default": "",
+          "help": "Optional configuration published by this dataset."
+        },
+        {
+          "key": "dataset_format",
+          "label": "Data format",
+          "type": "select",
+          "default": "json",
+          "options": [
+            [
+              "json",
+              "Plain text"
+            ],
+            [
+              "chat_messages",
+              "Conversation messages"
+            ]
+          ],
+          "help": "Plain text uses a text column. Conversation messages use a list of role/content records."
+        },
+        {
+          "key": "text_column",
+          "label": "Text or messages column",
+          "type": "string",
+          "default": "text",
+          "help": "Column that contains the training text or the role/content messages."
+        }
+      ]
+    },
+    {
       "type": "mix",
       "version": 1,
       "label": "Mix datasets",
@@ -423,7 +522,13 @@ R"CATALOG({
           "default": 12,
           "help": "Number of speech reader layers. More layers can increase capacity, memory use and compute time.",
           "min": 0,
-          "max": 48
+          "max": 48,
+          "when": {
+            "method": [
+              "ctc_head",
+              "ctc_lora"
+            ]
+          }
         },
         {
           "key": "lora_r",
@@ -432,7 +537,119 @@ R"CATALOG({
           "default": 16,
           "help": "Adapter capacity for LoRA methods. Higher rank uses more memory and can learn more detail.",
           "min": 1,
-          "max": 256
+          "max": 256,
+          "when": {
+            "method": [
+              "sft_lora",
+              "sft_qlora",
+              "ctc_lora"
+            ]
+          }
+        },
+        {
+          "key": "decoder",
+          "label": "Speech decoder",
+          "type": "select",
+          "default": "subword",
+          "help": "Word embeddings use a fixed word dictionary. Subword CTC learns a token vocabulary.",
+          "advanced": true,
+          "when": {
+            "method": [
+              "ctc_head",
+              "ctc_lora"
+            ]
+          },
+          "options": [
+            [
+              "word_embeddings",
+              "Fixed word embeddings"
+            ],
+            [
+              "subword",
+              "Subword CTC"
+            ]
+          ]
+        },
+        {
+          "key": "reader_hidden_size",
+          "label": "Reader width",
+          "type": "number",
+          "default": 768,
+          "help": "Hidden width of the speech reader. It must be divisible by the attention head count.",
+          "advanced": true,
+          "when": {
+            "method": [
+              "ctc_head",
+              "ctc_lora"
+            ]
+          },
+          "min": 1
+        },
+        {
+          "key": "reader_attention_heads",
+          "label": "Attention heads",
+          "type": "number",
+          "default": 12,
+          "help": "Number of attention heads within each reader layer.",
+          "advanced": true,
+          "when": {
+            "method": [
+              "ctc_head",
+              "ctc_lora"
+            ]
+          },
+          "min": 1
+        },
+        {
+          "key": "reader_intermediate_size",
+          "label": "Intermediate width",
+          "type": "number",
+          "default": 3072,
+          "help": "Width inside each speech reader layer.",
+          "advanced": true,
+          "when": {
+            "method": [
+              "ctc_head",
+              "ctc_lora"
+            ]
+          },
+          "min": 1
+        },
+        {
+          "key": "per_device_train_batch_size",
+          "label": "Examples per GPU",
+          "type": "number",
+          "default": 1,
+          "help": "Examples processed together on each GPU. Larger batches need more memory.",
+          "advanced": true,
+          "min": 1
+        },
+        {
+          "key": "gradient_accumulation_steps",
+          "label": "Accumulate updates",
+          "type": "number",
+          "default": 8,
+          "help": "Combine this many batches before updating the weights.",
+          "advanced": true,
+          "min": 1
+        },
+        {
+          "key": "logging_steps",
+          "label": "Progress interval",
+          "type": "number",
+          "default": 1,
+          "help": "Report metrics after this many weight updates.",
+          "advanced": true,
+          "min": 1
+        },
+        {
+          "key": "seed",
+          "label": "Random seed",
+          "type": "number",
+          "default": 42,
+          "help": "A fixed seed makes repeated experiments easier to compare.",
+          "advanced": true,
+          "min": 0
         }
       ]
     },
@@ -461,6 +678,23 @@ R"CATALOG({
           "type": "node",
           "default": "",
           "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "method",
+          "label": "Evaluation method",
+          "type": "select",
+          "default": "ctc_evaluate",
+          "help": "Speech evaluation measures word and character errors. Text evaluation measures held-out loss and perplexity. Both use CUDA.",
+          "options": [
+            [
+              "ctc_evaluate",
+              "Speech recognition"
+            ],
+            [
+              "sft_evaluate",
+              "Text model or LoRA"
+            ]
+          ]
         },
         {
           "key": "gpu_ids",
@@ -498,6 +732,38 @@ R"CATALOG({
       ]
     },
     {
+      "type": "place_model",
+      "version": 1,
+      "label": "Move model to node",
+      "description": "Transfer the verified model archive before device checks.",
+      "inputs": [
+        {
+          "key": "model",
+          "type": "model",
+          "required": true
+        }
+      ],
+      "output": "model",
+      "fields": [
+        {
+          "key": "node_name",
+          "label": "Execution node",
+          "type": "node",
+          "default": "",
+          "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "max_minutes",
+          "label": "Maximum duration",
+          "type": "number",
+          "default": 60,
+          "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
+          "min": 0.01,
+          "max": 10080
+        }
+      ]
+    },
+    {
       "type": "device",
       "version": 1,
       "label": "Test on device",
@@ -522,6 +788,23 @@ R"CATALOG({
           "type": "node",
           "default": "",
           "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "method",
+          "label": "Evaluation method",
+          "type": "select",
+          "default": "ctc_evaluate",
+          "help": "Speech evaluation measures word and character errors. Text evaluation measures held-out loss and perplexity. Both use CUDA.",
+          "options": [
+            [
+              "ctc_evaluate",
+              "Speech recognition"
+            ],
+            [
+              "sft_evaluate",
+              "Text model or LoRA"
+            ]
+          ]
         },
         {
           "key": "gpu_ids",

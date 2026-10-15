@@ -17,7 +17,7 @@ export function trainingGpuDevices(node, observations) {
     index: gpu.gpu_device, utilization_percent: gpu.gpu_utilization_pct }));
 }
 
-function Chart({ data, title, metric }) {
+export function Chart({ data, title, metric }) {
   const points = data.filter((item) => Number.isFinite(item[metric]));
   if (!points.length) return <div className="training-chart-empty">{title}: waiting for measurements</div>;
   return <section className="training-chart" aria-label={title}>
@@ -33,7 +33,7 @@ function Chart({ data, title, metric }) {
   </section>;
 }
 
-function RunProgress({ job, metrics, stage = false }) {
+export function RunProgress({ job, metrics, stage = false }) {
   const label = stage ? "Stage progress" : "Run progress";
   const latest = metrics.at(-1);
   const result = activeStates.has(job.status) ? null : job.result;
@@ -67,7 +67,7 @@ function RunProgress({ job, metrics, stage = false }) {
   </section>;
 }
 
-function RunActivity({ job, metrics, events, logs }) {
+export function RunActivity({ job, metrics, events, logs }) {
   const latest = activeStates.has(job.status) ? events.at(-1) : null;
   const measured = Object.assign({}, ...metrics);
   const timeline = [...logs.map((item) => ({ ...item, stream: "log" })),
@@ -279,23 +279,30 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     try { await callback(); } catch (failure) { setError(failure.message || String(failure)); }
     finally { setControlBusy(false); }
   }
+  function effectiveSetup() {
+    const config = JSON.parse(advanced);
+    if (!config || Array.isArray(config) || typeof config !== "object") throw new Error("Settings must be a JSON object.");
+    return { ...setup, training_config: config };
+  }
   async function check() {
-    const cachePaths = setup.training_config.feature_cache_paths;
+    const effective = effectiveSetup();
+    const cachePaths = effective.training_config.feature_cache_paths;
     if (Array.isArray(cachePaths) && cachePaths.some((value) => typeof value !== "string" || !value.trim()))
       throw new Error("Set a feature cache for each source, or clear all source feature cache fields.");
     const response = await fetchJson(path("preflight"), { method: "POST",
-      headers: { "Content-Type": "application/json" }, body: JSON.stringify(setup) });
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(effective) });
     setPreflight(response.preflight); return response.preflight;
   }
   async function queue(dryRun = false) {
+    const effective = effectiveSetup();
     if (!setup.node_name || !setup.output_root) throw new Error("Select a training node and its output directory.");
-    if (!dryRun && !setup.training_config.gpu_ids?.length) throw new Error("Select at least one GPU.");
+    if (!dryRun && !effective.training_config.gpu_ids?.length) throw new Error("Select at least one GPU.");
     if (datasetMode === "storage" && (!datasetVersion || !setup.training_config.dataset_root?.startsWith("/")))
       throw new Error("Select a verified dataset version and its working cache directory.");
     const checked = await check();
     if (!checked?.ok) throw new Error("Resolve the setup errors before starting training.");
     const { runId, jobId } = await attachSetupStage("training", dryRun ? "Validate training setup" : "Training", `train-${crypto.randomUUID()}`);
-    await submitPlannedJob({ ...setup, id: jobId, training_config: { ...setup.training_config, dry_run: dryRun } });
+    await submitPlannedJob({ ...effective, id: jobId, training_config: { ...effective.training_config, dry_run: dryRun } });
     openRun(runId, "run"); setSetupRun(""); await refreshAll();
   }
   async function control(job, action) {
@@ -329,7 +336,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     ?? runDetails?.stages.find((item) => !["completed", "skipped"].includes(item.status))?.key
     ?? runDetails?.stages.at(-1)?.key;
   const currentStage = runDetails?.stages.find((item) => item.key === stageKey);
-  const selectedJob = selectedKind === "run" ? (currentStage?.job_ids.includes(selectedAttempt) ? selectedAttempt : currentStage?.job?.id) || "" : selected;
+  const selectedJob = runDetails?.graph ? "" : selectedKind === "run" ? (currentStage?.job_ids.includes(selectedAttempt) ? selectedAttempt : currentStage?.job?.id) || "" : selected;
 
   useEffect(() => {
     if (!selectedJob) { setDetails(null); return; }
@@ -361,8 +368,8 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
 
   useEffect(() => {
     let live = true;
-    Promise.all(compare.map((id) => fetchJson(path(`jobs/${encodeURIComponent(id)}`))))
-      .then((results) => { if (live) setComparisons(results.map((item) => item.job)); })
+    Promise.all(compare.map((id) => fetchJson(path(runs.find((r) => r.id === id)?.kind === "run" ? `runs/${encodeURIComponent(id)}/results` : `jobs/${encodeURIComponent(id)}`))))
+      .then((results) => { if (live) setComparisons(results.map((item) => item.run || item.job)); })
       .catch((failure) => { if (live) setError(failure.message); });
     return () => { live = false; };
   }, [compare, jobs, fetchJson, path]);
@@ -653,7 +660,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
       <div className="training-run-list">{visibleJobs.map((job) => <article className={`list-card ${selected === job.id ? "is-selected" : ""}`} key={job.id}>
         <button type="button" className="training-run-open" onClick={() => openRun(job.id, job.kind)}><strong>{job.output_name || job.id}</strong>
           <span className={`tag ${job.status === "failed" ? "is-critical" : ""}`}>{job.status}</span><span className="list-detail">{job.kind === "run" ? `${job.completed_stages} / ${job.total_stages} stages` : `${job.method} · ${job.node_name || "No node"}`}</span></button>
-        {job.kind !== "run" && <label className="training-compare"><input type="checkbox" checked={compare.includes(job.id)} onChange={(event) => setCompare(event.target.checked ? [...compare, job.id] : compare.filter((id) => id !== job.id))} />Compare</label>}
+        {<label className="training-compare"><input type="checkbox" checked={compare.includes(job.id)} onChange={(event) => setCompare(event.target.checked ? [...compare, job.id] : compare.filter((id) => id !== job.id))} />Compare</label>}
       </article>)}</div>
       {runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow runId={runDetails.id} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
       {runDetails && !runDetails.graph && <section className="training-cycle" aria-label="Training cycle">
@@ -690,8 +697,13 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
       </section>}
       {selectedKind !== "run" && details && renderJobDetails()}
     </section>
-    {view === "history" && comparisons.length > 0 && <section className="subpanel training-comparison"><h3>Compare runs</h3><div className="table-wrap"><table><thead><tr><th>Run</th><th>Method</th><th>Steps</th><th>GPU-hours</th><th>Evaluation</th></tr></thead>
-      <tbody>{comparisons.map((job) => <tr key={job.id}><td>{job.output_name || job.id}</td><td>{job.method}</td><td>{job.result?.step ?? "—"}</td>
-        <td>{job.result ? (job.result.elapsed_seconds * (job.result.gpu_count ?? job.result.world_size) / 3600).toFixed(3) : "—"}</td><td><pre>{JSON.stringify(job.result?.evaluation || {}, null, 2)}</pre></td></tr>)}</tbody></table></div></section>}
+    {view === "history" && comparisons.length > 0 && <section className="subpanel training-comparison"><h3>Compare experiments</h3>
+      <p className="list-detail">Quality results require the same dataset version and split. Device speed also requires the same node.</p>
+      <div className="table-wrap"><table><thead><tr><th>Experiment</th><th>GPU-hours</th><th>Evaluation</th><th>Dataset version</th><th>Comparable</th></tr></thead><tbody>{comparisons.map((run, index) => {
+        const reports = run.stages ? run.stages.map((stage) => stage.result || stage.job?.result).filter((result) => result?.evaluation) : [run.result || {}];
+        const reference = comparisons[0].stages?.map((stage) => stage.result).find((result) => result?.dataset_manifest_sha256);
+        const compatible = index === 0 || reports.some((result) => result.dataset_manifest_sha256 && result.dataset_manifest_sha256 === reference?.dataset_manifest_sha256 && result.split === reference.split);
+        return <tr key={run.id}><th scope="row">{run.output_name || run.id}</th><td>{Number.isFinite(run.budget?.used_hours) ? run.budget.used_hours.toFixed(3) : "—"}</td><td>{reports.map((result, i) => <div key={i}>{result.evaluation?.languages ? Object.entries(result.evaluation.languages).map(([lang, metrics]) => <p key={lang}>{lang}: WER {(metrics.wer * 100).toFixed(2)}% · CER {(metrics.cer * 100).toFixed(2)}% · median {metrics.latency_p50_seconds?.toFixed(3) ?? "—"} s</p>) : Number.isFinite(result.evaluation?.loss) ? `Loss ${result.evaluation.loss.toFixed(4)}` : "No common evaluation"}</div>)}</td><td>{reports.map((r) => r.dataset_manifest_sha256?.slice(0, 12)).filter(Boolean).join(", ") || "Not recorded"}</td><td>{compatible ? index === 0 ? "Reference" : "Matching quality inputs; check device" : "Inputs differ or are not recorded"}</td></tr>;
+      })}</tbody></table></div></section>}
   </div>;
 }

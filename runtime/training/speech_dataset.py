@@ -168,6 +168,10 @@ def prepare(job, progress):
     if (root / "dataset-version.json").exists():
         publish_archive(job, progress)
         return
+    if recipe.get("type") == "text":
+        from text_dataset import prepare as prepare_text
+        prepare_text(job, progress)
+        return
     if recipe.get("type") == "mixture":
         from speech_mixture import prepare_mixture
         prepare_mixture(job, progress)
@@ -267,7 +271,7 @@ def publish_archive(job, progress):
         reference = json.loads((root / "dataset-artifact.json").read_text())
         if digest(reference["archive_path"]) != reference["archive_sha256"]:
             raise ValueError("the published transfer archive has changed")
-        progress.report("completed", artifact_type="speech_dataset", dataset_path=str(root),
+        progress.report("completed", artifact_type="text_dataset" if manifest["format"] == "naim-text-dataset-v1" else "speech_dataset", dataset_path=str(root),
                         dataset_artifact=reference, inspection=manifest["quality"], dataset_sources=manifest.get("sources", []))
         return
     progress.emit("events", phase="packaging", message="Publishing the verified transfer archive")
@@ -282,7 +286,7 @@ def publish_archive(job, progress):
                  "archive_path": str(archive), "archive_sha256": digest(archive),
                  "manifest_sha256": digest(root / "dataset-version.json")}
     atomic_json(root / "dataset-artifact.json", reference)
-    progress.report("completed", artifact_type="speech_dataset", dataset_path=str(root),
+    progress.report("completed", artifact_type="text_dataset" if manifest["format"] == "naim-text-dataset-v1" else "speech_dataset", dataset_path=str(root),
                     dataset_artifact=reference, inspection=manifest["quality"], dataset_sources=manifest.get("sources", []))
 
 

@@ -37,6 +37,8 @@ def verify_files(root, files, version, progress=None):
                 if progress and progress.should_stop():
                     raise InterruptedError("input verification stopped")
                 digest.update(block)
+                if progress:
+                    progress.verification_progress(root / entry["path"], handle.tell(), entry["size"])
         if digest.hexdigest() != entry["sha256"]:
             raise ValueError("input checksum mismatch: " + entry["path"])
         stat = (root / entry["path"]).stat()
@@ -47,6 +49,10 @@ def verify_files(root, files, version, progress=None):
 
 def prepare_inputs(job, progress):
     from speech_dataset import materialize
+    config = job["training_config"]
+    if config.get("workflow_model"):
+        prepare_model(job, progress)
+        return
     materialize(job, progress)
     config = job["training_config"]
     caches = config.get("feature_cache_paths") or ([config["feature_cache_path"]] if config.get("feature_cache_path") else [])
@@ -58,3 +64,40 @@ def prepare_inputs(job, progress):
     source = config["workflow_dataset"]
     report = {**source, "verified_node": job["node_name"], "input_preparation": True}
     progress.report("stopped" if progress.stop_reason else "completed", **report)
+
+
+def prepare_model(job, progress):
+    import tarfile
+    from speech_dataset import digest
+    config = job["training_config"]
+    root = Path(config["model_cache_root"]).resolve()
+    reference = config["model_artifact"]
+    archive = root / "model.tar"
+    if digest(archive, progress=progress) != reference["archive_sha256"]:
+        raise ValueError("model transfer archive checksum mismatch")
+    target = root / "prepared"
+    if not target.is_dir():
+        staging = root / "prepared.partial"
+        staging.mkdir(exist_ok=True)
+        with tarfile.open(archive, "r:") as source:
+            for member in source:
+                if progress.should_stop():
+                    raise InterruptedError("model transfer stopped")
+                relative = Path(member.name)
+                if relative.is_absolute() or ".." in relative.parts or (not member.isfile() and not member.isdir()):
+                    raise ValueError("unsafe model archive entry")
+                destination = staging / relative
+                if member.isdir():
+                    destination.mkdir(parents=True, exist_ok=True)
+                    continue
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                with source.extractfile(member) as reader, destination.open("wb") as writer:
+                    import shutil
+                    shutil.copyfileobj(reader, writer)
+        staging.replace(target)
+    subdir = Path(config["workflow_model"]["artifact_relative_path"])
+    model_path = (target / subdir).resolve()
+    if not model_path.is_relative_to(target) or not model_path.is_dir():
+        raise ValueError("the selected model directory is missing from its archive")
+    report = {**config["workflow_model"], "node_name": job["node_name"], "model_path": str(model_path), "verified_node": job["node_name"]}
+    progress.report("completed", **report)

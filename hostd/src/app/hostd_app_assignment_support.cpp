@@ -324,6 +324,14 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
       throw std::runtime_error("GPU budget ledger requires an absolute non-root directory");
     std::filesystem::create_directories(budget.parent_path());
   }
+  if (config.contains("model_artifact")) {
+    const auto& reference=config.at("model_artifact");
+    const std::filesystem::path cache=config.at("model_cache_root").get<std::string>();
+    if(!cache.is_absolute() || cache.lexically_normal()=="/")throw std::runtime_error("model cache must be an absolute non-root path");
+    std::filesystem::create_directories(cache);
+    bootstrap_model_support_.AcquireStorageArtifact(reference.at("storage_node_name").get<std::string>(), reference.at("archive_path").get<std::string>(),
+        (cache/"model.tar").string(), reference.at("archive_sha256").get<std::string>(),node_name,backend,assignment_id);
+  }
   if (config.contains("dataset_artifact")) {
     const auto& source = config.at("dataset_artifact");
     const std::filesystem::path cache = config.at("dataset_root").get<std::string>();
@@ -399,6 +407,7 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     }
   }
   if (!config.value("dry_run", false)) job["training_config"]["gpu_ids"] = canonical_devices;
+  job["hostd_started_unix"]=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
   {
     std::ofstream out(job_file, std::ios::binary | std::ios::trunc);
     if (!out)
@@ -548,6 +557,19 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
     std::ifstream job_file(output / ("training-job-" + std::to_string(assignment_id) + ".json"));
     nlohmann::json job;
     job_file >> job;
+    const auto exit_code=container.at("state").value("ExitCode",-1);
+    if(!report.is_object() || report.value("assignment_id",-1)!=assignment_id || exit_code==124 || exit_code==137) {
+      const auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+      report={{"job_id",job.at("job_id")},{"assignment_id",assignment_id},{"status","failed"},
+        {"elapsed_seconds",std::max<std::int64_t>(0,now-job.value("hostd_started_unix",now))},
+        {"gpu_count",job.value("training_config",nlohmann::json::object()).value("gpu_ids",nlohmann::json::array()).size()},
+        {"error_message",exit_code==124||exit_code==137?"Training reached its hard time limit. Check the saved checkpoint before recovery.":"Training exited without a valid report."}};
+    }
+    if(report.value("status",std::string{})=="failed" && !report.contains("checkpoints")) {
+      report["checkpoints"]=nlohmann::json::array();
+      for(const auto& entry:std::filesystem::directory_iterator(output))if(entry.is_directory() && entry.path().filename().string().starts_with("checkpoint-"))
+        report["checkpoints"].push_back({{"path",entry.path().string()},{"resumable",std::filesystem::is_regular_file(entry.path()/"trainer_state.json")&&std::filesystem::is_regular_file(entry.path()/"optimizer.pt")}});
+    }
     FinalizeModelTrainingJob(job, node_name, backend, assignment_id, std::move(report),
         container.at("state").value("ExitCode", -1), name);
   }
@@ -585,6 +607,10 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
         archive.string(), target, relative, node_name, backend, assignment_id, true, &error);
     report["storage_publication"] = {{"node_name", target}, {"relative_path", relative},
                                      {"status", success ? "verified" : "failed"}};
+    if (success) {
+      report["storage_publication"]["archive_sha256"]=naim::ComputeFileSha256Hex(archive.string());
+      report["storage_publication"]["size_bytes"]=std::filesystem::file_size(archive);
+    }
     if (!success) {
       if (error.empty()) error = "storage publication failed";
       error = "training output is saved locally; " + error;

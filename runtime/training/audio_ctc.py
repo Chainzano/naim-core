@@ -526,7 +526,8 @@ def train(job, progress=None):
                     "sample_rate": 16000, "languages": sorted({row["language"] for row in rows}),
                     "dataset_sha256": hashlib.sha256(Path(job["dataset_source"]).read_bytes()).hexdigest()})
         progress.report("stopped" if progress.stop_reason else "completed", artifact_type="asr",
-                        artifact_path=str(artifact), step=trainer.state.global_step, evaluation=evaluation,
+                        artifact_path=str(artifact), model_size_bytes=sum(p.stat().st_size for p in artifact.rglob("*") if p.is_file()),
+                        step=trainer.state.global_step, evaluation=evaluation,
                         frozen_parameters_unchanged=True, frozen_parameter_sha256=frozen_after,
                         encoder_training_mode="lora" if job["method"] == "ctc_lora" else "frozen",
                         trainable_parameters=trainable_count, periodic_validation_rows=len(periodic_rows),

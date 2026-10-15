@@ -1,4 +1,5 @@
 #include "training/training_service.h"
+#include "training/training_workflow_catalog.h"
 
 #include <algorithm>
 #include <cctype>
@@ -72,14 +73,14 @@ std::string GenerateTrainingJobId() {
 }
 
 bool IsAllowedMethod(const std::string& method) {
-  return method == "sft_lora" || method == "sft_qlora" ||
+  return method == "sft_lora" || method == "sft_qlora" || method == "sft_evaluate" ||
          method == "ctc_head" || method == "ctc_lora" || method == "ctc_cache" ||
          method == "ctc_evaluate" || method == "punctuation_head" || method == "dataset_prepare";
 }
 
 bool IsRunnerMethodPair(const std::string &profile, const std::string &method) {
   return (profile == "hf-trl-sft" &&
-          (method == "sft_lora" || method == "sft_qlora")) ||
+          (method == "sft_lora" || method == "sft_qlora" || method == "sft_evaluate")) ||
          (profile == "hf-audio-ctc" &&
           (method == "ctc_head" || method == "ctc_lora" || method == "ctc_cache" || method == "ctc_evaluate")) ||
          (profile == "speech-data" && method == "dataset_prepare") ||
@@ -1835,6 +1836,21 @@ HttpResponse TrainingService::UpdateJobStatus(
       return BuildJson(200, json{{"job", BuildJobPayload(*job)}});
     }
     auto config = json::parse(job->training_config_json);
+    if(const auto owner=OwningRun(store,job_id)) {
+      const auto parent=json::parse(owner->payload_json);
+      if(parent.contains("graph")) {
+        bool checkpoint=false;for(const auto& item:report.value("checkpoints",json::array()))checkpoint|=item.value("resumable",false);
+        if(!checkpoint)return BuildJson(409,{{"message","No verified checkpoint is available. Start a new attempt from the block recovery menu."}});
+        const auto budget=TrainingWorkflowBudget(store,parent);
+        const auto count=config.value("gpu_ids",json::array()).size();
+        if(count) {
+          const double allowance=std::min(config.value("workflow_reserved_hours",0.0),budget.at("remaining_hours").get<double>());
+          const double seconds=allowance*3600/count;
+          if(seconds<=10)return BuildJson(409,{{"message","The remaining run budget is too small to resume."}});
+          config["workflow_reserved_hours"]=allowance;config["workflow_deadline_seconds"]=seconds;config["max_runtime_seconds"]=std::max(1.0,seconds-30);
+        }
+      }
+    }
     config["resume_from_checkpoint"] = true;
     job->training_config_json = config.dump();
     job->error_message.clear();

@@ -96,7 +96,7 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   await page.addInitScript(axe.source);
   await page.goto("/?page=models");
   await page.getByRole("tab", { name: /^Training/ }).click();
-  await page.getByRole("button", { name: "New run", exact: true }).click();
+  await page.getByRole("button", { name: "Job setup", exact: true }).click();
   await expect(page.getByRole("heading", { name: "New training run" })).toBeVisible();
   const gallery = process.env.NAIM_TRAINING_GALLERY;
   async function screenshot(name) {
@@ -177,7 +177,7 @@ test("a verified storage version is selected before speech training", async ({ p
   await page.addInitScript(axe.source);
   await page.goto("/?page=models");
   await page.getByRole("tab", { name: /^Training/ }).click();
-  await page.getByRole("button", { name: "New run", exact: true }).click();
+  await page.getByRole("button", { name: "Job setup", exact: true }).click();
   await page.getByRole("combobox", { name: "Task", exact: true }).selectOption("hf-audio-ctc");
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await page.getByRole("combobox", { name: "Training node", exact: true }).selectOption("compute-fixture");
@@ -249,7 +249,7 @@ test("a mixture uses source weights and a verified dictionary before preparation
   await page.addInitScript(axe.source);
   await page.goto("/?page=models");
   await page.getByRole("tab", { name: /^Training/ }).click();
-  await page.getByRole("button", { name: "New run", exact: true }).click();
+  await page.getByRole("button", { name: "Job setup", exact: true }).click();
   await page.getByRole("combobox", { name: "Task", exact: true }).selectOption("hf-audio-ctc");
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await page.getByRole("button", { name: "Next", exact: true }).click();
@@ -309,7 +309,7 @@ test("run status checkboxes and name search combine while progress updates in th
   await page.goto("/?page=models");
   await page.getByRole("tab", { name: /^Training/ }).click();
   await expect(page.getByRole("heading", { name: "New training run" })).not.toBeVisible();
-  await page.getByRole("button", { name: "New run", exact: true }).click();
+  await page.getByRole("button", { name: "Job setup", exact: true }).click();
   await page.getByRole("button", { name: "5 Review", exact: true }).click();
   await expect(page.getByLabel("Search runs", { exact: true })).not.toBeVisible();
   await page.getByRole("button", { name: "History", exact: true }).click();

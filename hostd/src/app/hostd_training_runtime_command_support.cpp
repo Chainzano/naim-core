@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cmath>
 #include <set>
 #include <stdexcept>
 #include "naim/security/crypto_utils.h"
@@ -153,7 +154,7 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
                   !config.value("input_preparation", false) && (!config.contains("dataset_artifact") || cache_ready), mounted);
   const auto initial_reader = config.value("initial_reader_path", std::string{});
   if (!initial_reader.empty()) command += MountParent(command_support, initial_reader, true, mounted);
-  for (const auto& key : {"feature_cache_path", "vocabulary_root"}) {
+  for (const auto& key : {"feature_cache_path", "vocabulary_root", "adapter_path", "model_cache_root"}) {
     const auto path = config.value(key, std::string{});
     if (!path.empty()) command += MountParent(command_support, path, !config.value("input_preparation", false), mounted);
   }
@@ -175,6 +176,10 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   command += " -v " +
              command_support.ShellQuote(output_path.string() + ":" + output_path.string() + ":rw");
   command += " " + command_support.ShellQuote(image);
+  if(config.contains("workflow_deadline_seconds")) {
+    const auto seconds=std::max(1,static_cast<int>(std::floor(config.at("workflow_deadline_seconds").get<double>()))-5);
+    command += " timeout --signal=TERM --kill-after=5s " + std::to_string(seconds) + "s";
+  }
   command += devices.size() > 1 && !config.value("dry_run", false)
                  ? " torchrun --standalone --nproc_per_node=" +
                        std::to_string(devices.size()) +

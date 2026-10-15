@@ -310,6 +310,9 @@ def main() -> int:
         elif job.get("runner_profile") == "hf-audio-punct":
             from speech_punctuation import train
             train(job, progress)
+        elif job.get("method") == "sft_evaluate":
+            from text_evaluation import run_job
+            run_job(job, progress)
         elif job.get("runner_profile", "hf-trl-sft") == "hf-trl-sft":
             run_trl_sft(job, progress)
         else:

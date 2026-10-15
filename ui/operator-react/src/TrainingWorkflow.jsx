@@ -1,7 +1,9 @@
+import { createPortal } from "react-dom";
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { ReactFlow, Background, Controls, Handle, Position, applyNodeChanges } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import "./trainingWorkflow.css";
+import { Chart, RunActivity, RunProgress } from "./TrainingWorkspace.jsx";
 import { publicPath } from "./publicPath.js";
 
 const send = (method, body) => ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -14,14 +16,15 @@ export function FieldHelp({ label, children }) {
   useEffect(() => {
     if (!open) return;
     box.current?.focus();
-    const close = (event) => { if (event.key === "Escape") { event.stopPropagation(); setOpen(false); trigger.current?.focus(); } };
-    document.addEventListener("keydown", close);
-    return () => document.removeEventListener("keydown", close);
+    const close = (event) => { if (event.key === "Escape" && (box.current?.contains(document.activeElement) || document.activeElement === trigger.current)) { event.stopPropagation(); event.preventDefault(); setOpen(false); trigger.current?.focus(); } };
+    const outside = (event) => { if (!box.current?.contains(event.target) && !trigger.current?.contains(event.target)) setOpen(false); };
+    document.addEventListener("keydown", close); document.addEventListener("pointerdown", outside);
+    return () => { document.removeEventListener("keydown", close); document.removeEventListener("pointerdown", outside); };
   }, [open]);
   return <span className="wf-help"><button ref={trigger} className="wf-help-trigger" type="button" aria-label={`Explain ${label}`} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>?</button>
-    {open && <span ref={box} id={id} className="wf-help-popup" role="dialog" aria-label={`${label} explanation`} tabIndex={-1}>
+    {open && createPortal(<span ref={box} id={id} style={{ position: "fixed", width: Math.min(290, window.innerWidth - 32), left: Math.max(16, Math.min(window.innerWidth - 306, (trigger.current?.getBoundingClientRect().right || 306) - 290)), top: Math.max(16, Math.min(window.innerHeight - 330, (trigger.current?.getBoundingClientRect().bottom || 0) + 8)) }} className="wf-help-popup" role="dialog" aria-label={`${label} explanation`} tabIndex={-1}>
       <strong>{label}</strong><span>{children}</span><button type="button" className="ghost-button" onClick={() => { setOpen(false); trigger.current?.focus(); }}>Close explanation</button>
-    </span>}</span>;
+    </span>, trigger.current?.closest("dialog") || document.body)}</span>;
 }
 
 function WorkflowNode({ data, selected }) {
@@ -57,8 +60,43 @@ export function workflowTemplate(kind, definitions) {
   if (kind === "speech") {
     nodes.push(create("evaluation", "evaluate"), create("save", "publish"));
     edges.push(edge("training", "evaluation", "model"), edge("inputs", "evaluation", "dataset"), edge("training", "save", "model"), edge("evaluation", "save", "check"));
-  } else { nodes.push(create("save", "publish")); edges.push(edge("training", "save", "model")); }
+  } else { nodes.push(create("evaluation", "evaluate", { method: "sft_evaluate" }), create("save", "publish")); edges.push(edge("training", "evaluation", "model"), edge("inputs", "evaluation", "dataset"), edge("training", "save", "model"), edge("evaluation", "save", "check")); }
   return arrangeWorkflow({ nodes, edges });
+}
+
+function WorkflowActivity({ jobId, fetchJson, path }) {
+  const [state, setState] = useState(null); const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true; let pending = false; setState(null);
+    const poll = async () => {
+      if (pending) return; pending = true;
+      try {
+        const root = `jobs/${encodeURIComponent(jobId)}`;
+        const [job, metrics, logs, events] = await Promise.all([fetchJson(path(root)), fetchJson(path(`${root}/metrics?mode=sample&limit=300`)), fetchJson(path(`${root}/logs?mode=tail&limit=100`)), fetchJson(path(`${root}/events?mode=tail&limit=100`))]);
+        if (active) { setState({ job: job.job, metrics: metrics.events.map((e) => ({ ...e.payload, sequence: e.sequence })), logs: logs.events.map((e) => ({ ...e.payload, sequence: e.sequence })), events: events.events.map((e) => ({ ...e.payload, sequence: e.sequence })) }); setError(""); }
+      } catch (e) { if (active) setError(e.message); } finally { pending = false; }
+    };
+    poll(); const timer = setInterval(poll, 5000); return () => { active = false; clearInterval(timer); };
+  }, [jobId, fetchJson, path]);
+  if (!state) return <p role="status">{error || "Loading current activity…"}</p>;
+  const metrics = state.metrics.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key.replaceAll(".", "_"), value])));
+  const names = [...new Set(metrics.flatMap((row) => Object.keys(row).filter((key) => key === "loss" || key === "eval_loss" || /wer$|cer$/.test(key))))].slice(0, 8);
+  return <section className="wf-live-details" aria-label="Selected action progress"><h4>Current action</h4>{error && <p role="alert">{error}</p>}<RunProgress job={state.job} metrics={metrics} stage /><div className="wf-metric-charts">{names.map((key) => <Chart key={key} metric={key} data={metrics} title={key.replace(/^eval_/, "").replaceAll("_", " ")} />)}</div><RunActivity {...state} metrics={metrics} /></section>;
+}
+
+function WorkflowResults({ run }) {
+  const stages = run.stages || []; const published = stages.map((s) => s.result).filter((r) => r?.library_run_id);
+  const goals = stages.filter((s) => s.result?.goal); const evaluations = stages.filter((s) => s.result?.evaluation);
+  return <section className="wf-final-results" aria-label="Experiment results"><div className="card-row"><h4>Experiment results</h4><span className="tag">Execution {statusText(run.status)}</span></div>
+    <p>{goals.length ? goals.every((s) => s.result.goal.passed) ? "All declared quality goals were met." : "One or more quality goals were not met." : "No separate quality targets were declared for this experiment."}</p>
+    {published.map((artifact, i) => <article className="list-card" key={i}><strong>{artifact.library_name}</strong><p className="list-detail">Storage: {artifact.storage_publication?.node_name} · {artifact.storage_publication?.status}</p><p className="wf-path">{artifact.model_path}</p><a href={`${publicPath("/")}?page=models`}>Open Model Library</a></article>)}
+    {goals.map((s) => <p key={s.key}>{s.label}: <strong>{s.result.goal.passed ? "Met" : "Not met"}</strong> · {s.result.goal.actual} / target {s.result.goal.target}</p>)}
+    <div className="training-table-wrap"><table><caption>Measured quality and device results</caption><thead><tr><th>Action</th><th>Dataset / language</th><th>WER</th><th>CER</th><th>Loss</th><th>Median time</th><th>Node</th></tr></thead><tbody>{evaluations.flatMap((s) => {
+      const evaluation = s.result.evaluation; const rows = evaluation.languages ? Object.entries(evaluation.languages) : [["Text", evaluation]];
+      return rows.map(([language, values]) => <tr key={`${s.key}-${language}`}><th scope="row">{s.label}</th><td>{language} · {s.result.split || "validation"}</td><td>{Number.isFinite(values.wer) ? `${(values.wer * 100).toFixed(2)}%` : "—"}</td><td>{Number.isFinite(values.cer) ? `${(values.cer * 100).toFixed(2)}%` : "—"}</td><td>{number(values.loss)}</td><td>{Number.isFinite(values.latency_p50_seconds) ? `${values.latency_p50_seconds.toFixed(3)} s` : "—"}</td><td>{s.result.node_name || s.job?.node_name || "—"}</td></tr>);
+    })}</tbody></table></div>
+    <dl className="training-run-stats"><div><dt>Total GPU-hours</dt><dd>{number(run.budget?.used_hours)} / {run.budget?.limit_hours}</dd></div>{stages.filter((s) => s.result?.model_selection).map((s) => <div key={s.key}><dt>{s.label} · selected checkpoint</dt><dd>{s.result.model_selection.selected_step ?? s.result.model_selection.checkpoint ?? "Reported by trainer"}</dd></div>)}</dl>
+  </section>;
 }
 
 export default function TrainingWorkflow({ fetchJson, path, nodes = [], models = [], jobs = [], observations = [], runId = "", onStarted }) {
@@ -67,6 +105,8 @@ export default function TrainingWorkflow({ fetchJson, path, nodes = [], models =
   const [catalog, setCatalog] = useState(false); const [search, setSearch] = useState(""); const [error, setError] = useState("");
   const [saveState, setSaveState] = useState("Saved"); const [validation, setValidation] = useState(null); const [busy, setBusy] = useState(false);
   const [run, setRun] = useState(null); const [expanded, setExpanded] = useState(false); const [past, setPast] = useState([]); const [future, setFuture] = useState([]);
+  const dialog = useRef(null);
+  useEffect(() => { if (expanded && dialog.current && !dialog.current.open) dialog.current.showModal(); return () => { if (dialog.current?.open) dialog.current.close(); }; }, [expanded]);
   const latest = useRef(null); const revision = useRef(0); const savedEdit = useRef(0); const edits = useRef(0); const saving = useRef(null); const alive = useRef(true); const timer = useRef(null);
   const graph = draft?.graph || { nodes: [], edges: [] }; const readOnly = Boolean(runId || run);
   const byType = useMemo(() => new Map(definitions.map((item) => [item.type, item])), [definitions]);
@@ -79,11 +119,11 @@ export default function TrainingWorkflow({ fetchJson, path, nodes = [], models =
       if (!active) return; setDefinitions(catalogue.blocks); setDrafts(result.drafts || []);
       if (!runId && result.drafts?.length) accept(result.drafts[0]);
     }).catch((e) => { if (active) setError(e.message); });
-    return () => { active = false; alive.current = false; clearTimeout(timer.current); };
+    return () => { active = false; alive.current = false; clearTimeout(timer.current); if (latest.current && savedEdit.current !== edits.current) void flush().catch(() => {}); };
   }, [fetchJson, path, runId]);
   useEffect(() => {
     if (!runId) return; let active = true;
-    const poll = async () => { try { const response = await fetchJson(path(`runs/${encodeURIComponent(runId)}/snapshot`)); if (active) { setRun(response.run); setDraft({ graph: response.run.graph, output_name: response.run.output_name }); } } catch (e) { if (active) setError(e.message); } };
+    const poll = async () => { try { const response = await fetchJson(path(`runs/${encodeURIComponent(runId)}/snapshot`)); if (active) { setRun(response.run); setDraft({ graph: response.run.graph, output_name: response.run.output_name }); setSelected((current) => current || response.run.stages.find((s) => ["running", "stopping"].includes(s.status))?.key || response.run.stages.at(-1)?.key || ""); } } catch (e) { if (active) setError(e.message); } };
     poll(); const interval = setInterval(poll, 5000); return () => { active = false; clearInterval(interval); };
   }, [runId, fetchJson, path]);
   async function flush() {
@@ -118,7 +158,7 @@ export default function TrainingWorkflow({ fetchJson, path, nodes = [], models =
   function settings(values) { changeGraph({ ...graph, nodes: graph.nodes.map((node) => node.id === selected ? { ...node, settings: { ...node.settings, ...values } } : node) }); }
   async function check(start = false) { const saved = await flush(); const response = await fetchJson(path(`drafts/${encodeURIComponent(saved.id)}/${start ? "start" : "validate"}`), send("POST", { revision: saved.revision })); if (response.validation) { setValidation(response.validation); const id = response.validation.errors?.[0]?.block_id; if (id) setSelected(id); } if (response.run) onStarted(response.run.id); }
   const flowNodes = graph.nodes.filter((node) => byType.has(node.type)).map((node) => ({ ...node, type: "workflow", style: { width: 260, height: Math.max(190, 122 + byType.get(node.type).inputs.length * 30) }, data: { label: node.label, definition: byType.get(node.type), stage: run?.stages?.find((stage) => stage.key === node.id) }, selected: selected === node.id }));
-  const prepared = jobs.filter((job) => job.method === "dataset_prepare" && job.status === "completed");
+  const prepared = jobs.filter((job) => job.method === "dataset_prepare" && job.status === "completed" && !job.training_config?.input_preparation);
   function fieldControl(field) {
     const value = current.settings?.[field.key] ?? field.default; const id = `wf-${current.id}-${field.key}`; const props = { id, className: "text-input", value, disabled: readOnly, onChange: (event) => settings({ [field.key]: field.type === "number" ? (event.target.value === "" ? "" : Number(event.target.value)) : event.target.value }) };
     let control;
@@ -134,8 +174,8 @@ export default function TrainingWorkflow({ fetchJson, path, nodes = [], models =
   }
   async function recovery(action) { await fetchJson(path(`runs/${run.id}/blocks/${selected}/recover`), send("POST", { action })); setRun((await fetchJson(path(`runs/${run.id}/snapshot`))).run); }
   const report = currentStage?.job?.result || currentStage?.result;
-  return <section className={`wf-workspace ${expanded ? "wf-expanded" : ""}`} aria-label="Training workflow">
-    <header className="wf-header"><div><span className="section-label">Training plan</span><h3>{run ? run.output_name : "Build a training workflow"}</h3><p className="list-detail">Connect actions. Set limits. Follow the complete experiment.</p></div><div className="toolbar"><button type="button" className="ghost-button" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Exit expanded view" : "Expand editor"}</button><a className="ghost-button" href={`${publicPath("/")}?page=settings#email-heading`}>Email settings</a></div></header>
+  const content = <section className={`wf-workspace ${expanded ? "wf-expanded" : ""}`} aria-label="Training workflow">
+    <header className="wf-header"><div><span className="section-label">Training plan</span><h3>{run ? run.output_name : "Build a training workflow"}</h3><p className="list-detail">Connect actions. Set limits. Follow the complete experiment.</p></div><div className="toolbar"><button type="button" className="ghost-button" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Exit expanded view" : "Expand editor"}</button><a className="ghost-button" href={`${publicPath("/")}?page=settings#email-heading`} onClick={(event) => { if (!readOnly) { event.preventDefault(); act(async () => { await flush(); window.location.href = `${publicPath("/")}?page=settings#email-heading`; }); } }}>Email settings</a></div></header>
     {error && <div className="error-banner" role="alert">{error}<button type="button" className="ghost-button" onClick={() => setError("")}>Dismiss</button></div>}
     {!draft && <div className="wf-welcome"><span className="wf-emblem" aria-hidden="true">◇</span><h4>Start with a complete plan</h4><p>Select a template, then choose your model, dataset and nodes.</p><div className="toolbar"><button className="primary-button" disabled={!definitions.length || busy} type="button" onClick={() => act(() => create("speech"))}>Create speech workflow</button><button className="ghost-button" disabled={!definitions.length || busy} type="button" onClick={() => act(() => create("lora"))}>Create LoRA workflow</button></div></div>}
     {draft && <>
@@ -145,22 +185,27 @@ export default function TrainingWorkflow({ fetchJson, path, nodes = [], models =
         {!readOnly && <div className="wf-field"><label htmlFor="wf-draft">Saved drafts</label><select id="wf-draft" className="text-input" value={draft.id} onChange={(event) => act(async () => { await flush(); accept((await fetchJson(path(`drafts/${event.target.value}`))).draft); })}>{drafts.map((d) => <option key={d.id} value={d.id}>{d.output_name || d.id}</option>)}</select></div>}
       </div>
       {run && <div className="wf-run-summary" role="status"><span className="tag">{statusText(run.status)}</span><span>{run.completed_stages} / {run.total_stages} stages</span><span>GPU-hours: {number(run.budget?.used_hours)} used · {number(run.budget?.reserved_hours)} reserved · {number(run.budget?.remaining_hours)} available</span></div>}
+      {run?.status === "completed" && <WorkflowResults run={run} />}
       <div className="wf-toolbar"><div className="toolbar"><button className={`ghost-button ${mode === "graph" ? "is-current" : ""}`} type="button" aria-pressed={mode === "graph"} onClick={() => setMode("graph")}>Graph</button><button className={`ghost-button ${mode === "list" ? "is-current" : ""}`} type="button" aria-pressed={mode === "list"} onClick={() => setMode("list")}>Steps</button>{!readOnly && <><button type="button" className="ghost-button" aria-expanded={catalog} onClick={() => setCatalog(!catalog)}>Add action</button><button type="button" className="ghost-button" onClick={() => changeGraph(arrangeWorkflow(graph))}>Arrange</button><button type="button" className="ghost-button" disabled={!past.length} onClick={() => { setFuture((items) => [copy(graph), ...items]); const prev = past.at(-1); setPast(past.slice(0, -1)); changeGraph(prev, false); }}>Undo</button><button type="button" className="ghost-button" disabled={!future.length} onClick={() => { setPast((items) => [...items, copy(graph)]); const next = future[0]; setFuture(future.slice(1)); changeGraph(next, false); }}>Redo</button></>}</div><span role="status">{readOnly ? "Fixed run revision" : saveState}</span></div>
       {catalog && !readOnly && <section className="wf-catalog" aria-label="Action catalogue"><label htmlFor="wf-search">Find an action</label><input id="wf-search" className="text-input" type="search" value={search} onChange={(event) => setSearch(event.target.value)} /><div>{definitions.filter((d) => `${d.label} ${d.description}`.toLowerCase().includes(search.toLowerCase())).map((d) => <button type="button" className="wf-catalog-action" key={d.type} onClick={() => { const id = `${d.type}-${crypto.randomUUID().slice(0, 8)}`; const added = { id, type: d.type, version: d.version, position: { x: 80, y: graph.nodes.length * 80 }, settings: Object.fromEntries(d.fields.map((f) => [f.key, copy(f.default)])) }; changeGraph({ ...graph, nodes: [...graph.nodes, added] }); setSelected(id); setCatalog(false); }}><strong>{d.label}</strong><span>{d.description}</span></button>)}</div></section>}
       <div className="wf-editor">
-        {mode === "graph" ? <div className="wf-canvas"><ReactFlow nodes={flowNodes} edges={graph.edges} nodeTypes={nodeTypes} fitView fitViewOptions={{ minZoom: .65, maxZoom: .9, padding: .1 }} minZoom={.2} maxZoom={1.5} onNodeClick={(_, node) => setSelected(node.id)} onNodesChange={(changes) => { if (!readOnly && changes.some((c) => c.type === "position" || c.type === "remove")) { const next = applyNodeChanges(changes, flowNodes); changeGraph({ ...graph, nodes: graph.nodes.filter((node) => next.some((n) => n.id === node.id)).map((node) => ({ ...node, position: next.find((n) => n.id === node.id)?.position || node.position })) }, false); } }} onConnect={connect} nodesDraggable={!readOnly} nodesConnectable={!readOnly} deleteKeyCode={null}><Background gap={24} color="var(--grid)" /><Controls showInteractive={false} /></ReactFlow></div> : <ol className="wf-step-list">{graph.nodes.map((node, i) => { const state = run?.stages?.find((s) => s.key === node.id); return <li key={node.id}><button type="button" className={`wf-step ${selected === node.id ? "is-selected" : ""}`} aria-pressed={selected === node.id} onClick={() => setSelected(node.id)}><span className="wf-step-index">{i + 1}</span><span><strong>{node.label || byType.get(node.type)?.label}</strong><small>{byType.get(node.type)?.description}</small></span><span className="wf-status">{statusText(state?.status || "draft")}</span></button></li>; })}</ol>}
+        {mode === "graph" ? <div className="wf-canvas"><ReactFlow nodes={flowNodes} edges={graph.edges} nodeTypes={nodeTypes} fitView={!draft.viewport} defaultViewport={draft.viewport} onMoveEnd={(event, viewport) => { if (event && !readOnly) update({ viewport }); }} onNodeDragStart={() => { if (!readOnly) { setPast((items) => [...items.slice(-39), copy(graph)]); setFuture([]); } }} fitViewOptions={{ minZoom: .65, maxZoom: .9, padding: .1 }} minZoom={.2} maxZoom={1.5} onNodeClick={(_, node) => setSelected(node.id)} onNodesChange={(changes) => { if (!readOnly && changes.some((c) => c.type === "position" || c.type === "remove")) { const next = applyNodeChanges(changes, flowNodes); changeGraph({ ...graph, nodes: graph.nodes.filter((node) => next.some((n) => n.id === node.id)).map((node) => ({ ...node, position: next.find((n) => n.id === node.id)?.position || node.position })) }, false); } }} onConnect={connect} nodesDraggable={!readOnly} nodesConnectable={!readOnly} deleteKeyCode={null}><Background gap={24} color="var(--grid)" /><Controls showInteractive={false} /></ReactFlow></div> : <ol className="wf-step-list">{graph.nodes.map((node, i) => { const state = run?.stages?.find((s) => s.key === node.id); return <li key={node.id}><button type="button" className={`wf-step ${selected === node.id ? "is-selected" : ""}`} aria-pressed={selected === node.id} onClick={() => setSelected(node.id)}><span className="wf-step-index">{i + 1}</span><span><strong>{node.label || byType.get(node.type)?.label}</strong><small>{byType.get(node.type)?.description}</small></span><span className="wf-status">{statusText(state?.status || "draft")}</span></button></li>; })}</ol>}
         <aside className="wf-inspector" aria-label="Selected action">
           {!current ? <p>Select an action to inspect its settings.</p> : <><div className="wf-inspector-heading"><div><span className="section-label">{current.type}</span><h4>{current.label || definition?.label}</h4></div>{!readOnly && <button className="ghost-button" type="button" aria-label="Remove selected action" onClick={() => { changeGraph({ nodes: graph.nodes.filter((n) => n.id !== selected), edges: graph.edges.filter((e) => e.source !== selected && e.target !== selected) }); setSelected(""); }}>×</button>}</div><p className="list-detail">{definition?.description}</p>
+            {!readOnly && <div className="wf-field"><div className="wf-field-title"><label htmlFor="wf-action-name">Action name</label><FieldHelp label="Action name">A name that makes this action easy to distinguish from other actions of the same type.</FieldHelp></div><input id="wf-action-name" className="text-input" value={current.label || definition?.label || ""} onChange={(event) => changeGraph({ ...graph, nodes: graph.nodes.map((node) => node.id === selected ? { ...node, label: event.target.value } : node) })} /><button className="ghost-button" type="button" onClick={() => { const id = `${current.type}-${crypto.randomUUID().slice(0, 8)}`; const duplicate = { ...copy(current), id, label: `${current.label || definition.label} copy`, position: { x: current.position.x + 40, y: current.position.y + 60 } }; changeGraph({ nodes: [...graph.nodes, duplicate], edges: [...graph.edges, ...graph.edges.filter((e) => e.target === current.id).map((e) => ({ ...e, id: `${e.source}-${id}-${e.targetHandle}`, target: id }))] }); setSelected(id); }}>Duplicate action</button></div>}
             {!!definition?.inputs.length && <fieldset className="wf-inputs"><legend>Connections</legend>{definition.inputs.map((port) => <div className="wf-field" key={port.key}><label htmlFor={`wf-port-${port.key}`}>{port.key.replaceAll("_", " ")}{port.required ? "" : " · optional"}</label><select className="text-input" id={`wf-port-${port.key}`} disabled={readOnly} value={graph.edges.find((e) => e.target === selected && e.targetHandle === port.key)?.source || ""} onChange={(event) => { if (event.target.value) connect({ source: event.target.value, target: selected, targetHandle: port.key, sourceHandle: "output" }); else changeGraph({ ...graph, edges: graph.edges.filter((e) => e.target !== selected || e.targetHandle !== port.key) }); }}><option value="">Choose an output</option>{graph.nodes.filter((n) => n.id !== selected && byType.get(n.type)?.output === port.type).map((n) => <option key={n.id} value={n.id}>{n.label || byType.get(n.type)?.label} · {n.id}</option>)}</select></div>)}</fieldset>}
-            {definition?.fields.map(fieldControl)}
+            {definition?.fields.filter((f) => !f.advanced && (!f.when || Object.entries(f.when).every(([key, options]) => options.includes(current.settings[key])))).map(fieldControl)}
+            {definition?.fields.some((f) => f.advanced) && <details className="wf-advanced"><summary>Additional settings</summary>{definition.fields.filter((f) => f.advanced && (!f.when || Object.entries(f.when).every(([key, options]) => options.includes(current.settings[key])))).map(fieldControl)}</details>}
             {currentStage?.error_message && <p className="training-error" role="alert">{currentStage.error_message}</p>}
             {currentStage && ["failed", "stopped"].includes(currentStage.status) && <div className="wf-recovery"><h5>Recover this action</h5>{report?.storage_publication?.status === "failed" && <button className="primary-button" type="button" disabled={busy} onClick={() => act(() => recovery("retry_transfer"))}>Retry file transfer</button>}{report?.checkpoints?.some((c) => c.resumable) && <button className="ghost-button" type="button" disabled={busy} onClick={() => act(() => recovery("resume_checkpoint"))}>Resume checkpoint</button>}<button className="ghost-button" type="button" disabled={busy} onClick={() => act(() => recovery("new_attempt"))}>Start a new attempt</button><p className="list-detail">A new attempt uses the remaining run budget.</p></div>}
             {report && <section className="wf-result"><h5>Action result</h5>{report.goal && <p>{report.goal.passed ? "Goal met" : "Goal not met"}: {report.goal.actual} / {report.goal.target}</p>}{report.storage_publication && <p>Storage: {report.storage_publication.node_name} · {report.storage_publication.status}</p>}{report.model_path && <p className="wf-path">Model: {report.model_path}</p>}{report.comparison && <dl><dt>Candidate</dt><dd>{report.comparison.candidate}</dd><dt>Baseline</dt><dd>{report.comparison.baseline}</dd></dl>}<details><summary>Technical details</summary><pre>{JSON.stringify(report, null, 2)}</pre></details></section>}
           </>}
         </aside>
       </div>
+      {currentStage?.job_id && <WorkflowActivity key={currentStage.job_id} jobId={currentStage.job_id} fetchJson={fetchJson} path={path} />}
       {validation && <section className="wf-validation" role={validation.ok ? "status" : "alert"}><strong>{validation.ok ? "Plan checks passed" : "Resolve these checks"}</strong>{validation.errors?.map((e, i) => <p key={i}>{e.block_id ? `${e.block_id}: ` : ""}{e.message}</p>)}</section>}
       <footer className="wf-footer">{!readOnly ? <><button type="button" className="ghost-button" disabled={busy} onClick={() => act(() => flush())}>Save draft</button><button type="button" className="ghost-button" disabled={busy} onClick={() => act(() => check())}>Check plan</button><button type="button" className="primary-button" disabled={busy} onClick={() => act(() => check(true))}>{busy ? "Working…" : "Start workflow"}</button><button type="button" className="ghost-button" disabled={busy} onClick={() => act(() => create("speech"))}>New draft</button></> : <><button type="button" className="ghost-button" disabled={busy || !["queued", "running", "stopping"].includes(run.status)} onClick={() => act(() => fetchJson(path(`runs/${run.id}/stop`), send("POST", {})))}>Stop and save</button><button type="button" className="ghost-button" onClick={() => { const blob = new Blob([JSON.stringify(run, null, 2)], { type: "application/json" }); const url = URL.createObjectURL(blob); const anchor = document.createElement("a"); anchor.href = url; anchor.download = `${run.id}-report.json`; anchor.click(); URL.revokeObjectURL(url); }}>Export report</button><label className="wf-email-choice"><input type="checkbox" checked={run.notifications?.enabled ?? true} onChange={(event) => act(async () => { const enabled = event.target.checked; await fetchJson(path(`runs/${run.id}/notifications`), send("PUT", { ...run.notifications, enabled })); setRun({ ...run, notifications: { ...run.notifications, enabled } }); })} />Email run events</label></>}</footer>
     </>}
   </section>;
+  return expanded ? createPortal(<dialog ref={dialog} className="wf-dialog" aria-label="Expanded training editor" onCancel={() => setExpanded(false)}>{content}</dialog>, document.body) : content;
 }

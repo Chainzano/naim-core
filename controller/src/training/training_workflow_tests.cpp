@@ -258,7 +258,8 @@ int training_workflow_tests() {
   Check(after_retry["budget"]["used_hours"].get<double>() > .0027 &&
             after_retry["budget"]["reserved_hours"].get<double>() == 0,
         "publication retry changed compute cost or reserved GPUs");
-  retained["status"] = "completed";
+  retained["status"] = "stopped";
+  retained["stop_reason"] = "time_limit";
   retained["storage_publication"]["status"] = "verified";
   finish(training_id, retained, naim::HostAssignmentStatus::Applied);
   service.PumpWorkflows(path, (root / "artifacts").string());

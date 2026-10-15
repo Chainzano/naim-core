@@ -31,7 +31,7 @@ std::string Id() {
   return std::to_string(Now()) + "-" + std::to_string(r());
 }
 bool ValidId(const std::string &id) {
-  return !id.empty() && id.size() <= 100 &&
+  return !id.empty() && id.size() <= 64 &&
          std::all_of(id.begin(), id.end(), [](unsigned char c) {
            return std::isalnum(c) || c == '-' || c == '_';
          });
@@ -267,14 +267,56 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
        block.value("label", Definition(type).at("label").get<std::string>())},
       {"output_root", root + "/" + run.at("id").get<std::string>() + "/" + id},
       {"training_config", config}};
-  if (type == "prepare" || type == "mix") {
+  if (type == "place_model") {
+    const auto model = input.at("model");
+    const auto publication = model.value("storage_publication", Json::object());
+    if (publication.value("status", std::string{}) != "verified" ||
+        !publication.contains("archive_sha256"))
+      throw std::invalid_argument("Publish the model with a verified archive "
+                                  "before moving it to another node.");
+    const auto storage = store.LoadRegisteredHost(publication.at("node_name"));
+    if (!storage)
+      throw std::invalid_argument("The model storage node is not registered.");
+    const auto storage_root = Json::parse(storage->capabilities_json)
+                                  .at("storage_root")
+                                  .get<std::string>();
+    config["model_artifact"] = {
+        {"storage_node_name", publication.at("node_name")},
+        {"archive_path",
+         storage_root + "/" +
+             publication.at("relative_path").get<std::string>()},
+        {"archive_sha256", publication.at("archive_sha256")}};
+    config["model_cache_root"] =
+        root + "/model-cache/" +
+        publication.at("archive_sha256").get<std::string>();
+    config["workflow_model"] = model;
+    config["input_preparation"] = true;
+    config["gpu_ids"] = Json::array();
+    job["method"] = "dataset_prepare";
+    job["runner_profile"] = "speech-data";
+    job["dataset_format"] = "speech_jsonl";
+    job["base_model_path"] = job.at("output_root");
+    job["dataset_source"] = job.at("output_root");
+  } else if (type == "prepare" || type == "prepare_text" || type == "mix") {
     job["method"] = "dataset_prepare";
     job["runner_profile"] = "speech-data";
     job["dataset_format"] = "speech_jsonl";
     job["base_model_path"] = job["output_root"];
     job["dataset_source"] = job["output_root"];
     config["gpu_ids"] = Json::array();
-    if (type == "prepare") {
+    if (type == "prepare_text") {
+      config["dataset_recipe"] = {{"type", "text"},
+                                  {"version", s.at("version")},
+                                  {"repo_id", s.at("repository")},
+                                  {"revision", s.at("revision")},
+                                  {"configuration", s.at("configuration")},
+                                  {"dataset_format", s.at("dataset_format")},
+                                  {"text_column", s.at("text_column")},
+                                  {"splits",
+                                   {{"train", s.at("train_split")},
+                                    {"validation", s.at("validation_split")},
+                                    {"test", s.at("test_split")}}}};
+    } else if (type == "prepare") {
       Json partitions = Json::array();
       for (const auto *split : {"train", "validation", "test"})
         partitions.push_back({{"split", split},
@@ -342,19 +384,26 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
           "Connect Prepare inputs on this execution node before GPU work.");
     const bool eval = type == "evaluate" || type == "device";
     const auto method = type == "cache" ? std::string("ctc_cache")
-                        : eval ? std::string("ctc_evaluate")
+                        : eval ? s.value("method", std::string("ctc_evaluate"))
                                : s.value("method", std::string("sft_lora"));
     job["method"] = method;
     job["runner_profile"] =
         method.starts_with("ctc_") ? "hf-audio-ctc" : "hf-trl-sft";
     job["dataset_format"] =
-        method.starts_with("ctc_") ? "speech_jsonl" : "chat_messages";
+        method.starts_with("ctc_")
+            ? "speech_jsonl"
+            : d.value("inspection", Json::object())
+                  .value("dataset_format", std::string("json"));
     job["dataset_source"] =
         cache + "/prepared/" +
         (eval ? s.value("split", std::string("test")) : std::string("train")) +
         ".jsonl";
     job["base_model_path"] = model.at("model_path");
     job["model_id"] = model.value("model_id", std::string{});
+    if (method == "sft_evaluate" && model.contains("base_model_path")) {
+      job["base_model_path"] = model.at("base_model_path");
+      config["adapter_path"] = model.at("model_path");
+    }
     if (model.contains("node_name") && model["node_name"] != node)
       throw std::invalid_argument(
           "Move the model to the execution node before this block starts.");
@@ -399,6 +448,52 @@ Json TrainingWorkflowCatalog() {
   return catalog;
 }
 
+Json TrainingWorkflowBudget(ControllerStore &store, const Json &run) {
+  double used = 0, reserved = 0;
+  for (const auto &stage : run.at("stages"))
+    for (const auto &id : stage.at("job_ids")) {
+      const auto job = store.LoadModelTrainingJob(id);
+      if (!job)
+        continue;
+      for (const auto &assignment : store.LoadHostAssignments(
+               job->node_name, std::nullopt, "training:" + job->id)) {
+        if (assignment.assignment_type != "model-training-run")
+          continue;
+        const auto payload =
+            Json::parse(assignment.desired_state_json, nullptr, false);
+        const auto config =
+            payload.is_object()
+                ? payload.value("training_config", Json::object())
+                : Json::object();
+        const double allowance = config.value("workflow_reserved_hours", 0.0);
+        const auto progress =
+            Json::parse(assignment.progress_json, nullptr, false);
+        const auto report = progress.is_object()
+                                ? progress.value("report", Json::object())
+                                : Json::object();
+        const bool live = assignment.status == HostAssignmentStatus::Pending ||
+                          assignment.status == HostAssignmentStatus::Claimed;
+        const bool retained =
+            report.value("compute_status", std::string{}) == "completed" ||
+            report.value("storage_publication", Json::object())
+                    .value("status", std::string{}) == "failed";
+        if (live && !retained)
+          reserved += allowance;
+        else if (report.contains("elapsed_seconds"))
+          used += report.at("elapsed_seconds").get<double>() *
+                  report.value("gpu_count", 0) / 3600;
+        else
+          used += allowance;
+      }
+    }
+  auto budget = run.at("budget");
+  budget["used_hours"] = used;
+  budget["reserved_hours"] = reserved;
+  budget["remaining_hours"] =
+      std::max(0.0, budget.at("limit_hours").get<double>() - used - reserved);
+  return budget;
+}
+
 Json ValidateTrainingWorkflow(const Json &graph) {
   Json errors = Json::array();
   auto error = [&](const std::string &block, const std::string &message) {
@@ -429,6 +524,17 @@ Json ValidateTrainingWorkflow(const Json &graph) {
       nodes[id] = b;
       degree[id] = 0;
       auto settings = Settings(b);
+      if (b.at("type") == "model" &&
+          (!settings.at("model_path").is_string() ||
+           !std::filesystem::path(settings.at("model_path").get<std::string>())
+                .is_absolute()))
+        error(id, "Select a model location before starting.");
+      if (b.at("type") == "prepare" || b.at("type") == "prepare_text")
+        for (const auto *key : {"repository", "revision", "version"})
+          if (!settings.at(key).is_string() ||
+              settings.at(key).get<std::string>().empty())
+            error(id, std::string("Set ") + key + " before starting.");
+
       for (const auto &f : def.at("fields")) {
         const auto key = f.at("key").get<std::string>();
         const auto v = settings.at(key);
@@ -441,6 +547,13 @@ Json ValidateTrainingWorkflow(const Json &graph) {
                         ": use a value within the allowed range.");
         if (t == "gpus" && (!v.is_array() || v.empty()))
           error(id, "Select at least one GPU.");
+        if (t == "gpus" && v.is_array()) {
+          std::set<std::string> devices;
+          for (const auto &gpu : v)
+            if (!gpu.is_string() || gpu.get<std::string>().empty() ||
+                !devices.insert(gpu.get<std::string>()).second)
+              error(id, "Select distinct GPU identifiers.");
+        }
         if ((t == "node" || t == "dataset") &&
             (!v.is_string() || v.get<std::string>().empty()))
           error(id, "Select " + f.at("label").get<std::string>() + ".");
@@ -798,7 +911,6 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
     db.Renew();
     auto projected = BuildRunPayload(store, record);
     auto &budget = raw["budget"];
-    double used = 0, reserved = 0;
     for (auto &stage : raw["stages"]) {
       for (const auto &jid : stage["job_ids"]) {
         const auto response = GetJob(db_path, jid);
@@ -806,35 +918,17 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           continue;
         auto job = Json::parse(response.body).at("job");
         auto report = job.value("result", Json::object());
-        const double allowance = job.value("training_config", Json::object())
-                                     .value("workflow_reserved_hours", 0.0);
-        for (const auto &assignment : store.LoadHostAssignments(
-                 job.at("node_name").get<std::string>(), std::nullopt,
-                 "training:" + jid.get<std::string>())) {
-          if (assignment.assignment_type != "model-training-run")
-            continue;
-          const auto progress =
-              Json::parse(assignment.progress_json, nullptr, false);
-          const auto attempt_report =
-              progress.is_object() ? progress.value("report", Json::object())
-                                   : Json::object();
-          const bool live =
-              assignment.status == HostAssignmentStatus::Pending ||
-              assignment.status == HostAssignmentStatus::Claimed;
-          const bool retained =
-              attempt_report.value("compute_status", std::string{}) ==
-                  "completed" ||
-              attempt_report.value("storage_publication", Json::object())
-                      .value("status", std::string{}) == "failed";
-          if (live && !retained)
-            reserved += allowance;
-          else if (attempt_report.contains("elapsed_seconds"))
-            used += attempt_report.at("elapsed_seconds").get<double>() *
-                    attempt_report.value("gpu_count", 0) / 3600;
-          else
-            used += allowance;
-        }
-        if (jid == stage["job_ids"].back() && job.at("status") == "completed") {
+        const bool bounded =
+            job.at("status") == "stopped" &&
+            report.value("stop_reason", std::string{}) == "time_limit" &&
+            (report.contains("artifact_path") ||
+             report.contains("adapter_artifact_path")) &&
+            report.value("storage_publication", Json::object())
+                    .value("status", std::string{}) == "verified";
+        if (jid == stage["job_ids"].back() &&
+            (job.at("status") == "completed" || bounded)) {
+          if (bounded)
+            stage["confirmed"] = true;
           stage["manual_status"] = "completed";
           stage["result"] = report;
           const auto &block = *std::find_if(
@@ -850,7 +944,14 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                         (job.at("method").get<std::string>().starts_with("ctc_")
                              ? "/asr"
                              : "/adapter")));
+            stage["result"]["artifact_relative_path"] =
+                std::filesystem::path(
+                    stage["result"]["model_path"].get<std::string>())
+                    .lexically_relative(
+                        job.at("output_root").get<std::string>())
+                    .string();
             stage["result"]["node_name"] = job.at("node_name");
+            stage["result"]["base_model_path"] = job.at("base_model_path");
             stage["result"]["model_id"] = job.value("model_id", std::string{});
           }
           if (type == "cache") {
@@ -866,10 +967,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         }
       }
     }
-    budget["used_hours"] = used;
-    budget["reserved_hours"] = reserved;
-    budget["remaining_hours"] =
-        std::max(0.0, budget.at("limit_hours").get<double>() - used - reserved);
+    budget = TrainingWorkflowBudget(store, raw);
     if (!db.SaveRun(record, raw))
       continue;
     std::string expected_payload = raw.dump();
@@ -1017,7 +1115,12 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             if (left <= .0001)
               throw std::invalid_argument("The run GPU budget is exhausted.");
             allowance = std::min(allowance, left);
-            config["max_runtime_seconds"] = allowance * 3600 / count;
+            const double deadline = allowance * 3600 / count;
+            if (deadline <= 10)
+              throw std::invalid_argument("At least ten seconds of GPU time "
+                                          "must remain to start this action.");
+            config["workflow_deadline_seconds"] = deadline;
+            config["max_runtime_seconds"] = std::max(1.0, deadline - 30);
             config["workflow_reserved_hours"] = allowance;
           }
           // Persist the intended attempt before dispatch; retry uses the same
