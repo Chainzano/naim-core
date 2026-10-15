@@ -272,10 +272,18 @@ test("navigation rail preserves sections, keyboard focus and browser preference"
   expect((await nav.boundingBox()).width).toBeLessThanOrEqual(56);
   await expect(nav.getByRole("button", { name: "Models", exact: true })).toHaveAttribute("title", /^Models · /);
   await capture("collapsed-keyboard");
+  if (testInfo.project.name.startsWith("phone-")) await page.setViewportSize({ width:320, height:780 });
   for (const label of ["Dashboard", "Planes", "Models", "Knowledge Vault", "Protocols", "Skills Factory", "Access", "Settings", "User Storage"]) {
     await nav.getByRole("button", { name: label, exact: true }).click();
     await expect(nav.getByRole("button", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    const overflowAudit = await page.evaluate(() => ({
+      width: innerWidth,
+      scroll: document.documentElement.scrollWidth,
+      elements: [...document.querySelectorAll("main *")]
+        .filter(el => el.getBoundingClientRect().right > innerWidth + 1)
+        .slice(0, 15).map(el => [el.tagName, el.className, el.getBoundingClientRect().right]),
+    }));
+    expect(overflowAudit.scroll <= overflowAudit.width+1, `${label}: ${JSON.stringify(overflowAudit)}`).toBe(true);
   }
   await page.reload();
   await expect(page.getByRole("button", { name: "Expand navigation", exact: true })).toBeVisible();
@@ -283,7 +291,7 @@ test("navigation rail preserves sections, keyboard focus and browser preference"
   await page.getByRole("button", { name: "Expand navigation", exact: true }).click();
   await expect(page.getByRole("button", { name: "Collapse navigation", exact: true })).toBeVisible();
   await expect(nav.locator(".side-menu-title").first()).toBeVisible();
-  if (testInfo.project.name === "phone-chromium") {
+  if (testInfo.project.name.startsWith("phone-")) {
     await page.setViewportSize({ width: 320, height: 780 });
     await page.getByRole("button", { name: "Collapse navigation", exact: true }).click();
     await nav.getByRole("button", { name: "Settings", exact: true }).click();
