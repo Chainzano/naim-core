@@ -176,7 +176,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
       return { ...source, cache_root: cacheRoot, dataset_root: `${cacheRoot}/prepared` };
     });
     configure({ dataset_artifact: result.dataset_artifact, dataset_root: cache, dataset_sources: sources,
-      feature_cache_paths: sources.length ? sources.map(() => "") : undefined,
+      feature_cache_paths: undefined,
       validation_source: "validation.jsonl", word_vocabulary_source: Number.isFinite(result.inspection.word_count) ? "words.json" : undefined,
       punctuation_source: "punctuation.jsonl", storage_publication: {
         node_name: result.dataset_artifact.storage_node_name, relative_root: "training/outputs" } });
@@ -200,6 +200,9 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     finally { setControlBusy(false); }
   }
   async function check() {
+    const cachePaths = setup.training_config.feature_cache_paths;
+    if (Array.isArray(cachePaths) && cachePaths.some((value) => typeof value !== "string" || !value.trim()))
+      throw new Error("Set a feature cache for each source, or clear all source feature cache fields.");
     const response = await fetchJson(path("preflight"), { method: "POST",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify(setup) });
     setPreflight(response.preflight); return response.preflight;
@@ -358,7 +361,11 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
             </section>}
             <MixtureSummary job={setup} onSourceChange={(index, values, featurePath) => {
               if (values) configure({ dataset_sources: setup.training_config.dataset_sources.map((source, current) => current === index ? { ...source, ...values } : source) });
-              else configure({ feature_cache_paths: setup.training_config.feature_cache_paths.map((value, current) => current === index ? featurePath : value) });
+              else {
+                const paths = (setup.training_config.feature_cache_paths || setup.training_config.dataset_sources.map(() => ""))
+                  .map((value, current) => current === index ? featurePath : value);
+                configure({ feature_cache_paths: paths.some((value) => value.trim()) ? paths : undefined });
+              }
             }} />
             <label className="training-field"><span>Working cache on the training node</span><input className="text-input"
               value={setup.training_config.dataset_root || ""} placeholder="/storage/training/dataset-cache/version"

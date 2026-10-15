@@ -131,6 +131,11 @@ test("a verified storage version is selected before speech training", async ({ p
   await expect(page.getByRole("region", { name: "Dataset mixture", exact: true })).toContainText("45.0%");
   await expect(page.getByLabel("libri working cache", { exact: true })).toHaveValue("/compute/training/dataset-cache/libri-v1");
   await page.getByLabel("libri feature cache", { exact: true }).fill("/compute/features/libri");
+  await page.getByRole("button", { name: "5 Review", exact: true }).click();
+  await page.getByRole("button", { name: "Check setup", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Set a feature cache for each source");
+  if (process.env.NAIM_TRAINING_GALLERY) await page.screenshot({ path: join(process.env.NAIM_TRAINING_GALLERY, `${testInfo.project.name}-cache-paths-error-fixture.png`), fullPage: true });
+  await page.getByRole("button", { name: "3 Dataset", exact: true }).click();
   await page.getByRole("button", { name: "Inspect dataset", exact: true }).click();
   expect(inspectionRequests.at(-1).training_config.dataset_sources.map((source) => source.dataset_root)).toEqual([
     "/storage/datasets/libri", "/storage/datasets/vox", "/storage/datasets/fleurs"]);
