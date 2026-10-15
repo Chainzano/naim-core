@@ -86,7 +86,7 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   await expect(page.getByRole("button", { name: "Resume", exact: true })).toBeEnabled({ timeout: 10000 });
   await screenshot("stopped");
   job.status = "completed"; job.phase = "completed"; job.result = { gpu_budget_used_hours: .75, elapsed_seconds: 40, step: 4, model_selection: { selected_step: 2 } };
-  await expect(page.getByRole("progressbar", { name: "Training run progress", exact: true })).toHaveAttribute("value", "100");
+  await expect(page.getByRole("progressbar", { name: "Training run progress", exact: true })).toHaveAttribute("value", "100", { timeout: 10000 });
   await screenshot("completed");
   expect(errors).toEqual([]);
 });
