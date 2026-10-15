@@ -253,19 +253,24 @@ def test_real_sft_contract_if_enabled(runner) -> None:
 
 
 def test_budget_stops_before_model_load(runner):
-    with tempfile.TemporaryDirectory(prefix="naim-budget-launch-") as temporary:
-        root = Path(temporary)
-        ledger = root / "gpu-budget.jsonl"
-        ledger.write_text(json.dumps({"job_id": "earlier", "assignment_id": 1, "gpu_seconds": 3600}) + "\n")
-        job = {"job_id": "budget-launch", "assignment_id": 2, "method": "ctc_head", "runner_profile": "hf-audio-ctc",
-               "base_model_path": "/missing/model", "dataset_source": "/missing/train.jsonl", "output_root": str(root / "run"),
-               "training_config": {"gpu_ids": ["0", "3"], "gpu_budget_path": str(ledger), "gpu_budget_hours": 1}}
-        write_json(root / "job.json", job)
-        with patch("sys.argv", ["runner", "--job-file", str(root / "job.json")]):
-            assert runner.main() == 0
-        report = json.loads((root / "run/training-report.json").read_text())
-        assert report["status"] == "stopped" and report["stop_reason"] == "gpu_budget"
-        assert len(ledger.read_text().splitlines()) == 2
+    for shared in [False, True]:
+        with tempfile.TemporaryDirectory(prefix="naim-budget-launch-") as temporary:
+            root = Path(temporary)
+            output = root / "run"; output.mkdir()
+            ledger = (root if shared else output) / "gpu-budget.jsonl"
+            ledger.write_text(json.dumps({"job_id": "earlier", "assignment_id": 1, "gpu_seconds": 3600}) + "\n")
+            config = {"gpu_ids": ["0", "3"], "gpu_budget_hours": 1}
+            if shared: config["gpu_budget_path"] = str(ledger)
+            job = {"job_id": "budget-launch", "assignment_id": 2, "method": "ctc_head", "runner_profile": "hf-audio-ctc",
+                   "base_model_path": "/missing/model", "dataset_source": "/missing/train.jsonl", "output_root": str(output),
+                   "training_config": config}
+            write_json(root / "job.json", job)
+            with patch("sys.argv", ["runner", "--job-file", str(root / "job.json")]):
+                assert runner.main() == 0
+            report = json.loads((output / "training-report.json").read_text())
+            assert report["status"] == "stopped" and report["stop_reason"] == "gpu_budget"
+            assert report["gpu_budget_used_hours"] >= 1
+            assert len(ledger.read_text().splitlines()) == 2
 
 
 def main() -> int:

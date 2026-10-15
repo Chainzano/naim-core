@@ -20,6 +20,8 @@ class Progress:
         self.root = Path(job["output_root"])
         self.root.mkdir(parents=True, exist_ok=True)
         self.config = job.get("training_config", {})
+        if self.config.get("gpu_budget_hours") and not self.config.get("gpu_budget_path"):
+            self.config["gpu_budget_path"] = str(self.root / "gpu-budget.jsonl")
         self.started = time.monotonic()
         self.rank = int(os.environ.get("RANK", "0"))
         self.attempt = job.get("assignment_id", 0)
