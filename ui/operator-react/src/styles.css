@@ -2730,7 +2730,7 @@ body {
 }
 
 /* Training uses the operator workspace surfaces and colours. */
-.training-workspace { display: grid; align-items: start; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px; }
+.training-workspace { display: grid; align-items: start; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .training-workspace > *, .training-step, .training-details { min-width: 0; }
 .training-stages, .training-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .training-stages { margin: 16px 0 24px; }
@@ -2792,3 +2792,15 @@ body {
 .training-mixture th .list-detail { display: block; margin-block-start: 4px; overflow-wrap: anywhere; }
 .training-mixture .training-run-stats { margin-block-start: 16px; }
 .training-preparation button, .training-mixture-source .training-compare { min-block-size: 44px; }
+
+.training-run-filters { display: grid; gap: 12px; margin-block-end: 16px; }
+.training-status-filters { display: flex; flex-wrap: wrap; gap: 4px 16px; border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+.training-status-filters legend { color: var(--text-dim); font-size: .85rem; margin-block-end: 4px; }
+.training-status-filters label { display: flex; align-items: center; gap: 8px; min-block-size: 44px; cursor: pointer; }
+.training-status-filters input { accent-color: var(--blue); }
+.training-live-activity { margin-block: 16px; }
+.training-live-log { max-block-size: 24rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.training-workspace > [hidden] { display: none; }
+.training-view-nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.training-view-nav .is-current { border-color: var(--yellow); color: var(--yellow); }

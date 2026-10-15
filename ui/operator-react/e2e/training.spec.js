@@ -43,6 +43,7 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
   await page.addInitScript(axe.source);
   await page.goto("/?page=models");
   await page.getByRole("tab", { name: /^Training/ }).click();
+  await page.getByRole("button", { name: "New run", exact: true }).click();
   await expect(page.getByRole("heading", { name: "New training run" })).toBeVisible();
   const gallery = process.env.NAIM_TRAINING_GALLERY;
   async function screenshot(name) {
@@ -120,6 +121,7 @@ test("a verified storage version is selected before speech training", async ({ p
   await page.addInitScript(axe.source);
   await page.goto("/?page=models");
   await page.getByRole("tab", { name: /^Training/ }).click();
+  await page.getByRole("button", { name: "New run", exact: true }).click();
   await page.getByRole("combobox", { name: "Task", exact: true }).selectOption("hf-audio-ctc");
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await page.getByRole("combobox", { name: "Training node", exact: true }).selectOption("compute-fixture");
@@ -144,6 +146,7 @@ test("a verified storage version is selected before speech training", async ({ p
   await expect(page.getByLabel("Dataset directory on storage", { exact: true })).toHaveValue(/\/storage\/training\/datasets\//);
   const gallery = process.env.NAIM_TRAINING_GALLERY;
   if (gallery) await page.screenshot({ path: join(gallery, `${testInfo.project.name}-storage-version-fixture.png`), fullPage: true });
+  await page.getByRole("button", { name: "History", exact: true }).click();
   await page.getByRole("button", { name: /^English dataset · UI fixture/ }).click();
   await expect(page.getByRole("region", { name: "Prepared dataset result", exact: true })).toBeVisible();
   if (gallery) await page.screenshot({ path: join(gallery, `${testInfo.project.name}-dataset-ready-fixture.png`), fullPage: true });
@@ -187,6 +190,7 @@ test("a mixture uses source weights and a verified dictionary before preparation
   await page.addInitScript(axe.source);
   await page.goto("/?page=models");
   await page.getByRole("tab", { name: /^Training/ }).click();
+  await page.getByRole("button", { name: "New run", exact: true }).click();
   await page.getByRole("combobox", { name: "Task", exact: true }).selectOption("hf-audio-ctc");
   await page.getByRole("button", { name: "Next", exact: true }).click();
   await page.getByRole("button", { name: "Next", exact: true }).click();
@@ -215,4 +219,70 @@ test("a mixture uses source weights and a verified dictionary before preparation
   expect(captured[0].training_config.gpu_ids).toEqual([]);
   expect(captured[0].training_config.dataset_recipe.sources.map(({ name, sampling_weight, vocabulary }) => ({ name, sampling_weight, vocabulary })))
     .toEqual([{ name: "vox", sampling_weight: 45, vocabulary: false }, { name: "libri", sampling_weight: 50, vocabulary: true }]);
+});
+
+test("run status checkboxes and name search combine while progress updates in the open log", async ({ page }, testInfo) => {
+  const jobs = ["queued", "running", "stopping", "stopped", "completed", "failed"].map((status) => ({
+    id: `run-${status}`, output_name: `${status === "completed" ? "Reader" : "Source"} ${status} · UI fixture`,
+    status, phase: status, method: "dataset_prepare", node_name: "storage-fixture", training_config: { max_runtime_seconds: 1000 } }));
+  const now = Math.floor(Date.now() / 1000);
+  const metrics = [{ sequence: 2, payload: { ts: now, elapsed_seconds: 10, prepared_recordings: 1234 } }];
+  const events = [{ sequence: 1, payload: { ts: now, phase: "downloading", file: "en/train-00001.parquet" } }];
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.route("**/api/v1/**", async (route) => {
+    const url = new URL(route.request().url());
+    const name = url.pathname;
+    const json = (value) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(value) });
+    if (name.endsWith("/stream")) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+    if (name.endsWith("/auth/state")) return json({ authenticated: true, setup_required: false, user: { username: "operator", role: "admin" } });
+    if (name.endsWith("/training/jobs")) return json({ jobs });
+    if (name.endsWith("/training/jobs/run-running")) return json({ job: jobs[1] });
+    if (name.endsWith("/run-running/metrics")) return json({ events: metrics.filter((item) => item.sequence > Number(url.searchParams.get("after") || 0)) });
+    if (name.endsWith("/run-running/events")) return json({ events: events.filter((item) => item.sequence > Number(url.searchParams.get("after") || 0)) });
+    return json({ items: [], nodes: [], presets: [], observations: [], events: [], jobs: [] });
+  });
+  await page.addInitScript(axe.source);
+  await page.goto("/?page=models");
+  await page.getByRole("tab", { name: /^Training/ }).click();
+  await expect(page.getByRole("heading", { name: "New training run" })).not.toBeVisible();
+  await page.getByRole("button", { name: "New run", exact: true }).click();
+  await page.getByRole("button", { name: "5 Review", exact: true }).click();
+  await expect(page.getByLabel("Search runs", { exact: true })).not.toBeVisible();
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  const list = page.locator(".training-run-list");
+  const filter = page.getByRole("group", { name: "Status", exact: true });
+  await expect(list.locator("article")).toHaveCount(6);
+  await filter.getByLabel("All", { exact: true }).uncheck();
+  await expect(page.getByText("No runs match these filters.")).toBeVisible();
+  await filter.getByLabel("Running", { exact: true }).check();
+  await filter.getByLabel("Completed", { exact: true }).check();
+  await expect(list.locator("article")).toHaveCount(2);
+  await expect(filter.getByLabel("All", { exact: true })).toHaveJSProperty("indeterminate", true);
+  await page.getByLabel("Search runs", { exact: true }).fill("  rEaDeR  ");
+  await expect(list.locator("article")).toHaveCount(1);
+  await expect(list).toContainText("Reader completed");
+  await page.getByLabel("Search runs", { exact: true }).fill("run-running");
+  await list.getByRole("button").click();
+  const activity = page.getByRole("region", { name: "Run activity", exact: true });
+  await expect(activity).toContainText("en/train-00001.parquet");
+  await expect(activity.locator("pre")).toContainText('"prepared_recordings":1234');
+  metrics.push({ sequence: 4, payload: { ts: now + 5, elapsed_seconds: 15, prepared_recordings: 2345 } });
+  events.push({ sequence: 3, payload: { ts: now + 5, phase: "preparing", file: "en/train-00002.parquet" } });
+  await expect(activity.locator("pre")).toContainText('"prepared_recordings":2345', { timeout: 10000 });
+  await expect(activity).toContainText("en/train-00002.parquet");
+  await expect(activity.locator("pre")).toContainText('"prepared_recordings":1234');
+  if (process.env.NAIM_TRAINING_GALLERY) await page.screenshot({ path: join(process.env.NAIM_TRAINING_GALLERY,
+    `${testInfo.project.name}-run-filters-live-log-fixture.png`), fullPage: true });
+  await page.getByLabel("Search runs", { exact: true }).fill("missing");
+  await expect(list.locator("article")).toHaveCount(0);
+  await expect(activity).toBeVisible();
+  await page.getByLabel("Search runs", { exact: true }).fill("");
+  await filter.getByLabel("All", { exact: true }).check();
+  await expect(list.locator("article")).toHaveCount(6);
+  const findings = await page.evaluate(async () => (await axe.run(document.querySelector(".training-workspace"),
+    { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] } })).violations.filter((item) => ["serious", "critical"].includes(item.impact)));
+  expect(findings).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+  expect(errors).toEqual([]);
 });

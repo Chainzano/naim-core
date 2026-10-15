@@ -3,6 +3,7 @@ import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YA
 import englishRecipe from "../../../runtime/training/recipes/embeddinggemma2-en-hub.json";
 
 const activeStates = new Set(["queued", "running", "stopping"]);
+const runStates = ["queued", "running", "stopping", "stopped", "completed", "failed"];
 const stages = ["Goal", "Model", "Dataset", "Resources", "Review"];
 const initialConfig = { learning_rate: 0.0002, per_device_train_batch_size: 1,
   gradient_accumulation_steps: 8, num_train_epochs: 1, save_steps: 100, save_total_limit: 2,
@@ -60,6 +61,34 @@ function RunProgress({ job, metrics }) {
   </section>;
 }
 
+function RunActivity({ job, metrics, events, logs }) {
+  const latest = activeStates.has(job.status) ? events.at(-1) : null;
+  const measured = Object.assign({}, ...metrics);
+  const timeline = [...logs.map((item) => ({ ...item, stream: "log" })),
+    ...events.map((item) => ({ ...item, stream: "event" })),
+    ...metrics.map((item) => ({ ...item, stream: "metric" }))]
+    .sort((a, b) => (a.sequence || 0) - (b.sequence || 0)).slice(-2000);
+  return <section className="training-live-activity" aria-label="Run activity">
+    <h4>Current activity</h4>
+    <p className="list-detail">{latest?.phase || job.phase}{latest?.file ? ` · ${latest.file}` : ""}</p>
+    <dl className="training-run-stats">
+      {[["Prepared recordings", "prepared_recordings"], ["Cached recordings", "cached_recordings"],
+        ["Cached audio hours", "cached_audio_hours"], ["Processed rows", "processed_rows"]]
+        .filter(([, key]) => Number.isFinite(measured[key])).map(([label, key]) =>
+          <div key={key}><dt>{label}</dt><dd>{measured[key].toLocaleString()}</dd></div>)}
+      {Number.isFinite(measured.download_bytes) && <div><dt>File download</dt><dd>{(measured.download_bytes / 1024 ** 2).toFixed(1)}
+        {measured.download_total_bytes > 0 ? ` / ${(measured.download_total_bytes / 1024 ** 2).toFixed(1)}` : ""} MiB</dd></div>}
+      {Number.isFinite(measured.source_file_index) && <div><dt>Source file</dt><dd>{measured.source_file_index} / {measured.source_file_count}</dd></div>}
+      <div><dt>Last progress update</dt><dd>{timeline.at(-1)?.ts ? new Date(timeline.at(-1).ts * 1000).toLocaleTimeString() : "Waiting"}</dd></div>
+    </dl>
+    <details open><summary>Logs ({timeline.length})</summary><pre className="training-live-log" tabIndex={0} aria-label="Run log">{timeline.map((item) => {
+      const { job_id, attempt, ts, sequence, source_offset, event_kind, kind, stream, ...values } = item;
+      const time = ts ? new Date(ts * 1000).toLocaleTimeString() : "";
+      return `${time} [${stream}] ${JSON.stringify(values)}`;
+    }).join("\n") || "Waiting for progress from the node."}</pre></details>
+  </section>;
+}
+
 function MixtureSummary({ job, metrics = [], events = [], onSourceChange }) {
   const sources = job.training_config?.dataset_sources || job.result?.dataset_sources || [];
   if (!sources.length) return null;
@@ -93,6 +122,7 @@ function MixtureSummary({ job, metrics = [], events = [], onSourceChange }) {
 
 export default function TrainingWorkspace({ jobs, presets, nodes, models, observations, fetchJson, path, refreshJobs }) {
   const [stage, setStage] = useState(0);
+  const [view, setView] = useState("history");
   const [busy, setBusy] = useState(false);
   const [controlBusy, setControlBusy] = useState(false);
   const [error, setError] = useState("");
@@ -103,6 +133,13 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
   const [preflight, setPreflight] = useState(null);
   const [inspection, setInspection] = useState(null);
   const [selected, setSelected] = useState("");
+  const [runSearch, setRunSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState(null);
+  const availableStatuses = [...new Set([...runStates, ...jobs.map((job) => job.status)])];
+  const allStatuses = statusFilter === null || availableStatuses.every((status) => statusFilter.includes(status));
+  const visibleJobs = jobs.filter((job) => (statusFilter === null || statusFilter.includes(job.status)) &&
+    `${job.output_name || ""} ${job.id}`.toLocaleLowerCase().includes(runSearch.trim().toLocaleLowerCase()));
+  function openRun(id) { setSelected(id); setView("history"); }
   const [details, setDetails] = useState(null);
   const [metrics, setMetrics] = useState([]);
   const [logs, setLogs] = useState([]);
@@ -133,7 +170,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
         output_root: preparationRoot, output_name: `English speech dataset · ${storageNode}`,
         training_config: { dataset_recipe: englishRecipe, gpu_ids: [], max_runtime_seconds: 21600,
           min_free_disk_bytes: 200 * 1024 ** 3, download_workers: 3 } }) });
-    setSelected(response.job.id); await refreshJobs();
+    openRun(response.job.id); await refreshJobs();
   }
   async function addMixtureSource(id) {
     if (!id) return;
@@ -161,7 +198,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
       method: "dataset_prepare", runner_profile: "speech-data", dataset_format: "speech_jsonl", node_name: storageNode,
       base_model_path: mixtureRoot, dataset_source: mixtureRoot, output_root: mixtureRoot, output_name: mixtureVersion,
       training_config: { gpu_ids: [], dataset_recipe: { type: "mixture", version: mixtureVersion, sources: mixtureSources.map(({ has_dictionary, ...source }) => source) } } }) });
-    setSelected(response.job.id); await refreshJobs();
+    openRun(response.job.id); await refreshJobs();
   }
   async function chooseDataset(id) {
     if (!id) { setDatasetVersion(null); return; }
@@ -216,7 +253,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     if (!checked?.ok) throw new Error("Resolve the setup errors before starting training.");
     const response = await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...setup, training_config: { ...setup.training_config, dry_run: dryRun } }) });
-    setSelected(response.job.id); await refreshJobs();
+    openRun(response.job.id); await refreshJobs();
   }
   async function control(job, action) {
     await fetchJson(path(`jobs/${encodeURIComponent(job.id)}${action === "delete" ? "" : `/${action}`}`),
@@ -244,7 +281,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
         for (const [stream, response, setter] of [["metrics", measured, setMetrics], ["logs", recorded, setLogs], ["events", activity, setEvents]]) {
           const items = response.events || [];
           if (items.length) cursors.current[stream] = items.at(-1).sequence;
-          setter((current) => [...current, ...items.map((item) => item.payload)].slice(-2000));
+          setter((current) => [...current, ...items.map((item) => ({ ...item.payload, sequence: item.sequence }))].slice(-2000));
         }
       } catch (failure) { if (live) setError(failure.message); }
       finally { polling = false; }
@@ -295,7 +332,13 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
 
   return <div className="training-workspace">
     {error && <div role="alert" className="training-error">{error}</div>}
-    <section className="subpanel training-create">
+    <nav className="training-view-nav" aria-label="Training workspace">
+      <button type="button" className={`ghost-button ${view === "history" ? "is-current" : ""}`}
+        aria-pressed={view === "history"} onClick={() => setView("history")}>History</button>
+      <button type="button" className={`ghost-button ${view === "setup" ? "is-current" : ""}`}
+        aria-pressed={view === "setup"} onClick={() => setView("setup")}>New run</button>
+    </nav>
+    <section className="subpanel training-create" hidden={view !== "setup"}>
       <div className="subpanel-header"><div><div className="section-label">Train and evaluate</div>
         <h3>New training run</h3></div><span className="tag">{speech ? "Speech" : "Text"}</span></div>
       <fieldset className="training-form" disabled={busy}>
@@ -485,11 +528,27 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
         <button type="button" className="ghost-button" disabled={stage === stages.length - 1} onClick={() => setStage(stage + 1)}>Next</button></div>
       </fieldset>
     </section>
-    <section className="subpanel training-runs"><div className="subpanel-header"><div><div className="section-label">History</div><h3>Training runs</h3></div>
+    <section className="subpanel training-runs" hidden={view !== "history"}><div className="subpanel-header"><div><div className="section-label">History</div><h3>Training runs</h3></div>
       <span className="tag">{jobs.filter((job) => activeStates.has(job.status)).length} active</span></div>
+      <div className="training-run-filters">
+        <label className="training-field"><span>Search runs</span><input type="search" className="text-input"
+          value={runSearch} placeholder="Run name or ID" onChange={(event) => setRunSearch(event.target.value)} /></label>
+        <fieldset className="training-status-filters"><legend>Status</legend>
+          <label><input type="checkbox" checked={allStatuses}
+            ref={(input) => { if (input) input.indeterminate = !allStatuses && statusFilter.length > 0; }}
+            onChange={(event) => setStatusFilter(event.target.checked ? null : [])} />All</label>
+          {availableStatuses.map((status) => <label key={status}><input type="checkbox"
+            checked={statusFilter === null || statusFilter.includes(status)} onChange={(event) => {
+              const current = statusFilter ?? availableStatuses;
+              setStatusFilter(event.target.checked ? [...current, status] : current.filter((value) => value !== status));
+            }} />{status.charAt(0).toUpperCase() + status.slice(1)}</label>)}
+        </fieldset>
+        <span className="list-detail" role="status">{visibleJobs.length} of {jobs.length} runs</span>
+      </div>
       {!jobs.length && <p className="list-detail">No training runs. Set up a model and dataset to start.</p>}
-      <div className="training-run-list">{jobs.map((job) => <article className={`list-card ${selected === job.id ? "is-selected" : ""}`} key={job.id}>
-        <button type="button" className="training-run-open" onClick={() => setSelected(job.id)}><strong>{job.output_name || job.id}</strong>
+      {jobs.length > 0 && !visibleJobs.length && <p className="list-detail">No runs match these filters.</p>}
+      <div className="training-run-list">{visibleJobs.map((job) => <article className={`list-card ${selected === job.id ? "is-selected" : ""}`} key={job.id}>
+        <button type="button" className="training-run-open" onClick={() => openRun(job.id)}><strong>{job.output_name || job.id}</strong>
           <span className={`tag ${job.status === "failed" ? "is-critical" : ""}`}>{job.status}</span><span className="list-detail">{job.method} · {job.node_name || "No node"}</span></button>
         <label className="training-compare"><input type="checkbox" checked={compare.includes(job.id)} onChange={(event) => setCompare(event.target.checked ? [...compare, job.id] : compare.filter((id) => id !== job.id))} />Compare</label>
       </article>)}</div>
@@ -504,7 +563,8 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
           }}>Delete</button>
         </div>
         {details.error_message && <p role="alert" className="training-error">{details.error_message}</p>}
-        {!["dataset_prepare", "ctc_cache", "ctc_evaluate"].includes(details.method) && <RunProgress job={details} metrics={metrics} />}
+        <RunProgress job={details} metrics={metrics} />
+        <RunActivity job={details} metrics={metrics} events={events} logs={logs} />
         <MixtureSummary job={details} metrics={metrics} events={events} />
         {details.result?.dataset_artifact && <section className="training-dataset-summary" aria-label="Prepared dataset result">
           <h4>Dataset ready</h4><strong>{details.result.dataset_artifact.version}</strong>
@@ -520,11 +580,10 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
         {Array.from(new Set(metrics.flatMap((item) => Object.keys(item).filter((key) => /^eval.*_(wer|cer)$/.test(key)))))
           .map((metric) => <Chart key={metric} title={metric.replaceAll("_", " ")} data={metrics} metric={metric} />)}
         <details><summary>Result and checkpoints</summary><pre>{JSON.stringify(details.result || { status: "No result yet", output_root: details.output_root }, null, 2)}</pre></details>
-        <details><summary>Logs ({logs.length})</summary><pre>{logs.map((item) => item.message || JSON.stringify(item)).join("\n") || "No logs yet"}</pre></details>
-        <details><summary>Activity ({events.length})</summary><pre>{events.map((item) => item.message || item.phase || JSON.stringify(item)).join("\n") || "No events yet"}</pre></details>
+
       </section>}
     </section>
-    {comparisons.length > 0 && <section className="subpanel training-comparison"><h3>Compare runs</h3><div className="table-wrap"><table><thead><tr><th>Run</th><th>Method</th><th>Steps</th><th>GPU-hours</th><th>Evaluation</th></tr></thead>
+    {view === "history" && comparisons.length > 0 && <section className="subpanel training-comparison"><h3>Compare runs</h3><div className="table-wrap"><table><thead><tr><th>Run</th><th>Method</th><th>Steps</th><th>GPU-hours</th><th>Evaluation</th></tr></thead>
       <tbody>{comparisons.map((job) => <tr key={job.id}><td>{job.output_name || job.id}</td><td>{job.method}</td><td>{job.result?.step ?? "—"}</td>
         <td>{job.result ? (job.result.elapsed_seconds * (job.result.gpu_count ?? job.result.world_size) / 3600).toFixed(3) : "—"}</td><td><pre>{JSON.stringify(job.result?.evaluation || {}, null, 2)}</pre></td></tr>)}</tbody></table></div></section>}
   </div>;
