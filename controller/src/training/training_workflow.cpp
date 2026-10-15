@@ -826,6 +826,38 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       if (!it->at("job_ids").empty()) {
         const auto job_id = it->at("job_ids").back().get<std::string>();
         const auto detail = Json::parse(GetJob(db_path, job_id).body).at("job");
+        if (requested == "reconcile") {
+          const auto assignments = store.LoadHostAssignments(
+              detail.at("node_name").get<std::string>(), std::nullopt,
+              "training:" + job_id);
+          int original = 0;
+          for (const auto &a : assignments)
+            if (a.assignment_type == "model-training-run")
+              original = std::max(original, a.id);
+          if (!original)
+            throw Conflict("No worker assignment exists for this action.");
+          int generation = 1;
+          for (const auto &a : store.LoadHostAssignments(
+                   detail.at("node_name").get<std::string>(), std::nullopt,
+                   "training-reconcile:" + job_id))
+            generation = std::max(generation, a.desired_generation + 1);
+          HostAssignment probe;
+          probe.node_name = detail.at("node_name");
+          probe.plane_name = "training-reconcile:" + job_id;
+          probe.assignment_type = "model-training-control";
+          probe.desired_generation = generation;
+          probe.desired_state_json = Json{
+              {"action", "reconcile"},
+              {"job_id", job_id},
+              {"node_name", detail.at("node_name")},
+              {"output_root", detail.at("output_root")},
+              {"assignment_id",
+               original}}.dump();
+          const auto probe_id = store.EnsureHostAssignment(probe);
+          return BuildJson(202,
+                           {{"probe_assignment_id", probe_id},
+                            {"message", "Waiting for worker confirmation."}});
+        }
         if (detail.at("status") == "completed")
           throw Conflict("Completed work cannot be restarted by recovery. "
                          "Create a new draft.");
@@ -867,6 +899,14 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
             throw Conflict("Run changed. Reload and retry.");
           return UpdateJobStatus(db_path, job_id, "queued", "resuming");
         } else if (requested == "new_attempt") {
+          const auto probe = detail.value("reconciliation", Json::object())
+                                 .value("result", Json::object());
+          if (report.empty() &&
+              probe.value("state", std::string{}) != "absent" &&
+              probe.value("state", std::string{}) != "exited")
+            throw Conflict("Reconcile the original worker execution before a "
+                           "new attempt.");
+
           (*it)["manual_status"] = "pending";
           (*it)["attempt"] = it->value("attempt", 0) + 1;
           (*it)["error_message"] = "";
@@ -918,6 +958,55 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           continue;
         auto job = Json::parse(response.body).at("job");
         auto report = job.value("result", Json::object());
+        const auto reconciliation = job.value("reconciliation", Json::object());
+        if (reconciliation.value("status", std::string{}) == "applied" &&
+            reconciliation.value("id", 0) >
+                stage.value("last_reconciled_probe", 0)) {
+          const auto probe = reconciliation.value("result", Json::object());
+          const auto target =
+              store.LoadHostAssignment(probe.value("assignment_id", 0));
+          int newest = 0;
+          for (const auto &a : store.LoadHostAssignments(
+                   job.at("node_name").get<std::string>(), std::nullopt,
+                   "training:" + jid.get<std::string>()))
+            if (a.assignment_type == "model-training-run")
+              newest = std::max(newest, a.id);
+          if (target && target->id == newest &&
+              probe.value("job_id", std::string{}) == jid.get<std::string>() &&
+              target->plane_name == "training:" + jid.get<std::string>()) {
+            auto saved = *store.LoadModelTrainingJob(jid);
+            if (probe.value("running", false)) {
+              store.UpdateHostAssignmentStatus(
+                  target->id, HostAssignmentStatus::Claimed,
+                  "worker confirmed original training is running");
+              saved.status = "running";
+              saved.phase = "running";
+              saved.error_message.clear();
+              stage["manual_status"] = "pending";
+            } else if (probe.contains("report")) {
+              auto confirmed = probe.at("report");
+              const auto state =
+                  confirmed.value("status", std::string("failed"));
+              store.UpdateHostAssignmentStatus(
+                  target->id, HostAssignmentStatus::Claimed,
+                  "worker confirmed finished training output");
+              store.UpdateHostAssignmentProgress(
+                  target->id, Json{{"report", confirmed}}.dump());
+              store.UpdateHostAssignmentStatus(
+                  target->id,
+                  state == "completed" || state == "stopped"
+                      ? HostAssignmentStatus::Applied
+                      : HostAssignmentStatus::Failed,
+                  "worker confirmed original training outcome");
+              saved.status = state;
+              saved.phase = state;
+              stage["manual_status"] = "pending";
+            }
+            store.UpsertModelTrainingJob(saved);
+            stage["last_reconciled_probe"] = reconciliation.at("id");
+          }
+        }
+
         const bool bounded =
             job.at("status") == "stopped" &&
             report.value("stop_reason", std::string{}) == "time_limit" &&

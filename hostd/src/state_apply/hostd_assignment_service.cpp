@@ -391,8 +391,9 @@ void HostdAssignmentService::ApplyClaimedAssignment(
       return;
     }
     if (assignment->assignment_type == "model-training-control") {
-      support_.ControlModelTrainingJob(
+      const auto control_result=support_.ControlModelTrainingJob(
           nlohmann::json::parse(assignment->desired_state_json));
+      if(!control_result.empty())backend->UpdateHostAssignmentProgress(assignment->id,nlohmann::json{{"probe",control_result}});
       backend->TransitionClaimedHostAssignment(
           assignment->id, naim::HostAssignmentStatus::Applied,
           "training control delivered");

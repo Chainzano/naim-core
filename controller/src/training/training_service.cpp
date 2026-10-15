@@ -1766,6 +1766,13 @@ HttpResponse TrainingService::GetJob(
   }
   ReconcileTrainingJob(store, *job);
   json payload = BuildJobPayload(*job);
+  if(const auto host=store.LoadRegisteredHost(job->node_name))payload["connection"]={{"state",host->session_state},{"last_heartbeat_at",host->last_heartbeat_at}};
+  for(const auto& probe:store.LoadHostAssignments(job->node_name,std::nullopt,"training-reconcile:"+job_id)) {
+    if(!payload.contains("reconciliation") || probe.id>payload["reconciliation"].value("id",0)) {
+      const auto progress=json::parse(probe.progress_json,nullptr,false);
+      payload["reconciliation"]={{"id",probe.id},{"status",ToString(probe.status)},{"result",progress.is_object()?progress.value("probe",json::object()):json::object()}};
+    }
+  }
   std::optional<HostAssignment> latest_run;
   for (const auto &assignment : store.LoadHostAssignments(
            job->node_name, std::nullopt, "training:" + job_id)) {

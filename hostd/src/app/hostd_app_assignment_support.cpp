@@ -433,12 +433,26 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
           {"gpu_ids", config.value("gpu_ids", nlohmann::json::array())}});
 }
 
-void HostdAppAssignmentSupport::ControlModelTrainingJob(
+nlohmann::json HostdAppAssignmentSupport::ControlModelTrainingJob(
     const nlohmann::json &payload) const {
   const auto output =
       std::filesystem::path(payload.at("output_root").get<std::string>());
   if (!output.is_absolute() || output.lexically_normal() == "/") {
     throw std::runtime_error("invalid training control output path");
+  }
+  if(payload.value("action",std::string{})=="reconcile") {
+    auto identity=payload;identity["node_name"]=payload.at("node_name");
+    const auto docker=command_support_.ResolvedDockerCommand();
+    if(!command_support_.RunCommandOk(docker+" info >/dev/null 2>&1"))throw std::runtime_error("Docker state is unavailable; execution cannot be reconciled");
+    const auto state=nlohmann::json::parse(command_support_.RunCommandCapture(docker+" inspect --format '{{json .State}}' "+command_support_.ShellQuote(HostdTrainingRuntimeCommandSupport::ContainerName(identity))+" 2>/dev/null"),nullptr,false);
+    nlohmann::json probe={{"job_id",payload.at("job_id")},{"assignment_id",payload.at("assignment_id")},{"running",state.is_object()&&state.value("Running",false)}};
+    if(probe["running"].get<bool>()){probe["state"]="running";return probe;}
+    const auto report_path=output/"training-report.json";nlohmann::json report;
+    {std::ifstream file(report_path);if(file)file>>report;}
+    if(report.is_object()&&report.value("job_id",std::string{})==payload.at("job_id").get<std::string>()&&report.value("assignment_id",-1)==payload.at("assignment_id")) {
+      probe["state"]="finished";probe["report"]=report;
+    }else probe["state"]=state.is_object()?"exited":"absent";
+    return probe;
   }
   std::filesystem::create_directories(output);
   const auto temporary = output / "control.json.tmp";
@@ -449,6 +463,7 @@ void HostdAppAssignmentSupport::ControlModelTrainingJob(
     out << payload.dump() << "\n";
   }
   std::filesystem::rename(temporary, output / "control.json");
+  return nlohmann::json::object();
 }
 
 void HostdAppAssignmentSupport::RenewModelTrainingJobLeases(

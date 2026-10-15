@@ -74,7 +74,7 @@ class IHostdAssignmentSupport {
   virtual void ReconcileModelTrainingJobs(const std::string &node_name,
                                           HostdBackend *backend) const = 0;
   virtual void RenewModelTrainingJobLeases(const std::string&, HostdBackend*) const {}
-  virtual void ControlModelTrainingJob(const nlohmann::json &payload) const = 0;
+  virtual nlohmann::json ControlModelTrainingJob(const nlohmann::json &payload) const = 0;
   virtual void RunModelTrainingJob(
       const nlohmann::json& payload,
       const std::string& node_name,
