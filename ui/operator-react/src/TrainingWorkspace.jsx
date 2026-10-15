@@ -134,13 +134,40 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
   const [preflight, setPreflight] = useState(null);
   const [inspection, setInspection] = useState(null);
   const [selected, setSelected] = useState("");
+  const [selectedKind, setSelectedKind] = useState("job");
+  const [runs, setRuns] = useState([]);
+  const [runDetails, setRunDetails] = useState(null);
+  const [selectedStage, setSelectedStage] = useState(null);
+  const [selectedAttempt, setSelectedAttempt] = useState("");
+  const [setupRun, setSetupRun] = useState("");
   const [runSearch, setRunSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState(null);
-  const availableStatuses = [...new Set([...runStates, ...jobs.map((job) => job.status)])];
+  const availableStatuses = [...new Set([...runStates, ...runs.map((job) => job.status)])];
   const allStatuses = statusFilter === null || availableStatuses.every((status) => statusFilter.includes(status));
-  const visibleJobs = jobs.filter((job) => (statusFilter === null || statusFilter.includes(job.status)) &&
+  const visibleJobs = runs.filter((job) => (statusFilter === null || statusFilter.includes(job.status)) &&
     `${job.output_name || ""} ${job.id}`.toLocaleLowerCase().includes(runSearch.trim().toLocaleLowerCase()));
-  function openRun(id) { setSelected(id); setView("history"); }
+  function openRun(id, kind = "job") {
+    setSelected(id); setSelectedKind(kind); setRunDetails(null); setSelectedStage(null); setSelectedAttempt(""); setView("history");
+  }
+  async function refreshHistory() {
+    const response = await fetchJson(path("runs"));
+    setRuns(response.runs || []);
+  }
+  async function refreshAll() { await Promise.all([refreshJobs(), refreshHistory()]); }
+  async function attachSetupStage(key, label, jobId, prepare = false) {
+    let id = setupRun;
+    if (!id) {
+      const response = await fetchJson(path("runs"), { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ output_name: setup.output_name || "New training run", stages: prepare ?
+          [{ key, label, job_ids: [jobId] }, { key: "training", label: "Training", job_ids: [] }] :
+          [{ key, label, job_ids: [jobId] }] }) });
+      id = response.run.id; setSetupRun(id);
+    } else {
+      await fetchJson(path(`runs/${encodeURIComponent(id)}/stages/${key}`), { method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ job_id: jobId }) });
+    }
+    return id;
+  }
   const [details, setDetails] = useState(null);
   const [metrics, setMetrics] = useState([]);
   const [logs, setLogs] = useState([]);
@@ -165,13 +192,15 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
   }
   async function prepareDataset() {
     if (!storageNode || !preparationRoot.startsWith("/")) throw new Error("Select a storage node and an absolute dataset directory.");
-    const response = await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ method: "dataset_prepare", runner_profile: "speech-data", dataset_format: "speech_jsonl",
+    const jobId = `prepare-${crypto.randomUUID()}`;
+    const runId = await attachSetupStage("dataset", "Prepare dataset", jobId, true);
+    await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: jobId, method: "dataset_prepare", runner_profile: "speech-data", dataset_format: "speech_jsonl",
         node_name: storageNode, base_model_path: preparationRoot, dataset_source: preparationRoot,
         output_root: preparationRoot, output_name: `English speech dataset · ${storageNode}`,
         training_config: { dataset_recipe: englishRecipe, gpu_ids: [], max_runtime_seconds: 21600,
           min_free_disk_bytes: 200 * 1024 ** 3, download_workers: 3 } }) });
-    openRun(response.job.id); await refreshJobs();
+    openRun(runId, "run"); await refreshAll();
   }
   async function addMixtureSource(id) {
     if (!id) return;
@@ -195,11 +224,13 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     if (!mixtureSources.some((source) => source.vocabulary)) throw new Error("Add a source with a verified dictionary.");
     if (mixtureSources.some((source) => source.dataset_artifact.storage_node_name !== storageNode))
       throw new Error("All source versions must be on the selected storage node.");
-    const response = await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
-      method: "dataset_prepare", runner_profile: "speech-data", dataset_format: "speech_jsonl", node_name: storageNode,
+    const jobId = `mixture-${crypto.randomUUID()}`;
+    const runId = await attachSetupStage("dataset", "Build dataset mixture", jobId, true);
+    await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({
+      id: jobId, method: "dataset_prepare", runner_profile: "speech-data", dataset_format: "speech_jsonl", node_name: storageNode,
       base_model_path: mixtureRoot, dataset_source: mixtureRoot, output_root: mixtureRoot, output_name: mixtureVersion,
       training_config: { gpu_ids: [], dataset_recipe: { type: "mixture", version: mixtureVersion, sources: mixtureSources.map(({ has_dictionary, ...source }) => source) } } }) });
-    openRun(response.job.id); await refreshJobs();
+    openRun(runId, "run"); await refreshAll();
   }
   async function chooseDataset(id) {
     if (!id) { setDatasetVersion(null); return; }
@@ -252,19 +283,45 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
       throw new Error("Select a verified dataset version and its working cache directory.");
     const checked = await check();
     if (!checked?.ok) throw new Error("Resolve the setup errors before starting training.");
-    const response = await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...setup, training_config: { ...setup.training_config, dry_run: dryRun } }) });
-    openRun(response.job.id); await refreshJobs();
+    const jobId = `train-${crypto.randomUUID()}`;
+    const runId = await attachSetupStage("training", dryRun ? "Validate training setup" : "Training", jobId);
+    await fetchJson(path(), { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...setup, id: jobId, training_config: { ...setup.training_config, dry_run: dryRun } }) });
+    openRun(runId, "run"); setSetupRun(""); await refreshAll();
   }
   async function control(job, action) {
-    await fetchJson(path(`jobs/${encodeURIComponent(job.id)}${action === "delete" ? "" : `/${action}`}`),
+    await fetchJson(path(`${job.kind === "run" ? "runs" : "jobs"}/${encodeURIComponent(job.id)}${action === "delete" ? "" : `/${action}`}`),
       { method: action === "delete" ? "DELETE" : "POST", headers: { "Content-Type": "application/json" }, body: action === "delete" ? undefined : "{}" });
     if (action === "delete") setSelected("");
-    await refreshJobs();
+    await refreshAll();
   }
 
   useEffect(() => {
-    if (!selected) return;
+    let live = true;
+    let polling = false;
+    async function poll() {
+      if (polling) return;
+      polling = true;
+      try {
+        const [history, detail] = await Promise.all([fetchJson(path("runs")),
+          selected && selectedKind === "run" ? fetchJson(path(`runs/${encodeURIComponent(selected)}`)) : Promise.resolve(null)]);
+        if (!live) return;
+        setRuns(history.runs || []);
+        setRunDetails(detail?.run || null);
+      } catch (failure) { if (live) setError(failure.message); }
+      finally { polling = false; }
+    }
+    poll(); const timer = setInterval(poll, 5000);
+    return () => { live = false; clearInterval(timer); };
+  }, [selected, selectedKind, fetchJson, path]);
+
+  const stageKey = selectedStage ?? runDetails?.stages.find((item) => ["running", "queued", "stopping", "awaiting_review"].includes(item.status))?.key
+    ?? runDetails?.stages.find((item) => !["completed", "skipped"].includes(item.status))?.key ?? runDetails?.stages[0]?.key;
+  const currentStage = runDetails?.stages.find((item) => item.key === stageKey);
+  const selectedJob = selectedKind === "run" ? selectedAttempt || currentStage?.job?.id || "" : selected;
+
+  useEffect(() => {
+    if (!selectedJob) { setDetails(null); return; }
     let live = true;
     let polling = false;
     cursors.current = { metrics: 0, logs: 0, events: 0 };
@@ -273,7 +330,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
       if (polling) return;
       polling = true;
       try {
-        const root = `jobs/${encodeURIComponent(selected)}`;
+        const root = `jobs/${encodeURIComponent(selectedJob)}`;
         const [job, measured, recorded, activity] = await Promise.all([
           fetchJson(path(root)), fetchJson(path(`${root}/metrics?limit=200&after=${cursors.current.metrics}`)),
           fetchJson(path(`${root}/logs?limit=200&after=${cursors.current.logs}`)), fetchJson(path(`${root}/events?limit=200&after=${cursors.current.events}`))]);
@@ -289,7 +346,7 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     }
     poll(); const timer = setInterval(poll, 5000);
     return () => { live = false; clearInterval(timer); };
-  }, [selected, fetchJson, path]);
+  }, [selectedJob, fetchJson, path]);
 
   useEffect(() => {
     let live = true;
@@ -330,6 +387,37 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
     <span>{label}</span><input className="text-input" type="number" min={min} step={key === "learning_rate" ? "any" : 1}
       value={setup.training_config[key] ?? ""} onChange={(event) => configure({ [key]: Number(event.target.value) })} />
   </label>;
+
+  function renderJobDetails() { return (<section className="training-details"><div className="card-row"><h4>{details.output_name || details.id}</h4><span className="tag">{details.phase}</span></div>
+        <p className="list-detail">Heartbeat: {details.latest_heartbeat?.ts ? runTimeFormat.format(new Date(details.latest_heartbeat.ts * 1000)) : "Not received"}</p>
+        {selectedKind !== "run" && <div className="training-actions">
+          <button className="ghost-button" type="button" disabled={controlBusy || !["queued", "running"].includes(details.status)} onClick={() => actControl(() => control(details, "stop"))}>Stop and save</button>
+          <button className="ghost-button" type="button" disabled={controlBusy || !["stopped", "failed"].includes(details.status)} onClick={() => actControl(() => control(details, "resume"))}>Resume</button>
+          <button className="ghost-button" type="button" disabled={controlBusy || activeStates.has(details.status)} onClick={() => actControl(() => control(details, "hide"))}>Hide</button>
+          <button className="ghost-button danger-button" type="button" disabled={controlBusy || activeStates.has(details.status)} onClick={() => {
+            if (window.confirm("Delete this run's metadata? Model files and checkpoints are kept.")) actControl(() => control(details, "delete"));
+          }}>Delete</button>
+        </div>}
+        {details.error_message && <p role="alert" className="training-error">{details.error_message}</p>}
+        <RunProgress job={details} metrics={metrics} />
+        <RunActivity job={details} metrics={metrics} events={events} logs={logs} />
+        <MixtureSummary job={details} metrics={metrics} events={events} />
+        {details.result?.dataset_artifact && <section className="training-dataset-summary" aria-label="Prepared dataset result">
+          <h4>Dataset ready</h4><strong>{details.result.dataset_artifact.version}</strong>
+          <p className="list-detail">Stored on {details.result.dataset_artifact.storage_node_name}. Files and split checks passed.</p>
+          <div className="training-table-wrap"><table><caption>Verified speech splits</caption><thead><tr><th>Split</th><th>Recordings</th><th>Hours</th><th>Vocabulary gaps</th></tr></thead>
+            <tbody>{Object.entries(details.result.inspection?.splits || {}).flatMap(([split, item]) => Number.isFinite(item.rows) ? [[split, item]] : Object.entries(item).map(([source, stats]) => [`${split} · ${source}`, stats])).map(([name, item]) => <tr key={name}>
+              <th scope="row">{name}</th><td>{item.rows?.toLocaleString()}</td><td>{item.hours?.toFixed(1)}</td><td>{Number.isFinite(item.oov_rate) ? `${(item.oov_rate * 100).toFixed(2)}%` : "Not measured"}</td>
+            </tr>)}</tbody></table></div>
+        </section>}
+        {details.result?.storage_publication && <p className="list-detail" role="status">Output storage: {details.result.storage_publication.node_name} · {details.result.storage_publication.status}</p>}
+        {metrics.some((item) => Number.isFinite(item.cached_audio_hours)) && <Chart title="Cached audio hours" data={metrics} metric="cached_audio_hours" />}
+        {!["dataset_prepare", "ctc_cache", "ctc_evaluate"].includes(details.method) && <Chart title="Training loss" data={metrics} metric="loss" />}
+        {Array.from(new Set(metrics.flatMap((item) => Object.keys(item).filter((key) => /^eval.*_(wer|cer)$/.test(key)))))
+          .map((metric) => <Chart key={metric} title={metric.replaceAll("_", " ")} data={metrics} metric={metric} />)}
+        <details><summary>Result and checkpoints</summary><pre>{JSON.stringify(details.result || { status: "No result yet", output_root: details.output_root }, null, 2)}</pre></details>
+
+      </section>); }
 
   return <div className="training-workspace">
     {error && <div role="alert" className="training-error">{error}</div>}
@@ -530,7 +618,8 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
       </fieldset>
     </section>
     <section className="subpanel training-runs" hidden={view !== "history"}><div className="subpanel-header"><div><div className="section-label">History</div><h3>Training runs</h3></div>
-      <span className="tag">{jobs.filter((job) => activeStates.has(job.status)).length} active</span></div>
+      <span className="tag">{runs.filter((job) => activeStates.has(job.status)).length} active</span></div>
+      {setupRun && <p className="list-detail">Dataset preparation belongs to your current run. Open New run to complete its training setup.</p>}
       <div className="training-run-filters">
         <label className="training-field"><span>Search runs</span><input type="search" className="text-input"
           value={runSearch} placeholder="Run name or ID" onChange={(event) => setRunSearch(event.target.value)} /></label>
@@ -544,45 +633,47 @@ export default function TrainingWorkspace({ jobs, presets, nodes, models, observ
               setStatusFilter(event.target.checked ? [...current, status] : current.filter((value) => value !== status));
             }} />{status.charAt(0).toUpperCase() + status.slice(1)}</label>)}
         </fieldset>
-        <span className="list-detail" role="status">{visibleJobs.length} of {jobs.length} runs</span>
+        <span className="list-detail" role="status">{visibleJobs.length} of {runs.length} runs</span>
       </div>
-      {!jobs.length && <p className="list-detail">No training runs. Set up a model and dataset to start.</p>}
-      {jobs.length > 0 && !visibleJobs.length && <p className="list-detail">No runs match these filters.</p>}
+      {!runs.length && <p className="list-detail">No training runs. Set up a model and dataset to start.</p>}
+      {runs.length > 0 && !visibleJobs.length && <p className="list-detail">No runs match these filters.</p>}
       <div className="training-run-list">{visibleJobs.map((job) => <article className={`list-card ${selected === job.id ? "is-selected" : ""}`} key={job.id}>
-        <button type="button" className="training-run-open" onClick={() => openRun(job.id)}><strong>{job.output_name || job.id}</strong>
-          <span className={`tag ${job.status === "failed" ? "is-critical" : ""}`}>{job.status}</span><span className="list-detail">{job.method} · {job.node_name || "No node"}</span></button>
-        <label className="training-compare"><input type="checkbox" checked={compare.includes(job.id)} onChange={(event) => setCompare(event.target.checked ? [...compare, job.id] : compare.filter((id) => id !== job.id))} />Compare</label>
+        <button type="button" className="training-run-open" onClick={() => openRun(job.id, job.kind)}><strong>{job.output_name || job.id}</strong>
+          <span className={`tag ${job.status === "failed" ? "is-critical" : ""}`}>{job.status}</span><span className="list-detail">{job.kind === "run" ? `${job.completed_stages} / ${job.total_stages} stages` : `${job.method} · ${job.node_name || "No node"}`}</span></button>
+        {job.kind !== "run" && <label className="training-compare"><input type="checkbox" checked={compare.includes(job.id)} onChange={(event) => setCompare(event.target.checked ? [...compare, job.id] : compare.filter((id) => id !== job.id))} />Compare</label>}
       </article>)}</div>
-      {details && <section className="training-details"><div className="card-row"><h4>{details.output_name || details.id}</h4><span className="tag">{details.phase}</span></div>
-        <p className="list-detail">Heartbeat: {details.latest_heartbeat?.ts ? runTimeFormat.format(new Date(details.latest_heartbeat.ts * 1000)) : "Not received"}</p>
+      {runDetails && <section className="training-cycle" aria-label="Training cycle">
+        <div className="card-row"><h4>{runDetails.output_name}</h4><span className="tag">{runDetails.status}</span></div>
+        <p className="list-detail">{runDetails.completed_stages} of {runDetails.total_stages} stages completed. Stages have different durations.</p>
+        <progress className="model-job-progress-bar" value={runDetails.completed_stages} max={runDetails.total_stages}
+          aria-label="Completed stages" aria-valuetext={`${runDetails.completed_stages} of ${runDetails.total_stages} stages completed`} />
+        <p className="list-detail">Started: {new Date(`${runDetails.created_at.replace(" ", "T")}Z`).toLocaleString(undefined, { hourCycle: "h23" })} · {runDetails.phase}</p>
         <div className="training-actions">
-          <button className="ghost-button" type="button" disabled={controlBusy || !["queued", "running"].includes(details.status)} onClick={() => actControl(() => control(details, "stop"))}>Stop and save</button>
-          <button className="ghost-button" type="button" disabled={controlBusy || !["stopped", "failed"].includes(details.status)} onClick={() => actControl(() => control(details, "resume"))}>Resume</button>
-          <button className="ghost-button" type="button" disabled={controlBusy || activeStates.has(details.status)} onClick={() => actControl(() => control(details, "hide"))}>Hide</button>
-          <button className="ghost-button danger-button" type="button" disabled={controlBusy || activeStates.has(details.status)} onClick={() => {
-            if (window.confirm("Delete this run's metadata? Model files and checkpoints are kept.")) actControl(() => control(details, "delete"));
-          }}>Delete</button>
+          {runDetails.stages.some((item) => item.key === "training" && !item.job_ids.length) && <button className="ghost-button" type="button"
+            onClick={() => { setSetupRun(runDetails.id); setView("setup"); }}>Continue setup</button>}
+          <button className="ghost-button" type="button" disabled={controlBusy || (!runDetails.has_active_stages && !["queued", "running", "stopping"].includes(runDetails.status))} onClick={() => actControl(() => control(runDetails, "stop"))}>Stop and save</button>
+          <button className="ghost-button" type="button" disabled={controlBusy || !["stopped", "failed"].includes(runDetails.status)} onClick={() => actControl(() => control(runDetails, "resume"))}>Resume</button>
+          <button className="ghost-button" type="button" disabled={controlBusy || runDetails.has_active_stages || activeStates.has(runDetails.status)} onClick={() => actControl(() => control(runDetails, "hide"))}>Hide</button>
         </div>
-        {details.error_message && <p role="alert" className="training-error">{details.error_message}</p>}
-        <RunProgress job={details} metrics={metrics} />
-        <RunActivity job={details} metrics={metrics} events={events} logs={logs} />
-        <MixtureSummary job={details} metrics={metrics} events={events} />
-        {details.result?.dataset_artifact && <section className="training-dataset-summary" aria-label="Prepared dataset result">
-          <h4>Dataset ready</h4><strong>{details.result.dataset_artifact.version}</strong>
-          <p className="list-detail">Stored on {details.result.dataset_artifact.storage_node_name}. Files and split checks passed.</p>
-          <div className="training-table-wrap"><table><caption>Verified speech splits</caption><thead><tr><th>Split</th><th>Recordings</th><th>Hours</th><th>Vocabulary gaps</th></tr></thead>
-            <tbody>{Object.entries(details.result.inspection?.splits || {}).flatMap(([split, item]) => Number.isFinite(item.rows) ? [[split, item]] : Object.entries(item).map(([source, stats]) => [`${split} · ${source}`, stats])).map(([name, item]) => <tr key={name}>
-              <th scope="row">{name}</th><td>{item.rows?.toLocaleString()}</td><td>{item.hours?.toFixed(1)}</td><td>{Number.isFinite(item.oov_rate) ? `${(item.oov_rate * 100).toFixed(2)}%` : "Not measured"}</td>
-            </tr>)}</tbody></table></div>
-        </section>}
-        {details.result?.storage_publication && <p className="list-detail" role="status">Output storage: {details.result.storage_publication.node_name} · {details.result.storage_publication.status}</p>}
-        {metrics.some((item) => Number.isFinite(item.cached_audio_hours)) && <Chart title="Cached audio hours" data={metrics} metric="cached_audio_hours" />}
-        {!["dataset_prepare", "ctc_cache", "ctc_evaluate"].includes(details.method) && <Chart title="Training loss" data={metrics} metric="loss" />}
-        {Array.from(new Set(metrics.flatMap((item) => Object.keys(item).filter((key) => /^eval.*_(wer|cer)$/.test(key)))))
-          .map((metric) => <Chart key={metric} title={metric.replaceAll("_", " ")} data={metrics} metric={metric} />)}
-        <details><summary>Result and checkpoints</summary><pre>{JSON.stringify(details.result || { status: "No result yet", output_root: details.output_root }, null, 2)}</pre></details>
-
+        {runDetails.error_message && <p role="alert" className="training-error">{runDetails.error_message}</p>}
+        <ol className="training-stage-list">{runDetails.stages.map((item, index) => <li key={item.key}>
+          <button className="training-stage-open" type="button" aria-expanded={stageKey === item.key} aria-controls={`training-stage-${index}`}
+            onClick={() => { setSelectedStage(stageKey === item.key ? "" : item.key); setSelectedAttempt(""); }}>
+            <span className="training-stage-number" aria-hidden="true">{index + 1}</span><span><strong>{item.label}</strong>
+              <span className="list-detail">{item.reused ? "Reused · " : ""}{item.job?.phase || (item.manual ? "Device validation" : item.job_id ? "Planned execution" : "Waiting for setup")}</span></span>
+            <span className={`tag ${item.status === "failed" ? "is-critical" : ""}`}>{item.status.replaceAll("_", " ")}</span>
+          </button>
+          <div id={`training-stage-${index}`} hidden={stageKey !== item.key}>
+            {stageKey === item.key && <>
+              {item.job_ids.length > 1 && <label className="training-field"><span>Execution attempt</span><select className="text-input" value={selectedAttempt || item.job_id}
+                onChange={(event) => setSelectedAttempt(event.target.value)}>{item.job_ids.map((id, attempt) => <option key={id} value={id}>{attempt + 1} · {id}</option>)}</select></label>}
+              {details?.id === selectedJob && (item.job || selectedAttempt) ? renderJobDetails() : <p className="list-detail">{item.manual ? "Checks run on the target device. Results appear here when recorded." : "This stage has not started."}</p>}
+              {item.result && <pre className="training-live-log" tabIndex={0}>{JSON.stringify(item.result, null, 2)}</pre>}
+            </>}
+          </div>
+        </li>)}</ol>
       </section>}
+      {selectedKind !== "run" && details && renderJobDetails()}
     </section>
     {view === "history" && comparisons.length > 0 && <section className="subpanel training-comparison"><h3>Compare runs</h3><div className="table-wrap"><table><thead><tr><th>Run</th><th>Method</th><th>Steps</th><th>GPU-hours</th><th>Evaluation</th></tr></thead>
       <tbody>{comparisons.map((job) => <tr key={job.id}><td>{job.output_name || job.id}</td><td>{job.method}</td><td>{job.result?.step ?? "—"}</td>

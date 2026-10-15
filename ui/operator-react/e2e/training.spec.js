@@ -3,6 +3,54 @@ import axe from "axe-core";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 
+function trainingRunFixture(plans = []) {
+  return async (route, jobs) => {
+    const path = new URL(route.request().url()).pathname;
+    if (!path.includes("/training/runs")) return false;
+    const method = route.request().method();
+    const reply = (data) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(data) });
+    const project = (plan) => {
+      const stages = plan.stages.map((stage) => {
+        const job = jobs.find((item) => item.id === stage.job_ids.at(-1));
+        return { ...stage, job, job_id: stage.job_ids.at(-1), status: job?.status || stage.manual_status || "pending" };
+      });
+      const completed = stages.filter((stage) => stage.status === "completed").length;
+      const active = stages.find((stage) => ["running", "queued", "stopping"].includes(stage.status));
+      return { ...plan, kind: "run", stages, completed_stages: completed, total_stages: stages.length,
+        status: plan.control === "stopped" ? active ? "stopping" : "stopped" : completed === stages.length ? "completed" : active?.status || "queued",
+        phase: active?.label || "Waiting for the next stage" };
+    };
+    if (path.endsWith("/runs")) {
+      if (method === "POST") {
+        const body = route.request().postDataJSON();
+        const plan = { ...body, id: body.id || `cycle-${plans.length + 1}`, control: "running", created_at: "2026-10-15 10:00:00" };
+        plans.push(plan); await reply({ run: project(plan) });
+      } else {
+        const members = new Set(plans.flatMap((plan) => plan.stages.filter((stage) => !stage.reused).flatMap((stage) => stage.job_ids)));
+        await reply({ runs: [...plans.map(project), ...jobs.filter((job) => !members.has(job.id)).map((job) => ({ ...job, kind: "job" }))] });
+      }
+      return true;
+    }
+    const [id, action, key] = path.split("/training/runs/")[1].split("/");
+    const plan = plans.find((item) => item.id === id);
+    if (method === "PATCH") {
+      const stage = plan.stages.find((item) => item.key === key);
+      const body = route.request().postDataJSON();
+      if (body.job_id) stage.job_ids.push(body.job_id);
+      if (body.status) stage.manual_status = body.status;
+    }
+    if (action === "stop" || action === "resume") {
+      plan.control = action === "stop" ? "stopped" : "running";
+      for (const stage of plan.stages) {
+        if (stage.reused) continue;
+        const job = jobs.find((item) => item.id === stage.job_ids.at(-1));
+        if (job && ["running", "queued", "stopping", "stopped", "failed"].includes(job.status)) job.status = action === "stop" ? "stopping" : "queued";
+      }
+    }
+    await reply({ run: project(plan) }); return true;
+  };
+}
+
 test.use({ locale: "en-US", timezoneId: "Europe/Bratislava" });
 
 test("speech setup selects two GPUs, controls a run, and remains usable at each viewport", async ({ page }, testInfo) => {
@@ -20,9 +68,11 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
       { name: "fleurs", sampling_weight: .05, dataset_artifact: { version: "fleurs-fixture-v2" } }] }, latest_heartbeat: { ts: Math.floor(Date.now() / 1000) } };
   const measured = [1, 2, 3, 4].map((step) => ({ sequence: step, payload: {
     step, loss: 7 / step, eval_librispeech_wer: .08, eval_voxpopuli_wer: .18, eval_fleurs_wer: .20, gpu_budget_used_hours: .75, elapsed_seconds: step * 10, progress_percent: 0.0001 } }));
+  const runFixture = trainingRunFixture();
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
+    if (await runFixture(route, [job])) return;
     const json = (data) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(data) });
     if (path.endsWith("/stream")) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
     if (path.endsWith("/auth/state")) return json({ authenticated: true, setup_required: false, user: { username: "operator", role: "admin" } });
@@ -32,12 +82,12 @@ test("speech setup selects two GPUs, controls a run, and remains usable at each 
     if (path.endsWith("/model-library")) return json({ items: [], roots: [], nodes: [node] });
     if (path.endsWith("/training/presets")) return json({ presets: [] });
     if (path.endsWith("/training/jobs")) {
-      if (route.request().method() === "POST") { requests.push(route.request().postDataJSON()); return json({ job }); }
+      if (route.request().method() === "POST") { const body = route.request().postDataJSON(); requests.push(body); job.id = body.id; return json({ job }); }
       return json({ jobs: [job] });
     }
-    if (path.endsWith("/training/jobs/ctc-test")) return json({ job });
-    if (path.endsWith("/training/jobs/ctc-test/metrics")) return json({ events: measured.filter((item) => item.sequence > Number(url.searchParams.get("after") || 0)) });
-    if (path.endsWith("/training/jobs/ctc-test/stop")) { job.status = "stopping"; return json({ job }); }
+    if (path.endsWith(`/training/jobs/${job.id}`)) return json({ job });
+    if (path.endsWith(`/training/jobs/${job.id}/metrics`)) return json({ events: measured.filter((item) => item.sequence > Number(url.searchParams.get("after") || 0)) });
+    if (path.endsWith(`/training/jobs/${job.id}/stop`)) { job.status = "stopping"; return json({ job }); }
     if (path.endsWith("/training/preflight")) return json({ preflight: { ok: true, checks: [{ severity: "info", message: "UI fixture: node inputs are checked before launch." }] } });
     if (path.endsWith("/training/datasets/inspect")) return json({ inspection: { ok: true, dataset_summary: { total_rows: 2500, format: "speech_jsonl" } } });
     return json({ items: [], nodes: [], groups: [], skills: [], events: [] });
@@ -108,8 +158,10 @@ test("a verified storage version is selected before speech training", async ({ p
     { node_name: "storage-fixture", storage_root: "/storage", session_state: "connected" }];
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  const runFixture = trainingRunFixture();
   await page.route("**/api/v1/**", async (route) => {
     const name = new URL(route.request().url()).pathname;
+    if (await runFixture(route, [prepared])) return;
     const json = (data) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(data) });
     if (name.endsWith("/stream")) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
     if (name.endsWith("/auth/state")) return json({ authenticated: true, setup_required: false, user: { username: "operator", role: "admin" } });
@@ -169,8 +221,10 @@ test("a mixture uses source weights and a verified dictionary before preparation
   const captured = [];
   let queued;
   const nodes = [{ node_name: "storage-fixture", storage_root: "/storage", session_state: "connected" }];
+  const runFixture = trainingRunFixture();
   await page.route("**/api/v1/**", async (route) => {
     const name = new URL(route.request().url()).pathname;
+    if (await runFixture(route, [...sources, ...(queued ? [queued] : [])])) return;
     const json = (value) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(value) });
     if (name.endsWith("/stream")) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
     if (name.endsWith("/auth/state")) return json({ authenticated: true, setup_required: false, user: { username: "operator", role: "admin" } });
@@ -179,14 +233,14 @@ test("a mixture uses source weights and a verified dictionary before preparation
     if (name.endsWith("/training/jobs")) {
       if (route.request().method() === "POST") {
         const payload = route.request().postDataJSON(); captured.push(payload);
-        queued = { ...payload, id: "mixture-fixture", status: "queued", phase: "queued" };
+        queued = { ...payload, status: "queued", phase: "queued" };
         return json({ job: queued });
       }
       return json({ jobs: [...sources, ...(queued ? [queued] : [])] });
     }
     const source = sources.find((item) => name.endsWith(`/training/jobs/${item.id}`));
     if (source) return json({ job: source });
-    if (name.endsWith("/training/jobs/mixture-fixture")) return json({ job: queued });
+    if (name.endsWith(`/training/jobs/${queued?.id}`)) return json({ job: queued });
     return json({ items: [], nodes: [], presets: [], observations: [], events: [] });
   });
   await page.addInitScript(axe.source);
@@ -233,9 +287,11 @@ test("run status checkboxes and name search combine while progress updates in th
   const events = [{ sequence: 1, payload: { ts: now, phase: "downloading", file: "en/train-00001.parquet" } }];
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  const runFixture = trainingRunFixture();
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
     const name = url.pathname;
+    if (await runFixture(route, jobs)) return;
     const json = (value) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(value) });
     if (name.endsWith("/stream")) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
     if (name.endsWith("/auth/state")) return json({ authenticated: true, setup_required: false, user: { username: "operator", role: "admin" } });
@@ -291,4 +347,62 @@ test("run status checkboxes and name search combine while progress updates in th
   expect(findings).toEqual([]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
   expect(errors).toEqual([]);
+});
+
+test("one cycle retains prepared data, stage attempts and pending device checks", async ({ page }, testInfo) => {
+  const jobs = [
+    { id: "data-stage", output_name: "Prepared speech", method: "dataset_prepare", status: "completed", phase: "completed", training_config: {}, result: { inspection: { valid: true } } },
+    { id: "features-failed", output_name: "Feature attempt 1", method: "ctc_cache", status: "failed", phase: "failed", training_config: {}, error_message: "Download interrupted" },
+    { id: "features-stage", output_name: "Feature attempt 2", method: "ctc_cache", status: "running", phase: "caching", training_config: {} }
+  ];
+  const plans = [{ id: "speech-cycle", output_name: "Mixed speech cycle · UI fixture", control: "running", created_at: "2026-10-15 08:00:00", stages: [
+    { key: "dataset", label: "Prepare speech data", job_ids: ["data-stage"] },
+    { key: "features", label: "Calculate audio features", job_ids: ["features-failed", "features-stage"] },
+    { key: "reader", label: "Train reader", job_ids: ["future-reader"] },
+    { key: "device", label: "Validate on gpu01", manual: true, job_ids: [] }
+  ] }];
+  const runFixture = trainingRunFixture(plans);
+  await page.route("**/api/v1/**", async (route) => {
+    const url = new URL(route.request().url()); const path = url.pathname;
+    const json = (data) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(data) });
+    if (await runFixture(route, jobs)) return;
+    if (path.endsWith("/stream")) return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
+    if (path.endsWith("/auth/state")) return json({ authenticated: true, setup_required: false, user: { username: "operator", role: "admin" } });
+    if (path.endsWith("/training/jobs")) return json({ jobs });
+    const job = jobs.find((item) => path.endsWith(`/jobs/${item.id}`));
+    if (job) return json({ job });
+    if (path.endsWith("/features-stage/metrics")) return json({ events: Number(url.searchParams.get("after")) ? [] : [
+      { sequence: 20, payload: { ts: 1792064880, cached_recordings: 128, cached_audio_hours: .37, elapsed_seconds: 226.169 } }] });
+    return json({ items: [], nodes: [], groups: [], presets: [], observations: [], events: [] });
+  });
+  await page.addInitScript(axe.source);
+  await page.goto("/?page=models");
+  await page.getByRole("tab", { name: /^Training/ }).click();
+  await expect(page.locator(".training-run-list article")).toHaveCount(1);
+  await page.getByRole("button", { name: /Mixed speech cycle/ }).click();
+  const cycle = page.getByRole("region", { name: "Training cycle", exact: true });
+  await expect(cycle.getByRole("progressbar", { name: "Completed stages" })).toHaveAttribute("value", "1");
+  await expect(page.getByRole("combobox", { name: "Execution attempt" })).toHaveValue("features-stage");
+  await expect(page.getByRole("region", { name: "Run activity" })).toContainText("128");
+  await page.getByRole("combobox", { name: "Execution attempt" }).selectOption("features-failed");
+  await expect(cycle.getByRole("alert")).toHaveText("Download interrupted");
+  await page.getByRole("combobox", { name: "Execution attempt" }).selectOption("features-stage");
+  const gallery = process.env.NAIM_TRAINING_GALLERY;
+  const shot = async (name) => { if (gallery) await page.screenshot({ path: join(gallery, `${testInfo.project.name}-cycle-${name}.png`), fullPage: true }); };
+  await shot("running");
+  await cycle.getByRole("button", { name: "Stop and save" }).click();
+  jobs[2].status = "stopped";
+  await expect(cycle.getByRole("button", { name: "Resume", exact: true })).toBeEnabled({ timeout: 10000 });
+  await shot("stopped");
+  await cycle.getByRole("button", { name: "Resume", exact: true }).click();
+  expect(jobs[0].status).toBe("completed");
+  jobs[2].status = "completed";
+  await expect(cycle.getByRole("progressbar", { name: "Completed stages" })).toHaveAttribute("value", "2", { timeout: 10000 });
+  await cycle.getByRole("button", { name: /Train reader/ }).click();
+  await expect(cycle).toContainText("This stage has not started.");
+  await cycle.getByRole("button", { name: /Validate on gpu01/ }).click();
+  await expect(cycle).toContainText("Checks run on the target device.");
+  await shot("pending-validation");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+  expect(await page.evaluate(async () => (await axe.run(document.querySelector(".training-workspace"), { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] } })).violations.filter((item) => ["serious", "critical"].includes(item.impact)))).toEqual([]);
 });

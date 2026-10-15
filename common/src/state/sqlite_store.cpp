@@ -1546,15 +1546,18 @@ ControllerStore::LoadModelLibraryDownloadJobs(
       .LoadModelLibraryDownloadJobs(status);
 }
 
-void ControllerStore::UpsertModelTrainingRun(const ModelTrainingRunRecord& run) {
+void ControllerStore::UpsertModelTrainingRun(
+    const ModelTrainingRunRecord &run) {
   ModelTrainingRepository(AsSqlite(db_)).UpsertModelTrainingRun(run);
 }
 
-std::optional<ModelTrainingRunRecord> ControllerStore::LoadModelTrainingRun(const std::string& id) const {
+std::optional<ModelTrainingRunRecord>
+ControllerStore::LoadModelTrainingRun(const std::string &id) const {
   return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingRun(id);
 }
 
-std::vector<ModelTrainingRunRecord> ControllerStore::LoadModelTrainingRuns() const {
+std::vector<ModelTrainingRunRecord>
+ControllerStore::LoadModelTrainingRuns() const {
   return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingRuns();
 }
 

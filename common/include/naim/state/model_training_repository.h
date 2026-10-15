@@ -14,8 +14,9 @@ class ModelTrainingRepository final {
  public:
   explicit ModelTrainingRepository(sqlite3* db);
 
-  void UpsertModelTrainingRun(const ModelTrainingRunRecord& run);
-  std::optional<ModelTrainingRunRecord> LoadModelTrainingRun(const std::string& id) const;
+  void UpsertModelTrainingRun(const ModelTrainingRunRecord &run);
+  std::optional<ModelTrainingRunRecord>
+  LoadModelTrainingRun(const std::string &id) const;
   std::vector<ModelTrainingRunRecord> LoadModelTrainingRuns() const;
   void UpsertModelTrainingJob(const ModelTrainingJobRecord& job);
   std::optional<ModelTrainingJobRecord> LoadModelTrainingJob(

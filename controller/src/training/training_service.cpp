@@ -23,20 +23,24 @@ namespace naim::controller {
 namespace {
 
 // Serialize run controls with job submission in this controller process.
-// Workers update their job rows independently; the run control latch is durable.
+// Workers update their job rows independently; the run control latch is
+// durable.
 std::recursive_mutex training_run_mutex;
 
-bool ActiveTrainingStatus(const std::string& status) {
+bool ActiveTrainingStatus(const std::string &status) {
   return status == "queued" || status == "running" || status == "stopping";
 }
 
-std::optional<ModelTrainingRunRecord> OwningRun(ControllerStore& store, const std::string& job_id) {
-  for (const auto& run : store.LoadModelTrainingRuns()) {
+std::optional<ModelTrainingRunRecord> OwningRun(ControllerStore &store,
+                                                const std::string &job_id) {
+  for (const auto &run : store.LoadModelTrainingRuns()) {
     const auto payload = json::parse(run.payload_json);
-    for (const auto& stage : payload.at("stages")) {
-      if (stage.value("reused", false)) continue;
-      for (const auto& id : stage.at("job_ids")) {
-        if (id == job_id) return run;
+    for (const auto &stage : payload.at("stages")) {
+      if (stage.value("reused", false))
+        continue;
+      for (const auto &id : stage.at("job_ids")) {
+        if (id == job_id)
+          return run;
       }
     }
   }
@@ -1036,13 +1040,14 @@ json PrepareDataset(
 TrainingService::TrainingService(const ControllerRequestSupport& request_support)
     : request_support_(request_support) {}
 
-json TrainingService::BuildRunPayload(ControllerStore& store, const ModelTrainingRunRecord& record) const {
+json TrainingService::BuildRunPayload(
+    ControllerStore &store, const ModelTrainingRunRecord &record) const {
   auto run = json::parse(record.payload_json);
   run["kind"] = "run";
   std::size_t complete = 0;
   bool active = false, failed = false, interrupted = false;
   std::string phase = "Waiting for the next stage";
-  for (auto& stage : run["stages"]) {
+  for (auto &stage : run["stages"]) {
     std::string status = stage.value("manual_status", "pending");
     if (!stage.at("job_ids").empty()) {
       const auto id = stage.at("job_ids").back().get<std::string>();
@@ -1052,12 +1057,17 @@ json TrainingService::BuildRunPayload(ControllerStore& store, const ModelTrainin
         ReconcileTrainingJob(store, *job);
         stage["job"] = BuildJobPayload(*job);
         status = job->status;
-        if (stage.value("confirmed", false) && (status == "completed" || status == "stopped")) status = "completed";
-        else if (stage.value("confirmation_required", false) && (status == "completed" || status == "stopped")) status = "awaiting_review";
+        if (stage.value("confirmed", false) &&
+            (status == "completed" || status == "stopped"))
+          status = "completed";
+        else if (stage.value("confirmation_required", false) &&
+                 (status == "completed" || status == "stopped"))
+          status = "awaiting_review";
       }
     }
     stage["status"] = status;
-    if (status == "completed" || status == "skipped") ++complete;
+    if (status == "completed" || status == "skipped")
+      ++complete;
     if (ActiveTrainingStatus(status)) {
       active = true;
       phase = stage.at("label").get<std::string>();
@@ -1067,95 +1077,144 @@ json TrainingService::BuildRunPayload(ControllerStore& store, const ModelTrainin
   }
   const auto total = run["stages"].size();
   const bool stopped = run.value("control", "running") == "stopped";
-  run["status"] = stopped ? (active ? "stopping" : run.value("error_message", std::string{}).empty() ? "stopped" : "failed") :
-                  (failed || !run.value("error_message", std::string{}).empty()) ? "failed" : complete == total ? "completed" :
-                  active ? "running" : interrupted ? "stopped" : "queued";
+  run["status"] =
+      stopped ? (active ? "stopping"
+                 : run.value("error_message", std::string{}).empty() ? "stopped"
+                                                                     : "failed")
+      : (failed || !run.value("error_message", std::string{}).empty())
+          ? "failed"
+      : complete == total ? "completed"
+      : active            ? "running"
+      : interrupted       ? "stopped"
+                          : "queued";
   run["phase"] = run["status"] == "completed" ? "All stages completed" : phase;
+  run["has_active_stages"] = active;
   run["completed_stages"] = complete;
   run["total_stages"] = total;
   return run;
 }
 
-std::optional<HttpResponse> TrainingService::HandleRuns(
-    const std::string& db_path, const HttpRequest& request) const {
+std::optional<HttpResponse>
+TrainingService::HandleRuns(const std::string &db_path,
+                            const HttpRequest &request) const {
   constexpr std::string_view root = "/api/v1/training/runs";
-  if (request.path != root && !request.path.starts_with(std::string(root) + "/")) return std::nullopt;
+  if (request.path != root &&
+      !request.path.starts_with(std::string(root) + "/"))
+    return std::nullopt;
   try {
     ControllerStore store(db_path);
     store.Initialize();
     const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
-    const auto valid_id = [](const std::string& id) {
-      return !id.empty() && id.size() <= 128 && std::all_of(id.begin(), id.end(), [](unsigned char c) {
-        return std::isalnum(c) || c == '-' || c == '_';
-      });
+    const auto valid_id = [](const std::string &id) {
+      return !id.empty() && id.size() <= 128 &&
+             std::all_of(id.begin(), id.end(), [](unsigned char c) {
+               return std::isalnum(c) || c == '-' || c == '_';
+             });
     };
     if (request.path == root) {
       if (request.method == "GET") {
         json runs = json::array();
         std::set<std::string> members;
-        for (const auto& record : store.LoadModelTrainingRuns()) {
+        for (const auto &record : store.LoadModelTrainingRuns()) {
           auto run = BuildRunPayload(store, record);
-          for (const auto& stage : run["stages"]) {
-            if (!stage.value("reused", false)) for (const auto& id : stage["job_ids"]) members.insert(id.get<std::string>());
+          for (const auto &stage : run["stages"]) {
+            if (!stage.value("reused", false))
+              for (const auto &id : stage["job_ids"])
+                members.insert(id.get<std::string>());
           }
-          if (!run.value("hidden", false)) runs.push_back(std::move(run));
+          if (!run.value("hidden", false))
+            runs.push_back(std::move(run));
         }
         // Existing independent jobs are one-stage history entries. The jobs API
         // remains the artifact/source catalogue and execution interface.
         for (auto job : store.LoadModelTrainingJobs()) {
-          if (job.hidden || members.contains(job.id)) continue;
+          if (job.hidden || members.contains(job.id))
+            continue;
           ReconcileTrainingJob(store, job);
           auto item = BuildJobPayload(job);
           item["kind"] = "job";
           runs.push_back(std::move(item));
         }
-        std::sort(runs.begin(), runs.end(), [](const json& a, const json& b) {
-          return a.at("created_at").get<std::string>() > b.at("created_at").get<std::string>();
+        std::sort(runs.begin(), runs.end(), [](const json &a, const json &b) {
+          return a.at("created_at").get<std::string>() >
+                 b.at("created_at").get<std::string>();
         });
         return BuildJson(200, json{{"runs", runs}});
       }
-      if (request.method != "POST") return BuildJson(405, json{{"message", "method not allowed"}});
+      if (request.method != "POST")
+        return BuildJson(405, json{{"message", "method not allowed"}});
       const auto body = request_support_.ParseJsonRequestBody(request);
       auto id = ReadString(body, "id");
-      if (id.empty()) id = GenerateTrainingJobId();
-      if (!valid_id(id) || ReadString(body, "output_name").empty() || !body.contains("stages") ||
-          !body.at("stages").is_array() || body.at("stages").empty() || body.at("stages").size() > 100)
-        return BuildJson(422, json{{"message", "provide a valid run ID, name and 1 to 100 stages"}});
+      if (id.empty())
+        id = GenerateTrainingJobId();
+      if (!valid_id(id) || ReadString(body, "output_name").empty() ||
+          !body.contains("stages") || !body.at("stages").is_array() ||
+          body.at("stages").empty() || body.at("stages").size() > 100)
+        return BuildJson(
+            422, json{{"message",
+                       "provide a valid run ID, name and 1 to 100 stages"}});
       if (store.LoadModelTrainingRun(id) || store.LoadModelTrainingJob(id))
         return BuildJson(409, json{{"message", "run ID already exists"}});
       json stages = json::array();
       std::string started_at = now;
       std::set<std::string> keys, jobs;
-      for (const auto& source : body.at("stages")) {
-        const auto key = ReadString(source, "key"), label = ReadString(source, "label");
+      for (const auto &source : body.at("stages")) {
+        const auto key = ReadString(source, "key"),
+                   label = ReadString(source, "label");
         if (!valid_id(key) || label.empty() || !keys.insert(key).second)
-          return BuildJson(422, json{{"message", "stage keys must be distinct and labels must not be empty"}});
+          return BuildJson(422,
+                           json{{"message", "stage keys must be distinct and "
+                                            "labels must not be empty"}});
         const bool reused = source.value("reused", false);
         auto ids = source.value("job_ids", json::array());
-        if (!ids.is_array() || ids.size() > 100) return BuildJson(422, json{{"message", "invalid stage job list"}});
-        for (const auto& item : ids) {
-          if (!item.is_string() || !valid_id(item.get<std::string>()) || !jobs.insert(item.get<std::string>()).second)
-            return BuildJson(422, json{{"message", "stage job IDs must be valid and distinct"}});
+        if (!ids.is_array() || ids.size() > 100)
+          return BuildJson(422, json{{"message", "invalid stage job list"}});
+        for (const auto &item : ids) {
+          if (!item.is_string() || !valid_id(item.get<std::string>()) ||
+              !jobs.insert(item.get<std::string>()).second)
+            return BuildJson(
+                422,
+                json{{"message", "stage job IDs must be valid and distinct"}});
           if (!reused && OwningRun(store, item.get<std::string>()))
-            return BuildJson(409, json{{"message", "a job can belong to only one run"}});
+            return BuildJson(
+                409, json{{"message", "a job can belong to only one run"}});
           if (!reused) {
-            const auto job = store.LoadModelTrainingJob(item.get<std::string>());
-            if (job && !job->created_at.empty()) started_at = std::min(started_at, job->created_at);
+            const auto job =
+                store.LoadModelTrainingJob(item.get<std::string>());
+            if (job && !job->created_at.empty())
+              started_at = std::min(started_at, job->created_at);
           }
           if (reused) {
             auto job = store.LoadModelTrainingJob(item.get<std::string>());
-            if (job) ReconcileTrainingJob(store, *job);
+            if (job)
+              ReconcileTrainingJob(store, *job);
             if (!job || job->status != "completed")
-              return BuildJson(409, json{{"message", "only completed jobs can be reused"}});
+              return BuildJson(
+                  409, json{{"message", "only completed jobs can be reused"}});
           }
         }
-        if (reused && ids.empty()) return BuildJson(422, json{{"message", "a reused stage requires a completed job"}});
-        stages.push_back(json{{"key", key}, {"label", label}, {"job_ids", ids}, {"reused", reused},
-            {"manual", source.value("manual", false)}, {"manual_status", "pending"},
-            {"confirmation_required", source.value("confirmation_required", false)}, {"confirmed", false}});
+        if (reused && ids.empty())
+          return BuildJson(
+              422,
+              json{{"message", "a reused stage requires a completed job"}});
+        stages.push_back(json{{"key", key},
+                              {"label", label},
+                              {"job_ids", ids},
+                              {"reused", reused},
+                              {"manual", source.value("manual", false)},
+                              {"manual_status", "pending"},
+                              {"confirmation_required",
+                               source.value("confirmation_required", false)},
+                              {"confirmed", false}});
       }
-      json run{{"id", id}, {"output_name", ReadString(body, "output_name")}, {"control", "running"},
-               {"stages", stages}, {"created_at", started_at}, {"registered_at", now}, {"updated_at", now}, {"hidden", false}};
+      json run{{"id", id},
+               {"output_name", ReadString(body, "output_name")},
+               {"control", "running"},
+               {"stages", stages},
+               {"created_at", started_at},
+               {"registered_at", now},
+               {"updated_at", now},
+               {"hidden", false}};
       ModelTrainingRunRecord record{id, run.dump()};
       store.UpsertModelTrainingRun(record);
       return BuildJson(201, json{{"run", BuildRunPayload(store, record)}});
@@ -1163,30 +1222,50 @@ std::optional<HttpResponse> TrainingService::HandleRuns(
     const auto suffix = request.path.substr(root.size() + 1);
     const auto slash = suffix.find('/');
     const auto id = suffix.substr(0, slash);
-    const auto action = slash == std::string::npos ? "" : suffix.substr(slash + 1);
+    const auto action =
+        slash == std::string::npos ? "" : suffix.substr(slash + 1);
     auto record = store.LoadModelTrainingRun(id);
-    if (!record) return BuildJson(404, json{{"message", "training run not found"}});
-    if (action.empty() && request.method == "GET") return BuildJson(200, json{{"run", BuildRunPayload(store, *record)}});
+    if (!record)
+      return BuildJson(404, json{{"message", "training run not found"}});
+    if (action.empty() && request.method == "GET")
+      return BuildJson(200, json{{"run", BuildRunPayload(store, *record)}});
     auto run = json::parse(record->payload_json);
     auto current = BuildRunPayload(store, *record);
     if (action.starts_with("stages/") && request.method == "PATCH") {
       const auto key = action.substr(7);
       const auto body = request_support_.ParseJsonRequestBody(request);
-      auto it = std::find_if(run["stages"].begin(), run["stages"].end(), [&](const json& stage) { return stage.at("key") == key; });
-      if (it == run["stages"].end()) return BuildJson(404, json{{"message", "stage not found"}});
-      auto& stage = *it;
+      auto it = std::find_if(
+          run["stages"].begin(), run["stages"].end(),
+          [&](const json &stage) { return stage.at("key") == key; });
+      if (it == run["stages"].end())
+        return BuildJson(404, json{{"message", "stage not found"}});
+      auto &stage = *it;
       if (body.contains("job_id")) {
         const auto job_id = ReadString(body, "job_id");
-        if (!valid_id(job_id) || stage.value("reused", false)) return BuildJson(422, json{{"message", "invalid stage job ID"}});
-        if (std::find(stage["job_ids"].begin(), stage["job_ids"].end(), job_id) == stage["job_ids"].end()) {
+        if (!valid_id(job_id) || stage.value("reused", false))
+          return BuildJson(422, json{{"message", "invalid stage job ID"}});
+        if (std::find(stage["job_ids"].begin(), stage["job_ids"].end(),
+                      job_id) == stage["job_ids"].end()) {
           if (stage["job_ids"].size() >= 100 || OwningRun(store, job_id))
-            return BuildJson(409, json{{"message", "job is already assigned or the attempt limit was reached"}});
+            return BuildJson(409,
+                             json{{"message", "job is already assigned or the "
+                                              "attempt limit was reached"}});
           if (!stage["job_ids"].empty()) {
-            auto previous = store.LoadModelTrainingJob(stage["job_ids"].back().get<std::string>());
-            if (!previous) return BuildJson(409, json{{"message", "submit the planned attempt before adding another"}});
+            auto previous = store.LoadModelTrainingJob(
+                stage["job_ids"].back().get<std::string>());
+            if (!previous)
+              return BuildJson(
+                  409,
+                  json{{"message",
+                        "submit the planned attempt before adding another"}});
             ReconcileTrainingJob(store, *previous);
-            if (ActiveTrainingStatus(previous->status) || previous->status == "completed")
-              return BuildJson(409, json{{"message", "only failed or stopped stages can get a new attempt"}});
+            if (ActiveTrainingStatus(previous->status) ||
+                previous->status == "completed")
+              return BuildJson(
+                  409,
+                  json{
+                      {"message",
+                       "only failed or stopped stages can get a new attempt"}});
           }
           stage["job_ids"].push_back(job_id);
           stage["confirmed"] = false;
@@ -1195,62 +1274,99 @@ std::optional<HttpResponse> TrainingService::HandleRuns(
       if (body.contains("status")) {
         const auto status = ReadString(body, "status");
         if (stage.value("manual", false) && stage["job_ids"].empty()) {
-          if (status != "pending" && status != "running" && status != "completed" && status != "failed" && status != "skipped")
-            return BuildJson(422, json{{"message", "invalid manual stage status"}});
-          if (status == "running" && run.value("control", "running") != "running")
-            return BuildJson(409, json{{"message", "resume the run before starting a stage"}});
+          if (status != "pending" && status != "running" &&
+              status != "completed" && status != "failed" &&
+              status != "skipped")
+            return BuildJson(422,
+                             json{{"message", "invalid manual stage status"}});
+          if (status == "running" &&
+              run.value("control", "running") != "running")
+            return BuildJson(
+                409,
+                json{{"message", "resume the run before starting a stage"}});
           stage["manual_status"] = status;
-          if (body.contains("result")) stage["result"] = body.at("result");
+          if (body.contains("result"))
+            stage["result"] = body.at("result");
         } else {
-          if (status != "completed" || stage["job_ids"].empty()) return BuildJson(422, json{{"message", "job stages can only confirm a finished job"}});
-          auto job = store.LoadModelTrainingJob(stage["job_ids"].back().get<std::string>());
-          if (job) ReconcileTrainingJob(store, *job);
+          if (status != "completed" || stage["job_ids"].empty())
+            return BuildJson(
+                422, json{{"message",
+                           "job stages can only confirm a finished job"}});
+          auto job = store.LoadModelTrainingJob(
+              stage["job_ids"].back().get<std::string>());
+          if (job)
+            ReconcileTrainingJob(store, *job);
           if (!job || (job->status != "completed" && job->status != "stopped"))
-            return BuildJson(409, json{{"message", "stage is still active or failed"}});
+            return BuildJson(
+                409, json{{"message", "stage is still active or failed"}});
           stage["confirmed"] = true;
         }
       }
-    } else if (request.method == "POST" && (action == "stop" || action == "resume" || action == "hide" || action == "fail")) {
+    } else if (request.method == "POST" &&
+               (action == "stop" || action == "resume" || action == "hide" ||
+                action == "fail")) {
       const auto status = current.at("status").get<std::string>();
       if (action == "hide") {
-        if (ActiveTrainingStatus(status)) return BuildJson(409, json{{"message", "stop the run before hiding it"}});
+        if (ActiveTrainingStatus(status) ||
+            current.value("has_active_stages", false))
+          return BuildJson(409,
+                           json{{"message", "stop the run before hiding it"}});
         run["hidden"] = true;
       } else {
         if (action == "resume" && status != "stopped" && status != "failed")
-          return BuildJson(409, json{{"message", "only stopped or failed runs can resume"}});
-        if (action == "stop" && !ActiveTrainingStatus(status) && status != "stopped")
+          return BuildJson(
+              409, json{{"message", "only stopped or failed runs can resume"}});
+        if (action == "stop" && !ActiveTrainingStatus(status) &&
+            !current.value("has_active_stages", false) && status != "stopped")
           return BuildJson(409, json{{"message", "run is not active"}});
         run["control"] = action == "resume" ? "running" : "stopped";
-        run["error_message"] = action == "fail" ? ReadString(request_support_.ParseJsonRequestBody(request), "message") : "";
+        run["error_message"] =
+            action == "fail"
+                ? ReadString(request_support_.ParseJsonRequestBody(request),
+                             "message")
+                : "";
         if (action == "fail" && run["error_message"].get<std::string>().empty())
-          return BuildJson(422, json{{"message", "provide the stage failure reason"}});
+          return BuildJson(
+              422, json{{"message", "provide the stage failure reason"}});
         // Save the latch first. A retry also repairs a partial control request.
         run["updated_at"] = now;
         store.UpsertModelTrainingRun({id, run.dump()});
-        for (auto& stage : run["stages"]) {
+        for (auto &stage : run["stages"]) {
           if (stage.value("manual", false) && stage["job_ids"].empty()) {
-            if (action != "resume" && stage.value("manual_status", "pending") == "running") stage["manual_status"] = "stopped";
-            else if (action == "resume" && stage.value("manual_status", "pending") == "stopped") stage["manual_status"] = "pending";
+            if (action != "resume" &&
+                stage.value("manual_status", "pending") == "running")
+              stage["manual_status"] = "stopped";
+            else if (action == "resume" &&
+                     stage.value("manual_status", "pending") == "stopped")
+              stage["manual_status"] = "pending";
           }
         }
-        for (const auto& stage : current["stages"]) {
-          if (stage.value("reused", false) || !stage.contains("job") || stage.at("status") == "completed") continue;
+        for (const auto &stage : current["stages"]) {
+          if (stage.value("reused", false) || !stage.contains("job") ||
+              stage.at("status") == "completed")
+            continue;
           const auto child = stage.at("job");
           const auto state = child.at("status").get<std::string>();
-          if (((action == "stop" || action == "fail") && ActiveTrainingStatus(state)) ||
-              (action == "resume" && (state == "stopped" || state == "failed"))) {
-            const auto response = UpdateJobStatus(db_path, child.at("id").get<std::string>(),
-                action == "resume" ? "queued" : "stopping", action == "resume" ? "queued" : "stopping");
-            if (response.status_code != 200) return response;
+          if (((action == "stop" || action == "fail") &&
+               ActiveTrainingStatus(state)) ||
+              (action == "resume" &&
+               (state == "stopped" || state == "failed"))) {
+            const auto response =
+                UpdateJobStatus(db_path, child.at("id").get<std::string>(),
+                                action == "resume" ? "queued" : "stopping",
+                                action == "resume" ? "queued" : "stopping");
+            if (response.status_code != 200)
+              return response;
           }
         }
       }
-    } else return BuildJson(405, json{{"message", "method not allowed"}});
+    } else
+      return BuildJson(405, json{{"message", "method not allowed"}});
     run["updated_at"] = now;
     record->payload_json = run.dump();
     store.UpsertModelTrainingRun(*record);
     return BuildJson(200, json{{"run", BuildRunPayload(store, *record)}});
-  } catch (const std::exception& error) {
+  } catch (const std::exception &error) {
     return BuildJson(400, json{{"message", error.what()}});
   }
 }
@@ -1260,7 +1376,8 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
     const std::string& artifacts_root,
     const HttpRequest& request) const {
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
-  if (auto response = HandleRuns(db_path, request)) return response;
+  if (auto response = HandleRuns(db_path, request))
+    return response;
   if (request.path == "/api/v1/training/presets") {
     if (request.method == "GET") {
       return ListPresets();
@@ -1558,10 +1675,14 @@ HttpResponse TrainingService::CreateJob(
     duplicate_store.Initialize();
     if (const auto run = OwningRun(duplicate_store, job.id)) {
       const auto parent = json::parse(run->payload_json);
-      if (parent.value("control", "running") != "running" || parent.value("hidden", false))
-        return BuildJson(409, json{{"message", "resume the training run before submitting a stage"}});
+      if (parent.value("control", "running") != "running" ||
+          parent.value("hidden", false))
+        return BuildJson(
+            409, json{{"message",
+                       "resume the training run before submitting a stage"}});
     }
-    if (duplicate_store.LoadModelTrainingJob(job.id).has_value() || duplicate_store.LoadModelTrainingRun(job.id).has_value())
+    if (duplicate_store.LoadModelTrainingJob(job.id).has_value() ||
+        duplicate_store.LoadModelTrainingRun(job.id).has_value())
       return BuildJson(409, json{{"message", "training id already exists"}});
     if (!job.node_name.empty() && ReadString(body, "output_root").empty()) {
       return BuildJson(
@@ -1671,8 +1792,12 @@ HttpResponse TrainingService::UpdateJobStatus(
   ReconcileTrainingJob(store, *job);
   if (status == "queued") {
     if (const auto run = OwningRun(store, job_id)) {
-      if (json::parse(run->payload_json).value("control", "running") != "running")
-        return BuildJson(409, json{{"message", "resume the training run before resuming a stage"}});
+      const auto parent = json::parse(run->payload_json);
+      if (parent.value("control", "running") != "running" ||
+          parent.value("hidden", false))
+        return BuildJson(
+            409, json{{"message",
+                       "resume the training run before resuming a stage"}});
     }
     if (job->status != "stopped" && job->status != "failed") {
     return BuildJson(
@@ -1740,7 +1865,10 @@ HttpResponse TrainingService::HideJob(
   ControllerStore store(db_path);
   store.Initialize();
   if (OwningRun(store, job_id))
-    return BuildJson(409, json{{"message", "this stage belongs to a training run; hide the run instead"}});
+    return BuildJson(
+        409,
+        json{{"message",
+              "this stage belongs to a training run; hide the run instead"}});
   auto job = store.LoadModelTrainingJob(job_id);
   if (!job.has_value()) {
     return BuildJson(404, json{{"status", "not_found"}, {"job_id", job_id}});
@@ -1757,7 +1885,10 @@ HttpResponse TrainingService::DeleteJob(
   ControllerStore store(db_path);
   store.Initialize();
   if (OwningRun(store, job_id))
-    return BuildJson(409, json{{"message", "this stage belongs to a training run; hide the run instead"}});
+    return BuildJson(
+        409,
+        json{{"message",
+              "this stage belongs to a training run; hide the run instead"}});
   const auto job = store.LoadModelTrainingJob(job_id);
   if (job.has_value() && !IsTerminalStatus(job->status) &&
       job->status != "stopped") {

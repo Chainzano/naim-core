@@ -37,6 +37,33 @@ class ControlTests(unittest.TestCase):
             self.assertEqual(result["resume"]["step"], 6)
             self.assertEqual(cycle.resumes, 1)
 
+    def test_parent_stop_blocks_wait_until_explicit_resume(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            class FakeCycle(MixtureCycle):
+                def request(self, path, body=None, method=None):
+                    self.calls.append(path)
+                    if path == "runs/cycle":
+                        self.controls += 1
+                        return {"run": {"control": "stopped" if self.controls == 1 else "running"}}
+                    return {"job": {"id": "reader", "status": "completed"}}
+                def metrics(self, identifier):
+                    return {}
+            cycle = FakeCycle({}, {"token": "test-only"}, Path(temporary) / "state.json")
+            cycle.run_id = "cycle"; cycle.calls = []; cycle.controls = 0
+            with patch("time.sleep") as sleep:
+                result = cycle.wait("reader", "reader", allow_stopped=True)
+            self.assertEqual(result["status"], "completed")
+            self.assertEqual(cycle.calls, ["runs/cycle", "runs/cycle", "jobs/reader"])
+            sleep.assert_called_once_with(60)
+
+    def test_run_plan_requires_a_recorded_cache_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config = {"run_prefix": "cycle", "sources": [{"name": "source", "dataset_job_id": "source-job",
+                      "feature_cache_path": "/existing/features"}]}
+            cycle = MixtureCycle(config, {"token": "test-only"}, Path(temporary) / "state.json")
+            with self.assertRaisesRegex(ValueError, "NAIM job ID"):
+                cycle.ensure_run()
+
 
 if __name__ == "__main__":
     unittest.main()

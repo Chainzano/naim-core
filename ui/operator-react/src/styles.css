@@ -2820,3 +2820,19 @@ a:any-link:focus-visible {
 .training-workspace > [hidden] { display: none; }
 .training-view-nav { display: flex; flex-wrap: wrap; gap: 8px; }
 .training-view-nav .is-current { border-color: var(--yellow); color: var(--yellow); }
+
+.training-cycle { margin-block-start: 20px; min-inline-size: 0; }
+.training-stage-list { list-style: none; display: grid; gap: 10px; padding: 0; margin-block: 20px; }
+.training-stage-list > li { border: 1px solid var(--panel-border); border-radius: 12px; overflow: hidden; min-inline-size: 0; }
+.training-stage-open { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 12px; align-items: center; inline-size: 100%; min-block-size: 64px; padding: 12px 16px; text-align: start; border: 0; color: var(--text); background: var(--bg-1); cursor: pointer; }
+.training-stage-open:hover, .training-stage-open[aria-expanded="true"] { background: var(--bg-2); }
+.training-stage-open:focus-visible { outline: 2px solid var(--blue); outline-offset: -3px; }
+.training-stage-open .list-detail { display: block; margin-block-start: 4px; overflow-wrap: anywhere; }
+.training-stage-number { color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.training-stage-list > li > div:not([hidden]) { padding: 16px; }
+.training-stage-list [hidden] { display: none; }
+.training-stage-list .training-details { margin-block-start: 0; }
+@media (max-width: 600px) {
+  .training-stage-open { grid-template-columns: auto minmax(0, 1fr); }
+  .training-stage-open > .tag { grid-column: 2; justify-self: start; }
+}
