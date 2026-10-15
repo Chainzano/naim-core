@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "notifications/email_http.h"
 #include "auth/auth_http_service.h"
 #include "auth/auth_http_support.h"
 #include "auth/auth_support_service.h"
@@ -848,6 +849,19 @@ void TestPendingAuthFlowCapacityIsBounded() {
   std::cout << "ok: bounded-pending-auth-flows" << '\n';
 }
 
+void TestPersonalEmailSessionAndOriginGuards() {
+  auto temp=MakeTempDir("naim-email-http"); const auto db=temp.path/"controller.sqlite";
+  naim::ControllerStore store(db.string()); store.Initialize();
+  const auto admin=store.CreateBootstrapAdmin("admin",naim::HashPassword("secret"));
+  naim::AuthSessionRecord session;session.token="email-web-token";session.user_id=admin.id;session.session_kind="web";session.expires_at="2099-01-01 00:00:00";store.InsertAuthSession(session);
+  AuthSupportService auth;HttpRequest request;request.path="/api/v1/me/notifications/email";request.method="GET";
+  auto result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code==401,"email requires login");
+  request.headers["cookie"]="naim.sid=email-web-token";request.method="PUT";request.headers["content-type"]="application/json";request.headers["host"]="naim.example";request.headers["origin"]="https://untrusted.example";request.body=R"({"email":"one@example.com","user_id":999})";
+  result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code==403,"email rejects cross-origin writes");
+  request.headers["origin"]="https://naim.example";result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code==200&&json::parse(result->body).value("enabled",false),"first personal email save enables delivery");
+  session.token="email-service-token";session.session_kind="service";store.InsertAuthSession(session);request.headers["cookie"]="naim.sid=email-service-token";request.method="GET";result=naim::controller::HandleEmailRequest(db.string(),auth,request);Expect(result&&result->status_code!=200,"service session cannot manage personal email");
+}
+
 } // namespace
 
 int auth_http_service_tests() {
@@ -857,6 +871,7 @@ int auth_http_service_tests() {
   TestServiceAccountsAreHashedScopedAndRotatable();
   TestInstallationGrantExchangeIsBoundEncryptedAndAudited();
   TestPendingAuthFlowCapacityIsBounded();
+  TestPersonalEmailSessionAndOriginGuards();
   std::cout << "auth_http_service_tests passed" << '\n';
   return 0;
 }

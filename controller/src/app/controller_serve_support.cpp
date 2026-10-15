@@ -1,4 +1,7 @@
 #include "app/controller_serve_support.h"
+#include "notifications/email_service.h"
+#include <thread>
+#include <chrono>
 
 #include "app/controller_composition_support.h"
 #include "app/controller_knowledge_maintenance_service.h"
@@ -31,6 +34,14 @@ int ServeControllerHttp(
     ReadModelHttpService &read_model_http_service,
     SchedulerHttpService &scheduler_http_service,
     IAssignmentOrchestrationService &assignment_orchestration_service) {
+  std::jthread email_worker([db_path](std::stop_token stop) {
+    while (!stop.stop_requested()) {
+      try { EmailService(db_path).Pump(); }
+      catch (const std::exception&) { std::cerr << "Email notification worker unavailable\n"; }
+      for (int step=0; step<20 && !stop.stop_requested(); ++step)
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  });
   ControllerUiService controller_ui_service;
   ControllerHealthService controller_health_service;
   ProtocolRegistryService protocol_registry_service;

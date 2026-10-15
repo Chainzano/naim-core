@@ -17,6 +17,7 @@
     "boost-json",
     "boost-regex",
     "boost-interprocess",
-    "json-schema-validator"
+    "json-schema-validator",
+    "curl"
   ]
 }

@@ -7,6 +7,15 @@ endif()
 
 if (NAIM_ENABLE_TESTS)
   enable_testing()
+  add_executable(naim-email-notifications-tests
+    tests/email_notifications_tests.cpp
+    controller/src/notifications/email_service.cpp
+    controller/src/notifications/mail.cpp)
+  target_include_directories(naim-email-notifications-tests PRIVATE controller/include)
+  target_link_libraries(naim-email-notifications-tests PRIVATE naim-common CURL::libcurl OpenSSL::Crypto)
+  naim_enable_strict_warnings(naim-email-notifications-tests)
+  add_test(NAME personal-email-notifications COMMAND naim-email-notifications-tests)
+
   add_executable(naim-skills-factory-storage-tests
     common/src/state/skills_factory_repository_tests.cpp)
   target_link_libraries(naim-skills-factory-storage-tests PRIVATE naim-common Threads::Threads)
@@ -62,6 +71,9 @@ if (NAIM_ENABLE_TESTS)
     runtime/knowledge/src/knowledge_store_tests.cpp
 
     # controller
+    controller/src/notifications/email_http.cpp
+    controller/src/notifications/email_service.cpp
+    controller/src/notifications/mail.cpp
     controller/src/interaction/interaction_public_response.cpp
     controller/src/interaction/interaction_public_response_tests.cpp
     controller/src/plane/plane_mutation_service.cpp
@@ -324,6 +336,7 @@ target_link_libraries(
   PRIVATE
   naim-common
   Boost::json
+  CURL::libcurl
   nlohmann_json_schema_validator::validator
   naim-webgateway-runtime
   RocksDB::rocksdb

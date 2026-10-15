@@ -200,6 +200,7 @@ install_prereqs_if_needed() {
     git
     jq
     libssl-dev
+    libcurl4-openssl-dev
     ninja-build
     pkg-config
     python3

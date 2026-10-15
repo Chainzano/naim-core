@@ -1,3 +1,4 @@
+import EmailNotifications from "./EmailNotifications.jsx";
 import TrainingWorkspace from "./TrainingWorkspace.jsx";
 import React, { useEffect, useRef, useState, startTransition } from "react";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
@@ -8239,6 +8240,8 @@ function App() {
               </div>
             </div>
           </section>
+
+          <EmailNotifications fetchJson={fetchJson} />
 
           {authState.user?.role === "admin" ? (
             <section className="subpanel">

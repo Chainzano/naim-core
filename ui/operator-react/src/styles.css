@@ -2838,3 +2838,10 @@ a:any-link:focus-visible {
 }
 
 .training-cycle > .training-actions { justify-content: flex-start; gap: 12px; }
+
+.email-notifications .email-choice { display:flex; align-items:center; gap:10px; padding:6px 0; min-height:36px; }
+.email-notifications input[type="checkbox"] { width:18px; height:18px; flex-shrink:0; accent-color:var(--accent, #78beff); }
+.email-notifications fieldset { min-width:0; border:1px solid var(--border, #355578); border-radius:10px; padding:12px; }
+.email-notifications legend { padding:0 6px; }
+.email-notifications .email-event-list { max-height:240px; overflow:auto; overflow-wrap:anywhere; }
+.email-notifications ul { list-style:none; padding:0; }

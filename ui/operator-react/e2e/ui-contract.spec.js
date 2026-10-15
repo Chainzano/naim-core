@@ -26,6 +26,9 @@ async function installApiFixtures(page) {
     if (path.endsWith("/events/stream") || path.endsWith("/live/stream")) {
       return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
     }
+    if (path.endsWith("/me/notifications/email")) return json({ email: "", configured: false, enabled: false, transport_ready: true, event_types: ["*"], severities: ["error", "critical"], recoveries: true });
+    if (path.endsWith("/me/notifications/email/catalog")) return json({ items: [{ id: "host-assignment.failed", category: "host-assignment", type: "failed" }] });
+    if (path.endsWith("/me/notifications/email/deliveries")) return json({ items: [] });
     if (path.endsWith("/auth/state")) {
       return json({
         authenticated: true,
@@ -219,3 +222,22 @@ test("all operator views have no serious WCAG A/AA violations", async ({ page })
   }
   expect(runtimeErrors, "browser runtime errors").toEqual([]);
 });
+
+ test("personal email save enables delivery once and keeps explicit off", async ({ page }) => {
+  await installApiFixtures(page);
+  let settings = { email: "", configured: false, enabled: false, transport_ready: true, event_types: ["*"], severities: ["error", "critical"], recoveries: true };
+  await page.route("**/api/v1/me/notifications/email", async route => {
+    if(route.request().method() === "PUT") { const input=route.request().postDataJSON(); settings={...settings,...input,enabled:input.enabled ?? !settings.configured,configured:true}; }
+    await route.fulfill({contentType:"application/json",body:JSON.stringify(settings)});
+  });
+  await page.goto("/?page=access");
+  await page.getByRole("textbox",{name:"Recipient email"}).fill("personal@example.com");
+  await page.getByRole("button",{name:"Save email settings"}).click();
+  const toggle=page.getByRole("checkbox",{name:"Send email notifications"});
+  await expect(toggle).toBeChecked();
+  await toggle.uncheck(); await page.getByRole("button",{name:"Save email settings"}).click();
+  await page.getByRole("checkbox",{name:"Include recovery after a reported problem"}).uncheck();
+  await page.getByRole("button",{name:"Save email settings"}).click();
+  await expect(toggle).not.toBeChecked();
+  expect(settings.enabled).toBe(false);
+ });

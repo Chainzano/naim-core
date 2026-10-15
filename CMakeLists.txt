@@ -552,6 +552,7 @@ find_package(nlohmann_json CONFIG REQUIRED)
 find_package(Boost REQUIRED COMPONENTS json regex)
 find_package(nlohmann_json_schema_validator CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
+find_package(CURL REQUIRED)
 set(_naim_disable_find_package_icu "${CMAKE_DISABLE_FIND_PACKAGE_ICU}")
 set(CMAKE_DISABLE_FIND_PACKAGE_ICU FALSE)
 find_package(ICU REQUIRED COMPONENTS uc)
@@ -724,6 +725,9 @@ add_executable(
   controller/src/app/controller_request_context.cpp
   controller/src/app/controller_scheduler_service_factory.cpp
   controller/src/app/controller_time_support.cpp
+  controller/src/notifications/mail.cpp
+  controller/src/notifications/email_service.cpp
+  controller/src/notifications/email_http.cpp
   controller/src/infra/controller_event_service.cpp
   controller/src/infra/controller_health_service.cpp
   controller/src/infra/controller_print_service.cpp
@@ -827,7 +831,7 @@ add_executable(
   controller/src/main.cpp
 )
 target_include_directories(naim-controller PRIVATE controller/include)
-target_link_libraries(naim-controller PRIVATE naim-common OpenSSL::Crypto RocksDB::rocksdb Boost::json nlohmann_json_schema_validator::validator)
+target_link_libraries(naim-controller PRIVATE naim-common CURL::libcurl OpenSSL::Crypto RocksDB::rocksdb Boost::json nlohmann_json_schema_validator::validator)
 if(TARGET zstd::libzstd_shared)
   target_link_libraries(naim-controller PRIVATE zstd::libzstd_shared)
 elseif(TARGET zstd::libzstd_static)
