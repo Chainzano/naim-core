@@ -48,3 +48,6 @@
 .wf-port-row .react-flow__handle-right { right:-19px;top:50%; }
 .wf-output-row { justify-content:flex-end;color:var(--blue); }
 .wf-canvas .react-flow { --xy-background-color:var(--bg-0);--xy-node-background-color:var(--panel-strong);--xy-node-color:var(--text);--xy-controls-button-background-color:var(--bg-1);--xy-controls-button-background-color-hover:var(--bg-2);--xy-controls-button-color:var(--text); }
+
+.wf-back-actions{display:none}
+@media(max-width:800px){.wf-back-actions{display:inline-flex;min-height:44px;margin-block-end:16px}}

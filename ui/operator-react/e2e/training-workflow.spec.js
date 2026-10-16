@@ -294,5 +294,11 @@ test("diagnostic parameters and dependencies remain valid across action selectio
   await page.locator(".wf-catalog-action").filter({ hasText: "Build feature cache" }).click();
   await page.getByLabel("Speech decoder", { exact: true }).selectOption("word_embeddings");
   await expect(page.getByLabel("Speech decoder", { exact: true })).toHaveValue("word_embeddings");
+  if (page.viewportSize().width <= 800) {
+    await page.getByRole("button", { name: "Back to actions", exact: true }).click();
+    await expect(page.locator(".wf-step.is-selected")).toBeInViewport();
+    await page.locator(".wf-step").filter({ hasText: "Train model" }).click();
+    await expect(page.locator(".wf-inspector h4")).toBeInViewport();
+  }
   expect(errors).toEqual([]);
 });
