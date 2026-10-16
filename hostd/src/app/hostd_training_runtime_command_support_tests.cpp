@@ -240,12 +240,21 @@ int hostd_training_runtime_command_support_tests() {
     std::ifstream failed_output(output_root / "training-report.json");
     json failed_publication;
     failed_output >> failed_publication;
-    Expect(failed_publication.at("status") == "failed" && fs::exists(archive) &&
+    Expect(failed_publication.at("status") == "publishing" &&
+               store.LoadHostAssignment(publication)->status == naim::HostAssignmentStatus::Pending && fs::exists(archive) &&
                !fs::exists(archive.string() + ".partial"),
            "publication failure must keep the compute output and transfer archive");
     Expect(failed_publication.at("storage_publication").at("error").get<std::string>().find(
                "upload ticket unavailable") != std::string::npos,
            "publication failure must retain the transport cause");
+
+    Expect(command_support.RunCommandOk(invoke), "the final publication attempt should finish");
+    Expect(store.LoadHostAssignment(publication)->status == naim::HostAssignmentStatus::Failed,
+           "publication retries must stop at the configured attempt limit");
+    std::ifstream unchanged_report(output_root / "reports" /
+        ("assignment-" + std::to_string(publication) + ".json"));
+    json unchanged; unchanged_report >> unchanged;
+    Expect(unchanged == retained, "publication retry must not change compute or GPU cost");
 
     const int failed_compute = enqueue("training:failed-compute");
     { std::ofstream saved(output_root / "reports" /

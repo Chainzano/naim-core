@@ -410,8 +410,11 @@ void HostdAssignmentService::ApplyClaimedAssignment(
               5,
               assignment->plane_name,
               node_name));
+      auto training_payload = nlohmann::json::parse(assignment->desired_state_json);
+      training_payload["publication_attempt"] = assignment->attempt_count;
+      training_payload["publication_max_attempts"] = assignment->max_attempts;
       support_.RunModelTrainingJob(
-          nlohmann::json::parse(assignment->desired_state_json),
+          training_payload,
           node_name,
           backend.get(),
           assignment->id);

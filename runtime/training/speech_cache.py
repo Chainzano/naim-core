@@ -65,7 +65,8 @@ class CachedSpeechDataset(torch.utils.data.Dataset):
         root, entry = self.entries[identity(row)]
         with safe_open(root / entry["shard"], framework="pt", device="cpu") as source:
             hidden = source.get_slice("features")[entry["offset"]:entry["offset"] + entry["frames"]]
-        return {"cached_features": hidden, "labels": self.vocabulary.encode(row["text"])}
+        from speech_diagnostics import sample_id
+        return {"cached_features": hidden, "labels": self.vocabulary.encode(row["text"]), "sample_id": sample_id(row)}
 
 
 def cached_collator(rows):
@@ -77,7 +78,8 @@ def cached_collator(rows):
         features[index, :lengths[index]] = row["cached_features"]
         mask[index, :lengths[index]] = True
         labels[index, :len(row["labels"])] = torch.tensor(row["labels"])
-    return {"cached_features": features, "cached_mask": mask, "labels": labels}
+    return {"cached_features": features, "cached_mask": mask, "labels": labels,
+            "augmentation_ids": torch.tensor([row["sample_id"] for row in rows], dtype=torch.long)}
 
 
 def build(job, progress):
@@ -95,6 +97,12 @@ def build(job, progress):
     root = Path(job["output_root"])
     rows = load_manifest(job["dataset_source"], config.get("dataset_root"), config.get("dataset_sources"))
     validation = load_manifest(config["validation_source"], config.get("dataset_root"), config.get("dataset_sources"))
+    selected_sources = set(config.get("feature_sources", []))
+    if selected_sources:
+        rows = [row for row in rows if row.get("dataset_source_name") in selected_sources]
+        validation = [row for row in validation if row.get("dataset_source_name") in selected_sources]
+        if not rows or not validation or {row.get("dataset_source_name") for row in rows} != selected_sources:
+            raise ValueError("feature source selection is incomplete")
     vocabulary_file = "words.json" if config.get("decoder") == "word_embeddings" else "tokens.model"
     vocabulary_ready = (root / "vocabulary" / vocabulary_file).exists()
     if config.get("decoder") == "word_embeddings":
@@ -117,7 +125,7 @@ def build(job, progress):
     pre_projection = config.get("audio_feature_layer") == "last_audio_layer"
     metadata = {"encoder_sha256": encoder_sha, "audio_feature_layer": config.get("audio_feature_layer", "projected"),
                 "base_config_sha256": encoder_source_config_sha256(job["base_model_path"]),
-                "world_size": world, "training_manifest_sha256": digest(job["dataset_source"]),
+                "world_size": world, "feature_sources": sorted(selected_sources), "training_manifest_sha256": digest(job["dataset_source"]),
                 "validation_manifest_sha256": digest(config["validation_source"]),
                 "vocabulary_sha256": digest(root / "vocabulary" / vocabulary_file),
                 "runtime_image": os.environ.get("NAIM_TRAINING_RUNTIME_IMAGE", config.get("training_image", "unrecorded"))}

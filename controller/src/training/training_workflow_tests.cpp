@@ -53,6 +53,17 @@ int training_workflow_tests() {
   bad["nodes"].push_back(bad["nodes"][0]);
   Check(!naim::controller::ValidateTrainingWorkflow(bad).at("ok").get<bool>(),
         "duplicate block accepted");
+  auto diagnostic = graph;
+  diagnostic["nodes"].push_back({{"id", "dataset"}, {"type", "dataset"}, {"settings", {{"job_id", "prepared"}}}});
+  diagnostic["nodes"].push_back({{"id", "audit"}, {"type", "audit"}, {"settings", {
+      {"node_name", "compute"}, {"gpu_ids", json::array({"0"})}, {"audit_sources", json::array({"ami"})}}}});
+  diagnostic["edges"] = json::array({{{"source", "model"}, {"target", "audit"}, {"targetHandle", "model"}},
+      {{"source", "dataset"}, {"target", "audit"}, {"targetHandle", "dataset"}}});
+  Check(naim::controller::ValidateTrainingWorkflow(diagnostic).at("ok"),
+        "valid diagnostic audit graph rejected");
+  diagnostic["nodes"][2]["settings"]["audit_sources"] = json::array({json::array()});
+  Check(!naim::controller::ValidateTrainingWorkflow(diagnostic).at("ok").get<bool>(),
+        "invalid nested source list accepted");
   auto create = call(Request("POST", "drafts",
                              {{"output_name", "Workflow test"},
                               {"operator_username", "operator"},

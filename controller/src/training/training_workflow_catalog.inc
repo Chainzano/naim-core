@@ -149,6 +149,48 @@ R"CATALOG({
           "type": "string",
           "default": "speaker_id",
           "help": "Column with speaker identity. It is used to keep speakers separate across splits."
+        },
+        {
+          "key": "max_train_hours",
+          "label": "Maximum training audio hours",
+          "type": "number",
+          "default": 0,
+          "help": "Use zero to keep all training audio. A positive value selects a stable sample and preserves the official development and test sets.",
+          "min": 0,
+          "max": 100000
+        },
+        {
+          "key": "sample_seed",
+          "label": "Audio sample seed",
+          "type": "number",
+          "default": 42,
+          "help": "The same seed and source version select the same recordings.",
+          "min": 0,
+          "max": 2147483647
+        },
+        {
+          "key": "duration_start_column",
+          "label": "Segment start column",
+          "type": "string",
+          "default": "",
+          "help": "Set this column when the source stores segment start times. Leave blank for complete recordings.",
+          "advanced": true
+        },
+        {
+          "key": "duration_end_column",
+          "label": "Segment end column",
+          "type": "string",
+          "default": "",
+          "help": "Set this column with the segment start column to select audio by duration before download.",
+          "advanced": true
+        },
+        {
+          "key": "source_card_revision",
+          "label": "Source card revision",
+          "type": "string",
+          "default": "",
+          "help": "Pinned revision for the dataset card when Parquet files use a separate revision. Leave blank to use the data revision.",
+          "advanced": true
         }
       ]
     },
@@ -373,6 +415,20 @@ R"CATALOG({
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
           "min": 0.01,
           "max": 10080
+        },
+        {
+          "key": "source_a_name",
+          "label": "First source name",
+          "type": "string",
+          "default": "source_a",
+          "help": "A stable name for a single source. Existing mixtures keep their original source names."
+        },
+        {
+          "key": "source_b_name",
+          "label": "Second source name",
+          "type": "string",
+          "default": "source_b",
+          "help": "A stable name for a single source. Existing mixtures keep their original source names."
         }
       ]
     },
@@ -492,6 +548,13 @@ R"CATALOG({
               "Projected"
             ]
           ]
+        },
+        {
+          "key": "feature_sources",
+          "label": "Sources to cache",
+          "type": "string_list",
+          "default": [],
+          "help": "Source names separated by commas. Leave empty to cache all sources. Use this to add one new source and retain existing caches."
         }
       ]
     },
@@ -837,6 +900,59 @@ R"CATALOG({
           "help": "Zero uses the complete development set. A smaller sample saves time but gives a less stable quality estimate.",
           "advanced": true,
           "min": 0
+        },
+        {
+          "key": "source_sampling_weights",
+          "label": "Training source shares",
+          "type": "source_weights",
+          "default": {},
+          "help": "Set one nonnegative weight per source. Weights are normalized by example. A zero weight excludes that source from training and keeps its development data."
+        },
+        {
+          "key": "selection_subsets",
+          "label": "Development scoring subsets",
+          "type": "string_list",
+          "default": [],
+          "help": "Subset names separated by commas. Their mean word error rate selects the checkpoint. Leave empty to use the existing selection metric."
+        },
+        {
+          "key": "feature_time_mask_probability",
+          "label": "Time mask probability",
+          "type": "number",
+          "default": 0,
+          "help": "Probability of masking an example during training. Zero disables masking. Evaluation and inference are unchanged.",
+          "min": 0,
+          "max": 1
+        },
+        {
+          "key": "feature_time_mask_fraction",
+          "label": "Maximum masked fraction",
+          "type": "number",
+          "default": 0.05,
+          "help": "Maximum fraction of valid frames in each time mask.",
+          "min": 0,
+          "max": 0.25,
+          "advanced": true
+        },
+        {
+          "key": "feature_time_mask_count",
+          "label": "Masks per example",
+          "type": "number",
+          "default": 2,
+          "help": "Maximum number of time masks per selected example.",
+          "min": 1,
+          "max": 8,
+          "advanced": true
+        },
+        {
+          "key": "feature_time_mask_max_frames",
+          "label": "Maximum frames per mask",
+          "type": "number",
+          "default": 8,
+          "help": "Upper bound on each mask width in cached audio frames.",
+          "min": 1,
+          "max": 64,
+          "advanced": true
         }
       ]
     },
@@ -1153,6 +1269,195 @@ R"CATALOG({
           "help": "Name shown in Model Library. Production planes are changed only by a separate deployment action."
         }
       ]
+    },
+    {
+      "type": "calibrate",
+      "version": 1,
+      "label": "Calibrate speech reader",
+      "description": "Compare blank decisions on development audio with one acoustic pass.",
+      "inputs": [
+        {
+          "key": "model",
+          "type": "model",
+          "required": true
+        },
+        {
+          "key": "dataset",
+          "type": "dataset",
+          "required": true
+        },
+        {
+          "key": "after",
+          "type": "report",
+          "required": false
+        },
+        {
+          "key": "baseline",
+          "type": "model",
+          "required": false
+        }
+      ],
+      "output": "model",
+      "fields": [
+        {
+          "key": "node_name",
+          "label": "Execution node",
+          "type": "node",
+          "default": "",
+          "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "gpu_ids",
+          "label": "GPUs",
+          "type": "gpus",
+          "default": [],
+          "help": "Select explicit GPUs. Every selected GPU holds a model replica. Select devices with enough free memory; other devices stay outside this job."
+        },
+        {
+          "key": "max_minutes",
+          "label": "Maximum duration",
+          "type": "number",
+          "default": 60,
+          "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
+          "min": 0.01,
+          "max": 10080
+        },
+        {
+          "key": "split",
+          "label": "Calibration split",
+          "type": "select",
+          "default": "validation",
+          "help": "Calibration uses development audio only.",
+          "options": [
+            [
+              "validation",
+              "Development"
+            ]
+          ]
+        },
+        {
+          "key": "selection_subsets",
+          "label": "Development scoring subsets",
+          "type": "string_list",
+          "default": [],
+          "help": "Subset names used for mean word error rate. All named subsets must be present."
+        },
+        {
+          "key": "blank_bias_candidates",
+          "label": "Blank bias candidates",
+          "type": "number_list",
+          "default": [
+            -2,
+            -1,
+            -0.5,
+            0,
+            0.5,
+            1
+          ],
+          "help": "Comma-separated blank logit offsets. Zero preserves the original decoder. A negative value can reduce word deletions."
+        },
+        {
+          "key": "retention_subsets",
+          "label": "Subsets with no regression",
+          "type": "string_list",
+          "default": [],
+          "help": "Subset names that must not exceed the connected baseline word error rate."
+        }
+      ]
+    },
+    {
+      "type": "audit",
+      "version": 1,
+      "label": "Audit speech labels",
+      "description": "Compare a fixed training sample with a CUDA teacher. Source labels are kept.",
+      "inputs": [
+        {
+          "key": "model",
+          "type": "model",
+          "required": true
+        },
+        {
+          "key": "dataset",
+          "type": "dataset",
+          "required": true
+        },
+        {
+          "key": "after",
+          "type": "report",
+          "required": false
+        }
+      ],
+      "output": "report",
+      "fields": [
+        {
+          "key": "node_name",
+          "label": "Execution node",
+          "type": "node",
+          "default": "",
+          "help": "The connected node that performs this action. Select a node with the required files and GPU memory."
+        },
+        {
+          "key": "gpu_ids",
+          "label": "GPUs",
+          "type": "gpus",
+          "default": [],
+          "help": "Select explicit GPUs. Every selected GPU holds a model replica. Select devices with enough free memory; other devices stay outside this job."
+        },
+        {
+          "key": "max_minutes",
+          "label": "Maximum duration",
+          "type": "number",
+          "default": 60,
+          "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
+          "min": 0.01,
+          "max": 10080
+        },
+        {
+          "key": "audit_sources",
+          "label": "Audit sources",
+          "type": "string_list",
+          "default": [],
+          "help": "Source names. Each source contributes equal short and long samples."
+        },
+        {
+          "key": "audit_per_length",
+          "label": "Clips per length group",
+          "type": "number",
+          "default": 50,
+          "help": "Clips per source with duration below eight seconds, and the same number with longer duration.",
+          "min": 1,
+          "max": 1000
+        },
+        {
+          "key": "seed",
+          "label": "Sample seed",
+          "type": "number",
+          "default": 42,
+          "help": "A stable seed for audit sampling.",
+          "min": 0,
+          "max": 2147483647
+        }
+      ]
+    },
+    {
+      "type": "select_model",
+      "version": 1,
+      "label": "Keep better speech reader",
+      "description": "Keep the eligible model with lower development word error rate. Ties retain the baseline.",
+      "inputs": [
+        {
+          "key": "candidate",
+          "type": "model",
+          "required": true
+        },
+        {
+          "key": "baseline",
+          "type": "model",
+          "required": true
+        }
+      ],
+      "output": "model",
+      "fields": []
     }
   ]
 })CATALOG"

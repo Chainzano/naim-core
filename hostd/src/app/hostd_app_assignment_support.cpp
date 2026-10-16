@@ -611,6 +611,7 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
       : "training container exited without a valid result";
   const auto config = job.value("training_config", nlohmann::json::object());
   report["compute_status"] = status;
+  bool publication_retry = false;
   if (success && config.contains("storage_publication")) {
     const auto& publication = config.at("storage_publication");
     const auto archive = output / ("publication-" + std::to_string(assignment_id) + ".tar");
@@ -639,6 +640,13 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
       report["storage_publication"]["error"] = error;
       report["status"] = "failed";
       report["error_message"] = error;
+      publication_retry = std::filesystem::is_regular_file(archive) &&
+          job.value("publication_attempt", 1) < job.value("publication_max_attempts", 3);
+      report["storage_publication"]["retry_pending"] = publication_retry;
+      if (publication_retry) {
+        report["status"] = "publishing";
+        report["error_message"] = "";
+      }
     }
   }
   {
@@ -646,10 +654,12 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
     saved << report.dump(2) << "\n";
   }
   if (!backend->UpdateHostAssignmentProgress(assignment_id, nlohmann::json{
-      {"phase", success ? status : "failed"}, {"event_kind", "event"}, {"report", report},
-      {"job_id", job_id}, {"error_message", success ? "" : error}})) return;
+      {"phase", success ? status : publication_retry ? "publishing" : "failed"},
+      {"event_kind", "event"}, {"report", report},
+      {"job_id", job_id}, {"error_message", success || publication_retry ? "" : error}})) return;
   if (!backend->TransitionClaimedHostAssignment(assignment_id,
-          success ? naim::HostAssignmentStatus::Applied : naim::HostAssignmentStatus::Failed,
+          success ? naim::HostAssignmentStatus::Applied :
+              publication_retry ? naim::HostAssignmentStatus::Pending : naim::HostAssignmentStatus::Failed,
           success ? "training " + status : error)) return;
   if (!container_name.empty()) command_support_.RunCommandOk(
       command_support_.ResolvedDockerCommand() + " rm " + command_support_.ShellQuote(container_name) + " >/dev/null");

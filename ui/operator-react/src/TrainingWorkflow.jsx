@@ -3,6 +3,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ReactFlow, Background, Controls, Handle, Position, applyNodeChanges } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import "./trainingWorkflow.css";
+import { TrainingValues } from "./TrainingValues.jsx";
 import { Chart, MixtureSummary, RunActivity, RunProgress } from "./TrainingWorkspace.jsx";
 import { publicPath } from "./publicPath.js";
 
@@ -121,13 +122,14 @@ export default function TrainingWorkflow({ canManage = true, fetchJson, path, no
   const [expandedReady, setExpandedReady] = useState(false);
   const dialog = useRef(null); const expandButton = useRef(null); const flowInstance = useRef(null);
   useEffect(() => { if (!expanded) return; if (dialog.current && !dialog.current.open) dialog.current.showModal(); setExpandedReady(true); return () => { setExpandedReady(false); if (dialog.current?.open) dialog.current.close(); requestAnimationFrame(() => expandButton.current?.focus()); }; }, [expanded]);
+  const invalidFields = useRef(new Set());
   const latest = useRef(null); const revision = useRef(0); const savedEdit = useRef(0); const edits = useRef(0); const saving = useRef(null); const alive = useRef(true); const timer = useRef(null);
   const graph = draft?.graph || { nodes: [], edges: [] }; const readOnly = Boolean(runId || run);
   const stepNodes = useMemo(() => arrangeWorkflow(graph).nodes.sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y), [graph]);
   const byType = useMemo(() => new Map(definitions.map((item) => [item.type, item])), [definitions]);
   const current = graph.nodes.find((node) => node.id === selected); const definition = current && byType.get(current.type);
   const currentStage = run?.stages?.find((stage) => stage.key === selected);
-  function accept(value) { latest.current = value; revision.current = value.revision; savedEdit.current = edits.current; setDraft(value); setSaveState("Saved"); setSelected(value.graph.nodes[0]?.id || ""); setPast([]); setFuture([]); }
+  function accept(value) { invalidFields.current.clear(); latest.current = value; revision.current = value.revision; savedEdit.current = edits.current; setDraft(value); setSaveState("Saved"); setSelected(value.graph.nodes[0]?.id || ""); setPast([]); setFuture([]); }
   useEffect(() => {
     alive.current = true; let active = true;
     Promise.all([fetchJson(path("blocks")), fetchJson(path("drafts")), fetchJson(path("resources"))]).then(([catalogue, result, available]) => {
@@ -177,7 +179,7 @@ export default function TrainingWorkflow({ canManage = true, fetchJson, path, no
     changeGraph(arrangeWorkflow(graph, measured));
   }
   function settings(values) { changeGraph({ ...graph, nodes: graph.nodes.map((node) => node.id === selected ? { ...node, settings: { ...node.settings, ...values } } : node) }); }
-  async function check(start = false) { const saved = await flush(); const response = await fetchJson(path(`drafts/${encodeURIComponent(saved.id)}/${start ? "start" : "validate"}`), send("POST", { revision: saved.revision })); if (response.validation) { setValidation(response.validation); const id = response.validation.errors?.[0]?.block_id; if (id) setSelected(id); } if (response.run) onStarted(response.run.id); }
+  async function check(start = false) { if (invalidFields.current.size) throw new Error("Correct the marked parameter fields before checking or starting this plan."); const saved = await flush(); const response = await fetchJson(path(`drafts/${encodeURIComponent(saved.id)}/${start ? "start" : "validate"}`), send("POST", { revision: saved.revision })); if (response.validation) { setValidation(response.validation); const id = response.validation.errors?.[0]?.block_id; if (id) setSelected(id); } if (response.run) onStarted(response.run.id); }
   const flowNodes = graph.nodes.filter((node) => byType.has(node.type)).map((node) => ({ ...node, type: "workflow", style: { width: 260 }, data: { label: node.label, definition: byType.get(node.type), stage: run?.stages?.find((stage) => stage.key === node.id) }, selected: selected === node.id }));
   const flowEdges = graph.edges.map((edge) => { const active = run?.stages?.some((stage) => stage.key === edge.target && stage.status === "running"); return { ...edge, animated: active, style: active ? { stroke: "var(--blue)", strokeWidth: 2 } : undefined }; });
   const prepared = resources.datasets;
@@ -196,7 +198,8 @@ export default function TrainingWorkflow({ canManage = true, fetchJson, path, no
   function fieldControl(field) {
     const value = current.settings?.[field.key] ?? field.default; const id = `wf-${current.id}-${field.key}`; const props = { id, className: "text-input", value, disabled: readOnly, onChange: (event) => settings({ [field.key]: field.type === "number" ? (event.target.value === "" ? "" : Number(event.target.value)) : event.target.value }) };
     let control;
-    if (field.type === "gpus") {
+    if (["string_list", "number_list", "source_weights"].includes(field.type)) control = <TrainingValues key={id} id={id} value={value} type={field.type} disabled={readOnly} onChange={next => settings({ [field.key]: next })} onValidityChange={valid => { if (valid) invalidFields.current.delete(id); else invalidFields.current.add(id); }} />;
+    else if (field.type === "gpus") {
       const obs = observations.find((o) => o.node_name === current.settings.node_name); const devices = obs?.gpu_telemetry?.devices || [];
       control = <fieldset className="wf-gpu-options"><legend className="sr-only">{field.label}</legend>{devices.map((gpu) => { const index = String(gpu.gpu_device); return <label key={index}><input type="checkbox" disabled={readOnly} checked={Array.isArray(value) && value.includes(index)} onChange={(event) => settings({ gpu_ids: event.target.checked ? [...value, index] : value.filter((i) => i !== index) })} />GPU {index} · {gpu.name || "NVIDIA"}<small>{gpu.free_vram_mb ?? "Unknown"} MiB free</small></label>; })}{!devices.length && <p className="list-detail">Select a node with GPU telemetry.</p>}</fieldset>;
     } else if (field.type === "node") control = <select {...props}><option value="">Select a node</option>{nodes.map((n) => <option key={n.value || n.node_name} value={n.value || n.node_name}>{n.label || n.node_name || n.value}</option>)}</select>;

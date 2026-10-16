@@ -27,7 +27,10 @@ def prepare_hub(job, progress):
     progress.emit("events", phase="source-metadata", source=recipe["name"], repository=repository, revision=revision)
     license_root = root / "licenses"
     license_root.mkdir(exist_ok=True)
-    card = hf_hub_download(repository, "README.md", repo_type="dataset", revision=revision, cache_dir=str(root / "download-cache"))
+    card_revision = recipe.get("source_card_revision") or revision
+    card_revision = HfApi().dataset_info(repository, revision=card_revision).sha
+    recipe["source_card_revision"] = card_revision
+    card = hf_hub_download(repository, "README.md", repo_type="dataset", revision=card_revision, cache_dir=str(root / "download-cache"))
     shutil.copyfile(card, license_root / "source-README.md")
     files = [entry.rfilename for entry in HfApi().dataset_info(repository, revision=revision).siblings
              if entry.rfilename.endswith(".parquet")]
@@ -51,10 +54,32 @@ def prepare_hub(job, progress):
                     held_speakers.add(str(row[columns["speaker"]]))
                 held_ids.add(str(row[columns["id"]]))
                 held_text.add(normalize(row[columns["text"]]))
+    maximum_hours = float(recipe.get("max_train_hours", 0))
+    selected_ids = None
+    if maximum_hours:
+        if not np.isfinite(maximum_hours) or maximum_hours <= 0:
+            raise ValueError("max_train_hours must be finite and positive")
+        start_column, end_column = columns.get("duration_start"), columns.get("duration_end")
+        if not start_column or not end_column:
+            raise ValueError("bounded speech sampling requires duration start and end columns")
+        candidates = []
+        for part, filename in partitions:
+            if part["split"] != "train":
+                continue
+            with fs.open(f"datasets/{repository}@{revision}/{filename}", "rb", block_size=1024 ** 2) as stream:
+                values = pq.read_table(stream, columns=list(dict.fromkeys(metadata_columns + [start_column, end_column]))).to_pylist()
+            for row in values:
+                identity = str(row[columns["id"]]); speaker = str(row[columns["speaker"]]) if row.get(columns["speaker"]) else None
+                text = normalize(row[columns["text"]]); duration = float(row[end_column]) - float(row[start_column])
+                if speaker in held_speakers or identity in held_ids or text in held_text or not text or not np.isfinite(duration) or duration <= 0:
+                    continue
+                candidates.append((filename, identity, duration))
+        selected_ids = bounded_training_ids(candidates, maximum_hours, int(recipe.get("sample_seed", 42)))
     splits = {part["split"]: [] for part, _ in partitions}
     rejected, source_files, invalid_audio = Counter(), [], []
     # Read official held-outs first so PCM exclusions are known before training audio is retained.
     held_pcm = set()
+    retained_train_seconds = 0
     processed_rows = 0
     last_progress = 0
     for file_index, (part, filename) in enumerate(sorted(partitions, key=lambda item: item[0]["split"] == "train"), 1):
@@ -78,6 +103,9 @@ def prepare_hub(job, progress):
                 speaker = str(row[columns["speaker"]]) if row.get(columns["speaker"]) else None
                 reason = None
                 if part["split"] == "train":
+                    if selected_ids is not None and (filename, identity) not in selected_ids:
+                        rejected["outside_training_sample"] += 1
+                        continue
                     if speaker in held_speakers:
                         reason = "held_out_speaker"
                     elif identity in held_ids:
@@ -98,12 +126,18 @@ def prepare_hub(job, progress):
                     if part["split"] == "train":
                         rejected["empty_audio"] += 1
                         continue
+                if part["split"] == "train" and maximum_hours:
+                    if retained_train_seconds + len(pcm) / rate > maximum_hours * 3600:
+                        rejected["training_hour_limit"] += 1
+                        continue
                 pcm_sha = hashlib.sha256(pcm.tobytes()).hexdigest()
                 if part["split"] == "train" and pcm_sha in held_pcm:
                     rejected["held_out_pcm"] += 1
                     continue
                 if part["split"] != "train":
                     held_pcm.add(pcm_sha)
+                if part["split"] == "train":
+                    retained_train_seconds += len(pcm) / rate
                 relative = Path("audio") / part["split"] / (hashlib.sha256((part["prefix"] + identity).encode()).hexdigest() + ".wav")
                 target = root / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -137,10 +171,24 @@ def prepare_hub(job, progress):
     atomic_json(root / "quality.json", quality)
     atomic_json(root / "sources.json", {"dataset": repository, "revision": revision,
                 "license": recipe["license"], "license_url": recipe.get("license_url"), "url": "https://huggingface.co/datasets/" + repository,
-                "partitions": recipe["partitions"], "files": source_files})
+                "partitions": recipe["partitions"], "files": source_files,
+                "sampling": {"max_train_hours": maximum_hours, "seed": recipe.get("sample_seed", 42)}})
     files = [{"path": str(path.relative_to(root)), "size_bytes": path.stat().st_size, "sha256": digest(path)}
              for path in sorted(root.rglob("*")) if path.is_file() and path.relative_to(root).parts[0]
              in {"audio", "licenses", "quality.json", "sources.json", *(split + ".jsonl" for split in splits)}]
     atomic_json(root / "dataset-version.json", {"format": "naim-speech-dataset-v1", "storage_node_name": job["node_name"],
                 "version": recipe["version"], "files": files, "quality": quality})
     publish_archive(job, progress)
+
+
+def bounded_training_ids(candidates, hours, seed):
+    if not np.isfinite(hours) or hours <= 0:
+        raise ValueError("training hours must be finite and positive")
+    selected, seconds = set(), 0
+    ordered = sorted(candidates, key=lambda item: hashlib.sha256((str(seed) + ":" + item[0] + ":" + item[1]).encode()).digest())
+    for filename, identity, duration in ordered:
+        if not np.isfinite(duration) or duration <= 0:
+            raise ValueError("invalid training duration")
+        if seconds + duration <= hours * 3600:
+            selected.add((filename, identity)); seconds += duration
+    return selected

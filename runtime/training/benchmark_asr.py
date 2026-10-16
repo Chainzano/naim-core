@@ -58,6 +58,9 @@ def run_job(job, progress):
     engine.transcribe(read_audio(warmup["audio_path"]), warmup["language"])
     torch.cuda.reset_peak_memory_stats()
     result = measure(rows, engine.transcribe, progress)
+    if job["training_config"].get("selection_subsets") and result["complete"]:
+        from speech_diagnostics import hard_wer
+        result["hard_wer"] = hard_wer({name + "_wer": value["wer"] for name, value in result["subsets"].items()}, job["training_config"]["selection_subsets"])
     result["peak_allocated_mib"] = torch.cuda.max_memory_allocated() / 2 ** 20
     result["peak_reserved_mib"] = torch.cuda.max_memory_reserved() / 2 ** 20
     atomic_json(Path(job["output_root"]) / "evaluation.json", result)

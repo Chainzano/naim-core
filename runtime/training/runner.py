@@ -307,6 +307,12 @@ def main() -> int:
             if job.get("method") == "ctc_cache":
                 from speech_cache import build
                 build(job, progress)
+            elif job.get("method") == "ctc_calibrate":
+                from speech_calibration import run_job
+                run_job(job, progress)
+            elif job.get("method") == "ctc_audit":
+                from speech_audit import run_job
+                run_job(job, progress)
             elif job.get("method") == "ctc_evaluate":
                 from benchmark_asr import run_job
                 run_job(job, progress)
