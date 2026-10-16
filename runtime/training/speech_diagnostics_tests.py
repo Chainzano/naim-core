@@ -1,0 +1,73 @@
+"""Check scoring and training changes with synthetic tensors; no model download."""
+import unittest
+import torch
+from asr_server import frame_predictions
+from speech_audit import choose_rows
+from speech_calibration import eligible, select_calibration, summarize
+from speech_diagnostics import hard_wer, mask_features, validate_options
+from speech_hub import bounded_training_ids
+from speech_sampling import mixture_weights
+
+class DiagnosticTests(unittest.TestCase):
+    def test_masking_repeatability_and_padding(self):
+        features = torch.ones(4, 100, 3)
+        mask = torch.arange(100).expand(4, -1) < torch.tensor([60, 70, 80, 90])[:, None]
+        ids = torch.tensor([1, 2, 3, 4])
+        config = {"feature_time_mask_probability": 1, "feature_time_mask_count": 2, "feature_time_mask_max_frames": 8, "feature_time_mask_fraction": .05, "seed": 42}
+        value = mask_features(features, mask, config, ids, 10)
+        self.assertTrue(torch.equal(value, mask_features(features, mask, config, ids, 10)))
+        self.assertFalse(torch.equal(value, mask_features(features, mask, config, ids, 11)))
+        self.assertTrue(torch.equal(value[~mask], features[~mask]))
+        self.assertTrue(torch.equal(features, torch.ones_like(features)))
+        self.assertTrue(((value == 0).any(-1).sum(-1) <= torch.tensor([6, 6, 8, 8])).all())
+        self.assertIs(mask_features(features, mask, {}, None, 0), features)
+
+    def test_invalid_values_and_missing_subsets(self):
+        for config in [{"selection_subsets": [[]]}, {"feature_time_mask_probability": True}, {"feature_time_mask_fraction": float("nan")}, {"feature_time_mask_count": 1.2}]:
+            with self.assertRaises(ValueError): validate_options(config)
+        with self.assertRaises(ValueError): hard_wer({"a_wer": .2}, ["a", "b"])
+        self.assertAlmostEqual(hard_wer({"a_wer": .2, "b_wer": .4}, ["a", "b"]), .3)
+
+    def test_bias_zero_and_compact_scores(self):
+        logits = torch.tensor([[1., 1., .5], [0., 2., 2.], [2., 1., .2]])
+        original = logits.clone()
+        blank = logits[:, 0]; spoken, token = logits[:, 1:].max(-1); token += 1
+        for dtype in [torch.float32, torch.bfloat16]:
+            source = logits.to(dtype)
+            for bias in [-2, -1, -.5, 0, .5, 1]:
+                ids, _ = frame_predictions(source, bias)
+                expected = source.float().clone(); expected[:, 0] += bias
+                self.assertTrue(torch.equal(ids, expected.argmax(-1)))
+                self.assertTrue(torch.equal(ids, torch.where(blank + bias >= spoken, 0, token)))
+        rounded = torch.tensor([[16, 17, 16]], dtype=torch.bfloat16)
+        self.assertEqual(frame_predictions(rounded, .99)[0].item(), 1)
+        self.assertTrue(torch.equal(logits, original))
+
+    def test_zero_weight_only_excludes_training(self):
+        rows = [{"dataset_source_name": name} for name in ["libri", "ami", "ami"]]
+        sources = [{"name": name, "sampling_weight": .5} for name in ["libri", "ami"]]
+        self.assertEqual(mixture_weights(rows, sources, {"libri": 1, "ami": 0}), [1, 0, 0])
+        for override in [{"libri": 1}, {"libri": 0, "ami": 0}, {"libri": True, "ami": 1}, {"libri": "1", "ami": 1}]:
+            with self.assertRaises(ValueError): mixture_weights(rows, sources, override)
+
+    def test_shared_score_and_retention(self):
+        summary = summarize([{"subset": "a", "reference": "one two", "hypothesis": "one"}, {"subset": "b", "reference": "three", "hypothesis": "three"}], ["a", "b"])
+        self.assertEqual(summary["hard_wer"], .25)
+        self.assertEqual(summary["subsets"]["a"]["deletions"], 1)
+        self.assertFalse(eligible(summary, {"retention_limits": {"a": .4}}))
+        self.assertFalse(eligible(summary, {"baseline_evaluation": {"subsets": {"a": {"wer": .4}}}, "retention_subsets": ["a"]}))
+        values = [{"bias": -1, "evaluation": {"hard_wer": .1}, "eligible": False}, {"bias": 0, "evaluation": {"hard_wer": .2}, "eligible": True}, {"bias": .5, "evaluation": {"hard_wer": .2}, "eligible": True}]
+        self.assertEqual(select_calibration(values)["bias"], 0)
+
+    def test_sampling_bound_and_source_balance(self):
+        candidates = [("a", str(i), 7) for i in range(20)]
+        selected = bounded_training_ids(candidates, 35 / 3600, 42)
+        self.assertEqual(selected, bounded_training_ids(list(reversed(candidates)), 35 / 3600, 42))
+        self.assertEqual(len(selected), 5)
+        rows = [{"dataset_source_name": name, "audio_path": name + str(i), "duration_seconds": duration} for name in ["fleurs", "vox", "ami"] for i, duration in enumerate([3] * 60 + [10] * 60)]
+        audit = choose_rows(rows)
+        self.assertEqual(len(audit), 300)
+        self.assertEqual(audit, choose_rows(list(reversed(rows))))
+        self.assertEqual(sum(row["duration_seconds"] < 8 for row in audit), 150)
+
+if __name__ == "__main__": unittest.main()

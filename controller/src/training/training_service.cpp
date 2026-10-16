@@ -75,14 +75,14 @@ std::string GenerateTrainingJobId() {
 bool IsAllowedMethod(const std::string& method) {
   return method == "sft_lora" || method == "sft_qlora" || method == "sft_evaluate" ||
          method == "ctc_head" || method == "ctc_lora" || method == "ctc_cache" ||
-         method == "ctc_evaluate" || method == "punctuation_head" || method == "dataset_prepare";
+         method == "ctc_evaluate" || method == "ctc_calibrate" || method == "ctc_audit" || method == "punctuation_head" || method == "dataset_prepare";
 }
 
 bool IsRunnerMethodPair(const std::string &profile, const std::string &method) {
   return (profile == "hf-trl-sft" &&
           (method == "sft_lora" || method == "sft_qlora" || method == "sft_evaluate")) ||
          (profile == "hf-audio-ctc" &&
-          (method == "ctc_head" || method == "ctc_lora" || method == "ctc_cache" || method == "ctc_evaluate")) ||
+          (method == "ctc_head" || method == "ctc_lora" || method == "ctc_cache" || method == "ctc_evaluate" || method == "ctc_calibrate" || method == "ctc_audit")) ||
          (profile == "speech-data" && method == "dataset_prepare") ||
          (profile == "hf-audio-punct" && method == "punctuation_head");
 }

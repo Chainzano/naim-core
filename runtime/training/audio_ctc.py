@@ -208,6 +208,9 @@ def audio_features(encoder, input_features, mask, pre_projection):
 class CTCReader(nn.Module):
     def __init__(self, encoder, vocabulary, config):
         super().__init__()
+        from speech_diagnostics import validate_options
+        validate_options(config)
+        self.augmentation_config = config
         self.encoder = encoder
         self.decoder = vocabulary.decoder
         self.pre_projection = config.get("audio_feature_layer", "projected") == "last_audio_layer"
@@ -235,13 +238,16 @@ class CTCReader(nn.Module):
         return self
 
     def forward(self, input_features=None, input_features_mask=None, labels=None,
-                cached_features=None, cached_mask=None):
+                cached_features=None, cached_mask=None, augmentation_ids=None, augmentation_step=0):
         if cached_features is None:
             features, mask = audio_features(self.encoder, input_features, input_features_mask, self.pre_projection)
         else:
             if self.train_encoder:
                 raise ValueError("audio LoRA cannot use frozen cached features")
             features, mask = cached_features, cached_mask
+        if self.training and self.augmentation_config.get("feature_time_mask_probability", 0):
+            from speech_diagnostics import mask_features
+            features = mask_features(features, mask, self.augmentation_config, augmentation_ids, augmentation_step)
         hidden = self.reader(features.float(), mask) if self.contextual else self.reader(features.float())
         if self.decoder == "subword":
             logits = self.head(hidden)
@@ -394,6 +400,10 @@ def train(job, progress=None):
                 indices = [index for index, row in enumerate(evaluation_rows) if row.get(key, "unknown") == value]
                 measured[value + "_wer"] = jiwer.wer([references[index] for index in indices],
                                                      [hypotheses[index] for index in indices])
+        from speech_diagnostics import hard_wer
+        score = hard_wer(measured, config.get("selection_subsets", []))
+        if score is not None:
+            measured["hard_wer"] = score
         return measured
 
     evaluations = {language: SpeechDataset([row for row in validation if row.get("language") == language], vocabulary)
@@ -423,9 +433,13 @@ def train(job, progress=None):
     constraints = dict(config.get("selection_constraints", {}))
 
     class SpeechTrainer(Trainer):
+        def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
+            inputs["augmentation_step"] = self.state.global_step
+            return super().compute_loss(model, inputs, return_outputs=return_outputs, **kwargs)
+
         def _get_train_sampler(self, train_dataset=None):
             if config.get("dataset_sources"):
-                return EpochWeightedSampler(mixture_weights(rows, config["dataset_sources"]), arguments.seed)
+                return EpochWeightedSampler(mixture_weights(rows, config["dataset_sources"], config.get("source_sampling_weights")), arguments.seed)
             return super()._get_train_sampler(train_dataset)
 
         def _determine_best_metric(self, metrics, trial):
@@ -517,12 +531,15 @@ def train(job, progress=None):
             "initial_reader_path": config.get("initial_reader_path"),
             "initial_reader_sha256": digest(Path(config["initial_reader_path"]) / "reader.safetensors") if config.get("initial_reader_path") else None,
             "runtime_image": os.environ.get("NAIM_TRAINING_RUNTIME_IMAGE"),
-            "dataset_version": config.get("dataset_version"), "training_rows": len(rows),
+            "dataset_version": config.get("dataset_version"),
+            "source_sampling_weights": config.get("source_sampling_weights"),
+            "feature_augmentation": {key: value for key, value in config.items() if key.startswith("feature_time_mask_")},
+            "selection_subsets": config.get("selection_subsets", []), "training_rows": len(rows),
             "training_hours": sum(row["duration_seconds"] for row in rows) / 3600})
         atomic_json(artifact / "asr-config.json", {"decoder": vocabulary.decoder, "method": job["method"],
                     "base_model_path": str(base), "reader_hidden_size": config.get("reader_hidden_size", 512),
                     **{key: config[key] for key in ["audio_feature_layer", "reader_layers", "reader_attention_heads",
-                         "reader_intermediate_size", "reader_position_kernel", "reader_dropout"] if key in config},
+                         "reader_intermediate_size", "reader_position_kernel", "reader_dropout", "ctc_blank_logit_bias"] if key in config},
                     "sample_rate": 16000, "languages": sorted({row["language"] for row in rows}),
                     "dataset_sha256": hashlib.sha256(Path(job["dataset_source"]).read_bytes()).hexdigest()})
         progress.report("stopped" if progress.stop_reason else "completed", artifact_type="asr",

@@ -23,7 +23,10 @@ def language_hint(*values):
     return ""
 
 
-def frame_predictions(logits):
+def frame_predictions(logits, blank_bias=0):
+    if blank_bias:
+        logits = logits.float().clone()
+        logits[..., 0] += blank_bias
     ids = logits.argmax(-1)
     spoken = ids != 0
     probabilities = logits[spoken].softmax(-1, dtype=torch.float32)
@@ -57,13 +60,14 @@ class SpeechEngine:
                                          self.model.prototypes, self.device)
         self.lock = threading.Lock()
 
-    def transcribe(self, audio, language="auto"):
+    def transcribe(self, audio, language="auto", capture_scores=False):
         if not len(audio) or not np.isfinite(audio).all():
             raise ValueError("audio is empty or contains invalid samples")
         if len(audio) / 16000 > float(os.environ.get("VOICE_MAX_AUDIO_SECONDS", "3600")):
             raise ValueError("audio exceeds the configured duration limit")
         started = time.monotonic()
         text, confidence = "", 0.0
+        captured = []
         if np.sqrt(np.mean(np.square(audio, dtype=np.float64))) >= float(os.environ.get("VOICE_ASR_MIN_RMS", "0.0002")):
             if len(audio) <= self.extractor.frame_length // 2:
                 raise ValueError("speech recording is too short for the audio frontend")
@@ -78,6 +82,8 @@ class SpeechEngine:
                     end = min(start + core, len(audio))
                     if np.sqrt(np.mean(np.square(audio[start:end], dtype=np.float64))) < float(os.environ.get("VOICE_ASR_MIN_RMS", "0.0002")):
                         paths.append(torch.zeros(1, dtype=torch.long))
+                        if capture_scores:
+                            captured.append({"blank": torch.ones(1), "spoken": torch.full((1,), -float("inf")), "tokens": torch.ones(1, dtype=torch.long)})
                         posteriors.append(torch.empty(0))
                         continue
                     window_start, window_end = max(0, start - overlap), min(len(audio), end + overlap)
@@ -87,7 +93,12 @@ class SpeechEngine:
                         logits = result["logits"][0, :int(result["frame_lengths"][0])]
                     left = round((start - window_start) * len(logits) / (window_end - window_start))
                     right = round((end - window_start) * len(logits) / (window_end - window_start))
-                    ids, probabilities = frame_predictions(logits[left:right])
+                    selected_logits = logits[left:right]
+                    if capture_scores:
+                        values, tokens = selected_logits[:, 1:].max(-1)
+                        captured.append({"blank": selected_logits[:, 0].float().cpu(), "spoken": values.float().cpu(),
+                                         "tokens": (tokens + 1).cpu()})
+                    ids, probabilities = frame_predictions(selected_logits, float(self.config.get("ctc_blank_logit_bias", 0)))
                     paths.append(ids.cpu())
                     posteriors.append(probabilities.cpu())
                 path = torch.cat(paths).tolist()
@@ -101,12 +112,16 @@ class SpeechEngine:
         wake_match = re.match(re.escape(wake_phrase) + r"(?=$|[\s,.:;\-])", text, re.IGNORECASE) if wake_phrase else None
         if wake_match:
             text = text[wake_match.end():].lstrip(" ,.:;-\t\n")
-        return {"text": text, "transcript": text, "language": language,
+        result = {"text": text, "transcript": text, "language": language,
                 "asr_confidence": confidence, "confidence_kind": "ctc_posterior_uncalibrated",
                 "segments": [{"text": text, "start_ms": 0, "end_ms": audio_ms, "confidence": confidence}] if text else [],
                 "audio_duration_ms": audio_ms, "duration_ms": round((time.monotonic() - started) * 1000),
                 "request_id": uuid.uuid4().hex, "wake_phrase_detected": bool(wake_match),
                 "wake_phrase": wake_phrase, "engine": "gemma-ctc"}
+        if capture_scores:
+            result["_ctc_scores"] = {key: torch.cat([chunk[key] for chunk in captured]) if captured else torch.empty(0, dtype=torch.long if key == "tokens" else torch.float32)
+                                     for key in ["blank", "spoken", "tokens"]}
+        return result
 
 
 def create_app(engine):

@@ -348,12 +348,17 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
           {"license",
            s.value("license", std::string("See source dataset card"))},
           {"speaker_namespace", s.at("repository")},
+          {"max_train_hours", s.at("max_train_hours")},
+          {"source_card_revision", s.at("source_card_revision")},
+          {"sample_seed", s.at("sample_seed")},
           {"partitions", partitions},
           {"columns",
            {{"audio", s.at("audio_column")},
             {"text", s.at("text_column")},
             {"id", s.at("id_column")},
-            {"speaker", s.at("speaker_column")}}}};
+            {"speaker", s.at("speaker_column")},
+            {"duration_start", s.at("duration_start_column")},
+            {"duration_end", s.at("duration_end_column")}}}};
     } else {
       Json sources = Json::array();
       for (const auto &port : {"source_a", "source_b"}) {
@@ -362,8 +367,25 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
         if (ref.at("storage_node_name") != node)
           throw std::invalid_argument(
               "Mixture sources must be on the selected storage node.");
+        const double weight =
+            s.at(std::string(port) == "source_a" ? "weight_a" : "weight_b");
+        const auto leaves = d.value("dataset_sources", Json::array());
+        if (!leaves.empty()) {
+          double total = 0;
+          for (const auto &leaf : leaves)
+            total += leaf.at("sampling_weight").get<double>();
+          for (auto leaf : leaves) {
+            leaf["dataset_root"] = leaf.at("storage_dataset_root");
+            leaf["sampling_weight"] =
+                weight * leaf.at("sampling_weight").get<double>() / total;
+            if (std::string(port) != "source_a")
+              leaf["vocabulary"] = false;
+            sources.push_back(leaf);
+          }
+          continue;
+        }
         sources.push_back(
-            {{"name", port},
+            {{"name", s.at(std::string(port) + "_name")},
              {"dataset_artifact", ref},
              {"dataset_root", d.at("dataset_path")},
              {"sampling_weight",
@@ -389,9 +411,10 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
       if (previous.value("dataset_artifact", Json::object()) == ref &&
           previous.contains("dataset_root")) {
         cache = previous.at("dataset_root").get<std::string>();
-        prior_sources = previous.value("dataset_sources", Json::array());
-        break;
       }
+      for (const auto &source :
+           previous.value("dataset_sources", Json::array()))
+        prior_sources.push_back(source);
     }
     config["dataset_artifact"] = ref;
     config["dataset_root"] = cache;
@@ -420,11 +443,23 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
       sources.push_back(source);
     }
     config["dataset_sources"] = sources;
+    if (type == "train" && config.contains("source_sampling_weights") &&
+        !config["source_sampling_weights"].empty()) {
+      const auto &weights = config.at("source_sampling_weights");
+      if (weights.size() != sources.size())
+        throw std::invalid_argument("Set one training weight for every dataset source.");
+      for (const auto &source : sources)
+        if (!weights.contains(source.at("name").get<std::string>()))
+          throw std::invalid_argument("A training source weight is missing.");
+    }
     if (type != "verify" && d.value("verified_node", std::string{}) != node)
       throw std::invalid_argument(
           "Connect Prepare inputs on this execution node before GPU work.");
-    const bool eval = type == "evaluate" || type == "device";
-    const auto method = type == "cache" ? std::string("ctc_cache")
+    const bool eval =
+        type == "evaluate" || type == "device" || type == "calibrate";
+    const auto method = type == "cache"       ? std::string("ctc_cache")
+                        : type == "calibrate" ? std::string("ctc_calibrate")
+                        : type == "audit"     ? std::string("ctc_audit")
                         : eval ? s.value("method", std::string("ctc_evaluate"))
                                : s.value("method", std::string("sft_lora"));
     if (method.starts_with("ctc_") &&
@@ -461,12 +496,29 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     if (model.contains("node_name") && model["node_name"] != node)
       throw std::invalid_argument(
           "Move the model to the execution node before this block starts.");
+    if (type == "cache" && model.value("artifact_type", std::string{}) == "asr")
+      config["vocabulary_root"] = model.at("model_path");
+    if (type == "audit")
+      config["split"] = "train";
+    if (type == "calibrate") {
+      config["encoder_base_model_path"] = model.value("base_model_path", model.at("model_path"));
+      config["reader_training_config"] = model.value("reader_training_config", Json::object());
+    }
+    if (type == "calibrate" && input.contains("baseline"))
+      config["baseline_evaluation"] = input.at("baseline").value(
+          "original_evaluation", input.at("baseline").at("evaluation"));
     if (input.contains("features")) {
       if (type == "train" && method != "ctc_head")
         throw std::invalid_argument(
             "Cached audio features require the frozen Speech reader method.");
-      config["feature_cache_path"] =
-          input.at("features").at("feature_cache_path");
+      const auto feature = input.at("features").at("feature_cache_path");
+      if (config.contains("feature_cache_paths") &&
+          !config["feature_cache_paths"].empty()) {
+        auto &paths = config["feature_cache_paths"];
+        if (std::find(paths.begin(), paths.end(), feature) == paths.end())
+          paths.push_back(feature);
+      } else
+        config["feature_cache_path"] = feature;
       if (input.at("features").at("node_name") != node)
         throw std::invalid_argument(
             "Feature cache and training must use the same compute node.");
@@ -594,6 +646,12 @@ Json ValidateTrainingWorkflow(const Json &graph) {
               settings.at(key).get<std::string>().empty())
             error(id, std::string("Set ") + key + " before starting.");
 
+      if (b.at("type") == "calibrate" &&
+          settings.value("selection_subsets", Json::array()).empty())
+        error(id, "Select development scoring subsets for calibration.");
+      if (b.at("type") == "audit" &&
+          settings.value("audit_sources", Json::array()).empty())
+        error(id, "Select training sources for the label audit.");
       for (const auto &f : def.at("fields")) {
         const auto key = f.at("key").get<std::string>();
         const auto v = settings.at(key);
@@ -604,6 +662,35 @@ Json ValidateTrainingWorkflow(const Json &graph) {
              (f.contains("max") && v.get<double>() > f["max"].get<double>())))
           error(id, f.at("label").get<std::string>() +
                         ": use a value within the allowed range.");
+        if (t == "string_list" || t == "number_list") {
+          bool valid = v.is_array() && v.size() <= 100;
+          std::set<std::string> seen;
+          if (valid)
+            for (const auto &item : v) {
+              valid &=
+                  t == "string_list"
+                      ? item.is_string() && !item.get<std::string>().empty()
+                      : item.is_number() && std::isfinite(item.get<double>()) &&
+                            std::abs(item.get<double>()) <= 10;
+              valid &= seen.insert(item.dump()).second;
+            }
+          if (!valid)
+            error(id, f.at("label").get<std::string>() +
+                          ": use distinct valid values.");
+        }
+        if (t == "source_weights" || t == "named_limits") {
+          bool valid = v.is_object(), positive = v.empty() || t == "named_limits";
+          if (v.is_object())
+            for (auto it = v.begin(); it != v.end(); ++it) {
+              const auto &weight = it.value();
+              valid &= !it.key().empty() && weight.is_number() &&
+                       std::isfinite(weight.get<double>()) &&
+                       weight.get<double>() >= 0;
+              positive |= weight.is_number() && weight.get<double>() > 0;
+            }
+          if (!valid || !positive)
+            error(id, "Use nonnegative source weights with a positive total.");
+        }
         if (t == "gpus" &&
             !(b.at("type") == "cache" &&
               !settings.value("reuse_job_id", std::string{}).empty()) &&
@@ -649,7 +736,7 @@ Json ValidateTrainingWorkflow(const Json &graph) {
       for (const auto &p : target_definition.at("inputs"))
         if (p.at("key") == port)
           valid =
-              p.at("type") == Definition(nodes[from].at("type")).at("output");
+              port == "after" || p.at("type") == Definition(nodes[from].at("type")).at("output");
       if (!valid)
         error(to, "The connection has an incompatible input type.");
       if (!bindings.insert(to + ":" + port).second)
@@ -713,14 +800,18 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           const auto report = JobReport(store, job.id);
           if (report.contains("dataset_artifact") &&
               report.value("inspection", Json::object()).value("valid", false))
-            datasets.push_back({{"id", job.id},
-                                {"name", job.output_name},
-                                {"artifact", report.at("dataset_artifact")},
-                                {"inspection", report.at("inspection")}});
+            datasets.push_back(
+                {{"id", job.id},
+                 {"name", job.output_name},
+                 {"artifact", report.at("dataset_artifact")},
+                 {"inspection", report.at("inspection")},
+                 {"dataset_sources",
+                  report.value("dataset_sources", Json::array())}});
         }
-        if (job.method.starts_with("ctc_") && job.method != "ctc_evaluate") {
+        if (job.method == "ctc_head" || job.method == "ctc_lora" ||
+            job.method == "ctc_cache" || job.method == "ctc_calibrate") {
           const auto key = job.node_name + ":" + job.base_model_path;
-          if (bases.insert(key).second)
+          if (job.method != "ctc_calibrate" && bases.insert(key).second)
             models.push_back(
                 {{"id", "base:" + job.id},
                  {"name", std::filesystem::path(job.base_model_path)
@@ -728,17 +819,18 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                               .string()},
                  {"path", job.base_model_path},
                  {"node_name", job.node_name}});
-          if (job.method == "ctc_head" || job.method == "ctc_lora") {
+          if (job.method == "ctc_head" || job.method == "ctc_lora" ||
+              job.method == "ctc_calibrate") {
             const auto report = JobReport(store, job.id);
             if (!report.contains("artifact_path"))
               continue;
             models.push_back({{"id", "reader:" + job.id},
                               {"job_id", job.id},
                               {"name", job.output_name + " · trained reader"},
-                              {"path", job.base_model_path},
+                              {"path", config.value("encoder_base_model_path", Json(job.base_model_path))},
                               {"node_name", job.node_name},
                               {"reader_path", report.at("artifact_path")},
-                              {"training_config", config}});
+                              {"training_config", config.value("reader_training_config", config)}});
           }
         }
       }
@@ -1156,7 +1248,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               raw["graph"]["nodes"].begin(), raw["graph"]["nodes"].end(),
               [&](const Json &b) { return b.at("id") == stage.at("key"); });
           const auto type = block.at("type").get<std::string>();
-          if (type == "train") {
+          if (type == "train" || type == "calibrate") {
             stage["result"]["model_path"] = report.value(
                 "artifact_path",
                 report.value(
@@ -1172,7 +1264,10 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                         job.at("output_root").get<std::string>())
                     .string();
             stage["result"]["node_name"] = job.at("node_name");
-            stage["result"]["base_model_path"] = job.at("base_model_path");
+            stage["result"]["base_model_path"] = job.at("training_config").value(
+                "encoder_base_model_path", job.at("base_model_path"));
+            stage["result"]["reader_training_config"] = job.at("training_config").value(
+                "reader_training_config", job.at("training_config"));
             stage["result"]["training_method"] = job.at("method");
             stage["result"]["model_id"] = job.value("model_id", std::string{});
           }
@@ -1180,7 +1275,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             stage["result"]["feature_cache_path"] = job.at("output_root");
             stage["result"]["node_name"] = job.at("node_name");
           }
-          if (type == "evaluate" || type == "device") {
+          if (type == "evaluate" || type == "device" || type == "calibrate") {
             stage["result"]["dataset_manifest_sha256"] =
                 job["training_config"]["dataset_artifact"]["manifest_sha256"];
             stage["result"]["split"] = Settings(block).at("split");
@@ -1277,7 +1372,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             const auto source =
                 store.LoadModelTrainingJob(settings.at("source_job_id"));
             if (!source || source->status != "completed" ||
-                (source->method != "ctc_head" && source->method != "ctc_lora"))
+                (source->method != "ctc_head" && source->method != "ctc_lora" &&
+                 source->method != "ctc_calibrate"))
               throw std::invalid_argument(
                   "Select a completed speech training output.");
             const auto report = JobReport(store, source->id);
@@ -1285,7 +1381,11 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               throw std::invalid_argument(
                   "The selected reader has no exported model.");
             result["model_path"] = report.at("artifact_path");
-            result["base_model_path"] = source->base_model_path;
+            const auto source_config = Json::parse(source->training_config_json);
+            result["base_model_path"] = source_config.value(
+                "encoder_base_model_path", Json(source->base_model_path));
+            result["reader_training_config"] = source_config.value(
+                "reader_training_config", source_config);
             result["node_name"] = source->node_name;
             result["artifact_type"] = "asr";
           }
@@ -1318,6 +1418,32 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             db.Event(raw, "goal:" + stage.at("key").get<std::string>(),
                      "goal_not_met", "warning",
                      "A declared quality goal was not met.");
+        } else if (type == "select_model") {
+          const auto &candidate = input.at("candidate"),
+                     &baseline = input.at("baseline");
+          if (!candidate.contains("dataset_manifest_sha256") ||
+              candidate.at("dataset_manifest_sha256") !=
+                  baseline.at("dataset_manifest_sha256") ||
+              candidate.value("split", std::string{}) != "validation" ||
+              baseline.value("split", std::string{}) != "validation")
+            throw std::invalid_argument(
+                "Select readers calibrated on the same development dataset.");
+          const double a = candidate.at("evaluation").at("hard_wer");
+          const double b = baseline.at("evaluation").at("hard_wer");
+          if (!std::isfinite(a) || !std::isfinite(b))
+            throw std::invalid_argument("Development scores must be finite.");
+          result = candidate.at("calibration").value("eligible", false) && a < b
+                       ? candidate
+                       : baseline;
+          const double reference = baseline.value("reference_hard_wer", b);
+          result["reference_hard_wer"] = reference;
+          result["selection"] = {
+              {"relative_improvement", reference > 0 ?
+                  (reference - result.at("evaluation").at("hard_wer").get<double>()) / reference : 0},
+              {"candidate_hard_wer", a},
+              {"baseline_hard_wer", b},
+              {"candidate_selected",
+               a < b && candidate.at("calibration").value("eligible", false)}};
         } else if (type == "compare") {
           const auto a = input.at("candidate"), b = input.at("baseline");
           if (a.value("dataset_manifest_sha256", std::string{}) !=
