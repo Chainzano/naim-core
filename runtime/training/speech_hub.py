@@ -170,7 +170,7 @@ def prepare_hub(job, progress):
                "held_out_speakers": len(held_speakers), "invalid_source_audio": invalid_audio, "official_evaluation_sets_preserved": True}
     atomic_json(root / "quality.json", quality)
     atomic_json(root / "sources.json", {"dataset": repository, "revision": revision,
-                "license": recipe["license"], "license_url": recipe.get("license_url"), "url": "https://huggingface.co/datasets/" + repository,
+                "source_card_revision": card_revision, "license": recipe["license"], "license_url": recipe.get("license_url"), "url": "https://huggingface.co/datasets/" + repository,
                 "partitions": recipe["partitions"], "files": source_files,
                 "sampling": {"max_train_hours": maximum_hours, "seed": recipe.get("sample_seed", 42)}})
     files = [{"path": str(path.relative_to(root)), "size_bytes": path.stat().st_size, "sha256": digest(path)}

@@ -678,8 +678,8 @@ Json ValidateTrainingWorkflow(const Json &graph) {
             error(id, f.at("label").get<std::string>() +
                           ": use distinct valid values.");
         }
-        if (t == "source_weights") {
-          bool valid = v.is_object(), positive = v.empty();
+        if (t == "source_weights" || t == "named_limits") {
+          bool valid = v.is_object(), positive = v.empty() || t == "named_limits";
           if (v.is_object())
             for (auto it = v.begin(); it != v.end(); ++it) {
               const auto &weight = it.value();

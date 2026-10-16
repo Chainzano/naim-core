@@ -555,6 +555,30 @@ R"CATALOG({
           "type": "string_list",
           "default": [],
           "help": "Source names separated by commas. Leave empty to cache all sources. Use this to add one new source and retain existing caches."
+        },
+        {
+          "key": "decoder",
+          "label": "Speech decoder",
+          "type": "select",
+          "default": "subword",
+          "help": "Word embeddings use a fixed word dictionary. Subword CTC learns a token vocabulary.",
+          "advanced": true,
+          "when": {
+            "method": [
+              "ctc_head",
+              "ctc_lora"
+            ]
+          },
+          "options": [
+            [
+              "word_embeddings",
+              "Fixed word embeddings"
+            ],
+            [
+              "subword",
+              "Subword CTC"
+            ]
+          ]
         }
       ]
     },
@@ -1362,6 +1386,13 @@ R"CATALOG({
           "type": "string_list",
           "default": [],
           "help": "Subset names that must not exceed the connected baseline word error rate."
+        },
+        {
+          "key": "retention_limits",
+          "label": "Maximum WER by subset",
+          "type": "named_limits",
+          "default": {},
+          "help": "Comma-separated subset=limit pairs, for example dev-clean=0.05, dev-other=0.121. Every named subset must be present and meet its limit."
         }
       ]
     },

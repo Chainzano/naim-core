@@ -60,6 +60,11 @@ def run_job(job, progress):
             or any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or abs(v) > 10 for v in biases)
             or len(set(biases)) != len(biases)):
         raise ValueError("blank bias candidates must be distinct bounded finite numbers")
+    if 0 not in biases:
+        raise ValueError("calibration must include the original zero-bias decoder")
+    for name, maximum in config.get("retention_limits", {}).items():
+        if not isinstance(name, str) or isinstance(maximum, bool) or not isinstance(maximum, (int, float)) or not math.isfinite(maximum) or maximum < 0:
+            raise ValueError("retention limits require subset names and finite nonnegative WER values")
     rows = load_manifest(job["dataset_source"], config.get("dataset_root"), config.get("dataset_sources"), allow_empty_audio=True)
     engine = SpeechEngine(job["base_model_path"], "cuda")
     root = Path(job["output_root"]); scores_root = root / "scores"; scores_root.mkdir(exist_ok=True)
