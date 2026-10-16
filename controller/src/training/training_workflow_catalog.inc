@@ -1481,7 +1481,17 @@ R"CATALOG({
         }
       ],
       "output": "model",
-      "fields": []
+      "fields": [
+        {
+          "key": "desired_wer_reduction_percent",
+          "label": "Desired WER reduction (%)",
+          "type": "number",
+          "default": 0,
+          "min": 0,
+          "max": 100,
+          "help": "Desired relative reduction in mean development WER from the original reference. Zero disables this target. A missed target is reported and final testing still runs. Quality limits still control model selection."
+        }
+      ]
     }
   ]
 })CATALOG"
