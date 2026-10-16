@@ -2,21 +2,29 @@ import hashlib
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
-from input_verification import verify_files
+from input_verification import verify_files, verification_receipt
 
 
 class InputVerificationTests(unittest.TestCase):
+    def setUp(self):
+        cache = tempfile.TemporaryDirectory()
+        self.addCleanup(cache.cleanup)
+        environment = patch.dict("os.environ", {"NAIM_TRAINING_VERIFICATION_ROOT": cache.name})
+        environment.start()
+        self.addCleanup(environment.stop)
+
     def test_verified_files_detect_later_content_change(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "data").write_bytes(b"audio")
             files = [{"path": "data", "size_bytes": 5, "sha256": hashlib.sha256(b"audio").hexdigest()}]
             verify_files(root, files, "version")
-            before = (root / ".naim-verified-files.json").read_bytes()
+            before = verification_receipt(root, "version").read_bytes()
             verify_files(root, files, "version")
-            self.assertEqual(before, (root / ".naim-verified-files.json").read_bytes())
+            self.assertEqual(before, verification_receipt(root, "version").read_bytes())
             (root / "data").write_bytes(b"other")
             with self.assertRaisesRegex(ValueError, "checksum mismatch"):
                 verify_files(root, files, "version")
@@ -36,11 +44,53 @@ class InputVerificationTests(unittest.TestCase):
             data.write_bytes(b"same")
             files = [{"path": "data", "sha256": hashlib.sha256(b"same").hexdigest()}]
             verify_files(root, files, "version")
-            original = json.loads((root / ".naim-verified-files.json").read_text())
+            original = json.loads(verification_receipt(root, "version").read_text())
             data.write_bytes(b"same")
             verify_files(root, files, "version")
-            checked = json.loads((root / ".naim-verified-files.json").read_text())
+            checked = json.loads(verification_receipt(root, "version").read_text())
             self.assertNotEqual(original, checked)
+
+    def test_receipt_is_external_and_cached_inputs_stay_unchanged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = root / "data"
+            data.write_bytes(b"same")
+            files = [{"path": "data", "sha256": hashlib.sha256(b"same").hexdigest()}]
+            verify_files(root, files, "version")
+            self.assertEqual(list(root.iterdir()), [data])
+            self.assertFalse(verification_receipt(root, "version").is_relative_to(root))
+            original_open = Path.open
+            def forbid_rehash(path, *args, **kwargs):
+                if path == data:
+                    raise AssertionError("unchanged input was read again")
+                return original_open(path, *args, **kwargs)
+            with patch.object(Path, "open", forbid_rehash):
+                verify_files(root, files, "version")
+            self.assertEqual(data.read_bytes(), b"same")
+
+    def test_standalone_verification_writes_no_receipt_in_the_source(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict("os.environ"):
+            import os
+            os.environ.pop("NAIM_TRAINING_VERIFICATION_ROOT", None)
+            root = Path(directory)
+            (root / "data").write_bytes(b"a")
+            verify_files(root, [{"path": "data", "sha256": hashlib.sha256(b"a").hexdigest()}], "version")
+            self.assertEqual([path.name for path in root.iterdir()], ["data"])
+
+    def test_concurrent_ranks_share_one_complete_receipt(self):
+        import multiprocessing
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "data").write_bytes(b"shared" * 1000)
+            files = [{"path": "data", "sha256": hashlib.sha256((root / "data").read_bytes()).hexdigest()}]
+            context = multiprocessing.get_context("spawn")
+            processes = [context.Process(target=verify_files, args=(root, files, "version")) for _ in range(2)]
+            for process in processes: process.start()
+            for process in processes:
+                process.join(10)
+                if process.is_alive(): process.terminate(); process.join()
+                self.assertEqual(process.exitcode, 0)
+            self.assertEqual(json.loads(verification_receipt(root, "version").read_text())["files"][0]["sha256"], files[0]["sha256"])
 
 
 class ModelPlacementTests(unittest.TestCase):

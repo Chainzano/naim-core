@@ -1,13 +1,37 @@
 """Check immutable file versions before GPU allocation and detect later changes."""
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from progress import atomic_json
 
 
+def verification_receipt(root, version, progress=None):
+    directory = os.environ.get("NAIM_TRAINING_VERIFICATION_ROOT")
+    if not directory and progress is not None:
+        directory = progress.root / "input-verification"
+    if not directory:
+        return None
+    identity = str(Path(root).resolve()) + "\0" + version
+    return Path(directory) / (hashlib.sha256(identity.encode()).hexdigest() + ".json")
+
+
 def verify_files(root, files, version, progress=None):
+    import fcntl
     root = Path(root).resolve()
+    receipt = verification_receipt(root, version, progress)
+    if receipt is None:
+        return _verify_files(root, files, version, progress, None)
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    with receipt.with_suffix(".lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _verify_files(root, files, version, progress, receipt)
+
+
+def _verify_files(root, files, version, progress, receipt):
+    if progress and progress.should_stop():
+        raise InterruptedError("input verification stopped")
     if not files:
         raise ValueError("input version has no file checksums")
     checked = []
@@ -21,10 +45,13 @@ def verify_files(root, files, version, progress=None):
         checked.append({"path": entry["path"], "sha256": entry["sha256"],
                         "size": stat.st_size, "mtime": stat.st_mtime_ns,
                         "ctime": stat.st_ctime_ns, "inode": stat.st_ino})
-    state = {"version": version, "files": checked}
-    receipt = root / ".naim-verified-files.json"
-    if receipt.is_file() and json.loads(receipt.read_text()) == state:
-        return
+    state = {"root": str(root), "version": version, "files": checked}
+    if receipt and receipt.is_file():
+        try:
+            if json.loads(receipt.read_text()) == state:
+                return
+        except (OSError, json.JSONDecodeError):
+            pass
     for entry in checked:
         if progress:
             if progress.should_stop():
@@ -46,7 +73,8 @@ def verify_files(root, files, version, progress=None):
         stat = (root / entry["path"]).stat()
         if (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino) != (entry["size"], entry["mtime"], entry["ctime"], entry["inode"]):
             raise ValueError("input changed during verification")
-    atomic_json(receipt, state)
+    if receipt:
+        atomic_json(receipt, state)
 
 
 def artifact_fields(source):

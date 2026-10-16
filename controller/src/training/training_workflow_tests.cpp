@@ -463,6 +463,31 @@ int training_workflow_tests() {
         recovered.at("training_image") == "runtime-original",
         "runtime recovery changed the fixed plan or default runtime");
 
+  finish(repaired_input, {{"status", "failed"}, {"compute_status", "failed"},
+                          {"gpu_count", 0}, {"elapsed_seconds", 2}},
+         naim::HostAssignmentStatus::Failed);
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  Check(call(Request("POST", "runs/" + recovery_id + "/blocks/inputs/recover",
+                     {{"action", "new_attempt"}, {"update_pending_runtime", true}})).status_code == 422,
+        "pending actions changed runtime without explicit selection");
+  Check(call(Request("POST", "runs/" + recovery_id + "/blocks/inputs/recover",
+                     {{"action", "new_attempt"}, {"use_current_runtime", true},
+                      {"update_pending_runtime", true}})).status_code == 200,
+        "failed action could not update the remaining runtime");
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  const auto upgraded = json::parse(store.LoadModelTrainingRun(recovery_id)->payload_json);
+  Check(upgraded.at("training_image") == "runtime-repaired" &&
+        upgraded.at("graph") == recovery_run.at("graph") &&
+        upgraded.at("runtime_revisions").back().at("previous_image") == "runtime-original" &&
+        upgraded.at("runtime_revisions").back().at("block_id") == "inputs",
+        "pending runtime upgrade lost its history or changed the graph");
+  for (std::size_t index = 0; index < recovered.at("stages").size(); ++index)
+    if (recovered.at("stages")[index].value("status", std::string{}) == "completed")
+      Check(upgraded.at("stages")[index] == recovered.at("stages")[index],
+            "pending runtime upgrade changed completed results");
+  Check(json::parse(store.LoadModelTrainingJob(failed_input)->training_config_json).at("training_image") == "runtime-original",
+        "pending runtime upgrade changed an earlier attempt");
+
   // A lower score cannot select an ineligible model, and comparisons must use dev data.
   const auto select_case = [&](double candidate_score, bool allowed, const std::string &split) {
     auto select_graph = graph;

@@ -144,6 +144,11 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_JOB_ID=" + job_id);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_OUTPUT_ROOT=" + output_root);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_RUNTIME_IMAGE=" + image);
+  const auto verification_root = output_path.parent_path() / "verification-cache";
+  std::filesystem::create_directories(verification_root);
+  command += MountParent(command_support, verification_root.string(), false, mounted);
+  command += " -e " + command_support.ShellQuote(
+      "NAIM_TRAINING_VERIFICATION_ROOT=" + verification_root.string());
   const bool preparation = payload.value("method", "") == "dataset_prepare" && !config.value("input_preparation", false);
   if (preparation && config.value("dataset_recipe", nlohmann::json::object())
                          .value("type", "") == "hub_speech") {
@@ -165,7 +170,7 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
     if (!path.empty()) command += MountParent(command_support, path, !config.value("input_preparation", false), mounted);
   }
   for (const auto& path : config.value("feature_cache_paths", nlohmann::json::array())) {
-    command += MountParent(command_support, path.get<std::string>(), !config.value("input_preparation", false), mounted);
+    command += MountParent(command_support, path.get<std::string>(), true, mounted);
   }
   const auto sources = preparation
       ? config.value("dataset_recipe", nlohmann::json::object()).value("sources", nlohmann::json::array())

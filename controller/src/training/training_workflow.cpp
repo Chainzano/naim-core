@@ -1048,6 +1048,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         if (recovery_image && recovery_image->empty())
           recovery_image.reset();
       }
+      const bool update_pending = recovery.value("update_pending_runtime", false);
+      if (update_pending && !recovery_image)
+        throw std::invalid_argument("Select a configured runtime for pending actions.");
       auto it = std::find_if(raw["stages"].begin(), raw["stages"].end(),
                              [&](const Json &v) { return v.at("key") == key; });
       if (it == raw["stages"].end())
@@ -1154,6 +1157,13 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       raw["error_message"] = "";
       if (recovery_image)
         (*it)["training_image"] = *recovery_image;
+      if (update_pending && raw.value("training_image", std::string{}) != *recovery_image) {
+        raw["runtime_revisions"].push_back({
+            {"previous_image", raw.value("training_image", std::string{})},
+            {"image", *recovery_image}, {"block_id", key},
+            {"updated_at", ControllerTimeSupport::UtcNowSqlTimestamp()}});
+        raw["training_image"] = *recovery_image;
+      }
       raw["workflow_finished"] = false;
       raw["recovery_generation"] = raw.value("recovery_generation", 0) + 1;
       if (!db.SaveRun(*record, raw))

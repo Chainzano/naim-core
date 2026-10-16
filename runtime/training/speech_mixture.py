@@ -60,7 +60,7 @@ def prepare_mixture(job, progress):
     splits, source_info = {}, []
     for source in sources:
         progress.emit("events", phase="verifying-source", source=source["name"])
-        source_root = verify_source(source)
+        source_root = verify_source(source, progress)
         for split in source.get("splits", ["train", "validation", "test"]):
             for line in (source_root / (split + ".jsonl")).read_text().splitlines():
                 row = json.loads(line)

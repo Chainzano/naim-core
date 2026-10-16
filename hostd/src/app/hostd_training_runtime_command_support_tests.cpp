@@ -91,6 +91,11 @@ int hostd_training_runtime_command_support_tests() {
              naim::hostd::HostdTrainingRuntimeCommandSupport::ContainerName(payload))),
          "container launch and redelivery must use the same deterministic name");
   Expect(Contains(command, "NAIM_TRAINING_JOB_ID=train-test"), "training command should pass job id");
+  const auto verification_root = output_root.parent_path() / "verification-cache";
+  Expect(fs::is_directory(verification_root) &&
+             Contains(command, verification_root.string() + ":" + verification_root.string() + ":rw") &&
+             Contains(command, "NAIM_TRAINING_VERIFICATION_ROOT=" + verification_root.string()),
+         "all training actions need the shared writable verification cache");
   Expect(
       Contains(command, "NAIM_TRAINING_OUTPUT_ROOT=" + output_root.string()),
       "training command should pass output root");
@@ -164,8 +169,8 @@ int hostd_training_runtime_command_support_tests() {
   verification["training_config"]["feature_cache_paths"] = json::array({model_dir.string()});
   const auto verification_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
       command_support, verification, output_root / "job.json", image);
-  Expect(Contains(verification_command, model_dir.string() + ":" + model_dir.string() + ":rw"),
-         "CPU verification needs to save checksum receipts beside feature caches");
+  Expect(Contains(verification_command, model_dir.string() + ":" + model_dir.string() + ":ro"),
+         "CPU verification must keep feature caches read-only");
   Expect(!Contains(verification_command, "--gpus"), "feature verification must not allocate a GPU");
   const auto prepared_source = dataset_dir / "prepared";
   std::filesystem::create_directories(prepared_source);
