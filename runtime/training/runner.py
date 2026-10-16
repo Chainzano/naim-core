@@ -294,6 +294,9 @@ def main() -> int:
         if job.get("training_config", {}).get("input_preparation"):
             from input_verification import prepare_inputs
             prepare_inputs(job, progress)
+        elif job.get("training_config", {}).get("checkpoint_export"):
+            from speech_checkpoint import restore
+            restore(job, progress)
         elif job.get("training_config", {}).get("inspection_only"):
             from inspection import inspect_job
             inspect_job(job, progress)

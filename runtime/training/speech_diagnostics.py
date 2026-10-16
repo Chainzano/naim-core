@@ -4,6 +4,9 @@ import math
 
 
 def validate_options(config):
+    policy = config.get("checkpoint_selection", "strict")
+    if not isinstance(policy, str) or policy not in {"strict", "post_calibration"}:
+        raise ValueError("unknown checkpoint selection policy")
     for key, default, lo, hi in [("feature_time_mask_probability", 0, 0, 1),
             ("feature_time_mask_fraction", .05, 0, .25), ("ctc_blank_logit_bias", 0, -10, 10)]:
         value = config.get(key, default)

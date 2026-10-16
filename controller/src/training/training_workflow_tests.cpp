@@ -488,6 +488,56 @@ int training_workflow_tests() {
   Check(json::parse(store.LoadModelTrainingJob(failed_input)->training_config_json).at("training_image") == "runtime-original",
         "pending runtime upgrade changed an earlier attempt");
 
+  // A bounded action exposes only its registered, contained saved checkpoints.
+  auto checkpoint_reader = reader;
+  checkpoint_reader.id = "bounded-reader";
+  checkpoint_reader.status = "stopped";
+  checkpoint_reader.output_root = "/compute/bounded-reader";
+  store.UpsertModelTrainingJob(checkpoint_reader);
+  auto checkpoint_assignment = reader_assignment;
+  checkpoint_assignment.id = 0;
+  checkpoint_assignment.plane_name = "training:bounded-reader";
+  checkpoint_assignment.progress_json = json{{"report", {
+      {"artifact_path", "/compute/bounded-reader/asr"}, {"frozen_parameters_unchanged", true},
+      {"stop_reason", "time_limit"},
+      {"storage_publication", {{"status", "verified"}, {"node_name", "store01"}}},
+      {"checkpoints", json::array({
+          {{"path", "/compute/bounded-reader/checkpoint-100"}, {"resumable", true}},
+          {{"path", "/elsewhere/checkpoint-200"}, {"resumable", true}}})}}}}.dump();
+  store.EnsureHostAssignment(checkpoint_assignment);
+  const auto checkpoints = json::parse(call(Request("GET", "resources")).body).at("checkpoint_jobs");
+  Check(checkpoints.size() == 1 && checkpoints[0].at("id") == "bounded-reader" &&
+        checkpoints[0].at("checkpoints").size() == 1 &&
+        checkpoints[0].at("checkpoints")[0].at("step") == 100,
+        "bounded checkpoints missing or escaped checkpoint accepted");
+  auto restoration = block("restore", "checkpoint");
+  restoration["settings"].update({{"source_job_id", "bounded-reader"},
+      {"checkpoint_step", 100}, {"node_name", "compute"}});
+  auto restore_save = block("save-restored", "publish");
+  restore_save["settings"].update({{"storage_node", "store01"}, {"name", "Restored reader"}});
+  const json restore_graph = {{"nodes", json::array({restoration, restore_save})},
+      {"edges", json::array({{{"source", "restore"}, {"target", "save-restored"}, {"targetHandle", "model"}}})}};
+  const auto restore_draft = json::parse(call(Request("POST", "drafts",
+      {{"output_name", "Restore checkpoint"}, {"graph", restore_graph}, {"gpu_budget_hours", .01}})).body).at("draft");
+  const auto restored_run = json::parse(call(Request("POST", "drafts/" + restore_draft.at("id").get<std::string>() + "/start",
+      {{"revision", restore_draft.at("revision")}})).body).at("run");
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  const auto restored_raw = json::parse(store.LoadModelTrainingRun(restored_run.at("id"))->payload_json);
+  const auto restore_job_id = restored_raw.at("stages")[0].at("job_ids").back().get<std::string>();
+  const auto restore_job = *store.LoadModelTrainingJob(restore_job_id);
+  const auto restore_config = json::parse(restore_job.training_config_json);
+  Check(restore_job.method == "dataset_prepare" && restore_job.base_model_path == "/compute/bounded-reader/asr" &&
+        restore_config.at("gpu_ids").empty() && restore_config.at("checkpoint_path") == "/compute/bounded-reader/checkpoint-100/model.safetensors",
+        "checkpoint restoration did not dispatch immutable source weights without GPUs");
+  finish(restore_job_id, {{"status", "completed"}, {"artifact_path", "/compute/restored/asr"},
+      {"requires_calibration", true}, {"gpu_count", 0}, {"elapsed_seconds", 1},
+      {"storage_publication", {{"status", "verified"}, {"node_name", "store01"}}}}, naim::HostAssignmentStatus::Applied);
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  const auto restore_snapshot = json::parse(call(Request("GET", "runs/" + restored_run.at("id").get<std::string>() + "/snapshot")).body).at("run");
+  Check(restore_snapshot.at("status") == "failed" &&
+        restore_snapshot.at("stages")[1].at("error_message").get<std::string>().find("Calibrate") != std::string::npos,
+        "uncalibrated restored weights were published");
+
   // A lower score cannot select an ineligible model, and comparisons must use dev data.
   const auto select_case = [&](double candidate_score, bool allowed, const std::string &split) {
     auto select_graph = graph;

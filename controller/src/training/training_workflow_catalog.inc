@@ -26,6 +26,47 @@ R"CATALOG({
       ]
     },
     {
+      "type": "checkpoint",
+      "version": 1,
+      "label": "Restore speech checkpoint",
+      "description": "Prepare a saved frozen-reader checkpoint for development calibration.",
+      "inputs": [],
+      "output": "model",
+      "fields": [
+        {
+          "key": "source_job_id",
+          "label": "Training action",
+          "type": "checkpoint_job",
+          "default": "",
+          "help": "Select a finished speech reader action with saved checkpoints. Bounded training actions are included."
+        },
+        {
+          "key": "checkpoint_step",
+          "label": "Saved step",
+          "type": "number",
+          "default": 0,
+          "min": 1,
+          "help": "Select a saved optimization step. The restored reader must pass development calibration before publication."
+        },
+        {
+          "key": "node_name",
+          "label": "Execution node",
+          "type": "node",
+          "default": "",
+          "help": "Use the node that holds the selected checkpoint. The training action selects it automatically."
+        },
+        {
+          "key": "max_minutes",
+          "label": "Maximum duration",
+          "type": "number",
+          "default": 10,
+          "min": 0.01,
+          "max": 10080,
+          "help": "Maximum time to check and copy checkpoint files. This action allocates no GPU."
+        }
+      ]
+    },
+    {
       "type": "dataset",
       "version": 1,
       "label": "Dataset version",
@@ -847,6 +888,28 @@ R"CATALOG({
               "Projected"
             ]
           ]
+        },
+        {
+          "key": "checkpoint_selection",
+          "label": "Checkpoint selection",
+          "type": "select",
+          "default": "strict",
+          "options": [
+            [
+              "strict",
+              "Apply quality limits during training"
+            ],
+            [
+              "post_calibration",
+              "Keep the best reader for calibration"
+            ]
+          ],
+          "help": "For a calibrated workflow, keep the best measured reader first, then apply quality limits after calibration. A reader that still needs calibration cannot be published.",
+          "when": {
+            "method": [
+              "ctc_head"
+            ]
+          }
         },
         {
           "key": "selection_metric",

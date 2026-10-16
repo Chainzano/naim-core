@@ -149,7 +149,8 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   command += MountParent(command_support, verification_root.string(), false, mounted);
   command += " -e " + command_support.ShellQuote(
       "NAIM_TRAINING_VERIFICATION_ROOT=" + verification_root.string());
-  const bool preparation = payload.value("method", "") == "dataset_prepare" && !config.value("input_preparation", false);
+  const bool preparation = payload.value("method", "") == "dataset_prepare" &&
+      !config.value("input_preparation", false) && !config.value("checkpoint_export", false);
   if (preparation && config.value("dataset_recipe", nlohmann::json::object())
                          .value("type", "") == "hub_speech") {
     const auto source_cache = output_path.parent_path() / "source-download-cache";
@@ -165,7 +166,7 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
                   !config.value("input_preparation", false) && (!config.contains("dataset_artifact") || cache_ready), mounted);
   const auto initial_reader = config.value("initial_reader_path", std::string{});
   if (!initial_reader.empty()) command += MountParent(command_support, initial_reader, true, mounted);
-  for (const auto& key : {"feature_cache_path", "vocabulary_root", "adapter_path", "model_cache_root"}) {
+  for (const auto& key : {"feature_cache_path", "vocabulary_root", "adapter_path", "model_cache_root", "checkpoint_path"}) {
     const auto path = config.value(key, std::string{});
     if (!path.empty()) command += MountParent(command_support, path, !config.value("input_preparation", false), mounted);
   }

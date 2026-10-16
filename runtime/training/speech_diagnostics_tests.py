@@ -64,6 +64,23 @@ class DiagnosticTests(unittest.TestCase):
         self.assertEqual(frame_predictions(rounded, .99)[0].item(), 1)
         self.assertTrue(torch.equal(logits, original))
 
+    def test_biased_confidence_matches_full_fp32_without_mutation(self):
+        torch.manual_seed(42)
+        for dtype in [torch.float32, torch.bfloat16]:
+            for rows in [0, 1, 17]:
+                source = torch.randn(rows, 32).to(dtype)
+                original = source.clone()
+                for bias in [-2, -.5, .99, 1]:
+                    expected = source.float().clone()
+                    expected[:, 0] += bias
+                    ids = expected.argmax(-1)
+                    spoken = ids != 0
+                    confidence = expected[spoken].softmax(-1).gather(-1, ids[spoken, None]).squeeze(-1)
+                    actual_ids, actual_confidence = frame_predictions(source, bias)
+                    self.assertTrue(torch.equal(actual_ids, ids))
+                    torch.testing.assert_close(actual_confidence, confidence)
+                    self.assertTrue(torch.equal(source, original))
+
     def test_zero_weight_only_excludes_training(self):
         rows = [{"dataset_source_name": name} for name in ["libri", "ami", "ami"]]
         sources = [{"name": name, "sampling_weight": .5} for name in ["libri", "ami"]]

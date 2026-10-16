@@ -93,7 +93,7 @@ async function fixture(page, role = "admin") {
       if (path.endsWith("/logs") || path.endsWith("/events")) return reply({ events: [{ sequence: 12001, payload: { phase: "training", message: "Execution fixture progress", ts: 1792051200 } }] });
       if (job) return reply({ job });
     }
-    if (path.endsWith("/training/resources")) return reply({ datasets: [{ id: prepared.id, name: prepared.output_name, artifact: prepared.result.dataset_artifact, inspection: prepared.result.inspection }], models: [{ id: "base:encoder", name: "Speech encoder", path: "/models/base", node_name: "buildhost" }, { id: "reader:previous", job_id: "previous", name: "Selected reader", path: "/models/base", node_name: "buildhost", training_config: { decoder: "word_embeddings", reader_layers: 12, learning_rate: .00003, selection_metric: "fleurs_wer", feature_cache_paths: ["/cache/libri", "/cache/fleurs"], dataset_root: "/old/data", gpu_budget_hours: 16, max_runtime_seconds: 60 } }] });
+    if (path.endsWith("/training/resources")) return reply({ checkpoint_jobs: [{ id: "bounded-source", name: "Bounded speech reader", node_name: "buildhost", checkpoints: [{ step: 100 }, { step: 200 }] }], datasets: [{ id: prepared.id, name: prepared.output_name, artifact: prepared.result.dataset_artifact, inspection: prepared.result.inspection }], models: [{ id: "base:encoder", name: "Speech encoder", path: "/models/base", node_name: "buildhost" }, { id: "reader:previous", job_id: "previous", name: "Selected reader", path: "/models/base", node_name: "buildhost", training_config: { decoder: "word_embeddings", reader_layers: 12, learning_rate: .00003, selection_metric: "fleurs_wer", feature_cache_paths: ["/cache/libri", "/cache/fleurs"], dataset_root: "/old/data", gpu_budget_hours: 16, max_runtime_seconds: 60 } }] });
     if (path.endsWith("/training/blocks")) return reply(catalogue);
     if (path.endsWith("/training/drafts")) {
       if (method === "POST") { const draft = { ...route.request().postDataJSON(), id: `draft-${drafts.length + 1}`, revision: 1 }; drafts.unshift(draft); return reply({ draft }, 201); }
@@ -365,4 +365,29 @@ test("diagnostic parameters and dependencies remain valid across action selectio
     await expect(page.locator(".wf-inspector h4")).toBeInViewport();
   }
   expect(errors).toEqual([]);
+});
+
+
+test("saved checkpoint selection and deferred quality checks survive draft save", async ({ page }, testInfo) => {
+  const state = await fixture(page);
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button", { name: "New run", exact: true }).click();
+  await page.getByRole("button", { name: "Create speech workflow" }).click();
+  await page.getByRole("button", { name: "Steps", exact: true }).click();
+  await page.getByRole("button", { name: "Add action", exact: true }).click();
+  await page.getByRole("button", { name: /Restore speech checkpoint Prepare a saved/ }).click();
+  await page.getByLabel("Training action", { exact: true }).selectOption("bounded-source");
+  await expect(page.getByLabel("Execution node", { exact: true })).toHaveValue("buildhost");
+  await page.getByLabel("Saved step", { exact: true }).selectOption("200");
+  await page.getByRole("button", { name: "Explain Saved step", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Saved step explanation", exact: true })).toContainText("calibration");
+  await page.keyboard.press("Escape");
+  await screenshot(page, testInfo, "workflow-checkpoint-source");
+  await page.locator(".wf-step").filter({ hasText: "Train model" }).click();
+  await page.getByLabel("Checkpoint selection", { exact: true }).selectOption("post_calibration");
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: /^Saved$/ })).toBeVisible();
+  expect(state.drafts[0].graph.nodes.find(node => node.type === "checkpoint").settings.checkpoint_step).toBe(200);
+  expect(state.drafts[0].graph.nodes.find(node => node.type === "train").settings.checkpoint_selection).toBe("post_calibration");
+  expect(state.errors).toEqual([]);
 });

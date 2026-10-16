@@ -5,6 +5,7 @@
 #include "training/training_workflow_catalog.h"
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -249,6 +250,37 @@ Json ArtifactDataset(const Json &report) {
         "The selected dataset has no verified version.");
   return report;
 }
+bool CompletedModelOutput(const std::string &status, const Json &report) {
+  return status == "completed" ||
+      (status == "stopped" && report.value("stop_reason", std::string{}) == "time_limit" &&
+       report.value("storage_publication", Json::object()).value("status", std::string{}) == "verified");
+}
+Json SavedCheckpointSteps(const std::string &output_root, const Json &report) {
+  Json steps = Json::array();
+  const auto root = std::filesystem::path(output_root).lexically_normal();
+  if (!root.is_absolute())
+    return steps;
+  for (const auto &entry : report.value("checkpoints", Json::array())) {
+    if (!entry.is_object() || !entry.value("resumable", false) ||
+        !entry.contains("path") || !entry.at("path").is_string())
+      continue;
+    const auto path = std::filesystem::path(entry.at("path").get<std::string>()).lexically_normal();
+    const auto name = path.filename().string();
+    if (path.parent_path() != root || !name.starts_with("checkpoint-"))
+      continue;
+    const auto number = name.substr(11);
+    if (number.empty() || !std::all_of(number.begin(), number.end(), [](unsigned char c) { return std::isdigit(c); }))
+      continue;
+    try {
+      const auto step = std::stoll(number);
+      if (step > 0)
+        steps.push_back({{"step", step}, {"path", path.string()}});
+    } catch (const std::exception &) {
+      continue;
+    }
+  }
+  return steps;
+}
 Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
              const Json &input, const std::string &id) {
   const auto type = block.at("type").get<std::string>();
@@ -269,7 +301,39 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
        block.value("label", Definition(type).at("label").get<std::string>())},
       {"output_root", root + "/" + run.at("id").get<std::string>() + "/" + id},
       {"training_config", config}};
-  if (type == "place_model") {
+  if (type == "checkpoint") {
+    const auto source = store.LoadModelTrainingJob(s.at("source_job_id"));
+    if (!source || source->hidden || source->method != "ctc_head" ||
+        (source->status != "completed" && source->status != "stopped"))
+      throw std::invalid_argument("Select a finished frozen speech reader action.");
+    const auto report = JobReport(store, source->id);
+    if (!report.contains("artifact_path") ||
+        !report.value("frozen_parameters_unchanged", false) ||
+        report.value("storage_publication", Json::object()).value("status", std::string{}) != "verified")
+      throw std::invalid_argument("The source reader must have a verified published output.");
+    if (source->node_name != node)
+      throw std::invalid_argument("Restore the checkpoint on its source node.");
+    const auto step = s.at("checkpoint_step").get<double>();
+    const auto checkpoints = SavedCheckpointSteps(source->output_root, report);
+    const auto found = std::find_if(checkpoints.begin(), checkpoints.end(), [&](const Json &entry) {
+      return entry.at("step").get<double>() == step;
+    });
+    if (found == checkpoints.end())
+      throw std::invalid_argument("Select a saved checkpoint from this training action.");
+    const auto source_config = Json::parse(source->training_config_json);
+    config["checkpoint_export"] = true;
+    config["checkpoint_path"] = found->at("path").get<std::string>() + "/model.safetensors";
+    config["checkpoint_source_job_id"] = source->id;
+    config["checkpoint_step"] = found->at("step");
+    config["encoder_base_model_path"] = source_config.value("encoder_base_model_path", Json(source->base_model_path));
+    config["reader_training_config"] = source_config.value("reader_training_config", source_config);
+    config["gpu_ids"] = Json::array();
+    job["method"] = "dataset_prepare";
+    job["runner_profile"] = "speech-data";
+    job["dataset_format"] = "speech_jsonl";
+    job["base_model_path"] = report.at("artifact_path");
+    job["dataset_source"] = report.at("artifact_path");
+  } else if (type == "place_model") {
     const auto model = input.at("model");
     const auto publication = model.value("storage_publication", Json::object());
     if (publication.value("status", std::string{}) != "verified" ||
@@ -646,6 +710,10 @@ Json ValidateTrainingWorkflow(const Json &graph) {
               settings.at(key).get<std::string>().empty())
             error(id, std::string("Set ") + key + " before starting.");
 
+      if (b.at("type") == "checkpoint" &&
+          settings.value("source_job_id", std::string{}).empty())
+        error(id, "Select a training action with saved checkpoints.");
+
       if (b.at("type") == "calibrate" &&
           settings.value("selection_subsets", Json::array()).empty())
         error(id, "Select development scoring subsets for calibration.");
@@ -789,10 +857,21 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
     if (suffix == "blocks" && request.method == "GET")
       return BuildJson(200, TrainingWorkflowCatalog());
     if (suffix == "resources" && request.method == "GET") {
-      Json datasets = Json::array(), models = Json::array();
+      Json datasets = Json::array(), models = Json::array(), checkpoint_jobs = Json::array();
       std::set<std::string> bases;
       for (const auto &job : store.LoadModelTrainingJobs()) {
-        if (job.status != "completed" || job.hidden)
+        if (!job.hidden && job.method == "ctc_head" &&
+            (job.status == "completed" || job.status == "stopped")) {
+          const auto report = JobReport(store, job.id);
+          const auto steps = SavedCheckpointSteps(job.output_root, report);
+          if (!steps.empty() && report.contains("artifact_path") &&
+              report.value("frozen_parameters_unchanged", false) &&
+              report.value("storage_publication", Json::object()).value("status", std::string{}) == "verified")
+            checkpoint_jobs.push_back({{"id", job.id}, {"name", job.output_name},
+                {"node_name", job.node_name}, {"checkpoints", steps}});
+        }
+        if (job.hidden || (job.status != "completed" &&
+            (job.status != "stopped" || !CompletedModelOutput(job.status, JobReport(store, job.id)))))
           continue;
         const auto config = Json::parse(job.training_config_json);
         if (job.method == "dataset_prepare" &&
@@ -826,7 +905,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
               continue;
             models.push_back({{"id", "reader:" + job.id},
                               {"job_id", job.id},
-                              {"name", job.output_name + " · trained reader"},
+                              {"name", job.output_name + (report.value("requires_calibration", false) ? " · reader for calibration" : " · selected reader")},
                               {"path", config.value("encoder_base_model_path", Json(job.base_model_path))},
                               {"node_name", job.node_name},
                               {"reader_path", report.at("artifact_path")},
@@ -834,7 +913,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           }
         }
       }
-      return BuildJson(200, {{"datasets", datasets}, {"models", models}});
+      return BuildJson(200, {{"datasets", datasets}, {"models", models}, {"checkpoint_jobs", checkpoint_jobs}});
     }
     if (suffix == "drafts") {
       if (request.method == "GET") {
@@ -1269,7 +1348,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               raw["graph"]["nodes"].begin(), raw["graph"]["nodes"].end(),
               [&](const Json &b) { return b.at("id") == stage.at("key"); });
           const auto type = block.at("type").get<std::string>();
-          if (type == "train" || type == "calibrate") {
+          if (type == "train" || type == "calibrate" || type == "checkpoint") {
             stage["result"]["model_path"] = report.value(
                 "artifact_path",
                 report.value(
@@ -1392,17 +1471,26 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           if (!settings.value("source_job_id", std::string{}).empty()) {
             const auto source =
                 store.LoadModelTrainingJob(settings.at("source_job_id"));
-            if (!source || source->status != "completed" ||
+            if (!source || source->hidden || !CompletedModelOutput(source->status, JobReport(store, source->id)) ||
                 (source->method != "ctc_head" && source->method != "ctc_lora" &&
                  source->method != "ctc_calibrate"))
               throw std::invalid_argument(
                   "Select a completed speech training output.");
             const auto report = JobReport(store, source->id);
+            for (const auto *key : {"evaluation", "original_evaluation", "calibration", "requires_calibration",
+                                    "storage_publication", "artifact_relative_path"})
+              if (report.contains(key))
+                result[key] = report.at(key);
+            result["source_job_id"] = source->id;
             if (!report.contains("artifact_path"))
               throw std::invalid_argument(
                   "The selected reader has no exported model.");
             result["model_path"] = report.at("artifact_path");
             const auto source_config = Json::parse(source->training_config_json);
+            if (source->method == "ctc_calibrate") {
+              result["split"] = source_config.value("split", std::string("validation"));
+              result["dataset_manifest_sha256"] = source_config.at("dataset_artifact").at("manifest_sha256");
+            }
             result["base_model_path"] = source_config.value(
                 "encoder_base_model_path", Json(source->base_model_path));
             result["reader_training_config"] = source_config.value(
@@ -1496,6 +1584,10 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                                          b.value("node_name", std::string{})}};
         } else if (type == "publish") {
           result = input.at("model");
+          if (result.value("requires_calibration", false))
+            throw std::invalid_argument("Calibrate this reader and check its quality limits before publication.");
+          if (result.contains("calibration") && !result.at("calibration").value("eligible", false))
+            throw std::invalid_argument("This calibrated reader did not pass its quality limits.");
           if (result.value("storage_publication", Json::object())
                   .value("status", std::string{}) != "verified")
             throw std::invalid_argument(

@@ -25,11 +25,17 @@ def language_hint(*values):
 
 def frame_predictions(logits, blank_bias=0):
     if blank_bias:
-        logits = logits.float().clone()
-        logits[..., 0] += blank_bias
-    ids = logits.argmax(-1)
+        values, tokens = logits[..., 1:].max(-1)
+        # Compare only the blank column in FP32. Equal scores select blank.
+        ids = torch.where(logits[..., 0].float() + blank_bias >= values.float(), 0, tokens + 1)
+    else:
+        ids = logits.argmax(-1)
     spoken = ids != 0
-    probabilities = logits[spoken].softmax(-1, dtype=torch.float32)
+    selected = logits[spoken]
+    if blank_bias:
+        selected = selected.float()
+        selected[..., 0] += blank_bias
+    probabilities = selected.softmax(-1, dtype=torch.float32)
     return ids, probabilities.gather(-1, ids[spoken].unsqueeze(-1)).squeeze(-1)
 
 
