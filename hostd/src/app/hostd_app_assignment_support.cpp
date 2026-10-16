@@ -1,5 +1,5 @@
-#include "app/hostd_training_progress_support.h"
 #include "app/hostd_app_assignment_support.h"
+#include "app/hostd_training_progress_support.h"
 
 #include "naim/planning/compose_renderer.h"
 
