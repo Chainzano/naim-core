@@ -434,7 +434,7 @@ int training_workflow_tests() {
   service.PumpWorkflows(path, (root / "artifacts").string());
   store.UpsertControllerSetting("training_workflow_image", "runtime-repaired");
   Check(call(Request("POST", "runs/" + recovery_id + "/blocks/inputs/recover",
-                     {{"action", "retry_transfer"}, {"use_current_runtime", true}})).status_code == 400,
+                     {{"action", "retry_transfer"}, {"use_current_runtime", true}})).status_code == 422,
         "runtime changed without a new compute attempt");
   Check(call(Request("POST", "runs/" + recovery_id + "/blocks/inputs/recover",
                      {{"action", "new_attempt"}, {"use_current_runtime", true}})).status_code == 200,
