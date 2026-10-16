@@ -5,10 +5,18 @@ from asr_server import frame_predictions
 from speech_audit import choose_rows
 from speech_calibration import eligible, select_calibration, summarize
 from speech_diagnostics import hard_wer, mask_features, validate_options
-from speech_hub import bounded_training_ids, mono_audio
+from speech_hub import bounded_training_ids, mono_audio, prepare_hub
 from speech_sampling import mixture_weights
 
 class DiagnosticTests(unittest.TestCase):
+    def test_source_stop_precedes_network_access(self):
+        from unittest.mock import patch
+        class Stopped:
+            def should_stop(self): return True
+        with patch("speech_hub.HfApi", side_effect=AssertionError("network access after stop")):
+            with self.assertRaisesRegex(InterruptedError, "preparation stopped"):
+                prepare_hub({}, Stopped())
+
     def test_duplicate_channels_keep_exact_samples(self):
         import numpy as np
         mono = np.array([[0], [.125], [-.25], [.5]], dtype=np.float32)

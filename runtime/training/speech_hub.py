@@ -27,6 +27,11 @@ def mono_audio(pcm, rate, identity):
 
 
 def prepare_hub(job, progress):
+    def check_stop():
+        if progress.should_stop():
+            raise InterruptedError("speech source preparation stopped")
+
+    check_stop()
     root = Path(job["output_root"])
     recipe = job["training_config"]["dataset_recipe"]
     repository = recipe["repo_id"]
@@ -57,6 +62,7 @@ def prepare_hub(job, progress):
     for part, filename in partitions:
         if part["split"] == "train":
             continue
+        check_stop()
         progress.emit("events", phase="source-metadata", source=recipe["name"], file=filename)
         with fs.open(f"datasets/{repository}@{revision}/{filename}", "rb", block_size=1024 ** 2) as stream:
             for row in pq.read_table(stream, columns=metadata_columns).to_pylist():
@@ -76,6 +82,7 @@ def prepare_hub(job, progress):
         for part, filename in partitions:
             if part["split"] != "train":
                 continue
+            check_stop()
             with fs.open(f"datasets/{repository}@{revision}/{filename}", "rb", block_size=1024 ** 2) as stream:
                 values = pq.read_table(stream, columns=list(dict.fromkeys(metadata_columns + [start_column, end_column]))).to_pylist()
             for row in values:
