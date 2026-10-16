@@ -28,7 +28,7 @@ async function fixture(page, role = "admin") {
     if (path.includes("/training/runs/")) return reply({ run: runs[0] });
     if (path.includes("/training/jobs/")) {
       const id = path.split("/training/jobs/")[1].split("/")[0]; const job = executionJobs.find((j) => j.id === id);
-      if (path.endsWith("/metrics")) return reply({ events: [{ sequence: 12000, payload: { step: 78000, loss: .5, elapsed_seconds: 900, ts: 1792051200 } }] });
+      if (path.endsWith("/metrics")) return reply({ events: [{ sequence: 11999, payload: { step: 0, eval_loss: 1, eval_wer: .2, eval_cer: .1, eval_source_a_wer: .2, eval_source_b_wer: .21, eval_source_c_wer: .22, eval_source_d_wer: .23, eval_source_e_wer: .24, eval_source_f_wer: .25 } }, { sequence: 12000, payload: { step: 78000, loss: .5, elapsed_seconds: 900, ts: 1792051200 } }] });
       if (path.endsWith("/logs") || path.endsWith("/events")) return reply({ events: [{ sequence: 12001, payload: { phase: "training", message: "Execution fixture progress", ts: 1792051200 } }] });
       if (job) return reply({ job });
     }
@@ -133,6 +133,8 @@ test("active progress, recovery and complete results stay in the same workflow",
   Object.assign(run.stages[3], { status: "queued", job_id: job.id, job });
   await expect(page.getByRole("heading", { name: "Current action", exact: true })).toBeVisible({ timeout: 10000 });
   await expect(page.getByText("Worker connection: connected · Execution: running", { exact: true })).toBeVisible();
+  await expect(page.locator(".wf-live-details").getByRole("heading", { name: "loss", exact: true })).toBeVisible();
+
   await screenshot(page, testInfo, "workflow-active");
   job.status = "failed"; job.phase = "publishing"; job.result = { compute_status: "completed", storage_publication: { node_name: "store01", status: "failed" }, elapsed_seconds: 900, gpu_count: 1 };
   run.status = "failed"; run.stages[3].status = "failed"; run.stages[3].error_message = "Compute finished. File publication needs retry.";

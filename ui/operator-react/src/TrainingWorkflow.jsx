@@ -88,7 +88,10 @@ function WorkflowActivity({ jobId, fetchJson, path }) {
   }, [jobId, fetchJson, path]);
   if (!state) return <p role="status">{error || "Loading current activity…"}</p>;
   const metrics = state.metrics.map((row) => Object.fromEntries(Object.entries(row).map(([key, value]) => [key.replaceAll(".", "_"), value])));
-  const names = [...new Set(metrics.flatMap((row) => Object.keys(row).filter((key) => key === "loss" || key === "eval_loss" || /wer$|cer$/.test(key))))].slice(0, 8);
+  const available = new Set(metrics.flatMap(row => Object.keys(row).filter(key => key === "loss" || key === "eval_loss" || /wer$|cer$/.test(key))));
+  const config = state.job.training_config || {};
+  const priority = ["loss", "eval_loss", `eval_${String(config.selection_metric || "wer").replace(/^eval_/, "")}`, ...Object.keys(config.selection_constraints || {}), ...(Array.isArray(config.selection_baseline_constraints) ? config.selection_baseline_constraints : [])].map(key => String(key).replaceAll(".", "_"));
+  const names = [...new Set([...priority, ...available])].filter(key => available.has(key)).slice(0, 8);
   return <section className="wf-live-details" aria-label="Selected action progress"><h4>Current action</h4><p className="list-detail">Worker connection: {state.job.connection?.state || "unknown"} · Execution: {statusText(state.job.status)}</p>{error && <p role="alert">{error}</p>}{state.job.phase === "starting" && state.job.training_config?.dataset_artifact && <p role="status" className="list-detail">The worker checks local dataset archives before this action starts. This can take several minutes. GPUs are not allocated for this check.</p>}<RunProgress job={state.job} metrics={metrics} stage />{["ctc_head", "ctc_lora"].includes(state.job.method) && <MixtureSummary job={state.job} metrics={metrics} events={state.events} />}<div className="wf-metric-charts">{names.map((key) => <Chart key={key} metric={key} data={metrics} title={key.replace(/^eval_/, "").replaceAll("_", " ")} />)}</div><RunActivity {...state} metrics={metrics} /></section>;
 }
 

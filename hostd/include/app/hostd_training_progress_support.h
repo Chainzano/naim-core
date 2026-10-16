@@ -8,8 +8,8 @@
 
 namespace naim::hostd {
 
-// Raw JSONL remains on the worker and in its published archive. Forward a
-// bounded view of repetitive file checks; retain metrics and diagnostics.
+// Raw JSONL stays on the worker. Published output archives include it.
+// Forward a bounded view of file checks; retain metrics and diagnostics.
 class HostdTrainingProgressSampler final {
 public:
   bool ShouldForward(const std::string &stream, const nlohmann::json &event) {
