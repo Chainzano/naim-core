@@ -82,6 +82,7 @@ export function RunActivity({ job, metrics, events, logs }) {
         ["Cached audio hours", "cached_audio_hours"], ["Processed rows", "processed_rows"]]
         .filter(([, key]) => Number.isFinite(measured[key])).map(([label, key]) =>
           <div key={key}><dt>{label}</dt><dd>{measured[key].toLocaleString()}</dd></div>)}
+      {(latest?.phase || job.phase || "").startsWith("verifying") && Number.isFinite(measured.verification_file_bytes) && <div><dt>File verification</dt><dd>{(measured.verification_file_bytes / 1024 ** 2).toFixed(1)} / {(measured.verification_file_total_bytes / 1024 ** 2).toFixed(1)} MiB<span className="list-detail"> · {measured.verification_file}</span></dd></div>}
       {latest?.phase === "downloading" && Number.isFinite(measured.download_bytes) && <div><dt>File download</dt><dd>{(measured.download_bytes / 1024 ** 2).toFixed(1)}
         {measured.download_total_bytes > 0 ? ` / ${(measured.download_total_bytes / 1024 ** 2).toFixed(1)}` : ""} MiB</dd></div>}
       {Number.isFinite(measured.source_file_index) && <div><dt>Source file</dt><dd>{measured.source_file_index} / {measured.source_file_count}</dd></div>}

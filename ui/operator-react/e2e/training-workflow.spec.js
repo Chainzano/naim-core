@@ -124,9 +124,14 @@ test("active progress, recovery and complete results stay in the same workflow",
   const job = { id: "workflow-training", method: "ctc_head", node_name: "buildhost", status: "running", phase: "training", training_config: { max_runtime_seconds: 3600 }, connection: { state: "connected" } };
   state.executionJobs.push(job);
   const run = { id: "workflow-fixture", output_name: "Managed speech experiment · execution fixture", kind: "run", graph, status: "running", created_at: "2026-10-15 10:00:00", completed_stages: 3, total_stages: 6, budget: { limit_hours: 2, used_hours: .25, reserved_hours: 1, remaining_hours: .75 }, notifications: { enabled: true }, stages: graph.nodes.map((n, i) => ({ key: n.id, label: catalogue.blocks.find((b) => b.type === n.type).label, job_ids: n.id === "training" ? [job.id] : [], job_id: n.id === "training" ? job.id : undefined, job: n.id === "training" ? job : undefined, status: i < 3 ? "completed" : i === 3 ? "running" : "pending" })) };
+  run.stages[3].status = "pending";
+  delete run.stages[3].job_id;
+  delete run.stages[3].job;
   state.runs.push(run);
   await page.goto("/?page=models&tab=training&run=workflow-fixture");
-  await expect(page.getByRole("heading", { name: "Current action", exact: true })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Follow active action", exact: true })).toBeChecked();
+  Object.assign(run.stages[3], { status: "queued", job_id: job.id, job });
+  await expect(page.getByRole("heading", { name: "Current action", exact: true })).toBeVisible({ timeout: 10000 });
   await expect(page.getByText("Worker connection: connected · Execution: running", { exact: true })).toBeVisible();
   await screenshot(page, testInfo, "workflow-active");
   job.status = "failed"; job.phase = "publishing"; job.result = { compute_status: "completed", storage_publication: { node_name: "store01", status: "failed" }, elapsed_seconds: 900, gpu_count: 1 };
@@ -223,6 +228,10 @@ test("operator selects storage versions and continues a reader without entering 
   const training = drafts[0].graph.nodes.find(node => node.id === "training");
   expect(model.settings.source_job_id).toBe("previous");
   expect(training.settings.decoder).toBe("word_embeddings");
+  expect(training.settings.method).toBe("ctc_head");
+  await page.locator(".wf-inspector").getByText("Additional settings", { exact: true }).click();
+  await expect(page.locator(".wf-inspector").getByLabel("Speech decoder", { exact: true })).toHaveValue("word_embeddings");
+
   expect(training.advanced.feature_cache_paths).toEqual(["/cache/libri", "/cache/fleurs"]);
   expect(training.advanced).not.toHaveProperty("gpu_budget_hours");
   expect(training.advanced).not.toHaveProperty("dataset_root");
@@ -232,6 +241,15 @@ test("operator selects storage versions and continues a reader without entering 
   await page.getByLabel("Evaluation split", { exact: true }).selectOption("accented-test");
   await page.getByRole("button", { name: "Save draft", exact: true }).click();
   expect(drafts[0].graph.nodes.find(node => node.id === "evaluation").settings.split).toBe("accented-test");
+  await page.locator(".wf-inspector").getByRole("button", { name: "Duplicate action", exact: true }).click();
+  await page.getByLabel("Action name", { exact: true }).fill("Additional held-out test");
+  await page.getByLabel("after · optional", { exact: true }).selectOption("evaluation");
+  const additionalId = (await page.getByLabel("Evaluation split", { exact: true }).getAttribute("id")).slice(3, -6);
+  await page.locator(".wf-step").filter({ hasText: "Save model" }).click();
+  await page.getByLabel("check · optional", { exact: true }).selectOption(additionalId);
+  const steps = await page.locator(".wf-step strong").allTextContents();
+  expect(steps.indexOf("Additional held-out test")).toBeLessThan(steps.indexOf("Save model"));
+
 
   await screenshot(page, testInfo, "continued-reader-settings");
   expect(errors).toEqual([]);
