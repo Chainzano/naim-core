@@ -414,7 +414,8 @@ int training_workflow_tests() {
     auto select_graph = graph;
     auto second = graph["nodes"][0]; second["id"] = "second";
     select_graph["nodes"].push_back(second);
-    select_graph["nodes"].push_back({{"id", "select"}, {"type", "select_model"}});
+    select_graph["nodes"].push_back({{"id", "select"}, {"type", "select_model"},
+        {"settings", {{"desired_wer_reduction_percent", 20}}}});
     select_graph["edges"] = json::array({
         {{"source", "model"}, {"target", "select"}, {"targetHandle", "baseline"}},
         {{"source", "second"}, {"target", "select"}, {"targetHandle", "candidate"}}});
@@ -439,12 +440,15 @@ int training_workflow_tests() {
   for (const auto &test : {std::pair<double, bool>{.1, false}, {.2, true}}) {
     const auto selected = select_case(test.first, test.second, "validation");
     for (const auto &stage : selected.at("stages")) if (stage.at("key") == "select")
-      Check(stage.at("result").at("model_path") == "/baseline", "ineligible reader or tie replaced baseline");
+      Check(stage.at("result").at("model_path") == "/baseline" &&
+            !stage.at("result").at("goal").at("passed").get<bool>(),
+            "ineligible reader or tie replaced baseline or claimed a gain");
   }
   const auto improved = select_case(.1, true, "validation");
   for (const auto &stage : improved.at("stages")) if (stage.at("key") == "select")
     Check(stage.at("result").at("model_path") == "/candidate" &&
-          stage.at("result").at("selection").at("relative_improvement") == .5,
+          stage.at("result").at("selection").at("relative_improvement") == .5 &&
+          stage.at("result").at("goal").at("passed").get<bool>(),
           "eligible development gain not selected");
   const auto held_out = select_case(.1, true, "test");
   Check(held_out.at("status") == "failed", "held-out test was used for model selection");

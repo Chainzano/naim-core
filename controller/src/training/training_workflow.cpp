@@ -1444,6 +1444,15 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               {"baseline_hard_wer", b},
               {"candidate_selected",
                a < b && candidate.at("calibration").value("eligible", false)}};
+          const double target = settings.value("desired_wer_reduction_percent", 0.0);
+          if (target > 0) {
+            const double actual = result.at("selection").at("relative_improvement").get<double>() * 100;
+            result["goal"] = {{"passed", actual >= target}, {"metric", "relative_wer_reduction_percent"},
+                              {"target", target}, {"actual", actual}};
+            if (actual < target)
+              db.Event(raw, "goal:" + stage.at("key").get<std::string>(), "goal_not_met", "warning",
+                       "The selected reader did not meet the desired development WER reduction.");
+          }
         } else if (type == "compare") {
           const auto a = input.at("candidate"), b = input.at("baseline");
           if (a.value("dataset_manifest_sha256", std::string{}) !=
