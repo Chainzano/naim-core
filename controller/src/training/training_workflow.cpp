@@ -1019,6 +1019,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           job.error_message.clear();
           store.UpsertModelTrainingJob(job);
           (*it)["manual_status"] = "pending";
+          (*it)["error_message"] = "";
         } else if (requested == "resume_checkpoint") {
           bool available = false;
           for (const auto &c : report.value("checkpoints", Json::array()))
@@ -1149,6 +1150,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           if (bounded)
             stage["confirmed"] = true;
           stage["manual_status"] = "completed";
+          stage["error_message"] = "";
           stage["result"] = report;
           const auto &block = *std::find_if(
               raw["graph"]["nodes"].begin(), raw["graph"]["nodes"].end(),

@@ -348,7 +348,9 @@ int training_workflow_tests() {
                 .size() == 1,
         "worker reconciliation duplicated compute");
   json retained = {{"status", "failed"},
-                   {"compute_status", "completed"},
+                   {"compute_status", "stopped"},
+                   {"stop_reason", "time_limit"},
+                   {"error_message", "saved output upload failed"},
                    {"elapsed_seconds", 10},
                    {"gpu_count", 1},
                    {"artifact_path", "/compute/model/asr"},
@@ -362,6 +364,11 @@ int training_workflow_tests() {
       call(Request("POST", "runs/" + managed_id + "/blocks/train/recover",
                    {{"action", "retry_transfer"}}));
   Check(retry.status_code == 200, "retained publication could not retry");
+  const auto retry_run = json::parse(retry.body).at("run");
+  for (const auto &stage : retry_run.at("stages"))
+    if (stage.at("key") == "train")
+      Check(stage.value("error_message", std::string{}).empty(),
+            "publication retry retained the previous failure alert");
   Check(store.LoadHostAssignment(retained_id)->status ==
             naim::HostAssignmentStatus::Pending,
         "publication retry did not use original assignment");
@@ -372,6 +379,7 @@ int training_workflow_tests() {
             after_retry["budget"]["reserved_hours"].get<double>() == 0,
         "publication retry changed compute cost or reserved GPUs");
   retained["status"] = "stopped";
+  retained.erase("error_message");
   retained["stop_reason"] = "time_limit";
   retained["storage_publication"]["status"] = "verified";
   finish(training_id, retained, naim::HostAssignmentStatus::Applied);
@@ -381,6 +389,10 @@ int training_workflow_tests() {
           .at("run");
   Check(completed_run.at("status") == "completed",
         "managed full path did not complete");
+  for (const auto &stage : completed_run.at("stages"))
+    if (stage.at("key") == "train")
+      Check(stage.value("error_message", std::string{}).empty(),
+            "completed publication retained the previous failure alert");
   Check(store.LoadHostAssignments("compute", std::nullopt,
                                   "training:" + training_id)
                 .size() == 1,
