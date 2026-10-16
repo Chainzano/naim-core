@@ -432,6 +432,18 @@ int training_workflow_tests() {
                         {"gpu_count", 0}, {"elapsed_seconds", 2}},
          naim::HostAssignmentStatus::Failed);
   service.PumpWorkflows(path, (root / "artifacts").string());
+  store.UpsertControllerSetting("training_workflow_image", "");
+  Check(call(Request("POST", "runs/" + recovery_id + "/blocks/inputs/recover",
+                     {{"action", "new_attempt"}, {"use_current_runtime", true}})).status_code == 200,
+        "missing runtime setting blocked recovery with the original image");
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  const auto unchanged_input = recovery_job();
+  Check(json::parse(store.LoadModelTrainingJob(unchanged_input)->training_config_json).at("training_image") == "runtime-original",
+        "missing runtime setting removed the original image");
+  finish(unchanged_input, {{"status", "failed"}, {"compute_status", "failed"},
+                           {"gpu_count", 0}, {"elapsed_seconds", 2}},
+         naim::HostAssignmentStatus::Failed);
+  service.PumpWorkflows(path, (root / "artifacts").string());
   store.UpsertControllerSetting("training_workflow_image", "runtime-repaired");
   Check(call(Request("POST", "runs/" + recovery_id + "/blocks/inputs/recover",
                      {{"action", "retry_transfer"}, {"use_current_runtime", true}})).status_code == 422,

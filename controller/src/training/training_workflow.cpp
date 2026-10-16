@@ -1045,8 +1045,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         if (requested != "new_attempt")
           throw std::invalid_argument("A runtime update requires a new attempt.");
         recovery_image = store.LoadControllerSetting("training_workflow_image");
-        if (!recovery_image || recovery_image->empty())
-          throw Conflict("No training runtime is configured for a new attempt.");
+        if (recovery_image && recovery_image->empty())
+          recovery_image.reset();
       }
       auto it = std::find_if(raw["stages"].begin(), raw["stages"].end(),
                              [&](const Json &v) { return v.at("key") == key; });
