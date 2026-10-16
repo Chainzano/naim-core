@@ -127,6 +127,19 @@ int hostd_training_runtime_command_support_tests() {
   Expect(!Contains(preparation_command, "--gpus"), "dataset preparation must not allocate a GPU");
   Expect(!Contains(preparation_command, output_root.string() + ":" + output_root.string() + ":ro"),
          "preparation output must not have duplicate read-only mounts");
+  auto hub = preparation;
+  hub["training_config"]["dataset_recipe"]["type"] = "hub_speech";
+  const auto cache = output_root.parent_path() / "source-download-cache";
+  const auto hub_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, hub, output_root / "job.json", image);
+  Expect(fs::is_directory(cache) && Contains(hub_command, cache.string() + ":" + cache.string() + ":rw"),
+         "Hub source cache must be persistent and visible inside the preparation container");
+  fs::remove(cache);
+  fs::create_directory_symlink(dataset_dir, cache);
+  const auto linked_cache_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, hub, output_root / "job.json", image);
+  Expect(Contains(linked_cache_command, cache.string() + ":" + cache.string() + ":rw"),
+         "reused source cache must retain the path visible to the runtime");
   json shared_vocabulary = payload;
   shared_vocabulary["training_config"]["vocabulary_root"] = model_dir.string();
   const auto shared_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(

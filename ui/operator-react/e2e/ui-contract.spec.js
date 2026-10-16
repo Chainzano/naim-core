@@ -176,6 +176,8 @@ test("all operator views stay within the viewport and expose connected controls"
     await test.step(view, async () => {
       await page.goto(`/?page=${view}`);
       await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+      // Finish mocked startup requests before the next full document navigation.
+      await page.waitForLoadState("networkidle");
       if (view === "knowledge-vault") {
         await expect(
           page.locator(".knowledge-cube-graph canvas").or(page.getByTestId("knowledge-graph-fallback")),
@@ -205,6 +207,7 @@ test("all operator views have no serious WCAG A/AA violations", async ({ page })
     await test.step(view, async () => {
       await page.goto(`/?page=${view}`);
       await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+      await page.waitForLoadState("networkidle");
       if (view === "knowledge-vault") {
         await expect(
           page.locator(".knowledge-cube-graph canvas").or(page.getByTestId("knowledge-graph-fallback")),
