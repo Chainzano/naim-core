@@ -133,7 +133,8 @@ test("active progress, recovery and complete results stay in the same workflow",
   Object.assign(run.stages[3], { status: "queued", job_id: job.id, job });
   await expect(page.getByRole("heading", { name: "Current action", exact: true })).toBeVisible({ timeout: 10000 });
   await expect(page.getByText("Worker connection: connected · Execution: running", { exact: true })).toBeVisible();
-  await expect(page.locator(".wf-live-details").getByRole("heading", { name: "loss", exact: true })).toBeVisible();
+  await expect(page.locator(".wf-live-details").getByRole("heading", { name: "Training loss", exact: true })).toBeVisible();
+  await expect(page.locator(".wf-live-details").getByRole("heading", { name: "Evaluation loss", exact: true })).toBeVisible();
 
   await screenshot(page, testInfo, "workflow-active");
   job.status = "failed"; job.phase = "publishing"; job.result = { compute_status: "completed", storage_publication: { node_name: "store01", status: "failed" }, elapsed_seconds: 900, gpu_count: 1 };
