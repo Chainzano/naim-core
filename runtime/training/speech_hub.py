@@ -17,10 +17,20 @@ from speech_dataset import digest, publish_archive, read_normalized_audio, write
 from speech_text import normalize
 
 
+def mono_audio(pcm, rate, identity):
+    """Remove duplicate channels without mixing or changing source samples."""
+    if rate != 16000 or pcm.ndim != 2 or pcm.shape[1] < 1:
+        raise ValueError(f"unsupported audio format for {identity}: {rate} Hz")
+    if pcm.shape[1] != 1 and not np.array_equal(pcm, np.broadcast_to(pcm[:, :1], pcm.shape)):
+        raise ValueError(f"distinct audio channels need an explicit channel policy for {identity}")
+    return pcm[:, :1]
+
+
 def prepare_hub(job, progress):
     root = Path(job["output_root"])
     recipe = job["training_config"]["dataset_recipe"]
     repository = recipe["repo_id"]
+    download_cache = str(root.parent / "source-download-cache")
     revision = HfApi().dataset_info(repository, revision=recipe["revision"]).sha
     recipe["revision"] = revision
     columns = recipe["columns"]
@@ -30,7 +40,7 @@ def prepare_hub(job, progress):
     card_revision = recipe.get("source_card_revision") or revision
     card_revision = HfApi().dataset_info(repository, revision=card_revision).sha
     recipe["source_card_revision"] = card_revision
-    card = hf_hub_download(repository, "README.md", repo_type="dataset", revision=card_revision, cache_dir=str(root / "download-cache"))
+    card = hf_hub_download(repository, "README.md", repo_type="dataset", revision=card_revision, cache_dir=download_cache)
     shutil.copyfile(card, license_root / "source-README.md")
     files = [entry.rfilename for entry in HfApi().dataset_info(repository, revision=revision).siblings
              if entry.rfilename.endswith(".parquet")]
@@ -77,6 +87,7 @@ def prepare_hub(job, progress):
         selected_ids = bounded_training_ids(candidates, maximum_hours, int(recipe.get("sample_seed", 42)))
     splits = {part["split"]: [] for part, _ in partitions}
     rejected, source_files, invalid_audio = Counter(), [], []
+    collapsed_channels = 0
     # Read official held-outs first so PCM exclusions are known before training audio is retained.
     held_pcm = set()
     retained_train_seconds = 0
@@ -88,7 +99,7 @@ def prepare_hub(job, progress):
         progress.emit("events", phase="downloading", source=recipe["name"], file=filename,
                       source_file_index=file_index, source_file_count=len(partitions))
         path = Path(hf_hub_download(repository, filename, repo_type="dataset", revision=revision,
-                                  cache_dir=str(root / "download-cache"), tqdm_class=progress.download_progress(
+                                  cache_dir=download_cache, tqdm_class=progress.download_progress(
                                       phase="downloading", source=recipe["name"], file=filename,
                                       source_file_index=file_index, source_file_count=len(partitions))))
         source_files.append({"path": filename, "sha256": digest(path), "size_bytes": path.stat().st_size})
@@ -119,8 +130,9 @@ def prepare_hub(job, progress):
                     continue
                 encoded = row[columns["audio"]]
                 pcm, rate = read_normalized_audio(io.BytesIO(encoded["bytes"]) if encoded.get("bytes") else encoded["path"])
-                if rate != 16000 or pcm.shape[1] != 1:
-                    raise ValueError(f"unsupported audio format for {identity}: {rate} Hz, {pcm.shape[1]} channels")
+                source_channels = pcm.shape[1]
+                pcm = mono_audio(pcm, rate, identity)
+                collapsed_channels += source_channels > 1
                 if not len(pcm):
                     invalid_audio.append({"source_id": identity, "split": part["split"], "reason": "empty_audio"})
                     if part["split"] == "train":
@@ -150,6 +162,7 @@ def prepare_hub(job, progress):
                     "source": recipe["name"], "subset": part["subset"], "source_id": identity,
                     "speaker_id": recipe["speaker_namespace"] + ":" + speaker if speaker else None,
                     "duration_seconds": len(pcm) / rate, "sample_rate": rate,
+                    "source_channels": source_channels,
                     "pcm_sha256": pcm_sha, "source_audio_valid": bool(len(pcm)), "sha256": digest(target)})
             if time.monotonic() - last_progress >= 2:
                 progress.emit("metrics", phase="preparing", file=filename, processed_rows=processed_rows,
@@ -167,6 +180,7 @@ def prepare_hub(job, progress):
     if not splits.get("train") or not splits.get("validation"):
         raise ValueError("speech source needs nonempty train and development sets")
     quality = {"valid": True, "splits": summary, "training_exclusions": dict(rejected),
+               "duplicate_channel_recordings": collapsed_channels,
                "held_out_speakers": len(held_speakers), "invalid_source_audio": invalid_audio, "official_evaluation_sets_preserved": True}
     atomic_json(root / "quality.json", quality)
     atomic_json(root / "sources.json", {"dataset": repository, "revision": revision,

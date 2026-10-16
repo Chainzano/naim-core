@@ -6,6 +6,73 @@ const raw = await readFile(new URL("../../../controller/src/training/training_wo
 const catalogue = JSON.parse(raw.slice(raw.indexOf("(") + 1, raw.lastIndexOf(")CATALOG")));
 const gallery = process.env.NAIM_TRAINING_GALLERY;
 
+test("run blocks move independently of frozen settings and survive progress updates and reload", async ({ page, browserName }, testInfo) => {
+  const state = await fixture(page);
+  const graph = { nodes: ["model", "dataset"].map((type, index) => ({ id: type, type, position: { x: index * 360, y: 0 }, settings: {} })), edges: [] };
+  const original = JSON.stringify(graph);
+  const run = { id: "movable-run", kind: "run", output_name: "Arrange a running experiment", graph, status: "running", budget: { limit_hours: 2 }, stages: graph.nodes.map(node => ({ key: node.id, label: node.type, status: "pending" })) };
+  state.runs.push(run);
+  const writes = [];
+  page.on("request", request => { if (request.url().includes("/training/") && request.method() !== "GET") writes.push(request.url()); });
+  await page.goto("/?page=models&tab=training&run=movable-run");
+  await page.getByRole("button", { name: "Graph", exact: true }).click();
+  await page.getByRole("button", { name: "Expand editor", exact: true }).click();
+  const node = page.locator('.react-flow__node[data-id="model"]');
+  await expect(node).toHaveClass(/draggable/);
+  await expect.poll(() => page.locator(".wf-canvas").evaluate(canvas => {
+    const bounds = canvas.getBoundingClientRect();
+    return [...canvas.querySelectorAll(".react-flow__node")].every(element => {
+      const box = element.getBoundingClientRect();
+      return box.left >= bounds.left && box.right <= bounds.right && box.top >= bounds.top && box.bottom <= bounds.bottom;
+    });
+  })).toBe(true);
+  const position = () => node.evaluate(element => { const matrix = new DOMMatrix(getComputedStyle(element).transform); return { x: matrix.m41, y: matrix.m42 }; });
+  const initial = await position();
+  const title = node.locator(".wf-node-title");
+  await title.evaluate(element => element.scrollIntoView({ block: "center" }));
+  const box = await title.boundingBox();
+  const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  if (browserName === "chromium" && testInfo.project.use.hasTouch) {
+    const input = await page.context().newCDPSession(page);
+    await input.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [start] });
+    for (let step = 1; step <= 8; step++) await input.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: start.x + 45 * step / 8, y: start.y + 75 * step / 8 }] });
+    await input.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await input.detach();
+  } else {
+    await page.mouse.move(start.x, start.y);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 45, start.y + 75, { steps: 8 });
+    await page.mouse.up();
+  }
+  await expect.poll(position).not.toEqual(initial);
+  const dragged = await position();
+  await node.locator(".wf-node-title").click();
+  await expect(node).toHaveClass(/selected/);
+  await node.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(async () => (await position()).x).toBeGreaterThan(dragged.x);
+  const moved = await position();
+  const nextSnapshot = page.waitForResponse(response => response.url().includes("/runs/movable-run/snapshot"));
+  run.status = "completed";
+  run.stages.forEach(stage => { stage.status = "completed"; });
+  await nextSnapshot;
+  await expect(node.locator(".wf-status")).toHaveText("completed");
+  expect(await position()).toEqual(moved);
+  await expect(page.getByLabel("Run name", { exact: true })).toBeDisabled();
+  await expect(page.getByLabel("Model", { exact: true })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Add action", exact: true })).toHaveCount(0);
+  await expect(node.locator(".react-flow__handle.connectable")).toHaveCount(0);
+  await screenshot(page, testInfo, "workflow-run-arranged");
+  await page.reload();
+  await page.getByRole("button", { name: "Graph", exact: true }).click();
+  await expect.poll(position).toEqual(moved);
+  await page.getByRole("button", { name: "Arrange", exact: true }).click();
+  await expect.poll(position).toEqual(initial);
+  expect(JSON.stringify(graph)).toBe(original);
+  expect(writes).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
 async function fixture(page, role = "admin") {
   const drafts = []; const deliveries = []; const errors = []; const runs = []; const executionJobs = []; const recoveries = []; const node = { node_name: "buildhost", session_state: "connected", storage_root: "/compute", capabilities: { storage_root: "/compute" }, capacity_summary: { gpu_count: 1 } };
   const prepared = { id: "prepared-version", output_name: "Verified English speech · v1", method: "dataset_prepare", status: "completed", created_at: "2026-10-15 10:00:00", training_config: {}, result: { inspection: { valid: true, splits: { train: {}, validation: {}, test: {}, "accented-test": {} } }, dataset_artifact: { version: "english-v1", storage_node_name: "store01", manifest_sha256: "abc" } } };

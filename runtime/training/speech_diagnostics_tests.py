@@ -5,10 +5,23 @@ from asr_server import frame_predictions
 from speech_audit import choose_rows
 from speech_calibration import eligible, select_calibration, summarize
 from speech_diagnostics import hard_wer, mask_features, validate_options
-from speech_hub import bounded_training_ids
+from speech_hub import bounded_training_ids, mono_audio
 from speech_sampling import mixture_weights
 
 class DiagnosticTests(unittest.TestCase):
+    def test_duplicate_channels_keep_exact_samples(self):
+        import numpy as np
+        mono = np.array([[0], [.125], [-.25], [.5]], dtype=np.float32)
+        for channels in [1, 2, 4]:
+            source = np.repeat(mono, channels, axis=1)
+            actual = mono_audio(source, 16000, "clip")
+            np.testing.assert_array_equal(actual, mono)
+            np.testing.assert_array_equal(source, np.repeat(mono, channels, axis=1))
+        with self.assertRaisesRegex(ValueError, "explicit channel policy"):
+            mono_audio(np.concatenate([mono, -mono], axis=1), 16000, "clip")
+        with self.assertRaisesRegex(ValueError, "unsupported audio format"):
+            mono_audio(mono, 8000, "clip")
+
     def test_masking_repeatability_and_padding(self):
         features = torch.ones(4, 100, 3)
         mask = torch.arange(100).expand(4, -1) < torch.tensor([60, 70, 80, 90])[:, None]

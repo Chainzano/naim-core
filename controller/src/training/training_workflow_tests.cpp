@@ -409,6 +409,60 @@ int training_workflow_tests() {
                 .size() == 1,
         "publication retry repeated compute");
 
+  // A failed action can use a repaired runtime without changing completed work.
+  store.UpsertControllerSetting("training_workflow_image", "runtime-original");
+  const auto recovery_draft = json::parse(call(Request(
+      "POST", "drafts", {{"output_name", "Runtime recovery"},
+                          {"graph", pipeline}, {"gpu_budget_hours", .02}})).body).at("draft");
+  const auto recovery_run = json::parse(call(Request(
+      "POST", "drafts/" + recovery_draft.at("id").get<std::string>() + "/start",
+      {{"revision", recovery_draft.at("revision")}})).body).at("run");
+  const auto recovery_id = recovery_run.at("id").get<std::string>();
+  auto recovery_job = [&] {
+    const auto payload = json::parse(store.LoadModelTrainingRun(recovery_id)->payload_json);
+    for (const auto &stage : payload.at("stages"))
+      if (stage.at("key") == "inputs" && !stage.at("job_ids").empty())
+        return stage.at("job_ids").back().get<std::string>();
+    return std::string{};
+  };
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  const auto failed_input = recovery_job();
+  Check(!failed_input.empty(), "recovery input action not dispatched");
+  finish(failed_input, {{"status", "failed"}, {"compute_status", "failed"},
+                        {"gpu_count", 0}, {"elapsed_seconds", 2}},
+         naim::HostAssignmentStatus::Failed);
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  store.UpsertControllerSetting("training_workflow_image", "");
+  Check(call(Request("POST", "runs/" + recovery_id + "/blocks/inputs/recover",
+                     {{"action", "new_attempt"}, {"use_current_runtime", true}})).status_code == 200,
+        "missing runtime setting blocked recovery with the original image");
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  const auto unchanged_input = recovery_job();
+  Check(json::parse(store.LoadModelTrainingJob(unchanged_input)->training_config_json).at("training_image") == "runtime-original",
+        "missing runtime setting removed the original image");
+  finish(unchanged_input, {{"status", "failed"}, {"compute_status", "failed"},
+                           {"gpu_count", 0}, {"elapsed_seconds", 2}},
+         naim::HostAssignmentStatus::Failed);
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  store.UpsertControllerSetting("training_workflow_image", "runtime-repaired");
+  Check(call(Request("POST", "runs/" + recovery_id + "/blocks/inputs/recover",
+                     {{"action", "retry_transfer"}, {"use_current_runtime", true}})).status_code == 422,
+        "runtime changed without a new compute attempt");
+  Check(call(Request("POST", "runs/" + recovery_id + "/blocks/inputs/recover",
+                     {{"action", "new_attempt"}, {"use_current_runtime", true}})).status_code == 200,
+        "failed action could not select the repaired runtime");
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  const auto repaired_input = recovery_job();
+  Check(repaired_input != failed_input && !repaired_input.empty(),
+        "recovery did not retain separate attempt identities");
+  Check(json::parse(store.LoadModelTrainingJob(repaired_input)->training_config_json).at("training_image") == "runtime-repaired" &&
+        json::parse(store.LoadModelTrainingJob(failed_input)->training_config_json).at("training_image") == "runtime-original",
+        "recovery lost original or repaired runtime provenance");
+  const auto recovered = json::parse(store.LoadModelTrainingRun(recovery_id)->payload_json);
+  Check(recovered.at("graph") == recovery_run.at("graph") &&
+        recovered.at("training_image") == "runtime-original",
+        "runtime recovery changed the fixed plan or default runtime");
+
   // A lower score cannot select an ineligible model, and comparisons must use dev data.
   const auto select_case = [&](double candidate_score, bool allowed, const std::string &split) {
     auto select_graph = graph;
