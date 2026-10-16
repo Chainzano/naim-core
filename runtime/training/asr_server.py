@@ -25,7 +25,7 @@ def language_hint(*values):
 
 def frame_predictions(logits, blank_bias=0):
     if blank_bias:
-        logits = logits.clone()
+        logits = logits.float().clone()
         logits[..., 0] += blank_bias
     ids = logits.argmax(-1)
     spoken = ids != 0

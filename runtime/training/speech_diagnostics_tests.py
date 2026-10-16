@@ -32,11 +32,15 @@ class DiagnosticTests(unittest.TestCase):
         logits = torch.tensor([[1., 1., .5], [0., 2., 2.], [2., 1., .2]])
         original = logits.clone()
         blank = logits[:, 0]; spoken, token = logits[:, 1:].max(-1); token += 1
-        for bias in [-2, -1, -.5, 0, .5, 1]:
-            ids, _ = frame_predictions(logits, bias)
-            expected = logits.clone(); expected[:, 0] += bias
-            self.assertTrue(torch.equal(ids, expected.argmax(-1)))
-            self.assertTrue(torch.equal(ids, torch.where(blank + bias >= spoken, 0, token)))
+        for dtype in [torch.float32, torch.bfloat16]:
+            source = logits.to(dtype)
+            for bias in [-2, -1, -.5, 0, .5, 1]:
+                ids, _ = frame_predictions(source, bias)
+                expected = source.float().clone(); expected[:, 0] += bias
+                self.assertTrue(torch.equal(ids, expected.argmax(-1)))
+                self.assertTrue(torch.equal(ids, torch.where(blank + bias >= spoken, 0, token)))
+        rounded = torch.tensor([[16, 17, 16]], dtype=torch.bfloat16)
+        self.assertEqual(frame_predictions(rounded, .99)[0].item(), 1)
         self.assertTrue(torch.equal(logits, original))
 
     def test_zero_weight_only_excludes_training(self):
