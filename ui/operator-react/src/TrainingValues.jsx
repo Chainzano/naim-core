@@ -22,20 +22,20 @@ export function parseTrainingValues(text, type) {
   return values;
 }
 
-export function TrainingValues({ id, value, type, disabled, onChange, onValidityChange }) {
+export function TrainingValues({ id, value, type, disabled, onChange, onValidityChange, retainedText, onDraftChange }) {
   const formatted = type === "source_weights" ? Object.entries(value || {}).map(([key, number]) => `${key}=${number}`).join(", ") : (value || []).join(", ");
-  const [draft, setDraft] = useState(null);
+  const [draft, setDraft] = useState(retainedText ?? null);
   const [error, setError] = useState("");
   function commit() {
     if (draft === null) return;
-    try { onChange(parseTrainingValues(draft, type)); onValidityChange(true); setDraft(null); setError(""); }
+    try { onChange(parseTrainingValues(draft, type)); onValidityChange(true); onDraftChange(null); setDraft(null); setError(""); }
     catch (reason) { onValidityChange(false); setError(reason.message); }
   }
   return <>
     <input id={id} className="text-input" value={draft ?? formatted} disabled={disabled}
       aria-invalid={Boolean(error)} aria-describedby={error ? `${id}-error` : undefined}
       onChange={event => {
-        const text = event.target.value; setDraft(text); setError("");
+        const text = event.target.value; onDraftChange(text); setDraft(text); setError("");
         try { parseTrainingValues(text, type); onValidityChange(true); }
         catch { onValidityChange(false); }
       }} onBlur={commit}

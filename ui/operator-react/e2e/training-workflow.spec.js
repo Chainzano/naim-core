@@ -269,3 +269,25 @@ test("ordinary user can read history but cannot use Training mutation controls",
   await page.getByRole("button", { name: "Job setup", exact: true }).click();
   await expect(page.locator("fieldset.training-form").getByRole("combobox").first()).toBeDisabled();
 });
+
+
+test("diagnostic parameters and dependencies remain valid across action selection", async ({ page }) => {
+  const { drafts, errors } = await fixture(page);
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button", { name: "New run", exact: true }).click();
+  await page.getByRole("button", { name: "Create speech workflow" }).click();
+  await page.getByRole("button", { name: "Steps", exact: true }).click();
+  await page.locator(".wf-step").filter({ hasText: "Train model" }).click();
+  await page.getByLabel("after · optional", { exact: true }).selectOption("model");
+  await page.getByLabel("Training source shares", { exact: true }).fill("libri=.5, ami=");
+  await page.getByLabel("Action name", { exact: true }).click();
+  await expect(page.getByLabel("Training source shares", { exact: true })).toHaveAttribute("aria-invalid", "true");
+  await page.locator(".wf-step").filter({ hasText: "Dataset version" }).click();
+  await page.getByRole("button", { name: "Check plan", exact: true }).click();
+  await expect(page.getByLabel("Training source shares", { exact: true })).toHaveValue("libri=.5, ami=");
+  await page.getByLabel("Training source shares", { exact: true }).fill("libri=1, ami=0");
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect.poll(() => drafts[0].graph.nodes.find(node => node.id === "training").settings.source_sampling_weights).toEqual({ libri: 1, ami: 0 });
+  expect(drafts[0].graph.edges.some(edge => edge.target === "training" && edge.targetHandle === "after" && edge.source === "model")).toBe(true);
+  expect(errors).toEqual([]);
+});
