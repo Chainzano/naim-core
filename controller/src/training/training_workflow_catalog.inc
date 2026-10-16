@@ -562,13 +562,6 @@ R"CATALOG({
           "type": "select",
           "default": "subword",
           "help": "Word embeddings use a fixed word dictionary. Subword CTC learns a token vocabulary.",
-          "advanced": true,
-          "when": {
-            "method": [
-              "ctc_head",
-              "ctc_lora"
-            ]
-          },
           "options": [
             [
               "word_embeddings",
