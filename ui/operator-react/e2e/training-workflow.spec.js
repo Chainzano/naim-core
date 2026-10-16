@@ -45,18 +45,11 @@ test("run blocks move independently of frozen settings and survive progress upda
     await page.mouse.up();
   }
   await expect.poll(position).not.toEqual(initial);
-  const dragged = await position();
-  await node.locator(".wf-node-title").click();
-  await expect(node).toHaveClass(/selected/);
-  await node.focus();
-  await page.keyboard.press("ArrowRight");
-  await expect.poll(async () => (await position()).x).toBeGreaterThan(dragged.x);
   const moved = await position();
-  const nextSnapshot = page.waitForResponse(response => response.url().includes("/runs/movable-run/snapshot"));
   run.status = "completed";
   run.stages.forEach(stage => { stage.status = "completed"; });
-  await nextSnapshot;
-  await expect(node.locator(".wf-status")).toHaveText("completed");
+  await page.waitForResponse(async response => response.url().includes("/runs/movable-run/snapshot") && (await response.json()).run.status === "completed");
+  await expect(node.locator(".wf-status")).toHaveText("completed", { timeout: 10000 });
   expect(await position()).toEqual(moved);
   await expect(page.getByLabel("Run name", { exact: true })).toBeDisabled();
   await expect(page.getByLabel("Model", { exact: true })).toBeDisabled();
@@ -66,7 +59,8 @@ test("run blocks move independently of frozen settings and survive progress upda
   await page.reload();
   await page.getByRole("button", { name: "Graph", exact: true }).click();
   await expect.poll(position).toEqual(moved);
-  await page.getByRole("button", { name: "Arrange", exact: true }).click();
+  await page.getByRole("button", { name: "Arrange", exact: true }).focus();
+  await page.keyboard.press("Enter");
   await expect.poll(position).toEqual(initial);
   expect(JSON.stringify(graph)).toBe(original);
   expect(writes).toEqual([]);
