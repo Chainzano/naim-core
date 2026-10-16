@@ -3,6 +3,7 @@ import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { ReactFlow, Background, Controls, Handle, Position, applyNodeChanges } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import "./trainingWorkflow.css";
+import { workflowDatasetSplits } from "./trainingDatasetResources.js";
 import { TrainingValues } from "./TrainingValues.jsx";
 import { Chart, MixtureSummary, RunActivity, RunProgress } from "./TrainingWorkspace.jsx";
 import { publicPath } from "./publicPath.js";
@@ -207,16 +208,7 @@ export default function TrainingWorkflow({ canManage = true, fetchJson, path, no
     else if (field.type === "dataset") control = <select {...props}><option value="">Select a verified version</option>{prepared.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.name || dataset.id} · {dataset.artifact.storage_node_name} · {dataset.artifact.version}</option>)}</select>;
     else if (field.type === "feature_cache") control = <select {...props} onChange={(event) => { const job = jobs.find((j) => j.id === event.target.value); settings({ reuse_job_id: event.target.value, ...(job ? { node_name: job.node_name, audio_feature_layer: job.training_config?.audio_feature_layer || "projected" } : {}) }); }}><option value="">Build a new cache</option>{jobs.filter((j) => j.method === "ctc_cache" && j.status === "completed").map((j) => <option key={j.id} value={j.id}>{j.output_name || j.id}</option>)}</select>;
     else if (field.type === "split") {
-      let upstream = graph.edges.find(edge => edge.target === current.id && edge.targetHandle === "dataset")?.source;
-      const visited = new Set();
-      while (upstream && !visited.has(upstream)) {
-        visited.add(upstream);
-        const node = graph.nodes.find(node => node.id === upstream);
-        if (node?.type === "dataset") break;
-        upstream = graph.edges.find(edge => edge.target === upstream && edge.targetHandle === "dataset")?.source;
-      }
-      const dataset = prepared.find(item => item.id === graph.nodes.find(node => node.id === upstream)?.settings.job_id);
-      const splits = Object.keys(dataset?.inspection?.splits || {}).filter(split => split !== "train");
+      const splits = workflowDatasetSplits(graph, current.id, prepared, definitions).filter(split => split !== "train");
       const options = [...new Set([...(splits.length ? splits : ["test", "validation"]), value])];
       control = <select {...props}>{options.map(split => <option key={split} value={split}>{split}</option>)}</select>;
     }
