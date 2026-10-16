@@ -482,7 +482,7 @@ int training_workflow_tests() {
         upgraded.at("runtime_revisions").back().at("block_id") == "inputs",
         "pending runtime upgrade lost its history or changed the graph");
   for (std::size_t index = 0; index < recovered.at("stages").size(); ++index)
-    if (recovered.at("stages")[index].at("status") == "completed")
+    if (recovered.at("stages")[index].value("status", std::string{}) == "completed")
       Check(upgraded.at("stages")[index] == recovered.at("stages")[index],
             "pending runtime upgrade changed completed results");
   Check(json::parse(store.LoadModelTrainingJob(failed_input)->training_config_json).at("training_image") == "runtime-original",
