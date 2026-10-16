@@ -145,6 +145,12 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_OUTPUT_ROOT=" + output_root);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_RUNTIME_IMAGE=" + image);
   const bool preparation = payload.value("method", "") == "dataset_prepare" && !config.value("input_preparation", false);
+  if (preparation && config.value("dataset_recipe", nlohmann::json::object())
+                         .value("type", "") == "hub_speech") {
+    const auto source_cache = output_path.parent_path() / "source-download-cache";
+    std::filesystem::create_directories(source_cache);
+    command += MountParent(command_support, source_cache.string(), false, mounted);
+  }
   if (!preparation && !config.value("input_preparation",false)) command += MountParent(command_support, base_model_path, true, mounted);
   const std::string dataset_root = config.value("dataset_root", std::string{});
   const bool cache_ready = !dataset_root.empty() && std::filesystem::exists(
