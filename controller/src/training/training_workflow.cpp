@@ -500,6 +500,10 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
       config["vocabulary_root"] = model.at("model_path");
     if (type == "audit")
       config["split"] = "train";
+    if (type == "calibrate") {
+      config["encoder_base_model_path"] = model.value("base_model_path", model.at("model_path"));
+      config["reader_training_config"] = model.value("reader_training_config", Json::object());
+    }
     if (type == "calibrate" && input.contains("baseline"))
       config["baseline_evaluation"] = input.at("baseline").value(
           "original_evaluation", input.at("baseline").at("evaluation"));
@@ -807,7 +811,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         if (job.method == "ctc_head" || job.method == "ctc_lora" ||
             job.method == "ctc_cache" || job.method == "ctc_calibrate") {
           const auto key = job.node_name + ":" + job.base_model_path;
-          if (bases.insert(key).second)
+          if (job.method != "ctc_calibrate" && bases.insert(key).second)
             models.push_back(
                 {{"id", "base:" + job.id},
                  {"name", std::filesystem::path(job.base_model_path)
@@ -823,10 +827,10 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
             models.push_back({{"id", "reader:" + job.id},
                               {"job_id", job.id},
                               {"name", job.output_name + " · trained reader"},
-                              {"path", job.base_model_path},
+                              {"path", config.value("encoder_base_model_path", Json(job.base_model_path))},
                               {"node_name", job.node_name},
                               {"reader_path", report.at("artifact_path")},
-                              {"training_config", config}});
+                              {"training_config", config.value("reader_training_config", config)}});
           }
         }
       }
@@ -1260,7 +1264,10 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                         job.at("output_root").get<std::string>())
                     .string();
             stage["result"]["node_name"] = job.at("node_name");
-            stage["result"]["base_model_path"] = job.at("base_model_path");
+            stage["result"]["base_model_path"] = job.at("training_config").value(
+                "encoder_base_model_path", job.at("base_model_path"));
+            stage["result"]["reader_training_config"] = job.at("training_config").value(
+                "reader_training_config", job.at("training_config"));
             stage["result"]["training_method"] = job.at("method");
             stage["result"]["model_id"] = job.value("model_id", std::string{});
           }
@@ -1374,7 +1381,11 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               throw std::invalid_argument(
                   "The selected reader has no exported model.");
             result["model_path"] = report.at("artifact_path");
-            result["base_model_path"] = source->base_model_path;
+            const auto source_config = Json::parse(source->training_config_json);
+            result["base_model_path"] = source_config.value(
+                "encoder_base_model_path", Json(source->base_model_path));
+            result["reader_training_config"] = source_config.value(
+                "reader_training_config", source_config);
             result["node_name"] = source->node_name;
             result["artifact_type"] = "asr";
           }
