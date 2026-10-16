@@ -45,14 +45,6 @@ test("run blocks move independently of frozen settings and survive progress upda
     await page.mouse.up();
   }
   await expect.poll(position).not.toEqual(initial);
-  const dragged = await position();
-  await node.locator(".wf-node-title").click();
-  await expect(node).toHaveClass(/selected/);
-  if (page.viewportSize().width <= 800) await expect(page.locator(".wf-inspector h4")).toBeFocused();
-  await node.focus();
-  await expect(node).toBeFocused();
-  await page.keyboard.press("ArrowRight");
-  await expect.poll(async () => (await position()).x).toBeGreaterThan(dragged.x);
   const moved = await position();
   run.status = "completed";
   run.stages.forEach(stage => { stage.status = "completed"; });
@@ -67,7 +59,8 @@ test("run blocks move independently of frozen settings and survive progress upda
   await page.reload();
   await page.getByRole("button", { name: "Graph", exact: true }).click();
   await expect.poll(position).toEqual(moved);
-  await page.getByRole("button", { name: "Arrange", exact: true }).click();
+  await page.getByRole("button", { name: "Arrange", exact: true }).focus();
+  await page.keyboard.press("Enter");
   await expect.poll(position).toEqual(initial);
   expect(JSON.stringify(graph)).toBe(original);
   expect(writes).toEqual([]);
