@@ -431,6 +431,8 @@ def train(job, progress=None):
     selection_path = root / "model-selection.json"
     selection = json.loads(selection_path.read_text()) if resume and selection_path.exists() else {}
     constraints = dict(config.get("selection_constraints", {}))
+    deferred_selection = config.get("checkpoint_selection", "strict") == "post_calibration"
+    selection["policy"] = "post_calibration" if deferred_selection else "strict"
 
     class SpeechTrainer(Trainer):
         def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
@@ -451,7 +453,7 @@ def train(job, progress=None):
             selection["checks_without_improvement"] = 0 if improved else selection.get("checks_without_improvement", 0) + 1
             allowed = eligible(measured, constraints)
             baseline_value = selection.get("baseline_metrics", {}).get(metric, float("inf"))
-            selected = super()._determine_best_metric(measured, trial) if allowed and value < baseline_value else False
+            selected = super()._determine_best_metric(measured, trial) if deferred_selection or (allowed and value < baseline_value) else False
             if selected:
                 selection.update(selected_step=self.state.global_step, selected_metrics=measured)
             selection.update(last_metrics=measured, last_feasible=allowed, constraints=constraints)
@@ -485,7 +487,7 @@ def train(job, progress=None):
         constraints = selection.get("constraints", constraints)
     progress.emit("events", phase="training")
     trainer.train(resume_from_checkpoint=resume)
-    if config.get("dataset_sources") and not trainer.state.best_model_checkpoint:
+    if config.get("dataset_sources") and not deferred_selection and not trainer.state.best_model_checkpoint:
         # A failed constraint must never replace the original selected reader.
         from safetensors.torch import load_file
         model.load_state_dict(load_file(str(artifact / "reader.safetensors")), strict=False)
@@ -545,6 +547,7 @@ def train(job, progress=None):
         progress.report("stopped" if progress.stop_reason else "completed", artifact_type="asr",
                         artifact_path=str(artifact), model_size_bytes=sum(p.stat().st_size for p in artifact.rglob("*") if p.is_file()),
                         step=trainer.state.global_step, evaluation=evaluation,
+                        requires_calibration=deferred_selection,
                         frozen_parameters_unchanged=True, frozen_parameter_sha256=frozen_after,
                         encoder_training_mode="lora" if job["method"] == "ctc_lora" else "frozen",
                         trainable_parameters=trainable_count, periodic_validation_rows=len(periodic_rows),

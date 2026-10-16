@@ -164,6 +164,17 @@ int hostd_training_runtime_command_support_tests() {
       command_support, distributed, output_root / "job.json", image);
   Expect(Contains(caches_command, dataset_dir.string() + ":" + dataset_dir.string() + ":ro"),
          "multiple feature caches must be mounted read-only");
+  auto restoration = preparation;
+  restoration["base_model_path"] = model_dir.string();
+  restoration["dataset_source"] = model_dir.string();
+  restoration["training_config"]["checkpoint_export"] = true;
+  restoration["training_config"]["checkpoint_path"] = (dataset_dir / "model.safetensors").string();
+  const auto restore_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+      command_support, restoration, output_root / "job.json", image);
+  Expect(Contains(restore_command, model_dir.string() + ":" + model_dir.string() + ":ro") &&
+         Contains(restore_command, dataset_dir.string() + ":" + dataset_dir.string() + ":ro"),
+         "checkpoint restoration must mount both immutable weight sources read-only");
+  Expect(!Contains(restore_command, "--gpus"), "checkpoint restoration must allocate no GPU");
   auto verification = preparation;
   verification["training_config"]["input_preparation"] = true;
   verification["training_config"]["feature_cache_paths"] = json::array({model_dir.string()});
