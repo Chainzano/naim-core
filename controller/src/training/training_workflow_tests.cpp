@@ -204,6 +204,7 @@ int training_workflow_tests() {
   graph["nodes"][0]["settings"]["source_job_id"] = reader.id;
   auto preparation = block("inputs", "verify");
   preparation["settings"]["node_name"] = "compute";
+  preparation["advanced"]["dataset_version"] = "stale-version";
   auto dataset_block = block("data", "dataset");
   dataset_block["settings"]["job_id"] = "verified-source";
   train["settings"]["node_name"] = "compute";
@@ -265,6 +266,9 @@ int training_workflow_tests() {
   Check(!preparation_id.empty() && stage_job("train").empty(),
         "GPU job started before preparation completed");
   const auto input_job = *store.LoadModelTrainingJob(preparation_id);
+  Check(json::parse(input_job.training_config_json).at("dataset_version") ==
+            "v1",
+        "imported metadata replaced the selected dataset version");
   Check(json::parse(input_job.training_config_json).at("dataset_root") ==
             "/compute/verified-cache",
         "verified local input replica was copied to a new cache");

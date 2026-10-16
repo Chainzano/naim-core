@@ -481,6 +481,7 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
         prior_sources.push_back(source);
     }
     config["dataset_artifact"] = ref;
+    config["dataset_version"] = ref.at("version");
     config["dataset_root"] = cache;
     config["validation_source"] = "validation.jsonl";
     config["word_vocabulary_source"] = "words.json";
