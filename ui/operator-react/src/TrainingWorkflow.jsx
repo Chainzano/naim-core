@@ -97,9 +97,11 @@ function WorkflowActivity({ jobId, fetchJson, path }) {
   return <section className="wf-live-details" aria-label="Selected action progress"><h4>Current action</h4><p className="list-detail">Worker connection: {state.job.connection?.state || "unknown"} · Execution: {statusText(state.job.status)}</p>{error && <p role="alert">{error}</p>}{state.job.phase === "starting" && state.job.training_config?.dataset_artifact && <p role="status" className="list-detail">The worker checks local dataset archives before this action starts. This can take several minutes. GPUs are not allocated for this check.</p>}<RunProgress job={state.job} metrics={metrics} stage />{["ctc_head", "ctc_lora"].includes(state.job.method) && <MixtureSummary job={state.job} metrics={metrics} events={state.events} />}<div className="wf-metric-charts">{names.map((key) => <Chart key={key} metric={key} data={metrics} title={key === "loss" ? "Training loss" : key === "eval_loss" ? "Evaluation loss" : key.replace(/^eval_/, "").replaceAll("_", " ")} />)}</div><RunActivity {...state} metrics={metrics} /></section>;
 }
 
-function WorkflowResults({ run }) {
+export function WorkflowResults({ run }) {
   const stages = run.stages || []; const published = stages.map((s) => s.result).filter((r) => r?.library_run_id);
-  const goals = stages.filter((s) => s.result?.goal); const evaluations = stages.filter((s) => s.result?.evaluation);
+  const actionType = stage => run.graph?.nodes?.find(node => node.id === stage.key)?.type;
+  const goals = stages.filter(stage => stage.result?.goal && ["condition", "select_model"].includes(actionType(stage)));
+  const evaluations = stages.filter(stage => stage.result?.evaluation && ["evaluate", "device", "calibrate"].includes(actionType(stage)));
   return <section className="wf-final-results" aria-label="Experiment results"><div className="card-row"><h4>Experiment results</h4><span className="tag">Execution {statusText(run.status)}</span></div>
     <p>{goals.length ? goals.every((s) => s.result.goal.passed) ? "All declared quality goals were met." : "One or more quality goals were not met." : "No separate quality targets were declared for this experiment."}</p>
     {published.map((artifact, i) => <article className="list-card" key={i}><strong>{artifact.library_name}</strong><p className="list-detail">Storage: {artifact.storage_publication?.node_name} · {artifact.storage_publication?.status}</p><p className="wf-path">{artifact.model_path}</p><a href={`${publicPath("/")}?page=models`}>Open Model Library</a></article>)}
