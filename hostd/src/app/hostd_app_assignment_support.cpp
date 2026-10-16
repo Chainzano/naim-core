@@ -1,4 +1,5 @@
 #include "app/hostd_app_assignment_support.h"
+#include "app/hostd_training_progress_support.h"
 
 #include "naim/planning/compose_renderer.h"
 
@@ -529,15 +530,21 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
         batch = nlohmann::json::array();
         return true;
       };
-      // Transfer bounded batches so fast jobs do not leave a growing HTTP backlog.
-      for (int count = 0; count < 2000 && std::getline(file, line); ++count) {
+      HostdTrainingProgressSampler sampler;
+      // Bound forwarded records, not raw file checks. Otherwise a completed
+      // verification can wait hours behind repetitive progress events.
+      int count = 0;
+      while (count < 2000 && std::getline(file, line)) {
         if (file.eof()) break;
         auto event = nlohmann::json::parse(line, nullptr, false);
         if (event.is_object() && event.value("attempt", assignment_id) == assignment_id) {
           event["event_kind"] = stream == "metrics" ? "metric" : stream == "logs" ? "log" : "event";
           event["attempt"] = assignment_id;
           event["source_offset"] = position;
-          batch.push_back(std::move(event));
+          if (sampler.ShouldForward(stream, event)) {
+            batch.push_back(std::move(event));
+            ++count;
+          }
         }
         position = static_cast<std::uint64_t>(file.tellg());
         if (batch.size() >= 200 && !flush()) { delivered = false; break; }

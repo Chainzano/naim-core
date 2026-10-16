@@ -108,13 +108,6 @@ int training_workflow_tests() {
           settings[f.at("key").get<std::string>()] = f.at("default");
     return json{{"id", key}, {"type", type}, {"settings", settings}};
   };
-  auto unsafe_eval = block("evaluation", "evaluate");
-  unsafe_eval["settings"]["split"] = "../outside";
-  Check(!naim::controller::ValidateTrainingWorkflow(
-             {{"nodes", json::array({unsafe_eval})}, {"edges", json::array()}})
-             .at("ok")
-             .get<bool>(),
-        "evaluation split accepted path traversal");
   auto train = block("train", "train");
   train["settings"]["node_name"] = "compute";
   train["settings"]["gpu_ids"] = {"0"};
@@ -215,6 +208,26 @@ int training_workflow_tests() {
                                           {{"source", "model"},
                                            {"target", "train"},
                                            {"targetHandle", "model"}}})}};
+  auto evaluation = block("evaluation", "evaluate");
+  evaluation["settings"]["node_name"] = "compute";
+  evaluation["settings"]["gpu_ids"] = {"0"};
+  auto evaluation_graph = pipeline;
+  evaluation_graph["nodes"].push_back(evaluation);
+  evaluation_graph["edges"].push_back({{"source", "train"},
+                                       {"target", "evaluation"},
+                                       {"targetHandle", "model"}});
+  evaluation_graph["edges"].push_back({{"source", "inputs"},
+                                       {"target", "evaluation"},
+                                       {"targetHandle", "dataset"}});
+  Check(naim::controller::ValidateTrainingWorkflow(evaluation_graph)
+            .at("ok")
+            .get<bool>(),
+        "valid evaluation graph rejected");
+  evaluation_graph["nodes"].back()["settings"]["split"] = "../outside";
+  Check(!naim::controller::ValidateTrainingWorkflow(evaluation_graph)
+             .at("ok")
+             .get<bool>(),
+        "evaluation split accepted path traversal");
   auto pipeline_draft =
       json::parse(call(Request("POST", "drafts",
                                {{"output_name", "Managed training"},

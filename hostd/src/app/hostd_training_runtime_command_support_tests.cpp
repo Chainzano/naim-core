@@ -1,3 +1,4 @@
+#include "app/hostd_training_progress_support.h"
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -163,6 +164,17 @@ int hostd_training_runtime_command_support_tests() {
          "prepared mixture sources need their cache archive and verification lock mounted");
 
 
+  naim::hostd::HostdTrainingProgressSampler sampler;
+  int forwarded = 0;
+  for (int index = 0; index < 100000; ++index)
+    forwarded += sampler.ShouldForward("events", json{{"phase", "verifying-inputs"}, {"file", "audio.flac"}, {"ts", 1000 + index / 1000}});
+  Expect(forwarded == 50, "file-check backlog was not bounded by time");
+  Expect(sampler.ShouldForward("events", json{{"phase", "verifying-inputs"}, {"file", "audio.flac"}, {"ts", 1099}, {"message", "checksum failure"}}),
+         "file-check diagnostics must not be sampled");
+  Expect(sampler.ShouldForward("metrics", json{{"phase", "verifying-inputs"}, {"file", "audio.flac"}, {"ts", 1099}}),
+         "file verification measurements must be retained");
+  Expect(sampler.ShouldForward("logs", json{{"level", "error"}, {"message", "failed"}}), "error logs must be retained");
+  Expect(sampler.ShouldForward("events", json{{"phase", "completed"}}), "terminal events must be retained");
   try {
     naim::hostd::HostdTrainingRuntimeCommandSupport::ValidatePayload(
         json{{"job_id", "missing-model"}});

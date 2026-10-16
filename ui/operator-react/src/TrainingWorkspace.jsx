@@ -96,7 +96,7 @@ export function RunActivity({ job, metrics, events, logs }) {
   </section>;
 }
 
-function MixtureSummary({ job, metrics = [], events = [], onSourceChange }) {
+export function MixtureSummary({ job, metrics = [], events = [], onSourceChange }) {
   const sources = job.training_config?.dataset_sources || job.result?.dataset_sources || [];
   if (!sources.length) return null;
   const total = sources.reduce((sum, source) => sum + Number(source.sampling_weight || 0), 0);
