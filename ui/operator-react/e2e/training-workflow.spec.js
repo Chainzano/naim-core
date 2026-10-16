@@ -124,9 +124,14 @@ test("active progress, recovery and complete results stay in the same workflow",
   const job = { id: "workflow-training", method: "ctc_head", node_name: "buildhost", status: "running", phase: "training", training_config: { max_runtime_seconds: 3600 }, connection: { state: "connected" } };
   state.executionJobs.push(job);
   const run = { id: "workflow-fixture", output_name: "Managed speech experiment · execution fixture", kind: "run", graph, status: "running", created_at: "2026-10-15 10:00:00", completed_stages: 3, total_stages: 6, budget: { limit_hours: 2, used_hours: .25, reserved_hours: 1, remaining_hours: .75 }, notifications: { enabled: true }, stages: graph.nodes.map((n, i) => ({ key: n.id, label: catalogue.blocks.find((b) => b.type === n.type).label, job_ids: n.id === "training" ? [job.id] : [], job_id: n.id === "training" ? job.id : undefined, job: n.id === "training" ? job : undefined, status: i < 3 ? "completed" : i === 3 ? "running" : "pending" })) };
+  run.stages[3].status = "pending";
+  delete run.stages[3].job_id;
+  delete run.stages[3].job;
   state.runs.push(run);
   await page.goto("/?page=models&tab=training&run=workflow-fixture");
-  await expect(page.getByRole("heading", { name: "Current action", exact: true })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Follow active action", exact: true })).toBeChecked();
+  Object.assign(run.stages[3], { status: "queued", job_id: job.id, job });
+  await expect(page.getByRole("heading", { name: "Current action", exact: true })).toBeVisible({ timeout: 10000 });
   await expect(page.getByText("Worker connection: connected · Execution: running", { exact: true })).toBeVisible();
   await screenshot(page, testInfo, "workflow-active");
   job.status = "failed"; job.phase = "publishing"; job.result = { compute_status: "completed", storage_publication: { node_name: "store01", status: "failed" }, elapsed_seconds: 900, gpu_count: 1 };
