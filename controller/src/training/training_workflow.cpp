@@ -1038,7 +1038,16 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
     if (action.starts_with("blocks/") && action.ends_with("/recover") &&
         request.method == "POST") {
       const auto key = action.substr(7, action.size() - 15);
-      auto requested = body().value("action", std::string{});
+      const auto recovery = body();
+      auto requested = recovery.value("action", std::string{});
+      std::optional<std::string> recovery_image;
+      if (recovery.value("use_current_runtime", false)) {
+        if (requested != "new_attempt")
+          throw std::invalid_argument("A runtime update requires a new attempt.");
+        recovery_image = store.LoadControllerSetting("training_workflow_image");
+        if (!recovery_image || recovery_image->empty())
+          throw Conflict("No training runtime is configured for a new attempt.");
+      }
       auto it = std::find_if(raw["stages"].begin(), raw["stages"].end(),
                              [&](const Json &v) { return v.at("key") == key; });
       if (it == raw["stages"].end())
@@ -1143,6 +1152,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         throw Conflict("This block has no compute attempt to recover.");
       raw["control"] = "running";
       raw["error_message"] = "";
+      if (recovery_image)
+        (*it)["training_image"] = *recovery_image;
       raw["workflow_finished"] = false;
       raw["recovery_generation"] = raw.value("recovery_generation", 0) + 1;
       if (!db.SaveRun(*record, raw))
@@ -1543,6 +1554,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             continue;
           auto job = MakeJob(store, raw, block, input, jid);
           auto &config = job["training_config"];
+          if (stage.contains("training_image"))
+            config["training_image"] = stage.at("training_image");
           const auto count = config.value("gpu_ids", Json::array()).size();
           double allowance =
               count * config.at("max_runtime_seconds").get<double>() / 3600;
