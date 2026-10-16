@@ -445,7 +445,9 @@ def _materialize(job, progress=None):
     stamp = Path(job["output_root"]) / "verified-input.json"
     attempt = {"job_id": job["job_id"], "assignment_id": job.get("assignment_id"), "reference": reference}
     already_checked = stamp.is_file() and json.loads(stamp.read_text()) == attempt
-    if not already_checked and not (root / "prepared" / ".naim-verified-files.json").is_file() and digest(archive, progress=progress) != reference["archive_sha256"]:
+    from input_verification import verification_receipt, verify_files
+    receipt = verification_receipt(root / "prepared", reference["manifest_sha256"], progress)
+    if not already_checked and not (receipt and receipt.is_file()) and digest(archive, progress=progress) != reference["archive_sha256"]:
         raise ValueError("dataset transfer archive checksum mismatch")
     target = root / "prepared"
     marker = target / "dataset-version.json"
@@ -469,7 +471,6 @@ def _materialize(job, progress=None):
     manifest = json.loads(marker.read_text())
     if manifest["version"] != reference["version"] or not manifest["quality"]["valid"]:
         raise ValueError("dataset version is invalid or does not match")
-    from input_verification import verify_files
     verify_files(target, manifest["files"], reference["manifest_sha256"], progress)
     atomic_json(stamp, attempt)
     # Runtime paths are derived from the verified version, never from a storage host's path.
