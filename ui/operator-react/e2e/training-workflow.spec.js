@@ -214,6 +214,8 @@ test("operator selects storage versions and continues a reader without entering 
   await page.getByLabel("Run budget · GPU-hours", { exact: true }).fill("24");
   await page.getByLabel("Responsible user", { exact: true }).fill("operator");
   await page.getByLabel("Model", { exact: true }).selectOption("reader:previous");
+  await expect(page.getByLabel("Model directory", { exact: true })).toBeDisabled();
+
   await page.getByRole("button", { name: "Steps", exact: true }).click();
   await page.locator(".wf-step").filter({ hasText: "Dataset version" }).click();
   await expect(page.getByLabel("Prepared dataset", { exact: true }).locator("option").last()).toHaveText(/store01 · english-v1/);

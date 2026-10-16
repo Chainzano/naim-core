@@ -191,7 +191,7 @@ export default function TrainingWorkflow({ canManage = true, fetchJson, path, no
     changeGraph({ ...graph, nodes: graph.nodes.map(node => node.id === selected ? { ...node, settings: { ...settings, gpu_ids: current.settings.gpu_ids, max_minutes: current.settings.max_minutes }, advanced } : node.id === inputId && node.type === "verify" ? { ...node, advanced: { ...node.advanced, feature_cache_paths: advanced.feature_cache_paths || [] } } : node) });
   }
   function fieldControl(field) {
-    const value = current.settings?.[field.key] ?? field.default; const id = `wf-${current.id}-${field.key}`; const props = { id, className: "text-input", value, disabled: readOnly, onChange: (event) => settings({ [field.key]: field.type === "number" ? (event.target.value === "" ? "" : Number(event.target.value)) : event.target.value }) };
+    const value = current.settings?.[field.key] ?? field.default; const id = `wf-${current.id}-${field.key}`; const props = { id, className: "text-input", value, disabled: readOnly || (current.type === "model" && field.key === "model_path" && Boolean(current.settings.source_job_id)), onChange: (event) => settings({ [field.key]: field.type === "number" ? (event.target.value === "" ? "" : Number(event.target.value)) : event.target.value }) };
     let control;
     if (field.type === "gpus") {
       const obs = observations.find((o) => o.node_name === current.settings.node_name); const devices = obs?.gpu_telemetry?.devices || [];
@@ -216,7 +216,7 @@ export default function TrainingWorkflow({ canManage = true, fetchJson, path, no
     else if (field.type === "select") control = <select {...props}>{field.options.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select>;
     else if (field.type === "model") control = <select {...props} onChange={(event) => { const m = availableModels.find((item) => (item.id || item.path) === event.target.value); settings({ model_id: event.target.value, model_path: m?.path || "", node_name: m?.node_name || "", source_job_id: m?.job_id || "" }); }}><option value="">Select a model</option>{availableModels.map((m) => <option key={m.id || m.path} value={m.id || m.path}>{m.name || m.path} · {m.node_name}</option>)}</select>;
     else control = <input {...props} type={field.type === "number" ? "number" : "text"} step={field.type === "number" ? "any" : undefined} min={field.min} max={field.max} />;
-    return <div className="wf-field" key={field.key}><div className="wf-field-title"><label htmlFor={id}>{field.label}</label><FieldHelp label={field.label}>{field.help}{field.options && <ul>{field.options.map(([key, label]) => <li key={key}>{label}</li>)}</ul>}</FieldHelp></div>{control}</div>;
+    return <div className="wf-field" key={field.key}><div className="wf-field-title"><label htmlFor={id}>{field.label}</label><FieldHelp label={field.label}>{current.type === "model" && field.key === "model_path" && current.settings.source_job_id ? "The encoder directory comes from the selected completed reader. NAIM restores its trained reader output separately. Select another model to change the source." : field.help}{field.options && <ul>{field.options.map(([key, label]) => <li key={key}>{label}</li>)}</ul>}</FieldHelp></div>{control}</div>;
   }
   async function recovery(action) { await fetchJson(path(`runs/${run.id}/blocks/${selected}/recover`), send("POST", { action })); setRun((await fetchJson(path(`runs/${run.id}/snapshot`))).run); }
   const report = currentStage?.job?.result || currentStage?.result;
