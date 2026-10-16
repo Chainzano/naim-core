@@ -289,5 +289,10 @@ test("diagnostic parameters and dependencies remain valid across action selectio
   await page.getByRole("button", { name: "Save draft", exact: true }).click();
   await expect.poll(() => drafts[0].graph.nodes.find(node => node.id === "training").settings.source_sampling_weights).toEqual({ libri: 1, ami: 0 });
   expect(drafts[0].graph.edges.some(edge => edge.target === "training" && edge.targetHandle === "after" && edge.source === "model")).toBe(true);
+  await page.getByRole("button", { name: "Add action", exact: true }).click();
+  await page.getByLabel("Find an action", { exact: true }).fill("Build feature cache");
+  await page.locator(".wf-catalog-action").filter({ hasText: "Build feature cache" }).click();
+  await page.getByLabel("Speech decoder", { exact: true }).selectOption("word_embeddings");
+  await expect(page.getByLabel("Speech decoder", { exact: true })).toHaveValue("word_embeddings");
   expect(errors).toEqual([]);
 });
