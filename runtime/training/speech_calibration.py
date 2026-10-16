@@ -72,7 +72,7 @@ def run_job(job, progress):
         scores = engine.transcribe(audio, row["language"], capture_scores=True)["_ctc_scores"] if len(audio) else {
             "blank": torch.empty(0), "spoken": torch.empty(0), "tokens": torch.empty(0, dtype=torch.long)}
         name = hashlib.sha256(row["audio_path"].encode()).hexdigest()
-        save_file(scores, str(scores_root / (name + ".safetensors")))
+        save_file({key: value.contiguous() for key, value in scores.items()}, str(scores_root / (name + ".safetensors")))
         gpu = {key: value.to(engine.device) for key, value in scores.items()}
         for bias in biases:
             ids = torch.where(gpu["blank"] + bias >= gpu["spoken"], 0, gpu["tokens"])

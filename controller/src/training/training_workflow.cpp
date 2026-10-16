@@ -732,7 +732,7 @@ Json ValidateTrainingWorkflow(const Json &graph) {
       for (const auto &p : target_definition.at("inputs"))
         if (p.at("key") == port)
           valid =
-              p.at("type") == Definition(nodes[from].at("type")).at("output");
+              port == "after" || p.at("type") == Definition(nodes[from].at("type")).at("output");
       if (!valid)
         error(to, "The connection has an incompatible input type.");
       if (!bindings.insert(to + ":" + port).second)

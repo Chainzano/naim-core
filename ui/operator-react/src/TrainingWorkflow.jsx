@@ -165,7 +165,7 @@ export default function TrainingWorkflow({ canManage = true, fetchJson, path, no
   function connect(connection) {
     const source = graph.nodes.find((node) => node.id === connection.source); const target = graph.nodes.find((node) => node.id === connection.target);
     const port = byType.get(target?.type)?.inputs.find((item) => item.key === connection.targetHandle);
-    if (!source || source.id === target.id || !port || port.type !== byType.get(source.type)?.output) { setError("Connect a matching output to this input."); return; }
+    if (!source || source.id === target.id || !port || (connection.targetHandle !== "after" && port.type !== byType.get(source.type)?.output)) { setError("Connect a matching output to this input."); return; }
     const edges = graph.edges.filter((e) => e.target !== connection.target || e.targetHandle !== connection.targetHandle);
     const reaches = (id, visited = new Set()) => { if (id === source.id) return true; if (visited.has(id)) return false; visited.add(id); return edges.filter((e) => e.source === id).some((e) => reaches(e.target, visited)); };
     if (reaches(target.id)) { setError("This connection creates a cycle. Connect an earlier output instead."); return; }
