@@ -409,6 +409,46 @@ int training_workflow_tests() {
                 .size() == 1,
         "publication retry repeated compute");
 
+  // A lower score cannot select an ineligible model, and comparisons must use dev data.
+  const auto select_case = [&](double candidate_score, bool allowed, const std::string &split) {
+    auto select_graph = graph;
+    auto second = graph["nodes"][0]; second["id"] = "second";
+    select_graph["nodes"].push_back(second);
+    select_graph["nodes"].push_back({{"id", "select"}, {"type", "select_model"}});
+    select_graph["edges"] = json::array({
+        {{"source", "model"}, {"target", "select"}, {"targetHandle", "baseline"}},
+        {{"source", "second"}, {"target", "select"}, {"targetHandle", "candidate"}}});
+    auto created = json::parse(call(Request("POST", "drafts", {{"output_name", "Selection check"},
+        {"graph", select_graph}, {"gpu_budget_hours", 1}})).body).at("draft");
+    auto started = json::parse(call(Request("POST", "drafts/" + created.at("id").get<std::string>() +
+        "/start", {{"revision", created.at("revision")}})).body).at("run");
+    auto record = *store.LoadModelTrainingRun(started.at("id"));
+    auto raw = json::parse(record.payload_json);
+    for (auto &stage : raw["stages"]) if (stage.at("key") != "select") {
+      const bool candidate = stage.at("key") == "second";
+      stage["manual_status"] = "completed";
+      stage["result"] = {{"model_path", candidate ? "/candidate" : "/baseline"},
+          {"dataset_manifest_sha256", "same-version"}, {"split", candidate ? split : "validation"},
+          {"evaluation", {{"hard_wer", candidate ? candidate_score : .2}}},
+          {"calibration", {{"eligible", candidate ? allowed : true}}}};
+    }
+    record.payload_json = raw.dump(); store.UpsertModelTrainingRun(record);
+    service.PumpWorkflows(path, (root / "artifacts").string());
+    return json::parse(call(Request("GET", "runs/" + started.at("id").get<std::string>() + "/snapshot")).body).at("run");
+  };
+  for (const auto &test : {std::pair<double, bool>{.1, false}, {.2, true}}) {
+    const auto selected = select_case(test.first, test.second, "validation");
+    for (const auto &stage : selected.at("stages")) if (stage.at("key") == "select")
+      Check(stage.at("result").at("model_path") == "/baseline", "ineligible reader or tie replaced baseline");
+  }
+  const auto improved = select_case(.1, true, "validation");
+  for (const auto &stage : improved.at("stages")) if (stage.at("key") == "select")
+    Check(stage.at("result").at("model_path") == "/candidate" &&
+          stage.at("result").at("selection").at("relative_improvement") == .5,
+          "eligible development gain not selected");
+  const auto held_out = select_case(.1, true, "test");
+  Check(held_out.at("status") == "failed", "held-out test was used for model selection");
+
   // Training runtime work must not reopen or migrate the unrelated skills
   // store.
   const auto isolated_path = (root / "isolated.sqlite").string();

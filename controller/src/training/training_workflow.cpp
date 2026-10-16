@@ -1435,7 +1435,11 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           result = candidate.at("calibration").value("eligible", false) && a < b
                        ? candidate
                        : baseline;
+          const double reference = baseline.value("reference_hard_wer", b);
+          result["reference_hard_wer"] = reference;
           result["selection"] = {
+              {"relative_improvement", reference > 0 ?
+                  (reference - result.at("evaluation").at("hard_wer").get<double>()) / reference : 0},
               {"candidate_hard_wer", a},
               {"baseline_hard_wer", b},
               {"candidate_selected",
