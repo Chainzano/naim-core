@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import ExecutorParameters from "./ExecutorParameters.jsx";
+import ExecutorParameters, { parameterDefaults } from "./ExecutorParameters.jsx";
 
 function withResources(schema, nodes, resources, values) {
   if (!schema || typeof schema !== "object") return schema;
@@ -21,7 +21,7 @@ function withResources(schema, nodes, resources, values) {
       const expected = rule.pointer.slice(1).split("/").reduce((value,key) => value?.[key.replaceAll("~1","/").replaceAll("~0","~")], source);
       return expected !== undefined && item[key] === expected;
     });
-  }).map(item => ({ const:item.id, title:`${item.name || item.id}${item.node_name ? ` · ${item.node_name}` : item.artifact?.storage_node_name ? ` · ${item.artifact.storage_node_name}` : ""}${item.dataset_version ? ` · ${item.dataset_version}` : ""}` }));
+  }).map(item => ({ const:item.id, title:`${item.name || item.id}${item.node_name ? ` · ${item.node_name}` : item.artifact?.storage_node_name ? ` · ${item.artifact.storage_node_name}` : ""}${(item.dataset_version || item.artifact?.version) ? ` · ${item.dataset_version || item.artifact.version}` : ""}` }));
   delete result["x-naim-resource"];
   if (options) { delete result.format; result.oneOf = options.length ? options : [{ const:"", title:"No registered resources" }]; }
   return result;
@@ -39,6 +39,7 @@ export default function TrainingPlanGenerator({ fetchJson, path, nodes, resource
     return () => { active = false; };
   }, [fetchJson, path]);
   const plan = plans.find(plan => plan.id === selected);
+  useEffect(() => { setValues(plan ? parameterDefaults(plan.parameters) : {}); }, [plan]);
   useEffect(() => { if (plan && !budgetEdited) setHours(plan.budget_hint_hours || 2); }, [plan, budgetEdited]);
   const schema = useMemo(() => withResources(plan?.parameters, nodes, resources, values), [plan, nodes, resources, values]);
   async function generate(event) {

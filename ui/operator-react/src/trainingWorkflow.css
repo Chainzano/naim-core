@@ -81,3 +81,5 @@
 .wf-plan-generator > form { display: grid; gap: 20px; }
 .wf-plan-generator > form > button { justify-self: start; }
 .wf-schema-form .field-object > fieldset { display: grid; gap: 16px; }
+.wf-schema-form .wf-schema-action { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; }
+@media (pointer: coarse) { .wf-schema-form .wf-schema-action { min-width: 44px; } }

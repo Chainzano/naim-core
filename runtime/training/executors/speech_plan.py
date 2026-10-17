@@ -88,5 +88,5 @@ def build(catalogue, trials=2):
     properties['search_space'] = search_manifest('example.invalid/runtime@sha256:'+'a'*64)['operations'][0]['parameters']['properties']['space']
     return {'budget_hint_hours':round(trials * 1.5 + 16/60 + .5,2),'id':'embeddinggemma2_reader_' + str(trials),'label':'EmbeddingGemma 2 · ' + str(trials) + ' bounded trial' + ('s' if trials != 1 else ''),
         'description':'Continue a frozen-encoder speech reader, compare saved checkpoints after calibration, run both full held-out tests and save the checked package.',
-        'parameters':{'type':'object','properties':properties,'required':['reader','reference','dataset','node','gpus'],'additionalProperties':False},
+        'parameters':{'type':'object','x-naim-order':['dataset','node','reader','reference','gpus','search_space','training_minutes','training_steps','checkpoint_interval','calibration_minutes','ordinary_minutes','accented_minutes','quality_goal'],'properties':properties,'required':['reader','reference','dataset','node','gpus'],'additionalProperties':False},
         'graph':{'nodes':nodes,'edges':edges,'auto_layout':True}}
