@@ -308,7 +308,7 @@ int training_workflow_tests() {
   reader_assignment.node_name = "compute";
   reader_assignment.plane_name = "training:previous-reader";
   reader_assignment.progress_json =
-      json{{"report", {{"artifact_path", "/compute/reader/asr"}, {"complete", true}}}}.dump();
+      json{{"report", {{"artifact_path", "/compute/reader/asr"}, {"complete", true}, {"model_size_bytes", 5000000000ULL}, {"quantization", "none"}}}}.dump();
   store.EnsureHostAssignment(reader_assignment);
   graph["nodes"][0]["settings"]["source_job_id"] = reader.id;
   auto preparation = block("inputs", "verify");
@@ -374,7 +374,9 @@ int training_workflow_tests() {
   const auto source_state = json::parse(store.LoadModelTrainingRun(managed_id)->payload_json);
   for (const auto &stage : source_state.at("stages"))
     if (stage.at("key") == "model")
-      Check(stage.at("result").value("complete", false), "the saved reader lost its completed measurement status");
+      Check(stage.at("result").value("complete", false) &&
+            stage.at("result").at("model_size_bytes") == 5000000000ULL &&
+            stage.at("result").at("quantization") == "none", "the saved reader lost its measurement or file metadata");
   const auto preparation_id = stage_job("inputs");
   Check(!preparation_id.empty() && stage_job("train").empty(),
         "GPU job started before preparation completed");
@@ -736,14 +738,16 @@ int training_workflow_tests() {
     const auto checksum = naim::ComputeSha256Hex(identity.dump());
     for (auto &stage : raw["stages"]) if (stage.at("key") != "save") {
       stage["manual_status"] = "completed";
-      stage["result"] = stage.at("key") == "source" ? model : json{{"evaluation", {{"complete", complete}}}, {"evaluated_model_result_id", matching ? checksum : "other-reader"}};
+      stage["result"] = stage.at("key") == "source" ? model : json{{"evaluation", {{"complete", complete}}}, {"model_size_bytes", 5400000000ULL}, {"quantization", "none"}, {"evaluated_model_result_id", matching ? checksum : "other-reader"}};
     }
     record.payload_json = raw.dump(); store.UpsertModelTrainingRun(record);
     service.PumpWorkflows(path, (root / "artifacts").string());
     const auto snapshot = json::parse(call(Request("GET", "runs/" + started.at("id").get<std::string>() + "/snapshot")).body).at("run");
     return snapshot.at("stages").back();
   };
-  Check(publication_case(true, true).at("status") == "completed", "complete matching publication check rejected");
+  const auto published = publication_case(true, true);
+  Check(published.at("status") == "completed" && published.at("result").at("model_size_bytes") == 5400000000ULL &&
+        published.at("result").at("quantization") == "none", "complete matching publication check or measured file metadata rejected");
   Check(publication_case(false, true).at("status") == "failed", "partial evaluation allowed publication");
   Check(publication_case(true, false).at("status") == "failed", "a different model's evaluation allowed publication");
 

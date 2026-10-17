@@ -268,8 +268,11 @@ def run_trl_sft(job: dict, progress=None) -> None:
     if trainer.is_world_process_zero():
         trainer.model.save_pretrained(adapter_root)
         tokenizer.save_pretrained(adapter_root)
+        from model_artifact import model_quantization, package_size
         progress.report("stopped" if progress.stop_reason else "completed",
-                        adapter_artifact_path=str(adapter_root), step=trainer.state.global_step)
+                        adapter_artifact_path=str(adapter_root), step=trainer.state.global_step,
+                        model_size_bytes=package_size(adapter_root), quantization="none",
+                        base_quantization=model_quantization(trainer.model))
 
 
 def main() -> int:

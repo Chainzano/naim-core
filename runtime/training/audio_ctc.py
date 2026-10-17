@@ -605,10 +605,8 @@ def train(job, progress=None):
             "feature_augmentation": {key: value for key, value in config.items() if key.startswith("feature_time_mask_")},
             "selection_subsets": config.get("selection_subsets", []), "training_rows": len(rows),
             "training_hours": sum(row["duration_seconds"] for row in rows) / 3600})
-        quantizer = getattr(model.encoder, "hf_quantizer", None)
-        quantization = str(getattr(getattr(quantizer, "quantization_config", None), "quant_method", "unknown")) if quantizer else "none"
-        if getattr(model.encoder, "is_loaded_in_4bit", False): quantization = "4-bit"
-        elif getattr(model.encoder, "is_loaded_in_8bit", False): quantization = "8-bit"
+        from model_artifact import model_quantization
+        quantization = model_quantization(model.encoder)
         atomic_json(artifact / "asr-config.json", {"decoder": vocabulary.decoder, "method": job["method"],
                     "base_model_path": str(base), "reader_hidden_size": config.get("reader_hidden_size", 512),
                     **{key: config[key] for key in ["audio_feature_layer", "reader_layers", "reader_attention_heads",

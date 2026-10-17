@@ -1853,7 +1853,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               throw std::invalid_argument(
                   "Select a completed speech training output.");
             const auto report = JobReport(store, source->id);
-            for (const auto *key : {"complete", "evaluation", "original_evaluation", "calibration", "requires_calibration",
+            for (const auto *key : {"complete", "model_size_bytes", "quantization", "evaluation", "original_evaluation", "calibration", "requires_calibration",
                                     "storage_publication", "artifact_relative_path"})
               if (report.contains(key))
                 result[key] = report.at(key);
@@ -2034,6 +2034,10 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                 check.value("evaluated_model_result_id", std::string{}).empty() ||
                 check.at("evaluated_model_result_id") != result.at("workflow_result_id"))
               throw std::invalid_argument("Connect a complete passing check for this exact selected model.");
+            if (check.value("model_size_bytes", std::uint64_t{0}) > 0)
+              result["model_size_bytes"] = check.at("model_size_bytes");
+            if (!check.value("quantization", std::string{}).empty())
+              result["quantization"] = check.at("quantization");
             result["publication_checks"][port] = check;
           }
           result["library_name"] = settings.at("name");
