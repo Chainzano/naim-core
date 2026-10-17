@@ -501,9 +501,12 @@ test("operators generate an editable plan with registered storage resources", as
   await expect(page.getByRole("checkbox", { name:"Logarithmic", exact:true })).toBeChecked();
   await minimum.fill("0.0000005");
   await expect(minimum).toBeFocused();
+  await expect(page.getByRole("textbox", { name:"Field name", exact:true })).toHaveValue("learning_rate");
   const labels = await page.locator('.wf-schema-form > .form-group > .wf-field > fieldset > .form-group > .wf-field > .wf-field-title > label').allTextContents();
   expect(labels[0]).toContain("Input dataset");
   await expect(page.getByRole("button", { name:"Add", exact:true }).locator("svg")).toHaveCount(1);
+  const violations = await page.evaluate(async () => (await window.axe.run()).violations.filter(v => ["serious", "critical"].includes(v.impact)));
+  expect(violations).toEqual([]);
   await screenshot(page, testInfo, "generated-plan-inputs");
   await page.getByRole("button", { name:"Create editable plan", exact:true }).click();
   await expect(page.getByLabel("Run name", { exact:true })).toHaveValue("My checked speech model");

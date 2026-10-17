@@ -83,3 +83,5 @@
 .wf-schema-form .field-object > fieldset { display: grid; gap: 16px; }
 .wf-schema-form .wf-schema-action { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; }
 @media (pointer: coarse) { .wf-schema-form .wf-schema-action { min-width: 44px; } }
+.wf-schema-additional { border-inline-start: 2px solid var(--panel-border); padding-inline-start: 16px; margin-block: 16px; }
+.wf-schema-additional > .wf-schema-action { margin-block-start: 12px; }

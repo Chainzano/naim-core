@@ -1,7 +1,7 @@
 import React from "react";
 import Form from "@rjsf/core";
 import validator from "@rjsf/validator-ajv8";
-import { getDefaultFormState, getTemplate, getUiOptions } from "@rjsf/utils";
+import { ADDITIONAL_PROPERTY_FLAG, getDefaultFormState, getTemplate, getUiOptions } from "@rjsf/utils";
 
 export function parameterDefaults(schema) {
   const declared = Object.fromEntries(Object.entries(schema.properties || {}).filter(([, field]) => "default" in field)
@@ -23,7 +23,17 @@ const ButtonTemplates = {
 };
 
 export default function ExecutorParameters({ id, schema, value, disabled, onChange, Help }) {
-  const templates = React.useMemo(() => ({ ButtonTemplates, FieldTemplate: function Field(props) {
+  const templates = React.useMemo(() => ({ ButtonTemplates,
+    WrapIfAdditionalTemplate: function AdditionalField(props) {
+      const { id: fieldId, label, schema: fieldSchema, children, classNames = "", style, disabled: unavailable, readonly, onKeyRenameBlur, onRemoveProperty } = props;
+      if (!(ADDITIONAL_PROPERTY_FLAG in fieldSchema)) return <div className={`form-group ${classNames}`} style={style}>{children}</div>;
+      return <div className={`form-group wf-schema-additional ${classNames}`} style={style}>
+        <div className="wf-field"><div className="wf-field-title"><label htmlFor={`${fieldId}-key`}>Field name</label><Help label="Field name">The input name used by this operation. Use a name supported by the selected method.</Help></div>
+          <input id={`${fieldId}-key`} className="text-input" defaultValue={label} onBlur={onKeyRenameBlur} disabled={unavailable || readonly} />
+        </div>
+        {children}<ButtonTemplates.RemoveButton id={`${fieldId}-remove`} disabled={unavailable || readonly} onClick={onRemoveProperty} />
+      </div>;
+    }, FieldTemplate: function Field(props) {
     const { id: fieldId, label, required, displayLabel, rawDescription, schema: fieldSchema, children, errors, hidden, classNames } = props;
     const Wrap = getTemplate("WrapIfAdditionalTemplate", props.registry, getUiOptions(props.uiSchema));
     if (hidden) return <div hidden>{children}</div>;
