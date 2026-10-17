@@ -340,3 +340,44 @@ test("access screens use the shared shell and fit a narrow viewport", async ({ p
     await page.unroute("**/api/v1/auth/state");
   }
 });
+
+
+test("model facts stay visible and live event names do not move header status", async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    window.testStreams = [];
+    window.EventSource = class extends EventTarget {
+      constructor() { super(); window.testStreams.push(this); }
+      close() {}
+    };
+  });
+  await installApiFixtures(page);
+  await page.route("**/api/v1/model-library", route => route.fulfill({ contentType:"application/json", body:JSON.stringify({
+    items: [
+      { name:"Orca model", path:"/models/orca.gguf", format:"gguf", quantization:"Q5_K_M", size_bytes:34359738368 },
+      { name:"Unknown model", path:"/models/unknown", format:"model-directory", quantization:"base", size_bytes:0 },
+      { name:"AWQ model", path:"/models/awq", format:"model-directory", quantization:"AWQ INT4", size_bytes:8589934592 }
+    ], roots:["/models"], jobs:[], nodes:[]
+  }) }));
+  await page.goto("/?page=models");
+  await expect(page.getByRole("heading", { name:"Model Library" })).toBeVisible();
+  const card = name => page.locator(".models-catalog-panel article").filter({ has:page.getByText(name, { exact:true }) });
+  await expect(card("Orca model").locator(".model-library-facts")).toContainText("File size32 GBQuantizationQ5_K_MFormatgguf");
+  await expect(card("Unknown model").locator(".model-library-facts")).toContainText("File sizeNot availableQuantizationNot specified");
+  await expect(card("AWQ model").locator(".model-library-facts")).toContainText("AWQ INT4");
+  const boxes = () => page.locator(".hero-meta, .hero-status-user, .hero-status-card .status-chip, .hero-status-refresh, .hero-status-event").evaluateAll(nodes => nodes.map(node => {
+    const { x,y,width,height } = node.getBoundingClientRect(); return { x,y,width,height };
+  }));
+  const initial = await boxes();
+  for (const name of ["model-library.downloaded", "host-registry.storage-role-updated", "host-assignment.failed"]) {
+    await page.evaluate(name => window.testStreams.forEach(stream => stream.dispatchEvent(new Event(`events.${name}`))), name);
+    await expect(page.locator(".hero-status-event")).toHaveText(`Event ${name}`);
+    expect(await boxes()).toEqual(initial);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const gallery = process.env.NAIM_TRAINING_GALLERY;
+  if (gallery) {
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(gallery, { recursive:true });
+    await page.screenshot({ path:`${gallery}/${testInfo.project.name}-library-header.png`, fullPage:true });
+  }
+});

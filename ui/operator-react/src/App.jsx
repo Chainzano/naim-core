@@ -35,6 +35,7 @@ import {
   MODEL_LIBRARY_QUANTIZATION_FILTERS,
   MODEL_LIBRARY_VLLM_FP8_SCALE_QUANTIZATION,
   formatModelLibraryDisplayName,
+  modelLibraryQuantizationLabel,
   modelLibraryJobProgress,
   normalizeModelDownloadSourceUrls,
   normalizeModelLibraryItemQuantization,
@@ -965,14 +966,17 @@ function bootstrapModelSourceLabel(bootstrapModel) {
   return bootstrapModel.local_path || bootstrapModel.source_url || "not configured";
 }
 
-function modelLibraryItemSummary(item) {
-  if (!item) {
-    return "unknown";
-  }
-  const kind = item.kind || "artifact";
-  const size = compactBytes(item.size_bytes);
-  const parts = item.part_count > 1 ? ` / ${item.part_count} parts` : "";
-  return `${kind} / ${size}${parts}`;
+function ModelLibraryFacts({ item }) {
+  const bytes = Number(item.size_bytes);
+  const size = Number.isFinite(bytes) && bytes > 0 ? compactBytes(bytes) : "Not available";
+  return (
+    <dl className="model-library-facts">
+      <div><dt>File size</dt><dd title="Total model files on disk; not runtime memory use">{size}</dd></div>
+      <div><dt>Quantization</dt><dd>{modelLibraryQuantizationLabel(item.quantization)}</dd></div>
+      <div><dt>Format</dt><dd>{item.format || "Not specified"}</dd></div>
+      {item.part_count > 1 ? <div><dt>Parts</dt><dd>{item.part_count}</dd></div> : null}
+    </dl>
+  );
 }
 
 function isModelLibraryBaseGguf(item) {
@@ -6944,8 +6948,8 @@ function App() {
               <article className="list-card" key={item.path}>
                 <div className="card-row">
                   <strong>{item.name}</strong>
-                  <span className="tag">{modelLibraryItemSummary(item)}</span>
                 </div>
+                <ModelLibraryFacts item={item} />
                 <div className="list-detail">
                   <div>{item.path}</div>
                   <div>root {item.root || "n/a"}</div>
@@ -7389,7 +7393,6 @@ function App() {
               />
             ) : (
               quantizationItems.map((item) => {
-                const itemQuantization = normalizeModelLibraryItemQuantization(item.quantization);
                 const canQuantize = isModelLibraryBaseGguf(item) || isModelLibraryVllmModelDirectory(item);
                 const quantizationActionLabel = isModelLibraryVllmModelDirectory(item)
                   ? "Create FP8 scales"
@@ -7398,11 +7401,8 @@ function App() {
                   <article className="list-card" key={item.path}>
                     <div className="card-row">
                       <strong>{formatModelLibraryDisplayName(item)}</strong>
-                      <div className="models-quantization-badges">
-                        <span className="tag">{itemQuantization}</span>
-                        <span className="tag">{modelLibraryItemSummary(item)}</span>
-                      </div>
                     </div>
+                    <ModelLibraryFacts item={item} />
                     <div className="list-detail">
                       <div>{item.path}</div>
                       {item.quantized_from_path ? <div>derived from {item.quantized_from_path}</div> : null}
@@ -8735,10 +8735,10 @@ function App() {
               {statusDot(streamHealthy && telemetryHealthy ? "is-healthy" : selectedPlane ? "is-warning" : "is-booting")}
               <span>{streamLabel}</span>
             </span>
-            <span className="hero-status-time" title={lastRefreshTitle}>
+            <span className="hero-status-time hero-status-refresh" title={lastRefreshTitle}>
               Refresh {formatTimeOfDay(lastRefreshAt)}
             </span>
-            <span className="hero-status-time" title={lastEventTitle}>
+            <span className="hero-status-time hero-status-event" title={lastEventTitle} tabIndex={0}>
               Event {lastEventName || "none"}
             </span>
           </div>
