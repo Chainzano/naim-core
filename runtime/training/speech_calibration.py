@@ -102,6 +102,8 @@ def run_job(job, progress):
     from speech_checkpoint import copy_model_files
     copy_model_files(Path(job["base_model_path"]), artifact, progress, config.get("link_frozen_encoder", False))
     settings = json.loads((artifact / "asr-config.json").read_text())
+    from model_artifact import model_quantization
+    settings["encoder_quantization"] = model_quantization(engine.model.encoder)
     settings["ctc_blank_logit_bias"] = selected["bias"]
     atomic_json(artifact / "asr-config.json", settings)
     atomic_json(root / "calibration.json", {"complete": True, "candidates": candidates, "selected": selected,

@@ -128,9 +128,9 @@ int training_workflow_tests() {
     }
     const json source_settings = {{"decoder", "word_embeddings"}, {"reader_layers", 12},
         {"reader_hidden_size", 512}, {"selection_subsets", json::array({"validation"})}};
-    const json model = {{"id", "reader:first"}, {"path", "/models/gemma"}, {"reader_path", "/models/reader"},
+    const json model = {{"id", "reader:first"}, {"job_id", "first"}, {"path", "/models/gemma"}, {"reader_path", "/models/reader"},
         {"node_name", "buildhost"}, {"calibrated", true}, {"dataset_id", std::string(64, 'a')}, {"training_config", source_settings}, {"calibration_config", {{"selection_subsets", json::array({"validation"})}, {"retention_limits", {{"dev-clean", .05}}}}}};
-    auto reference = model; reference["id"] = "reader:reference";
+    auto reference = model; reference["id"] = "reader:reference"; reference["job_id"] = "reference";
     const json manifest_resources = {{"models", json::array({model, reference})},
         {"datasets", json::array({{{"id", "fixture-data"}, {"artifact", {{"manifest_sha256", std::string(64, 'a')}}}}})},
         {"experiment", {{"output_name", "Fixture reader"}, {"storage_node", "store01"}}}};
@@ -138,6 +138,11 @@ int training_workflow_tests() {
       const auto generated = naim::controller::GenerateTrainingPlan(installed, "naim-files.embeddinggemma2_reader_" + std::to_string(trials),
           {{"reader", "reader:first"}, {"reference", "reader:reference"}, {"dataset", "fixture-data"}, {"node", "buildhost"}}, manifest_resources);
       const auto &nodes = generated.at("graph").at("nodes");
+      const auto reader_source = std::find_if(nodes.begin(), nodes.end(), [](const json &node) { return node.at("id") == "reader"; });
+      Check(reader_source->at("settings").at("source_job_id") == "first", "the generated reader lost its trained source identity");
+      auto unbound = generated.at("graph");
+      for (auto &node : unbound["nodes"]) if (node.at("id") == "reader") node["settings"].erase("source_job_id");
+      Check(!naim::controller::ValidateTrainingWorkflow(unbound, installed).at("ok").get<bool>(), "a reader could silently resolve to its base encoder");
       const auto calibration = std::find_if(nodes.begin(), nodes.end(), [](const json &node) { return node.at("id") == "trial-1-calibration"; });
       Check(calibration->at("settings").at("retention_limits").at("dev-clean") == .05, "saved calibration retention limits were lost");
       const auto validation = naim::controller::ValidateTrainingWorkflow(generated.at("graph"), installed);
@@ -303,7 +308,7 @@ int training_workflow_tests() {
   reader_assignment.node_name = "compute";
   reader_assignment.plane_name = "training:previous-reader";
   reader_assignment.progress_json =
-      json{{"report", {{"artifact_path", "/compute/reader/asr"}}}}.dump();
+      json{{"report", {{"artifact_path", "/compute/reader/asr"}, {"complete", true}, {"model_size_bytes", 5000000000ULL}, {"quantization", "none"}}}}.dump();
   store.EnsureHostAssignment(reader_assignment);
   graph["nodes"][0]["settings"]["source_job_id"] = reader.id;
   auto preparation = block("inputs", "verify");
@@ -366,6 +371,12 @@ int training_workflow_tests() {
     return std::string{};
   };
   service.PumpWorkflows(path, (root / "artifacts").string());
+  const auto source_state = json::parse(store.LoadModelTrainingRun(managed_id)->payload_json);
+  for (const auto &stage : source_state.at("stages"))
+    if (stage.at("key") == "model")
+      Check(stage.at("result").value("complete", false) &&
+            stage.at("result").at("model_size_bytes") == 5000000000ULL &&
+            stage.at("result").at("quantization") == "none", "the saved reader lost its measurement or file metadata");
   const auto preparation_id = stage_job("inputs");
   Check(!preparation_id.empty() && stage_job("train").empty(),
         "GPU job started before preparation completed");
@@ -727,14 +738,16 @@ int training_workflow_tests() {
     const auto checksum = naim::ComputeSha256Hex(identity.dump());
     for (auto &stage : raw["stages"]) if (stage.at("key") != "save") {
       stage["manual_status"] = "completed";
-      stage["result"] = stage.at("key") == "source" ? model : json{{"evaluation", {{"complete", complete}}}, {"evaluated_model_result_id", matching ? checksum : "other-reader"}};
+      stage["result"] = stage.at("key") == "source" ? model : json{{"evaluation", {{"complete", complete}}}, {"model_size_bytes", 5400000000ULL}, {"quantization", "none"}, {"evaluated_model_result_id", matching ? checksum : "other-reader"}};
     }
     record.payload_json = raw.dump(); store.UpsertModelTrainingRun(record);
     service.PumpWorkflows(path, (root / "artifacts").string());
     const auto snapshot = json::parse(call(Request("GET", "runs/" + started.at("id").get<std::string>() + "/snapshot")).body).at("run");
     return snapshot.at("stages").back();
   };
-  Check(publication_case(true, true).at("status") == "completed", "complete matching publication check rejected");
+  const auto published = publication_case(true, true);
+  Check(published.at("status") == "completed" && published.at("result").at("model_size_bytes") == 5400000000ULL &&
+        published.at("result").at("quantization") == "none", "complete matching publication check or measured file metadata rejected");
   Check(publication_case(false, true).at("status") == "failed", "partial evaluation allowed publication");
   Check(publication_case(true, false).at("status") == "failed", "a different model's evaluation allowed publication");
 

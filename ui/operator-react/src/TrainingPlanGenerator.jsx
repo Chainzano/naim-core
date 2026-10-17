@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import ExecutorParameters from "./ExecutorParameters.jsx";
+import ExecutorParameters, { parameterDefaults } from "./ExecutorParameters.jsx";
 
 function withResources(schema, nodes, resources, values) {
   if (!schema || typeof schema !== "object") return schema;
@@ -21,7 +21,7 @@ function withResources(schema, nodes, resources, values) {
       const expected = rule.pointer.slice(1).split("/").reduce((value,key) => value?.[key.replaceAll("~1","/").replaceAll("~0","~")], source);
       return expected !== undefined && item[key] === expected;
     });
-  }).map(item => ({ const:item.id, title:`${item.name || item.id}${item.node_name ? ` · ${item.node_name}` : item.artifact?.storage_node_name ? ` · ${item.artifact.storage_node_name}` : ""}${item.dataset_version ? ` · ${item.dataset_version}` : ""}` }));
+  }).map(item => ({ const:item.id, title:`${item.name || item.id}${item.node_name ? ` · ${item.node_name}` : item.artifact?.storage_node_name ? ` · ${item.artifact.storage_node_name}` : ""}${(item.dataset_version || item.artifact?.version) ? ` · ${item.dataset_version || item.artifact.version}` : ""}` }));
   delete result["x-naim-resource"];
   if (options) { delete result.format; result.oneOf = options.length ? options : [{ const:"", title:"No registered resources" }]; }
   return result;
@@ -34,7 +34,10 @@ export default function TrainingPlanGenerator({ fetchJson, path, nodes, resource
   const [busy, setBusy] = useState(false); const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
-    fetchJson(path("plans")).then(result => { if (active) { setPlans(result.plans || []); setSelected(result.plans?.find(plan => plan.available !== false)?.id || result.plans?.[0]?.id || ""); } })
+    fetchJson(path("plans")).then(result => { if (active) {
+      const next = result.plans?.find(plan => plan.available !== false) || result.plans?.[0];
+      setPlans(result.plans || []); setSelected(next?.id || ""); setValues(next ? parameterDefaults(next.parameters) : {});
+    } })
       .catch(error => { if (active) setError(error.message); });
     return () => { active = false; };
   }, [fetchJson, path]);
@@ -56,7 +59,7 @@ export default function TrainingPlanGenerator({ fetchJson, path, nodes, resource
     {error && <p role="alert">{error}</p>}
     {!plans.length ? <p className="list-detail">No plan templates are registered. An administrator can install an executor manifest with complete plans.</p> :
       <form onSubmit={generate}>
-        <div className="wf-field"><label htmlFor="wf-plan-method">Training method</label><select className="text-input" id="wf-plan-method" disabled={busy} value={selected} onChange={event => { setSelected(event.target.value); setValues({}); }}>{plans.map(plan => <option key={plan.id} value={plan.id} disabled={plan.available === false}>{plan.label}{plan.available === false ? " · missing executor" : ""}</option>)}</select><p className="list-detail">{plan?.description}</p>{plan?.available === false && <p role="status">Install the required executor operations before creating this plan: {plan.missing_operations?.join(", ")}</p>}</div>
+        <div className="wf-field"><label htmlFor="wf-plan-method">Training method</label><select className="text-input" id="wf-plan-method" disabled={busy} value={selected} onChange={event => { const next = plans.find(plan => plan.id === event.target.value); setSelected(event.target.value); setValues(next ? parameterDefaults(next.parameters) : {}); }}>{plans.map(plan => <option key={plan.id} value={plan.id} disabled={plan.available === false}>{plan.label}{plan.available === false ? " · missing executor" : ""}</option>)}</select><p className="list-detail">{plan?.description}</p>{plan?.available === false && <p role="status">Install the required executor operations before creating this plan: {plan.missing_operations?.join(", ")}</p>}</div>
         <div className="wf-settings-grid">
           <div className="wf-field"><div className="wf-field-title"><label htmlFor="wf-plan-name">Experiment name</label><Help label="Experiment name">A name that helps you find this experiment and its final model.</Help></div><input className="text-input" id="wf-plan-name" required maxLength={200} disabled={busy} value={name} onChange={event => setName(event.target.value)} /></div>
           <div className="wf-field"><div className="wf-field-title"><label htmlFor="wf-plan-budget">Total GPU-hours</label><Help label="Total GPU-hours">The shared allowance for all attempts and checks. Two GPUs for one hour use two GPU-hours. The generated draft does not start computation.</Help></div><input className="text-input" id="wf-plan-budget" type="number" min="0.01" step="any" required disabled={busy} value={hours} onChange={event => { setHours(event.target.value); setBudgetEdited(true); }} /></div>

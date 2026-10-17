@@ -65,7 +65,9 @@ def run_job(job, progress):
     result["peak_reserved_mib"] = torch.cuda.max_memory_reserved() / 2 ** 20
     atomic_json(Path(job["output_root"]) / "evaluation.json", result)
     progress.emit("metrics", step=1, **{f"eval_{key}_wer": value["wer"] for key, value in result["subsets"].items()})
+    from model_artifact import model_quantization
     progress.report("stopped" if progress.stop_reason else "completed", artifact_type="speech_evaluation",
+                    quantization=model_quantization(engine.model.encoder),
                     model_size_bytes=sum(path.stat().st_size for path in Path(job["base_model_path"]).rglob("*") if path.is_file()),
                     evaluation={key: value for key, value in result.items() if key != "records"})
 

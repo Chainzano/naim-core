@@ -479,24 +479,41 @@ test("registered executor fields retain focus and expose named outputs", async (
 test("operators generate an editable plan with registered storage resources", async ({ page }, testInfo) => {
   const operation = { type:"runtime.example.train", label:"Train a model", description:"Use the selected data.", inputs:[], outputs:[{ key:"model", type:"model", label:"Model" }], fields:[{ key:"parameters", type:"schema", label:"Settings", default:{}, schema:{ type:"object", properties:{} }, help:"Training settings." }] };
   await fixture(page, "training_operator", [operation]);
-  const schema = { type:"object", additionalProperties:false, required:["dataset"], properties:{ dataset:{ type:"string", title:"Input dataset", description:"Select checked data from a registered storage node.", format:"naim:artifact" } } };
+  const schema = { type:"object", additionalProperties:false, required:["dataset"], "x-naim-order":["dataset","search_space"], properties:{
+    search_space:{ type:"object", title:"Search ranges", description:"The bounded parameter suggestions.", default:{ learning_rate:{ low:0.000001, high:0.00005, log:true } }, additionalProperties:{ type:"object", title:"Range", properties:{
+      low:{ type:"number", title:"Minimum", description:"The smallest allowed value." }, high:{ type:"number", title:"Maximum", description:"The largest allowed value." },
+      log:{ type:"boolean", title:"Logarithmic", description:"Sample orders of magnitude.", default:false } } } },
+    dataset:{ type:"string", title:"Input dataset", description:"Select checked data from a registered storage node.", format:"naim:artifact" } } };
   await page.route("**/api/v1/training/resources", route => route.fulfill({ contentType:"application/json", body:JSON.stringify({ storage_nodes:[{ node_name:"store01", connected:true }], artifacts:[{ id:"saved:data:dataset", name:"Speech data · checked version", node_name:"store01" }] }) }));
   let submitted;
   await page.route("**/api/v1/training/plans**", route => {
-    if (route.request().method() === "GET") return route.fulfill({ contentType:"application/json", body:JSON.stringify({ plans:[{ id:"example.speech", label:"Speech recognition", description:"Train and check a speech model.", parameters:schema }] }) });
+    if (route.request().method() === "GET") return route.fulfill({ contentType:"application/json", body:JSON.stringify({ plans:[{ id:"example.prepare", label:"Prepare data", parameters:{ type:"object", properties:{}, additionalProperties:false } }, { id:"example.speech", label:"Speech recognition", description:"Train and check a speech model.", parameters:schema }] }) });
     submitted = route.request().postDataJSON();
     return route.fulfill({ status:201, contentType:"application/json", body:JSON.stringify({ draft:{ id:"generated-plan", revision:1, ...submitted, graph:{ nodes:[{ id:"training", type:operation.type, position:{ x:0,y:0 }, settings:{ parameters:{} } }], edges:[] } } }) });
   });
   await page.goto("/?page=models&tab=training");
   await page.getByRole("button", { name:"New run", exact:true }).click();
+  await page.getByLabel("Training method", { exact:true }).selectOption("example.speech");
   await page.getByLabel("Experiment name", { exact:true }).fill("My checked speech model");
   await page.getByLabel("Output storage", { exact:true }).selectOption("store01");
   await page.getByRole("combobox", { name:/^Input dataset/ }).selectOption({ label:"Speech data · checked version · store01" });
+  const minimum = page.getByRole("spinbutton", { name:"Minimum", exact:true });
+  await expect(minimum).toHaveValue("0.000001");
+  await expect(page.getByRole("checkbox", { name:"Logarithmic", exact:true })).toBeChecked();
+  await minimum.fill("0.0000005");
+  await expect(minimum).toBeFocused();
+  await expect(page.getByRole("textbox", { name:"Field name", exact:true })).toHaveValue("learning_rate");
+  const labels = await page.locator('.wf-schema-form > .form-group > .wf-field > fieldset > .form-group > .wf-field > .wf-field-title > label').allTextContents();
+  expect(labels[0]).toContain("Input dataset");
+  await expect(page.getByRole("button", { name:"Add", exact:true }).locator("svg")).toHaveCount(1);
+  const violations = await page.evaluate(async () => (await window.axe.run()).violations.filter(v => ["serious", "critical"].includes(v.impact)));
+  expect(violations).toEqual([]);
   await screenshot(page, testInfo, "generated-plan-inputs");
   await page.getByRole("button", { name:"Create editable plan", exact:true }).click();
   await expect(page.getByLabel("Run name", { exact:true })).toHaveValue("My checked speech model");
   expect(submitted.parameters.dataset).toBe("saved:data:dataset");
   expect(submitted.storage_node).toBe("store01");
+  expect(submitted.parameters.search_space.learning_rate).toEqual({ low:0.0000005, high:0.00005, log:true });
   await expect(page.getByRole("button", { name:"Start workflow", exact:true })).toBeVisible();
   await screenshot(page, testInfo, "generated-plan-review");
 });
