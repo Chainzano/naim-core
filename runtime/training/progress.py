@@ -14,6 +14,10 @@ def atomic_json(path, value):
     temporary.replace(path)
 
 
+class ValidationStopped(InterruptedError):
+    """A requested stop interrupted evaluation after a complete model step."""
+
+
 class Progress:
     def __init__(self, job):
         self.job = job
@@ -184,8 +188,8 @@ def trainer_callback(progress):
                 self.last_progress = time.monotonic()
             if self.stop_requested(args):
                 # Trainer does not break its evaluation loop on should_training_stop.
-                raise InterruptedError("Validation stopped at optimizer step " + str(state.global_step)
-                                       + ": " + progress.stop_reason)
+                raise ValidationStopped("Validation stopped at optimizer step " + str(state.global_step)
+                                        + ": " + progress.stop_reason)
             return control
 
         def on_evaluate(self, args, state, control, **kwargs):
