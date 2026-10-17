@@ -10,7 +10,8 @@ import types
 import unittest
 from unittest.mock import patch
 
-from speech_candidate_calibration import run_job
+from progress import Progress as RuntimeProgress
+from speech_candidate_calibration import CandidateProgress, run_job
 from speech_checkpoint import copy_model_files
 
 
@@ -22,6 +23,59 @@ class Progress:
 
 
 class CandidateCalibrationTests(unittest.TestCase):
+    def test_real_checkpoint_restore_preserves_progress_and_one_final_report(self):
+        import torch
+        from safetensors.torch import load_file, save_file
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); source = root / 'source'; source.mkdir()
+            (source / 'audio_encoder').mkdir()
+            (source / 'audio_encoder/model.safetensors').write_bytes(b'frozen')
+            save_file({'reader.weight':torch.tensor([1.0])}, source / 'reader.safetensors')
+            (source / 'asr-config.json').write_text('{"ctc_blank_logit_bias": -0.5}')
+            checkpoint = root / 'checkpoint-100/model.safetensors'
+            checkpoint.parent.mkdir()
+            save_file({'reader.weight':torch.tensor([2.0]), 'encoder.weight':torch.tensor([3.0])}, checkpoint)
+            job = {'job_id':'comparison', 'assignment_id':7, 'base_model_path':str(source),
+                   'output_root':str(root / 'output'), 'training_config':{'gpu_ids':['0'],
+                   'gpu_budget_hours':1, 'calibration_checkpoints':[{'label':'step-100',
+                   'path':str(checkpoint), 'step':100, 'job_id':'training',
+                   'expected_sha256':hashlib.sha256(checkpoint.read_bytes()).hexdigest()}]}}
+            progress = RuntimeProgress(job)
+
+            def calibrate(local, candidate_progress):
+                target = Path(local['output_root']) / 'asr'
+                copy_model_files(Path(local['base_model_path']), target, candidate_progress, True)
+                restored = load_file(target / 'reader.safetensors')['reader.weight'].item() == 2
+                candidate_progress.report('completed', complete=True, artifact_type='asr',
+                    artifact_path=str(target), evaluation={'hard_wer':.1 if restored else .2},
+                    calibration={'eligible':True})
+                self.assertFalse((progress.root / 'training-report.json').exists())
+
+            module = types.ModuleType('speech_calibration'); module.run_job = calibrate
+            with patch.dict(sys.modules, {'speech_calibration':module}):
+                run_job(job, progress)
+
+            report = json.loads((progress.root / 'training-report.json').read_text())
+            self.assertEqual(report['checkpoint_comparison']['selected_step'], 100)
+            self.assertEqual(load_file(progress.root / 'asr/reader.safetensors')['reader.weight'].item(), 2)
+            metrics = [json.loads(line) for line in (progress.root / 'metrics.jsonl').read_text().splitlines()]
+            self.assertTrue(any(row.get('candidate') == 'step-100' and row.get('verification_file') == 'model.safetensors' for row in metrics))
+            self.assertEqual(len(Path(progress.config['gpu_budget_path']).read_text().splitlines()), 1)
+
+    def test_candidate_file_verification_obeys_parent_stop(self):
+        from speech_dataset import digest
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            job = {'job_id':'comparison', 'assignment_id':7, 'output_root':str(root), 'training_config':{}}
+            progress = RuntimeProgress(job)
+            (root / 'control.json').write_text('{"action":"stop","assignment_id":7}')
+            source = root / 'model.safetensors'; source.write_bytes(b'weights')
+            with self.assertRaisesRegex(InterruptedError, 'operator_stop'):
+                digest(source, progress=CandidateProgress(progress, 'step-100'))
+            self.assertEqual(progress.stop_reason, 'operator_stop')
+            self.assertFalse((root / 'training-report.json').exists())
+
     def test_selection_uses_complete_calibrated_scores_and_keeps_one_encoder(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); source = root / 'source'; source.mkdir()
