@@ -15,7 +15,7 @@ def atomic_json(path, value):
 
 
 class ValidationStopped(InterruptedError):
-    """A requested stop interrupted evaluation after a complete model step."""
+    """A requested stop interrupted a validation batch."""
 
 
 class Progress:
