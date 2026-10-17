@@ -286,6 +286,8 @@ test("run status checkboxes and name search combine while progress updates in th
     status, phase: status, method: "dataset_prepare", node_name: "storage-fixture",
     latest_heartbeat: { ts: Date.UTC(2026, 9, 15, 10, 42, 38) / 1000 }, training_config: { max_runtime_seconds: 1000 } }));
   const now = Date.UTC(2026, 9, 15, 10, 42, 38) / 1000;
+  jobs[1].assignment_progress = { phase: "verifying-input-archive", title: "Checking input archive",
+    detail: "Checking SHA-256 for dataset.tar from storage node store01.", bytes_done: 2 ** 33, bytes_total: 2 ** 34 };
   const metrics = [{ sequence: 2, payload: { ts: now, elapsed_seconds: 10, prepared_recordings: 1234 } }];
   const events = [{ sequence: 1, payload: { ts: now, phase: "downloading", file: "en/train-00001.parquet" } }];
   const errors = [];
@@ -328,15 +330,24 @@ test("run status checkboxes and name search combine while progress updates in th
   await page.getByLabel("Search runs", { exact: true }).fill("run-running");
   await list.getByRole("button").click();
   const activity = page.getByRole("region", { name: "Run activity", exact: true });
+  await expect(activity).toContainText("Checking input archive");
+  await expect(activity).toContainText("8.00 / 16.00 GiB");
+  await expect(page.getByRole("region", { name: "Run progress", exact: true })).toContainText("50.0% of input archive checked");
+  if (process.env.NAIM_TRAINING_GALLERY) await page.screenshot({ path: join(process.env.NAIM_TRAINING_GALLERY,
+    `${testInfo.project.name}-archive-verification-fixture.png`), fullPage: true });
+  delete jobs[1].assignment_progress;
   await expect(activity).toContainText("en/train-00001.parquet");
   await expect(activity.locator("pre")).toContainText('"prepared_recordings":1234');
   await expect(activity.locator("pre")).toContainText("12:42:38");
   await expect(page.locator(".training-details")).toContainText("Heartbeat: 12:42:38");
   await expect(page.locator(".training-details")).not.toContainText(/\b(?:AM|PM)\b/);
   metrics.push({ sequence: 4, payload: { ts: now + 5, elapsed_seconds: 15, prepared_recordings: 2345 } });
-  events.push({ sequence: 3, payload: { ts: now + 5, phase: "preparing", file: "en/train-00002.parquet" } });
+  const nextFile = `en/${"0123456789abcdef".repeat(8)}/train-00002.parquet`;
+  events.push({ sequence: 3, payload: { ts: now + 5, phase: "preparing", file: nextFile } });
   await expect(activity.locator("pre")).toContainText('"prepared_recordings":2345', { timeout: 10000 });
-  await expect(activity).toContainText("en/train-00002.parquet");
+  await expect(activity).toContainText(nextFile);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+    await page.evaluate(() => document.documentElement.clientWidth));
   await expect(activity.locator("pre")).toContainText('"prepared_recordings":1234');
   if (process.env.NAIM_TRAINING_GALLERY) await page.screenshot({ path: join(process.env.NAIM_TRAINING_GALLERY,
     `${testInfo.project.name}-run-filters-live-log-fixture.png`), fullPage: true });

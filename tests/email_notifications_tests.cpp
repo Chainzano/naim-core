@@ -128,6 +128,7 @@ int main(int argc, char **argv) {
     {
       sql("CREATE TABLE model_training_runs(id TEXT PRIMARY KEY,payload_json "
           "TEXT NOT NULL)");
+      sql("UPDATE users SET role='training_operator' WHERE id=2");
       sql(R"(INSERT INTO model_training_runs VALUES('workflow-mail','{"notifications":{"enabled":true,"user_id":2,"events":["completed","failed"]}}'))");
       naim::controller::EmailService service(path.string());
       service.Configure(2, {{"enabled", true},

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -33,7 +34,9 @@ std::string RandomTokenBase64(int byte_count = 32);
 std::string EncodeBytesBase64(const std::vector<unsigned char>& bytes);
 std::vector<unsigned char> DecodeBytesBase64(const std::string& text);
 std::string ComputeSha256Hex(const std::string& value);
-std::string ComputeFileSha256Hex(const std::string& path);
+std::string ComputeFileSha256Hex(
+    const std::string& path,
+    const std::function<void(std::uintmax_t)>& progress = {});
 std::string HashPassword(const std::string& password);
 bool VerifyPasswordHash(
     const std::string& password,
