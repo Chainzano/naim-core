@@ -492,6 +492,67 @@ int training_workflow_tests() {
   Check(json::parse(store.LoadModelTrainingJob(failed_input)->training_config_json).at("training_image") == "runtime-original",
         "pending runtime upgrade changed an earlier attempt");
 
+  // Recovery changes only the future attempt and retains prior costs and work.
+  const auto budget_input = recovery_job();
+  finish(budget_input, prepared_report, naim::HostAssignmentStatus::Applied);
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  std::string budget_job;
+  const auto before_budget_failure = json::parse(store.LoadModelTrainingRun(recovery_id)->payload_json);
+  for (const auto &stage : before_budget_failure.at("stages"))
+    if (stage.at("key") == "train" && !stage.at("job_ids").empty())
+      budget_job = stage.at("job_ids").back().get<std::string>();
+  Check(!budget_job.empty(), "recovery budget test did not dispatch GPU work");
+  finish(budget_job, {{"status", "failed"}, {"compute_status", "failed"},
+                       {"gpu_count", 1}, {"elapsed_seconds", 10}},
+         naim::HostAssignmentStatus::Failed);
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  const auto original_config = store.LoadModelTrainingJob(budget_job)->training_config_json;
+  const auto original_payload = store.LoadModelTrainingRun(recovery_id)->payload_json;
+  const auto recover_path = "runs/" + recovery_id + "/blocks/train/recover";
+  for (const auto &invalid : json::array({
+         {{"action", "new_attempt"}, {"settings", {{"unknown_parameter", 1}}}},
+         {{"action", "new_attempt"}, {"settings", {{"max_minutes", -1}}}},
+         {{"action", "new_attempt"}, {"gpu_budget_hours", .001}},
+         {{"action", "retry_transfer"}, {"settings", {{"max_minutes", 3}}}}})) {
+    Check(call(Request("POST", recover_path, invalid)).status_code == 422,
+          "invalid recovery settings or budget were accepted");
+    Check(store.LoadModelTrainingRun(recovery_id)->payload_json == original_payload,
+          "rejected recovery changed the run");
+  }
+  Check(call(Request("POST", "runs/" + recovery_id + "/blocks/model/recover",
+                     {{"action", "new_attempt"}, {"gpu_budget_hours", .25}})).status_code == 409,
+        "recovery changed completed source work");
+  const auto adjusted_response = call(Request("POST", recover_path,
+      {{"action", "new_attempt"}, {"settings", {{"max_minutes", 3}}},
+       {"gpu_budget_hours", .25}}));
+  Check(adjusted_response.status_code == 200, "failed action settings could not be adjusted");
+  const auto adjusted = json::parse(adjusted_response.body).at("run");
+  Check(adjusted.at("budget").at("limit_hours") == .25 &&
+        adjusted.at("budget").at("used_hours").get<double>() >= 10.0 / 3600,
+        "recovery reset previous compute cost or lost its new limit");
+  const auto adjusted_raw = json::parse(store.LoadModelTrainingRun(recovery_id)->payload_json);
+  const auto &revision = adjusted_raw.at("recovery_revisions").back();
+  Check(revision.at("block_id") == "train" && revision.at("budget_before") == .02 &&
+        revision.at("budget_after") == .25 && revision.at("settings_after").at("max_minutes") == 3,
+        "recovery adjustment lost its audit history");
+  const auto before_adjustment = json::parse(original_payload);
+  for (const auto &stage : before_adjustment.at("stages"))
+    if (stage.at("manual_status") == "completed")
+      for (const auto &after : adjusted_raw.at("stages"))
+        if (after.at("key") == stage.at("key"))
+          Check(after == stage, "recovery changed a completed action");
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  std::string next_budget_job;
+  const auto after_adjustment = json::parse(store.LoadModelTrainingRun(recovery_id)->payload_json);
+  for (const auto &stage : after_adjustment.at("stages"))
+    if (stage.at("key") == "train") next_budget_job = stage.at("job_ids").back();
+  Check(next_budget_job != budget_job && !next_budget_job.empty(), "recovery repeated the original attempt ID");
+  const auto next_config = json::parse(store.LoadModelTrainingJob(next_budget_job)->training_config_json);
+  Check(next_config.at("workflow_deadline_seconds") == 180 &&
+        next_config.at("gpu_budget_hours") == .25 &&
+        store.LoadModelTrainingJob(budget_job)->training_config_json == original_config,
+        "new recovery settings changed old compute or failed to reach the new attempt");
+
   // A bounded action exposes only its registered, contained saved checkpoints.
   auto checkpoint_reader = reader;
   checkpoint_reader.id = "bounded-reader";
