@@ -171,7 +171,7 @@ HttpResponse SendPlaneWebGatewayRequest(
   }
   const int assignment_id = assignments.back().id;
   const auto started_at = std::chrono::steady_clock::now();
-  const auto timeout = naim::core::kWebGatewayResponseTimeout +
+  const auto timeout = naim::core::WebGatewayResponseTimeout(method) +
                        naim::core::kRuntimeProxyQueueAllowance;
   while (std::chrono::steady_clock::now() - started_at < timeout) {
     const auto current = store.LoadHostAssignment(assignment_id);

@@ -270,7 +270,7 @@ void TestWebGatewayWaitsBeyondThirtySeconds() {
   std::exception_ptr failure;
   try {
     const auto response = naim::hostd::HostdRuntimeHttpProxy().Send(
-        "127.0.0.1", ntohs(address.sin_port), "GET", "/health", "", {},
+        "127.0.0.1", ntohs(address.sin_port), "POST", "/v1/webgateway/resolve", "{}", {},
         naim::hostd::HostdRuntimeProxyPolicy::WebGateway);
     Expect(response.status_code == 200 && response.body == "{}",
            "slow webgateway response was lost");

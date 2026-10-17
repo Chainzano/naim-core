@@ -21,9 +21,10 @@ namespace naim::hostd {
 
 namespace {
 
-int RuntimeProxyTimeoutSeconds(HostdRuntimeProxyPolicy policy) {
+int RuntimeProxyTimeoutSeconds(HostdRuntimeProxyPolicy policy,
+                               const std::string& method) {
   if (policy == HostdRuntimeProxyPolicy::WebGateway) {
-    return static_cast<int>(naim::core::kWebGatewayResponseTimeout.count());
+    return static_cast<int>(naim::core::WebGatewayResponseTimeout(method).count());
   }
   if (policy == HostdRuntimeProxyPolicy::VoiceMaker) {
     return 120;
@@ -34,13 +35,14 @@ int RuntimeProxyTimeoutSeconds(HostdRuntimeProxyPolicy policy) {
   if (policy == HostdRuntimeProxyPolicy::Runtime) {
     return 90;
   }
-  return 30;
+  return static_cast<int>(naim::core::kRuntimeResponseTimeout.count());
 }
 
 void ApplySocketTimeouts(
     naim::platform::SocketHandle fd,
-    HostdRuntimeProxyPolicy policy) {
-  const int timeout_seconds = RuntimeProxyTimeoutSeconds(policy);
+    HostdRuntimeProxyPolicy policy,
+    const std::string& method) {
+  const int timeout_seconds = RuntimeProxyTimeoutSeconds(policy, method);
 #if defined(_WIN32)
   const DWORD timeout_ms = static_cast<DWORD>(timeout_seconds * 1000);
   setsockopt(
@@ -134,7 +136,7 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
   if (!naim::platform::IsSocketValid(fd)) {
     throw std::runtime_error("failed to connect to " + proxy_label + " target");
   }
-  ApplySocketTimeouts(fd, policy);
+  ApplySocketTimeouts(fd, policy, method);
 
   std::ostringstream request;
   request << method << " " << path << " HTTP/1.1\r\n";
