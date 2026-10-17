@@ -342,9 +342,12 @@ test("run status checkboxes and name search combine while progress updates in th
   await expect(page.locator(".training-details")).toContainText("Heartbeat: 12:42:38");
   await expect(page.locator(".training-details")).not.toContainText(/\b(?:AM|PM)\b/);
   metrics.push({ sequence: 4, payload: { ts: now + 5, elapsed_seconds: 15, prepared_recordings: 2345 } });
-  events.push({ sequence: 3, payload: { ts: now + 5, phase: "preparing", file: "en/train-00002.parquet" } });
+  const nextFile = `en/${"0123456789abcdef".repeat(8)}/train-00002.parquet`;
+  events.push({ sequence: 3, payload: { ts: now + 5, phase: "preparing", file: nextFile } });
   await expect(activity.locator("pre")).toContainText('"prepared_recordings":2345', { timeout: 10000 });
-  await expect(activity).toContainText("en/train-00002.parquet");
+  await expect(activity).toContainText(nextFile);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+    await page.evaluate(() => document.documentElement.clientWidth));
   await expect(activity.locator("pre")).toContainText('"prepared_recordings":1234');
   if (process.env.NAIM_TRAINING_GALLERY) await page.screenshot({ path: join(process.env.NAIM_TRAINING_GALLERY,
     `${testInfo.project.name}-run-filters-live-log-fixture.png`), fullPage: true });

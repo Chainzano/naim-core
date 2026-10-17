@@ -2823,7 +2823,7 @@ a:any-link:focus-visible {
 .training-status-filters legend { color: var(--text-dim); font-size: .85rem; margin-block-end: 4px; }
 .training-status-filters label { display: flex; align-items: center; gap: 8px; min-block-size: 44px; cursor: pointer; }
 .training-status-filters input { accent-color: var(--blue); }
-.training-live-activity { margin-block: 16px; }
+.training-live-activity { min-inline-size: 0; margin-block: 16px; overflow-wrap: anywhere; }
 .training-live-log { max-block-size: 24rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .training-workspace > [hidden] { display: none; }
