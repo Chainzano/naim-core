@@ -1,6 +1,7 @@
 import OperatorNavigation from "./OperatorNavigation.jsx";
 import EmailNotifications from "./EmailNotifications.jsx";
 import TrainingWorkspace from "./TrainingWorkspace.jsx";
+import { ModelAcceptance } from "./ModelAcceptance.jsx";
 import React, { useEffect, useRef, useState, startTransition } from "react";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import {
@@ -974,6 +975,7 @@ function ModelLibraryFacts({ item }) {
       <div><dt>File size</dt><dd title="Total model files on disk; not runtime memory use">{size}</dd></div>
       <div><dt>Quantization</dt><dd>{modelLibraryQuantizationLabel(item.quantization)}</dd></div>
       <div><dt>Format</dt><dd>{item.format || "Not specified"}</dd></div>
+      {item.model_status ? <div><dt>Training acceptance</dt><dd><ModelAcceptance acceptance={item.acceptance} status={item.model_status} /></dd></div> : null}
       {item.part_count > 1 ? <div><dt>Parts</dt><dd>{item.part_count}</dd></div> : null}
     </dl>
   );

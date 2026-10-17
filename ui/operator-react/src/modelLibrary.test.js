@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import {describe, expect, it} from "vitest";
 
 import {
+  canAutomaticallySelectModel,
   countModelsUsedByRunningPlanes,
   defaultModelDownloadTarget,
   detectModelSourceFormat,
@@ -10,6 +11,23 @@ import {
   normalizeModelLibraryItemQuantization,
   shouldShowGgufConversionOptions,
 } from "./modelLibrary.js";
+
+it("excludes experimental or unchecked training output from automatic selection",
+   () => {
+     expect(canAutomaticallySelectModel({
+       source_run_id : "run",
+       model_status : "experimental"
+     })).toBe(false);
+     expect(canAutomaticallySelectModel({source_run_id : "run"})).toBe(false);
+     expect(canAutomaticallySelectModel({
+       source_run_id : "run",
+       acceptance : {status : "accepted"},
+       automatic_selection_eligible : true
+     })).toBe(true);
+     expect(canAutomaticallySelectModel({
+       path : "/models/original"
+     })).toBe(true);
+   });
 
 describe("models used by running planes", () => {
   it("counts the LLM and voice models once per source", () => {

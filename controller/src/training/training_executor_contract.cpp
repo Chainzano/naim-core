@@ -10,6 +10,12 @@
 namespace naim::controller {
 using Json = nlohmann::json;
 namespace {
+const Json &ExecutorSchema() {
+  static const auto schema = Json::parse(
+#include "training_executor_schema.inc"
+  );
+  return schema;
+}
 void LocalSchema(const Json &schema) {
   if (schema.is_object()) {
     for (auto it = schema.begin(); it != schema.end(); ++it) {
@@ -43,11 +49,12 @@ Json Validate(const Json &schema, const Json &value) {
 }
 } // namespace
 
+void ValidateTrainingRuntimeImage(const Json &image) {
+  Validate(ExecutorSchema().at("properties").at("image"), image);
+}
+
 Json ValidateTrainingExecutor(const Json &manifest) {
-  static const auto schema = Json::parse(
-#include "training_executor_schema.inc"
-  );
-  Validate(schema, manifest);
+  Validate(ExecutorSchema(), manifest);
   std::set<std::string> operations;
   for (const auto &operation : manifest.at("operations")) {
     if (!operations.insert(operation.at("id")).second)

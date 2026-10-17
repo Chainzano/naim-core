@@ -42,6 +42,7 @@ def operation_for(manifest, name):
 
 def validate_result(value, operation, output_root, inputs):
     from executor_sdk import artifact, checksum
+    from artifact_contract import validate_port
     if value.get("schema_version") != 1 or not isinstance(value.get("outputs"), dict):
         raise ValueError("executor must return versioned typed outputs")
     json.dumps(value, allow_nan=False)
@@ -50,8 +51,7 @@ def validate_result(value, operation, output_root, inputs):
         raise ValueError("executor outputs do not match its declared ports")
     root = Path(output_root).resolve()
     for key, output in value["outputs"].items():
-        if not isinstance(output, dict) or (ports[key]["type"] != "artifact" and output.get("kind") != ports[key]["type"]):
-            raise ValueError("executor output has an incompatible artifact kind: " + key)
+        validate_port(output, ports[key])
         if "path" in output:
             path = Path(output["path"]).resolve(strict=True)
             if path == root or not path.is_relative_to(root):
@@ -61,7 +61,9 @@ def validate_result(value, operation, output_root, inputs):
                 raise ValueError("executor output file checksums changed")
             output.update(measured)
             manifest_path = root / "manifests" / (measured["sha256"] + ".json")
-            atomic_json(manifest_path, measured)
+            # Preserve format, columns, splits and provenance in the checked
+            # manifest. File hashes alone do not describe a usable dataset.
+            atomic_json(manifest_path, output)
             output["manifest_path"] = str(manifest_path)
             output["manifest_relative_path"] = manifest_path.relative_to(root).as_posix()
             output["manifest_sha256"] = checksum(manifest_path)
@@ -87,11 +89,12 @@ def run(job, progress):
     elif config.get("gpu_ids"):
         raise ValueError("file-only executor operations must not allocate GPUs")
     inputs = config.get("executor_inputs", {})
+    from artifact_contract import validate_port
     for port in operation["inputs"]:
         if port.get("required", True) and port["key"] not in inputs:
             raise ValueError("missing executor input: " + port["key"])
-        if port["type"] != "artifact" and port["key"] in inputs and inputs[port["key"]].get("kind") not in port.get("accepts", [port["type"]]):
-            raise ValueError("incompatible executor input: " + port["key"])
+        if port["key"] in inputs:
+            validate_port(inputs[port["key"]], port)
     root = Path(job["output_root"])
     request_file = root / "executor-request.json"
     result_file = root / "executor-result.json"

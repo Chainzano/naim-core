@@ -5,6 +5,7 @@ import "@xyflow/react/dist/style.css";
 import "./trainingWorkflow.css";
 import { workflowDatasetSplits } from "./trainingDatasetResources.js";
 import { TrainingValues } from "./TrainingValues.jsx";
+import { ModelAcceptance } from "./ModelAcceptance.jsx";
 import { Chart, MixtureSummary, RunActivity, RunProgress } from "./TrainingWorkspace.jsx";
 import { publicPath } from "./publicPath.js";
 import { workflowBlockKind, workflowBlockKinds, workflowConnectionType, workflowDataTypes, workflowOutputs, workflowPortType, workflowTypeColor } from "./trainingWorkflowTypes.js";
@@ -135,7 +136,7 @@ export function WorkflowResults({ run }) {
   return <section className="wf-final-results" aria-label="Experiment results"><div className="card-row"><h4>Experiment results</h4><span className="tag">Execution {statusText(run.status)}</span></div>
     <p>{goals.length ? goals.every((s) => s.result.goal.passed) ? "All declared quality goals were met." : "One or more quality goals were not met." : "No separate quality targets were declared for this experiment."}</p>
     {stages.filter(stage => actionType(stage) === "select_result" && stage.result?.trial_selection?.baseline).map(stage => <p key={stage.key}>The initial reader was kept. The measured trials did not improve its eligible development score.</p>)}
-    {published.map((artifact, i) => <article className="list-card" key={i}><strong>{artifact.library_name}</strong><p className="list-detail">Storage: {artifact.storage_publication?.node_name} · {artifact.storage_publication?.status}</p><p className="wf-path">{artifact.model_path}</p><a href={`${publicPath("/")}?page=models`}>Open Model Library</a></article>)}
+    {published.map((artifact, i) => <article className="list-card" key={i}><strong>{artifact.library_name}</strong><ModelAcceptance acceptance={artifact.acceptance} /><p className="list-detail">Storage: {artifact.storage_publication?.node_name} · {artifact.storage_publication?.status}</p><p className="wf-path">{artifact.model_path}</p><a href={`${publicPath("/")}?page=models`}>Open Model Library</a></article>)}
     {goals.map((s) => <p key={s.key}>{s.label}: <strong>{s.result.goal.passed ? "Met" : "Not met"}</strong> · {s.result.goal.actual} / target {s.result.goal.target}</p>)}
     {stages.filter(stage => stage.result?.checkpoint_comparison).map(stage => {
       const comparison = stage.result.checkpoint_comparison;

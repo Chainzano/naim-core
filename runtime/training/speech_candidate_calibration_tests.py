@@ -23,6 +23,47 @@ class Progress:
 
 
 class CandidateCalibrationTests(unittest.TestCase):
+    def test_complete_candidate_is_reused_after_an_interrupted_comparison(self):
+        from calibration_resume import identity, load
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); source = root / 'source'; source.mkdir()
+            (source / 'reader.safetensors').write_bytes(b'exported')
+            (source / 'audio_encoder').mkdir()
+            (source / 'audio_encoder/model.safetensors').write_bytes(b'frozen')
+            checkpoint = root / 'checkpoint.safetensors'; checkpoint.write_bytes(b'other')
+            job = {'base_model_path':str(source), 'output_root':str(root / 'first'),
+                   'training_config':{'training_image':'runtime@sha256:' + 'a'*64,
+                       'calibration_checkpoints':[{'label':'step-100', 'step':100, 'job_id':'train', 'path':str(checkpoint)}]}}
+            Path(job['output_root']).mkdir()
+            calls = []
+            def calibrate(local, progress):
+                calls.append(Path(local['base_model_path']).name)
+                if len(calls) == 2: raise RuntimeError('interrupted next candidate')
+                target = Path(local['output_root']) / 'asr'
+                copy_model_files(Path(local['base_model_path']), target, progress, True)
+                progress.report('completed', complete=True, artifact_type='asr', artifact_path=str(target),
+                                calibration={'eligible':True}, evaluation={'hard_wer':.2})
+            def restore(local, progress):
+                target = Path(local['output_root']) / 'asr'
+                copy_model_files(source, target, progress, True)
+                (target / 'reader.safetensors').write_bytes(b'other')
+                progress.report('completed', artifact_path=str(target))
+            module = types.ModuleType('speech_calibration'); module.run_job = calibrate
+            with patch.dict(sys.modules, {'speech_calibration':module}), patch('speech_checkpoint.restore', restore):
+                with self.assertRaisesRegex(RuntimeError, 'interrupted next'):
+                    run_job(job, Progress())
+                second = {**job, 'output_root':str(root / 'second'), 'training_config':{
+                    **job['training_config'], 'calibration_resume_root':job['output_root']}}
+                Path(second['output_root']).mkdir()
+                resumed = Progress()
+                run_job(second, resumed)
+            self.assertEqual(len(calls), 3)  # First candidate was not recalibrated.
+            self.assertEqual(resumed.reported['checkpoint_comparison']['count'], 2)
+            key = identity(job)
+            (root / 'first/candidates/0/calibrated/asr/reader.safetensors').write_bytes(b'tampered')
+            with self.assertRaisesRegex(ValueError, 'changed|checksum'):
+                load(job['output_root'], key, RuntimeProgress({'job_id':'verify', 'output_root':str(root / 'verification')}))
+
     def test_real_checkpoint_restore_preserves_progress_and_one_final_report(self):
         import torch
         from safetensors.torch import load_file, save_file

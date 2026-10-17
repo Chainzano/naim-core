@@ -25,6 +25,28 @@ def manifest(command):
 
 
 class ExecutorRuntimeTests(unittest.TestCase):
+    def test_format_columns_splits_and_manifest_metadata_are_enforced(self):
+        from executor_sdk import artifact_manifest
+        from artifact_contract import validate_port
+        port = {"key": "data", "type": "dataset", "formats": ["naim-records-v1"],
+                "columns": ["audio", "text"], "splits": ["train", "test"]}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "records").mkdir()
+            (root / "records/train.jsonl").write_text('{}\n')
+            descriptor = artifact("dataset", root / "records", format="naim-records-v1",
+                                  columns=["audio", "text"], splits={"train": 1, "test": 1})
+            operation = {"outputs": [port]}
+            checked = validate_result({"schema_version": 1, "outputs": {"data": descriptor}}, operation, root, {})["outputs"]["data"]
+            restored = artifact_manifest(checked)
+            self.assertEqual(restored["columns"], ["audio", "text"])
+            tampered = {**checked, "format": "unchecked"}
+            with self.assertRaisesRegex(ValueError, "descriptor differs"):
+                artifact_manifest(tampered)
+            for change in [{"format": "raw"}, {"columns": ["text"]}, {"splits": {"train": 1, "test": 0}}]:
+                with self.assertRaises(ValueError):
+                    validate_port({**checked, **change}, port)
+
     def test_schema_rejects_mutable_image_and_duplicate_operations(self):
         value = manifest([sys.executable, "prepare.py"])
         validate_manifest(value)

@@ -35,6 +35,12 @@ def run_job(job, progress):
     candidates.extend(config.get("calibration_checkpoints", []))
     if len(candidates) > int(config.get("max_checkpoint_candidates", 32)):
         raise ValueError("the saved checkpoint count exceeds the declared candidate limit")
+    from calibration_resume import identity, load, save
+    from speech_checkpoint import copy_model_files
+    resume_identity = identity(job)
+    prior = load(config.get("calibration_resume_root") or root, resume_identity, progress)
+    if len(prior) > len(candidates):
+        raise ValueError("saved candidate count exceeds this comparison")
     results = []
     for index, candidate in enumerate(candidates):
         if progress.should_stop():
@@ -43,6 +49,19 @@ def run_job(job, progress):
         label = candidate["label"]
         candidate_root = root / "candidates" / str(index)
         candidate_root.mkdir(parents=True, exist_ok=True)
+        if index < len(prior):
+            saved = prior[index]
+            if saved["label"] != label or saved["step"] != candidate.get("step"):
+                raise ValueError("saved candidates have a different order")
+            target = candidate_root / "calibrated/asr"
+            if Path(saved["artifact_path"]).resolve() != target.resolve():
+                copy_model_files(Path(saved["artifact_path"]), target, progress)
+            saved["artifact_path"] = str(target)
+            saved["report"]["artifact_path"] = str(target)
+            results.append(saved)
+            save(root, resume_identity, results)
+            progress.emit("events", phase="candidate-reused", candidate=label)
+            continue
         source = candidate["path"]
         if "step" in candidate:
             expected = candidate.get("expected_sha256")
@@ -73,11 +92,11 @@ def run_job(job, progress):
         # the final package; no hard-link entries enter the publication archive.
         shutil.rmtree(Path(report["artifact_path"]) / "audio_encoder")
         if (candidate_root / "restored").exists(): shutil.rmtree(candidate_root / "restored")
+        save(root, resume_identity, results)
         atomic_json(root / "checkpoint-candidates.json", {"complete":False, "candidates":results})
     eligible = [candidate for candidate in results if candidate["eligible"]]
     selected = min(eligible or results, key=lambda candidate: (candidate["hard_wer"], candidate["label"]))
     target = root / "asr"
-    from speech_checkpoint import copy_model_files
     copy_model_files(Path(selected["artifact_path"]), target, progress)
     copy_model_files(Path(job["base_model_path"]) / "audio_encoder", target / "audio_encoder", progress)
     if digest(target / "reader.safetensors") != selected["source_sha256"]:

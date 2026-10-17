@@ -1,7 +1,8 @@
+#include "naim/security/crypto_utils.h"
+#include "training/training_executor_contract.h"
+#include "training/training_model_acceptance.h"
 #include "training/training_service.h"
 #include "training/training_workflow_catalog.h"
-#include "training/training_executor_contract.h"
-#include "naim/security/crypto_utils.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -26,6 +27,43 @@ HttpRequest Request(const std::string &method, const std::string &path,
 }
 } // namespace
 int training_workflow_tests() {
+  const json package = {{"sha256", "model-files"},
+                        {"workflow_result_id", "result-one"}};
+  const json measured_check = {{"complete", true},
+                               {"passed", true},
+                               {"candidate_id", "model-files"},
+                               {"load_verified", true}};
+  Check(naim::controller::TrainingModelAcceptance(package,
+                                                  json::array({measured_check}))
+                .at("status") == "accepted",
+        "complete passing model checks did not accept the package");
+  auto missed = package;
+  missed["goal"] = {{"passed", false}, {"actual", 19}, {"target", 20}};
+  const auto experimental = naim::controller::TrainingModelAcceptance(
+      missed, json::array({measured_check}));
+  Check(experimental.at("status") == "experimental" &&
+            !experimental.at("automatic_selection_eligible").get<bool>() &&
+            !experimental.at("reasons").empty(),
+        "missed quality goal did not retain an experimental model");
+  auto failed_check = measured_check;
+  failed_check["passed"] = false;
+  Check(naim::controller::TrainingModelAcceptance(package,
+                                                  json::array({failed_check}))
+                .at("status") == "experimental",
+        "a measured acceptance failure was treated as an execution failure");
+  for (const auto &bad :
+       json::array({json{{"complete", false}, {"candidate_id", "model-files"}},
+                    json{{"complete", true},
+                         {"candidate_id", "other-files"},
+                         {"evaluated_model_result_id", "result-one"}}})) {
+    bool rejected = false;
+    try {
+      naim::controller::TrainingModelAcceptance(package, json::array({bad}));
+    } catch (const std::exception &) {
+      rejected = true;
+    }
+    Check(rejected, "incomplete or conflicting model evidence was accepted");
+  }
   auto root =
       std::filesystem::temp_directory_path() /
       ("naim-workflow-tests-" +
@@ -879,5 +917,17 @@ int training_workflow_tests() {
   Check(sample.front().payload.at("step") == 0 &&
             sample.back().payload.at("step") == 11999 && sample.size() <= 100,
         "full history sampling lost endpoints");
+  const std::string runtime_image =
+      "example.invalid/training@sha256:" + std::string(64, 'b');
+  Check(call(Request("PUT", "runtime",
+                     {{"image", "example.invalid/training:latest"}}))
+                .status_code == 400,
+        "mutable native runtime accepted");
+  Check(
+      call(Request("PUT", "runtime", {{"image", runtime_image}})).status_code ==
+              200 &&
+          json::parse(call(Request("GET", "runtime")).body).at("image") ==
+              runtime_image,
+      "native runtime could not be managed through its API");
   return 0;
 }

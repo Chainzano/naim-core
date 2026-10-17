@@ -59,8 +59,17 @@ def build(image):
     }
     ops.append(operation("prepare", "Prepare training dataset", "Map fields, preserve or create independent splits, and save a checked version.",
                          [port("dataset", "dataset", "Source dataset", "Original records and source files.")],
-                         [port("dataset", "dataset", "Prepared dataset", "Versioned training, development and test data."),
+                         [port("dataset", "dataset", "Prepared dataset", "Versioned training, development and test data.", formats=["naim-records-v1"]),
                           port("report", "report", "Data checks", "Split counts, column mapping and preparation settings.")], prepare))
+    ops.append(operation("speech_dataset", "Prepare speech audio", "Decode all audio, convert it to 16 kHz mono, check split isolation and build the training vocabulary from training rows only.",
+                         [port("dataset", "dataset", "Prepared records", "Map transcript and audio columns first.", formats=["naim-records-v1"], splits=["train", "validation", "test"])],
+                         [port("dataset", "dataset", "Speech dataset", "Checked native speech data and its transfer archive.", formats=["naim-speech-dataset-v1"])], {
+                             "audio_column": field("Audio column", "The mapped column with an audio asset path.", default="audio"),
+                             "text_column": field("Transcript column", "The mapped column with the spoken words.", default="text"),
+                             "language_column": field("Language column", "Optional column with each recording's language code.", default="language"),
+                             "language": field("Default language", "Language code used when the language column is empty.", default=""),
+                             "speaker_column": field("Speaker column", "Optional speaker identity. A speaker cannot occur in different splits.", default="speaker_id"),
+                             "vocabulary_size": field("Maximum training vocabulary", "Maximum number of distinct training words, plus the unknown token. Final test transcripts do not enter the vocabulary.", "integer", minimum=1, maximum=1000000, default=100000)}))
     binding = lambda key: {"$input": key}
     node = lambda key, method, parameters, x: {"id": key, "type": "runtime.self." + method,
         "settings": {"node_name": binding("storage"), "max_minutes": 120, "parameters": parameters}, "position": {"x": x, "y": 0}}

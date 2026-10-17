@@ -1,0 +1,19 @@
+"""Shared data requirements for executor ports and saved artifact descriptors."""
+
+
+def validate_port(value, port):
+    if not isinstance(value, dict):
+        raise ValueError("artifact descriptor must be an object: " + port["key"])
+    accepted = port.get("accepts", [port["type"]])
+    if port["type"] != "artifact" and value.get("kind") not in accepted:
+        raise ValueError("incompatible artifact kind: " + port["key"])
+    formats = port.get("formats", [])
+    if formats and value.get("format") not in formats:
+        raise ValueError("incompatible artifact format for " + port["key"] + "; expected " + ", ".join(formats))
+    columns = set(port.get("columns", []))
+    if columns - set(value.get("columns", [])):
+        raise ValueError("artifact is missing required columns: " + port["key"])
+    splits = port.get("splits", [])
+    if any(not value.get("splits", {}).get(split, 0) for split in splits):
+        raise ValueError("artifact is missing a nonempty required split: " + port["key"])
+    return value

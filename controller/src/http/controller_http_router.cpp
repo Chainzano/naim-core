@@ -80,8 +80,12 @@ RequiredControllerServiceScope(const HttpRequest &request) {
   if (request.method == "GET" || request.method == "HEAD") {
     return "controller:read";
   }
-  if (ControllerHttpServerSupport::StartsWithPath(request.path, "/api/v1/training/executors") ||
-      ControllerHttpServerSupport::StartsWithPath(request.path, "/api/v1/training/peers"))
+  if (ControllerHttpServerSupport::StartsWithPath(
+          request.path, "/api/v1/training/executors") ||
+      ControllerHttpServerSupport::StartsWithPath(request.path,
+                                                  "/api/v1/training/peers") ||
+      ControllerHttpServerSupport::StartsWithPath(request.path,
+                                                  "/api/v1/training/runtime"))
     return std::nullopt;
   if (ControllerHttpServerSupport::StartsWithPath(request.path, "/api/v1/training")) {
     return "training:write";
@@ -1243,7 +1247,8 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
             !(authenticated_user->first.role == "training_operator" &&
               request.path.starts_with("/api/v1/training/") &&
               !request.path.starts_with("/api/v1/training/executors") &&
-              !request.path.starts_with("/api/v1/training/peers"))) {
+              !request.path.starts_with("/api/v1/training/peers") &&
+              !request.path.starts_with("/api/v1/training/runtime"))) {
           return deps_.build_json_response(
               403,
               json{{"status", "forbidden"},

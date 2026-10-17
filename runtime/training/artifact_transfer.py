@@ -49,6 +49,9 @@ def materialize(value, output_root):
                 document = json.loads(payload)
                 if document.get("sha256") != value["sha256"]:
                     raise ValueError("artifact manifest identity mismatch")
+                for key in ["kind", "format", "columns", "splits"]:
+                    if document.get(key) != value.get(key):
+                        raise ValueError("artifact descriptor differs from its checked manifest: " + key)
                 value = {**value, "files": document["files"]}
         with tarfile.open(archive, "r:*") as source:
             for entry in source:
