@@ -157,11 +157,25 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
     std::filesystem::create_directories(source_cache);
     command += MountParent(command_support, source_cache.string(), false, mounted);
   }
-  if (!preparation && !config.value("input_preparation",false)) command += MountParent(command_support, base_model_path, true, mounted);
+  const bool executor = payload.value("runner_profile", "") == "naim-executor";
+  if (executor) {
+    for (const auto &path : config.value("executor_mounts", nlohmann::json::array()))
+      command += MountParent(command_support, path.get<std::string>(), true, mounted);
+    for (const auto &reference : config.value("executor_archives", nlohmann::json::array()))
+      command += MountParent(command_support, reference.at("cache_root").get<std::string>(), true, mounted);
+    for (const auto &input : config.value("executor_inputs", nlohmann::json::object())) {
+      if (input.is_object() && input.contains("path") && !input.contains("transfer")) {
+        command += MountParent(command_support, input.at("path").get<std::string>(), true, mounted);
+        if (input.contains("manifest_path"))
+          command += MountParent(command_support, input.at("manifest_path").get<std::string>(), true, mounted);
+      }
+    }
+  }
+  if (!executor && !preparation && !config.value("input_preparation",false)) command += MountParent(command_support, base_model_path, true, mounted);
   const std::string dataset_root = config.value("dataset_root", std::string{});
   const bool cache_ready = !dataset_root.empty() && std::filesystem::exists(
       std::filesystem::path(dataset_root) / "prepared" / "dataset-version.json");
-  if (!preparation && (dataset_root.empty()?dataset_source:dataset_root)!=output_root) command += MountParent(command_support,
+  if (!executor && !preparation && (dataset_root.empty()?dataset_source:dataset_root)!=output_root) command += MountParent(command_support,
                   dataset_root.empty() ? dataset_source : dataset_root,
                   !config.value("input_preparation", false) && (!config.contains("dataset_artifact") || cache_ready), mounted);
   const auto initial_reader = config.value("initial_reader_path", std::string{});
@@ -192,7 +206,7 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
     const auto seconds=std::max(1,static_cast<int>(std::floor(config.at("workflow_deadline_seconds").get<double>()))-5);
     command += " timeout --signal=TERM --kill-after=5s " + std::to_string(seconds) + "s";
   }
-  command += devices.size() > 1 && !config.value("dry_run", false)
+  command += !executor && devices.size() > 1 && !config.value("dry_run", false)
                  ? " torchrun --standalone --nproc_per_node=" +
                        std::to_string(devices.size()) +
                        " /runtime/training/runner.py --job-file "

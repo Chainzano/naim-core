@@ -1,0 +1,2 @@
+FROM registry.example.org/naim/training-runtime@sha256:c9ebb82afc0f0d3658f90f5ece59404eb90db8b9da321a20ba8d5c474485d4dc
+RUN python3 -m pip install --break-system-packages --no-cache-dir jsonschema==4.25.1

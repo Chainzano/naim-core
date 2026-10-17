@@ -1,0 +1,161 @@
+"""File operations for the universal Training graph. No model policy is selected here."""
+import hashlib
+import json
+from pathlib import Path
+import shutil
+from urllib.parse import urlparse
+
+from artifact_transfer import materialize, safe_relative, verify
+from executor_sdk import artifact, artifact_manifest, checksum, emit, request, result, stopped
+from progress import atomic_json
+
+
+def check_stop():
+    if stopped():
+        raise InterruptedError("file operation stopped")
+
+
+def copy_tree(source, target):
+    source = Path(source).resolve(strict=True)
+    target = Path(target)
+    if target.resolve().is_relative_to(source):
+        raise ValueError("select a concrete input outside this operation's output directory")
+    files = [source] if source.is_file() else sorted(path for path in source.rglob("*") if path.is_file())
+    target.mkdir(parents=True)
+    for index, path in enumerate(files, 1):
+        check_stop()
+        if path.is_symlink() or (source.is_dir() and not path.resolve().is_relative_to(source)):
+            raise ValueError("source files must stay within the selected directory")
+        destination = target / (path.name if source.is_file() else path.relative_to(source))
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        before = checksum(path)
+        shutil.copyfile(path, destination)
+        if checksum(destination) != before or checksum(path) != before:
+            raise ValueError("source file changed during import")
+        emit("metrics", phase="importing-files", prepared_files=index, total_files=len(files))
+
+
+def fetch(value, root, kind):
+    import fsspec
+    params = value["parameters"]
+    source = params["source"]
+    target = root / "source"
+    provenance = {"source": source, "source_type": params["source_type"], "configuration": params.get("configuration", "")}
+    if params["source_type"] == "storage":
+        copy_tree(source, target)
+    elif params["source_type"] == "huggingface":
+        from huggingface_hub import HfApi, snapshot_download
+        repo_type = "model" if kind == "model" else "dataset"
+        api = HfApi()
+        info = api.repo_info(source, repo_type=repo_type, revision=params.get("revision") or "main")
+        provenance["revision"] = info.sha
+        snapshot_download(source, repo_type=repo_type, revision=info.sha, local_dir=target,
+                          allow_patterns=params.get("include_patterns") or None)
+    else:
+        parsed = urlparse(source)
+        if parsed.username or parsed.password:
+            raise ValueError("use a configured storage credential instead of a password in the URL")
+        if params["source_type"] == "http" and parsed.scheme not in {"http", "https"}:
+            raise ValueError("use an HTTP or HTTPS source URL")
+        if params["source_type"] == "s3" and parsed.scheme != "s3":
+            raise ValueError("use an s3://bucket/key source")
+        options = {}
+        if params.get("credential_profile"):
+            options["profile"] = params["credential_profile"]
+        if params.get("endpoint_url"):
+            options["client_kwargs"] = {"endpoint_url": params["endpoint_url"]}
+        fs, path = fsspec.core.url_to_fs(source, **options)
+        files = sorted(fs.find(path)) if fs.isdir(path) else [path]
+        target.mkdir()
+        for index, remote in enumerate(files, 1):
+            check_stop()
+            relative = Path(remote).relative_to(path) if len(files) > 1 or fs.isdir(path) else Path(remote).name
+            destination = target / safe_relative(relative)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            partial = destination.with_suffix(destination.suffix + ".part")
+            offset = partial.stat().st_size if partial.exists() else 0
+            with fs.open(remote, "rb") as reader, partial.open("ab") as writer:
+                reader.seek(offset)
+                while True:
+                    check_stop()
+                    block = reader.read(8 * 1024 * 1024)
+                    if not block: break
+                    writer.write(block)
+                    emit("metrics", phase="downloading", download_bytes=writer.tell(), source_file=index, total_files=len(files))
+            partial.replace(destination)
+    output = artifact(kind, target, provenance=provenance)
+    result({"output": output})
+
+
+def inspect(value):
+    source = artifact_manifest(value["inputs"]["artifact"])
+    verify(source)
+    root = Path(source["path"])
+    files = source["files"]
+    examples = []
+    for entry in files:
+        path = root / entry["path"] if root.is_dir() else root
+        if path.suffix.lower() in {".jsonl", ".ndjson"}:
+            with path.open(encoding="utf-8") as stream:
+                for line in stream:
+                    if len(examples) >= 5: break
+                    if line.strip(): examples.append(json.loads(line))
+            break
+    result({"report": {"kind": "report", "artifact_id": source["sha256"], "file_count": len(files),
+                        "size_bytes": sum(entry["size_bytes"] for entry in files),
+                        "columns": list(examples[0]) if examples and isinstance(examples[0], dict) else [], "examples": examples}})
+
+
+def prepare(value, root):
+    from datasets import DatasetDict, load_dataset
+    from dataset_preparation import write_prepared
+    params = value["parameters"]
+    source = value["inputs"]["dataset"]
+    verify(source)
+    source_root = Path(source["path"])
+    data_format = params["format"]
+    configuration = source.get("provenance", {}).get("configuration") or None
+    kwargs = {"cache_dir": str(root / "loader-cache")}
+    if data_format == "auto":
+        rows = load_dataset(str(source_root), name=configuration, **kwargs)
+    else:
+        rows = load_dataset(data_format, data_dir=str(source_root), **kwargs)
+    # Raw media stays encoded until the selected model executor prepares it.
+    for split, dataset in rows.items():
+        for name, feature in dataset.features.items():
+            if hasattr(feature, "decode"):
+                import copy
+                encoded = copy.copy(feature)
+                encoded.decode = False
+                rows[split] = rows[split].cast_column(name, encoded)
+    names = params.get("split_mapping") or {"train": "train", "validation": "validation", "test": "test"}
+    selected = {key: rows[name] for key, name in names.items() if name in rows}
+    if "train" not in selected: raise ValueError("select an existing training split")
+    metadata = write_prepared(selected, params, root / "prepared", source_root,
+                              lambda split, count: emit("metrics", phase="preparing-dataset", split=split, prepared_rows=count))
+    metadata["source_artifact_id"] = source["sha256"]
+    metadata["source_splits"] = names
+    atomic_json(root / "prepared/dataset.json", metadata)
+    result({"dataset": artifact("dataset", root / "prepared", splits=metadata["splits"],
+                                 columns=list(metadata["field_mapping"]), provenance=metadata),
+            "report": {"kind": "report", "valid": True, **metadata}})
+
+
+def main():
+    value = request()
+    root = Path(value["output_root"])
+    operation = value["operation"]
+    if operation in {"fetch_dataset", "fetch_model"}:
+        fetch(value, root, "model" if operation == "fetch_model" else "dataset")
+    elif operation == "materialize":
+        result({"output": materialize(value["inputs"]["artifact"], root / "materialized")})
+    elif operation == "inspect":
+        inspect(value)
+    elif operation == "prepare":
+        prepare(value, root)
+    else:
+        raise ValueError("unsupported core file operation")
+
+
+if __name__ == "__main__":
+    main()

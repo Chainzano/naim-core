@@ -1,0 +1,55 @@
+import React, { useEffect, useMemo, useState } from "react";
+import ExecutorParameters from "./ExecutorParameters.jsx";
+
+function withResources(schema, nodes, resources) {
+  if (!schema || typeof schema !== "object") return schema;
+  const result = Array.isArray(schema) ? schema.map(value => withResources(value, nodes, resources))
+    : Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, withResources(value, nodes, resources)]));
+  const options = {
+    "naim:node": nodes.map(node => ({ const: node.value || node.node_name, title: node.label || node.node_name || node.value })),
+    "naim:storage": (resources.storage_nodes || []).map(node => ({ const: node.node_name, title: node.node_name })),
+    "naim:artifact": (resources.artifacts || []).map(item => ({ const: item.id, title: `${item.name} · ${item.node_name}` })),
+  }[schema.format];
+  if (options) { delete result.format; result.oneOf = options.length ? options : [{ const:"", title:"No registered resources" }]; }
+  return result;
+}
+
+export default function TrainingPlanGenerator({ fetchJson, path, nodes, resources, Help, onCreated }) {
+  const [plans, setPlans] = useState([]); const [selected, setSelected] = useState("");
+  const [values, setValues] = useState({}); const [name, setName] = useState("");
+  const [hours, setHours] = useState(2); const [storage, setStorage] = useState("");
+  const [busy, setBusy] = useState(false); const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    fetchJson(path("plans")).then(result => { if (active) { setPlans(result.plans || []); setSelected(result.plans?.[0]?.id || ""); } })
+      .catch(error => { if (active) setError(error.message); });
+    return () => { active = false; };
+  }, [fetchJson, path]);
+  const plan = plans.find(plan => plan.id === selected);
+  const schema = useMemo(() => withResources(plan?.parameters, nodes, resources), [plan, nodes, resources]);
+  async function generate(event) {
+    event.preventDefault(); setBusy(true); setError("");
+    try {
+      const result = await fetchJson(path(`plans/${encodeURIComponent(selected)}`), {
+        method:"POST", headers:{ "Content-Type":"application/json" },
+        body:JSON.stringify({ output_name:name.trim(), gpu_budget_hours:Number(hours), storage_node:storage, parameters:values }),
+      });
+      onCreated(result.draft);
+    } catch (error) { setError(error.message); } finally { setBusy(false); }
+  }
+  return <section className="wf-plan-generator" aria-label="Generate training plan">
+    <h4>Generate an editable plan</h4><p>Choose a method from the installed executors. Set its inputs and limits, then review every action before starting.</p>
+    {error && <p role="alert">{error}</p>}
+    {!plans.length ? <p className="list-detail">No plan templates are registered. An administrator can install an executor manifest with complete plans.</p> :
+      <form onSubmit={generate}>
+        <div className="wf-field"><label htmlFor="wf-plan-method">Training method</label><select className="text-input" id="wf-plan-method" disabled={busy} value={selected} onChange={event => { setSelected(event.target.value); setValues({}); }}>{plans.map(plan => <option key={plan.id} value={plan.id}>{plan.label}</option>)}</select><p className="list-detail">{plan?.description}</p></div>
+        <div className="wf-settings-grid">
+          <div className="wf-field"><div className="wf-field-title"><label htmlFor="wf-plan-name">Experiment name</label><Help label="Experiment name">A name that helps you find this experiment and its final model.</Help></div><input className="text-input" id="wf-plan-name" required maxLength={200} disabled={busy} value={name} onChange={event => setName(event.target.value)} /></div>
+          <div className="wf-field"><div className="wf-field-title"><label htmlFor="wf-plan-budget">Total GPU-hours</label><Help label="Total GPU-hours">The shared allowance for all attempts and checks. Two GPUs for one hour use two GPU-hours. The generated draft does not start computation.</Help></div><input className="text-input" id="wf-plan-budget" type="number" min="0.01" step="any" required disabled={busy} value={hours} onChange={event => setHours(event.target.value)} /></div>
+          <div className="wf-field"><div className="wf-field-title"><label htmlFor="wf-plan-storage">Output storage</label><Help label="Output storage">Keep the dataset versions, model packages and test reports on this registered storage node.</Help></div><select className="text-input" id="wf-plan-storage" required disabled={busy} value={storage} onChange={event => setStorage(event.target.value)}><option value="">Select storage</option>{resources.storage_nodes?.map(node => <option key={node.node_name} value={node.node_name}>{node.node_name}</option>)}</select></div>
+        </div>
+        {schema && <ExecutorParameters id={`wf-plan-${selected}`} schema={schema} value={values} onChange={setValues} disabled={busy} Help={Help} />}
+        <button className="primary-button" type="submit" disabled={busy}>{busy ? "Generating…" : "Create editable plan"}</button>
+      </form>}
+  </section>;
+}

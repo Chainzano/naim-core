@@ -291,7 +291,10 @@ def main() -> int:
         if not is_dry_run(job) and job.get("method") != "dataset_prepare" and progress.should_stop():
             progress.report("stopped")
             return 0
-        if job.get("training_config", {}).get("input_preparation"):
+        if job.get("runner_profile") == "naim-executor":
+            from executor_runtime import run
+            run(job, progress)
+        elif job.get("training_config", {}).get("input_preparation"):
             from input_verification import prepare_inputs
             prepare_inputs(job, progress)
         elif job.get("training_config", {}).get("checkpoint_export"):

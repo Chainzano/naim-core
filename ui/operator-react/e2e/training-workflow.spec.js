@@ -67,7 +67,7 @@ test("run blocks move independently of frozen settings and survive progress upda
   expect(state.errors).toEqual([]);
 });
 
-async function fixture(page, role = "admin") {
+async function fixture(page, role = "admin", extraBlocks = []) {
   const drafts = []; const deliveries = []; const errors = []; const runs = []; const executionJobs = []; const recoveries = []; const node = { node_name: "buildhost", session_state: "connected", storage_root: "/compute", capabilities: { storage_root: "/compute" }, capacity_summary: { gpu_count: 1 } };
   const prepared = { id: "prepared-version", output_name: "Verified English speech · v1", method: "dataset_prepare", status: "completed", created_at: "2026-10-15 10:00:00", training_config: {}, result: { inspection: { valid: true, splits: { train: {}, validation: {}, test: {}, "accented-test": {} } }, dataset_artifact: { version: "english-v1", storage_node_name: "store01", manifest_sha256: "abc" } } };
   let email = { email: "operator@example.com", configured: true, enabled: true, transport_ready: true, event_types: ["*"], severities: ["error", "critical"], recoveries: true };
@@ -94,7 +94,7 @@ async function fixture(page, role = "admin") {
       if (job) return reply({ job });
     }
     if (path.endsWith("/training/resources")) return reply({ checkpoint_jobs: [{ id: "bounded-source", name: "Bounded speech reader", node_name: "buildhost", checkpoints: [{ step: 100 }, { step: 200 }] }], datasets: [{ id: prepared.id, name: prepared.output_name, artifact: prepared.result.dataset_artifact, inspection: prepared.result.inspection }], models: [{ id: "base:encoder", name: "Speech encoder", path: "/models/base", node_name: "buildhost" }, { id: "reader:previous", job_id: "previous", name: "Selected reader", path: "/models/base", node_name: "buildhost", training_config: { decoder: "word_embeddings", reader_layers: 12, learning_rate: .00003, selection_metric: "fleurs_wer", feature_cache_paths: ["/cache/libri", "/cache/fleurs"], dataset_root: "/old/data", gpu_budget_hours: 16, max_runtime_seconds: 60 } }] });
-    if (path.endsWith("/training/blocks")) return reply(catalogue);
+    if (path.endsWith("/training/blocks")) return reply({ ...catalogue, blocks: [...catalogue.blocks, ...extraBlocks] });
     if (path.endsWith("/training/drafts")) {
       if (method === "POST") { const draft = { ...route.request().postDataJSON(), id: `draft-${drafts.length + 1}`, revision: 1 }; drafts.unshift(draft); return reply({ draft }, 201); }
       return reply({ drafts });
@@ -433,4 +433,70 @@ test("quality conditions accept measured models and reports but exclude datasets
   expect(state.drafts[0].graph.edges).toContainEqual(expect.objectContaining({ source: selected.id, target: condition.id, targetHandle: "report" }));
   expect(condition.settings).toMatchObject({ metric: "goal.actual", operator: "gte", target: 20 });
   expect(state.errors).toEqual([]);
+});
+
+test("registered executor fields retain focus and expose named outputs", async ({ page }, testInfo) => {
+  const schema = { type: "object", required: ["sample_limit"], additionalProperties: false, properties: {
+    sample_limit: { type: "integer", title: "Sample limit", description: "Maximum input rows retained for this prepared version.", minimum: 1, default: 100 },
+    shuffle: { type: "boolean", title: "Shuffle samples", description: "Use a reproducible shuffled input order.", default: true },
+  } };
+  const operation = { type: "runtime.example.prepare", version: 1, label: "Prepare indexed samples", description: "Create a checked dataset using a registered executor.", inputs: [], output: "dataset",
+    outputs: [{ key: "data", type: "dataset", label: "Prepared samples" }, { key: "quality", type: "report", label: "Input checks" }],
+    fields: [{ key: "node_name", type: "node", label: "Execution node", default: "buildhost", help: "The node that prepares these samples." },
+      { key: "parameters", type: "schema", label: "Operation settings", default: {}, schema, help: "Preparation limits and sampling." }] };
+  const state = await fixture(page, "admin", [operation]);
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button", { name: "New run", exact: true }).click();
+  await page.getByRole("button", { name: "Create speech workflow", exact: true }).click();
+  await page.getByRole("button", { name: "Add action", exact: true }).click();
+  await page.getByRole("button", { name: /Prepare indexed samples/ }).click();
+  const limit = page.getByRole("spinbutton", { name: /Sample limit/ });
+  await expect(limit).toHaveValue("100");
+  await limit.fill("");
+  await limit.pressSequentially("2500");
+  await expect(limit).toHaveValue("2500");
+  await expect(limit).toBeFocused();
+  const help = page.getByRole("button", { name: "Explain Sample limit", exact: true });
+  await help.click();
+  await expect(page.getByRole("dialog", { name: "Sample limit explanation", exact: true })).toContainText("Maximum input rows");
+  await page.keyboard.press("Escape");
+  await page.getByRole("checkbox", { name: "Shuffle samples" }).uncheck();
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  const added = state.drafts[0].graph.nodes.find(node => node.type === operation.type);
+  expect(added.settings.parameters).toEqual({ sample_limit: 2500, shuffle: false });
+  expect(added.id).toMatch(/^[a-z0-9-]+$/);
+  await screenshot(page, testInfo, "executor-form");
+  await page.getByRole("button", { name: "Graph", exact: true }).click();
+  const output = page.locator(`.react-flow__node[data-id="${added.id}"]`);
+  await expect(output.locator('.react-flow__handle[data-handleid="data"]')).toHaveCount(1);
+  await expect(output.locator('.react-flow__handle[data-handleid="quality"]')).toHaveCount(1);
+  await screenshot(page, testInfo, "executor-parameters");
+  const violations = await page.evaluate(async () => (await window.axe.run()).violations.filter(v => ["serious", "critical"].includes(v.impact)));
+  expect(violations).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("operators generate an editable plan with registered storage resources", async ({ page }, testInfo) => {
+  const operation = { type:"runtime.example.train", label:"Train a model", description:"Use the selected data.", inputs:[], outputs:[{ key:"model", type:"model", label:"Model" }], fields:[{ key:"parameters", type:"schema", label:"Settings", default:{}, schema:{ type:"object", properties:{} }, help:"Training settings." }] };
+  await fixture(page, "training_operator", [operation]);
+  const schema = { type:"object", additionalProperties:false, required:["dataset"], properties:{ dataset:{ type:"string", title:"Input dataset", description:"Select checked data from a registered storage node.", format:"naim:artifact" } } };
+  await page.route("**/api/v1/training/resources", route => route.fulfill({ contentType:"application/json", body:JSON.stringify({ storage_nodes:[{ node_name:"store01", connected:true }], artifacts:[{ id:"saved:data:dataset", name:"Speech data · checked version", node_name:"store01" }] }) }));
+  let submitted;
+  await page.route("**/api/v1/training/plans**", route => {
+    if (route.request().method() === "GET") return route.fulfill({ contentType:"application/json", body:JSON.stringify({ plans:[{ id:"example.speech", label:"Speech recognition", description:"Train and check a speech model.", parameters:schema }] }) });
+    submitted = route.request().postDataJSON();
+    return route.fulfill({ status:201, contentType:"application/json", body:JSON.stringify({ draft:{ id:"generated-plan", revision:1, ...submitted, graph:{ nodes:[{ id:"training", type:operation.type, position:{ x:0,y:0 }, settings:{ parameters:{} } }], edges:[] } } }) });
+  });
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button", { name:"New run", exact:true }).click();
+  await page.getByLabel("Experiment name", { exact:true }).fill("My checked speech model");
+  await page.getByLabel("Output storage", { exact:true }).selectOption("store01");
+  await page.getByRole("combobox", { name:/^Input dataset/ }).selectOption({ label:"Speech data · checked version · store01" });
+  await screenshot(page, testInfo, "generated-plan-inputs");
+  await page.getByRole("button", { name:"Create editable plan", exact:true }).click();
+  await expect(page.getByLabel("Run name", { exact:true })).toHaveValue("My checked speech model");
+  expect(submitted.parameters.dataset).toBe("saved:data:dataset");
+  expect(submitted.storage_node).toBe("store01");
+  await expect(page.getByRole("button", { name:"Start workflow", exact:true })).toBeVisible();
+  await screenshot(page, testInfo, "generated-plan-review");
 });

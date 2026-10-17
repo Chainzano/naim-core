@@ -205,9 +205,10 @@ HttpHostdBackend::ValidateFileUploadTicket(const std::string &target_node_name,
 void HttpHostdBackend::UpsertHostObservation(
     const naim::HostObservation &observation) {
   EnsureSession(observation.node_name, "uploading observation");
+  auto payload = support_.BuildHostObservationPayload(observation);
+  payload["runtime_capabilities"] = {{"training_executor", 1}};
   SendEncryptedControllerJsonRequest(
-      "/api/v1/hostd/observations",
-      support_.BuildHostObservationPayload(observation), "observations/upsert");
+      "/api/v1/hostd/observations", payload, "observations/upsert");
 }
 
 void HttpHostdBackend::UpsertHostTelemetry(
