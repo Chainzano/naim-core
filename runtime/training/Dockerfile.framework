@@ -7,7 +7,7 @@ COPY runtime/training/requirements-framework-${FRAMEWORK_PACK}.txt /tmp/framewor
 # Keep the tested CUDA, Transformers and PEFT stack. A dependency conflict must
 # fail the build rather than silently replacing the shared stack.
 RUN python3 -m pip freeze > /tmp/base-constraints.txt && \
-    python3 -m pip install --no-cache-dir --constraint /tmp/base-constraints.txt -r /tmp/framework-requirements.txt && \
+    python3 -m pip install --break-system-packages --no-cache-dir --constraint /tmp/base-constraints.txt -r /tmp/framework-requirements.txt && \
     python3 -m pip check
 COPY runtime/training /runtime/training
 WORKDIR /runtime
