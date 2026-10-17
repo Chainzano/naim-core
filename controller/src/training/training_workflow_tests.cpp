@@ -1,5 +1,6 @@
 #include "training/training_service.h"
 #include "training/training_workflow_catalog.h"
+#include "training/training_executor_contract.h"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -41,6 +42,67 @@ int training_workflow_tests() {
     Check(response.has_value(), "workflow request not routed");
     return *response;
   };
+  const json executor = {
+      {"schema_version", 1}, {"id", "files"}, {"version", "1"},
+      {"label", "File input"}, {"description", "Prepare versioned files."},
+      {"image", "example.invalid/files@sha256:" + std::string(64, 'a')},
+      {"operations", json::array({{
+          {"id", "prepare"}, {"label", "Prepare files"}, {"description", "Import checked files."},
+          {"entrypoint", json::array({"python3", "/runtime/prepare.py"})},
+          {"inputs", json::array()},
+          {"outputs", json::array({{{"key", "data"}, {"type", "dataset"}, {"label", "Data"}, {"description", "Verified dataset."}},
+                                    {{"key", "report"}, {"type", "report"}, {"label", "Report"}, {"description", "Quality report."}}})},
+          {"parameters", {{"type", "object"}, {"additionalProperties", false},
+                          {"properties", {{"seed", {{"type", "integer"}, {"title", "Seed"},
+                              {"description", "Repeat the same sample order."}, {"minimum", 0}, {"default", 42}}}}}}},
+          {"resources", {{"gpu", false}, {"min_gpu_memory_mb", 0}, {"min_host_memory_mb", 1}, {"min_disk_mb", 1}}}
+      }})}};
+  Check(naim::controller::ValidateTrainingExecutor(executor) == executor,
+        "valid executor manifest rejected");
+  auto mutable_image = executor;
+  mutable_image["image"] = "example.invalid/files:latest";
+  bool mutable_rejected = false;
+  try { naim::controller::ValidateTrainingExecutor(mutable_image); }
+  catch (const std::exception &) { mutable_rejected = true; }
+  Check(mutable_rejected, "mutable executor image accepted");
+  Check(call(Request("PUT", "executors/files", executor)).status_code == 200,
+        "executor registry write failed");
+  const auto executor_catalogue = json::parse(call(Request("GET", "blocks")).body);
+  Check(executor_catalogue.at("blocks").back().at("outputs").size() == 2,
+        "executor named outputs were lost");
+  auto runtime_graph = json{{"nodes", json::array({{{"id", "prepare"}, {"type", "runtime.files.prepare"},
+      {"settings", {{"node_name", "storage"}, {"parameters", {{"seed", 7}}}}}}})}, {"edges", json::array()}};
+  Check(naim::controller::ValidateTrainingWorkflow(runtime_graph, json::array({executor})).at("ok"),
+        "valid registered operation rejected");
+  runtime_graph["nodes"][0]["settings"]["parameters"]["seed"] = -1;
+  Check(!naim::controller::ValidateTrainingWorkflow(runtime_graph, json::array({executor})).at("ok").get<bool>(),
+        "executor schema range was not checked");
+  runtime_graph["nodes"][0]["settings"]["parameters"]["seed"] = 7;
+  runtime_graph["nodes"].push_back({{"id", "gate"}, {"type", "condition"}, {"settings", {{"metric", "rows"}}}});
+  runtime_graph["edges"].push_back({{"source", "prepare"}, {"sourceHandle", "report"}, {"target", "gate"}, {"targetHandle", "report"}});
+  Check(naim::controller::ValidateTrainingWorkflow(runtime_graph, json::array({executor})).at("ok"),
+        "named report output rejected");
+  runtime_graph["edges"][0]["sourceHandle"] = "missing";
+  Check(!naim::controller::ValidateTrainingWorkflow(runtime_graph, json::array({executor})).at("ok").get<bool>(),
+        "missing named output accepted");
+  auto planned_executor = executor;
+  planned_executor["plans"] = json::array({{
+      {"id", "data"}, {"label", "Get data"}, {"description", "Generate the complete data plan."},
+      {"parameters", {{"type", "object"}, {"additionalProperties", false},
+          {"properties", {{"node", {{"type", "string"}, {"title", "Storage"}, {"description", "Where the data is prepared."}}}}},
+          {"required", json::array({"node"})}}},
+      {"graph", {{"nodes", json::array({{{"id", "prepare"}, {"type", "runtime.self.prepare"},
+          {"settings", {{"node_name", {{"$input", "node"}}}, {"parameters", {{"seed", 12}}}}}}})}, {"edges", json::array()}}}
+  }});
+  Check(call(Request("PUT", "executors/files", planned_executor)).status_code == 200, "plan registration failed");
+  Check(json::parse(call(Request("GET", "plans")).body).at("plans").at(0).at("id") == "files.data", "plan catalogue missing");
+  const auto generated = call(Request("POST", "plans/files.data", {{"parameters", {{"node", "storage"}}}, {"output_name", "Generated data"}, {"gpu_budget_hours", 1}}));
+  Check(generated.status_code == 201, "plan generation failed");
+  const auto generated_graph = json::parse(generated.body).at("draft").at("graph");
+  Check(generated_graph.at("nodes").at(0).at("type") == "runtime.files.prepare", "plan operation namespace was not resolved");
+  Check(generated_graph.at("nodes").at(0).at("settings").at("node_name") == "storage", "plan input was not bound");
+  Check(call(Request("POST", "plans/files.data", {{"parameters", json::object()}, {"output_name", "Invalid"}, {"gpu_budget_hours", 1}})).status_code == 422, "incomplete plan inputs were accepted");
+  store.DeleteControllerSetting("training.executors.v1");
   json graph = {{"nodes", json::array({{{"id", "model"},
                                         {"type", "model"},
                                         {"settings",

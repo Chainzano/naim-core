@@ -1,5 +1,6 @@
 #include "training/training_service.h"
 #include "training/training_workflow_catalog.h"
+#include "training/training_executor_contract.h"
 
 #include <algorithm>
 #include <cctype>
@@ -73,13 +74,14 @@ std::string GenerateTrainingJobId() {
 }
 
 bool IsAllowedMethod(const std::string& method) {
-  return method == "sft_lora" || method == "sft_qlora" || method == "sft_evaluate" ||
+  return method == "executor_run" || method == "sft_lora" || method == "sft_qlora" || method == "sft_evaluate" ||
          method == "ctc_head" || method == "ctc_lora" || method == "ctc_cache" ||
          method == "ctc_evaluate" || method == "ctc_calibrate" || method == "ctc_audit" || method == "punctuation_head" || method == "dataset_prepare";
 }
 
 bool IsRunnerMethodPair(const std::string &profile, const std::string &method) {
-  return (profile == "hf-trl-sft" &&
+  return (profile == "naim-executor" && (method == "executor_run" || method == "dataset_prepare")) ||
+         (profile == "hf-trl-sft" &&
           (method == "sft_lora" || method == "sft_qlora" || method == "sft_evaluate")) ||
          (profile == "hf-audio-ctc" &&
           (method == "ctc_head" || method == "ctc_lora" || method == "ctc_cache" || method == "ctc_evaluate" || method == "ctc_calibrate" || method == "ctc_audit")) ||
@@ -1049,6 +1051,8 @@ json TrainingService::BuildRunPayload(
     ControllerStore &store, const ModelTrainingRunRecord &record) const {
   auto run = json::parse(record.payload_json);
   run["kind"] = "run";
+  if (run.contains("executors"))
+    run["catalogue"] = TrainingWorkflowCatalog(run.at("executors"));
   std::size_t complete = 0;
   bool active = false, failed = false, interrupted = false;
   std::string phase = "Waiting for the next stage";
@@ -1668,7 +1672,33 @@ HttpResponse TrainingService::CreateJob(
           json{{"status", "validation_error"}, {"message", "dataset_source is required"}});
     }
 
-    const auto configuration = json::parse(job.training_config_json);
+    auto configuration = json::parse(job.training_config_json);
+    if (job.runner_profile == "naim-executor") {
+      ControllerStore registry(db_path);
+      auto allowed = TrainingExecutors(registry);
+      if (const auto owner = OwningRun(registry, job.id))
+        allowed = json::parse(owner->payload_json).value("executors", json::array());
+      const auto &manifest = configuration.at("executor_manifest");
+      const auto found = std::find(allowed.begin(), allowed.end(), manifest);
+      if (found == allowed.end())
+        return BuildJson(422, {{"message", "Select a registered immutable executor."}});
+      const auto binding = TrainingExecutorOperation(allowed, "runtime." + manifest.at("id").get<std::string>() + "." + configuration.at("executor_operation").get<std::string>());
+      TrainingExecutorParameters(binding.at("operation"), configuration.at("executor_parameters"));
+      const auto host = registry.LoadRegisteredHost(job.node_name);
+      if (!host) return BuildJson(422, {{"message", "Select a registered executor node."}});
+      const auto capabilities = json::parse(host->capabilities_json);
+      if (capabilities.value("runtime_capabilities", json::object()).value("training_executor", 0) < 1)
+        return BuildJson(422, {{"message", "Update this node's worker to support registered Training executors."}});
+      configuration["min_free_disk_bytes"] = binding.at("operation").at("resources").at("min_disk_mb").get<std::uint64_t>() * 1024 * 1024;
+      configuration["min_free_gpu_mib"] = binding.at("operation").at("resources").at("min_gpu_memory_mb");
+      configuration["min_free_host_mib"] = binding.at("operation").at("resources").at("min_host_memory_mb");
+      const auto storage_root = capabilities.value("storage_root", capabilities.value("capacity_summary", json::object()).value("storage_root", std::string{}));
+      configuration["executor_mounts"] = TrainingExecutorMounts(binding.at("operation"), configuration.at("executor_parameters"), storage_root);
+      job.training_config_json = configuration.dump();
+      const bool gpu = binding.at("operation").at("resources").at("gpu");
+      if ((job.method == "executor_run") != gpu || configuration.at("training_image") != manifest.at("image"))
+        return BuildJson(422, {{"message", "The job must use its executor image and declared resources."}});
+    }
     if (job.method != "dataset_prepare" && !configuration.value("dry_run", false) && !job.node_name.empty() &&
         (!configuration.contains("gpu_ids") ||
          !configuration.at("gpu_ids").is_array() ||
@@ -1720,6 +1750,8 @@ HttpResponse TrainingService::CreateJob(
       QueueTrainingRun(store, job, artifacts_root);
     }
     return BuildJson(202, json{{"status", "queued"}, {"job", BuildJobPayload(job)}});
+  } catch (const std::invalid_argument &error) {
+    return BuildJson(422, json{{"status", "validation_error"}, {"message", error.what()}});
   } catch (const std::exception& error) {
     return BuildJson(
         500,

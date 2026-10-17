@@ -11,6 +11,9 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@rjsf/core": "6.11.0",
+    "@rjsf/utils": "6.11.0",
+    "@rjsf/validator-ajv8": "6.11.0",
     "@simplewebauthn/browser": "^13.3.0",
     "@xyflow/react": "^12.12.0",
     "react": "^18.2.0",

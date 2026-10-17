@@ -1,0 +1,33 @@
+#pragma once
+
+#include "naim/state/sqlite_store.h"
+#include <nlohmann/json.hpp>
+
+namespace naim::controller {
+
+nlohmann::json ValidateTrainingExecutor(const nlohmann::json &manifest);
+nlohmann::json TrainingExecutors(ControllerStore &store);
+nlohmann::json TrainingControlBlocks();
+nlohmann::json TrainingPlans(const nlohmann::json &executors);
+nlohmann::json GenerateTrainingPlan(const nlohmann::json &executors,
+                                    const std::string &id,
+                                    const nlohmann::json &parameters);
+nlohmann::json TrainingArtifactResources(ControllerStore &store);
+nlohmann::json TrainingArtifact(ControllerStore &store, const std::string &id);
+nlohmann::json TrainingExecutorBlocks(const nlohmann::json &executors);
+nlohmann::json TrainingExecutorParameters(const nlohmann::json &operation,
+                                          const nlohmann::json &parameters);
+nlohmann::json TrainingExecutorMounts(const nlohmann::json &operation,
+                                      const nlohmann::json &parameters,
+                                      const std::string &storage_root);
+
+void PrepareTrainingExecutorInputs(ControllerStore &store,
+                                   const std::string &node,
+                                   const std::string &root,
+                                   nlohmann::json &inputs,
+                                   nlohmann::json &configuration, bool gpu);
+
+nlohmann::json TrainingExecutorOperation(const nlohmann::json &executors,
+                                         const std::string &block_type);
+
+} // namespace naim::controller

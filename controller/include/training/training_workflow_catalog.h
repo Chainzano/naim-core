@@ -2,8 +2,11 @@
 #include "naim/state/sqlite_store.h"
 #include <nlohmann/json.hpp>
 namespace naim::controller {
-nlohmann::json TrainingWorkflowCatalog();
+nlohmann::json TrainingWorkflowCatalog(
+    const nlohmann::json &executors = nlohmann::json::array());
 nlohmann::json TrainingWorkflowBudget(ControllerStore &store,
                                       const nlohmann::json &run);
-nlohmann::json ValidateTrainingWorkflow(const nlohmann::json &graph);
+nlohmann::json ValidateTrainingWorkflow(
+    const nlohmann::json &graph,
+    const nlohmann::json &executors = nlohmann::json::array());
 } // namespace naim::controller

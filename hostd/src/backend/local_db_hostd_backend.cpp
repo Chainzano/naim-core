@@ -86,6 +86,12 @@ nlohmann::json LocalDbHostdBackend::ValidateFileUploadTicket(
 
 void LocalDbHostdBackend::UpsertHostObservation(const naim::HostObservation& observation) {
   store_.UpsertHostObservation(observation);
+  if (auto host = store_.LoadRegisteredHost(observation.node_name)) {
+    auto capabilities = nlohmann::json::parse(host->capabilities_json);
+    capabilities["runtime_capabilities"]["training_executor"] = 1;
+    host->capabilities_json = capabilities.dump();
+    store_.UpsertRegisteredHost(*host);
+  }
 }
 
 void LocalDbHostdBackend::UpsertHostTelemetry(const naim::HostTelemetryFrame&) {

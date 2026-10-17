@@ -1,0 +1,103 @@
+"""Check split preservation and artifact transfer on real files, without models."""
+import copy
+import json
+import os
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from artifact_transfer import materialize
+from dataset_preparation import write_prepared
+from executor_sdk import artifact, checksum
+from executors.core_manifest import build
+from executor_runtime import validate_manifest, validate_result
+
+
+class Rows(list):
+    @property
+    def column_names(self):
+        return list(self[0]) if self else []
+    def sort(self, column):
+        return Rows(sorted(self, key=lambda row: row[column]))
+
+
+class UniversalDataTests(unittest.TestCase):
+    def params(self, **changes):
+        return {"split_mode": "preserve", "field_mapping": {"text": "text"}, "deduplicate": True,
+                "seed": 42, "validation_fraction": .2, "test_fraction": .2, **changes}
+
+    def test_default_manifest_is_valid_and_declares_source_mounts(self):
+        manifest = build("example.invalid/core@sha256:" + "a" * 64)
+        validate_manifest(manifest)
+        self.assertEqual(manifest["operations"][0]["mounts"][0]["parameter"], "source")
+
+    def test_official_held_out_rows_are_retained_and_train_overlap_removed(self):
+        with tempfile.TemporaryDirectory() as temp, patch("dataset_preparation.stopped", return_value=False):
+            root = Path(temp)
+            sources = {"train": Rows([{"text": "train"}, {"text": "dev"}, {"text": "train"}]),
+                       "validation": Rows([{"text": "dev"}, {"text": "dev"}]), "test": Rows([{"text": "test"}])}
+            result = write_prepared(sources, self.params(), root / "prepared", root)
+            self.assertEqual(result["splits"], {"train": 1, "validation": 2, "test": 1})
+            self.assertEqual(result["excluded_training_rows"], 2)
+            self.assertEqual((root / "prepared/validation.jsonl").read_text().count("\n"), 2)
+
+    def test_group_partition_is_repeatable_and_disjoint(self):
+        with tempfile.TemporaryDirectory() as temp, patch("dataset_preparation.stopped", return_value=False):
+            root = Path(temp)
+            sources = {"train": Rows([{"text": str(index), "speaker": str(index // 3)} for index in range(300)])}
+            params = self.params(split_mode="create", field_mapping={"text": "text", "speaker": "speaker"}, group_column="speaker")
+            write_prepared(sources, params, root / "a", root)
+            write_prepared(sources, params, root / "b", root)
+            groups = []
+            for split in ["train", "validation", "test"]:
+                self.assertEqual((root / f"a/{split}.jsonl").read_bytes(), (root / f"b/{split}.jsonl").read_bytes())
+                groups.append({json.loads(line)["speaker"] for line in (root / f"a/{split}.jsonl").read_text().splitlines()})
+            self.assertFalse(groups[0] & groups[1] or groups[0] & groups[2] or groups[1] & groups[2])
+
+    def test_media_bytes_are_retained_inside_the_dataset(self):
+        with tempfile.TemporaryDirectory() as temp, patch("dataset_preparation.stopped", return_value=False):
+            root = Path(temp)
+            sources = {split: Rows([{"media": {"bytes": split.encode(), "path": "clip.wav"}}]) for split in ["train", "validation", "test"]}
+            write_prepared(sources, self.params(field_mapping={"audio": "media"}), root / "prepared", root)
+            row = json.loads((root / "prepared/train.jsonl").read_text())
+            self.assertEqual((root / "prepared" / row["audio"]["path"]).read_bytes(), b"train")
+
+    def test_archive_materialization_and_compact_manifest_keep_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source"
+            payload = source / "prepared"
+            payload.mkdir(parents=True)
+            (payload / "rows.jsonl").write_text('{"text":"kept"}\n')
+            value = artifact("dataset", payload)
+            operation = {"outputs": [{"key": "data", "type": "dataset"}]}
+            checked = validate_result({"schema_version": 1, "outputs": {"data": value}}, operation, source, {})["outputs"]["data"]
+            self.assertNotIn("files", checked)
+            archive = root / "output.tar"
+            with tarfile.open(archive, "w") as target:
+                for file in source.iterdir(): target.add(file, arcname=file.name)
+            checked["artifact_relative_path"] = "prepared"
+            checked["transfer"] = {"archive_path": str(archive), "archive_sha256": checksum(archive)}
+            environment = {"NAIM_EXECUTOR_OUTPUT": str(root), "NAIM_TRAINING_JOB_ID": "transfer", "NAIM_EXECUTOR_ASSIGNMENT": "1", "NAIM_EXECUTOR_NODE": "compute"}
+            with patch.dict(os.environ, environment):
+                moved = materialize(checked, root / "moved")
+            self.assertEqual(moved["sha256"], checked["sha256"])
+            self.assertEqual(moved["verified_node"], "compute")
+            self.assertNotIn("transfer", moved)
+            self.assertEqual((root / "moved/rows.jsonl").read_bytes(), (payload / "rows.jsonl").read_bytes())
+
+    def test_tampered_archive_is_not_extracted(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "data.tar"
+            archive.write_bytes(b"changed")
+            value = {"kind": "dataset", "sha256": "a" * 64, "artifact_relative_path": "prepared",
+                     "transfer": {"archive_path": str(archive), "archive_sha256": "b" * 64}}
+            with self.assertRaisesRegex(ValueError, "archive checksum"):
+                materialize(value, root / "moved")
+
+
+if __name__ == "__main__":
+    unittest.main()

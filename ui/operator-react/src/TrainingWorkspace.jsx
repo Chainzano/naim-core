@@ -128,7 +128,7 @@ export function MixtureSummary({ job, metrics = [], events = [], onSourceChange 
   </section>;
 }
 
-export default function TrainingWorkspace({ canManage = true, jobs, presets, nodes, models, observations, fetchJson, path, refreshJobs }) {
+export default function TrainingWorkspace({ canManage = true, canRegister = false, jobs, presets, nodes, models, observations, fetchJson, path, refreshJobs }) {
   const [stage, setStage] = useState(0);
   const [view, setView] = useState("history");
   const [busy, setBusy] = useState(false);
@@ -449,7 +449,7 @@ export default function TrainingWorkspace({ canManage = true, jobs, presets, nod
       <button type="button" className={`ghost-button ${view === "workflow" ? "is-current" : ""}`} aria-pressed={view === "workflow"} disabled={!canManage} title={!canManage ? "An administrator must grant the training_operator role to start training." : undefined} onClick={() => setView("workflow")}>New run</button>
     </nav>
     {!canManage && <p className="list-detail">Training history is read-only. An administrator must grant the training_operator role to start or change training.</p>}
-    {view === "workflow" && <React.Suspense fallback={<p role="status">Loading workflow editor…</p>}><TrainingWorkflow canManage={canManage} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} onStarted={(id) => { openRun(id, "run"); refreshAll(); }} /></React.Suspense>}
+    {view === "workflow" && <React.Suspense fallback={<p role="status">Loading workflow editor…</p>}><TrainingWorkflow canManage={canManage} canRegister={canRegister} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} onStarted={(id) => { openRun(id, "run"); refreshAll(); }} /></React.Suspense>}
     <section className="subpanel training-create" hidden={view !== "setup"}>
       <div className="subpanel-header"><div><div className="section-label">Train and evaluate</div>
         <h3>New training run</h3></div><span className="tag">{speech ? "Speech" : "Text"}</span></div>
@@ -665,7 +665,7 @@ export default function TrainingWorkspace({ canManage = true, jobs, presets, nod
           <span className={`tag ${job.status === "failed" ? "is-critical" : ""}`}>{job.status}</span><span className="list-detail">{job.kind === "run" ? `${job.completed_stages} / ${job.total_stages} stages` : `${job.method} · ${job.node_name || "No node"}`}</span></button>
         {<label className="training-compare"><input type="checkbox" checked={compare.includes(job.id)} onChange={(event) => setCompare(event.target.checked ? [...compare, job.id] : compare.filter((id) => id !== job.id))} />Compare</label>}
       </article>)}</div>
-      {runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow key={runDetails.id} canManage={canManage} runId={runDetails.id} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
+      {runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow key={runDetails.id} canManage={canManage} canRegister={canRegister} runId={runDetails.id} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
       {runDetails && !runDetails.graph && <section className="training-cycle" aria-label="Training cycle">
         <div className="card-row"><h4>{runDetails.output_name}</h4><span className="tag">{runDetails.status}</span></div>
         <p className="list-detail">{runDetails.completed_stages} of {runDetails.total_stages} stages completed. Stages have different durations.</p>

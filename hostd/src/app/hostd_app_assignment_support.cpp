@@ -325,6 +325,14 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
       throw std::runtime_error("GPU budget ledger requires an absolute non-root directory");
     std::filesystem::create_directories(budget.parent_path());
   }
+  for (const auto &reference : config.value("executor_archives", nlohmann::json::array())) {
+    const std::filesystem::path cache = reference.at("cache_root").get<std::string>();
+    if (!cache.is_absolute() || cache.lexically_normal() == "/")
+      throw std::runtime_error("artifact cache must use an absolute non-root directory");
+    std::filesystem::create_directories(cache);
+    bootstrap_model_support_.AcquireStorageArtifact(reference.at("storage_node_name"), reference.at("archive_path"),
+        (cache / "artifact.tar").string(), reference.at("archive_sha256"), node_name, backend, assignment_id);
+  }
   if (config.contains("model_artifact")) {
     const auto& reference=config.at("model_artifact");
     const std::filesystem::path cache=config.at("model_cache_root").get<std::string>();
@@ -379,17 +387,43 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
                                     " >/dev/null 2>&1")) {
     return; // The same assignment can be delivered again after a hostd restart.
   }
+  std::optional<std::uint64_t> available_host_mib;
+#ifdef __linux__
+  {
+    std::ifstream memory("/proc/meminfo");
+    std::string line;
+    while (std::getline(memory, line)) {
+      std::istringstream values(line);
+      std::string name;
+      std::uint64_t kib = 0;
+      if (values >> name >> kib && name == "MemAvailable:") {
+        available_host_mib = kib / 1024;
+        break;
+      }
+    }
+  }
+#endif
+  const auto minimum_host = config.value("min_free_host_mib", std::uint64_t{0});
+  if (minimum_host && available_host_mib && *available_host_mib < minimum_host)
+    throw std::runtime_error("insufficient host RAM: " + std::to_string(*available_host_mib) +
+                             " MiB available, " + std::to_string(minimum_host) + " MiB required");
   nlohmann::json canonical_devices = nlohmann::json::array();
   for (const auto& id : config.value("gpu_ids", nlohmann::json::array())) {
     if (!config.value("dry_run", false)) {
       const auto free_text = command_support_.Trim(command_support_.RunCommandCapture(
           "nvidia-smi -i " + command_support_.ShellQuote(id.get<std::string>()) +
-          " --query-gpu=uuid,memory.free --format=csv,noheader,nounits 2>/dev/null"));
+          " --query-gpu=uuid,memory.free,name --format=csv,noheader,nounits 2>/dev/null"));
       const auto separator = free_text.find(',');
-      if (separator == std::string::npos || std::stoull(free_text.substr(separator + 1)) <
-              config.value("min_free_gpu_mib", 4096ULL)) {
+      if (separator == std::string::npos)
+        throw std::runtime_error("selected training GPU memory could not be read");
+      const auto free_value = command_support_.Trim(free_text.substr(separator + 1));
+      const bool shared_memory = free_value.starts_with("N/A") && free_text.find("GB10") != std::string::npos;
+      const auto minimum_gpu = config.value("min_free_gpu_mib", std::uint64_t{4096});
+      if (shared_memory) {
+        if (!available_host_mib || *available_host_mib < minimum_gpu + minimum_host)
+          throw std::runtime_error("selected shared-memory GPU has insufficient available system RAM");
+      } else if (free_value.empty() || !std::isdigit(static_cast<unsigned char>(free_value.front())) || std::stoull(free_value) < minimum_gpu)
         throw std::runtime_error("selected training GPU has insufficient free memory");
-      }
       canonical_devices.push_back(command_support_.Trim(free_text.substr(0, separator)));
     }
   }

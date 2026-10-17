@@ -2459,10 +2459,13 @@ HttpResponse HostdHttpService::HandleObservations(
       current->derived_role = derived_role;
       current->role_reason = role_reason;
       current->last_inventory_scan_at = support_.utc_now_sql_timestamp();
-      current->capabilities_json = MergeCapabilities(
-          current->capabilities_json,
-          inventory)
-                                      .dump();
+      auto capabilities = MergeCapabilities(current->capabilities_json, inventory);
+      const auto runtime = body.value("runtime_capabilities", json::object());
+      const auto protocol = runtime.value("training_executor", json(0));
+      if ((!protocol.is_number_unsigned() && !protocol.is_number_integer()) || protocol < 0 || protocol > 1)
+        throw std::invalid_argument("training executor protocol must be 0 or 1");
+      capabilities["runtime_capabilities"]["training_executor"] = protocol;
+      current->capabilities_json = capabilities.dump();
       context.store().UpsertRegisteredHost(*current);
     }
     return context.EncryptedResponse(
