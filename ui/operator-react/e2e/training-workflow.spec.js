@@ -203,9 +203,16 @@ test("active progress, recovery and complete results stay in the same workflow",
   await expect(page.getByRole("button", { name: "Retry file transfer", exact: true })).toBeVisible({ timeout: 10000 });
   await screenshot(page, testInfo, "workflow-recovery");
   await page.getByRole("button", { name: "Retry file transfer", exact: true }).click(); expect(state.recoveries.at(-1)).toEqual({ action: "retry_transfer" });
+  const inspector = page.getByRole("complementary", { name: "Selected action" });
+  await inspector.getByLabel("Maximum duration", { exact: true }).fill("15");
+  await page.getByLabel("Run budget for the next attempt", { exact: false }).fill("3");
+  expect(graph.nodes.find(node => node.id === "training").settings.max_minutes).toBe(60);
+  expect(job.training_config.max_runtime_seconds).toBe(3600);
+  await expect(page.getByLabel("Run name", { exact: true })).toBeDisabled();
   await page.getByRole("checkbox", { name: "Use this runtime for remaining actions", exact: true }).check();
+  await screenshot(page, testInfo, "workflow-recovery-adjusted");
   await page.getByRole("button", { name: "Start a new attempt", exact: true }).click();
-  expect(state.recoveries.at(-1)).toEqual({ action: "new_attempt", use_current_runtime: true, update_pending_runtime: true });
+  expect(state.recoveries.at(-1)).toEqual({ action: "new_attempt", use_current_runtime: true, update_pending_runtime: true, settings: { max_minutes: 15 }, gpu_budget_hours: 3 });
   job.status = "completed"; job.phase = "completed"; job.result.storage_publication.status = "verified"; run.status = "completed"; run.completed_stages = 6;
   run.budget = { limit_hours: 2, used_hours: .25, reserved_hours: 0, remaining_hours: 1.75 };
   run.stages.forEach((s) => { s.status = "completed"; delete s.error_message; });

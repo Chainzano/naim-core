@@ -1120,6 +1120,12 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       const auto key = action.substr(7, action.size() - 15);
       const auto recovery = body();
       auto requested = recovery.value("action", std::string{});
+      const auto changes = recovery.value("settings", Json::object());
+      if (!changes.is_object())
+        throw std::invalid_argument("Use named settings for the next attempt.");
+      const bool change_budget = recovery.contains("gpu_budget_hours");
+      if ((!changes.empty() || change_budget) && requested != "new_attempt")
+        throw std::invalid_argument("Settings and budget changes require a new attempt.");
       std::optional<std::string> recovery_image;
       if (recovery.value("use_current_runtime", false)) {
         if (requested != "new_attempt")
@@ -1135,6 +1141,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                              [&](const Json &v) { return v.at("key") == key; });
       if (it == raw["stages"].end())
         return BuildJson(404, {{"message", "Block not found."}});
+      if (it->value("manual_status", std::string{}) == "completed")
+        throw Conflict("Completed work cannot be restarted by recovery. Create a new draft.");
       if (!it->at("job_ids").empty()) {
         const auto job_id = it->at("job_ids").back().get<std::string>();
         const auto detail = Json::parse(GetJob(db_path, job_id).body).at("job");
@@ -1170,9 +1178,6 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                            {{"probe_assignment_id", probe_id},
                             {"message", "Waiting for worker confirmation."}});
         }
-        if (it->value("manual_status", std::string{}) == "completed")
-          throw Conflict("Completed work cannot be restarted by recovery. "
-                         "Create a new draft.");
         if (detail.at("status") == "completed")
           throw Conflict("Completed work cannot be restarted by recovery. "
                          "Create a new draft.");
@@ -1233,6 +1238,42 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         (*it)["error_message"] = "";
       } else
         throw Conflict("This block has no compute attempt to recover.");
+      if (!changes.empty() || change_budget) {
+        auto graph = raw.at("graph");
+        auto block = std::find_if(graph["nodes"].begin(), graph["nodes"].end(),
+                                  [&](const Json &v) { return v.at("id") == key; });
+        if (block == graph["nodes"].end())
+          throw std::invalid_argument("The recovery action is missing from the plan.");
+        const auto before = Settings(*block);
+        std::set<std::string> supported;
+        const auto definition = Definition(block->at("type"));
+        for (const auto &field : definition.at("fields"))
+          supported.insert(field.at("key").get<std::string>());
+        for (auto setting = changes.begin(); setting != changes.end(); ++setting)
+          if (!supported.contains(setting.key()))
+            throw std::invalid_argument("Choose settings from this action's parameter fields.");
+        (*block)["settings"] = block->value("settings", Json::object());
+        (*block)["settings"].update(changes);
+        const auto validation = ValidateTrainingWorkflow(graph);
+        if (!validation.at("ok").get<bool>())
+          return BuildJson(422, {{"message", validation.at("errors").front().at("message")},
+                                 {"validation", validation}});
+        const double old_budget = raw.at("budget").at("limit_hours");
+        if (change_budget && !recovery.at("gpu_budget_hours").is_number())
+          throw std::invalid_argument("Enter a numeric run GPU-hour budget.");
+        const double next_budget = recovery.value("gpu_budget_hours", old_budget);
+        const double spent = run.at("budget").value("used_hours", 0.0)
+                           + run.at("budget").value("reserved_hours", 0.0);
+        if (!std::isfinite(next_budget) || next_budget < old_budget || next_budget < spent)
+          throw std::invalid_argument("Use a run budget at least as large as its current limit and recorded GPU time.");
+        raw["recovery_revisions"].push_back({
+            {"block_id", key}, {"attempt", it->value("attempt", 0)},
+            {"settings_before", before}, {"settings_after", Settings(*block)},
+            {"budget_before", old_budget}, {"budget_after", next_budget},
+            {"updated_at", ControllerTimeSupport::UtcNowSqlTimestamp()}});
+        raw["graph"] = std::move(graph);
+        raw["budget"]["limit_hours"] = next_budget;
+      }
       raw["control"] = "running";
       raw["error_message"] = "";
       if (recovery_image)
