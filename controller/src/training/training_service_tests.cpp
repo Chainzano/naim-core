@@ -283,7 +283,10 @@ int training_service_tests() {
       });
   const json archive_progress{{"phase", "verifying-input-archive"},
                               {"bytes_done", 8589934592ULL}, {"bytes_total", 17179869184ULL}};
-  store.UpdateHostAssignmentProgress(training_assignment->id, archive_progress.dump());
+  store.UpdateHostAssignmentStatus(training_assignment->id, naim::HostAssignmentStatus::Claimed,
+                                  "worker accepted input verification");
+  Expect(store.UpdateHostAssignmentProgress(training_assignment->id, archive_progress.dump()),
+         "a claimed input check must accept progress");
   const auto preparing_job = service.HandleRequest(db_path.string(), artifacts_root.string(),
       GetRequest("/api/v1/training/jobs/" + job_id));
   Expect(preparing_job && Body(*preparing_job).at("job").at("assignment_progress") == archive_progress,
