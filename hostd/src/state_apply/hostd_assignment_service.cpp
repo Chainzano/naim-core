@@ -15,6 +15,7 @@
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 #include "state_apply/hostd_assignment_lock.h"
+#include "state_apply/hostd_training_storage.h"
 
 namespace naim::hostd {
 
@@ -377,6 +378,16 @@ void HostdAssignmentService::ApplyClaimedAssignment(
           assignment->id,
           std::nullopt,
           "info");
+      return;
+    }
+    if (assignment->assignment_type == "training-storage-list") {
+      const auto listing = ListTrainingStorage(
+          storage_root, nlohmann::json::parse(assignment->desired_state_json));
+      backend->UpdateHostAssignmentProgress(
+          assignment->id, {{"report", {{"listing", listing}}}});
+      backend->TransitionClaimedHostAssignment(
+          assignment->id, naim::HostAssignmentStatus::Applied,
+          "storage directory listed");
       return;
     }
     if (assignment->assignment_type == "model-training-inspect") {

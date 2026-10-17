@@ -1,0 +1,88 @@
+#include "training/training_service.h"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <filesystem>
+
+namespace naim::controller {
+
+std::optional<HttpResponse>
+TrainingService::HandleStorage(const std::string &db_path,
+                               const HttpRequest &request) const {
+  using Json = nlohmann::json;
+  const std::string prefix = "/api/v1/training/storage/browse";
+  if (request.path != prefix && !request.path.starts_with(prefix + "/"))
+    return std::nullopt;
+  try {
+    ControllerStore store(db_path);
+    if (request.path == prefix) {
+      if (request.method != "POST")
+        return BuildJson(405, {{"message", "Use POST to browse storage."}});
+      const auto body = request_support_.ParseJsonRequestBody(request);
+      const auto node = body.at("node_name").get<std::string>();
+      const auto hosts = store.LoadRegisteredHosts();
+      const auto host =
+          std::find_if(hosts.begin(), hosts.end(), [&](const auto &host) {
+            return host.node_name == node;
+          });
+      if (host == hosts.end() || host->registration_state != "registered" ||
+          (!host->storage_role_enabled && host->derived_role != "storage"))
+        throw std::invalid_argument("Choose a registered storage node.");
+      if (host->session_state != "connected")
+        return BuildJson(409, {{"message", "The storage node is offline."}});
+      const std::filesystem::path relative(
+          body.value("relative_path", std::string{}));
+      if (relative.is_absolute() || relative.string().size() > 4096)
+        throw std::invalid_argument("Choose a relative storage location.");
+      for (const auto &part : relative)
+        if (part == ".." || (part != "." && part.string().starts_with('.')))
+          throw std::invalid_argument(
+              "Choose a visible location inside storage.");
+      const auto cursor = body.value("cursor", std::string{});
+      if (cursor.size() > 1024)
+        throw std::invalid_argument("The directory cursor is too long.");
+      HostAssignment assignment;
+      assignment.node_name = node;
+      assignment.assignment_type = "training-storage-list";
+      assignment.plane_name =
+          "training-storage:" +
+          std::to_string(
+              std::chrono::steady_clock::now().time_since_epoch().count());
+      assignment.desired_generation = 1;
+      assignment.desired_state_json = Json{
+          {"relative_path", relative.generic_string()},
+          {"cursor", cursor}}.dump();
+      store.EnqueueHostAssignments({assignment}, "browse training storage");
+      const auto saved =
+          store.LoadHostAssignments(node, std::nullopt, assignment.plane_name);
+      return BuildJson(
+          202, {{"assignment_id", saved.back().id}, {"status", "pending"}});
+    }
+    if (request.method != "GET")
+      return BuildJson(405,
+                       {{"message", "Use GET to read a storage listing."}});
+    const auto id = request.path.substr(prefix.size() + 1);
+    if (id.empty() || id.size() > 10 ||
+        !std::all_of(id.begin(), id.end(),
+                     [](unsigned char ch) { return std::isdigit(ch); }))
+      throw std::invalid_argument("Choose a valid storage listing.");
+    const auto assignment = store.LoadHostAssignment(std::stoi(id));
+    if (!assignment || assignment->assignment_type != "training-storage-list")
+      return BuildJson(404, {{"message", "Storage listing not found."}});
+    const auto progress =
+        Json::parse(assignment->progress_json, nullptr, false);
+    const auto report = progress.is_object()
+                            ? progress.value("report", Json::object())
+                            : Json::object();
+    return BuildJson(200,
+                     {{"status", ToString(assignment->status)},
+                      {"node_name", assignment->node_name},
+                      {"message", assignment->status_message},
+                      {"listing", report.value("listing", Json(nullptr))}});
+  } catch (const std::exception &error) {
+    return BuildJson(422, {{"message", error.what()}});
+  }
+}
+
+} // namespace naim::controller

@@ -1,0 +1,55 @@
+#include "state_apply/hostd_training_storage.h"
+
+#include <chrono>
+#include <fstream>
+
+int hostd_training_storage_tests() {
+  namespace fs = std::filesystem;
+  using Json = nlohmann::json;
+  const auto check = [](bool passed, const char *message) {
+    if (!passed)
+      throw std::runtime_error(message);
+  };
+  const auto root =
+      fs::temp_directory_path() /
+      ("naim-storage-list-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::create_directories(root / "storage/data");
+  fs::create_directories(root / "outside");
+  try {
+    for (int index = 0; index < 205; ++index)
+      std::ofstream(root / "storage/data" /
+                    ("file-" + std::to_string(1000 + index) + ".jsonl"))
+          << "private content";
+    std::ofstream(root / "storage/data/.private") << "hidden";
+    fs::create_directory_symlink(root / "outside", root / "storage/escape");
+    const auto first = naim::hostd::ListTrainingStorage(
+        (root / "storage").string(), {{"relative_path", "data"}});
+    check(first.at("entries").size() == 200 && first.at("more").get<bool>(),
+          "storage paging limit was not applied");
+    const auto second = naim::hostd::ListTrainingStorage(
+        (root / "storage").string(),
+        {{"relative_path", "data"}, {"cursor", first.at("next_cursor")}});
+    check(second.at("entries").size() == 5 && !second.at("more").get<bool>(),
+          "storage cursor lost or repeated files");
+    check(first.dump().find("private content") == std::string::npos &&
+              first.dump().find(".private") == std::string::npos,
+          "storage listing exposed hidden files or file contents");
+    for (const auto &location : {"../outside", "escape", "/etc"}) {
+      bool rejected = false;
+      try {
+        naim::hostd::ListTrainingStorage((root / "storage").string(),
+                                         {{"relative_path", location}});
+      } catch (const std::exception &) {
+        rejected = true;
+      }
+      check(rejected, "storage traversal or symlink escape was accepted");
+    }
+  } catch (...) {
+    fs::remove_all(root);
+    throw;
+  }
+  fs::remove_all(root);
+  return 0;
+}

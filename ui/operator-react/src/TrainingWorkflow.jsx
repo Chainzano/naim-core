@@ -299,7 +299,9 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   function fieldControl(field) {
     const value = current.settings?.[field.key] ?? field.default; const id = `wf-${current.id}-${field.key}`; const props = { id, className: "text-input", value, disabled: busy || (readOnly && !canRecover), onChange: (event) => settings({ [field.key]: field.type === "number" ? (event.target.value === "" ? "" : Number(event.target.value)) : event.target.value }) };
     let control;
-    if (field.type === "schema") control = <React.Suspense fallback={<p role="status">Loading operation settings…</p>}><ExecutorParameters key={id} id={id} schema={field.schema} value={value} disabled={busy || (readOnly && !canRecover)} Help={FieldHelp} onChange={next => settings({ [field.key]: next })} /></React.Suspense>;
+    if (field.type === "schema") control = <React.Suspense fallback={<p role="status">Loading operation settings…</p>}><ExecutorParameters key={id} id={id} schema={field.schema} value={value} disabled={busy || (readOnly && !canRecover)} Help={FieldHelp} onChange={next => settings({ [field.key]: next })}
+      formContext={{ fetchJson, path, storageNode:current.settings.node_name }}
+      uiSchema={value?.source_type === "storage" && field.schema.properties?.source ? { source:{ "ui:widget":"TrainingStorageSource" } } : {}} /></React.Suspense>;
     else if (["string_list", "number_list", "source_weights", "named_limits"].includes(field.type)) control = <TrainingValues key={id} id={id} value={value} type={field.type} disabled={busy || (readOnly && !canRecover)} onChange={next => settings({ [field.key]: next })} retainedText={parameterDrafts.current.get(id)} onDraftChange={text => { if (text === null) parameterDrafts.current.delete(id); else parameterDrafts.current.set(id, text); }} onValidityChange={valid => { if (valid) invalidFields.current.delete(id); else invalidFields.current.set(id, current.id); }} />;
     else if (field.type === "gpus") {
       const obs = observations.find((o) => o.node_name === current.settings.node_name); const devices = obs?.gpu_telemetry?.devices || [];

@@ -115,7 +115,7 @@ async function fixture(page, role = "admin", extraBlocks = []) {
   return { drafts, errors, runs, executionJobs, recoveries };
 }
 async function screenshot(page, testInfo, name) {
-  if (!gallery) return; await mkdir(gallery, { recursive: true }); await page.screenshot({ path: join(gallery, `${testInfo.project.name}-${name}.png`), fullPage: !(await page.locator(".wf-dialog").count()) });
+  if (!gallery) return; await mkdir(gallery, { recursive: true }); await page.screenshot({ path: join(gallery, `${testInfo.project.name}-${name}.png`), fullPage: !(await page.locator("dialog[open]").count()) });
 }
 
 test("generated run connections have distinct paths after polling and reload", async ({ page }, testInfo) => {
@@ -655,6 +655,53 @@ test("administrator can configure a pinned native runtime", async ({ page }, tes
   await expect(section).toContainText("Runtime saved for new runs");
   expect(image).not.toBe(original);
   await screenshot(page, testInfo, "native-runtime-admin");
+  expect(state.errors).toEqual([]);
+});
+
+test("operator browses storage folders and selects an input without typing a path", async ({ page }, testInfo) => {
+  const state = await fixture(page, "training_operator");
+  await page.route("**/api/v1/training/resources", route => route.fulfill({ contentType:"application/json", body:JSON.stringify({ storage_nodes:[{node_name:"store01",connected:true}], artifacts:[] }) }));
+  const parameters = { type:"object", properties:{
+    storage:{type:"string",title:"Source storage node",description:"Keep input data on this node.",format:"naim:storage"},
+    dataset_source_type:{type:"string",title:"Source type",enum:["storage"],default:"storage"},
+    dataset_source:{type:"string",title:"Dataset source",description:"Select a file or directory on the source storage node."},
+  },required:["storage","dataset_source"],additionalProperties:false };
+  await page.route("**/api/v1/training/plans**", route => route.fulfill({contentType:"application/json",body:JSON.stringify({plans:[{id:"example.storage",label:"Stored dataset path",parameters}]})}));
+  let pending;
+  await page.route("**/api/v1/training/storage/browse**", route => {
+    if (route.request().method() === "POST") { pending=route.request().postDataJSON(); return route.fulfill({status:202,contentType:"application/json",body:JSON.stringify({assignment_id:42,status:"pending"})}); }
+    const nested=Boolean(pending.relative_path);
+    return route.fulfill({contentType:"application/json",body:JSON.stringify({status:"applied",node_name:"store01",listing:{
+      path:nested?"/storage/training":"/storage",relative_path:nested?"training":"",more:nested && !pending.cursor,next_cursor:"speech-data.parquet",
+      entries:nested?[pending.cursor?{name:"transcripts.jsonl",relative_path:"training/transcripts.jsonl",directory:false,size_bytes:128}:{name:"speech-data.parquet",relative_path:"training/speech-data.parquet",directory:false,size_bytes:1048576}]:[{name:"training",relative_path:"training",directory:true}],
+    }})});
+  });
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  const browse=page.getByRole("button",{name:"Browse source storage",exact:true});
+  await page.getByRole("combobox",{name:/^Source storage node/}).selectOption("store01");
+  await browse.click();
+  const dialog=page.getByRole("dialog",{name:"Choose a file or dataset folder",exact:true});
+  await expect(dialog.getByRole("button",{name:"Use this folder",exact:true})).toBeDisabled();
+  await dialog.getByRole("button",{name:"training",exact:true}).click();
+  await expect(dialog.getByRole("button",{name:"speech-data.parquet",exact:true})).toBeVisible();
+  expect(pending).toEqual({node_name:"store01",relative_path:"training",cursor:""});
+  expect(await dialog.evaluate(element=>element.scrollWidth<=element.clientWidth)).toBe(true);
+  const violations = await page.evaluate(async () => (await window.axe.run()).violations.filter(v => ["serious", "critical"].includes(v.impact)));
+  expect(violations).toEqual([]);
+  await screenshot(page,testInfo,"storage-browser");
+  await dialog.getByRole("button",{name:"Next page",exact:true}).click();
+  await expect(dialog.getByRole("button",{name:"transcripts.jsonl",exact:true})).toBeVisible();
+  await dialog.getByRole("button",{name:"Previous page",exact:true}).click();
+  await expect(dialog.getByRole("button",{name:"speech-data.parquet",exact:true})).toBeVisible();
+  await dialog.getByRole("button",{name:"Select speech-data.parquet",exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("textbox",{name:/^Dataset source/})).toHaveValue("/storage/training/speech-data.parquet");
+  await expect(browse).toBeFocused();
+  await browse.click();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(browse).toBeFocused();
   expect(state.errors).toEqual([]);
 });
 

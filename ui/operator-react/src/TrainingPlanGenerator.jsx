@@ -65,7 +65,9 @@ export default function TrainingPlanGenerator({ fetchJson, path, nodes, resource
           <div className="wf-field"><div className="wf-field-title"><label htmlFor="wf-plan-budget">Total GPU-hours</label><Help label="Total GPU-hours">The shared allowance for all attempts and checks. Two GPUs for one hour use two GPU-hours. The generated draft does not start computation.</Help></div><input className="text-input" id="wf-plan-budget" type="number" min="0.01" step="any" required disabled={busy} value={hours} onChange={event => { setHours(event.target.value); setBudgetEdited(true); }} /></div>
           <div className="wf-field"><div className="wf-field-title"><label htmlFor="wf-plan-storage">Output storage</label><Help label="Output storage">Keep the dataset versions, model packages and test reports on this registered storage node.</Help></div><select className="text-input" id="wf-plan-storage" required disabled={busy} value={storage} onChange={event => setStorage(event.target.value)}><option value="">Select storage</option>{resources.storage_nodes?.map(node => <option key={node.node_name} value={node.node_name}>{node.node_name}</option>)}</select></div>
         </div>
-        {schema && <ExecutorParameters id={`wf-plan-${selected}`} schema={schema} value={values} onChange={setValues} disabled={busy} Help={Help} />}
+        {schema && <ExecutorParameters id={`wf-plan-${selected}`} schema={schema} value={values} onChange={setValues} disabled={busy} Help={Help}
+          formContext={{ fetchJson, path, storageNode:values.storage }}
+          uiSchema={values.dataset_source_type === "storage" ? { dataset_source:{ "ui:widget":"TrainingStorageSource" } } : {}} />}
         <button className="primary-button" type="submit" disabled={busy || plan?.available === false}>{busy ? "Generating…" : "Create editable plan"}</button>
       </form>}
   </section>;

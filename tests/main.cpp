@@ -57,6 +57,8 @@ int skills_factory_service_tests();
 int telemetry_live_store_tests();
 int training_service_tests();
 int training_workflow_tests();
+int training_storage_tests();
+int hostd_training_storage_tests();
 int hostd_bootstrap_active_model_support_tests();
 int hostd_bootstrap_model_artifact_support_tests();
 int hostd_bootstrap_model_support_factory_tests();
@@ -180,6 +182,8 @@ int main(int argc, char** argv) {
         {"model_library_service_tests", model_library_service_tests},
         {"training_service_tests", training_service_tests},
         {"training_workflow_tests", training_workflow_tests},
+        {"training_storage_tests", training_storage_tests},
+        {"hostd_training_storage_tests", hostd_training_storage_tests},
         {"assignment_repository_tests", assignment_repository_tests},
         {"browsing_server_tests", browsing_server_tests},
         {"hostd_controller_transport_support_tests",
@@ -191,9 +195,12 @@ int main(int argc, char** argv) {
         {"plane_registry_service_tests", plane_registry_service_tests},
         {"hostd_disk_runtime_support_tests", hostd_disk_runtime_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
-        {"hostd_training_runtime_command_support_tests", hostd_training_runtime_command_support_tests},
-        {"hostd_bootstrap_model_support_factory_tests", hostd_bootstrap_model_support_factory_tests},
-        {"hostd_bootstrap_transfer_support_tests", hostd_bootstrap_transfer_support_tests},
+        {"hostd_training_runtime_command_support_tests",
+         hostd_training_runtime_command_support_tests},
+        {"hostd_bootstrap_model_support_factory_tests",
+         hostd_bootstrap_model_support_factory_tests},
+        {"hostd_bootstrap_transfer_support_tests",
+         hostd_bootstrap_transfer_support_tests},
         {"http_hostd_backend_tests", http_hostd_backend_tests},
         {"launcher_runtime_lock_tests", launcher_runtime_lock_tests},
         {"process_runner_tests", process_runner_tests},
@@ -272,6 +279,8 @@ int main(int argc, char** argv) {
     telemetry_live_store_tests();
     training_service_tests();
     training_workflow_tests();
+    training_storage_tests();
+    hostd_training_storage_tests();
     hostd_bootstrap_active_model_support_tests();
     hostd_bootstrap_model_artifact_support_tests();
     hostd_bootstrap_model_support_factory_tests();

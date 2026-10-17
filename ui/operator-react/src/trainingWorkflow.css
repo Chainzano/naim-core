@@ -86,6 +86,25 @@
 .wf-schema-additional { border-inline-start: 2px solid var(--panel-border); padding-inline-start: 16px; margin-block: 16px; }
 .wf-schema-additional > .wf-schema-action { margin-block-start: 12px; }
 
+.wf-storage-source { display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px; }
+.wf-storage-source > button { min-width:44px; }
+.wf-storage-dialog { box-sizing:border-box;width:min(800px,calc(100vw - 32px));max-height:calc(100dvh - 32px);padding:24px;color:var(--text);background:var(--panel-strong);border:1px solid var(--control-border);border-block-start:2px solid var(--blue);box-shadow:0 24px 80px #0008;overflow:auto; }
+.wf-storage-dialog::backdrop { background:#0009; }
+.wf-storage-dialog header,.wf-storage-dialog nav,.wf-storage-dialog footer { display:flex;align-items:center;justify-content:space-between;gap:16px; }
+.wf-storage-dialog header { align-items:flex-start;margin-block-end:20px; }
+.wf-storage-dialog h3,.wf-storage-dialog header p { margin:0 0 8px; }
+.wf-storage-dialog nav { justify-content:flex-start;padding-block:12px;border-block:1px solid var(--panel-border);overflow-wrap:anywhere; }
+.wf-storage-dialog button { min-height:44px; }
+.wf-storage-dialog nav button,.wf-storage-dialog header button,.wf-storage-entries .ghost-button { display:grid;place-items:center;min-width:44px;flex:none; }
+.wf-storage-dialog footer { flex-wrap:wrap;margin-block-start:20px; }
+.wf-storage-entries { padding:0;margin:0;list-style:none; }
+.wf-storage-entries li { display:grid;grid-template-columns:minmax(0,1fr) auto 44px;gap:12px;align-items:center;padding-block:8px;border-block-end:1px solid var(--panel-border); }
+.wf-storage-entry { display:flex;align-items:center;gap:12px;min-width:0;padding:8px 0;color:var(--text);background:transparent;border:0;text-align:start;cursor:pointer; }
+.wf-storage-entry svg { flex:none;color:var(--blue); }
+.wf-storage-entry span { overflow-wrap:anywhere; }
+.wf-storage-entry:hover { color:var(--blue); }
+@media(max-width:600px) { .wf-storage-dialog { padding:20px; }.wf-storage-entries li { grid-template-columns:minmax(0,1fr) 44px; }.wf-storage-entries li > .list-detail { display:none; } }
+
 /* Graph accents identify data and action types. State colours remain separate. */
 .wf-workspace {
   --wf-type-model: #c9a4ff;
