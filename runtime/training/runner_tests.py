@@ -166,6 +166,118 @@ def test_real_validation_loop_can_stop():
         assert any(row.get("phase") == "validating" and row.get("validation_batches") == 1 for row in rows)
 
 
+def test_validation_stop_retains_completed_work():
+    import torch
+    from safetensors.torch import load_file
+    from audio_ctc import train_reader
+    from progress import Progress
+    with tempfile.TemporaryDirectory(prefix="naim-validation-export-") as temp:
+        root = Path(temp)
+        progress = Progress({"job_id": "training", "output_root": str(root)})
+        trainer, model = synthetic_trainer(progress, root / "trainer", max_steps=5,
+                                         per_device_train_batch_size=1, eval_strategy="steps",
+                                         eval_steps=1, save_steps=1)
+        original = model.linear.weight.detach().clone()
+
+        def stop_in_validation():
+            if not model.training:
+                progress.stop_reason = "time_limit"
+                return True
+            return False
+
+        with patch.object(progress, "should_stop", side_effect=stop_in_validation):
+            detail = train_reader(trainer, {}, progress)
+        checkpoint = root / "trainer/checkpoint-1"
+        assert trainer.state.global_step == 1 and model.calls == 2
+        assert "optimizer step 1: time_limit" in detail
+        assert (checkpoint / "optimizer.pt").is_file()
+        assert (checkpoint / "scheduler.pt").is_file()
+        assert json.loads((checkpoint / "trainer_state.json").read_text())["global_step"] == 1
+        assert not torch.equal(model.linear.weight, original), "completed learning was lost"
+        assert torch.equal(model.linear.weight, load_file(checkpoint / "model.safetensors")["linear.weight"])
+        assert not trainer.is_in_train
+        rows = [json.loads(line) for line in (root / "metrics.jsonl").read_text().splitlines()]
+        assert not any("eval_wer" in row for row in rows), "partial validation became a complete score"
+
+
+def test_validation_stop_restores_selected_weights_after_saving_current_state():
+    import torch
+    from safetensors.torch import load_file
+    from audio_ctc import train_reader
+    from progress import Progress
+    with tempfile.TemporaryDirectory(prefix="naim-selected-export-") as temp:
+        root = Path(temp)
+        progress = Progress({"job_id": "training", "output_root": str(root)})
+        trainer, model = synthetic_trainer(progress, root / "trainer", max_steps=5,
+                                         per_device_train_batch_size=1, eval_strategy="steps",
+                                         eval_steps=1, save_steps=1, load_best_model_at_end=True,
+                                         metric_for_best_model="wer", greater_is_better=False)
+
+        def stop_in_second_validation():
+            if trainer.state.global_step == 2 and not model.training:
+                progress.stop_reason = "operator_stop"
+                return True
+            return False
+
+        with patch.object(progress, "should_stop", side_effect=stop_in_second_validation):
+            detail = train_reader(trainer, {}, progress)
+        first = load_file(root / "trainer/checkpoint-1/model.safetensors")["linear.weight"]
+        second = load_file(root / "trainer/checkpoint-2/model.safetensors")["linear.weight"]
+        assert not torch.equal(first, second), "the latest optimizer state was overwritten by selected weights"
+        assert torch.equal(model.linear.weight, first), "export did not restore the selected checkpoint"
+        assert trainer.state.best_model_checkpoint == str(root / "trainer/checkpoint-1")
+        assert (root / "trainer/checkpoint-2/optimizer.pt").is_file()
+        assert "optimizer step 2: operator_stop" in detail
+
+
+def test_final_validation_stop_keeps_trained_weights_without_partial_scores():
+    import torch
+    from audio_ctc import evaluate_reader
+    from progress import Progress
+    with tempfile.TemporaryDirectory(prefix="naim-final-validation-stop-") as temp:
+        root = Path(temp)
+        progress = Progress({"job_id": "training", "output_root": str(root)})
+        trainer, model = synthetic_trainer(progress, root / "trainer", max_steps=1,
+                                         per_device_train_batch_size=1, save_steps=1)
+        trainer.train()
+        selected = model.linear.weight.detach().clone()
+        checkpoint = root / "trainer/checkpoint-1"
+        optimizer = (checkpoint / "optimizer.pt").read_bytes()
+        progress.stop_reason = "gpu_budget"
+        with patch.object(progress, "should_stop", return_value=True):
+            measured, detail = evaluate_reader(trainer, progress, metric_key_prefix="eval_en")
+        assert measured == {} and "optimizer step 1: gpu_budget" in detail
+        assert torch.equal(model.linear.weight, selected)
+        assert (checkpoint / "optimizer.pt").read_bytes() == optimizer
+        rows = [json.loads(line) for line in (root / "metrics.jsonl").read_text().splitlines()]
+        assert not any("eval_en_wer" in row for row in rows)
+
+
+def test_validation_stop_does_not_hide_other_interruptions():
+    from audio_ctc import train_reader
+    from progress import Progress
+    with tempfile.TemporaryDirectory(prefix="naim-validation-interruption-") as temp:
+        root = Path(temp)
+        progress = Progress({"job_id": "training", "output_root": str(root)})
+        trainer, _ = synthetic_trainer(progress, root / "trainer")
+        progress.stop_reason = "time_limit"
+        with patch.object(trainer, "train", side_effect=InterruptedError("unrelated input error")):
+            try:
+                train_reader(trainer, {}, progress)
+            except InterruptedError as error:
+                assert str(error) == "unrelated input error"
+            else:
+                raise AssertionError("an unrelated interruption must propagate")
+        with patch.object(progress, "should_stop", return_value=True):
+            try:
+                train_reader(trainer, {}, progress)
+            except InterruptedError as error:
+                assert "before its first optimizer step" in str(error)
+            else:
+                raise AssertionError("a stop before training must not report completed learning")
+        assert not list((root / "trainer").glob("checkpoint-*"))
+
+
 def test_expired_training_saves_without_starting_validation():
     from progress import Progress
     with tempfile.TemporaryDirectory(prefix="naim-training-deadline-") as temp:
@@ -444,6 +556,10 @@ def test_speech_trainer_framework_keywords():
 def main() -> int:
     test_selection_baseline_contract()
     test_real_validation_loop_can_stop()
+    test_validation_stop_retains_completed_work()
+    test_validation_stop_restores_selected_weights_after_saving_current_state()
+    test_final_validation_stop_keeps_trained_weights_without_partial_scores()
+    test_validation_stop_does_not_hide_other_interruptions()
     test_expired_training_saves_without_starting_validation()
     test_speech_trainer_framework_keywords()
     test_download_progress_contract()

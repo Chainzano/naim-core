@@ -13,7 +13,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from progress import Progress, atomic_json, trainer_callback, frozen_parameter_hash
+from progress import Progress, ValidationStopped, atomic_json, trainer_callback, frozen_parameter_hash
 from speech_text import normalize
 
 
@@ -339,6 +339,37 @@ def initialize_selection(trainer, config, selection, constraints, progress):
         atomic_json(progress.root / "model-selection.json", selection)
 
 
+def train_reader(trainer, config, progress):
+    """Retain completed optimizer work when a stop interrupts validation."""
+    try:
+        trainer.train(resume_from_checkpoint=config.get("resume_from_checkpoint"))
+    except ValidationStopped as error:
+        if not progress.stop_reason or trainer.state.global_step == 0:
+            raise
+        # Save current weights and optimizer together before loading a selected model.
+        trainer._save_checkpoint(trainer.model, trial=None)
+        if trainer.state.best_model_checkpoint:
+            trainer._load_best_model()
+        trainer.is_in_train = False
+        progress.emit("events", phase="validation-stopped", step=trainer.state.global_step,
+                      message=str(error))
+        return str(error)
+    return ""
+
+
+def evaluate_reader(trainer, progress, **options):
+    """Keep a selected reader when final evaluation cannot finish in time."""
+    try:
+        return trainer.evaluate(**options), ""
+    except ValidationStopped as error:
+        if not progress.stop_reason or trainer.state.global_step == 0:
+            raise
+        # Training has finished and restored its selected weights already.
+        progress.emit("events", phase="validation-stopped", step=trainer.state.global_step,
+                      message=str(error))
+        return {}, str(error)
+
+
 def train(job, progress=None):
     from transformers import AutoFeatureExtractor, Trainer, set_seed
     from safetensors.torch import save_file
@@ -496,7 +527,7 @@ def train(job, progress=None):
     elif resume:
         constraints = selection.get("constraints", constraints)
     progress.emit("events", phase="training")
-    trainer.train(resume_from_checkpoint=resume)
+    stop_detail = train_reader(trainer, config, progress)
     if config.get("dataset_sources") and not deferred_selection and not trainer.state.best_model_checkpoint:
         # A failed constraint must never replace the original selected reader.
         from safetensors.torch import load_file
@@ -507,7 +538,12 @@ def train(job, progress=None):
         for language, dataset in evaluations.items():
             evaluation_references = [row["text"] for row in dataset.rows]
             evaluation_rows = dataset.rows
-            measured = trainer.evaluate(eval_dataset=dataset, metric_key_prefix=f"eval_{language}")
+            measured, detail = evaluate_reader(trainer, progress, eval_dataset=dataset,
+                                              metric_key_prefix=f"eval_{language}")
+            if detail:
+                evaluation = {}
+                stop_detail = detail
+                break
             if vocabulary.decoder == "word_embeddings":
                 words = [word for row in dataset.rows for word in row["text"].split()]
                 measured[f"eval_{language}_oov_rate"] = sum(word not in vocabulary.ids for word in words) / max(1, len(words))
@@ -562,7 +598,7 @@ def train(job, progress=None):
                     "dataset_sha256": hashlib.sha256(Path(job["dataset_source"]).read_bytes()).hexdigest()})
         progress.report("stopped" if progress.stop_reason else "completed", artifact_type="asr",
                         artifact_path=str(artifact), model_size_bytes=sum(p.stat().st_size for p in artifact.rglob("*") if p.is_file()),
-                        step=trainer.state.global_step, evaluation=evaluation,
+                        step=trainer.state.global_step, evaluation=evaluation, stop_detail=stop_detail,
                         requires_calibration=deferred_selection,
                         frozen_parameters_unchanged=True, frozen_parameter_sha256=frozen_after,
                         encoder_training_mode="lora" if job["method"] == "ctc_lora" else "frozen",
