@@ -8,6 +8,7 @@ from executors.core_manifest import build as files
 from executors.search_manifest import build as search
 from executors.speech_plan import build as speech
 from executors.acceptance_manifest import build as acceptance
+from executors.framework_manifests import huggingface, tabular, reinforcement
 
 
 def main():
@@ -15,13 +16,18 @@ def main():
     parser.add_argument('--image',required=True)
     parser.add_argument('--catalogue',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--pack', choices=['files', 'hf', 'tabular', 'reinforcement'], default='files')
     arguments = parser.parse_args()
     raw = arguments.catalogue.read_text()
     catalogue = json.loads(raw[raw.index('(')+1:raw.rindex(')CATALOG')])
     core = files(arguments.image)
     core['plans'].extend(speech(catalogue, trials) for trials in [1,2,3,4,8])
     arguments.output.mkdir(parents=True,exist_ok=True)
-    for manifest in [core,search(arguments.image),acceptance(arguments.image)]:
+    manifests = {'files': lambda:[core, search(arguments.image), acceptance(arguments.image)],
+                 'hf': lambda:huggingface(arguments.image),
+                 'tabular': lambda:[tabular(arguments.image)],
+                 'reinforcement': lambda:[reinforcement(arguments.image)]}[arguments.pack]()
+    for manifest in manifests:
         validate_manifest(manifest)
         target = arguments.output / (manifest['id']+'.json')
         target.write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n')

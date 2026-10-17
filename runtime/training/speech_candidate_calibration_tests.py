@@ -31,7 +31,7 @@ class CandidateCalibrationTests(unittest.TestCase):
             (source / 'audio_encoder').mkdir()
             (source / 'audio_encoder/model.safetensors').write_bytes(b'frozen')
             checkpoint = root / 'checkpoint.safetensors'; checkpoint.write_bytes(b'other')
-            job = {'base_model_path':str(source), 'output_root':str(root / 'first'),
+            job = {'job_id':'comparison', 'assignment_id':1, 'base_model_path':str(source), 'output_root':str(root / 'first'),
                    'training_config':{'training_image':'runtime@sha256:' + 'a'*64,
                        'calibration_checkpoints':[{'label':'step-100', 'step':100, 'job_id':'train', 'path':str(checkpoint)}]}}
             Path(job['output_root']).mkdir()
@@ -51,14 +51,15 @@ class CandidateCalibrationTests(unittest.TestCase):
             module = types.ModuleType('speech_calibration'); module.run_job = calibrate
             with patch.dict(sys.modules, {'speech_calibration':module}), patch('speech_checkpoint.restore', restore):
                 with self.assertRaisesRegex(RuntimeError, 'interrupted next'):
-                    run_job(job, Progress())
+                    run_job(job, RuntimeProgress(job))
                 second = {**job, 'output_root':str(root / 'second'), 'training_config':{
                     **job['training_config'], 'calibration_resume_root':job['output_root']}}
                 Path(second['output_root']).mkdir()
-                resumed = Progress()
+                resumed = RuntimeProgress(second)
                 run_job(second, resumed)
             self.assertEqual(len(calls), 3)  # First candidate was not recalibrated.
-            self.assertEqual(resumed.reported['checkpoint_comparison']['count'], 2)
+            completed = json.loads((Path(second['output_root']) / 'training-report.json').read_text())
+            self.assertEqual(completed['checkpoint_comparison']['count'], 2)
             key = identity(job)
             (root / 'first/candidates/0/calibrated/asr/reader.safetensors').write_bytes(b'tampered')
             with self.assertRaisesRegex(ValueError, 'changed|checksum'):

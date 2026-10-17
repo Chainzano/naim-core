@@ -1,6 +1,12 @@
 """Shared data requirements for executor ports and saved artifact descriptors."""
 
 
+def validate_descriptor_metadata(document, value):
+    for key in ["kind", "format", "columns", "splits", "family", "profile_only"]:
+        if document.get(key) != value.get(key):
+            raise ValueError("artifact descriptor differs from its checked manifest: " + key)
+
+
 def validate_port(value, port):
     if not isinstance(value, dict):
         raise ValueError("artifact descriptor must be an object: " + port["key"])

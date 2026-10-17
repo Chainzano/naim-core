@@ -22,6 +22,8 @@ def evaluate(model, reports, policy):
     limits = policy["limits"]
     if not limits:
         raise ValueError("declare at least one measured model acceptance limit")
+    if not any(limit["input"] in {"quality", "additional_quality"} for limit in limits):
+        raise ValueError("declare at least one measured quality acceptance limit")
     for limit in limits:
         report = reports[limit["input"]]
         actual = pointer(report, limit["metric"])
@@ -35,6 +37,8 @@ def evaluate(model, reports, policy):
         if not passed:
             reasons.append(f"{limit['input']} · {limit['metric']}: {actual} did not meet {limit['operator']} {target}.")
     for name, report in reports.items():
+        if report.get("acceptance_eligible") is False:
+            reasons.append("The " + name + " report is a resource profile, not a final acceptance check.")
         if report.get("passed") is False:
             reasons.append("The completed " + name + " check did not pass.")
     device = reports.get("device", {})

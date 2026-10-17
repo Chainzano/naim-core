@@ -104,6 +104,7 @@ def run(job, progress):
     atomic_json(request_file, {"schema_version": 1, "operation": operation["id"],
                               "parameters": parameters, "inputs": inputs,
                               "output_root": str(root), "job_id": job["job_id"],
+                              "resources": {"gpu_ids": config.get("gpu_ids", []), "image": manifest["image"]},
                               "assignment_id": job["assignment_id"]})
     environment = {**os.environ, "PYTHONPATH": str(Path(__file__).parent.resolve()) + os.pathsep + os.environ.get("PYTHONPATH", ""),
                    "NAIM_EXECUTOR_REQUEST": str(request_file),

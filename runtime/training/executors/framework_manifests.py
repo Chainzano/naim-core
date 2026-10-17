@@ -1,0 +1,79 @@
+"""Registered framework methods with explicit input and output contracts."""
+from executors.core_manifest import field, operation, port
+
+
+def common():
+    return {"profile_only": field("Resource profile only", "Mark this short run for resource measurement. Its checks cannot accept a model for automatic selection.", "boolean", default=False),
+            "seed": field("Random seed", "Repeat sampling and initial random state.", "integer", default=42, minimum=0),
+            "batch_size": field("Batch size", "Records processed in one model batch. Larger batches need more GPU memory.", "integer", default=4, minimum=1),
+            "max_steps": field("Optimizer step limit", "Stop at this many updates or at the action time limit, whichever comes first.", "integer", default=100, minimum=1),
+            "learning_rate": field("Learning rate", "Size of each parameter update. The search block can vary this value.", "number", default=.00005, exclusiveMinimum=0),
+            "checkpoint_steps": field("Checkpoint interval", "Save a framework checkpoint after this many updates.", "integer", default=50, minimum=1)}
+
+
+def pack(image, name, label, family, module, training, columns, model_format, gpu_memory, evaluation=None, dataset=True):
+    model = port("model", "model", "Model", "A verified base model or the trained model package.")
+    data = port("dataset", "dataset", "Dataset", "Map source columns before this action.",
+                formats=["naim-records-v1"], splits=["train", "validation", "test"],
+                **({"columns": columns} if columns else {}))
+    train_inputs = [model, data] if dataset else []
+    if family == "tabular": train_inputs = [data]
+    train = operation("train", "Train " + label, "Train on CUDA with explicit step and time limits. The final package includes its training settings.",
+                      train_inputs, [port("model", "model", "Trained model", "The complete model package.", formats=[model_format])], training,
+                      category="train", gpu=True, entrypoint=["python3", "-m", module])
+    check_parameters = {"split": field("Evaluation split", "Use development for selection or the final independent test for acceptance.", enum=["validation", "test"], default="test"),
+                        "batch_size": common()["batch_size"], "seed": common()["seed"], **(evaluation or {})}
+    check_model = {**model, "formats": [model_format]}
+    check_data = {**data, "splits": ["validation", "test"]}
+    check = operation("evaluate", "Check " + label, "Load the exact saved package on CUDA and evaluate the complete selected split or episode set.",
+                      [check_model, check_data] if dataset else [check_model],
+                      [port("report", "report", "Model checks", "Complete measured quality and model loading results.")], check_parameters,
+                      category="evaluate", gpu=True, entrypoint=["python3", "-m", module])
+    for op in [train, check]:
+        op["resources"].update(min_gpu_memory_mb=gpu_memory, min_host_memory_mb=4096, min_disk_mb=8192)
+    return {"schema_version": 1, "id": name, "version": "1", "label": label,
+            "description": "Framework methods for " + label + ". Registration does not establish that a model or method passed GPU acceptance.",
+            "image": image, "families": [family], "operations": [train, check]}
+
+
+def huggingface(image):
+    params = common()
+    params.update({"method": field("Training method", "Update all weights, add LoRA, use four-bit QLoRA, train from initial weights, or use preference pairs.",
+                                   enum=["pretrain", "sft_full", "sft_lora", "sft_qlora", "dpo_full"], default="sft_lora"),
+                   "precision": field("Compute precision", "BF16 reduces model memory. FP32 needs more memory.", enum=["bf16", "fp32"], default="bf16"),
+                   "input_format": field("Language records", "Use text records or structured role messages. Preference training uses prompt, chosen and rejected columns.", enum=["text", "messages"], default="text"),
+                   "max_tokens": field("Token limit per record", "Explicitly truncate each record at this limit for both training and final checks.", "integer", default=256, minimum=8),
+                   "lora_rank": field("LoRA rank", "Number of low-rank adapter channels. A larger rank needs more memory.", "integer", default=8, minimum=1, maximum=1024),
+                   "gradient_accumulation_steps": field("Gradient accumulation", "Number of batches combined for one optimizer update.", "integer", default=1, minimum=1)})
+    text = pack(image, "naim-text", "Causal language models", "text", "executors.hf_text", params, [], "transformers-causal-lm-v1", 2048)
+    embedding = pack(image, "naim-embeddings", "Sentence embeddings", "embeddings", "executors.embeddings", common(),
+                     ["sentence1", "sentence2", "score"], "sentence-transformers-v1", 2048)
+    vision = pack(image, "naim-vision", "Image classifiers", "vision", "executors.hf_vision",
+                  {**common(), "num_classes": field("Class count", "Number of distinct target labels, starting at zero.", "integer", default=3, minimum=2)},
+                  ["image", "label"], "transformers-image-classification-v1", 2048)
+    return [text, embedding, vision]
+
+
+def tabular(image):
+    params = common()
+    params.pop("batch_size")
+    params.update({"feature_columns": field("Feature columns", "Select numeric input columns. Do not include the target label.", "array", items={"type": "string", "minLength": 1}, minItems=1, uniqueItems=True),
+                   "label_column": field("Target column", "The numeric class or regression target.", default="label"),
+                   "label_offset": field("Label offset", "Subtract this value from class labels so the first class is zero.", "integer", default=0),
+                   "task": field("Task", "Choose class prediction or numeric regression.", enum=["classification", "regression"], default="classification"),
+                   "num_classes": field("Class count", "Number of distinct classes after the label offset.", "integer", default=2, minimum=2),
+                   "max_depth": field("Tree depth", "Maximum depth of each learned tree.", "integer", default=6, minimum=1, maximum=32)})
+    value = pack(image, "naim-tabular", "Numeric tables", "tabular", "executors.tabular", params, [], "xgboost-v1", 2048)
+    value["operations"][0]["parameters"]["required"] = ["feature_columns"]
+    return value
+
+
+def reinforcement(image):
+    params = common()
+    params["max_steps"]["description"] = "Maximum environment transitions. Use a multiple of the rollout length. Policy optimization occurs after each complete rollout."
+    params["max_steps"]["default"] = 4096
+    params.update({"environment": field("Gymnasium environment", "An environment installed in this runtime. The policy runs on CUDA; environment simulation can use the CPU.", default="CartPole-v1"),
+                   "rollout_steps": field("Rollout length", "Transitions collected before each policy update. The batch size must divide this length.", "integer", default=128, minimum=2),
+                   "log_steps": field("Progress interval", "Number of environment transitions between progress reports.", "integer", default=64, minimum=1)})
+    return pack(image, "naim-reinforcement", "PPO policies", "reinforcement_learning", "executors.reinforcement", params, [], "stable-baselines3-ppo-v1", 1024,
+                evaluation={"episodes": field("Independent test episodes", "Complete this many episodes with separate evaluation seeds.", "integer", default=10, minimum=1)}, dataset=False)

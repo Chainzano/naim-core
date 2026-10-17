@@ -81,9 +81,8 @@ def artifact_manifest(value):
     document = json.loads(path.read_text(encoding="utf-8"))
     if document.get("sha256") != value["sha256"] or not isinstance(document.get("files"), list):
         raise ValueError("artifact manifest identity does not match its resource")
-    for key in ["kind", "format", "columns", "splits"]:
-        if document.get(key) != value.get(key):
-            raise ValueError("artifact descriptor differs from its checked manifest: " + key)
+    from artifact_contract import validate_descriptor_metadata
+    validate_descriptor_metadata(document, value)
     return {**value, "files": document["files"]}
 
 

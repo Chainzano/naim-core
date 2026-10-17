@@ -18,6 +18,8 @@ class AcceptanceTests(unittest.TestCase):
         quality["evaluation"]["wer"] = .05
         self.assertEqual(evaluate(model, {"quality": quality, "device": device}, policy)["status"], "accepted")
         self.assertEqual(evaluate(model, {"quality": quality}, policy)["status"], "experimental")
+        profiled = {**quality, "acceptance_eligible": False}
+        self.assertEqual(evaluate(model, {"quality": profiled, "device": device}, policy)["status"], "experimental")
         quality["candidate_id"] = "model-b"
         with self.assertRaisesRegex(ValueError, "different model"):
             evaluate(model, {"quality": quality, "device": device}, policy)
