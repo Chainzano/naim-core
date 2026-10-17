@@ -1,13 +1,14 @@
 #include "app/controller_time_support.h"
 #include "auth/auth_support_service.h"
-#include "naim/state/sqlite_statement.h"
 #include "naim/security/crypto_utils.h"
-#include "training/training_service.h"
+#include "naim/state/sqlite_statement.h"
 #include "training/training_executor_contract.h"
+#include "training/training_model_acceptance.h"
+#include "training/training_service.h"
 #include "training/training_workflow_catalog.h"
 #include <algorithm>
-#include <chrono>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -772,10 +773,72 @@ Json TrainingWorkflowCatalog(const Json &executors) {
 #include "training_workflow_catalog.inc"
   );
   auto result = catalog;
+  for (auto &block : result["blocks"]) {
+    for (auto &port : block["inputs"])
+      if (port.at("type") == "dataset")
+        port["formats"] =
+            Json::array({"naim-speech-dataset-v1", "naim-text-dataset-v1"});
+    if (block.at("output") == "dataset") {
+      Json formats =
+          Json::array({"naim-speech-dataset-v1", "naim-text-dataset-v1"});
+      if (block.at("type") == "prepare")
+        formats = Json::array({"naim-speech-dataset-v1"});
+      else if (block.at("type") == "prepare_text")
+        formats = Json::array({"naim-text-dataset-v1"});
+      block["outputs"] = Json::array(
+          {{{"key", "output"}, {"type", "dataset"}, {"formats", formats}}});
+    }
+  }
   for (const auto &block : TrainingControlBlocks()) result["blocks"].push_back(block);
   for (const auto &block : TrainingExecutorBlocks(executors))
     result["blocks"].push_back(block);
   return result;
+}
+
+Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
+                              double budget_hours) {
+  Json actions = Json::array();
+  double gpu_hours = 0, wall_minutes = 0;
+  for (const auto &block : graph.at("nodes")) {
+    const auto type = block.at("type").get<std::string>();
+    const auto definition = Definition(type, executors);
+    const auto settings = Settings(block, executors);
+    const bool reuse = type == "cache" &&
+                       !settings.value("reuse_job_id", std::string{}).empty();
+    const auto minutes = reuse ? 0.0 : settings.value("max_minutes", 0.0);
+    const auto gpus = settings.value("gpu_ids", Json::array());
+    const double hours = minutes * (reuse ? 0 : gpus.size()) / 60;
+    Json resources = Json::object();
+    if (type.starts_with("runtime."))
+      resources = TrainingExecutorOperation(executors, type)
+                      .at("operation")
+                      .at("resources");
+    actions.push_back(
+        {{"block_id", block.at("id")},
+         {"label", block.value("label", definition.at("label"))},
+         {"node_name", settings.value("node_name", std::string{})},
+         {"gpu_ids", gpus},
+         {"duration_cap_minutes", minutes},
+         {"gpu_hour_cap", hours},
+         {"max_steps", settings.value("max_steps", Json())},
+         {"resource_minimums", resources},
+         {"measurement_status", "not_profiled"}});
+    gpu_hours += hours;
+    wall_minutes += minutes;
+  }
+  return {
+      {"schema_version", 1},
+      {"actions", actions},
+      {"gpu_hour_cap", gpu_hours},
+      {"serial_duration_cap_minutes", wall_minutes},
+      {"budget_hours", budget_hours},
+      {"budget_covers_all_caps", budget_hours >= gpu_hours},
+      {"measurement_status", "not_profiled"},
+      {"storage_estimate_complete", false},
+      {"explanation",
+       "These are configured upper limits, not measured training times. Model "
+       "and dataset download sizes, memory peaks and processing rates need "
+       "profiling. Steps can finish an action before its time limit."}};
 }
 
 Json TrainingWorkflowBudget(ControllerStore &store, const Json &run) {
@@ -970,6 +1033,7 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors) {
           const auto accepted = p.value("accepts", Json::array({p.at("type")}));
           const auto source_definition = Definition(nodes[from].at("type"), executors);
           Json output = source_definition.at("output");
+          Json descriptor = Json::object();
           if (source_definition.contains("outputs")) {
             const auto handle = e.value("sourceHandle", std::string("output"));
             const auto &ports = source_definition.at("outputs");
@@ -979,9 +1043,22 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors) {
               continue;
             }
             output = source_port->at("type");
+            descriptor = *source_port;
           }
           valid = port == "after" || p.at("type") == "artifact" || output == "artifact" ||
                   std::find(accepted.begin(), accepted.end(), output) != accepted.end();
+          if (valid && port != "after") {
+            const auto offered = descriptor.value("formats", Json::array());
+            const auto required = p.value("formats", Json::array());
+            if (!offered.empty() && !required.empty() &&
+                std::none_of(
+                    offered.begin(), offered.end(), [&](const Json &format) {
+                      return std::find(required.begin(), required.end(),
+                                       format) != required.end();
+                    }))
+              error(to, "The dataset or model format is incompatible. Add a "
+                        "conversion block.");
+          }
         }
       if (!valid)
         error(to, "The connection has an incompatible input type.");
@@ -1120,7 +1197,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
   if (suffix != "plans" && !suffix.starts_with("plans/") &&
       suffix != "artifacts" && suffix != "executors" &&
       !suffix.starts_with("executors/") && suffix != "blocks" &&
-      suffix != "resources" && suffix != "drafts" &&
+      suffix != "runtime" && suffix != "resources" && suffix != "drafts" &&
       !suffix.starts_with("drafts/") && suffix != "runs/compare" &&
       !(suffix.starts_with("runs/") &&
         (suffix.ends_with("/snapshot") || suffix.ends_with("/results") ||
@@ -1130,6 +1207,21 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
     ControllerStore store(db_path);
     WorkflowDb db(db_path);
     auto body = [&] { return request_support_.ParseJsonRequestBody(request); };
+    if (suffix == "runtime") {
+      if (request.method == "PUT") {
+        const auto profile = body();
+        const auto image = profile.at("image").get<std::string>();
+        ValidateTrainingRuntimeImage(image);
+        store.UpsertControllerSetting("training_workflow_image", image);
+      } else if (request.method != "GET") {
+        return BuildJson(
+            405, {{"message", "Use GET or PUT for the Training runtime."}});
+      }
+      return BuildJson(
+          200, {{"image", store.LoadControllerSetting("training_workflow_image")
+                              .value_or("")},
+                {"scope", "new_runs_and_explicit_recovery"}});
+    }
     if (suffix == "artifacts" && request.method == "GET")
       return BuildJson(200, {{"artifacts", TrainingArtifactResources(store)}});
     if (suffix == "executors" || suffix.starts_with("executors/")) {
@@ -1202,6 +1294,12 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         return BuildJson(404, {{"message", "Draft not found."}});
       if (action.empty() && request.method == "GET")
         return BuildJson(200, {{"draft", d}});
+      if (action == "estimate" && request.method == "GET")
+        return BuildJson(200,
+                         {{"revision", d.at("revision")},
+                          {"estimate", TrainingWorkflowEstimate(
+                                           d.at("graph"), executors,
+                                           d.value("gpu_budget_hours", 0.0))}});
       if (action.empty() && request.method == "PATCH") {
         auto v = body();
         if (!v.contains("revision") || v.at("revision") != d.at("revision"))
@@ -1910,15 +2008,9 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           if (settings.value("name", std::string{}).empty())
             throw std::invalid_argument(
                 "Enter a model name for Model Library.");
-          if (!checks.value("complete", false) ||
-              !checks.value("passed", false) ||
-              !checks.value("load_verified", false) ||
-              checks.value("candidate_id", std::string{}) !=
-                  result.value("sha256", std::string{}) ||
-              result.value("sha256", std::string{}).empty())
+          if (result.value("sha256", std::string{}).empty())
             throw std::invalid_argument(
-                "Connect complete passing acceptance and loading checks for "
-                "this exact model.");
+                "The model package needs a checked file identity.");
           if (result.value("storage_publication", Json::object())
                   .value("status", std::string{}) != "verified")
             throw std::invalid_argument(
@@ -1927,7 +2019,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           result["library_name"] = settings.at("name");
           result["library_run_id"] = raw.at("id");
           result["artifact_type"] = "model";
-          result["acceptance"] = checks;
+          result["acceptance"] =
+              TrainingModelAcceptance(result, Json::array({checks}));
         } else if (type == "dataset") {
           const auto source = store.LoadModelTrainingJob(settings.at("job_id"));
           if (!source || source->status != "completed")
@@ -2013,10 +2106,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                                          b.value("node_name", std::string{})}};
         } else if (type == "publish") {
           result = input.at("model");
-          if (result.value("requires_calibration", false))
-            throw std::invalid_argument("Calibrate this reader and check its quality limits before publication.");
-          if (result.contains("calibration") && !result.at("calibration").value("eligible", false))
-            throw std::invalid_argument("This calibrated reader did not pass its quality limits.");
+          Json checks = Json::array();
           if (result.value("storage_publication", Json::object())
                   .value("status", std::string{}) != "verified")
             throw std::invalid_argument(
@@ -2030,16 +2120,21 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             if (!input.contains(port)) continue;
             const auto &check = input.at(port);
             const bool complete = check.value("complete", check.value("evaluation", Json::object()).value("complete", false));
-            if (!complete || !check.value("passed", true) ||
-                check.value("evaluated_model_result_id", std::string{}).empty() ||
-                check.at("evaluated_model_result_id") != result.at("workflow_result_id"))
-              throw std::invalid_argument("Connect a complete passing check for this exact selected model.");
+            if (!complete ||
+                check.value("evaluated_model_result_id", std::string{})
+                    .empty() ||
+                check.at("evaluated_model_result_id") !=
+                    result.at("workflow_result_id"))
+              throw std::invalid_argument(
+                  "Connect a complete check for this exact selected model.");
             if (check.value("model_size_bytes", std::uint64_t{0}) > 0)
               result["model_size_bytes"] = check.at("model_size_bytes");
             if (!check.value("quantization", std::string{}).empty())
               result["quantization"] = check.at("quantization");
             result["publication_checks"][port] = check;
+            checks.push_back(check);
           }
+          result["acceptance"] = TrainingModelAcceptance(result, checks);
           result["library_name"] = settings.at("name");
           result["library_run_id"] = raw.at("id");
         } else {
@@ -2099,6 +2194,14 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             continue;
           auto job = MakeJob(store, raw, block, input, jid);
           auto &config = job["training_config"];
+          if (type == "calibrate" && !stage["job_ids"].empty()) {
+            const auto prior =
+                store.LoadModelTrainingJob(stage["job_ids"].back());
+            if (prior && prior->id != jid &&
+                prior->node_name == job.at("node_name").get<std::string>() &&
+                !Active(prior->status))
+              config["calibration_resume_root"] = prior->output_root;
+          }
           if (stage.contains("training_image"))
             config["training_image"] = stage.at("training_image");
           const auto count = config.value("gpu_ids", Json::array()).size();

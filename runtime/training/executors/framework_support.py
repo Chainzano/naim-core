@@ -1,0 +1,69 @@
+"""File, CUDA and progress support shared by framework executors."""
+import json
+from pathlib import Path
+import time
+
+from artifact_transfer import safe_relative, verify
+from executor_sdk import artifact, emit, stopped
+from progress import Progress
+
+
+def cuda(value):
+    import torch
+    if not value.get("resources", {}).get("gpu_ids") or not torch.cuda.is_available():
+        raise ValueError("model computation requires explicitly allocated CUDA devices")
+    torch.cuda.set_device(0)
+    torch.cuda.reset_peak_memory_stats()
+    return torch.device("cuda:0")
+
+
+def checked_input(value, key):
+    item = value["inputs"][key]
+    verify(item, FrameworkProgress(value))
+    return item
+
+
+def records(dataset, split):
+    path = Path(dataset["path"]) / safe_relative(split + ".jsonl")
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            if stopped():
+                raise InterruptedError("dataset read stopped")
+            if line.strip():
+                yield json.loads(line)
+
+
+def model_output(value, path, family, model_format, **metadata):
+    import torch
+    return artifact("model", path, format=model_format, family=family,
+                    runtime_image=value["resources"]["image"],
+                    profile_only=value["parameters"].get("profile_only", False),
+                    torch_peak_allocated_bytes=torch.cuda.max_memory_allocated(),
+                    memory_measurement="torch_allocator_only", **metadata)
+
+
+def evaluation(value, model, dataset, split, metrics, **metadata):
+    return {"kind": "report", "complete": True, "candidate_id": model["sha256"],
+            "acceptance_eligible": not model.get("profile_only", False),
+            "dataset_manifest_sha256": dataset.get("sha256"), "split": split,
+            "evaluation": metrics, **metadata}
+
+
+class FrameworkProgress(Progress):
+    """Keep library callbacks; the outer executor owns cost accounting."""
+    def __init__(self, value):
+        super().__init__({"job_id": value["job_id"], "assignment_id": value["assignment_id"],
+                          "output_root": value["output_root"], "training_config": {}})
+        self.reported = None
+        self.started = value.get("started_monotonic", self.started)
+
+    def should_stop(self):
+        if stopped():
+            self.stop_reason = "operator_stop"
+        return bool(self.stop_reason)
+
+    def emit(self, kind, **values):
+        emit(kind, **{"elapsed_seconds": round(time.monotonic() - self.started, 3), **values})
+
+    def report(self, status, **values):
+        self.reported = {"status": status, **values}

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from artifact_transfer import materialize
+from artifact_transfer import materialize, verify
 from dataset_preparation import write_prepared
 from executor_sdk import artifact, checksum
 from executors.core_manifest import build
@@ -24,6 +24,28 @@ class Rows(list):
 
 
 class UniversalDataTests(unittest.TestCase):
+    def test_unchanged_files_use_receipts_but_same_size_replacement_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); source = root / "source"; source.mkdir()
+            weights = source / "weights"; weights.write_bytes(b"original")
+            descriptor = artifact("model", source)
+            opened, original_open = [], Path.open
+            def traced(path, mode="r", *args, **kwargs):
+                if path.resolve() == weights.resolve() and mode == "rb": opened.append(path)
+                return original_open(path, mode, *args, **kwargs)
+            with patch.dict(os.environ, {"NAIM_TRAINING_VERIFICATION_ROOT": str(root / "receipts")}), patch.object(Path, "open", traced):
+                verify(descriptor)
+                self.assertEqual(len(opened), 1)
+                opened.clear()
+                verify(descriptor)
+                self.assertEqual(opened, [])
+                stamp = weights.stat()
+                weights.write_bytes(b"modified")
+                os.utime(weights, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+                with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                    verify(descriptor)
+                self.assertEqual(len(opened), 1)
+
     def params(self, **changes):
         return {"split_mode": "preserve", "field_mapping": {"text": "text"}, "deduplicate": True,
                 "seed": 42, "validation_fraction": .2, "test_fraction": .2, **changes}

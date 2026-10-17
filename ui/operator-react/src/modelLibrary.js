@@ -38,6 +38,16 @@ export function countModelsUsedByRunningPlanes(planes) {
   return modelKeys.size;
 }
 
+export function canAutomaticallySelectModel(item) {
+  if (item?.model_status === "experimental" ||
+      item?.automatic_selection_eligible === false)
+    return false;
+  if (item?.source_run_id)
+    return item?.acceptance?.status === "accepted" &&
+           item?.automatic_selection_eligible === true;
+  return true;
+}
+
 export function normalizeModelDownloadSourceUrls(value) {
   if (Array.isArray(value)) {
     return value.map((item) => String(item || "").trim()).filter(Boolean);

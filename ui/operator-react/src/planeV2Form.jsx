@@ -9,6 +9,7 @@ import {
 import {
   MODEL_LIBRARY_QUANTIZATION_FILTERS,
   normalizeModelLibraryItemQuantization,
+  canAutomaticallySelectModel,
 } from "./modelLibrary.js";
 import { KnowledgeBaseSelectorModal } from "./KnowledgeBaseSelectorModal.jsx";
 
@@ -423,7 +424,7 @@ function isOmniVoiceModelLibraryItem(item) {
 
 function findLtCypherModelItem(items) {
   const rows = Array.isArray(items) ? items : [];
-  return rows.find((item) => {
+  return rows.filter(canAutomaticallySelectModel).find((item) => {
     const text = normalizeSearchText([item?.name, item?.model_id, item?.path, ...modelLibraryPaths(item)].join(" "));
     return (
       text.includes("qwen") &&

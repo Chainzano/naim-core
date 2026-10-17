@@ -1,0 +1,97 @@
+"""Reuse the speech catalogue's field definitions in registered methods."""
+from executors.core_manifest import build as files, field, operation, port
+
+
+def parameters(catalogue, kind):
+    block = next(item for item in catalogue["blocks"] if item["type"] == kind)
+    properties = {}
+    for item in block["fields"]:
+        name, kind = item["key"], item["type"]
+        if kind in {"node", "gpus", "feature_cache"} or name in {"max_minutes", "method"}: continue
+        methods = item.get("when", {}).get("method", [])
+        if methods and not set(methods) & {"ctc_head", "ctc_lora"}: continue
+        if kind == "select":
+            value = field(item["label"], item["help"], oneOf=[{"const": choice[0], "title": choice[1]} for choice in item["options"]], default=item["default"])
+        elif kind in {"string_list", "number_list"}:
+            value = field(item["label"], item["help"], "array", items={"type": "string" if kind == "string_list" else "number"}, default=item["default"])
+        elif kind in {"source_weights", "named_limits"}:
+            value = field(item["label"], item["help"], "object", additionalProperties={"type": "number", "minimum": 0}, default=item["default"])
+        else:
+            value = field(item["label"], item["help"], "string" if kind == "split" else kind, default=item["default"])
+            for source, target in [("min", "minimum"), ("max", "maximum")]:
+                if source in item: value[target] = item[source]
+        properties[name] = value
+    return properties
+
+
+def build(image, catalogue):
+    dataset = port("dataset", "dataset", "Speech data", "A complete checked 16 kHz speech dataset.", formats=["naim-speech-dataset-v1"], splits=["train", "validation", "test"])
+    model = port("model", "model", "Audio model or reader", "A compatible Gemma audio model or a saved reader package.")
+    features = port("features", "cache", "Audio features", "A complete feature cache for this exact dataset and encoder.", formats=["gemma-audio-features-v1"], required=False)
+    props = parameters(catalogue, "train")
+    props["method"] = field("Training method", "Train the reader with a frozen encoder, or train audio LoRA parameters.", oneOf=[{"const": "ctc_head", "title": "Frozen encoder and reader"}, {"const": "ctc_lora", "title": "Audio encoder LoRA"}], default="ctc_head")
+    props["profile_only"] = field("Resource profile only", "A short resource check cannot accept the model for automatic use.", "boolean", default=False)
+    props["max_steps"] = field("Optimizer step limit", "Maximum updates. The action time limit can stop training earlier.", "integer", default=100, minimum=1)
+    props["checkpoint_selection"]["default"] = "post_calibration"
+    props["decoder"]["default"] = "word_embeddings"
+    train = operation("train", "Train Gemma audio reader", "Reuse the native CUDA reader trainer through the shared executor protocol.",
+        [model, dataset, features], [port("model", "model", "Reader", "The full reader package.", formats=["gemma-audio-reader-v1"]),
+                                   port("checkpoints", "checkpoint", "Reader snapshots", "Exact saved reader tensors for calibrated comparison.", formats=["speech-reader-snapshots-v1"])], props,
+        category="train", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
+    cache_props = parameters(catalogue, "cache"); cache_props["decoder"]["default"] = "word_embeddings"
+    cache = operation("features", "Extract Gemma audio features", "Compute reusable encoder features on CUDA before reader training.",
+        [model, dataset], [port("features", "cache", "Audio features", "Complete indexed feature shards.", formats=["gemma-audio-features-v1"])], cache_props,
+        category="prepare", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
+    calibration = operation("calibrate", "Compare calibrated readers", "Compare every saved snapshot on complete development data. Final test data does not select weights.",
+        [model, dataset, port("checkpoints", "checkpoint", "Reader snapshots", "Saved frozen-reader candidates.", formats=["speech-reader-snapshots-v1"], required=False),
+         port("baseline", "model", "Development reference", "A reference checked on the same development dataset.", required=False)],
+        [port("model", "model", "Calibrated reader", "The exact selected calibrated model.", formats=["gemma-audio-reader-v1"])], parameters(catalogue, "calibrate"),
+        category="calibrate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
+    check = operation("evaluate", "Check speech reader", "Load the reader on CUDA and evaluate every selected held-out recording.",
+        [{**model, "formats": ["gemma-audio-reader-v1"]}, dataset], [port("report", "report", "Speech checks", "Complete WER, CER, loading and timing measurements.")], parameters(catalogue, "evaluate"),
+        category="evaluate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
+    for item in [train, cache, calibration, check]: item["resources"].update(min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=32768)
+    check["metrics"] = [{"key": "wer", "label": "Word error rate · fraction", "direction": "minimize", "unit": ""}]
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "1", "label": "Gemma audio readers",
+                "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
+                "image": image, "families": ["stt"], "operations": [train, check, cache, calibration]}
+    from executors.framework_plans import build as plan
+    generated = plan(manifest, feature_stage="features")
+    speech_data = next(item for item in files(image)["operations"] if item["id"] == "speech_dataset")
+    generated["parameters"]["properties"]["speech_data"] = {**speech_data["parameters"], "title": "Speech data conversion", "description": speech_data["description"], "default": {}}
+    graph = generated["graph"]
+    graph["edges"] = [edge for edge in graph["edges"] if not (edge["target"] == "test" and edge["targetHandle"] == "features")]
+    graph["edges"].append({"source": "model-ready", "sourceHandle": "output", "target": "features", "targetHandle": "model"})
+    shared = sorted(set(cache_props) & set(props))
+    for block in graph["nodes"]:
+        if block["id"] == "features": block["settings"]["parameters"] = {"$input": "training", "pick": shared}
+    graph["nodes"].append({"id": "speech-data", "type": "runtime.naim-files.speech_dataset", "position": {"x": 0, "y": 0},
+                           "settings": {"node_name": {"$input": "storage"}, "max_minutes": 120, "parameters": {"$input": "speech_data"}}})
+    for edge in graph["edges"]:
+        if edge["source"] == "prepare" and edge["target"] == "data-ready": edge.update(source="speech-data", sourceHandle="dataset")
+    graph["edges"].append({"source": "prepare", "sourceHandle": "dataset", "target": "speech-data", "targetHandle": "dataset"})
+    generated["parameters"]["properties"]["calibration"] = {**calibration["parameters"], "title": "Calibration and retention limits", "description": calibration["description"], "default": {}}
+    generated["parameters"]["properties"]["calibration_minutes"] = field("Calibration time limit", "Allow enough time for all saved readers and the complete development dataset.", "number", minimum=.1, maximum=10080, default=60)
+    graph["nodes"].append({"id": "calibration", "type": "runtime.self.calibrate", "position": {"x": 0, "y": 0}, "settings": {
+        "node_name": {"$input": "node"}, "gpu_ids": {"$input": "gpus"}, "max_minutes": {"$input": "calibration_minutes"}, "parameters": {"$input": "calibration"}}})
+    for edge in graph["edges"]:
+        if edge["source"] == "train" and edge["sourceHandle"] == "model": edge["source"] = "calibration"
+    graph["edges"].extend([{"source": "train", "sourceHandle": "model", "target": "calibration", "targetHandle": "model"},
+                           {"source": "train", "sourceHandle": "checkpoints", "target": "calibration", "targetHandle": "checkpoints"},
+                           {"source": "data-ready", "sourceHandle": "output", "target": "calibration", "targetHandle": "dataset"}])
+    import copy
+    generated["id"] = "frozen_reader"
+    generated["label"] = "Gemma audio · frozen reader path"
+    generated["parameters"]["properties"]["training"]["properties"]["method"] = {**props["method"], "const": "ctc_head", "default": "ctc_head"}
+    next(block for block in generated["graph"]["nodes"] if block["id"] == "train")["settings"]["parameters"] = {
+        "$merge": [{"$input": "training"}, {"method": "ctc_head"}]}
+    lora = copy.deepcopy(generated)
+    lora["id"] = "audio_lora"; lora["label"] = "Gemma audio · encoder LoRA path"
+    lora["parameters"]["properties"]["training"]["properties"]["method"] = {**props["method"], "const": "ctc_lora", "default": "ctc_lora"}
+    next(block for block in lora["graph"]["nodes"] if block["id"] == "train")["settings"]["parameters"] = {
+        "$merge": [{"$input": "training"}, {"method": "ctc_lora"}]}
+    lora["graph"]["nodes"] = [block for block in lora["graph"]["nodes"] if block["id"] != "features"]
+    lora["graph"]["edges"] = [edge for edge in lora["graph"]["edges"] if edge["source"] != "features" and edge["target"] != "features"]
+    from executors.framework_plans import saved_dataset
+    manifest["plans"] = [generated, saved_dataset(generated, "naim-speech-dataset-v1"), lora, saved_dataset(lora, "naim-speech-dataset-v1")]
+    return manifest

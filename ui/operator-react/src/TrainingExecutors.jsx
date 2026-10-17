@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useState } from "react";
+import TrainingRuntime from "./TrainingRuntime.jsx";
 
 export default function TrainingExecutors({ fetchJson, path, canRegister, onRegistered }) {
   const [executors, setExecutors] = useState([]);
@@ -34,6 +35,7 @@ export default function TrainingExecutors({ fetchJson, path, canRegister, onRegi
     } catch (reason) { setError(reason.message); } finally { setBusy(false); }
   }
   return <section className="wf-executors" aria-labelledby={`${id}-heading`}>
+    <TrainingRuntime fetchJson={fetchJson} path={path} canRegister={canRegister} />
     <h4 id={`${id}-heading`}>Training executors</h4>
     <p className="list-detail">Executors provide preparation, training and evaluation methods. Each run retains the exact selected version.</p>
     <p role="status">{message}</p>

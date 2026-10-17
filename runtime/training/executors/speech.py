@@ -1,0 +1,138 @@
+"""Expose the tested Gemma audio reader through the shared executor protocol."""
+from collections import Counter
+import json
+from pathlib import Path
+import shutil
+
+from executor_sdk import artifact, checksum, request, result
+from executors.framework_support import FrameworkProgress, checked_input, cuda, evaluation, model_output
+from progress import atomic_json
+
+
+def native_job(value, data, model):
+    """Create small local record views; audio remains in the checked dataset."""
+    root = Path(value["output_root"]); views = root / "record-views"; views.mkdir(parents=True, exist_ok=True)
+    source_root = Path(data["path"])
+    groups, training_groups, subsets = set(), Counter(), set()
+    names = list(dict.fromkeys(["train", "validation", "test", *data.get("splits", {})]))
+    for split in names:
+        path = source_root / (split + ".jsonl")
+        if not path.exists(): continue
+        with path.open(encoding="utf-8") as reader, (views / (split + ".jsonl")).open("w", encoding="utf-8") as writer:
+            for line in reader:
+                if not line.strip(): continue
+                row = json.loads(line)
+                name = str(row.get("source") or "source")
+                groups.add(name); row["dataset_source_name"] = name
+                if split == "train": training_groups[name] += 1
+                if split == "validation": subsets.add(row.get("subset", "validation"))
+                writer.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+    config = dict(value["parameters"])
+    config.update({"dataset_root": str(source_root), "dataset_version": data["sha256"],
+                   "validation_source": str(views / "validation.jsonl"),
+                   "word_vocabulary_source": str(source_root / "words.json"),
+                   "gpu_ids": value["resources"]["gpu_ids"], "training_image": value["resources"]["image"],
+                   "dataset_sources": [{"name": name, "dataset_root": str(source_root), "sampling_weight": 1} for name in sorted(groups)],
+                   "sampling_sources": [{"name": name, "sampling_weight": 1} for name in sorted(training_groups)]})
+    if not config.get("selection_subsets"): config["selection_subsets"] = sorted(subsets)
+    if (Path(model["path"]) / "asr-config.json").is_file():
+        saved = json.loads((Path(model["path"]) / "asr-config.json").read_text())
+        for key in ["decoder", "reader_hidden_size", "reader_layers", "reader_attention_heads", "reader_intermediate_size", "reader_position_kernel", "audio_feature_layer"]:
+            if key in config and key in saved and config[key] != saved[key]:
+                raise ValueError(f"saved reader uses {key}={saved[key]}; use matching settings or a base encoder")
+        config["initial_reader_path"] = model["path"]
+        config["vocabulary_root"] = model["path"]
+        if (Path(model["path"]) / "words.json").exists():
+            config["word_vocabulary_source"] = str(Path(model["path"]) / "words.json")
+    for key, item in value["inputs"].items():
+        if key.startswith("features"):
+            checked_input(value, key)
+            meta = json.loads((Path(item["path"]) / "feature-cache.json").read_text())
+            if not meta.get("complete"): raise ValueError("audio feature cache is incomplete")
+            if item.get("dataset_id") != data["sha256"]: raise ValueError("audio cache belongs to different data")
+            config.setdefault("feature_cache_paths", []).append(item["path"])
+    split = config.get("split", "train")
+    if value["operation"] == "calibrate": split = "validation"
+    return {"job_id": value["job_id"], "assignment_id": value["assignment_id"],
+            "output_root": str(root / "native"), "base_model_path": model["path"],
+            "dataset_source": str(views / (split + ".jsonl")), "method": config.get("method", "ctc_head"),
+            "runner_profile": "hf-audio-ctc", "training_config": config}
+
+
+def main():
+    value = request(); cuda(value)
+    data = checked_input(value, "dataset"); source = checked_input(value, "model")
+    job = native_job(value, data, source)
+    Path(job["output_root"]).mkdir(parents=True)
+    progress = FrameworkProgress(value)
+    operation = value["operation"]
+    if operation == "train":
+        if job["method"] == "ctc_lora" and job["training_config"].get("feature_cache_paths"):
+            raise ValueError("audio encoder LoRA requires raw audio; remove the frozen feature cache connection")
+        from audio_ctc import train
+        train(job, progress)
+    elif operation == "features":
+        from speech_cache import build
+        build(job, progress)
+    elif operation == "calibrate":
+        from speech_candidate_calibration import run_job
+        candidates = checked_input(value, "checkpoints") if "checkpoints" in value["inputs"] else None
+        job["training_config"]["calibration_checkpoints"] = []
+        if candidates:
+            if candidates.get("source_model_id") != source["sha256"]:
+                raise ValueError("reader snapshots belong to different model weights")
+            for row in json.loads((Path(candidates["path"]) / "index.json").read_text()):
+                from artifact_transfer import safe_relative
+                path = Path(candidates["path"]) / safe_relative(row["path"])
+                if checksum(path) != row["sha256"]: raise ValueError("reader snapshot changed")
+                job["training_config"]["calibration_checkpoints"].append({"label": "step-" + str(row["step"]),
+                    "step": row["step"], "path": str(path), "expected_sha256": row["sha256"], "job_id": candidates["source_job_id"]})
+        if "baseline" in value["inputs"]:
+            baseline = value["inputs"]["baseline"]
+            if baseline.get("dataset_manifest_sha256") != data["sha256"]:
+                raise ValueError("calibration baseline uses different development data")
+            job["training_config"]["baseline_evaluation"] = baseline["original_evaluation"] if "original_evaluation" in baseline else baseline["evaluation"]
+        run_job(job, progress)
+    elif operation == "evaluate":
+        from benchmark_asr import run_job
+        # Development subset names must not filter a held-out test.
+        job["training_config"].pop("selection_subsets", None)
+        run_job(job, progress)
+    else:
+        raise ValueError("unsupported speech operation")
+    report = progress.reported
+    if not report or report["status"] != "completed": raise InterruptedError("speech operation did not complete")
+    root = Path(value["output_root"])
+    if operation == "features":
+        if not report.get("complete"): raise ValueError("speech features are incomplete")
+        result({"features": artifact("cache", job["output_root"], format="gemma-audio-features-v1", dataset_id=data["sha256"])})
+    elif operation == "evaluate":
+        import jiwer
+        measured = json.loads((Path(job["output_root"]) / "evaluation.json").read_text())
+        if not measured.get("complete"): raise ValueError("speech evaluation is incomplete")
+        rows = measured.pop("records")
+        measured["wer"] = jiwer.wer([row["reference"] for row in rows], [row["hypothesis"] for row in rows])
+        measured["rows"] = len(rows)
+        result({"report": evaluation(value, source, data, value["parameters"].get("split", "test"), measured, passed=True, load_verified=True)})
+    else:
+        metadata = {key: report[key] for key in ["calibration", "evaluation", "original_evaluation", "checkpoint_comparison", "quantization"] if key in report}
+        output = model_output(value, report["artifact_path"], "stt", "gemma-audio-reader-v1", complete=True,
+                              requires_calibration=report.get("requires_calibration", False),
+                              dataset_manifest_sha256=data["sha256"], split="validation", **metadata)
+        if operation == "train":
+            snapshots = root / "snapshots"; snapshots.mkdir()
+            entries = []
+            for row in report.get("reader_candidates", []):
+                target = snapshots / ("step-" + str(row["step"])) / "model.safetensors"
+                target.parent.mkdir()
+                if checksum(row["path"]) != row["sha256"]: raise ValueError("reader snapshot changed before export")
+                shutil.copyfile(row["path"], target)
+                entries.append({"step": row["step"], "path": target.relative_to(snapshots).as_posix(), "sha256": row["sha256"]})
+            atomic_json(snapshots / "index.json", entries)
+            result({"model": output, "checkpoints": artifact("checkpoint", snapshots, format="speech-reader-snapshots-v1", source_model_id=output["sha256"], source_job_id=value["job_id"])})
+        else:
+            result({"model": output})
+
+
+if __name__ == "__main__":
+    main()

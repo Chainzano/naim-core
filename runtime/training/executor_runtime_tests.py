@@ -25,6 +25,61 @@ def manifest(command):
 
 
 class ExecutorRuntimeTests(unittest.TestCase):
+    def test_identical_files_on_distinct_ports_keep_distinct_checked_manifests(self):
+        from executor_sdk import artifact_manifest
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            outputs = {}
+            for key in ["candidate", "reference"]:
+                target = root / key; target.mkdir()
+                (target / "weights").write_bytes(b"same-weights")
+                outputs[key] = artifact("model", target, format="test-model", label=key)
+            ports = [{"key": key, "type": "model"} for key in outputs]
+            checked = validate_result({"schema_version": 1, "outputs": outputs}, {"outputs": ports}, root, {})["outputs"]
+            self.assertEqual(checked["candidate"]["sha256"], checked["reference"]["sha256"])
+            self.assertNotEqual(checked["candidate"]["manifest_path"], checked["reference"]["manifest_path"])
+            for key in outputs:
+                self.assertEqual(Path(artifact_manifest(checked[key])["path"]), (root / key).resolve())
+
+    def test_console_progress_keeps_split_utf8_and_final_partial_line(self):
+        from executor_runtime import ConsoleProgress
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); console = root / "console"
+            console.write_bytes(b"")
+            progress = Progress({"job_id": "console", "output_root": str(root), "assignment_id": 1})
+            reader = ConsoleProgress(console, progress)
+            payload = "Loading 🙂 model\n".encode()
+            with console.open("ab") as stream:
+                stream.write(payload[:10]); stream.flush()
+                reader.poll()
+                stream.write(payload[10:] + b"Last line"); stream.flush()
+                reader.poll()
+            reader.poll(final=True)
+            messages = [json.loads(line)["message"] for line in (root / "logs.jsonl").read_text().splitlines()]
+            self.assertEqual(messages, ["Loading 🙂 model", "Last line"])
+
+    def test_format_columns_splits_and_manifest_metadata_are_enforced(self):
+        from executor_sdk import artifact_manifest
+        from artifact_contract import validate_port
+        port = {"key": "data", "type": "dataset", "formats": ["naim-records-v1"],
+                "columns": ["audio", "text"], "splits": ["train", "test"]}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "records").mkdir()
+            (root / "records/train.jsonl").write_text('{}\n')
+            descriptor = artifact("dataset", root / "records", format="naim-records-v1",
+                                  columns=["audio", "text"], splits={"train": 1, "test": 1})
+            operation = {"outputs": [port]}
+            checked = validate_result({"schema_version": 1, "outputs": {"data": descriptor}}, operation, root, {})["outputs"]["data"]
+            restored = artifact_manifest(checked)
+            self.assertEqual(restored["columns"], ["audio", "text"])
+            tampered = {**checked, "format": "unchecked"}
+            with self.assertRaisesRegex(ValueError, "descriptor differs"):
+                artifact_manifest(tampered)
+            for change in [{"format": "raw"}, {"columns": ["text"]}, {"splits": {"train": 1, "test": 0}}]:
+                with self.assertRaises(ValueError):
+                    validate_port({**checked, **change}, port)
+
     def test_schema_rejects_mutable_image_and_duplicate_operations(self):
         value = manifest([sys.executable, "prepare.py"])
         validate_manifest(value)

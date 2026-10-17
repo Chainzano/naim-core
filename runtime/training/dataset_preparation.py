@@ -33,7 +33,8 @@ def encode_record(value, assets, source_root, file_value=False):
         target = assets / name
         if not target.exists(): shutil.copyfile(original, target)
         return {"path": "assets/" + name}
-    if hasattr(value, "item"): return value.item()
+    if hasattr(value, "tolist"): return encode_record(value.tolist(), assets, source_root)
+    if hasattr(value, "item"): return encode_record(value.item(), assets, source_root)
     if hasattr(value, "isoformat"): return value.isoformat()
     return value
 

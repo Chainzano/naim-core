@@ -6,6 +6,7 @@
 namespace naim::controller {
 
 nlohmann::json ValidateTrainingExecutor(const nlohmann::json &manifest);
+void ValidateTrainingRuntimeImage(const nlohmann::json &image);
 nlohmann::json TrainingExecutors(ControllerStore &store);
 nlohmann::json TrainingControlBlocks();
 nlohmann::json TrainingPlans(const nlohmann::json &executors);

@@ -10,6 +10,12 @@
 namespace naim::controller {
 using Json = nlohmann::json;
 namespace {
+const Json &ExecutorSchema() {
+  static const auto schema = Json::parse(
+#include "training_executor_schema.inc"
+  );
+  return schema;
+}
 void LocalSchema(const Json &schema) {
   if (schema.is_object()) {
     for (auto it = schema.begin(); it != schema.end(); ++it) {
@@ -43,11 +49,12 @@ Json Validate(const Json &schema, const Json &value) {
 }
 } // namespace
 
+void ValidateTrainingRuntimeImage(const Json &image) {
+  Validate(ExecutorSchema().at("properties").at("image"), image);
+}
+
 Json ValidateTrainingExecutor(const Json &manifest) {
-  static const auto schema = Json::parse(
-#include "training_executor_schema.inc"
-  );
-  Validate(schema, manifest);
+  Validate(ExecutorSchema(), manifest);
   std::set<std::string> operations;
   for (const auto &operation : manifest.at("operations")) {
     if (!operations.insert(operation.at("id")).second)
@@ -148,15 +155,42 @@ void ArrangePlan(Json &graph) {
   }
 }
 
+Json ProjectFields(Json resolved, const Json &rule) {
+  if (rule.contains("pointer"))
+    resolved =
+        resolved.at(Json::json_pointer(rule.at("pointer").get<std::string>()));
+  if ((rule.contains("pick") || rule.contains("exclude")) &&
+      !resolved.is_object())
+    throw std::invalid_argument(
+        "Select named fields from an object parameter or resource.");
+  if (rule.contains("pick")) {
+    Json selected = Json::object();
+    for (const auto &field : rule.at("pick")) {
+      const auto key = field.get<std::string>();
+      if (resolved.contains(key))
+        selected[key] = resolved.at(key);
+    }
+    resolved = std::move(selected);
+  }
+  for (const auto &key : rule.value("exclude", Json::array()))
+    resolved.erase(key.get<std::string>());
+  return resolved;
+}
+
 Json BindPlan(Json value, const Json &parameters, const std::string &executor,
               const Json &resources, unsigned depth = 0) {
   if (depth > 64)
     throw std::invalid_argument("Plan nesting is too deep.");
-  if (value.is_object() && value.size() == 1 && value.contains("$input")) {
+  if (value.is_object() && value.contains("$input")) {
+    for (auto item = value.begin(); item != value.end(); ++item)
+      if (item.key() != "$input" && item.key() != "pointer" &&
+          item.key() != "pick" && item.key() != "exclude")
+        throw std::invalid_argument(
+            "An input binding has an unsupported field.");
     const auto key = value.at("$input").get<std::string>();
     if (!parameters.contains(key))
       throw std::invalid_argument("Complete the plan field: " + key);
-    return parameters.at(key);
+    return ProjectFields(parameters.at(key), value);
   }
   if (value.is_object() && value.size() == 1 && value.contains("$context"))
     return resources.at(
@@ -173,20 +207,7 @@ Json BindPlan(Json value, const Json &parameters, const std::string &executor,
       throw std::invalid_argument(
           "Select an available registered resource for " +
           reference.at("input").get<std::string>() + ".");
-    auto resolved = reference.contains("pointer")
-                        ? found->at(Json::json_pointer(
-                              reference.at("pointer").get<std::string>()))
-                        : *found;
-    if (reference.contains("pick")) {
-      Json selected = Json::object();
-      for (const auto &key : reference.at("pick"))
-        if (resolved.contains(key))
-          selected[key.get<std::string>()] = resolved.at(key);
-      resolved = std::move(selected);
-    }
-    for (const auto &key : reference.value("exclude", Json::array()))
-      resolved.erase(key.get<std::string>());
-    return resolved;
+    return ProjectFields(*found, reference);
   }
   if (value.is_object() && value.size() == 1 && value.contains("$merge")) {
     Json merged = Json::object();
@@ -480,6 +501,7 @@ Json TrainingArtifactResources(ControllerStore &store) {
                           stage.value("label", std::string{}) + " · " +
                           it.key()},
              {"kind", artifact.at("kind")},
+             {"format", artifact.value("format", std::string{})},
              {"sha256", artifact.at("sha256")},
              {"node_name", artifact.at("node_name")},
              {"size_bytes", artifact.value("size_bytes", std::uint64_t{0})},

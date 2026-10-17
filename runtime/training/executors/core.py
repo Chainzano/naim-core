@@ -136,7 +136,7 @@ def prepare(value, root):
     metadata["source_artifact_id"] = source["sha256"]
     metadata["source_splits"] = names
     atomic_json(root / "prepared/dataset.json", metadata)
-    result({"dataset": artifact("dataset", root / "prepared", splits=metadata["splits"],
+    result({"dataset": artifact("dataset", root / "prepared", format="naim-records-v1", splits=metadata["splits"],
                                  columns=list(metadata["field_mapping"]), provenance=metadata),
             "report": {"kind": "report", "valid": True, **metadata}})
 
@@ -153,6 +153,10 @@ def main():
         inspect(value)
     elif operation == "prepare":
         prepare(value, root)
+    elif operation == "speech_dataset":
+        from executors.speech_data import convert
+        import os
+        result({"dataset": convert({**value, "node_name": os.environ.get("NAIM_EXECUTOR_NODE", "")}, root)})
     else:
         raise ValueError("unsupported core file operation")
 

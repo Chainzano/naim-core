@@ -1,7 +1,8 @@
+#include "naim/security/crypto_utils.h"
+#include "training/training_executor_contract.h"
+#include "training/training_model_acceptance.h"
 #include "training/training_service.h"
 #include "training/training_workflow_catalog.h"
-#include "training/training_executor_contract.h"
-#include "naim/security/crypto_utils.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
@@ -26,6 +27,68 @@ HttpRequest Request(const std::string &method, const std::string &path,
 }
 } // namespace
 int training_workflow_tests() {
+  const auto estimate = naim::controller::TrainingWorkflowEstimate(
+      {{"nodes", json::array({{{"id", "train"},
+                               {"type", "train"},
+                               {"settings",
+                                {{"node_name", "compute"},
+                                 {"gpu_ids", json::array({"0", "3"})},
+                                 {"max_minutes", 30},
+                                 {"max_steps", 1000}}}}})},
+       {"edges", json::array()}},
+      json::array(), .5);
+  Check(estimate.at("gpu_hour_cap") == 1 &&
+            !estimate.at("budget_covers_all_caps").get<bool>() &&
+            estimate.at("actions")[0].at("max_steps") == 1000 &&
+            estimate.at("measurement_status") == "not_profiled",
+        "resource estimate confused a duration cap, GPU count or measured "
+        "performance");
+  const json package = {
+      {"sha256", "model-files"},
+      {"workflow_result_id", "result-one"},
+      {"goal", {{"passed", true}, {"actual", 21}, {"target", 20}}}};
+  const json measured_check = {{"complete", true},
+                               {"passed", true},
+                               {"candidate_id", "model-files"},
+                               {"load_verified", true}};
+  Check(naim::controller::TrainingModelAcceptance(package,
+                                                  json::array({measured_check}))
+                .at("status") == "accepted",
+        "complete passing model checks did not accept the package");
+  auto unchecked = package;
+  unchecked.erase("goal");
+  unchecked["calibration"] = {{"eligible", true}};
+  Check(naim::controller::TrainingModelAcceptance(unchecked,
+                                                  json::array({measured_check}))
+                .at("status") == "experimental",
+        "loading alone accepted a model without a measured quality limit");
+  auto missed = package;
+  missed["goal"] = {{"passed", false}, {"actual", 19}, {"target", 20}};
+  const auto experimental = naim::controller::TrainingModelAcceptance(
+      missed, json::array({measured_check}));
+  Check(experimental.at("status") == "experimental" &&
+            !experimental.at("automatic_selection_eligible").get<bool>() &&
+            !experimental.at("reasons").empty(),
+        "missed quality goal did not retain an experimental model");
+  auto failed_check = measured_check;
+  failed_check["passed"] = false;
+  Check(naim::controller::TrainingModelAcceptance(package,
+                                                  json::array({failed_check}))
+                .at("status") == "experimental",
+        "a measured acceptance failure was treated as an execution failure");
+  for (const auto &bad :
+       json::array({json{{"complete", false}, {"candidate_id", "model-files"}},
+                    json{{"complete", true},
+                         {"candidate_id", "other-files"},
+                         {"evaluated_model_result_id", "result-one"}}})) {
+    bool rejected = false;
+    try {
+      naim::controller::TrainingModelAcceptance(package, json::array({bad}));
+    } catch (const std::exception &) {
+      rejected = true;
+    }
+    Check(rejected, "incomplete or conflicting model evidence was accepted");
+  }
   auto root =
       std::filesystem::temp_directory_path() /
       ("naim-workflow-tests-" +
@@ -119,10 +182,34 @@ int training_workflow_tests() {
   try { naim::controller::GenerateTrainingPlan(json::array({resource_executor}), "files.data", {{"model", "missing"}}, plan_resources); }
   catch (const std::exception &) { missing_resource = true; }
   Check(missing_resource, "an unavailable model resource was accepted");
+  resource_plan["parameters"]["properties"]["training"] = {
+      {"type", "object"},
+      {"title", "Training"},
+      {"description", "Shared training settings."}};
+  resource_plan["graph"]["nodes"][0]["settings"]["parameters"] = {
+      {"$input", "training"},
+      {"pointer", "/shared"},
+      {"pick", json::array({"decoder", "batch_size", "missing"})},
+      {"exclude", json::array({"batch_size"})}};
+  const auto projected = naim::controller::GenerateTrainingPlan(
+      json::array({resource_executor}), "files.data",
+      {{"model", "base"},
+       {"training",
+        {{"shared",
+          {{"decoder", "word_embeddings"},
+           {"batch_size", 2},
+           {"learning_rate", .001}}}}}},
+      plan_resources);
+  Check(
+      projected.at("graph").at("nodes").at(0).at("settings").at("parameters") ==
+          json{{"decoder", "word_embeddings"}},
+      "shared input settings did not apply pointer, pick and exclude");
   if (const char *directory = std::getenv("NAIM_TEST_TRAINING_MANIFESTS_DIR")) {
     json installed = json::array();
-    for (const auto *name : {"naim-files.json", "naim-search.json"}) {
-      std::ifstream stream(std::filesystem::path(directory) / name);
+    for (const auto &entry : std::filesystem::directory_iterator(directory)) {
+      if (entry.path().extension() != ".json")
+        continue;
+      std::ifstream stream(entry.path());
       if (!stream) throw std::runtime_error("generated manifest fixture is missing");
       installed.push_back(naim::controller::ValidateTrainingExecutor(json::parse(stream)));
     }
@@ -147,6 +234,55 @@ int training_workflow_tests() {
       Check(calibration->at("settings").at("retention_limits").at("dev-clean") == .05, "saved calibration retention limits were lost");
       const auto validation = naim::controller::ValidateTrainingWorkflow(generated.at("graph"), installed);
       if (!validation.at("ok").get<bool>()) throw std::runtime_error("generated speech plan is invalid: " + validation.dump());
+    }
+    auto framework_resources = manifest_resources;
+    framework_resources["artifacts"] =
+        json::array({{{"id", "saved-records"},
+                      {"kind", "dataset"},
+                      {"format", "naim-records-v1"}},
+                     {{"id", "saved-speech"},
+                      {"kind", "dataset"},
+                      {"format", "naim-speech-dataset-v1"}}});
+    for (const auto &framework : installed) {
+      if (framework.at("id") == "naim-files")
+        continue;
+      for (const auto &plan : framework.value("plans", json::array())) {
+        json values = {{"storage", "store01"},
+                       {"node", "buildhost"},
+                       {"gpus", json::array({"0"})},
+                       {"training", json::object()},
+                       {"quality_metric", "evaluation.loss"},
+                       {"quality_target", .2}};
+        const auto &fields = plan.at("parameters").at("properties");
+        if (fields.at("quality_metric").contains("default"))
+          values["quality_metric"] = fields.at("quality_metric").at("default");
+        if (fields.contains("dataset_source"))
+          values.update({{"dataset_source_type", "huggingface"},
+                         {"dataset_source", "fixture/data"},
+                         {"preparation", json::object()}});
+        if (fields.contains("model_source"))
+          values["model_source"] = "fixture/model";
+        if (fields.contains("dataset_artifact"))
+          values["dataset_artifact"] = framework.at("id") == "naim-speech"
+                                           ? "saved-speech"
+                                           : "saved-records";
+        for (auto field = values.begin(); field != values.end();)
+          if (!fields.contains(field.key()))
+            field = values.erase(field);
+          else
+            ++field;
+        if (framework.at("id") == "naim-tabular")
+          values["training"]["feature_columns"] = json::array({"feature"});
+        const auto id = framework.at("id").get<std::string>() + "." +
+                        plan.at("id").get<std::string>();
+        const auto generated = naim::controller::GenerateTrainingPlan(
+            installed, id, values, framework_resources);
+        const auto validation = naim::controller::ValidateTrainingWorkflow(
+            generated.at("graph"), installed);
+        if (!validation.at("ok").get<bool>())
+          throw std::runtime_error("generated framework plan is invalid: " +
+                                   id + " " + validation.dump());
+      }
     }
   }
   store.DeleteControllerSetting("training.executors.v1");
@@ -879,5 +1015,17 @@ int training_workflow_tests() {
   Check(sample.front().payload.at("step") == 0 &&
             sample.back().payload.at("step") == 11999 && sample.size() <= 100,
         "full history sampling lost endpoints");
+  const std::string runtime_image =
+      "example.invalid/training@sha256:" + std::string(64, 'b');
+  Check(call(Request("PUT", "runtime",
+                     {{"image", "example.invalid/training:latest"}}))
+            .status_code == 422,
+        "mutable native runtime accepted");
+  Check(
+      call(Request("PUT", "runtime", {{"image", runtime_image}})).status_code ==
+              200 &&
+          json::parse(call(Request("GET", "runtime")).body).at("image") ==
+              runtime_image,
+      "native runtime could not be managed through its API");
   return 0;
 }

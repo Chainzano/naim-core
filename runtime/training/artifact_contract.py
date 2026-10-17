@@ -1,0 +1,25 @@
+"""Shared data requirements for executor ports and saved artifact descriptors."""
+
+
+def validate_descriptor_metadata(document, value):
+    for key in ["kind", "format", "columns", "splits", "family", "profile_only", "dataset_id", "source_model_id", "source_job_id", "dataset_manifest_sha256"]:
+        if document.get(key) != value.get(key):
+            raise ValueError("artifact descriptor differs from its checked manifest: " + key)
+
+
+def validate_port(value, port):
+    if not isinstance(value, dict):
+        raise ValueError("artifact descriptor must be an object: " + port["key"])
+    accepted = port.get("accepts", [port["type"]])
+    if port["type"] != "artifact" and value.get("kind") not in accepted:
+        raise ValueError("incompatible artifact kind: " + port["key"])
+    formats = port.get("formats", [])
+    if formats and value.get("format") not in formats:
+        raise ValueError("incompatible artifact format for " + port["key"] + "; expected " + ", ".join(formats))
+    columns = set(port.get("columns", []))
+    if columns - set(value.get("columns", [])):
+        raise ValueError("artifact is missing required columns: " + port["key"])
+    splits = port.get("splits", [])
+    if any(not value.get("splits", {}).get(split, 0) for split in splits):
+        raise ValueError("artifact is missing a nonempty required split: " + port["key"])
+    return value

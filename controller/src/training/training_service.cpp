@@ -1391,6 +1391,8 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
   if (!request.path.starts_with("/api/v1/training/"))
     return std::nullopt;
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
+  if (auto response = HandleStorage(db_path, request))
+    return response;
   if (auto response = HandleWorkflow(db_path, artifacts_root, request)) return response;
   if (auto response = HandleRuns(db_path, request))
     return response;

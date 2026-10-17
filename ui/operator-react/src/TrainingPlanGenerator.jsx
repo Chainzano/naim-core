@@ -8,7 +8,7 @@ function withResources(schema, nodes, resources, values) {
   let options = {
     "naim:node": nodes.map(node => ({ const: node.value || node.node_name, title: node.label || node.node_name || node.value })),
     "naim:storage": (resources.storage_nodes || []).map(node => ({ const: node.node_name, title: node.node_name })),
-    "naim:artifact": (resources.artifacts || []).map(item => ({ const: item.id, title: `${item.name} · ${item.node_name}` })),
+    "naim:artifact": (resources.artifacts || []).map(item => ({ const: item.id, title: `${item.name} · ${item.storage_node || item.node_name}` })),
   }[schema.format];
   const resource = schema["x-naim-resource"];
   if (resource) options = (resources[resource.collection] || []).filter(item => {
@@ -21,7 +21,7 @@ function withResources(schema, nodes, resources, values) {
       const expected = rule.pointer.slice(1).split("/").reduce((value,key) => value?.[key.replaceAll("~1","/").replaceAll("~0","~")], source);
       return expected !== undefined && item[key] === expected;
     });
-  }).map(item => ({ const:item.id, title:`${item.name || item.id}${item.node_name ? ` · ${item.node_name}` : item.artifact?.storage_node_name ? ` · ${item.artifact.storage_node_name}` : ""}${(item.dataset_version || item.artifact?.version) ? ` · ${item.dataset_version || item.artifact.version}` : ""}` }));
+  }).map(item => ({ const:item.id, title:`${item.name || item.id}${(item.storage_node || item.node_name || item.artifact?.storage_node_name) ? ` · ${item.storage_node || item.node_name || item.artifact.storage_node_name}` : ""}${(item.dataset_version || item.artifact?.version) ? ` · ${item.dataset_version || item.artifact.version}` : ""}` }));
   delete result["x-naim-resource"];
   if (options) { delete result.format; result.oneOf = options.length ? options : [{ const:"", title:"No registered resources" }]; }
   return result;
@@ -65,7 +65,9 @@ export default function TrainingPlanGenerator({ fetchJson, path, nodes, resource
           <div className="wf-field"><div className="wf-field-title"><label htmlFor="wf-plan-budget">Total GPU-hours</label><Help label="Total GPU-hours">The shared allowance for all attempts and checks. Two GPUs for one hour use two GPU-hours. The generated draft does not start computation.</Help></div><input className="text-input" id="wf-plan-budget" type="number" min="0.01" step="any" required disabled={busy} value={hours} onChange={event => { setHours(event.target.value); setBudgetEdited(true); }} /></div>
           <div className="wf-field"><div className="wf-field-title"><label htmlFor="wf-plan-storage">Output storage</label><Help label="Output storage">Keep the dataset versions, model packages and test reports on this registered storage node.</Help></div><select className="text-input" id="wf-plan-storage" required disabled={busy} value={storage} onChange={event => setStorage(event.target.value)}><option value="">Select storage</option>{resources.storage_nodes?.map(node => <option key={node.node_name} value={node.node_name}>{node.node_name}</option>)}</select></div>
         </div>
-        {schema && <ExecutorParameters id={`wf-plan-${selected}`} schema={schema} value={values} onChange={setValues} disabled={busy} Help={Help} />}
+        {schema && <ExecutorParameters id={`wf-plan-${selected}`} schema={schema} value={values} onChange={setValues} disabled={busy} Help={Help}
+          formContext={{ fetchJson, path, storageNode:values.storage }}
+          uiSchema={values.dataset_source_type === "storage" ? { dataset_source:{ "ui:widget":"TrainingStorageSource" } } : {}} />}
         <button className="primary-button" type="submit" disabled={busy || plan?.available === false}>{busy ? "Generating…" : "Create editable plan"}</button>
       </form>}
   </section>;

@@ -1,0 +1,60 @@
+"""Check actual optional library implementations without allocating a GPU."""
+import argparse
+import importlib
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pack", choices=["hf", "tabular", "reinforcement", "forecasting", "diffusion"], required=True)
+    pack = parser.parse_args().pack
+    import torch
+    if torch.cuda.is_available():
+        raise ValueError("framework import checks must not expose CUDA devices")
+    tests = []
+    if pack == "hf":
+        import PIL
+        import torchvision
+        from sentence_transformers import SentenceTransformerTrainer
+        from sentence_transformers.sentence_transformer.losses import CoSENTLoss
+        from transformers import AutoImageProcessor
+        from transformers.models.speecht5.processing_speecht5 import SpeechT5Processor
+        from transformers.models.speecht5.modeling_speecht5 import SpeechT5ForTextToSpeech, SpeechT5HifiGan
+        from transformers.models.wavlm.modeling_wavlm import WavLMForXVector
+        from transformers.models.vit.modeling_vit import ViTForImageClassification
+        from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLForConditionalGeneration
+        from trl import DPOTrainer, SFTTrainer
+        from trl.trainer.sft_trainer import DataCollatorForVisionLanguageModeling
+        tests = ["multimodal_data_tests"]
+    elif pack == "tabular":
+        import cupy
+        import xgboost
+        if not xgboost.build_info()["USE_CUDA"]:
+            raise ValueError("the XGBoost library does not contain CUDA support")
+    elif pack == "reinforcement":
+        import gymnasium
+        from stable_baselines3 import PPO
+    elif pack == "forecasting":
+        from chronos import Chronos2Pipeline
+        tests = ["forecasting_data_tests"]
+    else:
+        import hashlib
+        from diffusers import StableDiffusionPipeline, DDPMScheduler
+        from framework_sources import DIFFUSERS_FILES
+        for name, digest in DIFFUSERS_FILES.items():
+            path = Path("/opt/naim/frameworks/diffusers") / name
+            if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise ValueError("the installed training program changed")
+            subprocess.run([sys.executable, str(path), "--help"], check=True, stdout=subprocess.DEVNULL)
+        tests = ["multimodal_data_tests"]
+    suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(name)) for name in tests)
+    if not unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful():
+        raise SystemExit(1)
+    print("Framework import and data checks passed:", pack)
+
+
+if __name__ == "__main__":
+    main()
