@@ -1,6 +1,7 @@
 #include "training/training_progress_store.h"
 
 #include <algorithm>
+#include <chrono>
 #include <iomanip>
 #include <map>
 #include <mutex>
@@ -115,6 +116,10 @@ std::uint64_t TrainingProgressStore::Append(
   }
 
   nlohmann::json event = payload.is_object() ? payload : nlohmann::json{{"value", payload}};
+  if (!event.contains("ts")) {
+    event["ts"] = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+  }
   event["sequence"] = sequence;
   event["kind"] = kind;
 
