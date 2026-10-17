@@ -276,6 +276,19 @@ int training_service_tests() {
           }),
       "training job should enqueue model-training-run assignment");
 
+  const auto training_assignment = std::find_if(assignments.begin(), assignments.end(),
+      [&](const auto& assignment) {
+        return assignment.assignment_type == "model-training-run" &&
+               assignment.desired_state_json.find(job_id) != std::string::npos;
+      });
+  const json archive_progress{{"phase", "verifying-input-archive"},
+                              {"bytes_done", 8589934592ULL}, {"bytes_total", 17179869184ULL}};
+  store.UpdateHostAssignmentProgress(training_assignment->id, archive_progress.dump());
+  const auto preparing_job = service.HandleRequest(db_path.string(), artifacts_root.string(),
+      GetRequest("/api/v1/training/jobs/" + job_id));
+  Expect(preparing_job && Body(*preparing_job).at("job").at("assignment_progress") == archive_progress,
+         "job details must expose live archive progress before runtime metrics exist");
+
   {
     naim::controller::TrainingProgressStore progress_store(stored_job->progress_store_path);
     progress_store.Open();

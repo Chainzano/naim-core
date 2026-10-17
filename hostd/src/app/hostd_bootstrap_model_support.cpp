@@ -906,8 +906,23 @@ void HostdBootstrapModelSupport::AcquireStorageArtifact(
       !std::all_of(sha256.begin(), sha256.end(), [](unsigned char ch) { return std::isxdigit(ch); })) {
     throw std::runtime_error("remote training artifact requires another storage node and SHA-256");
   }
+  const auto verify_archive = [&] {
+    const auto total = fs::file_size(target_path);
+    auto last = std::chrono::steady_clock::now();
+    return naim::ComputeFileSha256Hex(target_path, [&](std::uintmax_t done) {
+      const auto now = std::chrono::steady_clock::now();
+      if (done != 0 && done != total && now - last < std::chrono::seconds(2)) return;
+      last = now;
+      PublishAssignmentProgress(
+          backend, assignment_id, "verifying-input-archive", "Checking input archive",
+          "Checking SHA-256 for " + fs::path(target_path).filename().string() +
+              " from storage node " + source_node + ".",
+          total ? static_cast<int>(100.0 * done / total) : 100,
+          "training-input", node_name, done, total);
+    });
+  };
   if (fs::is_regular_file(target_path) &&
-      NormalizeLowercase(naim::ComputeFileSha256Hex(target_path)) == NormalizeLowercase(sha256)) return;
+      NormalizeLowercase(verify_archive()) == NormalizeLowercase(sha256)) return;
   if (fs::exists(source_path)) {
     throw std::runtime_error("remote artifact source path also exists locally; refusing ambiguous source");
   }
@@ -918,7 +933,7 @@ void HostdBootstrapModelSupport::AcquireStorageArtifact(
   source.local_path = source_path;
   if (!TryAcquireControllerRelayedBootstrapModel(state, node_name, source, target_path,
                                                 false, backend, assignment_id) ||
-      NormalizeLowercase(naim::ComputeFileSha256Hex(target_path)) != NormalizeLowercase(sha256)) {
+      NormalizeLowercase(verify_archive()) != NormalizeLowercase(sha256)) {
     throw std::runtime_error("training artifact checksum mismatch");
   }
 }

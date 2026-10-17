@@ -241,7 +241,7 @@ void EmailService::Collect() {
   Statement users(
       db_.get(),
       "SELECT s.user_id,s.document,s.cursor FROM notification_email_settings s "
-      "JOIN users u ON u.id=s.user_id WHERE u.role IN('admin','user')");
+      "JOIN users u ON u.id=s.user_id WHERE u.role IN('admin','user','training_operator')");
   while (users.StepRow()) {
     const int owner = sqlite3_column_int(users.raw(), 0);
     const auto settings = Json::parse(Text(users.raw(), 1));
@@ -380,7 +380,7 @@ void EmailService::Bootstrap() {
   const auto profile = profiles.at("naim");
   Statement user(
       db_.get(),
-      "SELECT id FROM users WHERE username=?1 AND role IN('admin','user')");
+      "SELECT id FROM users WHERE username=?1 AND role IN('admin','user','training_operator')");
   user.BindText(1, profile.at("username").get<std::string>());
   if (!user.StepRow())
     return;
@@ -419,7 +419,7 @@ void EmailService::Pump(const Sender &send) {
     {
       Statement user(
           db_.get(),
-          "SELECT 1 FROM users WHERE id=?1 AND role IN('admin','user')");
+          "SELECT 1 FROM users WHERE id=?1 AND role IN('admin','user','training_operator')");
       user.BindInt(1, item.owner);
       allowed = user.StepRow();
     }

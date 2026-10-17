@@ -245,7 +245,9 @@ std::string ComputeSha256Hex(const std::string& value) {
   return ToHex(digest.data(), digest.size());
 }
 
-std::string ComputeFileSha256Hex(const std::string& path) {
+std::string ComputeFileSha256Hex(
+    const std::string& path,
+    const std::function<void(std::uintmax_t)>& progress) {
   EnsureCrypto();
   std::ifstream input(path, std::ios::binary);
   if (!input.is_open()) {
@@ -254,6 +256,8 @@ std::string ComputeFileSha256Hex(const std::string& path) {
   crypto_hash_sha256_state context;
   crypto_hash_sha256_init(&context);
   std::array<char, 1024 * 1024> buffer{};
+  std::uintmax_t bytes = 0;
+  if (progress) progress(bytes);
   while (input.good()) {
     input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
     const auto count = input.gcount();
@@ -262,7 +266,12 @@ std::string ComputeFileSha256Hex(const std::string& path) {
           &context,
           reinterpret_cast<const unsigned char*>(buffer.data()),
           static_cast<unsigned long long>(count));
+      bytes += static_cast<std::uintmax_t>(count);
+      if (progress) progress(bytes);
     }
+  }
+  if (!input.eof()) {
+    throw std::runtime_error("failed to read file for sha256: " + path);
   }
   std::array<unsigned char, crypto_hash_sha256_BYTES> digest{};
   crypto_hash_sha256_final(&context, digest.data());

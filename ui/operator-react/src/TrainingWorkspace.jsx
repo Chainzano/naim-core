@@ -45,9 +45,11 @@ export function RunProgress({ job, metrics, stage = false }) {
   const recordingPercent = Number.isFinite(latest?.cached_recordings) && latest?.total_recordings > 0 ?
     100 * latest.cached_recordings / latest.total_recordings : null;
   const completed = job.status === "completed";
-  const hasProgress = completed || recordingPercent !== null || Number.isFinite(latest?.progress_percent) || (Number.isFinite(elapsed) && limit > 0);
-  const percent = Math.min(100, Math.max(0, completed ? 100 : recordingPercent ?? Math.max(timePercent, stepPercent)));
-  const basis = completed ? (stage ? "Stage completed" : "Run completed") : recordingPercent !== null ? "of reported recordings" : timePercent >= stepPercent && limit > 0 ? "of the time limit" : "of planned steps";
+  const archive = activeStates.has(job.status) && job.assignment_progress?.phase === "verifying-input-archive" ? job.assignment_progress : null;
+  const archivePercent = archive?.bytes_total > 0 ? 100 * archive.bytes_done / archive.bytes_total : null;
+  const hasProgress = completed || archivePercent !== null || recordingPercent !== null || Number.isFinite(latest?.progress_percent) || (Number.isFinite(elapsed) && limit > 0);
+  const percent = Math.min(100, Math.max(0, completed ? 100 : archivePercent ?? recordingPercent ?? Math.max(timePercent, stepPercent)));
+  const basis = completed ? (stage ? "Stage completed" : "Run completed") : archivePercent !== null ? "of input archive checked" : recordingPercent !== null ? "of reported recordings" : timePercent >= stepPercent && limit > 0 ? "of the time limit" : "of planned steps";
   const duration = (seconds) => {
     if (!Number.isFinite(seconds)) return "—";
     const value = Math.max(0, Math.floor(seconds));
@@ -69,6 +71,7 @@ export function RunProgress({ job, metrics, stage = false }) {
 
 export function RunActivity({ job, metrics, events, logs }) {
   const latest = activeStates.has(job.status) ? events.at(-1) : null;
+  const preparation = activeStates.has(job.status) && job.assignment_progress?.phase === "verifying-input-archive" ? job.assignment_progress : null;
   const measured = Object.assign({}, ...metrics);
   const timeline = [...logs.map((item) => ({ ...item, stream: "log" })),
     ...events.map((item) => ({ ...item, stream: "event" })),
@@ -76,8 +79,9 @@ export function RunActivity({ job, metrics, events, logs }) {
     .sort((a, b) => (a.sequence || 0) - (b.sequence || 0)).slice(-2000);
   return <section className="training-live-activity" aria-label="Run activity">
     <h4>Current activity</h4>
-    <p className="list-detail">{latest?.phase || job.phase}{latest?.file ? ` · ${latest.file}` : ""}</p>
+    <p className="list-detail">{preparation ? `${preparation.title} · ${preparation.detail}` : <>{latest?.phase || job.phase}{latest?.file ? ` · ${latest.file}` : ""}</>}</p>
     <dl className="training-run-stats">
+      {preparation && Number.isFinite(preparation.bytes_done) && <div><dt>Archive verification</dt><dd>{(preparation.bytes_done / 1024 ** 3).toFixed(2)} / {(preparation.bytes_total / 1024 ** 3).toFixed(2)} GiB</dd></div>}
       {[["Prepared recordings", "prepared_recordings"], ["Cached recordings", "cached_recordings"],
         ["Cached audio hours", "cached_audio_hours"], ["Processed rows", "processed_rows"]]
         .filter(([, key]) => Number.isFinite(measured[key])).map(([label, key]) =>

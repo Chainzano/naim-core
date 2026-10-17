@@ -1809,6 +1809,8 @@ HttpResponse TrainingService::GetJob(
   }
   if (latest_run.has_value()) {
     const auto progress = json::parse(latest_run->progress_json, nullptr, false);
+    if (ActiveTrainingStatus(job->status) && progress.is_object())
+      payload["assignment_progress"] = progress;
     if (progress.is_object() && progress.contains("report"))
       payload["result"] = progress.at("report");
   }

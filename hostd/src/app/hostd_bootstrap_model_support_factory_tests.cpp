@@ -345,6 +345,29 @@ int hostd_bootstrap_model_support_factory_tests() {
     output << "gguf";
   }
 
+  {
+    auto support = factory.Create();
+    RelayHostdBackend backend("unused");
+    support.AcquireStorageArtifact("storage-a", "/storage/models/remote.gguf",
+        source_model_path.string(), naim::ComputeSha256Hex("gguf"), "node-a", &backend, 76);
+    Expect(backend.progress_updates.size() == 2,
+           "cached input must report archive verification start and completion");
+    Expect(backend.progress_updates.front().at("bytes_done") == 0 &&
+               backend.progress_updates.back().at("bytes_done") == 4 &&
+               backend.progress_updates.back().at("bytes_total") == 4 &&
+               backend.progress_updates.back().at("phase") == "verifying-input-archive",
+           "cached archive progress must report checked bytes");
+    // A same-size changed archive must not pass on the strength of its progress.
+    bool rejected = false;
+    try {
+      support.AcquireStorageArtifact("storage-a", source_model_path.string(),
+          source_model_path.string(), naim::ComputeSha256Hex("bad!"), "node-a", &backend, 76);
+    } catch (const std::runtime_error&) {
+      rejected = true;
+    }
+    Expect(rejected, "an incorrect archive digest must not be accepted from cache");
+  }
+
 #if !defined(_WIN32)
   {
     const int listener = socket(AF_INET, SOCK_STREAM, 0);
