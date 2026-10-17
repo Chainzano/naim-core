@@ -91,5 +91,6 @@ def build(image, catalogue):
         "$merge": [{"$input": "training"}, {"method": "ctc_lora"}]}
     lora["graph"]["nodes"] = [block for block in lora["graph"]["nodes"] if block["id"] != "features"]
     lora["graph"]["edges"] = [edge for edge in lora["graph"]["edges"] if edge["source"] != "features" and edge["target"] != "features"]
-    manifest["plans"] = [generated, lora]
+    from executors.framework_plans import saved_dataset
+    manifest["plans"] = [generated, saved_dataset(generated, "naim-speech-dataset-v1"), lora, saved_dataset(lora, "naim-speech-dataset-v1")]
     return manifest

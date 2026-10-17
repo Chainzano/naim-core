@@ -576,8 +576,12 @@ test("operators generate an editable plan with registered storage resources", as
     search_space:{ type:"object", title:"Search ranges", description:"The bounded parameter suggestions.", default:{ learning_rate:{ low:0.000001, high:0.00005, log:true } }, additionalProperties:{ type:"object", title:"Range", properties:{
       low:{ type:"number", title:"Minimum", description:"The smallest allowed value." }, high:{ type:"number", title:"Maximum", description:"The largest allowed value." },
       log:{ type:"boolean", title:"Logarithmic", description:"Sample orders of magnitude.", default:false } } } },
-    dataset:{ type:"string", title:"Input dataset", description:"Select checked data from a registered storage node.", format:"naim:artifact" } } };
-  await page.route("**/api/v1/training/resources", route => route.fulfill({ contentType:"application/json", body:JSON.stringify({ storage_nodes:[{ node_name:"store01", connected:true }], artifacts:[{ id:"saved:data:dataset", name:"Speech data · checked version", node_name:"store01" }] }) }));
+    dataset:{ type:"string", title:"Input dataset", description:"Select checked data from a registered storage node.", "x-naim-resource": { collection:"artifacts", match:{ kind:"dataset", format:"naim-records-v1" } } } } };
+  await page.route("**/api/v1/training/resources", route => route.fulfill({ contentType:"application/json", body:JSON.stringify({ storage_nodes:[{ node_name:"store01", connected:true }], artifacts:[
+    { id:"saved:data:dataset", name:"Speech data · checked version", node_name:"buildhost", storage_node:"store01", kind:"dataset", format:"naim-records-v1" },
+    { id:"wrong:model", name:"Wrong model", kind:"model", format:"naim-records-v1" },
+    { id:"wrong:format", name:"Wrong format", kind:"dataset", format:"unprepared" },
+  ] }) }));
   let submitted;
   await page.route("**/api/v1/training/plans**", route => {
     if (route.request().method() === "GET") return route.fulfill({ contentType:"application/json", body:JSON.stringify({ plans:[{ id:"example.prepare", label:"Prepare data", parameters:{ type:"object", properties:{}, additionalProperties:false } }, { id:"example.speech", label:"Speech recognition", description:"Train and check a speech model.", parameters:schema }] }) });
@@ -590,6 +594,7 @@ test("operators generate an editable plan with registered storage resources", as
   await page.getByLabel("Experiment name", { exact:true }).fill("My checked speech model");
   await page.getByLabel("Output storage", { exact:true }).selectOption("store01");
   await page.getByRole("combobox", { name:/^Input dataset/ }).selectOption({ label:"Speech data · checked version · store01" });
+  await expect(page.getByRole("combobox", { name:/^Input dataset/ })).not.toContainText("Wrong");
   const minimum = page.getByRole("spinbutton", { name:"Minimum", exact:true });
   await expect(minimum).toHaveValue("0.000001");
   await expect(page.getByRole("checkbox", { name:"Logarithmic", exact:true })).toBeChecked();

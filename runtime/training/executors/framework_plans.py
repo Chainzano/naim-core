@@ -4,6 +4,30 @@ import copy
 from executors.core_manifest import build as files, field
 
 
+def saved_dataset(plan, dataset_format="naim-records-v1"):
+    """Replace source preparation with a registered immutable dataset input."""
+    plan = copy.deepcopy(plan)
+    plan["id"] += "_saved_data"
+    plan["label"] += " · saved dataset"
+    plan["description"] = "Select a saved dataset version, prepare verified local inputs, train on CUDA, complete final checks and save the model with its acceptance state."
+    fields = plan["parameters"]["properties"]
+    removed = {"dataset_source_type", "dataset_source", "dataset_revision", "preparation", "speech_data"}
+    for name in removed: fields.pop(name, None)
+    fields["dataset_artifact"] = field("Saved dataset", "Choose a verified dataset version by name and storage node. NAIM transfers and checks that exact version before computation.",
+        **{"x-naim-resource": {"collection": "artifacts", "match": {"kind": "dataset", "format": dataset_format}}})
+    plan["parameters"]["required"] = [name for name in plan["parameters"]["required"] if name not in removed] + ["dataset_artifact"]
+    graph = plan["graph"]
+    removed_nodes = {"data-source", "prepare", "speech-data"}
+    graph["nodes"] = [node for node in graph["nodes"] if node["id"] not in removed_nodes]
+    graph["nodes"].append({"id": "saved-data", "type": "artifact", "position": {"x": 0, "y": 0}, "settings": {"artifact_id": {"$input": "dataset_artifact"}}})
+    graph["edges"] = [edge for edge in graph["edges"] if edge["source"] not in removed_nodes and edge["target"] not in removed_nodes]
+    graph["edges"].append({"source": "saved-data", "sourceHandle": "output", "target": "data-ready", "targetHandle": "artifact"})
+    if not any(node.get("settings", {}).get("node_name") == {"$input": "storage"} for node in graph["nodes"]):
+        fields.pop("storage", None)
+        plan["parameters"]["required"] = [name for name in plan["parameters"]["required"] if name != "storage"]
+    return plan
+
+
 def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_models=None):
     training = manifest["operations"][0]["parameters"]
     binding = lambda key: {"$input": key}

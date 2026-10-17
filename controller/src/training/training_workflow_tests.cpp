@@ -234,6 +234,14 @@ int training_workflow_tests() {
       const auto validation = naim::controller::ValidateTrainingWorkflow(generated.at("graph"), installed);
       if (!validation.at("ok").get<bool>()) throw std::runtime_error("generated speech plan is invalid: " + validation.dump());
     }
+    auto framework_resources = manifest_resources;
+    framework_resources["artifacts"] =
+        json::array({{{"id", "saved-records"},
+                      {"kind", "dataset"},
+                      {"format", "naim-records-v1"}},
+                     {{"id", "saved-speech"},
+                      {"kind", "dataset"},
+                      {"format", "naim-speech-dataset-v1"}}});
     for (const auto &framework : installed) {
       if (framework.at("id") == "naim-files")
         continue;
@@ -251,12 +259,21 @@ int training_workflow_tests() {
                          {"preparation", json::object()}});
         if (fields.contains("model_source"))
           values["model_source"] = "fixture/model";
+        if (fields.contains("dataset_artifact"))
+          values["dataset_artifact"] = framework.at("id") == "naim-speech"
+                                           ? "saved-speech"
+                                           : "saved-records";
+        for (auto field = values.begin(); field != values.end();)
+          if (!fields.contains(field.key()))
+            field = values.erase(field);
+          else
+            ++field;
         if (framework.at("id") == "naim-tabular")
           values["training"]["feature_columns"] = json::array({"feature"});
         const auto id = framework.at("id").get<std::string>() + "." +
                         plan.at("id").get<std::string>();
         const auto generated = naim::controller::GenerateTrainingPlan(
-            installed, id, values, manifest_resources);
+            installed, id, values, framework_resources);
         const auto validation = naim::controller::ValidateTrainingWorkflow(
             generated.at("graph"), installed);
         if (!validation.at("ok").get<bool>())

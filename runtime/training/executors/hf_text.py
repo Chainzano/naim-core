@@ -39,17 +39,18 @@ def dataset(package, split, params, tokenizer, preference=False):
     return data.map(tokenize, remove_columns=data.column_names)
 
 
-def model(path, method, params):
+def model(path, method, params, auto_class=None):
     import torch
     from transformers import AutoConfig, AutoModelForCausalLM, BitsAndBytesConfig
+    auto_class = auto_class or AutoModelForCausalLM
     dtype = torch.bfloat16 if params["precision"] == "bf16" else torch.float32
     if method == "pretrain":
-        loaded = AutoModelForCausalLM.from_config(AutoConfig.from_pretrained(path, local_files_only=True, trust_remote_code=False))
+        loaded = auto_class.from_config(AutoConfig.from_pretrained(path, local_files_only=True, trust_remote_code=False))
         return loaded.to(device="cuda:0", dtype=dtype)
     kwargs = {"local_files_only": True, "trust_remote_code": False, "dtype": dtype, "device_map": {"": 0}}
     if method == "sft_qlora":
         kwargs["quantization_config"] = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4", bnb_4bit_compute_dtype=dtype)
-    loaded = AutoModelForCausalLM.from_pretrained(path, **kwargs)
+    loaded = auto_class.from_pretrained(path, **kwargs)
     if method in {"sft_lora", "sft_qlora"}:
         from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
         if method == "sft_qlora": loaded = prepare_model_for_kbit_training(loaded)

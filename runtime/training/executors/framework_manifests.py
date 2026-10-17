@@ -36,8 +36,9 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
     manifest = {"schema_version": 1, "id": name, "version": "1", "label": label,
             "description": "Framework methods for " + label + ". Registration does not establish that a model or method passed GPU acceptance.",
             "image": image, "families": [family], "operations": [train, check]}
-    from executors.framework_plans import build
-    manifest["plans"] = [build(manifest, dataset=dataset, base_model=family not in {"tabular", "reinforcement_learning"})]
+    from executors.framework_plans import build, saved_dataset
+    plan = build(manifest, dataset=dataset, base_model=family not in {"tabular", "reinforcement_learning"})
+    manifest["plans"] = [plan, saved_dataset(plan)] if dataset else [plan]
     return manifest
 
 
@@ -68,13 +69,22 @@ def huggingface(image):
         [port("features", "cache", "Speaker features", "Versioned reusable conditioning vectors.", formats=["speaker-xvectors-v1"])],
         category="prepare", gpu=True, entrypoint=["python3", "-m", "executors.hf_tts"])
     tts["operations"].append(feature_op)
-    from executors.framework_plans import build
-    tts["plans"] = [build(tts, feature_stage="speaker_features", extra_models=[
+    from executors.framework_plans import build, saved_dataset
+    tts_plan = build(tts, feature_stage="speaker_features", extra_models=[
         {"id": "speaker", "label": "Speaker encoder repository", "description": "A supported audio X-vector model. The default model produces 512-value speaker vectors.",
          "repository": "microsoft/wavlm-base-plus-sv", "targets": [("features", "model")]},
         {"id": "vocoder", "label": "Vocoder repository", "description": "A compatible SpeechT5 HiFi-GAN vocoder. Its files become part of the trained model package.",
-         "repository": "microsoft/speecht5_hifigan", "targets": [("train", "vocoder")]}])]
-    return [text, embedding, vision, tts]
+         "repository": "microsoft/speecht5_hifigan", "targets": [("train", "vocoder")]}])
+    tts["plans"] = [tts_plan, saved_dataset(tts_plan)]
+    visual_params = {**common(), **{key: params[key] for key in ["precision", "lora_rank", "gradient_accumulation_steps"]},
+        "method": field("Training method", "Update all visual-language weights, or use LoRA or four-bit QLoRA. The saved package contains full merged weights.", enum=["sft_full", "sft_lora", "sft_qlora"], default="sft_lora"),
+        "question_tokens": field("Question token limit", "Truncate question text before the image and text sequence is assembled. Image tokens remain complete.", "integer", minimum=1, default=256),
+        "answer_tokens": field("Answer token limit", "Use this text limit for both training and held-out answer likelihood checks.", "integer", minimum=1, default=128),
+        "min_image_pixels": field("Minimum image area", "Minimum area used by a compatible visual processor, in pixels. Larger images need more GPU memory.", "integer", minimum=784, default=3136),
+        "max_image_pixels": field("Maximum image area", "Maximum area used by a compatible visual processor, in pixels. This limits the image token count.", "integer", minimum=784, default=262144)}
+    multimodal = pack(image, "naim-multimodal", "Visual question answering", "multimodal", "executors.hf_multimodal", visual_params,
+                      ["image", "question", "answer"], "transformers-image-text-v1", 8192)
+    return [text, embedding, vision, tts, multimodal]
 
 
 def tabular(image):

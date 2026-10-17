@@ -8,7 +8,7 @@ function withResources(schema, nodes, resources, values) {
   let options = {
     "naim:node": nodes.map(node => ({ const: node.value || node.node_name, title: node.label || node.node_name || node.value })),
     "naim:storage": (resources.storage_nodes || []).map(node => ({ const: node.node_name, title: node.node_name })),
-    "naim:artifact": (resources.artifacts || []).map(item => ({ const: item.id, title: `${item.name} · ${item.node_name}` })),
+    "naim:artifact": (resources.artifacts || []).map(item => ({ const: item.id, title: `${item.name} · ${item.storage_node || item.node_name}` })),
   }[schema.format];
   const resource = schema["x-naim-resource"];
   if (resource) options = (resources[resource.collection] || []).filter(item => {
@@ -21,7 +21,7 @@ function withResources(schema, nodes, resources, values) {
       const expected = rule.pointer.slice(1).split("/").reduce((value,key) => value?.[key.replaceAll("~1","/").replaceAll("~0","~")], source);
       return expected !== undefined && item[key] === expected;
     });
-  }).map(item => ({ const:item.id, title:`${item.name || item.id}${item.node_name ? ` · ${item.node_name}` : item.artifact?.storage_node_name ? ` · ${item.artifact.storage_node_name}` : ""}${(item.dataset_version || item.artifact?.version) ? ` · ${item.dataset_version || item.artifact.version}` : ""}` }));
+  }).map(item => ({ const:item.id, title:`${item.name || item.id}${(item.storage_node || item.node_name || item.artifact?.storage_node_name) ? ` · ${item.storage_node || item.node_name || item.artifact.storage_node_name}` : ""}${(item.dataset_version || item.artifact?.version) ? ` · ${item.dataset_version || item.artifact.version}` : ""}` }));
   delete result["x-naim-resource"];
   if (options) { delete result.format; result.oneOf = options.length ? options : [{ const:"", title:"No registered resources" }]; }
   return result;

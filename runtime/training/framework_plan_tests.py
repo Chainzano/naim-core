@@ -29,7 +29,7 @@ class FrameworkPlanTests(unittest.TestCase):
                         self.assertIn(edge["source"], nodes)
                         self.assertIn(edge["target"], nodes)
                     if manifest["id"] == "naim-speech":
-                        method = "ctc_lora" if plan["id"] == "audio_lora" else "ctc_head"
+                        method = "ctc_lora" if plan["id"].startswith("audio_lora") else "ctc_head"
                         self.assertEqual(nodes["train"]["settings"]["parameters"]["$merge"][-1]["method"], method)
                         self.assertEqual("features" in nodes, method == "ctc_head")
 

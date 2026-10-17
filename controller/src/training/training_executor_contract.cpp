@@ -165,9 +165,11 @@ Json ProjectFields(Json resolved, const Json &rule) {
         "Select named fields from an object parameter or resource.");
   if (rule.contains("pick")) {
     Json selected = Json::object();
-    for (const auto &key : rule.at("pick"))
+    for (const auto &field : rule.at("pick")) {
+      const auto key = field.get<std::string>();
       if (resolved.contains(key))
-        selected[key.get<std::string>()] = resolved.at(key);
+        selected[key] = resolved.at(key);
+    }
     resolved = std::move(selected);
   }
   for (const auto &key : rule.value("exclude", Json::array()))
@@ -499,6 +501,7 @@ Json TrainingArtifactResources(ControllerStore &store) {
                           stage.value("label", std::string{}) + " · " +
                           it.key()},
              {"kind", artifact.at("kind")},
+             {"format", artifact.value("format", std::string{})},
              {"sha256", artifact.at("sha256")},
              {"node_name", artifact.at("node_name")},
              {"size_bytes", artifact.value("size_bytes", std::uint64_t{0})},

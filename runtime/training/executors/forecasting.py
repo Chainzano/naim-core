@@ -55,8 +55,8 @@ def main():
         horizon = params["prediction_length"]
         def inputs(name):
             groups = [group["target"].to_numpy(dtype="float32") for _, group in data[name].groupby("item_id")]
-            if any(len(group) <= horizon for group in groups):
-                raise ValueError("every forecast training and development series must exceed the prediction horizon")
+            if any(len(group) < 2 * horizon for group in groups):
+                raise ValueError("each forecast training and development series needs at least two prediction horizons")
             return [{"target": group} for group in groups]
         model.fit(inputs=inputs("train"), validation_inputs=inputs("validation"),
                   prediction_length=horizon, finetune_mode=params["method"],
@@ -64,7 +64,8 @@ def main():
                   num_steps=params["max_steps"], batch_size=params["batch_size"],
                   output_dir=root / "checkpoints", finetuned_ckpt_name="fitted",
                   callbacks=[trainer_callback(FrameworkProgress(value))], logging_steps=1, report_to=[],
-                  save_strategy="steps", save_steps=params["checkpoint_steps"], save_total_limit=2, use_cpu=False)
+                  save_strategy="steps", save_steps=params["checkpoint_steps"],
+                  eval_steps=params["checkpoint_steps"], save_total_limit=2, use_cpu=False)
         # The public loader merges a LoRA checkpoint into its base before
         # export. The saved package does not depend on a worker cache path.
         completed = Chronos2Pipeline.from_pretrained(root / "checkpoints/fitted", device_map="cuda:0", local_files_only=True)
