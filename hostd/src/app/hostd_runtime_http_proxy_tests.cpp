@@ -309,6 +309,9 @@ void TestRuntimeFailureEventHasRequestScope() {
   Expect(Service::FailureEventMessage(assignment, "invalid payload")
                  .find("invalid payload") != std::string::npos,
          "invalid request payload lost its failure event");
+  assignment.desired_state_json = R"({"policy":null,"path":17,"method":[]})";
+  Expect(Service::FailureEventMessage(assignment, "invalid fields").find("invalid fields") != std::string::npos,
+         "invalid request fields prevented failure reporting");
   assignment.assignment_type = "apply-node-state";
   Expect(Service::FailureEventCategory(assignment) == "host-assignment" &&
              Service::FailureEventMessage(assignment, "deployment failed") ==

@@ -76,31 +76,6 @@ naim::HostObservation BuildAssignmentObservation(
 
 }  // namespace
 
-std::string HostdAssignmentService::FailureEventCategory(
-    const naim::HostAssignment &assignment) {
-  return naim::core::IsRuntimeRequestAssignment(assignment.assignment_type)
-             ? "runtime-request"
-             : "host-assignment";
-}
-
-std::string HostdAssignmentService::FailureEventMessage(
-    const naim::HostAssignment &assignment, const std::string &error_message) {
-  if (!naim::core::IsRuntimeRequestAssignment(assignment.assignment_type)) {
-    return error_message;
-  }
-  const auto request =
-      nlohmann::json::parse(assignment.desired_state_json, nullptr, false);
-  if (!request.is_object()) {
-    return "Runtime request on " + assignment.node_name +
-           " failed: " + error_message;
-  }
-  const auto path = request.value("path", std::string{});
-  return request.value("policy", std::string("runtime")) + " request " +
-         request.value("method", std::string{}) + " " +
-         path.substr(0, path.find('?')) + " on " + assignment.node_name +
-         " failed: " + error_message;
-}
-
 HostdAssignmentService::HostdAssignmentService(
     const IHostdBackendFactory& backend_factory,
     const IHostdAssignmentSupport& support,

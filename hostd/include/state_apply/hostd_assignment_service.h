@@ -7,6 +7,7 @@
 
 #include "backend/hostd_backend_factory.h"
 #include "cli/hostd_command_line.h"
+#include "naim/core/runtime_http_policy.h"
 #include "naim/state/models.h"
 #include "observation/hostd_observation_service.h"
 
@@ -148,22 +149,45 @@ class IHostdAssignmentSupport {
 
 class HostdAssignmentService {
  public:
-   static std::string
-   FailureEventCategory(const naim::HostAssignment &assignment);
-   static std::string
-   FailureEventMessage(const naim::HostAssignment &assignment,
-                       const std::string &error_message);
-   HostdAssignmentService(const IHostdBackendFactory &backend_factory,
-                          const IHostdAssignmentSupport &support,
-                          const HostdObservationService &observation_service);
+  static std::string FailureEventCategory(
+      const naim::HostAssignment &assignment) {
+    return naim::core::IsRuntimeRequestAssignment(assignment.assignment_type)
+               ? "runtime-request"
+               : "host-assignment";
+  }
 
-   static bool
-   ShouldRetryFailedAssignment(const naim::HostAssignment &assignment) {
-     // Runtime HTTP proxy assignments are tied to a synchronous controller
-     // request. Retrying them delays newer probes after a runtime recovers.
-     return assignment.assignment_type != "runtime-http-proxy" &&
-            assignment.attempt_count < assignment.max_attempts;
-   }
+  static std::string FailureEventMessage(
+      const naim::HostAssignment &assignment, const std::string &error_message) {
+    if (!naim::core::IsRuntimeRequestAssignment(assignment.assignment_type)) {
+      return error_message;
+    }
+    const auto request =
+        nlohmann::json::parse(assignment.desired_state_json, nullptr, false);
+    if (!request.is_object()) {
+      return "Runtime request on " + assignment.node_name +
+             " failed: " + error_message;
+    }
+    const auto field = [&](const char* key, const std::string& fallback = "") {
+      const auto item = request.find(key);
+      return item != request.end() && item->is_string() ? item->get<std::string>() : fallback;
+    };
+    const auto path = field("path");
+    return field("policy", "runtime") + " request " + field("method") + " " +
+           path.substr(0, path.find('?')) + " on " + assignment.node_name +
+           " failed: " + error_message;
+  }
+  HostdAssignmentService(
+      const IHostdBackendFactory& backend_factory,
+      const IHostdAssignmentSupport& support,
+      const HostdObservationService& observation_service);
+
+  static bool ShouldRetryFailedAssignment(
+      const naim::HostAssignment& assignment) {
+    // Runtime HTTP proxy assignments are tied to a synchronous controller
+    // request. Retrying them delays newer probes after a runtime recovers.
+    return assignment.assignment_type != "runtime-http-proxy" &&
+           assignment.attempt_count < assignment.max_attempts;
+  }
 
   static bool ShouldReportFailedObservation(
       const naim::HostAssignment& assignment) {

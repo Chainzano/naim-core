@@ -102,7 +102,8 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
     throw std::runtime_error(proxy_label + " target port is invalid");
   }
   if (!IsAllowedProxyPath(policy, method, path)) {
-    throw std::runtime_error(proxy_label + " rejected unsupported path: " + path);
+    throw std::runtime_error(proxy_label + " rejected unsupported path: " +
+                             path.substr(0, path.find('?')));
   }
 
   naim::platform::EnsureSocketsInitialized();
