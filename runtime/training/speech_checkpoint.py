@@ -1,9 +1,26 @@
 """Restore registered frozen-reader weights for calibration without training."""
 import json
+import os
 import shutil
 from pathlib import Path
 
 from progress import atomic_json
+
+
+def copy_model_files(source, target, progress, link_frozen_encoder=False):
+    source, target = Path(source), Path(target)
+    def copy_file(original, destination):
+        if progress.should_stop(): raise InterruptedError("checkpoint file copy stopped")
+        relative = Path(original).relative_to(source)
+        progress.emit("events", phase="copying-model-file", file=relative.as_posix())
+        if link_frozen_encoder and relative.parts[0] == "audio_encoder":
+            try:
+                os.link(original, destination)
+                return destination
+            except OSError:
+                pass
+        return shutil.copy2(original, destination)
+    shutil.copytree(source, target, dirs_exist_ok=True, copy_function=copy_file)
 
 
 def restore(job, progress):
@@ -24,13 +41,7 @@ def restore(job, progress):
     checksum = digest(checkpoint, progress=progress)
     artifact = Path(job["output_root"]) / "asr"
 
-    def copy_file(source, target):
-        if progress.should_stop():
-            raise InterruptedError("checkpoint restoration stopped")
-        progress.emit("events", phase="restoring-checkpoint", file=Path(source).name)
-        return shutil.copy2(source, target)
-
-    shutil.copytree(base, artifact, dirs_exist_ok=True, copy_function=copy_file)
+    copy_model_files(base, artifact, progress, config.get("link_frozen_encoder", False))
     # Ignore the frozen encoder stored in a full Trainer checkpoint. Reuse the
     # source package's verified encoder and require its complete reader schema.
     with safe_open(base / "reader.safetensors", framework="pt", device="cpu") as reference:

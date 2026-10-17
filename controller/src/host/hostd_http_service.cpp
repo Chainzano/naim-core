@@ -2465,6 +2465,10 @@ HttpResponse HostdHttpService::HandleObservations(
       if ((!protocol.is_number_unsigned() && !protocol.is_number_integer()) || protocol < 0 || protocol > 1)
         throw std::invalid_argument("training executor protocol must be 0 or 1");
       capabilities["runtime_capabilities"]["training_executor"] = protocol;
+      const auto comparison = runtime.value("reader_checkpoint_comparison", json(0));
+      if ((!comparison.is_number_unsigned() && !comparison.is_number_integer()) || comparison < 0 || comparison > 1)
+        throw std::invalid_argument("reader checkpoint comparison protocol must be 0 or 1");
+      capabilities["runtime_capabilities"]["reader_checkpoint_comparison"] = comparison;
       current->capabilities_json = capabilities.dump();
       context.store().UpsertRegisteredHost(*current);
     }

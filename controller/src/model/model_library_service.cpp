@@ -491,7 +491,7 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
         {"kind", result.value("artifact_type", std::string{}) == "asr" ? "speech-model" : result.value("artifact_type", std::string{}) == "model" ? "directory" : "adapter"},
         {"format", result.value("artifact_type", std::string{}) == "asr" ? "asr" : result.value("artifact_type", std::string{}) == "model" ? result.value("model_format", std::string("model-directory")) : "training-adapter"},
         {"root", std::filesystem::path(model_path).parent_path().string()}, {"paths", json::array({model_path})},
-        {"size_bytes", result.value("size_bytes", 0)}, {"quantization", result.value("quantization", std::string{})}, {"part_count", 1}, {"referenced_by", json::array()},
+        {"size_bytes", result.value("size_bytes", result.value("model_size_bytes", std::uint64_t{0}))}, {"quantization", result.value("quantization", std::string{})}, {"part_count", 1}, {"referenced_by", json::array()},
         {"deletable", false}, {"node_name", result.value("node_name", std::string{})},
         {"source_run_id", run.at("id")}, {"storage_publication", result.value("storage_publication", json::object())}});
     }

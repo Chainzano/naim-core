@@ -265,6 +265,10 @@ R"SCHEMA({
                 "maxItems": 2048
               }
             }
+          },
+          "budget_hint_hours": {
+            "type": "number",
+            "exclusiveMinimum": 0
           }
         }
       }

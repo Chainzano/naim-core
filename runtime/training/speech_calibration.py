@@ -99,7 +99,8 @@ def run_job(job, progress):
         candidates.append({"bias": bias, "evaluation": evaluation, "eligible": eligible(evaluation, effective)})
     selected = select_calibration(candidates)
     artifact = root / "asr"
-    shutil.copytree(job["base_model_path"], artifact, dirs_exist_ok=True)
+    from speech_checkpoint import copy_model_files
+    copy_model_files(Path(job["base_model_path"]), artifact, progress, config.get("link_frozen_encoder", False))
     settings = json.loads((artifact / "asr-config.json").read_text())
     settings["ctc_blank_logit_bias"] = selected["bias"]
     atomic_json(artifact / "asr-config.json", settings)
@@ -109,5 +110,7 @@ def run_job(job, progress):
         "normalizer_sha256": digest(Path(__file__).with_name("speech_text.py")), "inference_config": engine.config})
     atomic_json(root / "evaluation.json", {**selected["evaluation"], "records": records[selected["bias"]], "complete": True})
     progress.emit("metrics", step=1, eval_hard_wer=selected["evaluation"]["hard_wer"], ctc_blank_logit_bias=selected["bias"])
-    progress.report("completed", artifact_type="asr", artifact_path=str(artifact), evaluation=selected["evaluation"],
+    progress.report("completed", artifact_type="asr", artifact_path=str(artifact),
+                    model_size_bytes=sum(path.stat().st_size for path in artifact.rglob("*") if path.is_file()),
+                    quantization=settings.get("encoder_quantization", ""), evaluation=selected["evaluation"],
                     original_evaluation=original, calibration={"eligible": selected["eligible"], "bias": selected["bias"], "candidates": len(candidates)}, complete=True)

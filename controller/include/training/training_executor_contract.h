@@ -9,9 +9,10 @@ nlohmann::json ValidateTrainingExecutor(const nlohmann::json &manifest);
 nlohmann::json TrainingExecutors(ControllerStore &store);
 nlohmann::json TrainingControlBlocks();
 nlohmann::json TrainingPlans(const nlohmann::json &executors);
-nlohmann::json GenerateTrainingPlan(const nlohmann::json &executors,
-                                    const std::string &id,
-                                    const nlohmann::json &parameters);
+nlohmann::json GenerateTrainingPlan(
+    const nlohmann::json &executors, const std::string &id,
+    const nlohmann::json &parameters,
+    const nlohmann::json &resources = nlohmann::json::object());
 nlohmann::json TrainingArtifactResources(ControllerStore &store);
 nlohmann::json TrainingArtifact(ControllerStore &store, const std::string &id);
 nlohmann::json TrainingExecutorBlocks(const nlohmann::json &executors);

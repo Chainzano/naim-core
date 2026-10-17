@@ -74,12 +74,12 @@ def validate_result(value, operation, output_root, inputs):
 
 
 def run(job, progress):
-    from jsonschema import Draft7Validator
+    from jsonschema import Draft7Validator, FormatChecker
     config = job["training_config"]
     manifest = validate_manifest(config["executor_manifest"])
     operation = operation_for(manifest, config["executor_operation"])
     parameters = config["executor_parameters"]
-    Draft7Validator(operation["parameters"]).validate(parameters)
+    Draft7Validator(operation["parameters"], format_checker=FormatChecker()).validate(parameters)
     if operation["resources"]["gpu"]:
         import torch
         if not config.get("gpu_ids") or not torch.cuda.is_available():

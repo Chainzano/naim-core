@@ -1,0 +1,30 @@
+"""Build ready executor manifests for a pinned release image."""
+import argparse
+import json
+from pathlib import Path
+
+from executor_runtime import validate_manifest
+from executors.core_manifest import build as files
+from executors.search_manifest import build as search
+from executors.speech_plan import build as speech
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--image',required=True)
+    parser.add_argument('--catalogue',type=Path,required=True)
+    parser.add_argument('--output',type=Path,required=True)
+    arguments = parser.parse_args()
+    raw = arguments.catalogue.read_text()
+    catalogue = json.loads(raw[raw.index('(')+1:raw.rindex(')CATALOG')])
+    core = files(arguments.image)
+    core['plans'].extend(speech(catalogue, trials) for trials in [1,2,3,4,8])
+    arguments.output.mkdir(parents=True,exist_ok=True)
+    for manifest in [core,search(arguments.image)]:
+        validate_manifest(manifest)
+        target = arguments.output / (manifest['id']+'.json')
+        target.write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n')
+        print(target.name)
+
+
+if __name__ == '__main__': main()

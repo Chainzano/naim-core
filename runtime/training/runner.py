@@ -314,7 +314,10 @@ def main() -> int:
                 from speech_cache import build
                 build(job, progress)
             elif job.get("method") == "ctc_calibrate":
-                from speech_calibration import run_job
+                if job["training_config"].get("checkpoint_mode") == "all_saved":
+                    from speech_candidate_calibration import run_job
+                else:
+                    from speech_calibration import run_job
                 run_job(job, progress)
             elif job.get("method") == "ctc_audit":
                 from speech_audit import run_job

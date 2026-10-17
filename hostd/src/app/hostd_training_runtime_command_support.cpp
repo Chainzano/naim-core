@@ -184,6 +184,8 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
     const auto path = config.value(key, std::string{});
     if (!path.empty()) command += MountParent(command_support, path, !config.value("input_preparation", false), mounted);
   }
+  for (const auto &candidate : config.value("calibration_checkpoints", nlohmann::json::array()))
+    command += MountParent(command_support, candidate.at("path").get<std::string>(), true, mounted);
   for (const auto& path : config.value("feature_cache_paths", nlohmann::json::array())) {
     command += MountParent(command_support, path.get<std::string>(), true, mounted);
   }
