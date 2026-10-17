@@ -6,6 +6,7 @@ import "./trainingWorkflow.css";
 import { workflowDatasetSplits } from "./trainingDatasetResources.js";
 import { TrainingValues } from "./TrainingValues.jsx";
 import { ModelAcceptance } from "./ModelAcceptance.jsx";
+import TrainingEstimate from "./TrainingEstimate.jsx";
 import { Chart, MixtureSummary, RunActivity, RunProgress } from "./TrainingWorkspace.jsx";
 import { publicPath } from "./publicPath.js";
 import { workflowBlockKind, workflowBlockKinds, workflowConnectionType, workflowDataTypes, workflowOutputs, workflowPortType, workflowTypeColor } from "./trainingWorkflowTypes.js";
@@ -163,6 +164,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   const [saveState, setSaveState] = useState("Saved"); const [validation, setValidation] = useState(null); const [busy, setBusy] = useState(false);
   const [recoverySettings, setRecoverySettings] = useState({});
   const [recoveryBudget, setRecoveryBudget] = useState(null);
+  const [estimate, setEstimate] = useState(null);
   useEffect(() => { setRecoverySettings({}); setRecoveryBudget(null); }, [runId]);
   const [run, setRun] = useState(null); const [expanded, setExpanded] = useState(false); const [past, setPast] = useState([]); const [future, setFuture] = useState([]);
   const [runView, setRunView] = useState(() => readRunView(runId));
@@ -200,7 +202,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   if (searched && recorded?.executor_parameters) resolvedSettings.parameters = recorded.executor_parameters;
   const current = savedCurrent && { ...savedCurrent, settings: { ...savedCurrent.settings, ...(readOnly ? resolvedSettings : {}), ...(canRecover ? recoverySettings[selected] : {}) } };
   const definition = current && byType.get(current.type);
-  function accept(value) { invalidFields.current.clear(); parameterDrafts.current.clear(); latest.current = value; revision.current = value.revision; savedEdit.current = edits.current; setDraft(value); setSaveState("Saved"); setSelected(value.graph.nodes[0]?.id || ""); setPast([]); setFuture([]); }
+  function accept(value) { invalidFields.current.clear(); parameterDrafts.current.clear(); latest.current = value; revision.current = value.revision; savedEdit.current = edits.current; setDraft(value); setSaveState("Saved"); setEstimate(null); setSelected(value.graph.nodes[0]?.id || ""); setPast([]); setFuture([]); }
   useEffect(() => {
     alive.current = true; let active = true;
     Promise.all([fetchJson(path("blocks")), fetchJson(path("drafts")), fetchJson(path("resources"))]).then(([catalogue, result, available]) => {
@@ -229,7 +231,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
     })(); saving.current = task;
     try { return await task; } catch (e) { setSaveState("Not saved"); throw e; } finally { saving.current = null; }
   }
-  function update(values) { const value = { ...latest.current, ...values }; latest.current = value; edits.current++; setDraft(value); setSaveState("Unsaved changes"); setValidation(null); clearTimeout(timer.current); timer.current = setTimeout(() => flush().catch((e) => setError(e.message)), 600); }
+  function update(values) { const value = { ...latest.current, ...values }; latest.current = value; edits.current++; setDraft(value); setSaveState("Unsaved changes"); setValidation(null); setEstimate(null); clearTimeout(timer.current); timer.current = setTimeout(() => flush().catch((e) => setError(e.message)), 600); }
   function changeGraph(value, remember = true) { if (readOnly) return; if (remember) { setPast((items) => [...items.slice(-39), copy(graph)]); setFuture([]); } update({ graph: value }); }
   async function act(action) { setBusy(true); setError(""); try { await action(); } catch (e) { setError(e.message); } finally { setBusy(false); } }
   async function create(kind) { await flush(); const response = await fetchJson(path("drafts"), send("POST", { output_name: kind === "speech" ? "Speech training" : "LoRA training", gpu_budget_hours: 2, graph: workflowTemplate(kind, definitions) })); accept(response.draft); setDrafts((items) => [response.draft, ...items]); }
@@ -353,6 +355,12 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
       </div>
       {run && <div className="wf-run-summary" role="status"><span className="tag">{statusText(run.status)}</span><span>{run.completed_stages} / {run.total_stages} stages</span><span>GPU-hours: {number(run.budget?.used_hours)} in completed work · {number(run.budget?.reserved_hours)} reserved · {number(run.budget?.remaining_hours)} available</span></div>}
       {run?.status === "completed" && <WorkflowResults run={run} />}
+      {!readOnly && <div className="toolbar"><button type="button" className="ghost-button" disabled={busy} onClick={() => act(async () => {
+        const saved = await flush();
+        const response = await fetchJson(path(`drafts/${encodeURIComponent(saved.id)}/estimate`));
+        if (response.revision === revision.current) setEstimate(response.estimate);
+      })}>Estimate resources</button></div>}
+      {!readOnly && <TrainingEstimate estimate={estimate} />}
       <div className="wf-toolbar"><div className="toolbar"><button className={`ghost-button ${mode === "graph" ? "is-current" : ""}`} type="button" aria-pressed={mode === "graph"} onClick={() => setMode("graph")}>Graph</button><button className={`ghost-button ${mode === "list" ? "is-current" : ""}`} type="button" aria-pressed={mode === "list"} onClick={() => setMode("list")}>Steps</button><button type="button" className="ghost-button" onClick={arrangeGraph}>Arrange</button>{!readOnly && <><button type="button" className="ghost-button" aria-expanded={catalog} onClick={() => setCatalog(!catalog)}>Add action</button><button type="button" className="ghost-button" disabled={!past.length} onClick={() => { setFuture((items) => [copy(graph), ...items]); const prev = past.at(-1); setPast(past.slice(0, -1)); changeGraph(prev, false); }}>Undo</button><button type="button" className="ghost-button" disabled={!future.length} onClick={() => { setPast((items) => [...items, copy(graph)]); const next = future[0]; setFuture(future.slice(1)); changeGraph(next, false); }}>Redo</button></>}</div><span role="status">{readOnly ? (canRecover ? "Edit the next attempt below · Changes apply when you start it" : "Drag blocks to arrange this view · Run settings are locked") : saveState}</span></div>
       {catalog && !readOnly && <section className="wf-catalog" aria-label="Action catalogue"><label htmlFor="wf-search">Find an action</label><input id="wf-search" className="text-input" type="search" value={search} onChange={(event) => setSearch(event.target.value)} /><div>{definitions.filter((d) => `${d.label} ${d.description}`.toLowerCase().includes(search.toLowerCase())).map((d) => <button type="button" className="wf-catalog-action" key={d.type} onClick={() => { const id = `action-${crypto.randomUUID().slice(0, 8)}`; const added = { id, type: d.type, version: d.version, position: { x: 80, y: graph.nodes.length * 80 }, settings: Object.fromEntries(d.fields.map((f) => [f.key, copy(f.default)])) }; changeGraph({ ...graph, nodes: [...graph.nodes, added] }); setSelected(id); setCatalog(false); }}><strong>{d.label}</strong><span>{d.description}</span></button>)}</div></section>}
       {runId && <label className="wf-email-choice"><input type="checkbox" checked={followActive} onChange={event => setFollowActive(event.target.checked)} />Follow active action</label>}

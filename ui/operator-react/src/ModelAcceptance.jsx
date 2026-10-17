@@ -5,7 +5,7 @@ export function ModelAcceptance({ acceptance, status }) {
   if (!state) return null;
   const accepted = state === "accepted";
   return <div className="model-acceptance">
-    <span className={`status-badge ${accepted ? "status-connected" : "status-warning"}`}>
+    <span className={`tag ${accepted ? "is-healthy" : "is-warning"}`}>
       {accepted ? "Accepted model" : "Experimental model"}
     </span>
     {!accepted ? <p className="list-detail">Saved for review. Excluded from automatic model selection.</p> : null}

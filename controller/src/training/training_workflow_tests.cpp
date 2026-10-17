@@ -27,6 +27,22 @@ HttpRequest Request(const std::string &method, const std::string &path,
 }
 } // namespace
 int training_workflow_tests() {
+  const auto estimate = naim::controller::TrainingWorkflowEstimate(
+      {{"nodes", json::array({{{"id", "train"},
+                               {"type", "train"},
+                               {"settings",
+                                {{"node_name", "compute"},
+                                 {"gpu_ids", json::array({"0", "3"})},
+                                 {"max_minutes", 30},
+                                 {"max_steps", 1000}}}}})},
+       {"edges", json::array()}},
+      json::array(), .5);
+  Check(estimate.at("gpu_hour_cap") == 1 &&
+            !estimate.at("budget_covers_all_caps").get<bool>() &&
+            estimate.at("actions")[0].at("max_steps") == 1000 &&
+            estimate.at("measurement_status") == "not_profiled",
+        "resource estimate confused a duration cap, GPU count or measured "
+        "performance");
   const json package = {{"sha256", "model-files"},
                         {"workflow_result_id", "result-one"}};
   const json measured_check = {{"complete", true},

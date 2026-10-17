@@ -795,6 +795,52 @@ Json TrainingWorkflowCatalog(const Json &executors) {
   return result;
 }
 
+Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
+                              double budget_hours) {
+  Json actions = Json::array();
+  double gpu_hours = 0, wall_minutes = 0;
+  for (const auto &block : graph.at("nodes")) {
+    const auto type = block.at("type").get<std::string>();
+    const auto definition = Definition(type, executors);
+    const auto settings = Settings(block, executors);
+    const bool reuse = type == "cache" &&
+                       !settings.value("reuse_job_id", std::string{}).empty();
+    const auto minutes = reuse ? 0.0 : settings.value("max_minutes", 0.0);
+    const auto gpus = settings.value("gpu_ids", Json::array());
+    const double hours = minutes * (reuse ? 0 : gpus.size()) / 60;
+    Json resources = Json::object();
+    if (type.starts_with("runtime."))
+      resources = TrainingExecutorOperation(executors, type)
+                      .at("operation")
+                      .at("resources");
+    actions.push_back(
+        {{"block_id", block.at("id")},
+         {"label", block.value("label", definition.at("label"))},
+         {"node_name", settings.value("node_name", std::string{})},
+         {"gpu_ids", gpus},
+         {"duration_cap_minutes", minutes},
+         {"gpu_hour_cap", hours},
+         {"max_steps", settings.value("max_steps", Json())},
+         {"resource_minimums", resources},
+         {"measurement_status", "not_profiled"}});
+    gpu_hours += hours;
+    wall_minutes += minutes;
+  }
+  return {
+      {"schema_version", 1},
+      {"actions", actions},
+      {"gpu_hour_cap", gpu_hours},
+      {"serial_duration_cap_minutes", wall_minutes},
+      {"budget_hours", budget_hours},
+      {"budget_covers_all_caps", budget_hours >= gpu_hours},
+      {"measurement_status", "not_profiled"},
+      {"storage_estimate_complete", false},
+      {"explanation",
+       "These are configured upper limits, not measured training times. Model "
+       "and dataset download sizes, memory peaks and processing rates need "
+       "profiling. Steps can finish an action before its time limit."}};
+}
+
 Json TrainingWorkflowBudget(ControllerStore &store, const Json &run) {
   double used = 0, reserved = 0;
   for (const auto &stage : run.at("stages"))
@@ -1248,6 +1294,12 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         return BuildJson(404, {{"message", "Draft not found."}});
       if (action.empty() && request.method == "GET")
         return BuildJson(200, {{"draft", d}});
+      if (action == "estimate" && request.method == "GET")
+        return BuildJson(200,
+                         {{"revision", d.at("revision")},
+                          {"estimate", TrainingWorkflowEstimate(
+                                           d.at("graph"), executors,
+                                           d.value("gpu_budget_hours", 0.0))}});
       if (action.empty() && request.method == "PATCH") {
         auto v = body();
         if (!v.contains("revision") || v.at("revision") != d.at("revision"))
@@ -2146,7 +2198,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             const auto prior =
                 store.LoadModelTrainingJob(stage["job_ids"].back());
             if (prior && prior->id != jid &&
-                prior->node_name == job.at("node_name") &&
+                prior->node_name == job.at("node_name").get<std::string>() &&
                 !Active(prior->status))
               config["calibration_resume_root"] = prior->output_root;
           }

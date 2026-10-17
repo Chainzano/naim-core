@@ -632,3 +632,63 @@ test("completed speech trials show calibrated checkpoint choices", async ({ page
   await screenshot(page,testInfo,"checkpoint-comparison-results");
   expect(state.errors).toEqual([]);
 });
+
+test("administrator can configure a pinned native runtime", async ({ page }, testInfo) => {
+  const state = await fixture(page);
+  const original = `example.invalid/training@sha256:${"a".repeat(64)}`;
+  let image = original;
+  await page.route("**/api/v1/training/runtime", route => {
+    if (route.request().method() === "PUT") image = route.request().postDataJSON().image;
+    return route.fulfill({ contentType: "application/json", body: JSON.stringify({ image, scope: "new_runs_and_explicit_recovery" }) });
+  });
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button", { name: "New run", exact: true }).click();
+  await page.getByRole("button", { name: "Manage executors", exact: true }).click();
+  const section = page.getByRole("region", { name: "Native speech runtime", exact: true });
+  await section.getByRole("textbox", { name: "Container with SHA-256 digest", exact: true }).fill(`example.invalid/training@sha256:${"b".repeat(64)}`);
+  await section.getByRole("button", { name: "Save runtime", exact: true }).click();
+  await expect(section).toContainText("Runtime saved for new runs");
+  expect(image).not.toBe(original);
+  await screenshot(page, testInfo, "native-runtime-admin");
+  expect(state.errors).toEqual([]);
+});
+
+test("operator can review resource caps before starting a draft", async ({ page }, testInfo) => {
+  const state = await fixture(page, "training_operator");
+  state.drafts.push({ id: "resource-draft", revision: 1, output_name: "Speech resource review", gpu_budget_hours: 2,
+    graph: { nodes: [{ id: "model", type: "model", settings: { model_path: "/models/base" }, position: { x: 0, y: 0 } }], edges: [] } });
+  await page.route("**/api/v1/training/drafts/resource-draft/estimate", route => route.fulfill({ contentType: "application/json", body: JSON.stringify({ revision: 1, estimate: {
+    gpu_hour_cap: 3, budget_hours: 2, serial_duration_cap_minutes: 180, budget_covers_all_caps: false,
+    explanation: "Configured upper limits. Memory peaks and processing rates need profiling.",
+    actions: [{ block_id: "train", label: "Train reader", node_name: "buildhost", gpu_ids: ["0"], duration_cap_minutes: 60, max_steps: 1000, gpu_hour_cap: 1, resource_minimums: {} }],
+  } }) }));
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button", { name: "New run", exact: true }).click();
+  await page.getByLabel("Open a saved draft", { exact: true }).selectOption("resource-draft");
+  await page.getByRole("button", { name: "Estimate resources", exact: true }).click();
+  const estimate = page.getByRole("region", { name: "Training resource estimate", exact: true });
+  await expect(estimate).toContainText("The experiment budget is below the sum of action limits.");
+  await estimate.getByText("Limits for each action", { exact: true }).click();
+  await expect(estimate.getByRole("table")).toContainText("Train reader");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => document.documentElement.clientWidth));
+  await screenshot(page, testInfo, "resource-estimate");
+  await page.getByLabel("Run name", { exact: true }).fill("Updated resource review");
+  await expect(estimate).toHaveCount(0);
+  expect(state.errors).toEqual([]);
+});
+
+test("unmet quality goals retain an experimental model with reasons", async ({ page }, testInfo) => {
+  const state = await fixture(page);
+  state.runs.push({ id: "experimental-review", kind: "run", output_name: "Completed model experiment", status: "completed", completed_stages: 1, total_stages: 1,
+    graph: { nodes: [{ id: "save", type: "publish", settings: {}, position: { x: 0, y: 0 } }], edges: [] },
+    budget: { limit_hours: 2, used_hours: 1, reserved_hours: 0, remaining_hours: 1 }, stages: [{ key: "save", label: "Save model", status: "completed", result: {
+      library_run_id: "experimental-review", library_name: "Experimental reader", model_path: "/models/experimental-reader", storage_publication: { node_name: "store01", status: "verified" },
+      acceptance: { status: "experimental", reasons: ["The declared quality goal was not met.", "Target model loading has not been verified."] },
+    } }] });
+  await page.goto("/?page=models&tab=training&run=experimental-review");
+  await expect(page.getByText("Experimental model", { exact: true })).toBeVisible();
+  await page.getByText("Acceptance details", { exact: true }).click();
+  await expect(page.getByText("The declared quality goal was not met.", { exact: true })).toBeVisible();
+  await screenshot(page, testInfo, "experimental-model");
+  expect(state.errors).toEqual([]);
+});
