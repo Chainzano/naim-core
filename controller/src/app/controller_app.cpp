@@ -5,6 +5,7 @@
 
 #include "app/controller_time_support.h"
 #include "auth/service_account_scopes.h"
+#include "training/training_executor_contract.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
@@ -119,6 +120,98 @@ int ControllerApp::Run() {
   const std::string &command = cli_.command();
   try {
     const auto db_arg = cli_.db();
+    if (command == "issue-registration-invite") {
+      if (!cli_.name() || !cli_.output_file())
+        throw std::runtime_error(
+            "--name <admin-user> and --output are required");
+      const int lifetime = cli_.expires_in().value_or(900);
+      if (lifetime < 300 || lifetime > 3600)
+        throw std::runtime_error(
+            "--expires-in must be between 300 and 3600 seconds");
+      naim::ControllerStore store(ResolveDbPath(db_arg));
+      store.Initialize();
+      const auto creator = store.LoadUserByUsername(*cli_.name());
+      if (!creator || creator->role != "admin")
+        throw std::runtime_error(
+            "Select an existing administrator as the invitation owner");
+      const auto token = naim::ComputeSha256Hex(naim::RandomTokenBase64(32));
+      const auto invite = store.CreateRegistrationInvite(
+          creator->id, token,
+          ControllerTimeSupport::SqlTimestampAfterSeconds(lifetime));
+      try {
+        WriteOwnerOnlyFile(
+            *cli_.output_file(),
+            json{{"token", token}, {"expires_at", invite.expires_at}}.dump(2));
+      } catch (...) {
+        store.RevokeRegistrationInvite(
+            invite.id, ControllerTimeSupport::UtcNowSqlTimestamp());
+        throw;
+      }
+      store.InsertAuthAuditEvent({0, "registration_invite.create", "success",
+                                  creator->id, "", "local-cli",
+                                  json{{"invite_id", invite.id}}.dump(), ""});
+      std::cout << json{{"id", invite.id},
+                        {"output", *cli_.output_file()},
+                        {"expires_at", invite.expires_at}}
+                       .dump()
+                << '\n';
+      return 0;
+    }
+    if (command == "grant-training-operator" ||
+        command == "revoke-training-operator") {
+      if (!cli_.name())
+        throw std::runtime_error("--name is required");
+      naim::ControllerStore store(ResolveDbPath(db_arg));
+      store.Initialize();
+      const auto user = store.LoadUserByUsername(*cli_.name());
+      const bool enabled = command == "grant-training-operator";
+      if (!user || !store.SetTrainingOperator(user->id, enabled))
+        throw std::runtime_error(
+            "Select an existing ordinary user or training operator");
+      store.InsertAuthAuditEvent(
+          {0, "user.training_role", "success", 0, "", "local-cli",
+           json{{"target_user_id", user->id}, {"username", user->username},
+                {"previous_role", user->role}, {"role", enabled ? "training_operator" : "user"}}.dump(), ""});
+      std::cout << json{{"username", user->username},
+                        {"role", enabled ? "training_operator" : "user"}}
+                       .dump()
+                << '\n';
+      return 0;
+    }
+    if (command == "register-training-executor") {
+      if (!cli_.manifest())
+        throw std::runtime_error("--manifest is required");
+      if (std::filesystem::file_size(*cli_.manifest()) > 1024 * 1024)
+        throw std::runtime_error("Executor descriptions must be smaller than 1 MiB");
+      const auto manifest = ValidateTrainingExecutor(
+          json::parse(ReadRequiredFile(*cli_.manifest())));
+      naim::ControllerStore store(ResolveDbPath(db_arg));
+      store.Initialize();
+      auto registry = TrainingExecutors(store);
+      const auto current =
+          std::find_if(registry.begin(), registry.end(), [&](const json &item) {
+            return item.at("id") == manifest.at("id");
+          });
+      if (current == registry.end() && registry.size() >= 100)
+        throw std::runtime_error("The executor registry is full");
+      if (current == registry.end())
+        registry.push_back(manifest);
+      else
+        *current = manifest;
+      store.UpsertControllerSetting("training.executors.v1", registry.dump());
+      store.InsertAuthAuditEvent({0, "training_executor.register", "success", 0,
+                                  manifest.at("id"), "local-cli",
+                                  json{{"image", manifest.at("image")},
+                                       {"version", manifest.at("version")}}
+                                      .dump(),
+                                  ""});
+      std::cout << json{{"executor", manifest.at("id")},
+                        {"image", manifest.at("image")},
+                        {"status", "registered"}}
+                       .dump()
+                << '\n';
+      return 0;
+    }
     if (command == "issue-installation-grant") {
       const auto plan_fingerprint = cli_.plan_fingerprint();
       const auto node_public_key_file = cli_.node_public_key_file();

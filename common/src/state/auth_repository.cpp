@@ -150,6 +150,15 @@ UserRecord AuthRepository::CreateInvitedUser(const std::string &invite_token,
   }
 }
 
+bool AuthRepository::SetTrainingOperator(int user_id, bool enabled) {
+  Statement statement(db_, "UPDATE users SET role=?2, updated_at=CURRENT_TIMESTAMP "
+                           "WHERE id=?1 AND role IN ('user','training_operator')");
+  statement.BindInt(1, user_id);
+  statement.BindText(2, enabled ? "training_operator" : "user");
+  statement.StepDone();
+  return sqlite3_changes(db_) == 1;
+}
+
 void AuthRepository::UpdateUserLastLoginAt(int user_id,
                                            const std::string &last_login_at) {
   Statement statement(db_, "UPDATE users SET last_login_at = ?2, updated_at = "

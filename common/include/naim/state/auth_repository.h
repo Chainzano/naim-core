@@ -28,6 +28,7 @@ public:
                                const std::string &password_hash);
 
   void UpdateUserLastLoginAt(int user_id, const std::string &last_login_at);
+  bool SetTrainingOperator(int user_id, bool enabled);
 
   void InsertWebAuthnCredential(const WebAuthnCredentialRecord &credential);
   void UpdateWebAuthnCredentialCounter(const std::string &credential_id,

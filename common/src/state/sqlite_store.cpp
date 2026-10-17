@@ -1238,6 +1238,10 @@ ControllerStore::CreateInvitedUser(const std::string &invite_token,
       .CreateInvitedUser(invite_token, username, password_hash);
 }
 
+bool ControllerStore::SetTrainingOperator(int user_id, bool enabled) {
+  return AuthRepository(AsSqlite(db_)).SetTrainingOperator(user_id, enabled);
+}
+
 void ControllerStore::UpdateUserLastLoginAt(int user_id,
                                             const std::string &last_login_at) {
   AuthRepository(AsSqlite(db_)).UpdateUserLastLoginAt(user_id, last_login_at);
