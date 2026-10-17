@@ -500,3 +500,25 @@ test("operators generate an editable plan with registered storage resources", as
   await expect(page.getByRole("button", { name:"Start workflow", exact:true })).toBeVisible();
   await screenshot(page, testInfo, "generated-plan-review");
 });
+
+test("completed speech trials show calibrated checkpoint choices", async ({ page }, testInfo) => {
+  const state = await fixture(page);
+  state.runs.push({ id:"checkpoint-review", kind:"run", output_name:"Calibrated reader comparison", status:"completed", completed_stages:3,total_stages:3,operator:{username:"operator"},
+    graph:{ nodes:[{id:"model",type:"model",position:{x:0,y:0},settings:{model_id:"base:encoder",model_path:"/models/base"}},
+      {id:"data",type:"dataset",position:{x:0,y:300},settings:{job_id:"prepared-version"}},
+      { id:"calibration", type:"calibrate",label:"Trial 1 · Compare calibrated checkpoints", position:{ x:330,y:0 }, settings:{node_name:"buildhost",gpu_ids:["0"],checkpoint_mode:"all_saved"} }],
+      edges:[{source:"model",sourceHandle:"output",target:"calibration",targetHandle:"model"},{source:"data",sourceHandle:"output",target:"calibration",targetHandle:"dataset"}] },
+    budget:{ limit_hours:8, used_hours:1, reserved_hours:0, remaining_hours:7 }, notifications:{ enabled:true },
+    stages:[{key:"model",label:"Initial reader",status:"completed"},{key:"data",label:"Prepared speech data",status:"completed"},
+      { key:"calibration", label:"Trial 1 · Compare calibrated checkpoints", status:"completed", result:{
+      evaluation:{ hard_wer:.17 }, checkpoint_comparison:{ complete:true,count:3,selected_step:200,candidates:[
+        { label:"exported",step:null,hard_wer:.19,eligible:false },{ label:"step-100",step:100,hard_wer:.18,eligible:true },
+        { label:"step-200",step:200,hard_wer:.17,eligible:true }] } } }] });
+  await page.goto("/?page=models&tab=training&run=checkpoint-review");
+  await page.getByText("Trial 1 · Compare calibrated checkpoints · 3 candidates · selected step 200", { exact:true }).click();
+  const table = page.getByRole("table", { name:"Reader candidates after development calibration", exact:true });
+  await expect(table).toContainText("17.000%");
+  await expect(table).toContainText("Not met");
+  await screenshot(page,testInfo,"checkpoint-comparison-results");
+  expect(state.errors).toEqual([]);
+});

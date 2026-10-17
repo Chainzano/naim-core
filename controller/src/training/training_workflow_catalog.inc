@@ -638,6 +638,12 @@ R"CATALOG({
           "required": false
         },
         {
+          "key": "parameters",
+          "type": "parameters",
+          "required": false,
+          "description": "Bounded search values for the declared numeric training fields."
+        },
+        {
           "key": "after",
           "type": "report",
           "required": false,
@@ -732,8 +738,8 @@ R"CATALOG({
           "label": "Early stopping patience",
           "type": "number",
           "default": 10,
-          "help": "Stop after this many checks without enough quality improvement. Applies when the selected method supports validation.",
-          "min": 1
+          "help": "Stop after this many checks without enough quality improvement. Applies when the selected method supports validation. Zero disables early stopping.",
+          "min": 0
         },
         {
           "key": "reader_layers",
@@ -1260,7 +1266,10 @@ R"CATALOG({
           "key": "report",
           "type": "report",
           "required": true,
-          "accepts": ["report", "model"],
+          "accepts": [
+            "report",
+            "model"
+          ],
           "label": "Measured result",
           "description": "Connect an evaluation report or a measured model. After model selection, use goal.actual to check the desired WER reduction."
         }
@@ -1333,6 +1342,13 @@ R"CATALOG({
           "key": "check",
           "type": "report",
           "required": false
+        },
+        {
+          "key": "additional_check",
+          "type": "report",
+          "required": false,
+          "label": "Additional complete check",
+          "description": "A second full check for the exact selected model, such as an accented speech test."
         }
       ],
       "output": "artifact",
@@ -1452,6 +1468,32 @@ R"CATALOG({
           "type": "named_limits",
           "default": {},
           "help": "Comma-separated subset=limit pairs, for example dev-clean=0.05, dev-other=0.121. Every named subset must be present and meet its limit."
+        },
+        {
+          "key": "checkpoint_mode",
+          "type": "select",
+          "label": "Checkpoint selection",
+          "default": "exported",
+          "options": [
+            [
+              "exported",
+              "Exported reader"
+            ],
+            [
+              "all_saved",
+              "All saved reader checkpoints"
+            ]
+          ],
+          "help": "Calibrate the exported reader, or compare it with every saved checkpoint before choosing. Only development data controls this choice."
+        },
+        {
+          "key": "max_checkpoint_candidates",
+          "type": "number",
+          "label": "Maximum checkpoint candidates",
+          "default": 32,
+          "min": 1,
+          "max": 128,
+          "help": "A hard limit for this comparison. NAIM stops with an error if more checkpoints exist. It never drops candidates without notice."
         }
       ]
     },

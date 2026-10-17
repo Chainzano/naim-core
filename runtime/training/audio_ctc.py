@@ -339,7 +339,7 @@ def initialize_selection(trainer, config, selection, constraints, progress):
         atomic_json(progress.root / "model-selection.json", selection)
 
 
-def train_reader(trainer, config, progress):
+def train_reader(trainer, config, progress, on_interrupted_checkpoint=None):
     """Retain completed optimizer work when a stop interrupts validation."""
     try:
         trainer.train(resume_from_checkpoint=config.get("resume_from_checkpoint"))
@@ -348,6 +348,7 @@ def train_reader(trainer, config, progress):
             raise
         # Save current weights and optimizer together before loading a selected model.
         trainer._save_checkpoint(trainer.model, trial=None)
+        if on_interrupted_checkpoint is not None: on_interrupted_checkpoint(trainer.state.global_step)
         if trainer.state.best_model_checkpoint:
             trainer._load_best_model()
         trainer.is_in_train = False
@@ -371,7 +372,7 @@ def evaluate_reader(trainer, progress, **options):
 
 
 def train(job, progress=None):
-    from transformers import AutoFeatureExtractor, Trainer, set_seed
+    from transformers import AutoFeatureExtractor, Trainer, TrainerCallback, set_seed
     from safetensors.torch import save_file
     import jiwer
     config = {**job.get("training_config", {}), "method": job["method"]}
@@ -516,18 +517,32 @@ def train(job, progress=None):
                               feasible=allowed, checks_without_improvement=selection["checks_without_improvement"])
             return selected
 
+    def retain_candidate(step):
+        from reader_candidates import save_candidate, saved_candidates
+        entry = save_candidate(model, root, step)
+        progress.emit("events", phase="reader-candidate-saved", **entry)
+        return len(saved_candidates(root)) >= int(config.get("max_reader_candidates", 31))
+
+    class ReaderCandidates(TrainerCallback):
+        def on_save(self, args, state, control, **kwargs):
+            if deferred_selection and job["method"] == "ctc_head" and state.is_world_process_zero:
+                if retain_candidate(state.global_step):
+                    control.should_training_stop = True
+                    progress.emit("events", phase="candidate-limit", message="The declared reader-candidate limit was reached.")
+            return control
+
     trainer = SpeechTrainer(model=model, args=arguments, train_dataset=train_dataset,
                       eval_dataset=periodic_validation, data_collator=data_collator,
                       compute_metrics=metrics,
                       preprocess_logits_for_metrics=lambda logits, labels: (logits[0] if isinstance(logits, tuple) else logits).argmax(-1),
-                      callbacks=[trainer_callback(progress)])
+                      callbacks=[trainer_callback(progress), ReaderCandidates()])
     frozen_before = frozen_parameter_hash(model.encoder) if progress.rank == 0 else None
     if config.get("dataset_sources") and not resume:
         initialize_selection(trainer, config, selection, constraints, progress)
     elif resume:
         constraints = selection.get("constraints", constraints)
     progress.emit("events", phase="training")
-    stop_detail = train_reader(trainer, config, progress)
+    stop_detail = train_reader(trainer, config, progress, retain_candidate if deferred_selection and job["method"] == "ctc_head" and progress.rank == 0 else None)
     if config.get("dataset_sources") and not deferred_selection and not trainer.state.best_model_checkpoint:
         # A failed constraint must never replace the original selected reader.
         from safetensors.torch import load_file
@@ -590,21 +605,27 @@ def train(job, progress=None):
             "feature_augmentation": {key: value for key, value in config.items() if key.startswith("feature_time_mask_")},
             "selection_subsets": config.get("selection_subsets", []), "training_rows": len(rows),
             "training_hours": sum(row["duration_seconds"] for row in rows) / 3600})
+        quantizer = getattr(model.encoder, "hf_quantizer", None)
+        quantization = str(getattr(getattr(quantizer, "quantization_config", None), "quant_method", "unknown")) if quantizer else "none"
+        if getattr(model.encoder, "is_loaded_in_4bit", False): quantization = "4-bit"
+        elif getattr(model.encoder, "is_loaded_in_8bit", False): quantization = "8-bit"
         atomic_json(artifact / "asr-config.json", {"decoder": vocabulary.decoder, "method": job["method"],
                     "base_model_path": str(base), "reader_hidden_size": config.get("reader_hidden_size", 512),
                     **{key: config[key] for key in ["audio_feature_layer", "reader_layers", "reader_attention_heads",
                          "reader_intermediate_size", "reader_position_kernel", "reader_dropout", "ctc_blank_logit_bias"] if key in config},
-                    "sample_rate": 16000, "languages": sorted({row["language"] for row in rows}),
+                    "encoder_quantization": quantization, "sample_rate": 16000, "languages": sorted({row["language"] for row in rows}),
                     "dataset_sha256": hashlib.sha256(Path(job["dataset_source"]).read_bytes()).hexdigest()})
+        from reader_candidates import saved_candidates
         progress.report("stopped" if progress.stop_reason else "completed", artifact_type="asr",
                         artifact_path=str(artifact), model_size_bytes=sum(p.stat().st_size for p in artifact.rglob("*") if p.is_file()),
-                        step=trainer.state.global_step, evaluation=evaluation, stop_detail=stop_detail,
+                        quantization=quantization, step=trainer.state.global_step, evaluation=evaluation, stop_detail=stop_detail,
                         requires_calibration=deferred_selection,
                         frozen_parameters_unchanged=True, frozen_parameter_sha256=frozen_after,
                         encoder_training_mode="lora" if job["method"] == "ctc_lora" else "frozen",
                         trainable_parameters=trainable_count, periodic_validation_rows=len(periodic_rows),
                         full_validation_rows=len(validation), best_validation_wer=trainer.state.best_metric,
                         model_selection={**selection, "checkpoint": checkpoint},
-                        dataset_sources=config.get("dataset_sources", []))
+                        dataset_sources=config.get("dataset_sources", []),
+                        reader_candidates=saved_candidates(root))
     if torch.distributed.is_initialized():
         torch.distributed.destroy_process_group()

@@ -1,7 +1,10 @@
 #include "training/training_service.h"
 #include "training/training_workflow_catalog.h"
 #include "training/training_executor_contract.h"
+#include "naim/security/crypto_utils.h"
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sqlite3.h>
@@ -102,6 +105,45 @@ int training_workflow_tests() {
   Check(generated_graph.at("nodes").at(0).at("type") == "runtime.files.prepare", "plan operation namespace was not resolved");
   Check(generated_graph.at("nodes").at(0).at("settings").at("node_name") == "storage", "plan input was not bound");
   Check(call(Request("POST", "plans/files.data", {{"parameters", json::object()}, {"output_name", "Invalid"}, {"gpu_budget_hours", 1}})).status_code == 422, "incomplete plan inputs were accepted");
+  auto resource_executor = planned_executor;
+  auto &resource_plan = resource_executor["plans"][0];
+  resource_plan["parameters"] = {{"type", "object"}, {"properties", {{"model", {{"type", "string"}, {"title", "Model"}, {"description", "A registered model resource."}}}}}, {"required", json::array({"model"})}};
+  resource_plan["graph"] = {{"nodes", json::array({{{"id", "model"}, {"type", "model"}, {"settings", {{"$merge", json::array({
+      {{"model_id", {{"$input", "model"}}}}, {{"model_path", {{"$resource", {{"collection", "models"}, {"input", "model"}, {"pointer", "/path"}}}}}}})}}},
+      {"label", {{"$context", "/experiment/output_name"}}}}})}, {"edges", json::array()}};
+  const json plan_resources = {{"models", json::array({{{"id", "base"}, {"path", "/models/registered-base"}}})}, {"experiment", {{"output_name", "Registered experiment"}}}};
+  const auto bound = naim::controller::GenerateTrainingPlan(json::array({resource_executor}), "files.data", {{"model", "base"}}, plan_resources);
+  Check(bound.at("graph").at("nodes").at(0).at("settings").at("model_path") == "/models/registered-base", "registered model path was not resolved");
+  Check(bound.at("graph").at("nodes").at(0).at("label") == "Registered experiment", "experiment context was not resolved");
+  bool missing_resource = false;
+  try { naim::controller::GenerateTrainingPlan(json::array({resource_executor}), "files.data", {{"model", "missing"}}, plan_resources); }
+  catch (const std::exception &) { missing_resource = true; }
+  Check(missing_resource, "an unavailable model resource was accepted");
+  if (const char *directory = std::getenv("NAIM_TEST_TRAINING_MANIFESTS_DIR")) {
+    json installed = json::array();
+    for (const auto *name : {"naim-files.json", "naim-search.json"}) {
+      std::ifstream stream(std::filesystem::path(directory) / name);
+      if (!stream) throw std::runtime_error("generated manifest fixture is missing");
+      installed.push_back(naim::controller::ValidateTrainingExecutor(json::parse(stream)));
+    }
+    const json source_settings = {{"decoder", "word_embeddings"}, {"reader_layers", 12},
+        {"reader_hidden_size", 512}, {"selection_subsets", json::array({"validation"})}};
+    const json model = {{"id", "reader:first"}, {"path", "/models/gemma"}, {"reader_path", "/models/reader"},
+        {"node_name", "buildhost"}, {"calibrated", true}, {"dataset_id", std::string(64, 'a')}, {"training_config", source_settings}, {"calibration_config", {{"selection_subsets", json::array({"validation"})}, {"retention_limits", {{"dev-clean", .05}}}}}};
+    auto reference = model; reference["id"] = "reader:reference";
+    const json manifest_resources = {{"models", json::array({model, reference})},
+        {"datasets", json::array({{{"id", "fixture-data"}, {"artifact", {{"manifest_sha256", std::string(64, 'a')}}}}})},
+        {"experiment", {{"output_name", "Fixture reader"}, {"storage_node", "store01"}}}};
+    for (int trials : {1, 2, 3, 4, 8}) {
+      const auto generated = naim::controller::GenerateTrainingPlan(installed, "naim-files.embeddinggemma2_reader_" + std::to_string(trials),
+          {{"reader", "reader:first"}, {"reference", "reader:reference"}, {"dataset", "fixture-data"}, {"node", "buildhost"}}, manifest_resources);
+      const auto &nodes = generated.at("graph").at("nodes");
+      const auto calibration = std::find_if(nodes.begin(), nodes.end(), [](const json &node) { return node.at("id") == "trial-1-calibration"; });
+      Check(calibration->at("settings").at("retention_limits").at("dev-clean") == .05, "saved calibration retention limits were lost");
+      const auto validation = naim::controller::ValidateTrainingWorkflow(generated.at("graph"), installed);
+      if (!validation.at("ok").get<bool>()) throw std::runtime_error("generated speech plan is invalid: " + validation.dump());
+    }
+  }
   store.DeleteControllerSetting("training.executors.v1");
   json graph = {{"nodes", json::array({{{"id", "model"},
                                         {"type", "model"},
@@ -664,6 +706,37 @@ int training_workflow_tests() {
   Check(restore_snapshot.at("status") == "failed" &&
         restore_snapshot.at("stages")[1].at("error_message").get<std::string>().find("Calibrate") != std::string::npos,
         "uncalibrated restored weights were published");
+
+  // A publication check must be complete and identify the selected graph result.
+  const auto publication_case = [&](bool complete, bool matching) {
+    auto source = block("source", "model"); source["settings"]["model_path"] = "/models/selected";
+    auto measured = block("measured", "evaluate");
+    measured["settings"].update({{"node_name", "compute"}, {"gpu_ids", {"3"}}});
+    auto save = block("save", "publish"); save["settings"]["storage_node"] = "store01";
+    auto data = block("data", "dataset"); data["settings"]["job_id"] = "prepared";
+    const json checked_graph = {{"nodes", json::array({source, data, measured, save})}, {"edges", json::array({
+        {{"source", "source"}, {"target", "measured"}, {"targetHandle", "model"}},
+        {{"source", "data"}, {"target", "measured"}, {"targetHandle", "dataset"}},
+        {{"source", "source"}, {"target", "save"}, {"targetHandle", "model"}},
+        {{"source", "measured"}, {"target", "save"}, {"targetHandle", "check"}}})}};
+    auto draft = json::parse(call(Request("POST", "drafts", {{"output_name", "Exact publication"}, {"graph", checked_graph}, {"gpu_budget_hours", 1}})).body).at("draft");
+    auto started = json::parse(call(Request("POST", "drafts/" + draft.at("id").get<std::string>() + "/start", {{"revision", draft.at("revision")}})).body).at("run");
+    auto record = *store.LoadModelTrainingRun(started.at("id")); auto raw = json::parse(record.payload_json);
+    json model = {{"model_path", "/models/selected"}, {"storage_publication", {{"status", "verified"}, {"node_name", "store01"}}}};
+    auto identity = model; identity.update({{"kind", "model"}, {"workflow_run_id", raw.at("id")}, {"workflow_stage_id", "source"}, {"workflow_output_key", "output"}});
+    const auto checksum = naim::ComputeSha256Hex(identity.dump());
+    for (auto &stage : raw["stages"]) if (stage.at("key") != "save") {
+      stage["manual_status"] = "completed";
+      stage["result"] = stage.at("key") == "source" ? model : json{{"evaluation", {{"complete", complete}}}, {"evaluated_model_result_id", matching ? checksum : "other-reader"}};
+    }
+    record.payload_json = raw.dump(); store.UpsertModelTrainingRun(record);
+    service.PumpWorkflows(path, (root / "artifacts").string());
+    const auto snapshot = json::parse(call(Request("GET", "runs/" + started.at("id").get<std::string>() + "/snapshot")).body).at("run");
+    return snapshot.at("stages").back();
+  };
+  Check(publication_case(true, true).at("status") == "completed", "complete matching publication check rejected");
+  Check(publication_case(false, true).at("status") == "failed", "partial evaluation allowed publication");
+  Check(publication_case(true, false).at("status") == "failed", "a different model's evaluation allowed publication");
 
   // A lower score cannot select an ineligible model, and comparisons must use dev data.
   const auto select_case = [&](double candidate_score, bool allowed, const std::string &split,

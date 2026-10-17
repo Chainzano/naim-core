@@ -179,6 +179,7 @@ export function formatModelLibraryDisplayName(item) {
 export function modelLibraryQuantizationLabel(value) {
   const text = String(value || "").trim();
   if (!text || ["base", "unknown", "n/a"].includes(text.toLowerCase())) return "Not specified";
+  if (text.toLowerCase() === "none") return "None";
   if (normalizeModelLibraryItemQuantization(text) === "VLLM_FP8_SCALES") return "FP8 scales";
   return text;
 }

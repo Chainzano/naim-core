@@ -89,6 +89,7 @@ void LocalDbHostdBackend::UpsertHostObservation(const naim::HostObservation& obs
   if (auto host = store_.LoadRegisteredHost(observation.node_name)) {
     auto capabilities = nlohmann::json::parse(host->capabilities_json);
     capabilities["runtime_capabilities"]["training_executor"] = 1;
+    capabilities["runtime_capabilities"]["reader_checkpoint_comparison"] = 1;
     host->capabilities_json = capabilities.dump();
     store_.UpsertRegisteredHost(*host);
   }

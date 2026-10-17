@@ -1,8 +1,11 @@
 #include "training/training_executor_contract.h"
 #include <algorithm>
+#include <cstdint>
+#include <map>
 #include <nlohmann/json-schema.hpp>
 #include <set>
 #include <stdexcept>
+#include <vector>
 
 namespace naim::controller {
 using Json = nlohmann::json;
@@ -22,8 +25,15 @@ void LocalSchema(const Json &schema) {
       LocalSchema(item);
   }
 }
+void ParameterFormat(const std::string &format, const std::string &value) {
+  // Resource annotations are resolved against controller inventory. Standard
+  // string formats retain the schema library's validation.
+  if (format.starts_with("naim:"))
+    return;
+  nlohmann::json_schema::default_string_format_check(format, value);
+}
 Json Validate(const Json &schema, const Json &value) {
-  nlohmann::json_schema::json_validator validator;
+  nlohmann::json_schema::json_validator validator(nullptr, ParameterFormat);
   validator.set_root_schema(schema);
   try {
     return validator.validate(value);
@@ -50,7 +60,7 @@ Json ValidateTrainingExecutor(const Json &manifest) {
               "Operation ports must be distinct and must not use after.");
     }
     LocalSchema(operation.at("parameters"));
-    nlohmann::json_schema::json_validator validator;
+    nlohmann::json_schema::json_validator validator(nullptr, ParameterFormat);
     validator.set_root_schema(operation.at("parameters"));
     const auto &properties = operation.at("parameters").at("properties");
     for (auto it = properties.begin(); it != properties.end(); ++it)
@@ -63,7 +73,7 @@ Json ValidateTrainingExecutor(const Json &manifest) {
     if (!plans.insert(plan.at("id")).second)
       throw std::invalid_argument("Plan IDs must be distinct.");
     LocalSchema(plan.at("parameters"));
-    nlohmann::json_schema::json_validator validator;
+    nlohmann::json_schema::json_validator validator(nullptr, ParameterFormat);
     validator.set_root_schema(plan.at("parameters"));
     const auto properties = plan.at("parameters").at("properties");
     for (auto field = properties.begin(); field != properties.end(); ++field)
@@ -82,6 +92,24 @@ Json TrainingPlans(const Json &executors) {
       plan["id"] = executor.at("id").get<std::string>() + "." +
                    plan.at("id").get<std::string>();
       plan["executor_version"] = executor.at("version");
+      Json missing = Json::array();
+      for (const auto &node : plan.at("graph").at("nodes")) {
+        if (!node.value("type", Json(nullptr)).is_string())
+          continue;
+        auto type = node.at("type").get<std::string>();
+        if (type.starts_with("runtime.self."))
+          type = "runtime." + executor.at("id").get<std::string>() + "." +
+                 type.substr(13);
+        if (type.starts_with("runtime.")) {
+          try {
+            TrainingExecutorOperation(executors, type);
+          } catch (const std::exception &) {
+            missing.push_back(type);
+          }
+        }
+      }
+      plan["available"] = missing.empty();
+      plan["missing_operations"] = std::move(missing);
       plan.erase("graph");
       result.push_back(std::move(plan));
     }
@@ -89,8 +117,39 @@ Json TrainingPlans(const Json &executors) {
 }
 
 namespace {
+void ArrangePlan(Json &graph) {
+  std::map<std::string, int> degree, depth;
+  std::map<int, int> rows;
+  std::map<std::string, std::vector<std::string>> children;
+  for (const auto &node : graph.at("nodes"))
+    degree[node.at("id").get<std::string>()] = 0;
+  for (const auto &edge : graph.at("edges")) {
+    ++degree[edge.at("target").get<std::string>()];
+    children[edge.at("source").get<std::string>()].push_back(
+        edge.at("target").get<std::string>());
+  }
+  std::vector<std::string> ready;
+  for (const auto &[id, count] : degree)
+    if (!count)
+      ready.push_back(id);
+  while (!ready.empty()) {
+    const auto id = ready.back();
+    ready.pop_back();
+    for (const auto &child : children[id]) {
+      depth[child] = std::max(depth[child], depth[id] + 1);
+      if (--degree[child] == 0)
+        ready.push_back(child);
+    }
+  }
+  for (auto &node : graph.at("nodes")) {
+    const auto column = depth[node.at("id").get<std::string>()];
+    node["position"] = {{"x", column * 330}, {"y", rows[column] * 400}};
+    ++rows[column];
+  }
+}
+
 Json BindPlan(Json value, const Json &parameters, const std::string &executor,
-              unsigned depth = 0) {
+              const Json &resources, unsigned depth = 0) {
   if (depth > 64)
     throw std::invalid_argument("Plan nesting is too deep.");
   if (value.is_object() && value.size() == 1 && value.contains("$input")) {
@@ -99,9 +158,50 @@ Json BindPlan(Json value, const Json &parameters, const std::string &executor,
       throw std::invalid_argument("Complete the plan field: " + key);
     return parameters.at(key);
   }
+  if (value.is_object() && value.size() == 1 && value.contains("$context"))
+    return resources.at(
+        Json::json_pointer(value.at("$context").get<std::string>()));
+  if (value.is_object() && value.size() == 1 && value.contains("$resource")) {
+    const auto &reference = value.at("$resource");
+    const auto id = parameters.at(reference.at("input"));
+    const auto &items = resources.at(reference.at("collection"));
+    const auto found =
+        std::find_if(items.begin(), items.end(), [&](const Json &item) {
+          return item.value("id", Json(nullptr)) == id;
+        });
+    if (found == items.end())
+      throw std::invalid_argument(
+          "Select an available registered resource for " +
+          reference.at("input").get<std::string>() + ".");
+    auto resolved = reference.contains("pointer")
+                        ? found->at(Json::json_pointer(
+                              reference.at("pointer").get<std::string>()))
+                        : *found;
+    if (reference.contains("pick")) {
+      Json selected = Json::object();
+      for (const auto &key : reference.at("pick"))
+        if (resolved.contains(key))
+          selected[key.get<std::string>()] = resolved.at(key);
+      resolved = std::move(selected);
+    }
+    for (const auto &key : reference.value("exclude", Json::array()))
+      resolved.erase(key.get<std::string>());
+    return resolved;
+  }
+  if (value.is_object() && value.size() == 1 && value.contains("$merge")) {
+    Json merged = Json::object();
+    for (const auto &part : value.at("$merge")) {
+      const auto bound =
+          BindPlan(part, parameters, executor, resources, depth + 1);
+      if (!bound.is_object())
+        throw std::invalid_argument("Plan merge parts must be named fields.");
+      merged.update(bound);
+    }
+    return merged;
+  }
   if (value.is_object() || value.is_array())
     for (auto &item : value)
-      item = BindPlan(item, parameters, executor, depth + 1);
+      item = BindPlan(item, parameters, executor, resources, depth + 1);
   if (value.is_object() && value.contains("type") &&
       value.at("type").is_string()) {
     const auto type = value.at("type").get<std::string>();
@@ -113,19 +213,71 @@ Json BindPlan(Json value, const Json &parameters, const std::string &executor,
 } // namespace
 
 Json GenerateTrainingPlan(const Json &executors, const std::string &id,
-                          const Json &parameters) {
+                          const Json &parameters, const Json &resources) {
   for (const auto &executor : executors)
     for (const auto &plan : executor.value("plans", Json::array()))
       if (id == executor.at("id").get<std::string>() + "." +
                     plan.at("id").get<std::string>()) {
         const auto values = TrainingExecutorParameters(plan, parameters);
-        return {
-            {"graph", BindPlan(plan.at("graph"), values, executor.at("id"))},
-            {"generated_from",
-             {{"plan_id", id},
-              {"executor_version", executor.at("version")},
-              {"executor_image", executor.at("image")},
-              {"parameters", values}}}};
+        const auto properties = plan.at("parameters").at("properties");
+        for (auto field = properties.begin(); field != properties.end();
+             ++field) {
+          if (!field.value().contains("x-naim-resource") ||
+              !values.contains(field.key()))
+            continue;
+          const auto &rule = field.value().at("x-naim-resource");
+          const auto &items = resources.at(rule.at("collection"));
+          const auto found =
+              std::find_if(items.begin(), items.end(), [&](const Json &item) {
+                return item.value("id", Json(nullptr)) ==
+                       values.at(field.key());
+              });
+          bool valid = found != items.end();
+          if (valid) {
+            for (const auto &key : rule.value("required_fields", Json::array()))
+              valid &= found->contains(key.get<std::string>());
+            const auto match = rule.value("match", Json::object());
+            for (auto item = match.begin(); item != match.end(); ++item)
+              valid &= found->value(item.key(), Json(nullptr)) == item.value();
+            const auto match_parameters =
+                rule.value("match_parameter", Json::object());
+            for (auto item = match_parameters.begin();
+                 item != match_parameters.end(); ++item)
+              valid &= found->value(item.key(), Json(nullptr)) ==
+                       values.at(item.value().get<std::string>());
+            const auto match_resources =
+                rule.value("match_resource", Json::object());
+            for (auto item = match_resources.begin();
+                 item != match_resources.end(); ++item) {
+              const auto &condition = item.value();
+              const auto &sources = resources.at(condition.at("collection"));
+              const auto source = std::find_if(
+                  sources.begin(), sources.end(), [&](const Json &source) {
+                    return source.value("id", Json(nullptr)) ==
+                           values.at(condition.at("input"));
+                  });
+              valid &= source != sources.end() &&
+                       found->value(item.key(), Json(nullptr)) ==
+                           source->at(Json::json_pointer(
+                               condition.at("pointer").get<std::string>()));
+            }
+          }
+          if (!valid)
+            throw std::invalid_argument(
+                "Choose an available " +
+                field.value().at("title").get<std::string>() +
+                " that matches the selected node and dataset.");
+        }
+        auto graph =
+            BindPlan(plan.at("graph"), values, executor.at("id"), resources);
+        if (graph.value("auto_layout", false))
+          ArrangePlan(graph);
+        return {{"graph", std::move(graph)},
+                {"generated_from",
+                 {{"plan_id", id},
+                  {"executor_version", executor.at("version")},
+                  {"executor_image", executor.at("image")},
+                  {"parameters", values}}}};
       }
   throw std::invalid_argument("Select a registered training plan.");
 }
@@ -249,7 +401,7 @@ void PrepareTrainingExecutorInputs(ControllerStore &store,
 }
 
 Json TrainingControlBlocks() {
-  return Json::array(
+  auto blocks = Json::array(
       {{{"type", "artifact"},
         {"version", 1},
         {"label", "Saved artifact"},
@@ -287,6 +439,20 @@ Json TrainingControlBlocks() {
                        {"label", "Model name"},
                        {"default", ""},
                        {"help", "The name shown in Model Library."}}})}}});
+  blocks.push_back(
+      {{"type", "select_result"},
+       {"version", 1},
+       {"label", "Use selected saved result"},
+       {"description", "Resolve the exact completed graph result selected by a "
+                       "bounded development study."},
+       {"inputs", Json::array({{{"key", "selection"},
+                                {"type", "report"},
+                                {"required", true},
+                                {"description",
+                                 "The completed eligible trial selection."}}})},
+       {"output", "artifact"},
+       {"fields", Json::array()}});
+  return blocks;
 }
 
 Json TrainingArtifactResources(ControllerStore &store) {
@@ -316,7 +482,7 @@ Json TrainingArtifactResources(ControllerStore &store) {
              {"kind", artifact.at("kind")},
              {"sha256", artifact.at("sha256")},
              {"node_name", artifact.at("node_name")},
-             {"size_bytes", artifact.value("size_bytes", 0)},
+             {"size_bytes", artifact.value("size_bytes", std::uint64_t{0})},
              {"storage_node",
               artifact.at("storage_publication").at("node_name")}});
       }

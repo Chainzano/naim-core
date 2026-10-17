@@ -1,6 +1,7 @@
 #include "app/controller_time_support.h"
 #include "auth/auth_support_service.h"
 #include "naim/state/sqlite_statement.h"
+#include "naim/security/crypto_utils.h"
 #include "training/training_service.h"
 #include "training/training_executor_contract.h"
 #include "training/training_workflow_catalog.h"
@@ -238,13 +239,29 @@ Json Inputs(const Json &run, const Json &block) {
   for (const auto &e : run.at("graph").at("edges"))
     if (e.at("target") == block.at("id")) {
       for (const auto &stage : run.at("stages"))
-        if (stage.at("key") == e.at("source"))
-          {
-            const auto result = stage.value("result", Json::object());
-            const auto handle = e.value("sourceHandle", std::string("output"));
-            out[e.at("targetHandle").get<std::string>()] = result.contains("outputs")
-                ? result.at("outputs").at(handle) : result;
+        if (stage.at("key") == e.at("source")) {
+          const auto result = stage.value("result", Json::object());
+          const auto handle = e.value("sourceHandle", std::string("output"));
+          auto bound = result.contains("outputs")
+                           ? result.at("outputs").at(handle)
+                           : result;
+          if (!bound.contains("kind")) {
+            const auto source = std::find_if(
+                run.at("graph").at("nodes").begin(),
+                run.at("graph").at("nodes").end(), [&](const Json &node) {
+                  return node.at("id") == stage.at("key");
+                });
+            bound["kind"] = Definition(source->at("type"),
+                                       run.value("executors", Json::array()))
+                                .at("output");
           }
+          bound.erase("workflow_result_id");
+          bound["workflow_run_id"] = run.at("id");
+          bound["workflow_stage_id"] = stage.at("key");
+          bound["workflow_output_key"] = handle;
+          bound["workflow_result_id"] = naim::ComputeSha256Hex(bound.dump());
+          out[e.at("targetHandle").get<std::string>()] = std::move(bound);
+        }
     }
   return out;
 }
@@ -294,6 +311,32 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
   const auto root = NodeRoot(store, node);
   Json config = block.value("advanced", Json::object());
   config.update(s);
+  const auto definition = Definition(type, run.value("executors", Json::array()));
+  if (input.contains("parameters") && std::any_of(definition.at("inputs").begin(), definition.at("inputs").end(), [](const Json &port) { return port.at("key") == "parameters" && port.at("type") == "parameters"; })) {
+    const auto values = input.at("parameters").at("parameters");
+    for (auto value = values.begin(); value != values.end(); ++value) {
+      const auto field = std::find_if(
+          definition.at("fields").begin(), definition.at("fields").end(),
+          [&](const Json &item) { return item.at("key") == value.key(); });
+      if (field == definition.at("fields").end() ||
+          value.key() == "max_minutes" ||
+          (field->at("type") != "number" && field->at("type") != "boolean"))
+        throw std::invalid_argument("Search can only change declared numeric "
+                                    "or boolean training fields.");
+      if (field->at("type") == "number") {
+        if (!value.value().is_number() ||
+            !std::isfinite(value.value().get<double>()) ||
+            (field->contains("min") && value.value() < field->at("min")) ||
+            (field->contains("max") && value.value() > field->at("max")))
+          throw std::invalid_argument(
+              "The suggested value is outside the training field limits: " +
+              value.key());
+      } else if (!value.value().is_boolean())
+        throw std::invalid_argument(
+            "The suggested training switch must be true or false.");
+      config[value.key()] = value.value();
+    }
+  }
   for (const auto *k : {"node_name", "max_minutes", "method"})
     config.erase(k);
   config["max_runtime_seconds"] = s.at("max_minutes").get<double>() * 60;
@@ -303,14 +346,20 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
       {"id", id},
       {"node_name", node},
       {"output_name",
-       block.value("label", Definition(type, run.value("executors", Json::array())).at("label").get<std::string>())},
+       block.value("label",
+                   Definition(type, run.value("executors", Json::array()))
+                       .at("label")
+                       .get<std::string>())},
       {"output_root", root + "/" + run.at("id").get<std::string>() + "/" + id},
       {"training_config", config}};
   if (type.starts_with("runtime.")) {
     const auto binding = TrainingExecutorOperation(run.at("executors"), type);
     const auto &executor = binding.at("executor");
     const auto &operation = binding.at("operation");
-    const auto parameters = s.at("parameters");
+    auto parameters = s.at("parameters");
+    for (const auto &port : operation.at("inputs"))
+      if (port.at("key") == "parameters" && port.at("type") == "parameters" && input.contains("parameters"))
+        parameters.update(input.at("parameters").at("parameters"));
     const bool gpu = operation.at("resources").at("gpu");
     config = {{"executor_manifest", executor}, {"executor_operation", operation.at("id")},
               {"executor_parameters", TrainingExecutorParameters(operation, parameters)},
@@ -614,13 +663,67 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
       config["vocabulary_root"] = model.at("model_path");
     if (type == "audit")
       config["split"] = "train";
+    if (eval) config["evaluation_model_result_id"] = model.value("workflow_result_id", std::string{});
     if (type == "calibrate") {
       config["encoder_base_model_path"] = model.value("base_model_path", model.at("model_path"));
       config["reader_training_config"] = model.value("reader_training_config", Json::object());
+      if (s.value("checkpoint_mode", std::string("exported")) == "all_saved") {
+        config["calibration_checkpoints"] = Json::array();
+        const auto source = store.LoadModelTrainingJob(
+            model.value("source_job_id", std::string{}));
+        if (!source || source->method != "ctc_head")
+          throw std::invalid_argument(
+              "All saved checkpoints require a frozen-reader training output.");
+        {
+          if (source->node_name != node)
+            throw std::invalid_argument(
+                "Compare saved checkpoints on their source node.");
+          const auto report = JobReport(store, source->id);
+          std::map<int, std::string> candidates;
+          std::map<int, std::string> candidate_hashes;
+          const auto reader_candidates =
+              report.value("reader_candidates", Json::array());
+          if (reader_candidates.empty())
+            for (const auto &checkpoint :
+                 SavedCheckpointSteps(source->output_root, report))
+              candidates[checkpoint.at("step").get<int>()] =
+                  checkpoint.at("path").get<std::string>() +
+                  "/model.safetensors";
+          for (const auto &checkpoint : reader_candidates) {
+            const int step = checkpoint.at("step");
+            const auto path =
+                std::filesystem::path(checkpoint.at("path").get<std::string>())
+                    .lexically_normal();
+            const auto expected = std::filesystem::path(source->output_root) /
+                                  "reader-candidates" /
+                                  ("step-" + std::to_string(step)) /
+                                  "model.safetensors";
+            if (step <= 0 || path != expected)
+              throw std::invalid_argument(
+                  "The saved reader candidate has an invalid location.");
+            candidates[step] = path.string();
+            candidate_hashes[step] = checkpoint.at("sha256");
+          }
+          for (const auto &[step, path] : candidates)
+            config["calibration_checkpoints"].push_back(
+                {{"label", "step-" + std::to_string(step)},
+                 {"step", step},
+                 {"job_id", source->id},
+                 {"path", path},
+                 {"expected_sha256", candidate_hashes[step]}});
+        }
+        if (config.at("calibration_checkpoints").size() + 1 >
+            s.value("max_checkpoint_candidates", std::size_t{32}))
+          throw std::invalid_argument(
+              "Increase the checkpoint candidate limit or save fewer "
+              "checkpoints during training.");
+      }
     }
     if (type == "calibrate" && input.contains("baseline"))
-      config["baseline_evaluation"] = input.at("baseline").value(
-          "original_evaluation", input.at("baseline").at("evaluation"));
+      config["baseline_evaluation"] =
+          input.at("baseline")
+              .value("original_evaluation",
+                     input.at("baseline").at("evaluation"));
     if (input.contains("features")) {
       if (type == "train" && method != "ctc_head")
         throw std::invalid_argument(
@@ -874,7 +977,7 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors) {
             }
             output = source_port->at("type");
           }
-          valid = port == "after" || output == "artifact" ||
+          valid = port == "after" || p.at("type") == "artifact" || output == "artifact" ||
                   std::find(accepted.begin(), accepted.end(), output) != accepted.end();
         }
       if (!valid)
@@ -911,13 +1014,110 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors) {
   return {{"ok", errors.empty()}, {"errors", errors}};
 }
 
+namespace {
+Json TrainingWorkflowResources(ControllerStore &store) {
+      Json datasets = Json::array(), models = Json::array(), checkpoint_jobs = Json::array();
+      std::set<std::string> bases;
+      for (const auto &job : store.LoadModelTrainingJobs()) {
+        if (!job.hidden && job.method == "ctc_head" &&
+            (job.status == "completed" || job.status == "stopped")) {
+          const auto report = JobReport(store, job.id);
+          const auto steps = SavedCheckpointSteps(job.output_root, report);
+          if (!steps.empty() && report.contains("artifact_path") &&
+              report.value("frozen_parameters_unchanged", false) &&
+              report.value("storage_publication", Json::object())
+                      .value("status", std::string{}) == "verified")
+            checkpoint_jobs.push_back({{"id", job.id},
+                                       {"name", job.output_name},
+                                       {"node_name", job.node_name},
+                                       {"checkpoints", steps}});
+        }
+        if (job.hidden ||
+            (job.status != "completed" &&
+             (job.status != "stopped" ||
+              !CompletedModelOutput(job.status, JobReport(store, job.id)))))
+          continue;
+        const auto config = Json::parse(job.training_config_json);
+        if (job.method == "dataset_prepare" &&
+            !config.value("input_preparation", false)) {
+          const auto report = JobReport(store, job.id);
+          if (report.contains("dataset_artifact") &&
+              report.value("inspection", Json::object()).value("valid", false))
+            datasets.push_back(
+                {{"id", job.id},
+                 {"name", job.output_name},
+                 {"artifact", report.at("dataset_artifact")},
+                 {"inspection", report.at("inspection")},
+                 {"dataset_sources",
+                  report.value("dataset_sources", Json::array())}});
+        }
+        if (job.method == "ctc_head" || job.method == "ctc_lora" ||
+            job.method == "ctc_cache" || job.method == "ctc_calibrate") {
+          const auto key = job.node_name + ":" + job.base_model_path;
+          if (job.method != "ctc_calibrate" && bases.insert(key).second)
+            models.push_back(
+                {{"id", "base:" + job.id},
+                 {"name", std::filesystem::path(job.base_model_path)
+                              .filename()
+                              .string()},
+                 {"path", job.base_model_path},
+                 {"node_name", job.node_name}});
+          if (job.method == "ctc_head" || job.method == "ctc_lora" ||
+              job.method == "ctc_calibrate") {
+            const auto report = JobReport(store, job.id);
+            if (!report.contains("artifact_path"))
+              continue;
+            models.push_back(
+                {{"id", "reader:" + job.id},
+                 {"job_id", job.id},
+                 {"name",
+                  job.output_name + (report.value("requires_calibration", false)
+                                         ? " · reader for calibration"
+                                         : " · selected reader")},
+                 {"path", config.value("encoder_base_model_path",
+                                       Json(job.base_model_path))},
+                 {"node_name", job.node_name},
+                 {"reader_path", report.at("artifact_path")},
+                 {"calibrated", job.method == "ctc_calibrate" &&
+                                    report.value("complete", false) &&
+                                    report.value("calibration", Json::object())
+                                        .value("eligible", false)},
+                 {"dataset_id", config.value("dataset_artifact", Json::object())
+                                    .value("manifest_sha256", std::string{})},
+                 {"dataset_version",
+                  config.value("dataset_artifact", Json::object())
+                      .value("version", std::string{})},
+                 {"training_config",
+                  config.value("reader_training_config", config)},
+                 {"calibration_config",
+                  job.method == "ctc_calibrate" ? config : Json::object()}});
+          }
+        }
+      }
+      Json storage_nodes = Json::array();
+      for (const auto &host : store.LoadRegisteredHosts())
+        if (host.registration_state == "registered" &&
+            (host.storage_role_enabled || host.derived_role == "storage"))
+          storage_nodes.push_back(
+              {{"node_name", host.node_name},
+               {"connected", host.session_state == "connected"}});
+      return {{"datasets", datasets},
+              {"models", models},
+              {"checkpoint_jobs", checkpoint_jobs},
+              {"storage_nodes", storage_nodes},
+              {"artifacts", TrainingArtifactResources(store)}};
+}
+} // namespace
+
 std::optional<HttpResponse>
 TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                                 const HttpRequest &request) const {
   const std::string root = "/api/v1/training/";
   const auto suffix = request.path.substr(root.size());
-  if (suffix != "plans" && !suffix.starts_with("plans/") && suffix != "artifacts" && suffix != "executors" && !suffix.starts_with("executors/") &&
-      suffix != "blocks" && suffix != "resources" && suffix != "drafts" &&
+  if (suffix != "plans" && !suffix.starts_with("plans/") &&
+      suffix != "artifacts" && suffix != "executors" &&
+      !suffix.starts_with("executors/") && suffix != "blocks" &&
+      suffix != "resources" && suffix != "drafts" &&
       !suffix.starts_with("drafts/") && suffix != "runs/compare" &&
       !(suffix.starts_with("runs/") &&
         (suffix.ends_with("/snapshot") || suffix.ends_with("/results") ||
@@ -951,14 +1151,16 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       return BuildJson(200, {{"plans", TrainingPlans(executors)}});
     if (suffix.starts_with("plans/") && request.method == "POST") {
       const auto input = body();
-      auto draft = GenerateTrainingPlan(executors, suffix.substr(6), input.at("parameters"));
-      const auto validation = ValidateTrainingWorkflow(draft.at("graph"), executors);
-      if (!validation.at("ok").get<bool>())
-        return BuildJson(422, {{"message", "The registered plan has invalid action connections."}, {"validation", validation}});
       const auto name = input.value("output_name", std::string{});
       const double hours = input.value("gpu_budget_hours", 0.0);
       if (name.empty() || name.size() > 200 || !std::isfinite(hours) || hours <= 0)
         throw std::invalid_argument("Enter an experiment name and a positive total GPU-hour allowance.");
+      auto resources = TrainingWorkflowResources(store);
+      resources["experiment"] = {{"output_name", name}, {"storage_node", input.value("storage_node", std::string{})}};
+      auto draft = GenerateTrainingPlan(executors, suffix.substr(6), input.at("parameters"), resources);
+      const auto validation = ValidateTrainingWorkflow(draft.at("graph"), executors);
+      if (!validation.at("ok").get<bool>())
+        return BuildJson(422, {{"message", "The registered plan has invalid action connections."}, {"validation", validation}});
       draft["output_name"] = name;
       draft["gpu_budget_hours"] = input.at("gpu_budget_hours");
       draft["storage_node"] = input.value("storage_node", std::string{});
@@ -966,69 +1168,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
     }
     if (suffix == "blocks" && request.method == "GET")
       return BuildJson(200, TrainingWorkflowCatalog(executors));
-    if (suffix == "resources" && request.method == "GET") {
-      Json datasets = Json::array(), models = Json::array(), checkpoint_jobs = Json::array();
-      std::set<std::string> bases;
-      for (const auto &job : store.LoadModelTrainingJobs()) {
-        if (!job.hidden && job.method == "ctc_head" &&
-            (job.status == "completed" || job.status == "stopped")) {
-          const auto report = JobReport(store, job.id);
-          const auto steps = SavedCheckpointSteps(job.output_root, report);
-          if (!steps.empty() && report.contains("artifact_path") &&
-              report.value("frozen_parameters_unchanged", false) &&
-              report.value("storage_publication", Json::object()).value("status", std::string{}) == "verified")
-            checkpoint_jobs.push_back({{"id", job.id}, {"name", job.output_name},
-                {"node_name", job.node_name}, {"checkpoints", steps}});
-        }
-        if (job.hidden || (job.status != "completed" &&
-            (job.status != "stopped" || !CompletedModelOutput(job.status, JobReport(store, job.id)))))
-          continue;
-        const auto config = Json::parse(job.training_config_json);
-        if (job.method == "dataset_prepare" &&
-            !config.value("input_preparation", false)) {
-          const auto report = JobReport(store, job.id);
-          if (report.contains("dataset_artifact") &&
-              report.value("inspection", Json::object()).value("valid", false))
-            datasets.push_back(
-                {{"id", job.id},
-                 {"name", job.output_name},
-                 {"artifact", report.at("dataset_artifact")},
-                 {"inspection", report.at("inspection")},
-                 {"dataset_sources",
-                  report.value("dataset_sources", Json::array())}});
-        }
-        if (job.method == "ctc_head" || job.method == "ctc_lora" ||
-            job.method == "ctc_cache" || job.method == "ctc_calibrate") {
-          const auto key = job.node_name + ":" + job.base_model_path;
-          if (job.method != "ctc_calibrate" && bases.insert(key).second)
-            models.push_back(
-                {{"id", "base:" + job.id},
-                 {"name", std::filesystem::path(job.base_model_path)
-                              .filename()
-                              .string()},
-                 {"path", job.base_model_path},
-                 {"node_name", job.node_name}});
-          if (job.method == "ctc_head" || job.method == "ctc_lora" ||
-              job.method == "ctc_calibrate") {
-            const auto report = JobReport(store, job.id);
-            if (!report.contains("artifact_path"))
-              continue;
-            models.push_back({{"id", "reader:" + job.id},
-                              {"job_id", job.id},
-                              {"name", job.output_name + (report.value("requires_calibration", false) ? " · reader for calibration" : " · selected reader")},
-                              {"path", config.value("encoder_base_model_path", Json(job.base_model_path))},
-                              {"node_name", job.node_name},
-                              {"reader_path", report.at("artifact_path")},
-                              {"training_config", config.value("reader_training_config", config)}});
-          }
-        }
-      }
-      Json storage_nodes = Json::array();
-      for (const auto &host : store.LoadRegisteredHosts())
-        if (host.registration_state == "registered" && (host.storage_role_enabled || host.derived_role == "storage"))
-          storage_nodes.push_back({{"node_name", host.node_name}, {"connected", host.session_state == "connected"}});
-      return BuildJson(200, {{"datasets", datasets}, {"models", models}, {"checkpoint_jobs", checkpoint_jobs}, {"storage_nodes", storage_nodes}, {"artifacts", TrainingArtifactResources(store)}});
-    }
+    if (suffix == "resources" && request.method == "GET")
+      return BuildJson(200, TrainingWorkflowResources(store));
     if (suffix == "drafts") {
       if (request.method == "GET") {
         Json items = Json::array();
@@ -1085,7 +1226,19 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         }
         double planned_gpu_hours = 0;
         for (const auto &block : d.at("graph").at("nodes")) {
-          if (!block.at("type").get<std::string>().starts_with("runtime.")) continue;
+          if (!block.at("type").get<std::string>().starts_with("runtime.")) {
+            const auto settings = Settings(block, executors);
+            if (settings.contains("gpu_ids") && settings.contains("max_minutes"))
+              planned_gpu_hours += settings.at("max_minutes").get<double>() * settings.at("gpu_ids").size() / 60;
+            if (block.at("type") == "calibrate" && settings.value("checkpoint_mode", std::string{}) == "all_saved") {
+              const auto host = store.LoadRegisteredHost(settings.value("node_name", std::string{}));
+              if (!host || Json::parse(host->capabilities_json).value("runtime_capabilities", Json::object()).value("reader_checkpoint_comparison", 0) != 1) {
+                check["ok"] = false;
+                check["errors"].push_back({{"block_id", block.at("id")}, {"message", "Update this node's worker before comparing all saved reader checkpoints."}});
+              }
+            }
+            continue;
+          }
           try {
             const auto settings = Settings(block, executors);
             const auto host = store.LoadRegisteredHost(settings.at("node_name"));
@@ -1106,7 +1259,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           }
         }
         const double budget = d.value("gpu_budget_hours", 0.0);
-        if (universal && std::isfinite(budget) && planned_gpu_hours > budget + 0.000001) {
+        if ((universal || d.contains("generated_from")) && std::isfinite(budget) && planned_gpu_hours > budget + 0.000001) {
           check["ok"] = false;
           check["errors"].push_back({{"message", "The declared GPU durations exceed the total budget. Reserve time for every training and final verification action."}, {"planned_gpu_hours", planned_gpu_hours}});
         }
@@ -1587,6 +1740,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             stage["result"]["reader_training_config"] = job.at("training_config").value(
                 "reader_training_config", job.at("training_config"));
             stage["result"]["training_method"] = job.at("method");
+            stage["result"]["source_job_id"] = job.at("id");
             stage["result"]["model_id"] = job.value("model_id", std::string{});
           }
           if (type == "cache") {
@@ -1597,6 +1751,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             stage["result"]["dataset_manifest_sha256"] =
                 job["training_config"]["dataset_artifact"]["manifest_sha256"];
             stage["result"]["split"] = Settings(block).at("split");
+            stage["result"]["evaluated_model_result_id"] = job.at("training_config").value("evaluation_model_result_id", std::string{});
             stage["result"]["node_name"] = job.at("node_name");
           }
         }
@@ -1721,16 +1876,50 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             result["node_name"] = settings["node_name"];
         } else if (type == "artifact") {
           result = TrainingArtifact(store, settings.at("artifact_id"));
+        } else if (type == "select_result") {
+          const auto selection = input.at("selection");
+          if (!selection.value("complete", false) || !selection.value("passed", false))
+            throw std::invalid_argument("Connect a complete eligible trial selection.");
+          const auto source = selection.at("source_stage_id").get<std::string>();
+          Json reference{{"id", "selected-result"}};
+          auto lookup = raw;
+          lookup["graph"]["edges"] = Json::array({{{"source", source}, {"target", "selected-result"},
+              {"sourceHandle", selection.value("source_handle", std::string("output"))}, {"targetHandle", "result"}}});
+          const auto completed =
+              std::find_if(raw.at("stages").begin(), raw.at("stages").end(),
+                           [&](const Json &entry) {
+                             return entry.at("key") == source &&
+                                    entry.value("manual_status",
+                                                std::string{}) == "completed";
+                           });
+          if (completed == raw.at("stages").end())
+            throw std::invalid_argument(
+                "The selected candidate is not completed in this run.");
+          result = Inputs(lookup, reference).at("result");
+          if (result.at("workflow_result_id") !=
+              selection.at("source_result_id"))
+            throw std::invalid_argument(
+                "The selected candidate changed after its measured trial.");
+          result["trial_selection"] = selection;
         } else if (type == "register_model") {
           result = input.at("model");
           const auto checks = input.at("checks");
           if (settings.value("name", std::string{}).empty())
-            throw std::invalid_argument("Enter a model name for Model Library.");
-          if (!checks.value("complete", false) || !checks.value("passed", false) || !checks.value("load_verified", false) ||
-              checks.value("candidate_id", std::string{}) != result.value("sha256", std::string{}) || result.value("sha256", std::string{}).empty())
-            throw std::invalid_argument("Connect complete passing acceptance and loading checks for this exact model.");
-          if (result.value("storage_publication", Json::object()).value("status", std::string{}) != "verified")
-            throw std::invalid_argument("Verify the model archive on storage before registering it.");
+            throw std::invalid_argument(
+                "Enter a model name for Model Library.");
+          if (!checks.value("complete", false) ||
+              !checks.value("passed", false) ||
+              !checks.value("load_verified", false) ||
+              checks.value("candidate_id", std::string{}) !=
+                  result.value("sha256", std::string{}) ||
+              result.value("sha256", std::string{}).empty())
+            throw std::invalid_argument(
+                "Connect complete passing acceptance and loading checks for "
+                "this exact model.");
+          if (result.value("storage_publication", Json::object())
+                  .value("status", std::string{}) != "verified")
+            throw std::invalid_argument(
+                "Verify the model archive on storage before registering it.");
           result["model_path"] = result.at("path");
           result["library_name"] = settings.at("name");
           result["library_run_id"] = raw.at("id");
@@ -1834,6 +2023,16 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               settings.at("storage_node"))
             throw std::invalid_argument(
                 "Select the storage node that holds the verified output.");
+          for (const auto *port : {"check", "additional_check"}) {
+            if (!input.contains(port)) continue;
+            const auto &check = input.at(port);
+            const bool complete = check.value("complete", check.value("evaluation", Json::object()).value("complete", false));
+            if (!complete || !check.value("passed", true) ||
+                check.value("evaluated_model_result_id", std::string{}).empty() ||
+                check.at("evaluated_model_result_id") != result.at("workflow_result_id"))
+              throw std::invalid_argument("Connect a complete passing check for this exact selected model.");
+            result["publication_checks"][port] = check;
+          }
           result["library_name"] = settings.at("name");
           result["library_run_id"] = raw.at("id");
         } else {
