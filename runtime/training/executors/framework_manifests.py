@@ -11,7 +11,7 @@ def common():
             "checkpoint_steps": field("Checkpoint interval", "Save a framework checkpoint after this many updates.", "integer", default=50, minimum=1)}
 
 
-def pack(image, name, label, family, module, training, columns, model_format, gpu_memory, evaluation=None, dataset=True):
+def pack(image, name, label, family, module, training, columns, model_format, gpu_memory, evaluation=None, dataset=True, required=None):
     model = port("model", "model", "Model", "A verified base model or the trained model package.")
     data = port("dataset", "dataset", "Dataset", "Map source columns before this action.",
                 formats=["naim-records-v1"], splits=["train", "validation", "test"],
@@ -20,10 +20,12 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
     if family == "tabular": train_inputs = [data]
     train = operation("train", "Train " + label, "Train on CUDA with explicit step and time limits. The final package includes its training settings.",
                       train_inputs, [port("model", "model", "Trained model", "The complete model package.", formats=[model_format])], training,
+                      required=required,
                       category="train", gpu=True, entrypoint=["python3", "-m", module])
     check_parameters = {"split": field("Evaluation split", "Use development for selection or the final independent test for acceptance.", enum=["validation", "test"], default="test"),
                         "batch_size": common()["batch_size"], "seed": common()["seed"], **(evaluation or {})}
     check_model = {**model, "formats": [model_format]}
+    check_parameters["seed"]["default"] = 31415
     check_data = {**data, "splits": ["validation", "test"]}
     check = operation("evaluate", "Check " + label, "Load the exact saved package on CUDA and evaluate the complete selected split or episode set.",
                       [check_model, check_data] if dataset else [check_model],
@@ -31,9 +33,12 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
                       category="evaluate", gpu=True, entrypoint=["python3", "-m", module])
     for op in [train, check]:
         op["resources"].update(min_gpu_memory_mb=gpu_memory, min_host_memory_mb=4096, min_disk_mb=8192)
-    return {"schema_version": 1, "id": name, "version": "1", "label": label,
+    manifest = {"schema_version": 1, "id": name, "version": "1", "label": label,
             "description": "Framework methods for " + label + ". Registration does not establish that a model or method passed GPU acceptance.",
             "image": image, "families": [family], "operations": [train, check]}
+    from executors.framework_plans import build
+    manifest["plans"] = [build(manifest, dataset=dataset, base_model=family not in {"tabular", "reinforcement_learning"})]
+    return manifest
 
 
 def huggingface(image):
@@ -51,7 +56,25 @@ def huggingface(image):
     vision = pack(image, "naim-vision", "Image classifiers", "vision", "executors.hf_vision",
                   {**common(), "num_classes": field("Class count", "Number of distinct target labels, starting at zero.", "integer", default=3, minimum=2)},
                   ["image", "label"], "transformers-image-classification-v1", 2048)
-    return [text, embedding, vision]
+    tts = pack(image, "naim-tts", "SpeechT5 speech synthesis", "tts", "executors.hf_tts", common(),
+               ["audio", "text"], "transformers-speecht5-v1", 4096)
+    features = port("features", "cache", "Speaker features", "Complete X-vector features for this exact dataset.", formats=["speaker-xvectors-v1"])
+    tts["operations"][0]["inputs"].extend([features, port("vocoder", "model", "Vocoder", "A SpeechT5 HiFi-GAN vocoder. It is included in the saved package.")])
+    tts["operations"][1]["inputs"].append(features)
+    tts["operations"][1]["outputs"].append(port("preview", "media", "Generated audio", "A complete synthesis sample from the loaded model and its saved vocoder.", formats=["wav"]))
+    feature_op = operation("speaker_features", "Extract speaker features", "Compute normalized speaker X-vectors on CUDA. Save all train, development and test features with their dataset identity.",
+        [port("model", "model", "Speaker encoder", "A Transformers audio X-vector model with the dimension required by SpeechT5."),
+         port("dataset", "dataset", "Speech records", "Prepared audio assets and transcripts.", formats=["naim-records-v1"], columns=["audio", "text"], splits=["train", "validation", "test"])],
+        [port("features", "cache", "Speaker features", "Versioned reusable conditioning vectors.", formats=["speaker-xvectors-v1"])],
+        category="prepare", gpu=True, entrypoint=["python3", "-m", "executors.hf_tts"])
+    tts["operations"].append(feature_op)
+    from executors.framework_plans import build
+    tts["plans"] = [build(tts, feature_stage="speaker_features", extra_models=[
+        {"id": "speaker", "label": "Speaker encoder repository", "description": "A supported audio X-vector model. The default model produces 512-value speaker vectors.",
+         "repository": "microsoft/wavlm-base-plus-sv", "targets": [("features", "model")]},
+        {"id": "vocoder", "label": "Vocoder repository", "description": "A compatible SpeechT5 HiFi-GAN vocoder. Its files become part of the trained model package.",
+         "repository": "microsoft/speecht5_hifigan", "targets": [("train", "vocoder")]}])]
+    return [text, embedding, vision, tts]
 
 
 def tabular(image):
@@ -63,8 +86,7 @@ def tabular(image):
                    "task": field("Task", "Choose class prediction or numeric regression.", enum=["classification", "regression"], default="classification"),
                    "num_classes": field("Class count", "Number of distinct classes after the label offset.", "integer", default=2, minimum=2),
                    "max_depth": field("Tree depth", "Maximum depth of each learned tree.", "integer", default=6, minimum=1, maximum=32)})
-    value = pack(image, "naim-tabular", "Numeric tables", "tabular", "executors.tabular", params, [], "xgboost-v1", 2048)
-    value["operations"][0]["parameters"]["required"] = ["feature_columns"]
+    value = pack(image, "naim-tabular", "Numeric tables", "tabular", "executors.tabular", params, [], "xgboost-v1", 2048, required=["feature_columns"])
     return value
 
 
@@ -72,8 +94,19 @@ def reinforcement(image):
     params = common()
     params["max_steps"]["description"] = "Maximum environment transitions. Use a multiple of the rollout length. Policy optimization occurs after each complete rollout."
     params["max_steps"]["default"] = 4096
+    params["checkpoint_steps"]["description"] = "Save a policy checkpoint after this many environment transitions."
     params.update({"environment": field("Gymnasium environment", "An environment installed in this runtime. The policy runs on CUDA; environment simulation can use the CPU.", default="CartPole-v1"),
                    "rollout_steps": field("Rollout length", "Transitions collected before each policy update. The batch size must divide this length.", "integer", default=128, minimum=2),
                    "log_steps": field("Progress interval", "Number of environment transitions between progress reports.", "integer", default=64, minimum=1)})
     return pack(image, "naim-reinforcement", "PPO policies", "reinforcement_learning", "executors.reinforcement", params, [], "stable-baselines3-ppo-v1", 1024,
                 evaluation={"episodes": field("Independent test episodes", "Complete this many episodes with separate evaluation seeds.", "integer", default=10, minimum=1)}, dataset=False)
+
+
+def forecasting(image):
+    params = {**common(),
+              "method": field("Fine-tuning method", "Update the full forecast model or its LoRA parameters. Both methods perform weight updates.", enum=["full", "lora"], default="lora"),
+              "frequency": field("Time frequency", "Pandas frequency, such as h for hourly data. All series must have this regular interval.", default="h", minLength=1),
+              "prediction_length": field("Forecast horizon", "Number of future time points per forecast window. Final checks cover every held-out target in chronological windows.", "integer", default=24, minimum=1),
+              "context_length": field("History length", "Maximum past points supplied to the forecast model.", "integer", default=512, minimum=16)}
+    return pack(image, "naim-forecasting", "Chronos-2 forecasts", "time_series", "executors.forecasting", params,
+                ["item_id", "timestamp", "target"], "chronos2-v1", 4096)

@@ -1,0 +1,74 @@
+"""Compose source, preparation, framework checks and model saving as a graph."""
+import copy
+
+from executors.core_manifest import build as files, field
+
+
+def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_models=None):
+    training = manifest["operations"][0]["parameters"]
+    binding = lambda key: {"$input": key}
+    node = lambda key, kind, settings: {"id": key, "type": kind, "settings": settings, "position": {"x": 0, "y": 0}}
+    edge = lambda source, handle, target, port: {"source": source, "sourceHandle": handle, "target": target, "targetHandle": port}
+    parameters = {
+        "storage": field("Source storage node", "Acquire and retain original source files on this node. The experiment output storage holds final verified archives.", format="naim:storage"),
+        "node": field("Compute node", "Prepare verified local inputs and run this framework on this node.", format="naim:node"),
+        "gpus": field("CUDA GPU IDs", "Explicit GPUs for model work. File preparation does not allocate a GPU.", "array", items={"type": "string", "minLength": 1}, minItems=1, maxItems=1, uniqueItems=True, default=["0"]),
+        "training": {**copy.deepcopy(training), "title": "Training settings", "description": "Framework method, update limits and checkpoint settings."},
+        "training_minutes": field("Training time limit", "The maximum training action time. The step limit can finish training earlier.", "number", minimum=.1, maximum=10080, default=30),
+        "test_minutes": field("Final test time limit", "Allow enough time for the complete independent test. Partial tests cannot accept a model.", "number", minimum=.1, maximum=10080, default=10),
+        "quality_metric": field("Quality metric path", "The numeric field to check, such as evaluation.eval_loss or evaluation.accuracy. Use the framework report's exact path.", minLength=1),
+        "quality_operator": field("Quality limit direction", "Use at most for error and loss, or at least for accuracy and reward.", enum=["lte", "gte"], default="lte"),
+        "quality_target": field("Quality limit", "The required measured quality. An unmet limit saves an experimental model with its reasons.", "number"),
+    }
+    nodes, edges = [], []
+    compute = {"node_name": binding("node"), "gpu_ids": binding("gpus")}
+    train = node("train", "runtime.self.train", {**compute, "max_minutes": binding("training_minutes"), "parameters": binding("training")})
+    nodes.append(train)
+    if dataset:
+        source_fields = files(manifest["image"])["operations"][0]["parameters"]["properties"]
+        prepare = next(operation for operation in files(manifest["image"])["operations"] if operation["id"] == "prepare")["parameters"]
+        parameters.update({"dataset_source_type": {**source_fields["source_type"], "default": "huggingface"},
+                           "dataset_source": {**source_fields["source"], "title": "Original dataset source"},
+                           "dataset_revision": source_fields["revision"],
+                           "preparation": {**prepare, "title": "Dataset preparation", "description": "Map source columns and preserve or create independent data splits."}})
+        nodes.extend([node("data-source", "runtime.naim-files.fetch_dataset", {"node_name": binding("storage"), "max_minutes": 120,
+                          "parameters": {"source_type": binding("dataset_source_type"), "source": binding("dataset_source"), "revision": binding("dataset_revision")}}),
+                      node("prepare", "runtime.naim-files.prepare", {"node_name": binding("storage"), "max_minutes": 120, "parameters": binding("preparation")}),
+                      node("data-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}})])
+        edges.extend([edge("data-source", "output", "prepare", "dataset"), edge("prepare", "dataset", "data-ready", "artifact"), edge("data-ready", "output", "train", "dataset")])
+    if base_model:
+        parameters.update({"model_source": field("Base model repository", "Public Hugging Face model repository. Its resolved commit is saved with the artifact.", minLength=1),
+                           "model_revision": field("Model revision", "Resolve this revision to a fixed source commit before training.", default="main")})
+        nodes.extend([node("model-source", "runtime.naim-files.fetch_model", {"node_name": binding("storage"), "max_minutes": 120,
+                          "parameters": {"source_type": "huggingface", "source": binding("model_source"), "revision": binding("model_revision")}}),
+                      node("model-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}})])
+        edges.extend([edge("model-source", "output", "model-ready", "artifact"), edge("model-ready", "output", "train", "model")])
+    nodes.extend([node("test", "runtime.self.evaluate", {**compute, "max_minutes": binding("test_minutes"), "parameters": {"split": "test"}}),
+                  node("acceptance", "runtime.naim-checks.acceptance", {"node_name": binding("node"), "max_minutes": 5,
+                      "parameters": {"limits": [{"input": "quality", "metric": binding("quality_metric"), "operator": binding("quality_operator"), "target": binding("quality_target")}]}}),
+                  node("save", "register_model", {"name": {"$context": "/experiment/output_name"}})])
+    edges.extend([edge("train", "model", "test", "model"), edge("train", "model", "acceptance", "model"),
+                  edge("test", "report", "acceptance", "quality"), edge("test", "report", "acceptance", "device"),
+                  edge("train", "model", "save", "model"), edge("acceptance", "checks", "save", "checks")])
+    if dataset: edges.append(edge("data-ready", "output", "test", "dataset"))
+    if feature_stage:
+        parameters["feature_minutes"] = field("Feature extraction time limit", "Maximum CUDA time for reusable input features before training.", "number", minimum=.1, maximum=10080, default=30)
+        nodes.append(node("features", "runtime.self." + feature_stage, {**compute, "max_minutes": binding("feature_minutes"), "parameters": {}}))
+        edges.extend([edge("data-ready", "output", "features", "dataset"), edge("features", "features", "train", "features"), edge("features", "features", "test", "features")])
+    for dependency in extra_models or []:
+        key = dependency["id"]
+        parameters[key + "_source"] = field(dependency["label"], dependency["description"], default=dependency["repository"], minLength=1)
+        parameters[key + "_revision"] = field(dependency["label"] + " revision", "Resolve this component to a fixed source commit on storage.", default="main")
+        nodes.extend([node(key + "-source", "runtime.naim-files.fetch_model", {"node_name": binding("storage"), "max_minutes": 120,
+                          "parameters": {"source_type": "huggingface", "source": binding(key + "_source"), "revision": binding(key + "_revision")}}),
+                      node(key + "-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}})])
+        edges.append(edge(key + "-source", "output", key + "-ready", "artifact"))
+        for target, port in dependency["targets"]: edges.append(edge(key + "-ready", "output", target, port))
+    for index, block in enumerate(nodes): block["position"] = {"x": index * 330, "y": 0}
+    required = ["storage", "node", "gpus", "training", "quality_metric", "quality_target"]
+    if dataset: required.extend(["dataset_source_type", "dataset_source", "preparation"])
+    if base_model: required.append("model_source")
+    return {"id": "source_to_model", "label": manifest["label"] + " · source to saved model",
+            "description": "Acquire data on storage, prepare verified inputs, train on CUDA, run complete checks and save the result with its acceptance state.",
+            "parameters": {"type": "object", "properties": parameters, "required": required, "additionalProperties": False},
+            "graph": {"nodes": nodes, "edges": edges, "auto_layout": True}}

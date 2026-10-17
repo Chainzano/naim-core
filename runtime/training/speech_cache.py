@@ -14,6 +14,14 @@ from speech_dataset import digest
 _verified_caches = set()
 
 
+def copy_vocabulary(source, target):
+    target = Path(target)
+    target.mkdir(parents=True, exist_ok=True)
+    for name in ["words.json", "prototypes.safetensors", "tokens.model", "tokens.vocab"]:
+        path = Path(source) / name
+        if path.is_file(): shutil.copyfile(path, target / name)
+
+
 def identity(row):
     if row.get("sha256"):
         return row["sha256"]
@@ -108,7 +116,7 @@ def build(job, progress):
     if config.get("decoder") == "word_embeddings":
         vocabulary_ready = vocabulary_ready and (root / "vocabulary" / "prototypes.safetensors").exists()
     if rank == 0 and not vocabulary_ready and config.get("vocabulary_root"):
-        shutil.copytree(config["vocabulary_root"], root / "vocabulary", dirs_exist_ok=True)
+        copy_vocabulary(config["vocabulary_root"], root / "vocabulary")
         vocabulary_ready = (root / "vocabulary" / vocabulary_file).exists() and (
             config.get("decoder") != "word_embeddings" or (root / "vocabulary" / "prototypes.safetensors").exists())
         if not vocabulary_ready:

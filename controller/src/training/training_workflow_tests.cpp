@@ -43,8 +43,10 @@ int training_workflow_tests() {
             estimate.at("measurement_status") == "not_profiled",
         "resource estimate confused a duration cap, GPU count or measured "
         "performance");
-  const json package = {{"sha256", "model-files"},
-                        {"workflow_result_id", "result-one"}};
+  const json package = {
+      {"sha256", "model-files"},
+      {"workflow_result_id", "result-one"},
+      {"goal", {{"passed", true}, {"actual", 21}, {"target", 20}}}};
   const json measured_check = {{"complete", true},
                                {"passed", true},
                                {"candidate_id", "model-files"},
@@ -53,6 +55,12 @@ int training_workflow_tests() {
                                                   json::array({measured_check}))
                 .at("status") == "accepted",
         "complete passing model checks did not accept the package");
+  auto unchecked = package;
+  unchecked.erase("goal");
+  Check(naim::controller::TrainingModelAcceptance(unchecked,
+                                                  json::array({measured_check}))
+                .at("status") == "experimental",
+        "loading alone accepted a model without a measured quality limit");
   auto missed = package;
   missed["goal"] = {{"passed", false}, {"actual", 19}, {"target", 20}};
   const auto experimental = naim::controller::TrainingModelAcceptance(
@@ -173,10 +181,34 @@ int training_workflow_tests() {
   try { naim::controller::GenerateTrainingPlan(json::array({resource_executor}), "files.data", {{"model", "missing"}}, plan_resources); }
   catch (const std::exception &) { missing_resource = true; }
   Check(missing_resource, "an unavailable model resource was accepted");
+  resource_plan["parameters"]["properties"]["training"] = {
+      {"type", "object"},
+      {"title", "Training"},
+      {"description", "Shared training settings."}};
+  resource_plan["graph"]["nodes"][0]["settings"]["parameters"] = {
+      {"$input", "training"},
+      {"pointer", "/shared"},
+      {"pick", json::array({"decoder", "batch_size", "missing"})},
+      {"exclude", json::array({"batch_size"})}};
+  const auto projected = naim::controller::GenerateTrainingPlan(
+      json::array({resource_executor}), "files.data",
+      {{"model", "base"},
+       {"training",
+        {{"shared",
+          {{"decoder", "word_embeddings"},
+           {"batch_size", 2},
+           {"learning_rate", .001}}}}}},
+      plan_resources);
+  Check(
+      projected.at("graph").at("nodes").at(0).at("settings").at("parameters") ==
+          json{{"decoder", "word_embeddings"}},
+      "shared input settings did not apply pointer, pick and exclude");
   if (const char *directory = std::getenv("NAIM_TEST_TRAINING_MANIFESTS_DIR")) {
     json installed = json::array();
-    for (const auto *name : {"naim-files.json", "naim-search.json"}) {
-      std::ifstream stream(std::filesystem::path(directory) / name);
+    for (const auto &entry : std::filesystem::directory_iterator(directory)) {
+      if (entry.path().extension() != ".json")
+        continue;
+      std::ifstream stream(entry.path());
       if (!stream) throw std::runtime_error("generated manifest fixture is missing");
       installed.push_back(naim::controller::ValidateTrainingExecutor(json::parse(stream)));
     }
@@ -201,6 +233,36 @@ int training_workflow_tests() {
       Check(calibration->at("settings").at("retention_limits").at("dev-clean") == .05, "saved calibration retention limits were lost");
       const auto validation = naim::controller::ValidateTrainingWorkflow(generated.at("graph"), installed);
       if (!validation.at("ok").get<bool>()) throw std::runtime_error("generated speech plan is invalid: " + validation.dump());
+    }
+    for (const auto &framework : installed) {
+      if (framework.at("id") == "naim-files")
+        continue;
+      for (const auto &plan : framework.value("plans", json::array())) {
+        json values = {{"storage", "store01"},
+                       {"node", "buildhost"},
+                       {"gpus", json::array({"0"})},
+                       {"training", json::object()},
+                       {"quality_metric", "evaluation.loss"},
+                       {"quality_target", .2}};
+        const auto &fields = plan.at("parameters").at("properties");
+        if (fields.contains("dataset_source"))
+          values.update({{"dataset_source_type", "huggingface"},
+                         {"dataset_source", "fixture/data"},
+                         {"preparation", json::object()}});
+        if (fields.contains("model_source"))
+          values["model_source"] = "fixture/model";
+        if (framework.at("id") == "naim-tabular")
+          values["training"]["feature_columns"] = json::array({"feature"});
+        const auto id = framework.at("id").get<std::string>() + "." +
+                        plan.at("id").get<std::string>();
+        const auto generated = naim::controller::GenerateTrainingPlan(
+            installed, id, values, manifest_resources);
+        const auto validation = naim::controller::ValidateTrainingWorkflow(
+            generated.at("graph"), installed);
+        if (!validation.at("ok").get<bool>())
+          throw std::runtime_error("generated framework plan is invalid: " +
+                                   id + " " + validation.dump());
+      }
     }
   }
   store.DeleteControllerSetting("training.executors.v1");

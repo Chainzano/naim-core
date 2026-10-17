@@ -28,6 +28,8 @@ def main():
     import numpy as np
     import xgboost as xgb
     value = request(); cuda(value)
+    if not xgb.build_info().get("USE_CUDA"):
+        raise ValueError("the XGBoost runtime must include CUDA support")
     params = value["parameters"]
     dataset = checked_input(value, "dataset")
     root = Path(value["output_root"])

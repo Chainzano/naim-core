@@ -8,7 +8,8 @@ from progress import atomic_json, trainer_callback
 
 def main():
     import numpy as np
-    from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, SentenceTransformerTrainingArguments, losses
+    from sentence_transformers import SentenceTransformer, SentenceTransformerTrainer, SentenceTransformerTrainingArguments
+    from sentence_transformers.sentence_transformer.losses import CoSENTLoss
     from datasets import Dataset
     from transformers import set_seed
     value = request(); cuda(value)
@@ -27,7 +28,7 @@ def main():
                 learning_rate=params["learning_rate"], per_device_train_batch_size=params["batch_size"],
                 per_device_eval_batch_size=params["batch_size"], save_steps=params["checkpoint_steps"], save_total_limit=2,
                 logging_steps=1, report_to=[], seed=params["seed"], use_cpu=False),
-            train_dataset=split("train"), eval_dataset=split("validation"), loss=losses.CoSENTLoss(model),
+            train_dataset=split("train"), eval_dataset=split("validation"), loss=CoSENTLoss(model),
             callbacks=[trainer_callback(FrameworkProgress(value))])
         trainer.train()
         target = root / "model"; model.save_pretrained(target)

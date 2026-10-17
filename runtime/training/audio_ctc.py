@@ -491,8 +491,9 @@ def train(job, progress=None):
             return super().compute_loss(model, inputs, return_outputs=return_outputs, **kwargs)
 
         def _get_train_sampler(self, train_dataset=None):
-            if config.get("dataset_sources"):
-                return EpochWeightedSampler(mixture_weights(rows, config["dataset_sources"], config.get("source_sampling_weights")), arguments.seed)
+            sources = config.get("sampling_sources", config.get("dataset_sources"))
+            if sources:
+                return EpochWeightedSampler(mixture_weights(rows, sources, config.get("source_sampling_weights")), arguments.seed)
             return super()._get_train_sampler(train_dataset)
 
         def _determine_best_metric(self, metrics, trial):

@@ -12,6 +12,11 @@ inline nlohmann::json TrainingModelAcceptance(const nlohmann::json &model,
   using Json = nlohmann::json;
   Json reasons = Json::array();
   bool load_verified = false;
+  bool quality_verified =
+      model.contains("goal") || model.contains("calibration");
+  if (model.value("profile_only", false))
+    reasons.push_back(
+        "A resource profile is not a final model acceptance check.");
   if (model.value("requires_calibration", false))
     throw std::invalid_argument(
         "Calibrate this reader before saving the model.");
@@ -42,8 +47,20 @@ inline nlohmann::json TrainingModelAcceptance(const nlohmann::json &model,
         if (reason.is_string())
           reasons.push_back(reason);
     }
+    if (!check.value("acceptance_eligible", true))
+      reasons.push_back(
+          "A connected check is not eligible for final acceptance.");
+    for (const auto &limit : check.value("checks", Json::array()))
+      if ((limit.value("input", std::string{}) == "quality" ||
+           limit.value("input", std::string{}) == "additional_quality") &&
+          limit.contains("actual") && limit.at("actual").is_number() &&
+          limit.contains("target") && limit.at("target").is_number() &&
+          limit.contains("passed") && limit.at("passed").is_boolean())
+        quality_verified = true;
     load_verified |= check.value("load_verified", false);
   }
+  if (!quality_verified)
+    reasons.push_back("No measured quality limit was checked.");
   if (!load_verified)
     reasons.push_back("Target model loading has not been verified.");
   if (checks.empty())

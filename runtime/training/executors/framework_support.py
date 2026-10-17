@@ -19,7 +19,7 @@ def cuda(value):
 
 def checked_input(value, key):
     item = value["inputs"][key]
-    verify(item)
+    verify(item, FrameworkProgress(value))
     return item
 
 
@@ -55,6 +55,7 @@ class FrameworkProgress(Progress):
         super().__init__({"job_id": value["job_id"], "assignment_id": value["assignment_id"],
                           "output_root": value["output_root"], "training_config": {}})
         self.reported = None
+        self.started = value.get("started_monotonic", self.started)
 
     def should_stop(self):
         if stopped():
@@ -62,7 +63,7 @@ class FrameworkProgress(Progress):
         return bool(self.stop_reason)
 
     def emit(self, kind, **values):
-        emit(kind, elapsed_seconds=round(time.monotonic() - self.started, 3), **values)
+        emit(kind, **{"elapsed_seconds": round(time.monotonic() - self.started, 3), **values})
 
     def report(self, status, **values):
         self.reported = {"status": status, **values}

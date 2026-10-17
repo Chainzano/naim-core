@@ -60,7 +60,7 @@ def convert(value, output_root):
                 rows.append({"audio_path": relative, "text": text, "language": language,
                              "source_id": str(row.get("source_id", f"{split}:{index}")),
                              "speaker_id": row.get(params.get("speaker_column", ""), ""),
-                             "subset": row.get("subset", split), "source": source["sha256"],
+                             "subset": row.get("subset", split), "source": str(row.get("source_group") or row.get("dataset_source_name") or row.get("source") or "source"),
                              "sample_rate": 16000, "duration_seconds": len(samples) / 16000,
                              "sha256": checksum(destination), "pcm_sha256": identity})
                 if split == "train":

@@ -155,15 +155,40 @@ void ArrangePlan(Json &graph) {
   }
 }
 
+Json ProjectFields(Json resolved, const Json &rule) {
+  if (rule.contains("pointer"))
+    resolved =
+        resolved.at(Json::json_pointer(rule.at("pointer").get<std::string>()));
+  if ((rule.contains("pick") || rule.contains("exclude")) &&
+      !resolved.is_object())
+    throw std::invalid_argument(
+        "Select named fields from an object parameter or resource.");
+  if (rule.contains("pick")) {
+    Json selected = Json::object();
+    for (const auto &key : rule.at("pick"))
+      if (resolved.contains(key))
+        selected[key.get<std::string>()] = resolved.at(key);
+    resolved = std::move(selected);
+  }
+  for (const auto &key : rule.value("exclude", Json::array()))
+    resolved.erase(key.get<std::string>());
+  return resolved;
+}
+
 Json BindPlan(Json value, const Json &parameters, const std::string &executor,
               const Json &resources, unsigned depth = 0) {
   if (depth > 64)
     throw std::invalid_argument("Plan nesting is too deep.");
-  if (value.is_object() && value.size() == 1 && value.contains("$input")) {
+  if (value.is_object() && value.contains("$input")) {
+    for (auto item = value.begin(); item != value.end(); ++item)
+      if (item.key() != "$input" && item.key() != "pointer" &&
+          item.key() != "pick" && item.key() != "exclude")
+        throw std::invalid_argument(
+            "An input binding has an unsupported field.");
     const auto key = value.at("$input").get<std::string>();
     if (!parameters.contains(key))
       throw std::invalid_argument("Complete the plan field: " + key);
-    return parameters.at(key);
+    return ProjectFields(parameters.at(key), value);
   }
   if (value.is_object() && value.size() == 1 && value.contains("$context"))
     return resources.at(
@@ -180,20 +205,7 @@ Json BindPlan(Json value, const Json &parameters, const std::string &executor,
       throw std::invalid_argument(
           "Select an available registered resource for " +
           reference.at("input").get<std::string>() + ".");
-    auto resolved = reference.contains("pointer")
-                        ? found->at(Json::json_pointer(
-                              reference.at("pointer").get<std::string>()))
-                        : *found;
-    if (reference.contains("pick")) {
-      Json selected = Json::object();
-      for (const auto &key : reference.at("pick"))
-        if (resolved.contains(key))
-          selected[key.get<std::string>()] = resolved.at(key);
-      resolved = std::move(selected);
-    }
-    for (const auto &key : reference.value("exclude", Json::array()))
-      resolved.erase(key.get<std::string>());
-    return resolved;
+    return ProjectFields(*found, reference);
   }
   if (value.is_object() && value.size() == 1 && value.contains("$merge")) {
     Json merged = Json::object();

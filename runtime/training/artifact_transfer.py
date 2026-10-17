@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import tarfile
 
-from executor_sdk import artifact, artifact_manifest, checksum, emit, stopped
+from executor_sdk import artifact_manifest, checksum, emit, stopped
 
 
 def safe_relative(value):
@@ -15,12 +15,23 @@ def safe_relative(value):
     return path
 
 
-def verify(value):
+def verify(value, progress=None):
     value = artifact_manifest(value)
-    measured = artifact(value["kind"], value["path"])
-    if measured["sha256"] != value["sha256"]:
-        raise ValueError("input artifact files changed")
-    return measured
+    import hashlib
+    from input_verification import verify_files
+    identity = hashlib.sha256(json.dumps(value["files"], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if identity != value["sha256"]:
+        raise ValueError("input artifact manifest identity changed")
+    root = Path(value["path"])
+    if root.is_symlink(): raise ValueError("input artifact root must not be a link")
+    paths = [root] if root.is_file() else list(root.rglob("*"))
+    if any(path.is_symlink() for path in paths):
+        raise ValueError("input artifact must not contain links")
+    actual = {path.name if root.is_file() else path.relative_to(root).as_posix() for path in paths if path.is_file()}
+    if actual != {entry["path"] for entry in value["files"]}:
+        raise ValueError("input artifact file set changed")
+    verify_files(root.parent if root.is_file() else root, value["files"], identity, progress)
+    return value
 
 
 def materialize(value, output_root):
@@ -88,8 +99,10 @@ def materialize(value, output_root):
                 os.link(origin, target)
             except OSError:
                 shutil.copyfile(origin, target)
-    measured = artifact(value["kind"], root)
-    if measured["sha256"] != value["sha256"]:
-        raise ValueError("materialized artifact differs from its source version")
-    return {**{key: item for key, item in value.items() if key != "transfer"}, **measured,
-            "verified_node": os.environ.get("NAIM_EXECUTOR_NODE", "")}
+    output = {**{key: item for key, item in value.items() if key != "transfer"},
+              "path": str(root.resolve()), "verified_node": os.environ.get("NAIM_EXECUTOR_NODE", "")}
+    # The checked source manifest describes the exact expected file set. Reuse
+    # the native verification receipts so later GPU actions only check stats
+    # when these immutable files have not changed.
+    verify(output)
+    return output
