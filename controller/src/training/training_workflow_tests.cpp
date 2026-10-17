@@ -604,7 +604,8 @@ int training_workflow_tests() {
         "uncalibrated restored weights were published");
 
   // A lower score cannot select an ineligible model, and comparisons must use dev data.
-  const auto select_case = [&](double candidate_score, bool allowed, const std::string &split) {
+  const auto select_case = [&](double candidate_score, bool allowed, const std::string &split,
+                               bool gated = false, const std::string &metric = "goal.actual") {
     auto select_graph = graph;
     auto second = graph["nodes"][0]; second["id"] = "second";
     select_graph["nodes"].push_back(second);
@@ -613,20 +614,47 @@ int training_workflow_tests() {
     select_graph["edges"] = json::array({
         {{"source", "model"}, {"target", "select"}, {"targetHandle", "baseline"}},
         {{"source", "second"}, {"target", "select"}, {"targetHandle", "candidate"}}});
+    if (gated) {
+      auto condition = block("quality", "condition");
+      condition["settings"].update({{"metric", metric}, {"operator", "gte"}, {"target", 20}});
+      auto final_test = evaluation;
+      final_test["settings"]["gpu_ids"] = {"3"};
+      select_graph["nodes"].push_back(dataset_block);
+      select_graph["nodes"].push_back(condition);
+      select_graph["nodes"].push_back(final_test);
+      for (const auto &edge : json::array({
+          {{"source", "select"}, {"target", "quality"}, {"targetHandle", "report"}},
+          {{"source", "select"}, {"target", "evaluation"}, {"targetHandle", "model"}},
+          {{"source", "data"}, {"target", "evaluation"}, {"targetHandle", "dataset"}},
+          {{"source", "quality"}, {"target", "evaluation"}, {"targetHandle", "after"}}}))
+        select_graph["edges"].push_back(edge);
+      Check(naim::controller::ValidateTrainingWorkflow(select_graph).at("ok"),
+            "a measured model could not supply a quality condition");
+      auto wrong_type = select_graph;
+      wrong_type["edges"][2]["source"] = "data";
+      Check(!naim::controller::ValidateTrainingWorkflow(wrong_type).at("ok").get<bool>(),
+            "a dataset was accepted as a measured model or report");
+    }
     auto created = json::parse(call(Request("POST", "drafts", {{"output_name", "Selection check"},
         {"graph", select_graph}, {"gpu_budget_hours", 1}})).body).at("draft");
     auto started = json::parse(call(Request("POST", "drafts/" + created.at("id").get<std::string>() +
         "/start", {{"revision", created.at("revision")}})).body).at("run");
     auto record = *store.LoadModelTrainingRun(started.at("id"));
     auto raw = json::parse(record.payload_json);
-    for (auto &stage : raw["stages"]) if (stage.at("key") != "select") {
+    for (auto &stage : raw["stages"]) if (stage.at("key") == "model" || stage.at("key") == "second") {
       const bool candidate = stage.at("key") == "second";
       stage["manual_status"] = "completed";
-      stage["result"] = {{"model_path", candidate ? "/candidate" : "/baseline"},
+      stage["result"] = {{"model_path", candidate ? "/candidate" : "/baseline"}, {"node_name", "compute"},
           {"dataset_manifest_sha256", "same-version"}, {"split", candidate ? split : "validation"},
           {"evaluation", {{"hard_wer", candidate ? candidate_score : .2}}},
           {"calibration", {{"eligible", candidate ? allowed : true}}}};
     }
+    if (gated)
+      for (auto &stage : raw["stages"]) if (stage.at("key") == "data") {
+        for (const auto &prepared : completed_run.at("stages"))
+          if (prepared.at("key") == "inputs") stage["result"] = prepared.at("result");
+        stage["manual_status"] = "completed";
+      }
     record.payload_json = raw.dump(); store.UpsertModelTrainingRun(record);
     service.PumpWorkflows(path, (root / "artifacts").string());
     return json::parse(call(Request("GET", "runs/" + started.at("id").get<std::string>() + "/snapshot")).body).at("run");
@@ -646,6 +674,25 @@ int training_workflow_tests() {
           "eligible development gain not selected");
   const auto held_out = select_case(.1, true, "test");
   Check(held_out.at("status") == "failed", "held-out test was used for model selection");
+  const auto below_goal = select_case(.17, true, "validation", true);
+  for (const auto &stage : below_goal.at("stages"))
+    if (stage.at("key") == "evaluation")
+      Check(stage.at("status") == "skipped" && stage.at("job_ids").empty(),
+            "a missed model quality goal allocated final test work");
+  Check(below_goal.at("budget").at("used_hours") == 0 &&
+        below_goal.at("budget").at("reserved_hours") == 0,
+        "a skipped final test consumed or reserved GPU time");
+  const auto above_goal = select_case(.1, true, "validation", true);
+  for (const auto &stage : above_goal.at("stages"))
+    if (stage.at("key") == "evaluation")
+      Check(!stage.at("job_ids").empty() && stage.at("status") != "skipped",
+            "a passed model quality goal did not permit final testing");
+  const auto missing_metric = select_case(.1, true, "validation", true, "evaluation.missing");
+  Check(missing_metric.at("status") == "failed", "a missing quality value allowed continuation");
+  for (const auto &stage : missing_metric.at("stages"))
+    if (stage.at("key") == "quality")
+      Check(stage.at("error_message").get<std::string>().find("evaluation.missing") != std::string::npos,
+            "the quality error did not identify its missing metric");
 
   // Training runtime work must not reopen or migrate the unrelated skills
   // store.
