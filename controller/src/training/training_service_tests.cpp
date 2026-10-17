@@ -296,7 +296,7 @@ int training_service_tests() {
     naim::controller::TrainingProgressStore progress_store(stored_job->progress_store_path);
     progress_store.Open();
     progress_store.Append("metric", json{{"step", 1}, {"loss", 0.25}, {"progress_percent", 25}});
-    progress_store.Append("metric", json{{"step", 2}, {"loss", 0.12}, {"progress_percent", 50}});
+    progress_store.Append("metric", json{{"step", 2}, {"loss", 0.12}, {"progress_percent", 50}, {"ts", 1792260000}});
     progress_store.Append("log", json{{"level", "info"}, {"message", "started"}});
   }
 
@@ -314,6 +314,11 @@ int training_service_tests() {
          "training metrics should be readable");
   Expect(Body(*metrics_response).at("events").size() == 2,
          "training metrics should include appended metrics");
+  const auto measured_events = Body(*metrics_response).at("events");
+  Expect(measured_events.at(0).at("payload").at("ts").get<std::int64_t>() > 0,
+         "progress without a source time must receive a controller receipt time");
+  Expect(measured_events.at(1).at("payload").at("ts") == 1792260000,
+         "the source progress time must stay unchanged");
 
   const auto paged_metrics_response = service.HandleRequest(
       db_path.string(),
