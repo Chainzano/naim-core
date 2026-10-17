@@ -230,6 +230,29 @@ def test_validation_stop_restores_selected_weights_after_saving_current_state():
         assert "optimizer step 2: operator_stop" in detail
 
 
+def test_final_validation_stop_keeps_trained_weights_without_partial_scores():
+    import torch
+    from audio_ctc import evaluate_reader
+    from progress import Progress
+    with tempfile.TemporaryDirectory(prefix="naim-final-validation-stop-") as temp:
+        root = Path(temp)
+        progress = Progress({"job_id": "training", "output_root": str(root)})
+        trainer, model = synthetic_trainer(progress, root / "trainer", max_steps=1,
+                                         per_device_train_batch_size=1, save_steps=1)
+        trainer.train()
+        selected = model.linear.weight.detach().clone()
+        checkpoint = root / "trainer/checkpoint-1"
+        optimizer = (checkpoint / "optimizer.pt").read_bytes()
+        progress.stop_reason = "gpu_budget"
+        with patch.object(progress, "should_stop", return_value=True):
+            measured, detail = evaluate_reader(trainer, progress, metric_key_prefix="eval_en")
+        assert measured == {} and "optimizer step 1: gpu_budget" in detail
+        assert torch.equal(model.linear.weight, selected)
+        assert (checkpoint / "optimizer.pt").read_bytes() == optimizer
+        rows = [json.loads(line) for line in (root / "metrics.jsonl").read_text().splitlines()]
+        assert not any("eval_en_wer" in row for row in rows)
+
+
 def test_validation_stop_does_not_hide_other_interruptions():
     from audio_ctc import train_reader
     from progress import Progress
@@ -535,6 +558,7 @@ def main() -> int:
     test_real_validation_loop_can_stop()
     test_validation_stop_retains_completed_work()
     test_validation_stop_restores_selected_weights_after_saving_current_state()
+    test_final_validation_stop_keeps_trained_weights_without_partial_scores()
     test_validation_stop_does_not_hide_other_interruptions()
     test_expired_training_saves_without_starting_validation()
     test_speech_trainer_framework_keywords()

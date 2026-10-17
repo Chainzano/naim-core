@@ -357,6 +357,19 @@ def train_reader(trainer, config, progress):
     return ""
 
 
+def evaluate_reader(trainer, progress, **options):
+    """Keep a selected reader when final evaluation cannot finish in time."""
+    try:
+        return trainer.evaluate(**options), ""
+    except ValidationStopped as error:
+        if not progress.stop_reason or trainer.state.global_step == 0:
+            raise
+        # Training has finished and restored its selected weights already.
+        progress.emit("events", phase="validation-stopped", step=trainer.state.global_step,
+                      message=str(error))
+        return {}, str(error)
+
+
 def train(job, progress=None):
     from transformers import AutoFeatureExtractor, Trainer, set_seed
     from safetensors.torch import save_file
@@ -525,7 +538,12 @@ def train(job, progress=None):
         for language, dataset in evaluations.items():
             evaluation_references = [row["text"] for row in dataset.rows]
             evaluation_rows = dataset.rows
-            measured = trainer.evaluate(eval_dataset=dataset, metric_key_prefix=f"eval_{language}")
+            measured, detail = evaluate_reader(trainer, progress, eval_dataset=dataset,
+                                              metric_key_prefix=f"eval_{language}")
+            if detail:
+                evaluation = {}
+                stop_detail = detail
+                break
             if vocabulary.decoder == "word_embeddings":
                 words = [word for row in dataset.rows for word in row["text"].split()]
                 measured[f"eval_{language}_oov_rate"] = sum(word not in vocabulary.ids for word in words) / max(1, len(words))
