@@ -49,7 +49,7 @@ export default function ExecutorParameters({ id, schema, value, disabled, onChan
       {fieldSchema.description && <Help label={label}>{fieldSchema.description}</Help>}
     </span>;
   } }), [Help]);
-  return <Form tagName="div" className="wf-schema-form" idPrefix={id} schema={schema}
+  return <Form key={id} tagName="div" className="wf-schema-form" idPrefix={id} schema={schema}
     validator={validator} formData={value} disabled={disabled} liveValidate showErrorList={false}
     templates={templates} widgets={widgets}
     experimental_defaultFormStateBehavior={{ arrayMinItems: { populate: "requiredOnly" } }}

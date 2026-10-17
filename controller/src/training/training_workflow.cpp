@@ -865,6 +865,9 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors) {
            !std::filesystem::path(settings.at("model_path").get<std::string>())
                 .is_absolute()))
         error(id, "Select a model location before starting.");
+      if (b.at("type") == "model" && settings.value("model_id", std::string{}).starts_with("reader:") &&
+          settings.value("source_job_id", std::string{}) != settings.at("model_id").get<std::string>().substr(7))
+        error(id, "Select the saved reader again to attach its exact trained weights.");
       if (b.at("type") == "prepare" || b.at("type") == "prepare_text")
         for (const auto *key : {"repository", "revision", "version"})
           if (!settings.at(key).is_string() ||
@@ -1850,7 +1853,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               throw std::invalid_argument(
                   "Select a completed speech training output.");
             const auto report = JobReport(store, source->id);
-            for (const auto *key : {"evaluation", "original_evaluation", "calibration", "requires_calibration",
+            for (const auto *key : {"complete", "evaluation", "original_evaluation", "calibration", "requires_calibration",
                                     "storage_publication", "artifact_relative_path"})
               if (report.contains(key))
                 result[key] = report.at(key);

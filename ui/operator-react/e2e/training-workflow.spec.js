@@ -487,12 +487,13 @@ test("operators generate an editable plan with registered storage resources", as
   await page.route("**/api/v1/training/resources", route => route.fulfill({ contentType:"application/json", body:JSON.stringify({ storage_nodes:[{ node_name:"store01", connected:true }], artifacts:[{ id:"saved:data:dataset", name:"Speech data · checked version", node_name:"store01" }] }) }));
   let submitted;
   await page.route("**/api/v1/training/plans**", route => {
-    if (route.request().method() === "GET") return route.fulfill({ contentType:"application/json", body:JSON.stringify({ plans:[{ id:"example.speech", label:"Speech recognition", description:"Train and check a speech model.", parameters:schema }] }) });
+    if (route.request().method() === "GET") return route.fulfill({ contentType:"application/json", body:JSON.stringify({ plans:[{ id:"example.prepare", label:"Prepare data", parameters:{ type:"object", properties:{}, additionalProperties:false } }, { id:"example.speech", label:"Speech recognition", description:"Train and check a speech model.", parameters:schema }] }) });
     submitted = route.request().postDataJSON();
     return route.fulfill({ status:201, contentType:"application/json", body:JSON.stringify({ draft:{ id:"generated-plan", revision:1, ...submitted, graph:{ nodes:[{ id:"training", type:operation.type, position:{ x:0,y:0 }, settings:{ parameters:{} } }], edges:[] } } }) });
   });
   await page.goto("/?page=models&tab=training");
   await page.getByRole("button", { name:"New run", exact:true }).click();
+  await page.getByLabel("Training method", { exact:true }).selectOption("example.speech");
   await page.getByLabel("Experiment name", { exact:true }).fill("My checked speech model");
   await page.getByLabel("Output storage", { exact:true }).selectOption("store01");
   await page.getByRole("combobox", { name:/^Input dataset/ }).selectOption({ label:"Speech data · checked version · store01" });

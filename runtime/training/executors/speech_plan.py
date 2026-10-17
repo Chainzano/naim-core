@@ -19,7 +19,7 @@ def build(catalogue, trials=2):
     def edge(source, target, port):
         return {'source':source,'sourceHandle':'output','target':target,'targetHandle':port}
     compute = {'node_name':bind('node'), 'gpu_ids':bind('gpus')}
-    model = lambda key, source:node(key,'model',{'model_id':bind(source),'model_path':resource(source,'/path')})
+    model = lambda key, source:node(key,'model',{'model_id':bind(source),'model_path':resource(source,'/path'),'source_job_id':resource(source,'/job_id')})
     advanced = resource('reader','/training_config',exclude=protected+training_keys)
     nodes = [model('reader','reader'), model('reference','reference'), node('data','dataset',{'job_id':bind('dataset')}),
         node('inputs','verify',{'node_name':bind('node'),'max_minutes':60},resource('reader','/training_config',pick=['feature_cache_paths','feature_cache_path'])),
@@ -68,7 +68,7 @@ def build(catalogue, trials=2):
         {'source':'study-selection','sourceHandle':'selection','target':'winner','targetHandle':'selection'},edge('winner','selection','candidate')])
     # Positions are editable. The browser can also arrange these by dependency.
     for index,item in enumerate(nodes): item['position'] = {'x':index*330,'y':0}
-    reader = lambda title, description:field(title,description,**{'x-naim-resource':{'collection':'models','required_fields':['reader_path','training_config'],'match':{'calibrated':True},'match_parameter':{'node_name':'node'},'match_resource':{'dataset_id':{'collection':'datasets','input':'dataset','pointer':'/artifact/manifest_sha256'}}}})
+    reader = lambda title, description:field(title,description,**{'x-naim-resource':{'collection':'models','required_fields':['job_id','reader_path','training_config','calibration_config'],'match':{'calibrated':True},'match_parameter':{'node_name':'node'},'match_resource':{'dataset_id':{'collection':'datasets','input':'dataset','pointer':'/artifact/manifest_sha256'}}}})
     properties = {
         'reader':reader('Initial reader','Continue from a saved EmbeddingGemma 2 reader. Its architecture, verified cache references and sampling settings are inherited.'),
         'reference':reader('Quality reference','A calibrated reference on the same development dataset. The selection step keeps the reference if the new candidate fails its quality limits.'),
