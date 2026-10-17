@@ -48,12 +48,14 @@ int training_storage_tests() {
           "storage listing changed worker ownership");
     check(call("GET", "/" + std::to_string(id)).status_code == 200,
           "queued storage listing was not readable");
-    store.UpdateHostAssignmentProgress(
+    const auto claimed = store.ClaimNextHostAssignment("store01");
+    check(claimed && claimed->id == id, "the storage worker could not claim its listing");
+    check(store.UpdateHostAssignmentProgress(
         id, Json{{"report",
                   {{"listing",
                     {{"entries", Json::array()},
                      {"path", "/storage/training/data"}}}}}}
-                .dump());
+                .dump()), "the claimed storage listing rejected its progress");
     check(Json::parse(call("GET", "/" + std::to_string(id)).body)
                   .at("listing")
                   .at("path") == "/storage/training/data",
