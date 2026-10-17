@@ -937,7 +937,7 @@ int training_workflow_tests() {
       "example.invalid/training@sha256:" + std::string(64, 'b');
   Check(call(Request("PUT", "runtime",
                      {{"image", "example.invalid/training:latest"}}))
-                .status_code == 400,
+            .status_code == 422,
         "mutable native runtime accepted");
   Check(
       call(Request("PUT", "runtime", {{"image", runtime_image}})).status_code ==
