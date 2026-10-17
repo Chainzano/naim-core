@@ -88,6 +88,109 @@ def test_step_progress_without_loss_log() -> None:
         assert [row["progress_percent"] for row in rows] == [50, 70]
 
 
+def synthetic_trainer(progress, root, **options):
+    import torch
+    from transformers import Trainer, TrainingArguments
+    from progress import trainer_callback
+
+    class Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = torch.nn.Linear(2, 1)
+            self.calls = 0
+
+        def forward(self, input_ids, labels=None):
+            self.calls += 1
+            logits = self.linear(input_ids)
+            return {"loss": ((logits - labels) ** 2).mean(), "logits": logits}
+
+    model = Model()
+    rows = [{"input_ids": torch.tensor([1., 2.]), "labels": torch.tensor([.5])} for _ in range(4)]
+    arguments = TrainingArguments(output_dir=str(root), use_cpu=True, report_to=[], disable_tqdm=True,
+                                  per_device_eval_batch_size=1, dataloader_pin_memory=False, **options)
+    return Trainer(model=model, args=arguments, train_dataset=rows, eval_dataset=rows,
+                   compute_metrics=lambda _: {"wer": .25}, callbacks=[trainer_callback(progress)]), model
+
+
+def test_selection_baseline_contract():
+    from audio_ctc import initialize_selection
+    from progress import Progress
+    with tempfile.TemporaryDirectory(prefix="naim-selection-baseline-") as temp:
+        for index, (config, expected_calls) in enumerate([
+                ({}, 4),
+                ({"checkpoint_selection": "post_calibration"}, 0),
+                ({"checkpoint_selection": "post_calibration", "selection_baseline_constraints": ["eval_wer"]}, 4)]):
+            root = Path(temp) / str(index)
+            progress = Progress({"job_id": "baseline", "output_root": str(root)})
+            trainer, model = synthetic_trainer(progress, root / "trainer")
+            selection, constraints = {}, {"eval_dev-clean_wer": .05}
+            initialize_selection(trainer, config, selection, constraints, progress)
+            assert model.calls == expected_calls
+            assert selection["selected_step"] == 0
+            assert selection["constraints"]["eval_dev-clean_wer"] == .05
+            if expected_calls:
+                assert selection["baseline_metrics"]["eval_wer"] == .25
+                if config.get("selection_baseline_constraints"):
+                    assert constraints["eval_wer"] == .25
+            else:
+                assert selection["baseline_evaluation"] == "deferred_to_calibration"
+                assert "baseline_metrics" not in selection
+            assert json.loads((root / "model-selection.json").read_text()) == selection
+
+
+def test_real_validation_loop_can_stop():
+    from progress import Progress
+    with tempfile.TemporaryDirectory(prefix="naim-validation-stop-") as temp:
+        root = Path(temp)
+        progress = Progress({"job_id": "validation", "output_root": str(root)})
+        trainer, model = synthetic_trainer(progress, root / "trainer")
+        checks = 0
+
+        def stop_after_first_batch():
+            nonlocal checks
+            checks += 1
+            if checks == 2:
+                progress.stop_reason = "time_limit"
+                return True
+            return False
+
+        with patch.object(progress, "should_stop", side_effect=stop_after_first_batch):
+            try:
+                trainer.evaluate()
+            except InterruptedError as error:
+                assert "Validation stopped at optimizer step 0: time_limit" == str(error)
+            else:
+                raise AssertionError("validation must stop before the remaining batches")
+        assert model.calls == 2
+        rows = [json.loads(line) for line in (root / "metrics.jsonl").read_text().splitlines()]
+        assert any(row.get("phase") == "validating" and row.get("validation_batches") == 1 for row in rows)
+
+
+def test_expired_training_saves_without_starting_validation():
+    from progress import Progress
+    with tempfile.TemporaryDirectory(prefix="naim-training-deadline-") as temp:
+        root = Path(temp)
+        progress = Progress({"job_id": "training", "output_root": str(root)})
+        trainer, model = synthetic_trainer(progress, root / "trainer", max_steps=5,
+                                         per_device_train_batch_size=1, eval_strategy="steps",
+                                         eval_steps=1, save_steps=1)
+        checks = 0
+
+        def stop_after_first_step():
+            nonlocal checks
+            checks += 1
+            if checks > 1:
+                progress.stop_reason = "time_limit"
+                return True
+            return False
+
+        with patch.object(progress, "should_stop", side_effect=stop_after_first_step):
+            trainer.train()
+        assert trainer.state.global_step == 1
+        assert model.calls == 1, "a final full validation must not start after the time limit"
+        assert (root / "trainer/checkpoint-1/trainer_state.json").is_file()
+
+
 def test_validation_contract(runner) -> None:
     try:
         runner.job_output_root({"job_id": "missing-output"})
@@ -110,6 +213,7 @@ def test_preparation_cancellation_contract(runner) -> None:
         report = json.loads((root / "out/training-report.json").read_text())
         assert report["status"] == "stopped"
         assert "error_message" not in report
+        assert report["stop_detail"] == "operator stop"
 
 
 def test_model_load_kwargs_contract(runner) -> None:
@@ -338,6 +442,9 @@ def test_speech_trainer_framework_keywords():
 
 
 def main() -> int:
+    test_selection_baseline_contract()
+    test_real_validation_loop_can_stop()
+    test_expired_training_saves_without_starting_validation()
     test_speech_trainer_framework_keywords()
     test_download_progress_contract()
     test_step_progress_without_loss_log()

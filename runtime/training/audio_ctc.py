@@ -320,6 +320,25 @@ def build_training_arguments(config, root, device, has_validation):
         seed=int(config.get("seed", 42)))
 
 
+def initialize_selection(trainer, config, selection, constraints, progress):
+    if config.get("checkpoint_selection") == "post_calibration" and not config.get("selection_baseline_constraints"):
+        # The connected reference and mandatory calibration provide retention scores.
+        # A full cached-feature baseline cannot select the calibrated winner here.
+        selection["baseline_evaluation"] = "deferred_to_calibration"
+        progress.emit("events", phase="baseline-deferred", message="Quality limits will be checked during calibration")
+    else:
+        progress.emit("events", phase="evaluating-baseline")
+        baseline = trainer.evaluate()
+        selection["baseline_metrics"] = baseline
+        selection["objective_best"] = baseline["eval_" + config.get("selection_metric", "wer").removeprefix("eval_")]
+        for name in config.get("selection_baseline_constraints", []):
+            constraints[name] = baseline[name]
+    selection["constraints"] = constraints
+    selection["selected_step"] = 0
+    if trainer.is_world_process_zero():
+        atomic_json(progress.root / "model-selection.json", selection)
+
+
 def train(job, progress=None):
     from transformers import AutoFeatureExtractor, Trainer, set_seed
     from safetensors.torch import save_file
@@ -473,16 +492,7 @@ def train(job, progress=None):
                       callbacks=[trainer_callback(progress)])
     frozen_before = frozen_parameter_hash(model.encoder) if progress.rank == 0 else None
     if config.get("dataset_sources") and not resume:
-        progress.emit("events", phase="evaluating-baseline")
-        baseline = trainer.evaluate()
-        selection["baseline_metrics"] = baseline
-        selection["objective_best"] = baseline["eval_" + config.get("selection_metric", "wer").removeprefix("eval_")]
-        for name in config.get("selection_baseline_constraints", []):
-            constraints[name] = baseline[name]
-        selection["constraints"] = constraints
-        selection["selected_step"] = 0
-        if trainer.is_world_process_zero():
-            atomic_json(selection_path, selection)
+        initialize_selection(trainer, config, selection, constraints, progress)
     elif resume:
         constraints = selection.get("constraints", constraints)
     progress.emit("events", phase="training")
@@ -504,6 +514,12 @@ def train(job, progress=None):
             evaluation.update(measured)
     if trainer.is_world_process_zero():
         progress.emit("events", phase="exporting")
+        checkpoint = trainer.state.best_model_checkpoint or config.get("initial_reader_path")
+        if deferred_selection and not trainer.state.best_model_checkpoint:
+            selection.update(selected_step=trainer.state.global_step, selected_metrics={},
+                             selection_state="unmeasured_trained_state")
+            saved = root / ("checkpoint-" + str(trainer.state.global_step))
+            checkpoint = str(saved) if saved.is_dir() else None
         frozen_after = frozen_parameter_hash(model.encoder)
         if frozen_after != frozen_before:
             raise ValueError("frozen audio encoder parameters changed during training")
@@ -527,7 +543,7 @@ def train(job, progress=None):
         from speech_dataset import digest
         if selection:
             atomic_json(provenance / "model-selection.json", {**selection,
-                "checkpoint": trainer.state.best_model_checkpoint or config.get("initial_reader_path")})
+                "checkpoint": checkpoint})
         atomic_json(provenance / "training.json", {"job_id": job["job_id"], "assignment_id": job.get("assignment_id"),
             "encoder_sha256": frozen_after, "base_model_revision": config.get("base_model_revision"),
             "initial_reader_path": config.get("initial_reader_path"),
@@ -552,7 +568,7 @@ def train(job, progress=None):
                         encoder_training_mode="lora" if job["method"] == "ctc_lora" else "frozen",
                         trainable_parameters=trainable_count, periodic_validation_rows=len(periodic_rows),
                         full_validation_rows=len(validation), best_validation_wer=trainer.state.best_metric,
-                        model_selection={**selection, "checkpoint": trainer.state.best_model_checkpoint or config.get("initial_reader_path")},
+                        model_selection={**selection, "checkpoint": checkpoint},
                         dataset_sources=config.get("dataset_sources", []))
     if torch.distributed.is_initialized():
         torch.distributed.destroy_process_group()
