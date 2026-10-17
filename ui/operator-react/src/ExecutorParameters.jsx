@@ -4,6 +4,7 @@ import validator from "@rjsf/validator-ajv8";
 import { ADDITIONAL_PROPERTY_FLAG, getDefaultFormState, getTemplate, getUiOptions } from "@rjsf/utils";
 import { WorkflowFieldType } from "./WorkflowTypes.jsx";
 import TrainingStorageSource from "./TrainingStorageSource.jsx";
+import { TrainingCredentialSelect } from "./TrainingCredentials.jsx";
 
 export function parameterDefaults(schema) {
   const declared = Object.fromEntries(Object.entries(schema.properties || {}).filter(([, field]) => "default" in field)
@@ -47,7 +48,7 @@ export default function ExecutorParameters({ id, schema, value, disabled, onChan
       {children}{!displayLabel && fieldSchema.type !== "boolean" && rawDescription && <Help label={label}>{rawDescription}</Help>}{errors}
     </div></Wrap>;
   } }), [Help]);
-  const widgets = React.useMemo(() => ({ TrainingStorageSource, CheckboxWidget: function Checkbox({ id: inputId, label, value, onChange: change, disabled: unavailable, readonly, schema: fieldSchema, rawErrors = [] }) {
+  const widgets = React.useMemo(() => ({ TrainingStorageSource, TrainingCredentialSelect, CheckboxWidget: function Checkbox({ id: inputId, label, value, onChange: change, disabled: unavailable, readonly, schema: fieldSchema, rawErrors = [] }) {
     return <span className="wf-schema-toggle"><label htmlFor={inputId}><input id={inputId} type="checkbox" checked={Boolean(value)} disabled={unavailable || readonly} aria-invalid={rawErrors.length > 0} onChange={event => change(event.target.checked)} />{label}</label>
       <WorkflowFieldType field={fieldSchema} />
       {fieldSchema.description && <Help label={label}>{fieldSchema.description}</Help>}

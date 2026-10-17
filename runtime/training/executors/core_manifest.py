@@ -25,7 +25,7 @@ def build(image):
         "revision": field("Source revision", "Hugging Face revision. NAIM resolves it to an immutable commit and records that commit.", default="main"),
         "configuration": field("Dataset configuration", "Dataset configuration used by the source, if it has several configurations.", default=""),
         "include_patterns": field("File patterns", "Optional repository file patterns. An empty list downloads the complete source.", "array", items={"type": "string"}, default=[]),
-        "credential_profile": field("Storage credential profile", "A credential profile already configured on the storage node. Leave empty for its default identity.", default=""),
+        "credential_profile": field("Source credential profile", "An administrator profile sealed for this node and source. Leave empty for a public source.", default=""),
         "endpoint_url": field("S3 endpoint", "Custom S3-compatible endpoint. Leave empty for the standard service.", default=""),
     }
     ops = []
@@ -34,6 +34,7 @@ def build(image):
                              [port("output", kind, label, "Checked source files and their origin.")], sources, ["source_type", "source"], "source"))
     for item in ops:
         item["mounts"] = [{"parameter": "source", "when": {"source_type": "storage"}}]
+        item["source_credentials"] = "node-sealed-file-v1"
     ops.append(operation("materialize", "Prepare artifact on node", "Transfer and verify an artifact before model computation.",
                          [port("artifact", "artifact", "Artifact", "A versioned model, dataset or cache.")],
                          [port("output", "artifact", "Verified artifact", "The original artifact kind with checked local files.")], category="verify"))
@@ -84,6 +85,9 @@ def build(image):
                       "edges": [{"source": "source", "sourceHandle": "output", "target": "inspect", "targetHandle": "artifact"},
                                 {"source": "source", "sourceHandle": "output", "target": "prepare", "targetHandle": "dataset"},
                                 {"source": "inspect", "sourceHandle": "report", "target": "prepare", "targetHandle": "after"}]}}
-    return {"schema_version": 1, "id": "naim-files", "version": "1", "label": "NAIM data and artifacts",
+    plan["parameters"]["properties"]["credential_profile"] = {**sources["credential_profile"], "x-naim-resource": {
+        "collection": "credential_profiles", "allow_empty": True, "match_parameter": {"node_name": "storage", "kind": "source_type"}}}
+    plan["parameters"]["x-naim-order"] = ["storage", "source_type", "source", "credential_profile", "revision", "configuration", "include_patterns", "endpoint_url", "format", "field_mapping", "split_mode", "split_mapping", "group_column", "time_column", "*"]
+    return {"schema_version": 1, "id": "naim-files", "version": "2", "label": "NAIM data and artifacts",
             "description": "Versioned data acquisition, preparation and transfer without model computation.",
             "image": image, "families": ["any"], "operations": ops, "plans": [plan]}

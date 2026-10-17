@@ -15,6 +15,7 @@
 #include "naim/state/sqlite_store.h"
 #include "naim/state/state_json.h"
 #include "state_apply/hostd_assignment_lock.h"
+#include "state_apply/hostd_training_credentials.h"
 #include "state_apply/hostd_training_storage.h"
 
 namespace naim::hostd {
@@ -312,6 +313,7 @@ void HostdAssignmentService::ApplyClaimedAssignment(
 
   const std::string assignment_context =
       assignment->status_message.empty() ? "" : " [" + assignment->status_message + "]";
+  std::filesystem::path training_credential_file;
 
   try {
     if (assignment->assignment_type == "model-library-download") {
@@ -423,6 +425,27 @@ void HostdAssignmentService::ApplyClaimedAssignment(
               assignment->plane_name,
               node_name));
       auto training_payload = nlohmann::json::parse(assignment->desired_state_json);
+      training_payload.erase("training_credentials_file");
+      auto &training_config = training_payload["training_config"];
+      if (training_config.contains("executor_credential_envelope")) {
+        const auto envelope = training_config.at("executor_credential_envelope")
+                                  .get<std::string>();
+        training_config.erase("executor_credential_envelope");
+        const auto completed =
+            std::filesystem::path(
+                training_payload.at("output_root").get<std::string>()) /
+            "reports" /
+            ("assignment-" + std::to_string(assignment->id) + ".json");
+        if (!std::filesystem::is_regular_file(completed)) {
+          if (!host_private_key_path)
+            throw std::runtime_error(
+                "The node signing key is required for Training credentials.");
+          training_credential_file = WriteTrainingCredentialFile(
+              envelope, *host_private_key_path, state_root, assignment->id);
+          training_payload["training_credentials_file"] =
+              training_credential_file.string();
+        }
+      }
       training_payload["publication_attempt"] = assignment->attempt_count;
       training_payload["publication_max_attempts"] = assignment->max_attempts;
       support_.RunModelTrainingJob(
@@ -688,6 +711,10 @@ void HostdAssignmentService::ApplyClaimedAssignment(
           "info");
     });
   } catch (const std::exception& error) {
+    if (!training_credential_file.empty()) {
+      std::error_code ignored;
+      std::filesystem::remove(training_credential_file, ignored);
+    }
     const std::string error_message = error.what();
     RunBestEffort("publish failed assignment progress", [&]() {
       support_.PublishAssignmentProgress(

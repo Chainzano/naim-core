@@ -247,6 +247,8 @@ Json GenerateTrainingPlan(const Json &executors, const std::string &id,
               !values.contains(field.key()))
             continue;
           const auto &rule = field.value().at("x-naim-resource");
+          if (rule.value("allow_empty", false) && values.at(field.key()) == "")
+            continue;
           const auto &items = resources.at(rule.at("collection"));
           const auto found =
               std::find_if(items.begin(), items.end(), [&](const Json &item) {

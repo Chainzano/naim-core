@@ -72,6 +72,9 @@ def build(image, catalogue):
     graph["edges"].append({"source": "prepare", "sourceHandle": "dataset", "target": "speech-data", "targetHandle": "dataset"})
     generated["parameters"]["properties"]["calibration"] = {**calibration["parameters"], "title": "Calibration and retention limits", "description": calibration["description"], "default": {}}
     generated["parameters"]["properties"]["calibration_minutes"] = field("Calibration time limit", "Allow enough time for all saved readers and the complete development dataset.", "number", minimum=.1, maximum=10080, default=60)
+    order = generated["parameters"]["x-naim-order"]
+    order.insert(order.index("training"), "speech_data")
+    order[order.index("quality_metric"):order.index("quality_metric")] = ["calibration", "calibration_minutes"]
     graph["nodes"].append({"id": "calibration", "type": "runtime.self.calibrate", "position": {"x": 0, "y": 0}, "settings": {
         "node_name": {"$input": "node"}, "gpu_ids": {"$input": "gpus"}, "max_minutes": {"$input": "calibration_minutes"}, "parameters": {"$input": "calibration"}}})
     for edge in graph["edges"]:

@@ -141,6 +141,28 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
     command +=
         " --gpus " + command_support.ShellQuote("\"device=" + list + "\"");
   }
+  const auto credentials =
+      payload.value("training_credentials_file", std::string{});
+  if (!credentials.empty()) {
+    const std::filesystem::path file(credentials);
+    if (!file.is_absolute() || !std::filesystem::is_regular_file(file) ||
+        std::filesystem::is_symlink(file))
+      throw std::runtime_error(
+          "The private Training credential file is unavailable.");
+    if ((std::filesystem::status(file).permissions() &
+         (std::filesystem::perms::group_all |
+          std::filesystem::perms::others_all)) != std::filesystem::perms::none)
+      throw std::runtime_error(
+          "The Training credential file has public permissions.");
+    command += " --label " + command_support.ShellQuote(
+                                 "naim.training.credentials=" + credentials);
+    command +=
+        " -v " + command_support.ShellQuote(
+                     credentials + ":/run/naim/training-credentials.json:ro");
+    command +=
+        " -e "
+        "NAIM_TRAINING_CREDENTIALS_FILE=/run/naim/training-credentials.json";
+  }
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_JOB_ID=" + job_id);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_OUTPUT_ROOT=" + output_root);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_RUNTIME_IMAGE=" + image);

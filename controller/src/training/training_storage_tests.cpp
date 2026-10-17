@@ -1,3 +1,5 @@
+#include "naim/security/crypto_utils.h"
+#include "training/training_credentials.h"
 #include "training/training_service.h"
 
 #include <chrono>
@@ -23,6 +25,8 @@ int training_storage_tests() {
     host.registration_state = "registered";
     host.session_state = "connected";
     host.storage_role_enabled = true;
+    host.capabilities_json =
+        R"({"runtime_capabilities":{"training_storage_browser":1}})";
     store.UpsertRegisteredHost(host);
     naim::controller::ControllerRequestSupport support;
     naim::controller::TrainingService service(support);
@@ -67,6 +71,50 @@ int training_storage_tests() {
             "storage API accepted an invalid path");
     check(call("POST", "", {{"node_name", "missing"}}).status_code == 422,
           "storage API accepted an unavailable node");
+    const auto key = naim::GenerateSigningKeypair();
+    host.public_key_base64 = key.public_key_base64;
+    host.capabilities_json =
+        R"({"runtime_capabilities":{"training_credentials":1,"training_storage_browser":1}})";
+    store.UpsertRegisteredHost(host);
+    const Json profile = {
+        {"id", "private-data"},
+        {"label", "Private training data"},
+        {"kind", "huggingface"},
+        {"node_name", "store01"},
+        {"source_scope", "fixture/"},
+        {"credentials", {{"token", "private-fixture-canary"}}}};
+    const auto visible =
+        naim::controller::SaveTrainingCredentialProfile(store, profile);
+    check(!visible.contains("sealed_profile") &&
+              visible.dump().find("private-fixture-canary") ==
+                  std::string::npos,
+          "saving a source profile returned its secret");
+    check(store.LoadControllerSetting("training.credentials.v1")
+                  ->find("private-fixture-canary") == std::string::npos,
+          "the source profile was stored without node-key encryption");
+    const Json operation = {{"category", "source"},
+                            {"source_credentials", "node-sealed-file-v1"}};
+    const Json parameters = {{"credential_profile", "private-data"},
+                             {"source_type", "huggingface"},
+                             {"source", "fixture/data"}};
+    const auto envelope = naim::controller::ResolveTrainingCredential(
+        store, "store01", operation, parameters);
+    const auto opened = Json::parse(naim::OpenSealedWithSigningPrivateKeyBase64(
+        envelope.get<std::string>(), key.private_key_base64));
+    check(opened.at("credentials").at("token") == "private-fixture-canary",
+          "the selected node could not open its source profile");
+    for (const auto &source : {"other/data", "fixture/../other"}) {
+      auto changed = parameters;
+      changed["source"] = source;
+      bool rejected = false;
+      try {
+        naim::controller::ResolveTrainingCredential(store, "store01",
+                                                    operation, changed);
+      } catch (const std::exception &) {
+        rejected = true;
+      }
+      check(rejected, "source credentials left their allowed repository scope");
+    }
     host.session_state = "disconnected";
     store.UpsertRegisteredHost(host);
     check(call("POST", "", {{"node_name", "store01"}}).status_code == 409,

@@ -29,6 +29,9 @@ class TrainingService final {
 
  private:
   static std::recursive_mutex& Mutex();
+  std::optional<HttpResponse>
+  HandleCredentials(const std::string &db_path,
+                    const HttpRequest &request) const;
   std::optional<HttpResponse> HandleStorage(const std::string &db_path,
                                             const HttpRequest &request) const;
   std::optional<HttpResponse> HandleWorkflow(const std::string& db_path,

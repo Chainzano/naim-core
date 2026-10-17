@@ -85,7 +85,9 @@ RequiredControllerServiceScope(const HttpRequest &request) {
       ControllerHttpServerSupport::StartsWithPath(request.path,
                                                   "/api/v1/training/peers") ||
       ControllerHttpServerSupport::StartsWithPath(request.path,
-                                                  "/api/v1/training/runtime"))
+                                                  "/api/v1/training/runtime") ||
+      ControllerHttpServerSupport::StartsWithPath(
+          request.path, "/api/v1/training/credentials"))
     return std::nullopt;
   if (ControllerHttpServerSupport::StartsWithPath(request.path, "/api/v1/training")) {
     return "training:write";
@@ -1248,7 +1250,8 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
               request.path.starts_with("/api/v1/training/") &&
               !request.path.starts_with("/api/v1/training/executors") &&
               !request.path.starts_with("/api/v1/training/peers") &&
-              !request.path.starts_with("/api/v1/training/runtime"))) {
+              !request.path.starts_with("/api/v1/training/runtime") &&
+              !request.path.starts_with("/api/v1/training/credentials"))) {
           return deps_.build_json_response(
               403,
               json{{"status", "forbidden"},

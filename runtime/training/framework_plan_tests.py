@@ -36,6 +36,10 @@ class FrameworkPlanTests(unittest.TestCase):
             for plan in manifest["plans"]:
                 with self.subTest(executor=manifest["id"], plan=plan["id"]):
                     graph = plan["graph"]
+                    fields = plan["parameters"]["properties"]
+                    ordered = [name for name in plan["parameters"].get("x-naim-order", []) if name != "*"]
+                    self.assertEqual(len(ordered), len(set(ordered)))
+                    self.assertTrue(set(ordered).issubset(fields))
                     nodes = {node["id"]: node for node in graph["nodes"]}
                     self.assertEqual(nodes["save"]["type"], "register_model")
                     self.assertTrue(any(edge["source"] == "acceptance" and edge["target"] == "save" for edge in graph["edges"]))

@@ -1,6 +1,7 @@
 #include "training/training_service.h"
-#include "training/training_workflow_catalog.h"
+#include "training/training_credentials.h"
 #include "training/training_executor_contract.h"
+#include "training/training_workflow_catalog.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1391,6 +1392,8 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
   if (!request.path.starts_with("/api/v1/training/"))
     return std::nullopt;
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
+  if (auto response = HandleCredentials(db_path, request))
+    return response;
   if (auto response = HandleStorage(db_path, request))
     return response;
   if (auto response = HandleWorkflow(db_path, artifacts_root, request)) return response;
@@ -1495,6 +1498,7 @@ json TrainingService::BuildJobPayload(const ModelTrainingJobRecord& job) const {
   if (config.is_discarded()) {
     config = json::object();
   }
+  config.erase("executor_credential_envelope");
   return json{
       {"id", job.id},
       {"status", job.status},
@@ -1685,7 +1689,14 @@ HttpResponse TrainingService::CreateJob(
       if (found == allowed.end())
         return BuildJson(422, {{"message", "Select a registered immutable executor."}});
       const auto binding = TrainingExecutorOperation(allowed, "runtime." + manifest.at("id").get<std::string>() + "." + configuration.at("executor_operation").get<std::string>());
-      TrainingExecutorParameters(binding.at("operation"), configuration.at("executor_parameters"));
+      configuration["executor_parameters"] = TrainingExecutorParameters(
+          binding.at("operation"), configuration.at("executor_parameters"));
+      configuration.erase("executor_credential_envelope");
+      if (const auto sealed = ResolveTrainingCredential(
+              registry, job.node_name, binding.at("operation"),
+              configuration.at("executor_parameters"));
+          !sealed.is_null())
+        configuration["executor_credential_envelope"] = sealed;
       const auto host = registry.LoadRegisteredHost(job.node_name);
       if (!host) return BuildJson(422, {{"message", "Select a registered executor node."}});
       const auto capabilities = json::parse(host->capabilities_json);

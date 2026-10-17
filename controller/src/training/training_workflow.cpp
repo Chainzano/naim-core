@@ -2,6 +2,7 @@
 #include "auth/auth_support_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
+#include "training/training_credentials.h"
 #include "training/training_executor_contract.h"
 #include "training/training_model_acceptance.h"
 #include "training/training_service.h"
@@ -1185,6 +1186,7 @@ Json TrainingWorkflowResources(ControllerStore &store) {
               {"models", models},
               {"checkpoint_jobs", checkpoint_jobs},
               {"storage_nodes", storage_nodes},
+              {"credential_profiles", TrainingCredentialProfiles(store)},
               {"artifacts", TrainingArtifactResources(store)}};
 }
 } // namespace
@@ -1351,6 +1353,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
             const auto binding = TrainingExecutorOperation(executors, block.at("type"));
             const auto &operation = binding.at("operation");
             const auto parameters = TrainingExecutorParameters(operation, settings.at("parameters"));
+            ResolveTrainingCredential(
+                store, settings.at("node_name").get<std::string>(), operation,
+                parameters);
             TrainingExecutorMounts(operation, parameters, capabilities.value("storage_root", std::string{}));
             if (operation.at("resources").at("gpu").get<bool>())
               planned_gpu_hours += settings.at("max_minutes").get<double>() * settings.at("gpu_ids").size() / 60;

@@ -12,6 +12,7 @@
 #include "app/hostd_command_support.h"
 #include "app/hostd_training_runtime_command_support.h"
 #include "naim/state/sqlite_store.h"
+#include "state_apply/hostd_training_credentials.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -106,6 +107,33 @@ int hostd_training_runtime_command_support_tests() {
   Expect(Contains(command, output_root.string() + ":" + output_root.string() + ":rw"),
          "training command should mount output root writable");
   Expect(Contains(command, image), "training command should use selected runtime image");
+  const auto key = naim::GenerateSigningKeypair();
+  const auto key_file = root / "fixture.key";
+  std::ofstream(key_file) << key.private_key_base64;
+  const auto envelope = naim::SealForSigningPublicKeyBase64(
+      json{{"id", "profile"},
+           {"credentials", {{"token", "private-fixture-canary"}}}}
+          .dump(),
+      key.public_key_base64);
+  const auto private_file = naim::hostd::WriteTrainingCredentialFile(
+      envelope, key_file.string(), (root / "private-state").string(), 7);
+  Expect((fs::status(private_file).permissions() &
+          (fs::perms::group_all | fs::perms::others_all)) == fs::perms::none,
+         "source credentials have public filesystem permissions");
+  auto authenticated = payload;
+  authenticated["assignment_id"] = 7;
+  authenticated["training_credentials_file"] = private_file.string();
+  const auto credential_command =
+      naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+          command_support, authenticated, output_root / "job.json", image);
+  Expect(Contains(credential_command,
+                  private_file.string() +
+                      ":/run/naim/training-credentials.json:ro") &&
+             !Contains(credential_command,
+                       private_file.parent_path().string() + ":" +
+                           private_file.parent_path().string()) &&
+             !Contains(credential_command, "private-fixture-canary"),
+         "credentials were exposed in the command or its directory mount");
   Expect(
       Contains(command, "python3 /runtime/training/runner.py --job-file"),
       "training command should invoke the training runner");

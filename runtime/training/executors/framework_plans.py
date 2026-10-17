@@ -11,7 +11,7 @@ def saved_dataset(plan, dataset_format="naim-records-v1"):
     plan["label"] += " · saved dataset"
     plan["description"] = "Select a saved dataset version, prepare verified local inputs, train on CUDA, complete final checks and save the model with its acceptance state."
     fields = plan["parameters"]["properties"]
-    removed = {"dataset_source_type", "dataset_source", "dataset_revision", "preparation", "speech_data"}
+    removed = {"dataset_source_type", "dataset_source", "dataset_revision", "dataset_credential_profile", "preparation", "speech_data"}
     for name in removed: fields.pop(name, None)
     fields["dataset_artifact"] = field("Saved dataset", "Choose a verified dataset version by name and storage node. NAIM transfers and checks that exact version before computation.",
         **{"x-naim-resource": {"collection": "artifacts", "match": {"kind": "dataset", "format": dataset_format}}})
@@ -25,6 +25,7 @@ def saved_dataset(plan, dataset_format="naim-records-v1"):
     if not any(node.get("settings", {}).get("node_name") == {"$input": "storage"} for node in graph["nodes"]):
         fields.pop("storage", None)
         plan["parameters"]["required"] = [name for name in plan["parameters"]["required"] if name != "storage"]
+    plan["parameters"]["x-naim-order"] = ["dataset_artifact", *[name for name in plan["parameters"].get("x-naim-order", []) if name in fields or name == "*"]]
     return plan
 
 
@@ -60,16 +61,20 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
                            "dataset_source": {**source_fields["source"], "title": "Original dataset source"},
                            "dataset_revision": source_fields["revision"],
                            "preparation": {**prepare, "title": "Dataset preparation", "description": "Map source columns and preserve or create independent data splits."}})
+        parameters["dataset_credential_profile"] = field("Dataset access", "Leave empty for public data. A private profile must match the source storage node and allowed repository or S3 path.", default="",
+            **{"x-naim-resource": {"collection": "credential_profiles", "allow_empty": True, "match_parameter": {"node_name": "storage", "kind": "dataset_source_type"}}})
         nodes.extend([node("data-source", "runtime.naim-files.fetch_dataset", {"node_name": binding("storage"), "max_minutes": 120,
-                          "parameters": {"source_type": binding("dataset_source_type"), "source": binding("dataset_source"), "revision": binding("dataset_revision")}}),
+                          "parameters": {"source_type": binding("dataset_source_type"), "source": binding("dataset_source"), "revision": binding("dataset_revision"), "credential_profile": binding("dataset_credential_profile")}}),
                       node("prepare", "runtime.naim-files.prepare", {"node_name": binding("storage"), "max_minutes": 120, "parameters": binding("preparation")}),
                       node("data-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}})])
         edges.extend([edge("data-source", "output", "prepare", "dataset"), edge("prepare", "dataset", "data-ready", "artifact"), edge("data-ready", "output", "train", "dataset")])
     if base_model:
-        parameters.update({"model_source": field("Base model repository", "Public Hugging Face model repository. Its resolved commit is saved with the artifact.", minLength=1),
+        parameters.update({"model_source": field("Base model repository", "Hugging Face model repository. Its resolved commit is saved with the artifact.", minLength=1),
                            "model_revision": field("Model revision", "Resolve this revision to a fixed source commit before training.", default="main")})
+        parameters["model_credential_profile"] = field("Base model access", "Leave empty for a public model. Select a node-sealed Hugging Face profile for a private or gated model.", default="",
+            **{"x-naim-resource": {"collection": "credential_profiles", "allow_empty": True, "match": {"kind": "huggingface"}, "match_parameter": {"node_name": "storage"}}})
         nodes.extend([node("model-source", "runtime.naim-files.fetch_model", {"node_name": binding("storage"), "max_minutes": 120,
-                          "parameters": {"source_type": "huggingface", "source": binding("model_source"), "revision": binding("model_revision")}}),
+                          "parameters": {"source_type": "huggingface", "source": binding("model_source"), "revision": binding("model_revision"), "credential_profile": binding("model_credential_profile")}}),
                       node("model-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}})])
         edges.extend([edge("model-source", "output", "model-ready", "artifact"), edge("model-ready", "output", "train", "model")])
     nodes.extend([node("test", "runtime.self.evaluate", {**compute, "max_minutes": binding("test_minutes"), "parameters": {"split": "test"}}),
@@ -98,6 +103,10 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
     if dataset: required.extend(["dataset_source_type", "dataset_source", "preparation"])
     if base_model: required.append("model_source")
     schema = {"type": "object", "properties": parameters, "required": required, "additionalProperties": False}
+    order = ["storage", "dataset_source_type", "dataset_source", "dataset_credential_profile", "dataset_revision", "preparation", "model_source", "model_credential_profile", "model_revision"]
+    order.extend(name for dependency in extra_models or [] for name in [dependency["id"] + "_source", dependency["id"] + "_revision"])
+    order.extend(["node", "gpus", "feature_minutes", "training", "training_minutes", "quality_metric", "quality_operator", "quality_target", "test_minutes"])
+    schema["x-naim-order"] = [name for name in order if name in parameters] + ["*"]
     if quality_metrics:
         schema["allOf"] = [{"if": {"properties": {"quality_metric": {"const": "evaluation." + item["key"]}}, "required": ["quality_metric"]},
                             "then": {"properties": {"quality_operator": {"const": "gte" if item["direction"] == "maximize" else "lte"}}}}

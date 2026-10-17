@@ -602,6 +602,16 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
           {"job_id", labels.at("naim.training.job")}});
       continue;
     }
+    const auto credential_file =
+        labels.value("naim.training.credentials", std::string{});
+    if (!credential_file.empty()) {
+      const std::filesystem::path path(credential_file);
+      if (path.filename() == std::to_string(assignment_id) + ".json" &&
+          path.parent_path().filename() == "training-credentials") {
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+      }
+    }
     if (!delivered)
       continue;
     nlohmann::json report;
