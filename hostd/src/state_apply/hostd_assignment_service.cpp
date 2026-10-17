@@ -9,10 +9,11 @@
 #include <thread>
 
 #include "backend/local_db_hostd_backend.h"
+#include "naim/core/runtime_http_policy.h"
 #include "naim/runtime/hugging_face_auth.h"
 #include "naim/security/crypto_utils.h"
-#include "naim/state/state_json.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/state_json.h"
 #include "state_apply/hostd_assignment_lock.h"
 
 namespace naim::hostd {
@@ -721,21 +722,15 @@ void HostdAssignmentService::ApplyClaimedAssignment(
     }
     RunBestEffort("append failed hostd event", [&]() {
       support_.AppendHostdEvent(
-          *backend,
-          "host-assignment",
-          "failed",
-          error_message,
+          *backend, FailureEventCategory(*assignment), "failed",
+          FailureEventMessage(*assignment, error_message),
           nlohmann::json{
               {"assignment_type", assignment->assignment_type},
               {"desired_generation", assignment->desired_generation},
               {"attempt_count", assignment->attempt_count},
               {"max_attempts", assignment->max_attempts},
           },
-          assignment->plane_name,
-          node_name,
-          "",
-          assignment->id,
-          std::nullopt,
+          assignment->plane_name, node_name, "", assignment->id, std::nullopt,
           "error");
     });
     throw;
