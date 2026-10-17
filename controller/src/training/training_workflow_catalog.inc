@@ -1259,7 +1259,10 @@ R"CATALOG({
         {
           "key": "report",
           "type": "report",
-          "required": true
+          "required": true,
+          "accepts": ["report", "model"],
+          "label": "Measured result",
+          "description": "Connect an evaluation report or a measured model. After model selection, use goal.actual to check the desired WER reduction."
         }
       ],
       "output": "report",

@@ -398,3 +398,39 @@ test("saved checkpoint selection and deferred quality checks survive draft save"
   expect(state.drafts[0].graph.nodes.find(node => node.type === "train").settings.checkpoint_selection).toBe("post_calibration");
   expect(state.errors).toEqual([]);
 });
+
+
+test("quality conditions accept measured models and reports but exclude datasets", async ({ page }, testInfo) => {
+  const state = await fixture(page);
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button", { name: "New run", exact: true }).click();
+  await page.getByRole("button", { name: "Create speech workflow" }).click();
+  await page.getByRole("button", { name: "Steps", exact: true }).click();
+  await page.getByRole("button", { name: "Add action", exact: true }).click();
+  await page.getByRole("button", { name: /Keep better speech reader Keep the eligible/ }).click();
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect.poll(() => state.drafts[0].graph.nodes.some(node => node.type === "select_model")).toBe(true);
+  const selected = state.drafts[0].graph.nodes.find(node => node.type === "select_model");
+  await page.getByRole("button", { name: "Add action", exact: true }).click();
+  await page.getByRole("button", { name: /Check quality goal Check a declared/ }).click();
+  const report = page.getByLabel("Measured result", { exact: true });
+  await expect(report.locator(`option[value="${selected.id}"]`)).toHaveCount(1);
+  const dataset = state.drafts[0].graph.nodes.find(node => node.type === "dataset");
+  const evaluation = state.drafts[0].graph.nodes.find(node => node.type === "evaluate");
+  await expect(report.locator(`option[value="${dataset.id}"]`)).toHaveCount(0);
+  await expect(report.locator(`option[value="${evaluation.id}"]`)).toHaveCount(1);
+  await report.selectOption(selected.id);
+  await page.getByLabel("Metric", { exact: true }).fill("goal.actual");
+  await page.getByLabel("Comparison", { exact: true }).selectOption("gte");
+  await page.getByLabel("Target value", { exact: true }).fill("20");
+  await page.getByRole("button", { name: "Explain Measured result connection", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Measured result connection explanation", exact: true })).toContainText("measured model");
+  await screenshot(page, testInfo, "workflow-model-quality-condition");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Save draft", exact: true }).click();
+  await expect.poll(() => state.drafts[0].graph.nodes.some(node => node.type === "condition" && node.settings.target === 20)).toBe(true);
+  const condition = state.drafts[0].graph.nodes.find(node => node.type === "condition");
+  expect(state.drafts[0].graph.edges).toContainEqual(expect.objectContaining({ source: selected.id, target: condition.id, targetHandle: "report" }));
+  expect(condition.settings).toMatchObject({ metric: "goal.actual", operator: "gte", target: 20 });
+  expect(state.errors).toEqual([]);
+});

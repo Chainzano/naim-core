@@ -803,9 +803,12 @@ Json ValidateTrainingWorkflow(const Json &graph) {
       bool valid = false;
       const auto target_definition = Definition(nodes[to].at("type"));
       for (const auto &p : target_definition.at("inputs"))
-        if (p.at("key") == port)
-          valid =
-              port == "after" || p.at("type") == Definition(nodes[from].at("type")).at("output");
+        if (p.at("key") == port) {
+          const auto accepted = p.value("accepts", Json::array({p.at("type")}));
+          const auto output = Definition(nodes[from].at("type")).at("output");
+          valid = port == "after" ||
+                  std::find(accepted.begin(), accepted.end(), output) != accepted.end();
+        }
       if (!valid)
         error(to, "The connection has an incompatible input type.");
       if (!bindings.insert(to + ":" + port).second)
@@ -1554,7 +1557,9 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           auto value = PointerValue(result, settings.at("metric"));
           if (!value.is_number())
             throw std::invalid_argument(
-                "The selected quality metric is missing.");
+                "The connected result has no numeric value at " +
+                settings.at("metric").get<std::string>() +
+                ". Select a measured result and its metric.");
           const bool passed =
               settings.at("operator") == "lte"
                   ? value.get<double>() <= settings.at("target").get<double>()
