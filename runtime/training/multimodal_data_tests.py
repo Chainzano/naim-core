@@ -1,5 +1,6 @@
 """Exercise visual SFT records with a real tokenizer and image decoder."""
 import json
+import importlib.util
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ from executors.hf_multimodal import dataset
 
 
 class VisualDataTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "requires the HF framework image")
     def test_local_images_and_answer_lists_make_prompt_completion_records(self):
         from PIL import Image
         from tokenizers import Tokenizer
