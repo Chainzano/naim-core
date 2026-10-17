@@ -334,7 +334,7 @@ def main() -> int:
             raise ValueError("unsupported training runner profile")
     except InterruptedError as error:
         progress.emit("logs", level="info", message=str(error))
-        progress.report("stopped")
+        progress.report("stopped", stop_detail=str(error))
     except Exception as error:
         progress.emit("logs", level="error", message=str(error))
         progress.report("failed", error_message=str(error))

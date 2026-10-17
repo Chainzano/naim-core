@@ -160,6 +160,37 @@ def trainer_callback(progress):
 
     class Callback(TrainerCallback):
         last_progress = 0
+        validation_batches = 0
+
+        def stop_requested(self, args):
+            stop = progress.should_stop()
+            if torch.distributed.is_initialized():
+                reasons = {"": 0, "time_limit": 1, "operator_stop": 2, "gpu_budget": 3}
+                flag = torch.tensor(reasons[progress.stop_reason], device=args.device)
+                torch.distributed.all_reduce(flag, op=torch.distributed.ReduceOp.MAX)
+                progress.stop_reason = {code: reason for reason, code in reasons.items()}[int(flag.item())]
+                stop = bool(flag.item())
+            return stop
+
+        def on_train_begin(self, args, state, control, **kwargs):
+            if self.stop_requested(args):
+                raise InterruptedError("Training stopped before its first optimizer step: " + progress.stop_reason)
+
+        def on_prediction_step(self, args, state, control, **kwargs):
+            self.validation_batches += 1
+            if progress.rank == 0 and time.monotonic() - self.last_progress >= 2:
+                progress.emit("metrics", phase="validating", step=state.global_step,
+                              validation_batches=self.validation_batches)
+                self.last_progress = time.monotonic()
+            if self.stop_requested(args):
+                # Trainer does not break its evaluation loop on should_training_stop.
+                raise InterruptedError("Validation stopped at optimizer step " + str(state.global_step)
+                                       + ": " + progress.stop_reason)
+            return control
+
+        def on_evaluate(self, args, state, control, **kwargs):
+            self.validation_batches = 0
+            return control
 
         def on_log(self, args, state, control, logs=None, **kwargs):
             progress.emit("metrics", step=state.global_step, max_steps=state.max_steps,
@@ -170,16 +201,10 @@ def trainer_callback(progress):
                 progress.emit("metrics", step=state.global_step, max_steps=state.max_steps,
                               progress_percent=100 * state.global_step / max(1, state.max_steps))
                 self.last_progress = time.monotonic()
-            stop = progress.should_stop()
-            if torch.distributed.is_initialized():
-                reasons = {"": 0, "time_limit": 1, "operator_stop": 2, "gpu_budget": 3}
-                flag = torch.tensor(reasons[progress.stop_reason], device=args.device)
-                torch.distributed.all_reduce(flag, op=torch.distributed.ReduceOp.MAX)
-                progress.stop_reason = {code: reason for reason, code in reasons.items()}[int(flag.item())]
-                stop = bool(flag.item())
-            if stop:
+            if self.stop_requested(args):
                 control.should_training_stop = True
                 control.should_save = True
+                control.should_evaluate = False
             return control
 
     return Callback()
