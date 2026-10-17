@@ -205,11 +205,12 @@ a:any-link:focus-visible {
 .hero-meta {
   min-width: 0;
   max-width: 100%;
+  width: 36rem;
 }
 
 .meta-card.hero-status-card {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 5rem 12rem;
   align-items: center;
   gap: 8px 14px;
   padding: 0;
@@ -251,6 +252,11 @@ a:any-link:focus-visible {
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+
+.hero-status-user { min-width:0; overflow:hidden; white-space:nowrap; }
+.hero-status-refresh { grid-column:1; white-space:nowrap; }
+.hero-status-event { grid-column:2 / 4; display:block; min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.hero-status-event:focus-visible { outline:2px solid var(--blue); outline-offset:3px; }
 
 .hero-status-user span {
   color: var(--text-muted);
@@ -2914,7 +2920,7 @@ button:disabled { cursor:default; }
 @media (max-width:640px) {
   .app-shell { padding:12px; }
   .hero { padding:0 0 16px; gap:12px; margin-bottom:16px; }
-  .hero-status-time { display:none; }
+  .meta-card.hero-status-card { grid-template-columns:minmax(0,1fr) 4rem 10.5rem; }
   .main-grid { gap:16px; }
   .side-menu { padding:0; gap:4px; max-height:none; }
   .side-menu-list { grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; }
@@ -2942,3 +2948,9 @@ button:disabled { cursor:default; }
 
 .ghost-button, .navigation-toggle { border-color:var(--control-border); }
 @media(max-width:640px) { .icon-button { min-width:44px; min-height:44px; } }
+
+/* Model metadata keeps labels readable and wraps independently of actions. */
+.model-library-facts { display:flex; flex-wrap:wrap; gap:12px 28px; margin:12px 0; }
+.model-library-facts > div { min-width:0; }
+.model-library-facts dt { color:var(--text-muted); font-size:.75rem; margin-block-end:4px; }
+.model-library-facts dd { margin:0; color:var(--text); font-size:.85rem; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }

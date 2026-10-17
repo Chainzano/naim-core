@@ -174,3 +174,11 @@ export function formatModelLibraryDisplayName(item) {
   const normalizedSuffix = new RegExp(`-${escapedQuantization}$`, "i");
   return `${withoutExtension.replace(normalizedSuffix, "")} - ${quantization}`;
 }
+
+// "base" is a catalogue fallback, not evidence of full-precision weights.
+export function modelLibraryQuantizationLabel(value) {
+  const text = String(value || "").trim();
+  if (!text || ["base", "unknown", "n/a"].includes(text.toLowerCase())) return "Not specified";
+  if (normalizeModelLibraryItemQuantization(text) === "VLLM_FP8_SCALES") return "FP8 scales";
+  return text;
+}
