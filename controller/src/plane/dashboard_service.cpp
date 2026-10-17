@@ -22,6 +22,7 @@
 #include <utility>
 
 #include "host/host_assignment_reconciliation_service.h"
+#include "naim/core/runtime_http_policy.h"
 #include "naim/state/state_json.h"
 
 using nlohmann::json;
@@ -196,6 +197,9 @@ std::map<std::string, naim::HostAssignment> BuildLatestPlaneAssignmentsByNode(
     const std::vector<naim::HostAssignment>& assignments) {
   std::map<std::string, naim::HostAssignment> latest_by_node;
   for (const auto& assignment : assignments) {
+    if (naim::core::IsRuntimeRequestAssignment(assignment.assignment_type)) {
+      continue;
+    }
     auto it = latest_by_node.find(assignment.node_name);
     if (it == latest_by_node.end() || assignment.id >= it->second.id) {
       latest_by_node[assignment.node_name] = assignment;

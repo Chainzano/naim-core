@@ -5,6 +5,7 @@
 #include <thread>
 
 #include "infra/controller_local_node.h"
+#include "naim/core/runtime_http_policy.h"
 
 namespace naim::controller {
 
@@ -170,9 +171,9 @@ HttpResponse SendPlaneWebGatewayRequest(
   }
   const int assignment_id = assignments.back().id;
   const auto started_at = std::chrono::steady_clock::now();
-  while (std::chrono::duration_cast<std::chrono::milliseconds>(
-             std::chrono::steady_clock::now() - started_at)
-             .count() < 30000) {
+  const auto timeout = naim::core::kWebGatewayResponseTimeout +
+                       naim::core::kRuntimeProxyQueueAllowance;
+  while (std::chrono::steady_clock::now() - started_at < timeout) {
     const auto current = store.LoadHostAssignment(assignment_id);
     if (!current.has_value()) {
       return BuildProxyErrorResponse(

@@ -15,12 +15,16 @@
 #endif
 
 #include "naim/core/platform_compat.h"
+#include "naim/core/runtime_http_policy.h"
 
 namespace naim::hostd {
 
 namespace {
 
 int RuntimeProxyTimeoutSeconds(HostdRuntimeProxyPolicy policy) {
+  if (policy == HostdRuntimeProxyPolicy::WebGateway) {
+    return static_cast<int>(naim::core::kWebGatewayResponseTimeout.count());
+  }
   if (policy == HostdRuntimeProxyPolicy::VoiceMaker) {
     return 120;
   }

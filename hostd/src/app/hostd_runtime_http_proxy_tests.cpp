@@ -1,11 +1,15 @@
+#include <chrono>
+#include <exception>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #include <nlohmann/json.hpp>
 
 #include "app/hostd_runtime_http_proxy.h"
+#include "naim/core/platform_compat.h"
 #include "state_apply/hostd_assignment_service.h"
 
 namespace {
@@ -225,6 +229,93 @@ void TestRuntimeProxyDrainPolicy() {
       "state-changing assignment should stop the runtime proxy drain");
 }
 
+void TestWebGatewayWaitsBeyondThirtySeconds() {
+  naim::platform::EnsureSocketsInitialized();
+  const auto listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  Expect(naim::platform::IsSocketValid(listener), "webgateway listener failed");
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  Expect(bind(listener, reinterpret_cast<sockaddr *>(&address),
+              sizeof(address)) == 0,
+         "webgateway listener bind failed");
+#if defined(_WIN32)
+  int length = sizeof(address);
+#else
+  socklen_t length = sizeof(address);
+#endif
+  Expect(getsockname(listener, reinterpret_cast<sockaddr *>(&address),
+                     &length) == 0,
+         "webgateway listener port missing");
+  Expect(listen(listener, 1) == 0, "webgateway listener start failed");
+  std::thread server([listener]() {
+    const auto client = accept(listener, nullptr, nullptr);
+    if (naim::platform::IsSocketValid(client)) {
+      char request[4096]{};
+      recv(client, request, sizeof(request), 0);
+      std::this_thread::sleep_for(std::chrono::seconds(31));
+      const std::string response =
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+          "Content-Length: 2\r\nConnection: close\r\n\r\n{}";
+#if defined(MSG_NOSIGNAL)
+      constexpr int flags = MSG_NOSIGNAL;
+#else
+      constexpr int flags = 0;
+#endif
+      send(client, response.data(), response.size(), flags);
+      naim::platform::CloseSocket(client);
+    }
+    naim::platform::CloseSocket(listener);
+  });
+  std::exception_ptr failure;
+  try {
+    const auto response = naim::hostd::HostdRuntimeHttpProxy().Send(
+        "127.0.0.1", ntohs(address.sin_port), "GET", "/health", "", {},
+        naim::hostd::HostdRuntimeProxyPolicy::WebGateway);
+    Expect(response.status_code == 200 && response.body == "{}",
+           "slow webgateway response was lost");
+  } catch (...) {
+    failure = std::current_exception();
+  }
+  server.join();
+  if (failure)
+    std::rethrow_exception(failure);
+}
+
+void TestRuntimeFailureEventHasRequestScope() {
+  naim::HostAssignment assignment;
+  assignment.assignment_type = "runtime-http-proxy";
+  assignment.node_name = "store01";
+  assignment.desired_state_json =
+      nlohmann::json{{"policy", "webgateway"},
+                     {"method", "POST"},
+                     {"path", "/v1/webgateway/resolve?secret=query-value"},
+                     {"headers", {{"Authorization", "private-key"}}},
+                     {"body", "private-request-body"}}
+          .dump();
+  using Service = naim::hostd::HostdAssignmentService;
+  Expect(Service::FailureEventCategory(assignment) == "runtime-request",
+         "request failure was classified as a host failure");
+  const auto message =
+      Service::FailureEventMessage(assignment, "response timed out");
+  Expect(message.find(
+             "webgateway request POST /v1/webgateway/resolve on store01") !=
+             std::string::npos,
+         "request failure omitted the service, route or node");
+  Expect(message.find("private") == std::string::npos &&
+             message.find("secret") == std::string::npos,
+         "request failure exposed headers, body or query parameters");
+  assignment.desired_state_json = "invalid";
+  Expect(Service::FailureEventMessage(assignment, "invalid payload")
+                 .find("invalid payload") != std::string::npos,
+         "invalid request payload lost its failure event");
+  assignment.assignment_type = "apply-node-state";
+  Expect(Service::FailureEventCategory(assignment) == "host-assignment" &&
+             Service::FailureEventMessage(assignment, "deployment failed") ==
+                 "deployment failed",
+         "durable assignment failure changed scope");
+}
+
 }  // namespace
 
 int hostd_runtime_http_proxy_tests() {
@@ -236,6 +327,8 @@ int hostd_runtime_http_proxy_tests() {
   TestAppPolicyAllowsMaglevDiscoveryRoutes();
   TestFailedSynchronousProxyIsNotRetried();
   TestRuntimeProxyDrainPolicy();
+  TestWebGatewayWaitsBeyondThirtySeconds();
+  TestRuntimeFailureEventHasRequestScope();
   std::cout << "hostd runtime HTTP proxy tests passed\n";
   return 0;
 }

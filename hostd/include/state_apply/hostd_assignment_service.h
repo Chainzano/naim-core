@@ -148,18 +148,22 @@ class IHostdAssignmentSupport {
 
 class HostdAssignmentService {
  public:
-  HostdAssignmentService(
-      const IHostdBackendFactory& backend_factory,
-      const IHostdAssignmentSupport& support,
-      const HostdObservationService& observation_service);
+   static std::string
+   FailureEventCategory(const naim::HostAssignment &assignment);
+   static std::string
+   FailureEventMessage(const naim::HostAssignment &assignment,
+                       const std::string &error_message);
+   HostdAssignmentService(const IHostdBackendFactory &backend_factory,
+                          const IHostdAssignmentSupport &support,
+                          const HostdObservationService &observation_service);
 
-  static bool ShouldRetryFailedAssignment(
-      const naim::HostAssignment& assignment) {
-    // Runtime HTTP proxy assignments are tied to a synchronous controller
-    // request. Retrying them delays newer probes after a runtime recovers.
-    return assignment.assignment_type != "runtime-http-proxy" &&
-           assignment.attempt_count < assignment.max_attempts;
-  }
+   static bool
+   ShouldRetryFailedAssignment(const naim::HostAssignment &assignment) {
+     // Runtime HTTP proxy assignments are tied to a synchronous controller
+     // request. Retrying them delays newer probes after a runtime recovers.
+     return assignment.assignment_type != "runtime-http-proxy" &&
+            assignment.attempt_count < assignment.max_attempts;
+   }
 
   static bool ShouldReportFailedObservation(
       const naim::HostAssignment& assignment) {

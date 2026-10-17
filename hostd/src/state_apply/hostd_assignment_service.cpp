@@ -9,10 +9,11 @@
 #include <thread>
 
 #include "backend/local_db_hostd_backend.h"
+#include "naim/core/runtime_http_policy.h"
 #include "naim/runtime/hugging_face_auth.h"
 #include "naim/security/crypto_utils.h"
-#include "naim/state/state_json.h"
 #include "naim/state/sqlite_store.h"
+#include "naim/state/state_json.h"
 #include "state_apply/hostd_assignment_lock.h"
 
 namespace naim::hostd {
@@ -74,6 +75,31 @@ naim::HostObservation BuildAssignmentObservation(
 }
 
 }  // namespace
+
+std::string HostdAssignmentService::FailureEventCategory(
+    const naim::HostAssignment &assignment) {
+  return naim::core::IsRuntimeRequestAssignment(assignment.assignment_type)
+             ? "runtime-request"
+             : "host-assignment";
+}
+
+std::string HostdAssignmentService::FailureEventMessage(
+    const naim::HostAssignment &assignment, const std::string &error_message) {
+  if (!naim::core::IsRuntimeRequestAssignment(assignment.assignment_type)) {
+    return error_message;
+  }
+  const auto request =
+      nlohmann::json::parse(assignment.desired_state_json, nullptr, false);
+  if (!request.is_object()) {
+    return "Runtime request on " + assignment.node_name +
+           " failed: " + error_message;
+  }
+  const auto path = request.value("path", std::string{});
+  return request.value("policy", std::string("runtime")) + " request " +
+         request.value("method", std::string{}) + " " +
+         path.substr(0, path.find('?')) + " on " + assignment.node_name +
+         " failed: " + error_message;
+}
 
 HostdAssignmentService::HostdAssignmentService(
     const IHostdBackendFactory& backend_factory,
@@ -721,21 +747,15 @@ void HostdAssignmentService::ApplyClaimedAssignment(
     }
     RunBestEffort("append failed hostd event", [&]() {
       support_.AppendHostdEvent(
-          *backend,
-          "host-assignment",
-          "failed",
-          error_message,
+          *backend, FailureEventCategory(*assignment), "failed",
+          FailureEventMessage(*assignment, error_message),
           nlohmann::json{
               {"assignment_type", assignment->assignment_type},
               {"desired_generation", assignment->desired_generation},
               {"attempt_count", assignment->attempt_count},
               {"max_attempts", assignment->max_attempts},
           },
-          assignment->plane_name,
-          node_name,
-          "",
-          assignment->id,
-          std::nullopt,
+          assignment->plane_name, node_name, "", assignment->id, std::nullopt,
           "error");
     });
     throw;

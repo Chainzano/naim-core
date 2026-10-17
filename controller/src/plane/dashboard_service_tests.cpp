@@ -1118,6 +1118,54 @@ void TestDashboardDoesNotApplyGenerationFromForeignObservation() {
   std::cout << "ok: dashboard-ignores-foreign-observation-applied-generation" << '\n';
 }
 
+void TestRuntimeRequestsDoNotReplaceDeploymentStatus() {
+  const auto db_path = MakeTempDbPath("dashboard-runtime-request-scope");
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  store.ReplaceDesiredState(
+      BuildDashboardDesiredState("dashboard-plane", "shared-node"), 1);
+  naim::HostAssignment durable;
+  durable.node_name = "shared-node";
+  durable.plane_name = "dashboard-plane";
+  durable.assignment_type = "apply-node-state";
+  durable.desired_generation = 1;
+  durable.status = naim::HostAssignmentStatus::Failed;
+  const auto durable_id = store.EnsureHostAssignment(durable);
+  auto request = durable;
+  request.assignment_type = "runtime-http-proxy";
+  request.plane_name = "runtime-http-proxy:webgateway:dashboard-plane:test";
+  store.EnsureHostAssignment(request);
+  request.node_name = "request-only-node";
+  request.assignment_type = "knowledge-vault-http-proxy";
+  store.EnsureHostAssignment(request);
+  const auto payload =
+      MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
+  const auto assignments = payload.at("assignments");
+  Expect(assignments.at("total") == 1 && assignments.at("failed") == 1,
+         "ephemeral requests polluted the deployment summary");
+  Expect(assignments.at("by_node").at(0).at("latest_assignment_id") ==
+             durable_id,
+         "request failure replaced the actual deployment failure");
+  auto applied = durable;
+  applied.desired_generation = 2;
+  applied.status = naim::HostAssignmentStatus::Applied;
+  const auto applied_id = store.EnsureHostAssignment(applied);
+  request.node_name = "shared-node";
+  request.assignment_type = "runtime-http-proxy";
+  request.plane_name += "-after-recovery";
+  store.EnsureHostAssignment(request);
+  const auto recovered =
+      MakeDashboardService().BuildPayload(db_path, 300, std::nullopt);
+  Expect(recovered.at("assignments").at("failed") == 0 &&
+             recovered.at("assignments")
+                     .at("by_node")
+                     .at(0)
+                     .at("latest_assignment_id") == applied_id,
+         "a later request failure poisoned recovered deployment status");
+  std::cout
+      << "ok: dashboard-runtime-requests-do-not-replace-deployment-status\n";
+}
+
 void TestReadModelSchedulingUsesObservedGpuInventory() {
   const auto db_path = MakeTempDbPath("read-model-observed-gpu-inventory");
   naim::ControllerStore store(db_path);
@@ -1211,6 +1259,7 @@ int dashboard_service_tests() {
   TestPlanePayloadExposesExecutionNodeTargets();
   TestPlanePayloadExposesLegacyCompatibilityMode();
   TestDashboardDoesNotApplyGenerationFromForeignObservation();
+  TestRuntimeRequestsDoNotReplaceDeploymentStatus();
   TestReadModelSchedulingUsesObservedGpuInventory();
   return 0;
 
