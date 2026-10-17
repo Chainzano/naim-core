@@ -118,6 +118,99 @@ async function screenshot(page, testInfo, name) {
   if (!gallery) return; await mkdir(gallery, { recursive: true }); await page.screenshot({ path: join(gallery, `${testInfo.project.name}-${name}.png`), fullPage: !(await page.locator(".wf-dialog").count()) });
 }
 
+test("generated run connections have distinct paths after polling and reload", async ({ page }, testInfo) => {
+  const state = await fixture(page);
+  const graph = { nodes: [
+    { id: "model", type: "model", position: { x: 0, y: 0 }, settings: {} },
+    { id: "data", type: "dataset", position: { x: 0, y: 420 }, settings: {} },
+    { id: "inputs", type: "verify", position: { x: 340, y: 420 }, settings: {} },
+    { id: "training", type: "train", position: { x: 680, y: 0 }, settings: {} },
+    { id: "save", type: "publish", position: { x: 1020, y: 0 }, settings: {} },
+  ], edges: [
+    { source: "model", sourceHandle: "output", target: "training", targetHandle: "model" },
+    { source: "data", sourceHandle: "output", target: "inputs", targetHandle: "dataset" },
+    { source: "inputs", sourceHandle: "output", target: "training", targetHandle: "dataset" },
+    { source: "training", sourceHandle: "output", target: "save", targetHandle: "model" },
+  ] };
+  const original = JSON.stringify(graph);
+  const run = { id: "generated-connections", kind: "run", output_name: "Connected training plan", graph,
+    status: "running", budget: { limit_hours: 2 }, stages: graph.nodes.map(node => ({ key: node.id, label: node.type, status: "pending" })) };
+  state.runs.push(run);
+  const writes = [];
+  page.on("request", request => { if (request.url().includes("/training/") && request.method() !== "GET") writes.push(request.url()); });
+  await page.goto("/?page=models&tab=training&run=generated-connections");
+  await page.getByRole("button", { name: "Graph", exact: true }).click();
+  await page.getByRole("button", { name: "Expand editor", exact: true }).click();
+  const paths = page.locator(".react-flow__edge-path");
+  await expect(paths).toHaveCount(graph.edges.length);
+  const geometry = () => paths.evaluateAll(elements => elements.map(element => element.getAttribute("d")));
+  await expect.poll(async () => new Set(await geometry()).size).toBe(graph.edges.length);
+  const identities = await page.locator(".react-flow__edge").evaluateAll(elements => elements.map(element => element.dataset.testid));
+  expect(new Set(identities).size).toBe(graph.edges.length);
+  expect(identities.every(id => id && !id.includes("undefined"))).toBe(true);
+  expect(await paths.first().evaluate(element => getComputedStyle(element).vectorEffect)).toBe("non-scaling-stroke");
+  await page.locator(".wf-canvas").scrollIntoViewIfNeeded();
+  await screenshot(page, testInfo, "generated-run-connections");
+  run.stages[0].status = "completed";
+  await page.waitForResponse(async response => response.url().includes("/runs/generated-connections/snapshot") && (await response.json()).run.stages[0].status === "completed");
+  await expect.poll(async () => new Set(await geometry()).size).toBe(graph.edges.length);
+  await page.reload();
+  await page.getByRole("button", { name: "Graph", exact: true }).click();
+  await expect.poll(async () => new Set(await geometry()).size).toBe(graph.edges.length);
+  expect(JSON.stringify(graph)).toBe(original);
+  expect(writes).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("graph types match ports and lines while states and parameter types stay distinct", async ({ page }, testInfo) => {
+  const types = ["model", "dataset", "features", "parameters", "study", "report", "artifact"];
+  const source = { type: "runtime.fixture.outputs", label: "Prepared resources", version: 1, category: "source", description: "Checked resources for a trial.",
+    inputs: [], outputs: types.map(type => ({ key: type, type, label: type })), fields: [] };
+  const target = { type: "runtime.fixture.inspect", label: "Check trial inputs", version: 1, category: "evaluate", description: "Inspect typed inputs before training.", output: "report",
+    inputs: [...types.map(type => ({ key: type, type, label: type })), { key: "after", type: "report", label: "Wait for" }],
+    fields: [{ key: "rate", type: "number", label: "Learning rate", default: .001, help: "Optimizer step size." },
+      { key: "mode", type: "select", label: "Method", default: "full", options: [["full", "Full training"]], help: "Training method." },
+      { key: "settings", type: "schema", label: "Settings", default: { enabled: true }, schema: { type: "object", properties: { enabled: { type: "boolean", title: "Enabled", description: "Enable this check.", default: true } } } }] };
+  const state = await fixture(page, "admin", [source, target]);
+  const graph = { nodes: [{ id: "source", type: source.type, position: { x: 0, y: 0 }, settings: {} },
+    { id: "check", type: target.type, position: { x: 420, y: 0 }, settings: {} },
+    { id: "train", type: "train", position: { x: 840, y: 0 }, settings: {} }],
+    edges: [...types.map(type => ({ source: "source", sourceHandle: type, target: "check", targetHandle: type })),
+      { source: "source", sourceHandle: "report", target: "check", targetHandle: "after" }] };
+  state.runs.push({ id: "typed-graph", kind: "run", output_name: "Typed training workflow", graph, status: "running", budget: { limit_hours: 2 },
+    stages: [{ key: "source", status: "completed" }, { key: "check", status: "running" }, { key: "train", status: "failed" }] });
+  await page.goto("/?page=models&tab=training&run=typed-graph");
+  await page.getByRole("button", { name: "Graph", exact: true }).click();
+  await page.getByRole("button", { name: "Expand editor", exact: true }).click();
+  await expect(page.locator(".react-flow__edge-path")).toHaveCount(8);
+  const colors = [];
+  for (const type of [...types, "control"]) {
+    const line = page.locator(`.wf-edge-${type} .react-flow__edge-path`);
+    const handle = page.locator(`.react-flow__node[data-id="check"] .wf-port-row[data-port="${type === "control" ? "after" : type}"] .react-flow__handle`);
+    const color = await line.evaluate(element => getComputedStyle(element).stroke);
+    expect(color).toBe(await handle.evaluate(element => getComputedStyle(element).backgroundColor));
+    colors.push(color);
+  }
+  expect(new Set(colors).size).toBe(8);
+  const statuses = await page.locator(".wf-node .wf-status").evaluateAll(elements => elements.map(element => getComputedStyle(element).color));
+  expect(new Set(statuses).size).toBe(3);
+  await page.locator('.react-flow__node[data-id="check"]').click();
+  const inspector = page.getByRole("complementary", { name: "Selected action", exact: true });
+  for (const label of ["Number", "Choice", "Settings", "On / off"]) await expect(inspector.locator(".wf-field-type").filter({ hasText: label })).toHaveCount(1);
+  await page.getByText("Graph legend", { exact: true }).click();
+  await expect(page.getByRole("region", { name: "Connection types", exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => document.documentElement.clientWidth));
+  const findings = await page.evaluate(async () => (await axe.run(document.querySelector(".wf-dialog"), { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa"] } })).violations.filter(item => ["serious", "critical"].includes(item.impact)));
+  expect(findings).toEqual([]);
+  await page.getByRole("button", { name: "Exit expanded view", exact: true }).click();
+  await page.getByText("Graph legend", { exact: true }).click();
+  await screenshot(page, testInfo, "typed-graph-legend");
+  await page.getByRole("button", { name: "Expand editor", exact: true }).click();
+  await page.locator(".wf-canvas").scrollIntoViewIfNeeded();
+  await screenshot(page, testInfo, "typed-graph-connections");
+  expect(state.errors).toEqual([]);
+});
+
 test("workflow drafts, graph, touch editing and field explanations", async ({ page }, testInfo) => {
   const { drafts, errors } = await fixture(page);
   await page.goto("/?page=models&tab=training");
