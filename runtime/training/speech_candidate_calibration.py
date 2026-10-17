@@ -4,13 +4,22 @@ import json
 from pathlib import Path
 import shutil
 
-from progress import atomic_json
+from progress import Progress, atomic_json
 
 
-class CandidateProgress:
+class CandidateProgress(Progress):
+    """Keep the full progress interface within the parent execution budget.
+
+    Inherited helpers call this instance's emit method, so file verification
+    and download events retain the candidate label. Only the outer action
+    publishes a final report and charges its execution to the budget.
+    """
     def __init__(self, parent, label):
         self.parent, self.label, self.reported = parent, label, None
-        self.rank = parent.rank
+
+    def __getattr__(self, name):
+        return getattr(self.parent, name)
+
     def should_stop(self): return self.parent.should_stop()
     def emit(self, kind, **values): self.parent.emit(kind, candidate=self.label, **values)
     def report(self, status, **values): self.reported = {"status":status, **values}
