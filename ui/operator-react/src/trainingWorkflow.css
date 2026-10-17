@@ -100,7 +100,7 @@
 }
 .wf-node[data-kind] {
   border-inline-start-color: var(--wf-block-color);
-  background: linear-gradient(145deg, color-mix(in srgb, var(--wf-block-color) 10%, var(--panel-strong)), var(--panel-strong));
+  background: color-mix(in srgb, var(--wf-block-color) 8%, var(--panel-strong));
 }
 .wf-node .wf-node-mark, .wf-node-kind { color: var(--wf-block-color); }
 .wf-node-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
