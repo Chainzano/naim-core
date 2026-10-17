@@ -78,3 +78,6 @@
 .wf-plan-generator { padding-block:20px; border-block-start:1px solid var(--panel-border); }
 .wf-plan-generator h4 { margin:0 0 8px; }
 .wf-plan-generator > p { color:var(--text-muted); max-width:72ch; }
+.wf-plan-generator > form { display: grid; gap: 20px; }
+.wf-plan-generator > form > button { justify-self: start; }
+.wf-schema-form .field-object > fieldset { display: grid; gap: 16px; }
