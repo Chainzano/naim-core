@@ -12,8 +12,10 @@ inline nlohmann::json TrainingModelAcceptance(const nlohmann::json &model,
   using Json = nlohmann::json;
   Json reasons = Json::array();
   bool load_verified = false;
-  bool quality_verified =
-      model.contains("goal") || model.contains("calibration");
+  const auto goal = model.value("goal", Json::object());
+  bool quality_verified = goal.value("actual", Json()).is_number() &&
+                          goal.value("target", Json()).is_number() &&
+                          goal.value("passed", Json()).is_boolean();
   if (model.value("profile_only", false))
     reasons.push_back(
         "A resource profile is not a final model acceptance check.");

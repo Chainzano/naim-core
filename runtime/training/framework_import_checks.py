@@ -1,12 +1,15 @@
 """Check actual optional library implementations without allocating a GPU."""
 import argparse
 import importlib
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pack", choices=["hf", "tabular", "reinforcement", "forecasting"], required=True)
+    parser.add_argument("--pack", choices=["hf", "tabular", "reinforcement", "forecasting", "diffusion"], required=True)
     pack = parser.parse_args().pack
     import torch
     if torch.cuda.is_available():
@@ -34,9 +37,19 @@ def main():
     elif pack == "reinforcement":
         import gymnasium
         from stable_baselines3 import PPO
-    else:
+    elif pack == "forecasting":
         from chronos import Chronos2Pipeline
         tests = ["forecasting_data_tests"]
+    else:
+        import hashlib
+        from diffusers import StableDiffusionPipeline, DDPMScheduler
+        from framework_sources import DIFFUSERS_FILES
+        for name, digest in DIFFUSERS_FILES.items():
+            path = Path("/opt/naim/frameworks/diffusers") / name
+            if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                raise ValueError("the installed training program changed")
+            subprocess.run([sys.executable, str(path), "--help"], check=True, stdout=subprocess.DEVNULL)
+        tests = ["multimodal_data_tests"]
     suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(name)) for name in tests)
     if not unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful():
         raise SystemExit(1)

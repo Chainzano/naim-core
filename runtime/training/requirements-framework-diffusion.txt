@@ -1,0 +1,5 @@
+diffusers==0.41.0
+pillow==13.0.0
+torchvision==0.25.0
+tensorboard==2.21.0
+ftfy==6.3.1

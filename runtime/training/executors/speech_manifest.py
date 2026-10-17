@@ -51,6 +51,7 @@ def build(image, catalogue):
         [{**model, "formats": ["gemma-audio-reader-v1"]}, dataset], [port("report", "report", "Speech checks", "Complete WER, CER, loading and timing measurements.")], parameters(catalogue, "evaluate"),
         category="evaluate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     for item in [train, cache, calibration, check]: item["resources"].update(min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=32768)
+    check["metrics"] = [{"key": "wer", "label": "Word error rate · fraction", "direction": "minimize", "unit": ""}]
     manifest = {"schema_version": 1, "id": "naim-speech", "version": "1", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration]}

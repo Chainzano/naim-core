@@ -57,6 +57,7 @@ int training_workflow_tests() {
         "complete passing model checks did not accept the package");
   auto unchecked = package;
   unchecked.erase("goal");
+  unchecked["calibration"] = {{"eligible", true}};
   Check(naim::controller::TrainingModelAcceptance(unchecked,
                                                   json::array({measured_check}))
                 .at("status") == "experimental",
@@ -253,6 +254,8 @@ int training_workflow_tests() {
                        {"quality_metric", "evaluation.loss"},
                        {"quality_target", .2}};
         const auto &fields = plan.at("parameters").at("properties");
+        if (fields.at("quality_metric").contains("default"))
+          values["quality_metric"] = fields.at("quality_metric").at("default");
         if (fields.contains("dataset_source"))
           values.update({{"dataset_source_type", "huggingface"},
                          {"dataset_source", "fixture/data"},

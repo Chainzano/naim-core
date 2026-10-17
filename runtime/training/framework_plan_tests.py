@@ -5,18 +5,32 @@ import tempfile
 import unittest
 
 from executor_runtime import validate_manifest
-from executors.framework_manifests import forecasting, huggingface, reinforcement, tabular
+from executors.framework_manifests import diffusion, forecasting, huggingface, reinforcement, tabular
 from executors.speech import native_job
 from executors.speech_manifest import build as speech
 
 
 class FrameworkPlanTests(unittest.TestCase):
+    def test_quality_limits_match_the_selected_measure_and_tabular_task(self):
+        from jsonschema import Draft7Validator, ValidationError
+        plan = tabular("example.invalid/runtime@sha256:" + "a" * 64)["plans"][0]
+        values = {"storage": "store01", "node": "buildhost", "gpus": ["0"],
+                  "training": {"task": "regression", "feature_columns": ["x"]},
+                  "quality_metric": "evaluation.accuracy", "quality_operator": "gte", "quality_target": .9,
+                  "dataset_source_type": "huggingface", "dataset_source": "fixture/data", "preparation": {}}
+        check = Draft7Validator(plan["parameters"])
+        with self.assertRaises(ValidationError): check.validate(values)
+        values.update(quality_metric="evaluation.rmse", quality_operator="lte")
+        check.validate(values)
+        values["quality_operator"] = "gte"
+        with self.assertRaises(ValidationError): check.validate(values)
+
     def test_all_declared_framework_paths_end_in_checked_saving(self):
         root = Path(__file__).resolve().parents[2]
         raw = (root / "controller/src/training/training_workflow_catalog.inc").read_text()
         catalogue = json.loads(raw[raw.index("(") + 1:raw.rindex(")CATALOG")])
         image = "example.invalid/runtime@sha256:" + "a" * 64
-        manifests = [*huggingface(image), tabular(image), reinforcement(image), forecasting(image), speech(image, catalogue)]
+        manifests = [*huggingface(image), tabular(image), reinforcement(image), forecasting(image), diffusion(image), speech(image, catalogue)]
         for manifest in manifests:
             validate_manifest(manifest)
             for plan in manifest["plans"]:

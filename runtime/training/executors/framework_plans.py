@@ -30,6 +30,7 @@ def saved_dataset(plan, dataset_format="naim-records-v1"):
 
 def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_models=None):
     training = manifest["operations"][0]["parameters"]
+    quality_metrics = next(operation for operation in manifest["operations"] if operation["id"] == "evaluate").get("metrics", [])
     binding = lambda key: {"$input": key}
     node = lambda key, kind, settings: {"id": key, "type": kind, "settings": settings, "position": {"x": 0, "y": 0}}
     edge = lambda source, handle, target, port: {"source": source, "sourceHandle": handle, "target": target, "targetHandle": port}
@@ -41,9 +42,13 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
         "training_minutes": field("Training time limit", "The maximum training action time. The step limit can finish training earlier.", "number", minimum=.1, maximum=10080, default=30),
         "test_minutes": field("Final test time limit", "Allow enough time for the complete independent test. Partial tests cannot accept a model.", "number", minimum=.1, maximum=10080, default=10),
         "quality_metric": field("Quality metric path", "The numeric field to check, such as evaluation.eval_loss or evaluation.accuracy. Use the framework report's exact path.", minLength=1),
-        "quality_operator": field("Quality limit direction", "Use at most for error and loss, or at least for accuracy and reward.", enum=["lte", "gte"], default="lte"),
+        "quality_operator": field("Quality limit direction", "Use at most for error and loss, or at least for accuracy and reward.", oneOf=[{"const": "lte", "title": "At most"}, {"const": "gte", "title": "At least"}], default="lte"),
         "quality_target": field("Quality limit", "The required measured quality. An unmet limit saves an experimental model with its reasons.", "number"),
     }
+    if quality_metrics:
+        parameters["quality_metric"] = field("Quality measure", "Choose a measured result from the complete held-out check. Accuracy and error rates use fractions: 0.9 means 90%. Loss measures do not directly measure perceptual or semantic quality.",
+            oneOf=[{"const": "evaluation." + item["key"], "title": item["label"]} for item in quality_metrics], default="evaluation." + quality_metrics[0]["key"])
+        parameters["quality_operator"]["default"] = "gte" if quality_metrics[0]["direction"] == "maximize" else "lte"
     nodes, edges = [], []
     compute = {"node_name": binding("node"), "gpu_ids": binding("gpus")}
     train = node("train", "runtime.self.train", {**compute, "max_minutes": binding("training_minutes"), "parameters": binding("training")})
@@ -92,7 +97,17 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
     required = ["storage", "node", "gpus", "training", "quality_metric", "quality_target"]
     if dataset: required.extend(["dataset_source_type", "dataset_source", "preparation"])
     if base_model: required.append("model_source")
+    schema = {"type": "object", "properties": parameters, "required": required, "additionalProperties": False}
+    if quality_metrics:
+        schema["allOf"] = [{"if": {"properties": {"quality_metric": {"const": "evaluation." + item["key"]}}, "required": ["quality_metric"]},
+                            "then": {"properties": {"quality_operator": {"const": "gte" if item["direction"] == "maximize" else "lte"}}}}
+                           for item in quality_metrics]
+    if "tabular" in manifest["families"]:
+        schema.setdefault("allOf", []).append({
+            "if": {"properties": {"training": {"properties": {"task": {"const": "regression"}}, "required": ["task"]}}, "required": ["training"]},
+            "then": {"properties": {"quality_metric": {"const": "evaluation.rmse"}}},
+            "else": {"properties": {"quality_metric": {"const": "evaluation.accuracy"}}}})
     return {"id": "source_to_model", "label": manifest["label"] + " · source to saved model",
             "description": "Acquire data on storage, prepare verified inputs, train on CUDA, run complete checks and save the result with its acceptance state.",
-            "parameters": {"type": "object", "properties": parameters, "required": required, "additionalProperties": False},
+            "parameters": schema,
             "graph": {"nodes": nodes, "edges": edges, "auto_layout": True}}

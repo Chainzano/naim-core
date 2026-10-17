@@ -8,7 +8,7 @@ from executors.core_manifest import build as files
 from executors.search_manifest import build as search
 from executors.speech_plan import build as speech
 from executors.acceptance_manifest import build as acceptance
-from executors.framework_manifests import huggingface, tabular, reinforcement, forecasting
+from executors.framework_manifests import huggingface, tabular, reinforcement, forecasting, diffusion
 from executors.speech_manifest import build as speech_executor
 
 
@@ -17,7 +17,7 @@ def main():
     parser.add_argument('--image',required=True)
     parser.add_argument('--catalogue',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
-    parser.add_argument('--pack', choices=['files', 'hf', 'speech', 'tabular', 'reinforcement', 'forecasting'], default='files')
+    parser.add_argument('--pack', choices=['files', 'hf', 'speech', 'tabular', 'reinforcement', 'forecasting', 'diffusion'], default='files')
     arguments = parser.parse_args()
     raw = arguments.catalogue.read_text()
     catalogue = json.loads(raw[raw.index('(')+1:raw.rindex(')CATALOG')])
@@ -29,7 +29,8 @@ def main():
                  'speech': lambda:[speech_executor(arguments.image, catalogue)],
                  'tabular': lambda:[tabular(arguments.image)],
                  'reinforcement': lambda:[reinforcement(arguments.image)],
-                 'forecasting': lambda:[forecasting(arguments.image)]}[arguments.pack]()
+                 'forecasting': lambda:[forecasting(arguments.image)],
+                 'diffusion': lambda:[diffusion(arguments.image)]}[arguments.pack]()
     for manifest in manifests:
         validate_manifest(manifest)
         target = arguments.output / (manifest['id']+'.json')
