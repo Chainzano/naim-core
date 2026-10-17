@@ -49,7 +49,7 @@ def main():
             if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
                 raise ValueError("the installed training program changed")
             subprocess.run([sys.executable, str(path), "--help"], check=True, stdout=subprocess.DEVNULL)
-        tests = ["multimodal_data_tests"]
+        tests = ["multimodal_data_tests", "upstream_progress_tests"]
     suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(name)) for name in tests)
     if not unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful():
         raise SystemExit(1)
