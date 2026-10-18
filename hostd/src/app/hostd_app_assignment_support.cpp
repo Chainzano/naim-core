@@ -641,40 +641,55 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingWorkspace(
   const double seconds = payload.at("max_runtime_seconds").get<double>();
   if (!backend || assignment_id <= 0 || plan.at("node_name") != node_name ||
       !std::isfinite(seconds) || seconds <= 0 || seconds > 604800)
-    throw std::runtime_error("Use a bounded release assignment for this worker.");
-  const auto deadline = std::chrono::steady_clock::now() +
-                        std::chrono::duration<double>(seconds);
+    throw std::runtime_error(
+        "Use a bounded release assignment for this worker.");
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
   auto next_check = std::chrono::steady_clock::time_point::min();
   const auto may_continue = [&] {
     const auto now = std::chrono::steady_clock::now();
-    if (now >= deadline) return false;
-    if (now < next_check) return true;
+    if (now >= deadline)
+      return false;
+    if (now < next_check)
+      return true;
     next_check = now + std::chrono::seconds(5);
     return backend->UpdateHostAssignmentProgress(assignment_id,
-                                                {{"lease_only", true}});
+                                                 {{"lease_only", true}});
   };
   const auto check = [&] {
     if (!may_continue())
-      throw std::runtime_error("The release was stopped or its time limit expired. Files were retained.");
+      throw std::runtime_error("The release was stopped or its time limit "
+                               "expired. Files were retained.");
   };
-  const auto output = std::filesystem::path(plan.at("output_root").get<std::string>());
-  const auto records = std::filesystem::path(payload.at("_training_path_context").at("storage_root").get<std::string>()) /
-                       plan.at("records_relative_root").get<std::string>();
+  const auto output =
+      std::filesystem::path(plan.at("output_root").get<std::string>());
+  const auto records =
+      std::filesystem::path(payload.at("_training_path_context")
+                                .at("storage_root")
+                                .get<std::string>()) /
+      plan.at("records_relative_root").get<std::string>();
   const auto target = plan.at("storage_node_name").get<std::string>();
   const auto docker = command_support_.ResolvedDockerCommand();
   TrainingWorkspaceReleaseIO io;
   io.inspect_containers = [&] {
     check();
     int status = -1;
-    const auto ids = command_support_.RunCommandCapture(docker + " ps -aq", &status);
+    const auto ids =
+        command_support_.RunCommandCapture(docker + " ps -aq", &status);
     if (status != 0)
-      throw std::runtime_error("Docker state is unavailable. Workspace files were retained.");
+      throw std::runtime_error(
+          "Docker state is unavailable. Workspace files were retained.");
     std::istringstream lines(ids);
-    std::string id, command = docker + " inspect --format " +
-        command_support_.ShellQuote("{\"id\":{{json .Id}},\"mounts\":{{json .Mounts}},\"state\":{{json .State}},\"labels\":{{json .Config.Labels}}}");
+    std::string id,
+        command = docker + " inspect --format " +
+                  command_support_.ShellQuote(
+                      "{\"id\":{{json .Id}},\"mounts\":{{json "
+                      ".Mounts}},\"state\":{{json .State}},\"labels\":{{json "
+                      ".Config.Labels}}}");
     std::size_t count = 0;
     while (std::getline(lines, id)) {
-      if (id.empty()) continue;
+      if (id.empty())
+        continue;
       if (++count > 4096 || id.size() < 12 || id.size() > 64 ||
           !std::all_of(id.begin(), id.end(), [](char c) {
             return (c >= 'a' && c <= 'f') || (c >= '0' && c <= '9');
@@ -683,31 +698,40 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingWorkspace(
       command += " " + command_support_.ShellQuote(id);
     }
     Json result = Json::array();
-    if (!count) return result;
+    if (!count)
+      return result;
     const auto bytes = command_support_.RunCommandCapture(command, &status);
     if (status != 0)
-      throw std::runtime_error("Docker inspection changed. Retry release after its state is stable.");
+      throw std::runtime_error("Docker inspection changed. Retry release after "
+                               "its state is stable.");
     std::istringstream entries(bytes);
     while (std::getline(entries, id))
-      if (!id.empty()) result.push_back(Json::parse(id));
+      if (!id.empty())
+        result.push_back(Json::parse(id));
     if (result.size() != count)
-      throw std::runtime_error("Docker inspection did not cover every container.");
+      throw std::runtime_error(
+          "Docker inspection did not cover every container.");
     return result;
   };
   io.remove_container = [&](const std::string &id) {
     check();
-    if (!command_support_.RunCommandOk(docker + " rm " + command_support_.ShellQuote(id) + " >/dev/null"))
-      throw std::runtime_error("The completed Training container could not be removed.");
+    if (!command_support_.RunCommandOk(
+            docker + " rm " + command_support_.ShellQuote(id) + " >/dev/null"))
+      throw std::runtime_error(
+          "The completed Training container could not be removed.");
   };
-  io.publish = [&](const std::filesystem::path &source, const std::string &relative,
-                   const std::string &sha, std::uintmax_t size) {
+  io.publish = [&](const std::filesystem::path &source,
+                   const std::string &relative, const std::string &sha,
+                   std::uintmax_t size) {
     check();
     if (target == node_name) {
       const auto record_relative = source.lexically_relative(records);
       const bool retained_record = !record_relative.empty() &&
-          !record_relative.is_absolute() && *record_relative.begin() != "..";
-      auto local = Json{{"output_root", retained_record ? records.string() : output.string()},
-                        {"_training_path_context", payload.at("_training_path_context")}};
+                                   !record_relative.is_absolute() &&
+                                   *record_relative.begin() != "..";
+      auto local = Json{
+          {"output_root", retained_record ? records.string() : output.string()},
+          {"_training_path_context", payload.at("_training_path_context")}};
       PublishTrainingFileLocally(local, source, relative, sha, size);
     } else {
       StorageUploadOptions options;
@@ -717,21 +741,34 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingWorkspace(
       if (!bootstrap_model_support_.UploadStorageArtifact(
               source.string(), target, relative, node_name, backend,
               assignment_id, options, &failure))
-        throw std::runtime_error(failure.empty() ? "The retained file was not verified on storage." : failure);
+        throw std::runtime_error(
+            failure.empty() ? "The retained file was not verified on storage."
+                            : failure);
     }
   };
   io.verify_outputs = [&] {
     check();
     Json report, original;
-    { std::ifstream file(output / "training-report.json"); file >> report; }
-    { std::ifstream file(output / ("training-job-" + std::to_string(plan.at("source_assignment_id").get<int>()) + ".json")); file >> original; }
+    {
+      std::ifstream file(output / "training-report.json");
+      file >> report;
+    }
+    {
+      std::ifstream file(
+          output / ("training-job-" +
+                    std::to_string(plan.at("source_assignment_id").get<int>()) +
+                    ".json"));
+      file >> original;
+    }
     if (report.at("job_id") != plan.at("job_id") ||
         report.at("assignment_id") != plan.at("source_assignment_id") ||
-        naim::ComputeSha256Hex(report.dump()) != plan.at("source_report_sha256").get<std::string>() ||
+        naim::ComputeSha256Hex(report.dump()) !=
+            plan.at("source_report_sha256").get<std::string>() ||
         original.at("job_id") != plan.at("job_id") ||
         original.at("assignment_id") != plan.at("source_assignment_id") ||
         original.at("output_root") != plan.at("output_root"))
-      throw std::runtime_error("The saved worker results differ from the release plan.");
+      throw std::runtime_error(
+          "The saved worker results differ from the release plan.");
     original["_training_path_context"] = payload.at("_training_path_context");
     PublishTrainingArtifactFiles(original, target, report, io.publish);
   };

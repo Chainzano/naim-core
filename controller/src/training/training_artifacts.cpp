@@ -1,8 +1,8 @@
 #include "training/training_artifacts.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/state/model_training_repository.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
-#include "naim/state/model_training_repository.h"
 #include "training/training_executor_contract.h"
 
 #include <algorithm>
@@ -111,10 +111,9 @@ bool PathReferences(const Json &value, const std::filesystem::path &root) {
            *relative.begin() != "..";
   }
   if (value.is_array() || value.is_object())
-    return std::any_of(value.begin(), value.end(),
-                       [&](const Json &child) {
-                         return PathReferences(child, root);
-                       });
+    return std::any_of(value.begin(), value.end(), [&](const Json &child) {
+      return PathReferences(child, root);
+    });
   return false;
 }
 } // namespace
@@ -175,7 +174,8 @@ Json TrainingArtifacts::CanonicalReplica(const std::string &sha,
       manifest != "training/artifacts/manifests/" +
                       publication.at("manifest_sha256").get<std::string>() +
                       ".json")
-    throw std::invalid_argument("The canonical copy has invalid content paths.");
+    throw std::invalid_argument(
+        "The canonical copy has invalid content paths.");
   return {{"path", (root / payload).string()},
           {"path_kind", kind},
           {"node_name", host->node_name},
@@ -556,13 +556,14 @@ Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
     std::function<void(const std::string &, std::size_t)> canonical_tree =
         [&](const std::string &sha, std::size_t depth) {
           if (depth >= 32 || checked.size() >= 4096)
-            throw std::invalid_argument("The canonical dependency tree is too large.");
+            throw std::invalid_argument(
+                "The canonical dependency tree is too large.");
           if (!checked.insert(sha).second)
             return;
           bool available = false;
-          Statement source(db_.get(),
-                           "SELECT replica_json FROM training_artifact_replicas "
-                           "WHERE sha256=?1 AND state='ready' ORDER BY id");
+          Statement source(
+              db_.get(), "SELECT replica_json FROM training_artifact_replicas "
+                         "WHERE sha256=?1 AND state='ready' ORDER BY id");
           source.BindText(1, sha);
           while (source.StepRow()) {
             const auto copy = Json::parse(ToColumnText(source.raw(), 0));
@@ -572,7 +573,8 @@ Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
             Statement retain(db_.get(),
                              "INSERT OR IGNORE INTO training_artifact_replicas "
                              "VALUES(?1,?2,?3,?4,?5,'ready')");
-            retain.BindText(1, naim::ComputeSha256Hex(sha + "\n" + canonical.dump()));
+            retain.BindText(
+                1, naim::ComputeSha256Hex(sha + "\n" + canonical.dump()));
             retain.BindText(2, sha);
             retain.BindText(3, canonical.at("node_name"));
             retain.BindText(4, canonical.dump());
@@ -596,7 +598,8 @@ Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
       const auto sha = ToColumnText(selected.raw(), 1);
       canonical_tree(sha, 0);
       copies.push_back({{"id", ToColumnText(selected.raw(), 0)},
-                        {"sha256", sha}, {"path", copy.at("path")},
+                        {"sha256", sha},
+                        {"path", copy.at("path")},
                         {"manifest_sha256", copy.at("manifest_sha256")}});
     }
     std::optional<HostAssignment> original;
@@ -606,32 +609,39 @@ Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
           (!original || original->id < assignment.id))
         original = assignment;
     if (!original || original->status != HostAssignmentStatus::Applied)
-      throw std::invalid_argument("Keep the completed original worker receipt.");
+      throw std::invalid_argument(
+          "Keep the completed original worker receipt.");
     const auto report = Json::parse(original->progress_json).at("report");
     const auto publication = report.at("storage_publication");
     if (publication.at("status") != "verified" ||
         publication.at("type") != "files-v2" ||
-        publication.at("node_name") != config.at("storage_publication").at("node_name"))
+        publication.at("node_name") !=
+            config.at("storage_publication").at("node_name"))
       throw std::invalid_argument("Verify workspace results before release.");
     Digest(publication.at("report_sha256"));
     Relative(publication.at("report_relative_path"));
-    Json plan = {{"job_id", job_id}, {"run_id", run_id},
-                 {"node_name", job->node_name}, {"output_root", root.string()},
-                 {"source_assignment_id", original->id},
-                 {"storage_node_name", publication.at("node_name")},
-                 {"records_relative_root", "training/workspace-records/" + run_id + "/" + job_id},
-                 {"copies", copies}, {"source_report_sha256", naim::ComputeSha256Hex(report.dump())}};
+    Json plan = {
+        {"job_id", job_id},
+        {"run_id", run_id},
+        {"node_name", job->node_name},
+        {"output_root", root.string()},
+        {"source_assignment_id", original->id},
+        {"storage_node_name", publication.at("node_name")},
+        {"records_relative_root",
+         "training/workspace-records/" + run_id + "/" + job_id},
+        {"copies", copies},
+        {"source_report_sha256", naim::ComputeSha256Hex(report.dump())}};
     plan["release_key"] = naim::ComputeSha256Hex(plan.dump());
-    Statement save(db_.get(),
-                   "INSERT INTO training_workspace_releases "
-                   "VALUES(?1,?2,NULL,'retiring',?3)");
+    Statement save(db_.get(), "INSERT INTO training_workspace_releases "
+                              "VALUES(?1,?2,NULL,'retiring',?3)");
     save.BindText(1, job_id);
     save.BindText(2, plan.dump());
     save.BindInt64(3, Now());
     save.StepDone();
     for (const auto &copy : copies) {
-      Statement retire(db_.get(), "UPDATE training_artifact_replicas "
-                                 "SET state='retiring' WHERE id=?1 AND state='ready'");
+      Statement retire(db_.get(),
+                       "UPDATE training_artifact_replicas "
+                       "SET state='retiring' WHERE id=?1 AND state='ready'");
       retire.BindText(1, copy.at("id"));
       retire.StepDone();
     }
@@ -645,22 +655,28 @@ Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
 }
 
 void TrainingArtifacts::ConfirmWorkspaceRelease(const std::string &job_id,
-                                                 const Json &receipt, int assignment_id) {
+                                                const Json &receipt,
+                                                int assignment_id) {
   Exec(db_.get(), "BEGIN IMMEDIATE");
   try {
-    Statement query(db_.get(), "SELECT plan_json FROM training_workspace_releases "
-                              "WHERE job_id=?1");
+    Statement query(db_.get(),
+                    "SELECT plan_json FROM training_workspace_releases "
+                    "WHERE job_id=?1");
     query.BindText(1, job_id);
     if (!query.StepRow())
-      throw std::invalid_argument("The workspace has no recorded release plan.");
+      throw std::invalid_argument(
+          "The workspace has no recorded release plan.");
     const auto plan = Json::parse(ToColumnText(query.raw(), 0));
     const auto assignment = store_.LoadHostAssignment(assignment_id);
-    const auto progress = assignment
-        ? Json::parse(assignment->progress_json, nullptr, false) : Json(nullptr);
-    const bool confirmed = assignment &&
+    const auto progress =
+        assignment ? Json::parse(assignment->progress_json, nullptr, false)
+                   : Json(nullptr);
+    const bool confirmed =
+        assignment &&
         assignment->node_name == plan.at("node_name").get<std::string>() &&
         assignment->assignment_type == "model-training-workspace-release" &&
-        assignment->status == HostAssignmentStatus::Applied && progress.is_object() &&
+        assignment->status == HostAssignmentStatus::Applied &&
+        progress.is_object() &&
         progress.value("workspace_release", Json(nullptr)) == receipt &&
         Json::parse(assignment->desired_state_json).at("plan") == plan;
     const auto records = receipt.at("records_publication");
@@ -669,17 +685,21 @@ void TrainingArtifacts::ConfirmWorkspaceRelease(const std::string &job_id,
         records.at("status") != "verified" ||
         records.at("node_name") != plan.at("storage_node_name") ||
         records.at("manifest_relative_path") !=
-            plan.at("records_relative_root").get<std::string>() + "/workspace-records.json")
-      throw std::invalid_argument("A matching completed worker release receipt is required.");
+            plan.at("records_relative_root").get<std::string>() +
+                "/workspace-records.json")
+      throw std::invalid_argument(
+          "A matching completed worker release receipt is required.");
     Digest(records.at("manifest_sha256"));
     for (const auto &copy : plan.at("copies")) {
-      Statement mark(db_.get(), "UPDATE training_artifact_replicas SET state='released' "
-                               "WHERE id=?1 AND state='retiring'");
+      Statement mark(db_.get(),
+                     "UPDATE training_artifact_replicas SET state='released' "
+                     "WHERE id=?1 AND state='retiring'");
       mark.BindText(1, copy.at("id"));
       mark.StepDone();
     }
-    Statement finish(db_.get(), "UPDATE training_workspace_releases SET state='released',"
-                               "receipt_json=?2,updated_at_ms=?3 WHERE job_id=?1");
+    Statement finish(db_.get(),
+                     "UPDATE training_workspace_releases SET state='released',"
+                     "receipt_json=?2,updated_at_ms=?3 WHERE job_id=?1");
     finish.BindText(1, job_id);
     finish.BindText(2, receipt.dump());
     finish.BindInt64(3, Now());
@@ -747,9 +767,10 @@ Json TrainingArtifacts::List() {
     value["name"] = ToColumnText(versions.raw(), 1);
     value["created_at_ms"] = sqlite3_column_int64(versions.raw(), 3);
     value["replicas"] = Json::array();
-    Statement copies(db_.get(), "SELECT replica_json,verified_at_ms,state FROM "
-                                "training_artifact_replicas WHERE sha256=?1 "
-                                "ORDER BY (state='ready') DESC,verified_at_ms DESC,id");
+    Statement copies(db_.get(),
+                     "SELECT replica_json,verified_at_ms,state FROM "
+                     "training_artifact_replicas WHERE sha256=?1 "
+                     "ORDER BY (state='ready') DESC,verified_at_ms DESC,id");
     copies.BindText(1, sha);
     while (copies.StepRow()) {
       auto copy = Json::parse(ToColumnText(copies.raw(), 0));

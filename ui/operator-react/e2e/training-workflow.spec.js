@@ -7,6 +7,50 @@ const raw = await readFile(new URL("../../../controller/src/training/training_wo
 const catalogue = JSON.parse(raw.slice(raw.indexOf("(") + 1, raw.lastIndexOf(")CATALOG")));
 const gallery = process.env.NAIM_TRAINING_GALLERY;
 
+test("workspace release selects a completed run without a native image", async ({page},testInfo) => {
+  const release={type:"release_workspaces",label:"Release completed workspace copies",category:"storage",
+    description:"Keep checked models and logs on storage.",inputs:[{key:"after",type:"artifact",multiple:true}],output:"report",
+    fields:[{key:"enabled",type:"boolean",label:"Release local working copies",default:true,help:"Keep failed attempts for recovery."},
+      {key:"options",type:"schema",label:"Release scope",default:{source_run:"",max_minutes:60},
+        schema:{type:"object",additionalProperties:false,properties:{
+          source_run:{type:"string",title:"Completed run",description:"Select a completed run, or use this workflow.",default:"",
+            "x-naim-resource":{collection:"completed_runs",allow_empty:true,empty_label:"This workflow"}},
+          max_minutes:{type:"number",title:"Time limit per workspace",description:"Maximum file verification time. No GPU is used.",minimum:.1,maximum:10080,default:60}}}}]};
+  const state=await fixture(page,"training_operator",[release]);
+  await page.route("**/api/v1/training/resources",route=>route.fulfill({contentType:"application/json",body:JSON.stringify({completed_runs:[{id:"completed-source",name:"Checked speech sample"}]})}));
+  state.drafts.push({id:"workspace-maintenance",revision:1,output_name:"Release checked working copies · interface fixture",gpu_budget_hours:0,
+    graph:{nodes:[{id:"release",type:release.type,settings:{enabled:true,options:{source_run:"",max_minutes:60}},position:{x:0,y:0}}],edges:[]}});
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByLabel("Open a saved draft",{exact:true}).selectOption("workspace-maintenance");
+  const selector=page.getByRole("combobox",{name:/^Completed run/});
+  await expect(selector.getByRole("option",{name:"This workflow",exact:true})).toHaveCount(1);
+  await selector.selectOption({label:"Checked speech sample"});
+  await page.getByRole("button",{name:"Save draft",exact:true}).click();
+  await expect.poll(()=>state.drafts[0].graph.nodes[0].settings.options.source_run).toBe("completed-source");
+  await expect(page.getByText("Native runtime image",{exact:true})).toHaveCount(0);
+  await page.getByRole("button",{name:"Explain Time limit per workspace",exact:true}).click();
+  await expect(page.getByRole("dialog",{name:"Time limit per workspace explanation"})).toContainText("No GPU");
+  await page.keyboard.press("Escape");
+  expect(state.errors).toEqual([]);
+  await screenshot(page,testInfo,"workspace-maintenance-scope");
+});
+
+test("workspace release shows verified progress and preserved attempts", async ({page},testInfo) => {
+  const release={type:"release_workspaces",label:"Release completed workspace copies",description:"Retain checked results and logs.",inputs:[],output:"report",fields:[]};
+  const state=await fixture(page,"training_operator",[release]);
+  const graph={nodes:[{id:"release",type:release.type,settings:{},position:{x:0,y:0}}],edges:[]};
+  state.runs.push({id:"workspace-progress",kind:"run",output_name:"Checked file release · interface fixture",status:"running",graph,budget:{limit_hours:0},
+    stages:[{key:"release",label:release.label,status:"running",release_progress:{completed:2,total:3,retained:1}}]});
+  await page.goto("/?page=models&tab=training&run=workspace-progress");
+  const progress=page.getByRole("region",{name:"Workspace release progress",exact:true});
+  await expect(progress).toContainText("2 of 3 workspaces released. 1 attempts kept for recovery.");
+  await expect(progress.getByRole("progressbar",{name:"Workspace release",exact:true})).toHaveAttribute("value","2");
+  await expect(progress.getByRole("progressbar")).toHaveAttribute("max","3");
+  expect(state.errors).toEqual([]);
+  await screenshot(page,testInfo,"workspace-release-progress");
+});
+
 test("action settings select recorded sources on the execution node without entering IDs", async ({ page }, testInfo) => {
   const source = { type:"runtime.example.adopt", label:"Import recorded files", category:"source",
     description:"Use a completed source on its execution node.", inputs:[], output:"dataset",

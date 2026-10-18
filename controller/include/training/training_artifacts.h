@@ -24,11 +24,12 @@ public:
   nlohmann::json RetireWorkspace(const std::string &job_id,
                                  const std::string &execution_lease);
   void ConfirmWorkspaceRelease(const std::string &job_id,
-                               const nlohmann::json &receipt, int assignment_id);
+                               const nlohmann::json &receipt,
+                               int assignment_id);
 
 private:
   nlohmann::json CanonicalReplica(const std::string &sha256,
-                                 const nlohmann::json &copy);
+                                  const nlohmann::json &copy);
   nlohmann::json Version(const std::string &sha256);
   nlohmann::json ResolveTree(const std::string &sha256, const std::string &node,
                              bool require_local,

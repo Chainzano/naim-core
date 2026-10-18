@@ -1098,7 +1098,8 @@ json TrainingService::BuildRunPayload(
         (status == "pending" || status == "queued")) {
       const auto progress = stage.at("release_progress");
       if (progress.at("completed") != progress.at("total"))
-        status = run.value("control", "running") == "running" ? "running" : "stopped";
+        status = run.value("control", "running") == "running" ? "running"
+                                                              : "stopped";
     }
     stage["status"] = status;
     if (status == "completed" || status == "skipped")
@@ -1387,7 +1388,8 @@ TrainingService::HandleRuns(const std::string &db_path,
               for (const auto &plan : stage.at("workspace_releases"))
                 for (const auto &assignment : store.LoadHostAssignments(
                          plan.at("node_name"), std::nullopt,
-                         "training-release:" + id + ":" + plan.at("job_id").get<std::string>()))
+                         "training-release:" + id + ":" +
+                             plan.at("job_id").get<std::string>()))
                   if (assignment.status == HostAssignmentStatus::Pending ||
                       assignment.status == HostAssignmentStatus::Claimed)
                     store.UpdateHostAssignmentStatus(

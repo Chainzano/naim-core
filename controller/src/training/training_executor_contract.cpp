@@ -550,27 +550,60 @@ Json TrainingControlBlocks() {
                        {"default", ""},
                        {"help", "The name shown in Model Library."}}})}}});
   blocks.push_back(
-      {{"type", "release_workspaces"}, {"version", 1},
+      {{"type", "release_workspaces"},
+       {"version", 1},
        {"label", "Release completed workspace copies"},
-       {"description", "Keep verified models, training states and logs on storage. Remove completed local working copies after their consumers finish."},
-       {"inputs", Json::array({{{"key", "after"}, {"type", "artifact"},
-                                {"required", false}, {"multiple", true},
-                                {"description", "Wait for the final saved result and all other actions."}}})},
+       {"description",
+        "Keep verified models, training states and logs on storage. Remove "
+        "completed local working copies after their consumers finish."},
+       {"inputs",
+        Json::array(
+            {{{"key", "after"},
+              {"type", "artifact"},
+              {"required", false},
+              {"multiple", true},
+              {"description",
+               "Wait for the final saved result and all other actions."}}})},
        {"output", "report"},
-       {"fields", Json::array({
-           {{"key", "enabled"}, {"type", "boolean"}, {"label", "Release local working copies"},
-            {"default", true}, {"help", "Failed and stopped attempts remain available for recovery. Canonical storage files, reports and GPU receipts are retained."}},
-           {{"key", "options"}, {"type", "schema"}, {"label", "Release scope"},
-            {"default", {{"source_run", ""}, {"max_minutes", 60}}},
-            {"help", "Release only completed Training workspaces. File verification uses no GPU."},
-            {"schema", {{"type", "object"}, {"additionalProperties", false},
-                {"properties", {
-                    {"source_run", {{"type", "string"}, {"title", "Completed run"}, {"default", ""},
-                        {"description", "Leave empty for this workflow. Select a completed run to make a separate maintenance graph."},
-                        {"x-naim-resource", {{"collection", "completed_runs"}, {"allow_empty", true}, {"empty_label", "This workflow"}}}}},
-                    {"max_minutes", {{"type", "number"}, {"title", "Time limit per workspace"}, {"default", 60}, {"minimum", .1}, {"maximum", 10080},
-                        {"description", "Maximum time to verify saved files and retain logs for each completed workspace. No GPU is allocated."}}}}}}}
-           }})}});
+       {"fields",
+        Json::array(
+            {{{"key", "enabled"},
+              {"type", "boolean"},
+              {"label", "Release local working copies"},
+              {"default", true},
+              {"help", "Failed and stopped attempts remain available for "
+                       "recovery. Canonical storage files, reports and GPU "
+                       "receipts are retained."}},
+             {{"key", "options"},
+              {"type", "schema"},
+              {"label", "Release scope"},
+              {"default", {{"source_run", ""}, {"max_minutes", 60}}},
+              {"help", "Release only completed Training workspaces. File "
+                       "verification uses no GPU."},
+              {"schema",
+               {{"type", "object"},
+                {"additionalProperties", false},
+                {"properties",
+                 {{"source_run",
+                   {{"type", "string"},
+                    {"title", "Completed run"},
+                    {"default", ""},
+                    {"description",
+                     "Leave empty for this workflow. Select a completed run to "
+                     "make a separate maintenance graph."},
+                    {"x-naim-resource",
+                     {{"collection", "completed_runs"},
+                      {"allow_empty", true},
+                      {"empty_label", "This workflow"}}}}},
+                  {"max_minutes",
+                   {{"type", "number"},
+                    {"title", "Time limit per workspace"},
+                    {"default", 60},
+                    {"minimum", .1},
+                    {"maximum", 10080},
+                    {"description", "Maximum time to verify saved files and "
+                                    "retain logs for each completed workspace. "
+                                    "No GPU is allocated."}}}}}}}}})}});
   blocks.push_back(
       {{"type", "select_result"},
        {"version", 1},

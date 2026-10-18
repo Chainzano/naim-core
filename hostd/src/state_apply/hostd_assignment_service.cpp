@@ -517,7 +517,8 @@ void HostdAssignmentService::ApplyClaimedAssignment(
     if (assignment->assignment_type == "model-training-workspace-release") {
       auto payload = nlohmann::json::parse(assignment->desired_state_json);
       payload["_training_path_context"] = {
-          {"storage_root", storage_root}, {"state_root", state_root},
+          {"storage_root", storage_root},
+          {"state_root", state_root},
           {"private_key_path", host_private_key_path.value_or("")}};
       const auto receipt = support_.ReleaseModelTrainingWorkspace(
           payload, node_name, backend.get(), assignment->id);
@@ -526,7 +527,8 @@ void HostdAssignmentService::ApplyClaimedAssignment(
           !backend->TransitionClaimedHostAssignment(
               assignment->id, naim::HostAssignmentStatus::Applied,
               "Completed workspace released; records retained on storage"))
-        throw std::runtime_error("The workspace release receipt was not accepted.");
+        throw std::runtime_error(
+            "The workspace release receipt was not accepted.");
       return;
     }
     if (assignment->assignment_type == "model-training-control") {

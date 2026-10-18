@@ -487,10 +487,12 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
       auto result = stage.value("result", json::object());
       if (!result.contains("library_run_id") || !result.contains("model_path")) continue;
       bool copy_available = true;
-      if (result.value("artifact_contract_version", 0) == 2 && result.contains("sha256")) {
+      if (result.value("artifact_contract_version", 0) == 2 &&
+          result.contains("sha256")) {
         try {
           const auto copy = TrainingArtifacts(store).Resolve(
-              result.at("sha256"), result.value("node_name", std::string{}), false);
+              result.at("sha256"), result.value("node_name", std::string{}),
+              false);
           result["model_path"] = copy.at("path");
           result["node_name"] = copy.at("node_name");
           result["storage_publication"] = copy.at("storage_publication");
@@ -509,7 +511,8 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
         (*existing)["model_status"] = (*existing)["acceptance"].value(
             "status", std::string("experimental"));
         (*existing)["automatic_selection_eligible"] =
-            copy_available && (*existing)["acceptance"].value("automatic_selection_eligible", false);
+            copy_available && (*existing)["acceptance"].value(
+                                  "automatic_selection_eligible", false);
         (*existing)["copy_available"] = copy_available;
         continue;
       }
@@ -545,8 +548,9 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
           {"model_status", result.value("acceptance", json::object())
                                .value("status", std::string("experimental"))},
           {"automatic_selection_eligible",
-           copy_available && result.value("acceptance", json::object())
-               .value("automatic_selection_eligible", false)}});
+           copy_available &&
+               result.value("acceptance", json::object())
+                   .value("automatic_selection_eligible", false)}});
     }
   }
   json jobs = json::array();

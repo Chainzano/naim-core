@@ -14,7 +14,7 @@ struct TrainingWorkspaceReleaseIO {
 
 // The assignment service supplies the private path context. The controller
 // supplies a recorded retirement plan, never a browser-selected host path.
-nlohmann::json ReleaseTrainingWorkspace(
-    const nlohmann::json &payload, const TrainingWorkspaceReleaseIO &io);
+nlohmann::json ReleaseTrainingWorkspace(const nlohmann::json &payload,
+                                        const TrainingWorkspaceReleaseIO &io);
 
 } // namespace naim::hostd

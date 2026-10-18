@@ -556,7 +556,7 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
   }
   if (type == "checkpoint") {
     const auto source = store.LoadModelTrainingJob(s.at("source_job_id"));
-    if (!source || source->hidden || source->method != "ctc_head" ||
+    if (!source || source->method != "ctc_head" ||
         (source->status != "completed" && source->status != "stopped"))
       throw std::invalid_argument("Select a finished frozen speech reader action.");
     const auto report = JobReport(store, source->id);
@@ -1280,36 +1280,47 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors,
     error("", "Remove the dependency cycle before starting.");
   if (visited == nodes.size())
     for (const auto &[id, block] : nodes) {
-      if (block.at("type") != "release_workspaces") continue;
+      if (block.at("type") != "release_workspaces")
+        continue;
       const auto settings = Settings(block, scope(id));
-      if (!settings.value("enabled", true)) continue;
+      if (!settings.value("enabled", true))
+        continue;
       if (!next[id].empty())
         error(id, "Put workspace release at the end of its graph.");
       if (!settings.at("options").value("source_run", std::string{}).empty())
         continue;
       std::size_t actions = 0;
       for (const auto &[source, node] : nodes) {
-        if (source == id || node.at("type") == "release_workspaces") continue;
+        if (source == id || node.at("type") == "release_workspaces")
+          continue;
         const auto definition = Definition(node.at("type"), scope(source));
-        if (!std::any_of(definition.at("fields").begin(), definition.at("fields").end(),
-                         [](const Json &field) { return field.at("key") == "node_name"; }))
+        if (!std::any_of(definition.at("fields").begin(),
+                         definition.at("fields").end(), [](const Json &field) {
+                           return field.at("key") == "node_name";
+                         }))
           continue;
         ++actions;
         std::set<std::string> seen;
         std::vector<std::string> pending{source};
         bool connected = false;
         while (!pending.empty()) {
-          const auto current = pending.back(); pending.pop_back();
-          if (!seen.insert(current).second) continue;
+          const auto current = pending.back();
+          pending.pop_back();
+          if (!seen.insert(current).second)
+            continue;
           connected |= current == id;
-          for (const auto &target : next[current]) pending.push_back(target);
+          for (const auto &target : next[current])
+            pending.push_back(target);
         }
         if (!connected)
           error(id, "Connect every action before workspace release: " +
-                        node.value("label", definition.at("label").get<std::string>()));
+                        node.value("label",
+                                   definition.at("label").get<std::string>()));
       }
       if (!actions)
-        error(id, "Connect completed actions, or select a completed run to release.");
+        error(
+            id,
+            "Connect completed actions, or select a completed run to release.");
     }
   return {{"ok", errors.empty()}, {"errors", errors}};
 }
@@ -1406,14 +1417,16 @@ Json TrainingWorkflowResources(ControllerStore &store) {
   for (const auto &record : store.LoadModelTrainingRuns()) {
     const auto run = Json::parse(record.payload_json);
     if (!run.contains("graph") || run.value("hidden", false) ||
-        !run.value("workflow_finished", false)) continue;
+        !run.value("workflow_finished", false))
+      continue;
     if (std::all_of(run.at("stages").begin(), run.at("stages").end(),
                     [](const Json &stage) {
-                      const auto status = stage.value("manual_status", std::string{});
+                      const auto status =
+                          stage.value("manual_status", std::string{});
                       return status == "completed" || status == "skipped";
                     }))
-      completed_runs.push_back({{"id", record.id},
-          {"name", run.value("output_name", record.id)}});
+      completed_runs.push_back(
+          {{"id", record.id}, {"name", run.value("output_name", record.id)}});
   }
   return {{"datasets", datasets},
           {"models", models},
@@ -1569,20 +1582,28 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         }
         // Check release support before any costly action can start.
         for (const auto &block : d.at("graph").at("nodes")) {
-          if (block.at("type") != "release_workspaces") continue;
+          if (block.at("type") != "release_workspaces")
+            continue;
           try {
             const auto settings = Settings(block, executors);
-            if (!settings.value("enabled", true)) continue;
+            if (!settings.value("enabled", true))
+              continue;
             std::set<std::string> execution_nodes;
-            const auto source_id = settings.at("options").value("source_run", std::string{});
+            const auto source_id =
+                settings.at("options").value("source_run", std::string{});
             if (!source_id.empty()) {
               const auto source = store.LoadModelTrainingRun(source_id);
-              if (!source || source->hidden || BuildRunPayload(store, *source).at("status") != "completed")
-                throw std::invalid_argument("Select a completed Training run for workspace release.");
-              for (const auto &stage : Json::parse(source->payload_json).at("stages"))
+              if (!source ||
+                  BuildRunPayload(store, *source).at("status") != "completed")
+                throw std::invalid_argument(
+                    "Select a completed Training run for workspace release.");
+              const auto source_payload = Json::parse(source->payload_json);
+              for (const auto &stage : source_payload.at("stages"))
                 for (const auto &id : stage.at("job_ids")) {
                   const auto job = store.LoadModelTrainingJob(id);
-                  if (!job) throw std::invalid_argument("A source Training job record is unavailable.");
+                  if (!job)
+                    throw std::invalid_argument(
+                        "A source Training job record is unavailable.");
                   execution_nodes.insert(job->node_name);
                 }
             } else {
@@ -1594,14 +1615,19 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
             }
             for (const auto &name : execution_nodes) {
               const auto host = store.LoadRegisteredHost(name);
-              if (!host || host->registration_state != "registered" || host->session_state != "connected" ||
-                  Json::parse(host->capabilities_json).value("runtime_capabilities", Json::object())
+              if (!host || host->registration_state != "registered" ||
+                  host->session_state != "connected" ||
+                  Json::parse(host->capabilities_json)
+                          .value("runtime_capabilities", Json::object())
                           .value("training_workspace_release", 0) != 1)
-                throw std::invalid_argument("Connect and update worker " + name + " before checked workspace release.");
+                throw std::invalid_argument(
+                    "Connect and update worker " + name +
+                    " before checked workspace release.");
             }
           } catch (const std::exception &error) {
             check["ok"] = false;
-            check["errors"].push_back({{"block_id", block.at("id")}, {"message", error.what()}});
+            check["errors"].push_back(
+                {{"block_id", block.at("id")}, {"message", error.what()}});
           }
         }
         double planned_gpu_hours = 0;
@@ -2436,7 +2462,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           if (!settings.value("source_job_id", std::string{}).empty()) {
             const auto source =
                 store.LoadModelTrainingJob(settings.at("source_job_id"));
-            if (!source || source->hidden || !CompletedModelOutput(source->status, JobReport(store, source->id)) ||
+            if (!source || !CompletedModelOutput(source->status, JobReport(store, source->id)) ||
                 (source->method != "ctc_head" && source->method != "ctc_lora" &&
                  source->method != "ctc_calibrate"))
               throw std::invalid_argument(
@@ -2496,16 +2522,20 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         } else if (type == "release_workspaces") {
           if (!settings.value("enabled", true)) {
             stage["manual_status"] = "skipped";
-            stage["result"] = {{"kind", "report"}, {"complete", true}, {"skipped", true}};
+            stage["result"] = {
+                {"kind", "report"}, {"complete", true}, {"skipped", true}};
             continue;
           }
           const auto options = settings.at("options");
           const auto source_id = options.value("source_run", std::string{});
           Json source = raw;
-          if (!source_id.empty() && source_id != raw.at("id").get<std::string>()) {
+          if (!source_id.empty() &&
+              source_id != raw.at("id").get<std::string>()) {
             const auto saved = store.LoadModelTrainingRun(source_id);
-            if (!saved || BuildRunPayload(store, *saved).at("status") != "completed")
-              throw std::invalid_argument("Select a completed Training run for workspace release.");
+            if (!saved ||
+                BuildRunPayload(store, *saved).at("status") != "completed")
+              throw std::invalid_argument(
+                  "Select a completed Training run for workspace release.");
             source = Json::parse(saved->payload_json);
           }
           if (!stage.contains("workspace_releases"))
@@ -2513,28 +2543,37 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           Json retained = Json::array();
           std::set<std::string> jobs;
           for (const auto &action : source.at("stages"))
-            for (const auto &id : action.at("job_ids")) jobs.insert(id);
+            for (const auto &id : action.at("job_ids"))
+              jobs.insert(id);
           for (const auto &job_id : jobs) {
             const auto job = store.LoadModelTrainingJob(job_id);
             if (!job)
-              throw std::invalid_argument("A source Training job record is unavailable.");
+              throw std::invalid_argument(
+                  "A source Training job record is unavailable.");
             const auto config = Json::parse(job->training_config_json);
-            if (job->status != "completed" || !config.contains("executor_manifest") ||
+            if (job->status != "completed" ||
+                !config.contains("executor_manifest") ||
                 config.value("storage_publication", Json::object())
                         .value("format", std::string{}) != "files-v2") {
-              retained.push_back({{"job_id", job_id}, {"status", job->status},
-                  {"reason", "Keep unfinished attempts and work without checked file publication."}});
+              retained.push_back(
+                  {{"job_id", job_id},
+                   {"status", job->status},
+                   {"reason", "Keep unfinished attempts and work without "
+                              "checked file publication."}});
               continue;
             }
             const auto host = store.LoadRegisteredHost(job->node_name);
             if (!host || Json::parse(host->capabilities_json)
-                             .value("runtime_capabilities", Json::object())
-                             .value("training_workspace_release", 0) != 1)
-              throw std::invalid_argument("Update worker " + job->node_name +
-                                          " to support checked workspace release.");
+                                 .value("runtime_capabilities", Json::object())
+                                 .value("training_workspace_release", 0) != 1)
+              throw std::invalid_argument(
+                  "Update worker " + job->node_name +
+                  " to support checked workspace release.");
             if (std::none_of(stage.at("workspace_releases").begin(),
                              stage.at("workspace_releases").end(),
-                             [&](const Json &plan) { return plan.at("job_id") == job_id; })) {
+                             [&](const Json &plan) {
+                               return plan.at("job_id") == job_id;
+                             })) {
               db.Renew();
               stage["workspace_releases"].push_back(
                   TrainingArtifacts(store).RetireWorkspace(job_id, db.lease));
@@ -2543,17 +2582,20 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           stage["retained_workspaces"] = retained;
           stage.erase("recovery_pending");
           if (!stage.contains("release_progress"))
-            stage["release_progress"] = {{"completed", 0},
+            stage["release_progress"] = {
+                {"completed", 0},
                 {"total", stage.at("workspace_releases").size()},
                 {"retained", retained.size()}};
           // Keep the intended release plans before the worker can delete any
           // files. Stop and recovery can then find every child assignment.
           auto current = store.LoadModelTrainingRun(raw.at("id"));
           if (!current || current->payload_json != expected_payload ||
-              Json::parse(current->payload_json).value("control", std::string{}) != "running")
+              Json::parse(current->payload_json)
+                      .value("control", std::string{}) != "running")
             break;
           db.Renew();
-          if (!db.SaveRun(*current, raw)) break;
+          if (!db.SaveRun(*current, raw))
+            break;
           expected_payload = raw.dump();
           Json receipts = Json::array();
           std::size_t completed = 0;
@@ -2563,49 +2605,72 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             std::optional<HostAssignment> prior;
             bool saved_receipt = false;
             for (const auto &assignment : store.LoadHostAssignments(
-                     plan.at("node_name"), std::nullopt, "training-release:" + raw.at("id").get<std::string>() + ":" + job_id)) {
-              if (assignment.assignment_type != "model-training-workspace-release") continue;
+                     plan.at("node_name"), std::nullopt,
+                     "training-release:" + raw.at("id").get<std::string>() +
+                         ":" + job_id)) {
+              if (assignment.assignment_type !=
+                  "model-training-workspace-release")
+                continue;
               const auto desired = Json::parse(assignment.desired_state_json);
-              if (desired.at("plan") != plan) continue;
-              const auto progress = Json::parse(assignment.progress_json, nullptr, false);
-              if (assignment.status == HostAssignmentStatus::Applied && progress.is_object() &&
+              if (desired.at("plan") != plan)
+                continue;
+              const auto progress =
+                  Json::parse(assignment.progress_json, nullptr, false);
+              if (assignment.status == HostAssignmentStatus::Applied &&
+                  progress.is_object() &&
                   progress.contains("workspace_release")) {
                 const auto receipt = progress.at("workspace_release");
-                TrainingArtifacts(store).ConfirmWorkspaceRelease(job_id, receipt, assignment.id);
+                TrainingArtifacts(store).ConfirmWorkspaceRelease(
+                    job_id, receipt, assignment.id);
                 receipts.push_back(receipt);
                 saved_receipt = true;
                 break;
               }
-              if (assignment.desired_generation == stage.value("attempt", 0) + 1 &&
+              if (assignment.desired_generation ==
+                      stage.value("attempt", 0) + 1 &&
                   (!prior || assignment.id > prior->id))
                 prior = assignment;
             }
-            if (saved_receipt) { ++completed; continue; }
+            if (saved_receipt) {
+              ++completed;
+              continue;
+            }
             if (prior && (prior->status == HostAssignmentStatus::Failed ||
                           prior->status == HostAssignmentStatus::Superseded))
-              throw std::runtime_error(prior->status_message.empty()
-                  ? "Workspace release stopped. Retry after its reported cause is resolved."
-                  : prior->status_message);
+              throw std::runtime_error(
+                  prior->status_message.empty()
+                      ? "Workspace release stopped. Retry after its reported "
+                        "cause is resolved."
+                      : prior->status_message);
             if (!prior) {
               HostAssignment assignment;
               assignment.node_name = plan.at("node_name");
-              assignment.plane_name = "training-release:" + raw.at("id").get<std::string>() + ":" + job_id;
+              assignment.plane_name =
+                  "training-release:" + raw.at("id").get<std::string>() + ":" +
+                  job_id;
               assignment.assignment_type = "model-training-workspace-release";
               assignment.desired_generation = stage.value("attempt", 0) + 1;
               assignment.max_attempts = 1;
-              assignment.desired_state_json = Json{{"plan", plan},
-                  {"owner_run_id", raw.at("id")},
-                  {"max_runtime_seconds", options.at("max_minutes").get<double>() * 60}}.dump();
+              assignment.desired_state_json =
+                  Json{{"plan", plan},
+                       {"owner_run_id", raw.at("id")},
+                       {"max_runtime_seconds",
+                        options.at("max_minutes").get<double>() * 60}}
+                      .dump();
               store.EnsureHostAssignment(assignment);
             }
           }
-          stage["release_progress"] = {{"completed", completed},
+          stage["release_progress"] = {
+              {"completed", completed},
               {"total", stage.at("workspace_releases").size()},
               {"retained", retained.size()}};
-          if (completed != stage.at("workspace_releases").size()) continue;
-          result = {{"kind", "report"}, {"complete", true},
-              {"released_workspaces", completed}, {"retained_workspaces", retained},
-              {"receipts", receipts}};
+          if (completed != stage.at("workspace_releases").size())
+            continue;
+          result = {{"kind", "report"},
+                    {"complete", true},
+                    {"released_workspaces", completed},
+                    {"retained_workspaces", retained},
+                    {"receipts", receipts}};
           stage.erase("recovery_pending");
         } else if (type == "register_model") {
           result = input.at("model");

@@ -24,8 +24,10 @@ std::string HostdCommandSupport::Trim(const std::string& value) const {
   return value.substr(start, end - start);
 }
 
-std::string HostdCommandSupport::RunCommandCapture(const std::string& command, int *exit_status) const {
-  if (exit_status) *exit_status = -1;
+std::string HostdCommandSupport::RunCommandCapture(const std::string &command,
+                                                   int *exit_status) const {
+  if (exit_status)
+    *exit_status = -1;
   std::array<char, 512> buffer{};
   std::string output;
   FILE* pipe = naim::platform::OpenPipe(command.c_str(), "r");
@@ -36,7 +38,8 @@ std::string HostdCommandSupport::RunCommandCapture(const std::string& command, i
     output.append(buffer.data());
   }
   const int status = naim::platform::ClosePipe(pipe);
-  if (exit_status) *exit_status = status;
+  if (exit_status)
+    *exit_status = status;
   return output;
 }
 
