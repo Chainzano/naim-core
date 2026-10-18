@@ -746,7 +746,7 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
           std::ifstream input(output / "checkpoint-recovery.json");
           input >> recovered;
           const auto image = job.at("training_config").at("executor_manifest").at("image");
-          if (recovered.value("job_id", std::string{}) != job.at("job_id") ||
+          if (recovered.value("job_id", std::string{}) != job.at("job_id").get<std::string>() ||
               recovered.value("assignment_id", -1) != assignment_id ||
               recovered.at("executor_image") != image || !HasRecoveredTrainingCheckpoint(recovered))
             throw std::runtime_error("The recovered checkpoint belongs to different work.");
