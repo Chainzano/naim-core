@@ -207,7 +207,8 @@ void CheckNativePackageResources(const std::filesystem::path &root,
         [](const json &stage) { return stage.at("key") == "training"; });
   };
   auto native_stage = stage_for(native_state);
-  Check(!native_stage.at("job_ids").empty(), "native fixture did not dispatch training");
+  if (native_stage.at("job_ids").empty())
+    throw std::runtime_error("Native fixture did not dispatch training: " + native_state.at("stages").dump());
   auto interrupted = *store.LoadModelTrainingJob(native_stage.at("job_ids").back());
   const auto original_config = json::parse(interrupted.training_config_json);
   const auto original_assignment = store.LoadHostAssignments("buildhost", std::nullopt,
