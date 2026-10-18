@@ -800,9 +800,20 @@ test("a named package import keeps its zero GPU budget", async ({ page }, testIn
     submitted=route.request().postDataJSON();
     return route.fulfill({status:201,contentType:"application/json",body:JSON.stringify({draft:{id:"import-plan",revision:1,...submitted,graph:{nodes:[{id:"restore",type:operation.type,position:{x:0,y:0},settings:{}}],edges:[]}}})});
   });
+  let releaseSnapshot;
+  const snapshotReady=new Promise(resolve=>{releaseSnapshot=resolve;});
+  await page.route("**/api/v1/training/runs/previous-import/snapshot",async route=>{
+    await snapshotReady;
+    await route.fallback();
+  });
+  const requested=page.waitForRequest("**/api/v1/training/runs/previous-import/snapshot");
   await page.goto("/?page=models&tab=training&run=previous-import");
+  await requested;
+  await expect(page.getByRole("status").filter({hasText:"Loading run workflow…"})).toBeVisible();
+  await screenshot(page,testInfo,"saved-run-loading");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await expect(page.getByLabel("Run GPU-hours",{exact:true})).toHaveValue("0");
+  releaseSnapshot();
   await page.getByLabel("Experiment name",{exact:true}).fill("Reuse my selected reader");
   await page.getByRole("region", { name:"Generate training plan" }).getByLabel("Output storage",{exact:true}).selectOption("store01");
   await page.getByRole("combobox",{name:/^Saved package/}).selectOption({label:"Selected speech reader · store01"});
