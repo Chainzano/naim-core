@@ -17,7 +17,7 @@ std::optional<HttpResponse> TrainingService::HandleUploads(
     TrainingUploads uploads(store, db_path);
     const auto body = request.method == "POST" ? request_support_.ParseJsonRequestBody(request) : Json::object();
     if (request.path == prefix) {
-      if (request.method == "GET") return BuildJson(200, {{"uploads", uploads.List(user->first.id, user->first.role == "admin")}});
+      if (request.method == "GET") return BuildJson(200, {{"uploads", uploads.List(user->first.id, false)}});
       if (request.method == "POST") return BuildJson(201, {{"upload", uploads.Create(user->first.id, body)}});
       return BuildJson(405, {{"message", "Use GET to list uploads or POST to create one."}});
     }

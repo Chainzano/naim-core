@@ -69,7 +69,9 @@ TrainingUploads::TrainingUploads(ControllerStore& store, const std::string& db_p
           assignment->status == naim::HostAssignmentStatus::Failed ||
           assignment->status == naim::HostAssignmentStatus::Superseded) {
         upload["status"] = "paused";
-        upload["error"] = "The storage worker stopped. Resume from the confirmed file offset.";
+        upload["error"] = assignment && !assignment->status_message.empty()
+            ? assignment->status_message.substr(0, 1000)
+            : "The storage worker stopped. Resume from the confirmed file offset.";
         DropChunk(upload);
         changed = true;
       }
@@ -190,6 +192,10 @@ Json TrainingUploads::Command(long long owner, bool admin, const std::string& id
   auto& upload = Find(id);
   CheckOwner(upload, owner, admin);
   const auto status = upload.at("status");
+  if ((status == "cancelled" && action == "cancel") ||
+      (status == "paused" && action == "pause") ||
+      (status == "completed" && action == "finish" && input.value("sha256", std::string{}) == upload.at("sha256").get<std::string>()))
+    return Public(upload);
   if (status == "completed" || status == "cancelled" || status == "expired")
     throw std::logic_error("This upload has ended. Select its saved file or create another upload.");
   if (action == "resume") {
@@ -279,6 +285,13 @@ Json TrainingUploads::Exchange(const std::string& node, const Json& input) {
     if (upload.at("status") != "checking" || offset != upload.at("size_bytes").get<std::uint64_t>() ||
         input.at("sha256") != upload.at("expected_sha256"))
       throw std::invalid_argument("The saved file checksum does not match the browser's complete file.");
+    const auto host = store_.LoadRegisteredHost(node);
+    if (!host || host->registration_state != "registered")
+      throw std::invalid_argument("The upload storage node is no longer registered.");
+    const fs::path source_root(Json::parse(host->capabilities_json).value("storage_root", std::string{}));
+    if (!source_root.is_absolute() || source_root == source_root.root_path())
+      throw std::invalid_argument("The storage node must advertise its dedicated source directory.");
+    upload["source_path"] = (source_root / upload.at("relative_path").get<std::string>()).lexically_normal().string();
     upload["status"] = "completed";
     upload["sha256"] = input.at("sha256");
     upload["completed_at"] = Now();

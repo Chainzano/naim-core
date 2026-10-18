@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import TrainingSourceUpload from "./TrainingSourceUpload.jsx";
 
 function Icon({ kind }) {
   const paths = { folder:"M3 7h7l2 2h9v11H3zM3 7V4h7l2 3", close:"m6 6 12 12M6 18 18 6", up:"m6 12 6-6 6 6M12 6v14", select:"m5 12 4 4L19 6", file:"M6 3h8l4 4v14H6zM14 3v5h5", previous:"m15 5-7 7 7 7", next:"m9 5 7 7-7 7" };
@@ -7,9 +8,10 @@ function Icon({ kind }) {
 }
 
 export default function TrainingStorageSource({ id, value = "", onChange, onBlur, onFocus, disabled, readonly, required, rawErrors = [], registry }) {
-  const { fetchJson, path, storageNode } = registry.formContext;
+  const { fetchJson, path, storageNode, Help } = registry.formContext;
   const [open, setOpen] = useState(false); const [location, setLocation] = useState(""); const [cursor, setCursor] = useState("");
   const [previous, setPrevious] = useState([]);
+  const [showUpload,setShowUpload]=useState(false);
   const [listing, setListing] = useState(null); const [busy, setBusy] = useState(false); const [error, setError] = useState(""); const [reload, setReload] = useState(0);
   const dialog = useRef(null); const trigger = useRef(null); const title = useId();
   useEffect(() => {
@@ -54,6 +56,7 @@ export default function TrainingStorageSource({ id, value = "", onChange, onBlur
     {open && createPortal(<dialog ref={dialog} className="wf-storage-dialog" aria-labelledby={title} onCancel={() => setOpen(false)}>
       <header><div><p className="eyebrow">Source storage · {storageNode}</p><h3 id={title}>Choose a file or dataset folder</h3></div>
         <button className="ghost-button" type="button" aria-label="Close storage browser" title="Close" onClick={() => setOpen(false)}><Icon kind="close" /></button></header>
+      <details className="wf-upload-disclosure" open={showUpload} onToggle={event=>setShowUpload(event.currentTarget.open)}><summary>Upload a source file</summary>{showUpload&&<TrainingSourceUpload key={storageNode} fetchJson={fetchJson} path={path} node={storageNode} disabled={unavailable} Help={Help} onUse={source=>{onChange(source);setOpen(false);}} />}</details>
       <nav aria-label="Storage location"><button className="ghost-button" type="button" disabled={!location || busy} aria-label="Parent directory" title="Parent directory" onClick={() => navigate(location.split("/").slice(0,-1).join("/"))}><Icon kind="up" /></button><span>/{location}</span></nav>
       {busy && <p role="status">Waiting for {storageNode}…</p>}
       {error && <div role="alert"><p>{error}</p><button className="ghost-button" type="button" onClick={() => setReload(reload + 1)}>Try again</button></div>}

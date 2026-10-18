@@ -165,3 +165,13 @@
   .wf-node[data-kind], .wf-step { border-inline-start-color: CanvasText; }
   .wf-type, .wf-node-kind, .wf-inspector-kind { color: CanvasText; }
 }
+
+.wf-upload-disclosure{margin-block:16px;border-block:1px solid var(--panel-border);padding-block:12px}
+.wf-upload-disclosure>summary{min-height:44px;cursor:pointer;align-content:center;color:var(--text)}
+.wf-source-upload{padding-block:16px;display:grid;gap:16px;min-width:0}
+.wf-source-upload h4,.wf-source-upload p{margin:0}
+.wf-upload-file{display:flex;align-items:center;gap:12px;min-width:0}
+.wf-upload-file>span{overflow-wrap:anywhere;min-width:0}
+.wf-upload-progress{display:grid;gap:8px;font-variant-numeric:tabular-nums}
+.wf-upload-progress progress{width:100%;accent-color:var(--blue)}
+.wf-source-upload .training-error{margin:0}

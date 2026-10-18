@@ -118,6 +118,8 @@ Json ReceiveTrainingUpload(
   struct stat info{};
   if (fstat(file.fd, &info) != 0 || info.st_size < 0 || std::uint64_t(info.st_size) < offset)
     throw std::runtime_error("Confirmed upload bytes are missing from storage. Create a new upload.");
+  if (fs::space(directory).available < total - offset)
+    throw std::runtime_error("The storage node needs more free space for the remaining upload bytes.");
   // Discard only bytes that storage wrote before a lost acknowledgement. The
   // next chunk is retransmitted and checked at the controller's durable offset.
   if (ftruncate(file.fd, static_cast<off_t>(offset)) != 0)

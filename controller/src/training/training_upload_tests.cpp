@@ -27,7 +27,7 @@ int training_upload_tests() {
     host.registration_state = "registered";
     host.session_state = "connected";
     host.storage_role_enabled = true;
-    host.capabilities_json = R"({"runtime_capabilities":{"training_upload":1}})";
+    host.capabilities_json = Json{{"storage_root", (root / "storage").string()}, {"runtime_capabilities", {{"training_upload", 1}}}}.dump();
     store.UpsertRegisteredHost(host);
     const std::string data = "private-file-content-canary-734836";
     const auto sha = naim::ComputeSha256Hex(data);

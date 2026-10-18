@@ -83,7 +83,7 @@ export default function ExecutorParameters({ id, schema, value, disabled, onChan
   } }), [Help]);
   return <Form key={id} tagName="div" className="wf-schema-form" idPrefix={id} schema={schema}
     validator={validator} formData={value} disabled={disabled} liveValidate showErrorList={false}
-    templates={templates} widgets={widgets} formContext={formContext}
+    templates={templates} widgets={widgets} formContext={{...formContext,Help}}
     experimental_defaultFormStateBehavior={{ arrayMinItems: { populate: "requiredOnly" } }}
     onChange={event => onChange(event.formData)}
     uiSchema={{ "ui:submitButtonOptions": { norender: true }, "ui:order": schema["x-naim-order"] || [...(schema.required || []), "*"], ...uiSchema }}>

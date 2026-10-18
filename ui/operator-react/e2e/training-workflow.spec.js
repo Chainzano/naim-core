@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { test, expect } from "@playwright/test";
 import axe from "axe-core";
 import { readFile, mkdir } from "node:fs/promises";
@@ -803,6 +804,107 @@ test("administrator can configure a pinned native runtime", async ({ page }, tes
   expect(image).not.toBe(original);
   await screenshot(page, testInfo, "native-runtime-admin");
   expect(state.errors).toEqual([]);
+});
+
+async function uploadFixture(page) {
+  const common = await fixture(page,"training_operator");
+  await page.route("**/api/v1/training/resources",route=>route.fulfill({contentType:"application/json",body:JSON.stringify({storage_nodes:[{node_name:"store01",connected:true}],artifacts:[]})}));
+  const parameters={type:"object",properties:{storage:{type:"string",title:"Source storage node",description:"Retain source files here.",format:"naim:storage"},dataset_source_type:{type:"string",title:"Source type",enum:["storage"],default:"storage"},dataset_source:{type:"string",title:"Dataset source",description:"Select retained data."}},required:["storage","dataset_source"],additionalProperties:false};
+  await page.route("**/api/v1/training/plans**",route=>route.fulfill({contentType:"application/json",body:JSON.stringify({plans:[{id:"example.storage",label:"Stored dataset",parameters}]})}));
+  await page.route("**/api/v1/training/storage/browse**",route=>route.fulfill({status:route.request().method()==="POST"?202:200,contentType:"application/json",body:JSON.stringify(route.request().method()==="POST"?{assignment_id:42}:{status:"applied",listing:{path:"/storage",relative_path:"",entries:[],more:false}})}));
+  const state={upload:null,queued:null,bytes:Buffer.alloc(0),confirmations:Infinity,resumes:0,chunks:0};
+  const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
+  await page.route("**/api/v1/training/uploads**",async route=>{
+    const method=route.request().method();const suffix=new URL(route.request().url()).pathname.split("/training/uploads")[1];
+    const input=method==="POST"?route.request().postDataJSON():{};
+    const reply=data=>route.fulfill({contentType:"application/json",body:JSON.stringify(data)});
+    if(!suffix&&method==="GET") return reply({uploads:state.upload?[state.upload]:[]});
+    if(!suffix&&method==="POST") {
+      state.bytes=Buffer.alloc(0);state.queued=null;
+      state.upload={...input,id:"a".repeat(32),status:"uploading",committed_offset:0,prefix_sha256:hash(state.bytes),max_chunk_bytes:16,relative_path:"training/uploads/fixture/data.jsonl"};
+      return reply({upload:state.upload});
+    }
+    if(method==="GET") {
+      if(state.queued&&state.confirmations>0&&state.upload.status==="uploading") {
+        state.bytes=Buffer.concat([state.bytes,state.queued]);state.queued=null;state.confirmations--;
+        state.upload.committed_offset=state.bytes.length;state.upload.prefix_sha256=hash(state.bytes);
+      }
+      if(state.upload.status==="checking") Object.assign(state.upload,{status:"completed",sha256:hash(state.bytes),source_path:"/storage/training/uploads/fixture/data.jsonl"});
+      return reply({upload:state.upload});
+    }
+    if(suffix.endsWith("/chunk")) {
+      const bytes=Buffer.from(input.data_base64,"base64");
+      expect(input.offset).toBe(state.bytes.length);expect(input.sha256).toBe(hash(bytes));
+      expect(input.prefix_sha256).toBe(hash(Buffer.concat([state.bytes,bytes])));state.queued=bytes;state.chunks++;
+    } else if(suffix.endsWith("/pause")) {state.upload.status="paused";state.queued=null;}
+    else if(suffix.endsWith("/resume")) {state.upload.status="uploading";state.resumes++;}
+    else if(suffix.endsWith("/finish")) {expect(input.sha256).toBe(hash(state.bytes));expect(state.bytes.length).toBe(state.upload.size_bytes);state.upload.status="checking";}
+    else if(method==="DELETE") {state.upload.status="cancelled";state.queued=null;}
+    else throw new Error("Unexpected upload request "+method+" "+suffix);
+    return reply({upload:state.upload});
+  });
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByRole("combobox",{name:/^Source storage node/}).selectOption("store01");
+  const browse=page.getByRole("button",{name:"Browse source storage",exact:true});
+  await browse.click();
+  const dialog=page.getByRole("dialog",{name:"Choose a file or dataset folder",exact:true});
+  await dialog.getByText("Upload a source file",{exact:true}).click();
+  const uploader=dialog.getByRole("region",{name:"Upload source file",exact:true});
+  return {...state,live:state,common,browse,dialog,uploader};
+}
+
+test("browser upload verifies UTF-8 bytes and selects the saved storage file",async({page},testInfo)=>{
+  const state=await uploadFixture(page);const data=Buffer.from('{"text":"Voice data — голос"}\n{"text":"Second record"}\n');
+  await state.uploader.locator('input[type="file"]').setInputFiles({name:"data.jsonl",mimeType:"application/json",buffer:data});
+  await state.uploader.getByRole("button",{name:"Upload file",exact:true}).click();
+  await expect(state.uploader.getByRole("button",{name:"Use uploaded file",exact:true})).toBeEnabled();
+  expect(state.live.bytes.equals(data)).toBe(true);expect(state.live.chunks).toBeGreaterThan(1);
+  const violations=await page.evaluate(async()=>(await window.axe.run()).violations.filter(v=>["serious","critical"].includes(v.impact)));
+  expect(violations).toEqual([]);
+  expect(await state.dialog.evaluate(element=>element.scrollWidth<=element.clientWidth)).toBe(true);
+  await screenshot(page,testInfo,"source-upload-completed");
+  await state.uploader.getByRole("button",{name:"Use uploaded file",exact:true}).click();
+  await expect(state.dialog).toHaveCount(0);
+  await expect(page.getByRole("textbox",{name:/^Dataset source/})).toHaveValue("/storage/training/uploads/fixture/data.jsonl");
+  expect(state.common.errors).toEqual([]);
+});
+
+test("closing an upload pauses it and resume rejects a changed prefix",async({page},testInfo)=>{
+  const state=await uploadFixture(page);state.live.confirmations=1;
+  const data=Buffer.from('{"text":"Original source file with several records for resume"}\n');
+  const choose=async bytes=>state.uploader.locator('input[type="file"]').setInputFiles({name:"data.jsonl",mimeType:"application/json",buffer:bytes});
+  await choose(data);await state.uploader.getByRole("button",{name:"Upload file",exact:true}).click();
+  await expect.poll(()=>state.live.bytes.length).toBe(16);
+  await state.dialog.getByRole("button",{name:"Close storage browser",exact:true}).click();
+  await expect.poll(()=>state.live.upload.status).toBe("paused");
+  await state.browse.click();
+  await expect(state.uploader.getByRole("button",{name:"Resume upload",exact:true})).toBeDisabled();
+  const changed=Buffer.from(data);changed[0]=65;await choose(changed);
+  await state.uploader.getByRole("button",{name:"Resume upload",exact:true}).click();
+  await expect(state.uploader.getByRole("alert")).toContainText("differs from the confirmed storage prefix");
+  expect(state.live.resumes).toBe(0);expect(state.live.bytes.equals(data.subarray(0,16))).toBe(true);
+  await screenshot(page,testInfo,"source-upload-resume");
+  state.live.confirmations=Infinity;await choose(data);
+  await state.uploader.getByRole("button",{name:"Resume upload",exact:true}).click();
+  await expect(state.uploader.getByRole("button",{name:"Use uploaded file",exact:true})).toBeEnabled();
+  expect(state.live.bytes.equals(data)).toBe(true);expect(state.live.resumes).toBe(1);
+  expect(state.common.errors).toEqual([]);
+});
+
+test("operator cancels a paused source upload without selecting its partial file",async({page})=>{
+  const state=await uploadFixture(page);state.live.confirmations=0;
+  await state.uploader.locator('input[type="file"]').setInputFiles({name:"data.jsonl",mimeType:"application/json",buffer:Buffer.from('{"text":"cancelled fixture"}\n')});
+  await state.uploader.getByRole("button",{name:"Upload file",exact:true}).click();
+  await expect(state.uploader.getByRole("button",{name:"Pause",exact:true})).toBeVisible();
+  await state.uploader.getByRole("button",{name:"Pause",exact:true}).click();
+  await expect(state.uploader.getByRole("button",{name:"Cancel upload",exact:true})).toBeVisible();
+  await state.uploader.getByRole("button",{name:"Cancel upload",exact:true}).click();
+  await expect.poll(()=>state.live.upload.status).toBe("cancelled");
+  await expect(state.uploader.getByRole("button",{name:"Use uploaded file",exact:true})).toHaveCount(0);
+  await state.dialog.getByRole("button",{name:"Close storage browser",exact:true}).click();
+  await expect(page.getByRole("textbox",{name:/^Dataset source/})).toHaveValue("");
+  expect(state.common.errors).toEqual([]);
 });
 
 test("operator browses storage folders and selects an input without typing a path", async ({ page }, testInfo) => {
