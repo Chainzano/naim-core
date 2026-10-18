@@ -267,10 +267,31 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
     return () => { active = false; alive.current = false; clearTimeout(timer.current); if (latest.current && savedEdit.current !== edits.current) void flush().catch(() => {}); };
   }, [fetchJson, path, runId]);
   useEffect(() => {
-    if (!runId) return; let active = true;
-    const poll = async () => { try { const response = await fetchJson(path(`runs/${encodeURIComponent(runId)}/snapshot`)); if (active) { setRun(response.run); if (response.run.catalogue?.blocks) setDefinitions(response.run.catalogue.blocks); setDraft({ graph: response.run.graph, output_name: response.run.output_name }); setSelected((current) => (followActive && response.run.stages.find(stage => ["queued", "running", "stopping"].includes(stage.status) && (stage.job_id || stage.job?.id))?.key) || current || response.run.stages[0]?.key || ""); } } catch (e) { if (active) setError(e.message); } };
-    poll(); const interval = setInterval(poll, 5000); return () => { active = false; clearInterval(interval); };
+    if (!runId) return;
+    let active = true;
+    let pending = false;
+    const controller = new AbortController();
+    const poll = async () => {
+      if (!active || pending) return;
+      pending = true;
+      try {
+        const response = await fetchJson(path(`runs/${encodeURIComponent(runId)}/snapshot`), { signal: controller.signal });
+        if (!active) return;
+        setRun(response.run);
+        if (response.run.catalogue?.blocks) setDefinitions(response.run.catalogue.blocks);
+        setDraft({ graph: response.run.graph, output_name: response.run.output_name });
+        setSelected((current) => (followActive && response.run.stages.find(stage => ["queued", "running", "stopping"].includes(stage.status) && (stage.job_id || stage.job?.id))?.key) || current || response.run.stages[0]?.key || "");
+      } catch (e) {
+        if (active) setError(e.message);
+      } finally {
+        pending = false;
+      }
+    };
+    poll();
+    const interval = setInterval(poll, 5000);
+    return () => { active = false; clearInterval(interval); controller.abort(); };
   }, [runId, fetchJson, path, followActive]);
+
   async function flush() {
     clearTimeout(timer.current);
     if (saving.current) await saving.current;
