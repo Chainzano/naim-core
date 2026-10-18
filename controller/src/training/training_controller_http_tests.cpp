@@ -69,6 +69,9 @@ int training_controller_http_tests() {
   };
   request.method = "POST";
   request.path = "/api/v1/training/controller-links";
+  request.body = "{";
+  check(HandleTrainingControllerLinks(path, request)->status_code == 422,
+        "an invalid approval document did not return a field error");
   request.body = approval(remote_identity, true).dump();
   check(HandleTrainingControllerLinks(path, request)->status_code == 201,
         "administrator could not approve peer");

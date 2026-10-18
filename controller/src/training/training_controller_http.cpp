@@ -87,12 +87,17 @@ HandleTrainingControllerLinks(const std::string &database,
     if (request.method == "POST" && suffix.ends_with("/check") &&
         suffix.size() == 70) {
       const auto fingerprint = suffix.substr(0, 64);
-      return Reply(
-          200, {{"connection",
-                 link.Exchange(fingerprint, {{"action", "capabilities"}})}});
+      return Reply(200,
+                   {{"connection",
+                     link.Exchange(fingerprint, {{"action", "capabilities"}})
+                         .at("payload")}});
     }
     return Reply(405, {{"message", "Use the controller link list, identity, "
                                    "approval, check or revoke action."}});
+  } catch (const Json::exception &) {
+    return Reply(422,
+                 {{"message",
+                   "The controller approval has invalid or missing fields."}});
   } catch (const std::invalid_argument &error) {
     return Reply(422, {{"message", error.what()}});
   } catch (const std::exception &) {
