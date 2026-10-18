@@ -660,8 +660,8 @@ test("ordinary user can read history but cannot use Training mutation controls",
   await page.goto("/?page=models&tab=training");
   await expect(page.getByRole("button", { name: "New run", exact: true })).toBeDisabled();
   await expect(page.getByText(/Training history is read-only/)).toBeVisible();
-  await page.getByRole("button", { name: "Job setup", exact: true }).click();
-  await expect(page.locator("fieldset.training-form").getByRole("combobox").first()).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Job setup", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "History", exact: true })).toBeEnabled();
 });
 
 

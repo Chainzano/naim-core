@@ -109,8 +109,8 @@ export function MixtureSummary({ job, metrics = [], events = [] }) {
         <td>{total > 0 ? `${(100 * source.sampling_weight / total).toFixed(1)}%` : "—"}</td>
         <td>{Number.isFinite(measured[`eval_${source.name}_wer`]) ? `${(100 * measured[`eval_${source.name}_wer`]).toFixed(2)}%` : "Pending"}</td></tr>)}</tbody>
     </table></div>
-    {<dl className="training-run-stats"><div><dt>Selected checkpoint</dt><dd>{selected === 0 ? "Original reader" : Number.isFinite(selected) ? `Step ${selected.toLocaleString()}` : "Pending"}</dd></div>
-      <div><dt>GPU budget used</dt><dd>{Number.isFinite(used) ? used.toFixed(3) : "—"}{limit > 0 ? ` / ${limit} h` : " h"}</dd></div></dl>}
+    <dl className="training-run-stats"><div><dt>Selected checkpoint</dt><dd>{selected === 0 ? "Original reader" : Number.isFinite(selected) ? `Step ${selected.toLocaleString()}` : "Pending"}</dd></div>
+      <div><dt>GPU budget used</dt><dd>{Number.isFinite(used) ? used.toFixed(3) : "—"}{limit > 0 ? ` / ${limit} h` : " h"}</dd></div></dl>
     {selection?.last_feasible === false && <p className="list-detail">The latest checkpoint exceeds a quality limit. The selected checkpoint is kept.</p>}
   </section>;
 }
