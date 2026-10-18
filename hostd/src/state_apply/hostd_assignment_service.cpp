@@ -229,7 +229,6 @@ void HostdAssignmentService::ApplyNextAssignment(
   auto progress_backend = create_backend();
   std::atomic<int> active_assignment{0};
   std::array<std::atomic<int>, TrainingLaunchLimit()> training_assignments{};
-  std::array<std::future<void>, TrainingLaunchLimit()> training_tasks;
   std::jthread lease_renewal([&](std::stop_token stop) {
     std::condition_variable_any wake;
     std::mutex mutex;
@@ -260,6 +259,9 @@ void HostdAssignmentService::ApplyNextAssignment(
       }
     }
   });
+  // Futures join before the lease thread is destroyed during stack unwinding.
+  // Active publication must retain its claim even if a control request fails.
+  std::array<std::future<void>, TrainingLaunchLimit()> training_tasks;
   RunBestEffort("training GPU receipt delivery", [&] {
     RetryTrainingGpuReceipts(state_root, node_name, [&](const auto &receipt) {
       return backend->ExchangeTrainingBudget(node_name, receipt);
