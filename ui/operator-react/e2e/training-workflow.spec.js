@@ -838,7 +838,10 @@ test("operators generate an editable plan with registered storage resources", as
   });
   await page.goto("/?page=models&tab=training");
   await page.getByRole("button", { name:"New run", exact:true }).click();
-  await page.getByLabel("Training method", { exact:true }).selectOption("example.speech");
+  await page.getByLabel("Workflow template", { exact:true }).selectOption("example.speech");
+  await expect(page.getByRole("combobox", { name:/^Input dataset/ })).toHaveValue("");
+  await expect(page.getByRole("combobox", { name:/^Compute node/ })).toHaveValue("");
+  await screenshot(page, testInfo, "generated-plan-unselected-inputs");
   await page.getByLabel("Experiment name", { exact:true }).fill("My checked speech model");
   await page.getByLabel("Output storage", { exact:true }).selectOption("store01");
   await page.getByRole("combobox", { name:/^Input dataset/ }).selectOption({ label:"Speech data · checked version · store01" });

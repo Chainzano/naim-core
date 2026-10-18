@@ -6,10 +6,12 @@ import { WorkflowFieldType } from "./WorkflowTypes.jsx";
 import TrainingStorageSource from "./TrainingStorageSource.jsx";
 import { TrainingCredentialSelect } from "./TrainingCredentials.jsx";
 
+const defaultFormStateBehavior = { arrayMinItems: { populate: "requiredOnly" }, constAsDefaults: "skipOneOf" };
+
 export function parameterDefaults(schema) {
   const declared = Object.fromEntries(Object.entries(schema.properties || {}).filter(([, field]) => "default" in field)
     .map(([key, field]) => [key, structuredClone(field.default)]));
-  return getDefaultFormState(validator, schema, declared, undefined, false, { arrayMinItems: { populate: "requiredOnly" } });
+  return getDefaultFormState(validator, schema, declared, undefined, false, defaultFormStateBehavior);
 }
 
 function action(label, path) {
@@ -84,7 +86,7 @@ export default function ExecutorParameters({ id, schema, value, disabled, onChan
   return <Form key={id} tagName="div" className="wf-schema-form" idPrefix={id} schema={schema}
     validator={validator} formData={value} disabled={disabled} liveValidate showErrorList={false}
     templates={templates} widgets={widgets} formContext={{...formContext,Help}}
-    experimental_defaultFormStateBehavior={{ arrayMinItems: { populate: "requiredOnly" } }}
+    experimental_defaultFormStateBehavior={defaultFormStateBehavior}
     onChange={event => onChange(event.formData)}
     uiSchema={{ "ui:submitButtonOptions": { norender: true }, "ui:order": schema["x-naim-order"] || [...(schema.required || []), "*"], ...uiSchema }}>
     <span />
