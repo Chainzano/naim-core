@@ -102,6 +102,7 @@ private:
   std::string configured_node_name_;
   std::string storage_root_;
   const IHttpHostdBackendSupport &support_;
+  std::string client_id_;
   std::string session_token_;
   std::string session_node_name_;
   std::uint64_t host_sequence_ = 0;

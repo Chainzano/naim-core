@@ -185,6 +185,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/knowledge/knowledge_vault_service_repository.cpp
     controller/src/host/host_registry_service_tests.cpp
     controller/src/host/hostd_http_service.cpp
+    controller/src/host/hostd_session_store.cpp
     controller/src/host/hostd_http_service_tests.cpp
     controller/src/host/hostd_http_support.cpp
     controller/src/browsing/interaction_browsing_service_tests.cpp
