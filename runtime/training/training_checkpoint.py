@@ -41,6 +41,20 @@ def trainer_state(path, world_size=1, scaler_required=False):
     weights = ["model.safetensors", "model.safetensors.index.json", "pytorch_model.bin", "pytorch_model.bin.index.json",
                "adapter_model.safetensors", "adapter_model.bin"]
     if not any((root / name).is_file() for name in weights): missing.append("model or adapter weights")
+    for name in ["model.safetensors.index.json", "pytorch_model.bin.index.json"]:
+        if (root / name).is_file():
+            index = json.loads((root / name).read_text())
+            mapping = index.get("weight_map")
+            if (not isinstance(mapping, dict) or not mapping or
+                not all(isinstance(key, str) and isinstance(shard, str) for key, shard in mapping.items())):
+                raise ValueError("checkpoint weight index needs named tensor shards")
+            from artifact_transfer import safe_relative
+            for shard in set(mapping.values()):
+                path = root / safe_relative(shard)
+                if not path.is_file() or path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+                    missing.append("weight shard " + str(shard))
+    if any((root / name).is_file() for name in ["adapter_model.safetensors", "adapter_model.bin"]):
+        if not (root / "adapter_config.json").is_file(): missing.append("adapter_config.json")
     if missing:
         raise ValueError("checkpoint has no complete training state: " + ", ".join(missing))
     state = json.loads((root / "trainer_state.json").read_text())

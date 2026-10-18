@@ -64,6 +64,25 @@ class TrainingCheckpointTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "completed optimizer step"):
                 capture_trainer(value, native, "fixture")
 
+    def test_missing_shards_and_adapter_settings_are_not_complete_checkpoints(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            native_files(root / "checkpoint")
+            native = root / "checkpoint"
+            (native / "model.safetensors").unlink()
+            index = native / "model.safetensors.index.json"
+            index.write_text(json.dumps({"weight_map": {"tensor": "part.safetensors"}}))
+            with self.assertRaisesRegex(ValueError, "weight shard"): trainer_state(native)
+            (native / "part.safetensors").write_bytes(b"shard")
+            self.assertEqual(trainer_state(native), 3)
+            index.write_text(json.dumps({"weight_map": {"tensor": "../part.safetensors"}}))
+            with self.assertRaises(ValueError): trainer_state(native)
+            index.unlink()
+            (native / "adapter_model.safetensors").write_bytes(b"adapter")
+            with self.assertRaisesRegex(ValueError, "adapter_config.json"): trainer_state(native)
+            (native / "adapter_config.json").write_text('{}')
+            self.assertEqual(trainer_state(native), 3)
+
     def test_final_export_saves_native_state_once_and_records_its_step(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp).resolve(); value = self.value(root)
