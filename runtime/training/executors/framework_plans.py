@@ -4,6 +4,20 @@ import copy
 from executors.core_manifest import build as files, field
 
 
+def prepared_training_inputs(manifest, operation, node_id, parameters):
+    """Prepare training-only media on the CPU; keep held-out records separate."""
+    generated = build(manifest)
+    graph = generated["graph"]
+    for edge in graph["edges"]:
+        if edge["target"] == "train" and edge["targetHandle"] == "dataset":
+            edge.update(source=node_id, sourceHandle="dataset")
+    graph["nodes"].append({"id": node_id, "type": "runtime.self." + operation,
+        "position": {"x": 0, "y": 0}, "settings": {"node_name": {"$input": "node"},
+        "max_minutes": 120, "parameters": {"$input": "training", "pick": parameters}}})
+    graph["edges"].append({"source": "data-ready", "sourceHandle": "output", "target": node_id, "targetHandle": "dataset"})
+    return [generated, saved_dataset(generated)]
+
+
 def saved_dataset(plan, dataset_format="naim-records-v1"):
     """Replace source preparation with a registered immutable dataset input."""
     plan = copy.deepcopy(plan)

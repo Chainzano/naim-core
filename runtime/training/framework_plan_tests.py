@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from executor_runtime import validate_manifest
-from executors.framework_manifests import diffusion, forecasting, huggingface, reinforcement, tabular
+from executors.framework_manifests import diffusion, forecasting, huggingface, reinforcement, tabular, video
 from executors.speech import native_job
 from executors.speech_manifest import build as speech
 
@@ -30,7 +30,7 @@ class FrameworkPlanTests(unittest.TestCase):
         raw = (root / "controller/src/training/training_workflow_catalog.inc").read_text()
         catalogue = json.loads(raw[raw.index("(") + 1:raw.rindex(")CATALOG")])
         image = "example.invalid/runtime@sha256:" + "a" * 64
-        manifests = [*huggingface(image), tabular(image), reinforcement(image), forecasting(image), diffusion(image), speech(image, catalogue)]
+        manifests = [*huggingface(image), tabular(image), reinforcement(image), forecasting(image), diffusion(image), video(image), speech(image, catalogue)]
         for manifest in manifests:
             validate_manifest(manifest)
             for plan in manifest["plans"]:
