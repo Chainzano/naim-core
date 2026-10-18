@@ -663,12 +663,14 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
   const auto config = job.value("training_config", nlohmann::json::object());
   report["compute_status"] = status;
   bool publication_retry = false;
+  bool local_publication = false;
   if (success && config.contains("storage_publication")) {
     const auto& publication = config.at("storage_publication");
     const auto archive = output / ("publication-" + std::to_string(assignment_id) + ".tar");
     const std::string target = publication.at("node_name").get<std::string>();
-    const std::string relative = publication.at("relative_root").get<std::string>() + "/" +
-        job_id + "/assignment-" + std::to_string(assignment_id) + ".tar";
+    std::string relative = publication.at("relative_root").get<std::string>() +
+                           "/" + job_id + "/assignment-" +
+                           std::to_string(assignment_id) + ".tar";
     if (!std::filesystem::exists(archive)) {
       const auto partial = archive.string() + ".partial";
       const auto command = "tar --exclude='publication-*.tar' --exclude='*.partial' -cf " +
@@ -677,8 +679,18 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
       if (success) std::filesystem::rename(partial, archive);
       if (!success) error = "training output archive could not be created";
     }
-    if (success) success = bootstrap_model_support_.UploadStorageArtifact(
-        archive.string(), target, relative, node_name, backend, assignment_id, true, &error);
+    if (success && target == node_name) {
+      // The output archive is already on canonical storage. Keep that exact
+      // file; self-publication must not require a LAN link to the same node.
+      relative = TrainingPaths(job.at("_training_path_context"))
+                     .StorageRelative(archive)
+                     .generic_string();
+      local_publication = true;
+    } else if (success) {
+      success = bootstrap_model_support_.UploadStorageArtifact(
+          archive.string(), target, relative, node_name, backend, assignment_id,
+          true, &error);
+    }
     report["storage_publication"] = {{"node_name", target}, {"relative_path", relative},
                                      {"status", success ? "verified" : "failed"}};
     if (success) {
@@ -714,7 +726,7 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
           success ? "training " + status : error)) return;
   if (!container_name.empty()) command_support_.RunCommandOk(
       command_support_.ResolvedDockerCommand() + " rm " + command_support_.ShellQuote(container_name) + " >/dev/null");
-  if (success && config.contains("storage_publication")) {
+  if (success && config.contains("storage_publication") && !local_publication) {
     std::error_code ignored;
     std::filesystem::remove(output / ("publication-" + std::to_string(assignment_id) + ".tar"), ignored);
   }

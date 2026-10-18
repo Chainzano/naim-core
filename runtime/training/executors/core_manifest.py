@@ -35,6 +35,20 @@ def build(image):
     for item in ops:
         item["mounts"] = [{"parameter": "source", "when": {"source_type": "storage"}}]
         item["source_credentials"] = "node-sealed-file-v1"
+    restore = operation("restore_package", "Import a saved package", "Check an existing storage archive and restore a versioned dataset or model. Import does not accept a model for automatic use.", [],
+        [port("output", "artifact", "Imported version", "Checked files with their original package identity.")], {
+            "archive_path": field("Storage package", "The archive retained on the registered source storage node.", minLength=1),
+            "archive_sha256": field("Package checksum", "The recorded SHA-256 of the complete archive.", pattern="^[a-f0-9]{64}$"),
+            "member_root": field("Directory in package", "Import this directory. Empty imports the complete archive.", default=""),
+            "artifact_kind": field("Package type", "Select the input type produced by this package.", enum=["model", "dataset"]),
+            "artifact_format": field("Package format", "The registered format required by the next operation.", minLength=1),
+            "family": field("Model family", "The model task family, if the package contains a model.", default=""),
+            "dataset_manifest_sha256": field("Dataset version checksum", "For a native dataset, check its recorded dataset-version.json before reading records.", pattern="^$|^[a-f0-9]{64}$", default=""),
+            "source_job_id": field("Original result", "The completed result that published this package.", default=""),
+        }, ["archive_path", "archive_sha256", "artifact_kind", "artifact_format"], "source")
+    restore["mounts"] = [{"parameter": "archive_path"}]
+    restore["resources"]["min_host_memory_mb"] = 2048
+    ops.append(restore)
     ops.append(operation("materialize", "Prepare artifact on node", "Transfer and verify an artifact before model computation.",
                          [port("artifact", "artifact", "Artifact", "A versioned model, dataset or cache.")],
                          [port("output", "artifact", "Verified artifact", "The original artifact kind with checked local files.")], category="verify"))
@@ -76,7 +90,7 @@ def build(image):
         "settings": {"node_name": binding("storage"), "max_minutes": 120, "parameters": parameters}, "position": {"x": x, "y": 0}}
     source_values = {key: binding(key) for key in sources}
     prepare_values = {key: binding(key) for key in prepare}
-    plan = {"id": "prepare_dataset", "label": "Prepare a versioned dataset",
+    plan = {"id": "prepare_dataset", "label": "Prepare a versioned dataset", "budget_hint_hours": 0,
             "description": "Get source files on storage, inspect their fields, and create a checked dataset with independent training, development and test splits.",
             "parameters": {"type": "object", "additionalProperties": False,
                 "properties": {"storage": field("Dataset storage node", "The registered storage node that downloads and prepares the dataset.", format="naim:storage"), **sources, **prepare},
@@ -88,6 +102,12 @@ def build(image):
     plan["parameters"]["properties"]["credential_profile"] = {**sources["credential_profile"], "x-naim-resource": {
         "collection": "credential_profiles", "allow_empty": True, "match_parameter": {"node_name": "storage", "kind": "source_type"}}}
     plan["parameters"]["x-naim-order"] = ["storage", "source_type", "source", "credential_profile", "revision", "configuration", "include_patterns", "endpoint_url", "format", "field_mapping", "split_mode", "split_mapping", "group_column", "time_column", "*"]
-    return {"schema_version": 1, "id": "naim-files", "version": "2", "label": "NAIM data and artifacts",
+    resource = lambda pointer: {"$resource": {"collection": "packages", "input": "package", "pointer": pointer}}
+    restore_plan = {"id": "import_package", "label": "Import a saved training package", "budget_hint_hours": 0,
+        "description": "Choose a published model or prepared dataset by name. Verify its retained archive on storage and make it available as a reusable graph input. No model computation is started.",
+        "parameters": {"type": "object", "properties": {"package": field("Saved package", "Select a complete model or a self-contained prepared dataset from an earlier run.", **{"x-naim-resource": {"collection": "packages"}})}, "required": ["package"], "additionalProperties": False},
+        "graph": {"nodes": [{"id": "restore", "type": "runtime.self.restore_package", "position": {"x": 0, "y": 0},
+            "settings": {"node_name": resource("/node_name"), "max_minutes": 240, "parameters": resource("/parameters")}}], "edges": []}}
+    return {"schema_version": 1, "id": "naim-files", "version": "3", "label": "NAIM data and artifacts",
             "description": "Versioned data acquisition, preparation and transfer without model computation.",
-            "image": image, "families": ["any"], "operations": ops, "plans": [plan]}
+            "image": image, "families": ["any"], "operations": ops, "plans": [plan, restore_plan]}

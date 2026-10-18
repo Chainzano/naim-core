@@ -126,7 +126,12 @@ def prepare(value, root):
     data_format = params["format"]
     configuration = source.get("provenance", {}).get("configuration") or None
     kwargs = {"cache_dir": str(root / "loader-cache")}
-    if data_format == "auto":
+    if source.get("format") in {"naim-speech-dataset-v1", "naim-text-dataset-v1"}:
+        # These packages also contain version and vocabulary JSON files. Load
+        # only the declared record splits, never those auxiliary files.
+        rows = load_dataset("json", data_files={split: str(source_root / safe_relative(split + ".jsonl"))
+                            for split, count in source["splits"].items() if count}, **kwargs)
+    elif data_format == "auto":
         rows = load_dataset(str(source_root), name=configuration, **kwargs)
     else:
         rows = load_dataset(data_format, data_dir=str(source_root), **kwargs)
@@ -167,6 +172,9 @@ def main():
         from executors.speech_data import convert
         import os
         result({"dataset": convert({**value, "node_name": os.environ.get("NAIM_EXECUTOR_NODE", "")}, root)})
+    elif operation == "restore_package":
+        from archive_import import restore
+        result({"output": restore(value["parameters"], root)})
     else:
         raise ValueError("unsupported core file operation")
 

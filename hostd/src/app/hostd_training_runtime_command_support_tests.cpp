@@ -11,6 +11,7 @@
 
 #include "app/hostd_command_support.h"
 #include "app/hostd_training_runtime_command_support.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 #include "state_apply/hostd_training_credentials.h"
 #include "state_apply/hostd_training_paths.h"
@@ -347,6 +348,39 @@ int hostd_training_runtime_command_support_tests() {
     json original;
     preserved >> original;
     Expect(original == completed, "recovery must preserve the original compute and budget record");
+
+    recovery["training_config"]["storage_publication"] = {
+        {"node_name", "compute"}, {"relative_root", "training"}};
+    const int local_publication = enqueue("training:local-publication");
+    const auto local_archive =
+        output_root /
+        ("publication-" + std::to_string(local_publication) + ".tar");
+    auto local_report = completed;
+    local_report["assignment_id"] = local_publication;
+    {
+      std::ofstream saved(
+          output_root / "reports" /
+          ("assignment-" + std::to_string(local_publication) + ".json"));
+      saved << local_report.dump();
+    }
+    Expect(command_support.RunCommandOk(invoke),
+           "local publication should not need a LAN upload ticket");
+    std::ifstream local_output(output_root / "training-report.json");
+    json published;
+    local_output >> published;
+    Expect(store.LoadHostAssignment(local_publication)->status ==
+                   naim::HostAssignmentStatus::Applied &&
+               published.at("storage_publication").at("status") == "verified" &&
+               fs::is_regular_file(local_archive) &&
+               published.at("storage_publication").at("relative_path") ==
+                   local_archive.lexically_relative(root).generic_string() &&
+               published.at("storage_publication").at("archive_sha256") ==
+                   naim::ComputeFileSha256Hex(local_archive.string()),
+           "local publication must retain its verified archive on canonical "
+           "storage");
+    Expect(published.at("gpu_budget_used_hours") ==
+               completed.at("gpu_budget_used_hours"),
+           "local publication must preserve the original compute cost");
 
     recovery["training_config"]["storage_publication"] = {
         {"node_name", "storage"}, {"relative_root", "training"}};
