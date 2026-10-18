@@ -247,8 +247,9 @@ Json Inputs(ControllerStore &store, const Json &run, const Json &block) {
   const auto ports =
       Definition(block.at("type"), run.value("executors", Json::array()))
           .at("inputs");
+  // The scheduler handles after edges. They do not acquire artifact inputs.
   for (const auto &e : run.at("graph").at("edges"))
-    if (e.at("target") == block.at("id")) {
+    if (e.at("target") == block.at("id") && e.at("targetHandle") != "after") {
       for (const auto &stage : run.at("stages"))
         if (stage.at("key") == e.at("source")) {
           const auto result = stage.value("result", Json::object());

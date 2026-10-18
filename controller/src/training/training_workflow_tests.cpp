@@ -42,6 +42,12 @@ void CheckNativePackageResources(const std::filesystem::path &root,
   host.capabilities_json =
       R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
   store.UpsertRegisteredHost(host);
+  auto compute = host;
+  compute.node_name = "buildhost";
+  compute.storage_role_enabled = false;
+  compute.capabilities_json =
+      R"({"storage_root":"/compute","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
+  store.UpsertRegisteredHost(compute);
   naim::controller::ControllerRequestSupport support;
   naim::controller::TrainingService service(support);
   const auto call = [&](const HttpRequest &request) {
@@ -52,13 +58,20 @@ void CheckNativePackageResources(const std::filesystem::path &root,
   };
   store.UpsertControllerSetting("training.executors.v1",
                                 json::array({executor}).dump());
-  const auto cpu_graph =
+  auto cpu_graph =
       json{{"nodes", json::array({{{"id", "restore"},
                                    {"type", "runtime.files.prepare"},
                                    {"settings",
                                     {{"node_name", "store01"},
                                      {"parameters", json::object()}}}}})},
            {"edges", json::array()}};
+  cpu_graph["nodes"].push_back(
+      {{"id", "local-copy"}, {"type", "runtime.files.prepare"},
+       {"settings", {{"node_name", "buildhost"}, {"parameters", json::object()}}}});
+  cpu_graph["edges"].push_back({{"source", "restore"},
+                                 {"sourceHandle", "data"},
+                                 {"target", "local-copy"},
+                                 {"targetHandle", "after"}});
   const auto draft =
       json::parse(call(Request("POST", "drafts",
                                {{"output_name", "Restore existing data"},
@@ -74,6 +87,8 @@ void CheckNativePackageResources(const std::filesystem::path &root,
         "a registered file-only operation needs a nonzero GPU allowance");
 
   service.PumpWorkflows(path, directory.string());
+  Check(store.LoadModelTrainingJobs().size() == 1,
+        "an ordering connection did not wait for the source action");
   const auto preparation = store.LoadModelTrainingJobs().front();
   const auto preparation_assignment =
       store
@@ -129,6 +144,16 @@ void CheckNativePackageResources(const std::filesystem::path &root,
       ready_run.at("stages")[0].at("registered_job_id") == preparation.id &&
           ready_run.at("stages")[0].at("manual_status") == "completed",
       "a completed version 2 workflow output was not registered before reuse");
+  Check(!ready_run.at("stages")[1].at("job_ids").empty(),
+        "the ordered action did not start after its source completed");
+  const auto next_job = store.LoadModelTrainingJob(
+      ready_run.at("stages")[1].at("job_ids").back().get<std::string>());
+  Check(next_job.has_value() && next_job->node_name == "buildhost",
+        "the ordered action did not select its own execution node");
+  const auto next_config = json::parse(next_job->training_config_json);
+  Check(next_config.at("executor_inputs").empty() &&
+            next_config.value("executor_archives", json::array()).empty(),
+        "an ordering connection transferred the source artifact as input data");
   const auto artifact_resources =
       json::parse(call(Request("GET", "resources")).body).at("artifacts");
   Check(artifact_resources.size() == 1 &&
