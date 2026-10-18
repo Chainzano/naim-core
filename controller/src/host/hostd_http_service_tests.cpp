@@ -316,11 +316,71 @@ void TestObservationUpdatesStoredStorageRoot() {
          "a rejected replay must not change the accepted sequence");
 }
 
+void TestObservationPersistsTrainingProtocols() {
+  const auto db_path = MakeTempDbPath("training-protocols");
+  const std::string node = "training-worker";
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = node;
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.session_state = "disconnected";
+  host.public_key_base64 = keys.public_key_base64;
+  store.UpsertRegisteredHost(host);
+  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  const auto token =
+      OpenSession(service, db_path, node, keys.private_key_base64, "test");
+  std::uint64_t sequence = 0;
+  const auto send = [&](const json &runtime) {
+    return Send(service, db_path,
+                EncryptedHostRequest("/api/v1/hostd/observations", node, token,
+                                     "observations/upsert", ++sequence,
+                                     json{{"node_name", node},
+                                          {"status", "idle"},
+                                          {"runtime_capabilities", runtime}}));
+  };
+  const json supported = {{"training_executor", 1},
+                          {"reader_checkpoint_comparison", 1},
+                          {"training_credentials", 1},
+                          {"training_storage_browser", 1}};
+  auto advertised = supported;
+  advertised["unknown_protocol"] = 1;
+  (void)DecryptResponse(send(advertised), node, token, "observations/upsert");
+  const auto stored = [&]() {
+    return json::parse(store.LoadRegisteredHost(node)->capabilities_json)
+        .at("runtime_capabilities");
+  };
+  Expect(stored() == supported, "all supported Training protocols must reach "
+                                "scheduling and source browsing");
+  for (const auto *key : {"training_executor", "reader_checkpoint_comparison",
+                          "training_credentials", "training_storage_browser"}) {
+    for (const auto &invalid : json::array({-1, 2, 0.5, true, "1", nullptr})) {
+      auto malformed = supported;
+      malformed[key] = invalid;
+      Expect(send(malformed).status_code != 200,
+             "invalid protocol versions must be rejected");
+      Expect(stored() == supported,
+             "invalid inventory must not replace accepted capabilities");
+    }
+  }
+  Expect(send(json::array()).status_code != 200,
+         "runtime capabilities must be an object");
+  (void)DecryptResponse(send(json::object()), node, token,
+                        "observations/upsert");
+  for (const auto &version : stored())
+    Expect(
+        version == 0,
+        "a worker that no longer reports a protocol must lose that capability");
+}
+
 }  // namespace
 
 int hostd_http_service_tests() {
   naim::InitializeCrypto();
   TestObservationUpdatesStoredStorageRoot();
+  TestObservationPersistsTrainingProtocols();
   TestLongPollResponseUsesOriginalSessionToken();
   std::cout << "ok: long-poll-response-uses-original-session-token\n";
   return 0;
