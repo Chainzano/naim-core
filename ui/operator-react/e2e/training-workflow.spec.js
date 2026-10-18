@@ -1604,7 +1604,8 @@ test("native recovery explains unavailable state and starts fresh optimization f
   const {state,panel,checkpoint,model,unavailable}=await nativeRecoveryFixture(page);
   const source=panel.getByLabel("Start this attempt from",{exact:true});
   await expect(source.locator(`option[value="full_state:${unavailable}"]`)).toBeDisabled();
-  await panel.getByText("Why some saved outputs are unavailable",{exact:true}).click();
+  await panel.getByText("Why some saved outputs are unavailable",{exact:true}).focus();
+  await page.keyboard.press("Enter");
   await expect(panel.getByText(/Step 50 · Attempt 2: This saved state uses a different pinned runtime/)).toBeVisible();
   await source.selectOption(`full_state:${checkpoint}`);
   await source.selectOption(`weights_only:${model}`);
