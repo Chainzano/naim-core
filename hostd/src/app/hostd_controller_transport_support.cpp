@@ -323,7 +323,7 @@ HttpResponse SendControllerHttpRequest(
   const char* data = request_text.c_str();
   std::size_t remaining = request_text.size();
   while (remaining > 0) {
-    const ssize_t written = send(fd, data, remaining, 0);
+    const ssize_t written = naim::platform::SendSocket(fd, data, remaining, 0);
     if (written <= 0) {
       const std::string error = SocketErrorMessage();
       CloseSocketHandle(fd);
@@ -337,7 +337,7 @@ HttpResponse SendControllerHttpRequest(
   std::array<char, 8192> buffer{};
   const std::size_t max_response_bytes = ControllerHttpMaxResponseBytes();
   while (true) {
-    const ssize_t read_count = recv(fd, buffer.data(), buffer.size(), 0);
+    const ssize_t read_count = naim::platform::ReceiveSocket(fd, buffer.data(), buffer.size(), 0);
     if (read_count < 0) {
       const std::string error = SocketErrorMessage();
       CloseSocketHandle(fd);

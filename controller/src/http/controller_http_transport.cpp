@@ -391,7 +391,7 @@ HttpResponse SendControllerHttpRequest(
   const char* data = request_text.c_str();
   std::size_t remaining = request_text.size();
   while (remaining > 0) {
-    const ssize_t written = send(fd, data, remaining, SocketSendFlags());
+    const ssize_t written = naim::platform::SendSocket(fd, data, remaining, SocketSendFlags());
     if (written <= 0) {
       const std::string error = ControllerNetworkManager::SocketErrorMessage();
       ControllerNetworkManager::CloseSocket(fd);
@@ -404,7 +404,7 @@ HttpResponse SendControllerHttpRequest(
   std::string response_text;
   std::array<char, 8192> buffer{};
   while (true) {
-    const ssize_t read_count = recv(fd, buffer.data(), buffer.size(), 0);
+    const ssize_t read_count = naim::platform::ReceiveSocket(fd, buffer.data(), buffer.size(), 0);
     if (read_count < 0) {
       const std::string error = ControllerNetworkManager::SocketErrorMessage();
       ControllerNetworkManager::CloseSocket(fd);
@@ -462,7 +462,7 @@ OpenInteractionStreamRequest(
     std::array<char, 8192> buffer{};
     std::size_t header_end = std::string::npos;
     while (header_end == std::string::npos) {
-      const ssize_t read_count = recv(*fd, buffer.data(), buffer.size(), 0);
+      const ssize_t read_count = naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
       if (read_count <= 0) {
         break;
       }
@@ -483,7 +483,7 @@ OpenInteractionStreamRequest(
     if (upstream.status_code != 200 ||
         upstream.content_type.find("text/event-stream") == std::string::npos) {
       while (true) {
-        const ssize_t read_count = recv(*fd, buffer.data(), buffer.size(), 0);
+        const ssize_t read_count = naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
         if (read_count <= 0) {
           break;
         }
@@ -501,7 +501,7 @@ OpenInteractionStreamRequest(
         std::move(upstream.body),
         [fd]() -> std::string {
           std::array<char, 8192> buffer{};
-          const ssize_t read_count = recv(*fd, buffer.data(), buffer.size(), 0);
+          const ssize_t read_count = naim::platform::ReceiveSocket(*fd, buffer.data(), buffer.size(), 0);
           if (read_count <= 0) {
             return {};
           }

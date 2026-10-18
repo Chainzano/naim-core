@@ -144,7 +144,7 @@ ReadBoundedHttpRequest(const naim::platform::SocketHandle client_fd,
       return result;
     }
 
-    const ssize_t read_count = recv(client_fd, buffer, sizeof(buffer), 0);
+    const ssize_t read_count = naim::platform::ReceiveSocket(client_fd, buffer, sizeof(buffer), 0);
     if (read_count <= 0) {
       result.status = request_data.empty() ? BoundedHttpReadStatus::empty
                                            : BoundedHttpReadStatus::incomplete;

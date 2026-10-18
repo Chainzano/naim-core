@@ -224,7 +224,7 @@ void SendPeerRequestBytes(naim::platform::SocketHandle fd, const std::string& re
   const char* data = request_text.data();
   std::size_t remaining = request_text.size();
   while (remaining > 0) {
-    const ssize_t written = send(fd, data, remaining, 0);
+    const ssize_t written = naim::platform::SendSocket(fd, data, remaining, 0);
     if (written <= 0) {
       throw std::runtime_error(
           "failed to write peer request: " + naim::platform::LastSocketErrorMessage());
@@ -274,7 +274,7 @@ PeerChunkStreamResult StreamPeerChunkToOutput(
     std::string response_prefix;
     std::size_t headers_end = std::string::npos;
     while (headers_end == std::string::npos) {
-      const ssize_t read_count = recv(fd, buffer.data(), buffer.size(), 0);
+      const ssize_t read_count = naim::platform::ReceiveSocket(fd, buffer.data(), buffer.size(), 0);
       if (read_count < 0) {
         throw std::runtime_error(
             "failed to read peer response: " + naim::platform::LastSocketErrorMessage());
@@ -329,7 +329,7 @@ PeerChunkStreamResult StreamPeerChunkToOutput(
       consume_body(initial_body.data(), allowed);
     }
     while (!content_length || bytes_written < *content_length) {
-      const ssize_t read_count = recv(fd, buffer.data(), buffer.size(), 0);
+      const ssize_t read_count = naim::platform::ReceiveSocket(fd, buffer.data(), buffer.size(), 0);
       if (read_count < 0) {
         throw std::runtime_error(
             "failed to read peer response: " + naim::platform::LastSocketErrorMessage());
@@ -425,7 +425,7 @@ PeerHttpResponse SendPeerHttpRawRequest(
   const char* data = request_text.data();
   std::size_t remaining = request_text.size();
   while (remaining > 0) {
-    const ssize_t written = send(fd, data, remaining, 0);
+    const ssize_t written = naim::platform::SendSocket(fd, data, remaining, 0);
     if (written <= 0) {
       const std::string error = naim::platform::LastSocketErrorMessage();
       naim::platform::CloseSocket(fd);
@@ -438,7 +438,7 @@ PeerHttpResponse SendPeerHttpRawRequest(
   std::vector<char> buffer(1024 * 1024);
   bool reserved_body = false;
   while (true) {
-    const ssize_t read_count = recv(fd, buffer.data(), buffer.size(), 0);
+    const ssize_t read_count = naim::platform::ReceiveSocket(fd, buffer.data(), buffer.size(), 0);
     if (read_count < 0) {
       const std::string error = naim::platform::LastSocketErrorMessage();
       naim::platform::CloseSocket(fd);
@@ -1766,7 +1766,9 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
         endpoint,
         "/peer/v1/files/upload-start",
         nlohmann::json{{"ticket_id", ticket_id}},
-        "peer upload start request");
+        // An existing immutable file is fully hashed before reuse, just as it
+        // is at upload completion. Use the same bounded verification timeout.
+        "peer upload start request", PeerFinalizeTimeoutSeconds());
     const auto start_json = nlohmann::json::parse(start.body, nullptr, false);
     if (!start_json.is_discarded() &&
         start_json.value("status", std::string{}) == "already_exists") {
