@@ -43,6 +43,37 @@ def saved_dataset(plan, dataset_format="naim-records-v1"):
     return plan
 
 
+def saved_model(plan):
+    """Use a checked model version instead of downloading another base model."""
+    plan = copy.deepcopy(plan)
+    plan["id"] += "_saved_model"
+    plan["label"] += " · saved model"
+    plan["description"] = "Select a saved model version by name, prepare its checked files on the compute node, train, complete final checks and save the result."
+    fields = plan["parameters"]["properties"]
+    removed = {"model_source", "model_revision", "model_include_patterns", "model_credential_profile"}
+    for name in removed: fields.pop(name, None)
+    fields["model_artifact"] = field("Saved model", "Select a compatible checked model version. NAIM transfers its exact weights before computation.",
+        **{"x-naim-resource": {"collection": "artifacts", "match": {"kind": "model"}}})
+    plan["parameters"]["required"] = [name for name in plan["parameters"]["required"] if name not in removed] + ["model_artifact"]
+    graph = plan["graph"]
+    graph["nodes"] = [node for node in graph["nodes"] if node["id"] != "model-source"]
+    graph["nodes"].append({"id": "saved-model", "type": "artifact", "position": {"x": 0, "y": 0}, "settings": {"artifact_id": {"$input": "model_artifact"}}})
+    graph["edges"] = [edge for edge in graph["edges"] if edge["source"] != "model-source" and edge["target"] != "model-source"]
+    graph["edges"].append({"source": "saved-model", "sourceHandle": "output", "target": "model-ready", "targetHandle": "artifact"})
+    if not any(node.get("settings", {}).get("node_name") == {"$input": "storage"} for node in graph["nodes"]):
+        fields.pop("storage", None)
+        plan["parameters"]["required"] = [name for name in plan["parameters"]["required"] if name != "storage"]
+    plan["parameters"]["x-naim-order"] = ["model_artifact", *[name for name in plan["parameters"].get("x-naim-order", []) if name in fields or name == "*"]]
+    return plan
+
+
+def with_saved_model_plans(manifest):
+    plans = manifest.get("plans", [])
+    manifest["plans"] = [variant for plan in plans for variant in
+                         ([plan, saved_model(plan)] if "model_source" in plan["parameters"]["properties"] else [plan])]
+    return manifest
+
+
 def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_models=None):
     training = copy.deepcopy(manifest["operations"][0]["parameters"])
     training["x-naim-primary"] = [key for key in ["method", "task", "feature_columns", "label_column", "learning_rate", "batch_size", "gradient_accumulation_steps", "max_steps", "profile_only"] if key in training["properties"]]

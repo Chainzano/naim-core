@@ -8,6 +8,7 @@ from executor_runtime import validate_manifest
 from executors.framework_manifests import diffusion, forecasting, huggingface, reinforcement, tabular, video
 from executors.speech import native_job
 from executors.speech_manifest import build as speech
+from executors.framework_plans import with_saved_model_plans
 
 
 class FrameworkPlanTests(unittest.TestCase):
@@ -40,6 +41,7 @@ class FrameworkPlanTests(unittest.TestCase):
         image = "example.invalid/runtime@sha256:" + "a" * 64
         manifests = [*huggingface(image), tabular(image), reinforcement(image), forecasting(image), diffusion(image), video(image), speech(image, catalogue)]
         for manifest in manifests:
+            with_saved_model_plans(manifest)
             validate_manifest(manifest)
             for plan in manifest["plans"]:
                 with self.subTest(executor=manifest["id"], plan=plan["id"]):
@@ -49,6 +51,11 @@ class FrameworkPlanTests(unittest.TestCase):
                     self.assertEqual(len(ordered), len(set(ordered)))
                     self.assertTrue(set(ordered).issubset(fields))
                     nodes = {node["id"]: node for node in graph["nodes"]}
+                    if "model_artifact" in fields:
+                        self.assertNotIn("model_source", fields)
+                        self.assertNotIn("model-source", nodes)
+                        self.assertEqual(nodes["saved-model"]["settings"]["artifact_id"], {"$input": "model_artifact"})
+                        self.assertTrue(any(edge["source"] == "saved-model" and edge["target"] == "model-ready" for edge in graph["edges"]))
                     self.assertEqual(nodes["save"]["type"], "register_model")
                     self.assertTrue(any(edge["source"] == "acceptance" and edge["target"] == "save" for edge in graph["edges"]))
                     for edge in graph["edges"]:
