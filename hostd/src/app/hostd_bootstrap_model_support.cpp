@@ -1766,7 +1766,9 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
         endpoint,
         "/peer/v1/files/upload-start",
         nlohmann::json{{"ticket_id", ticket_id}},
-        "peer upload start request");
+        // An existing immutable file is fully hashed before reuse, just as it
+        // is at upload completion. Use the same bounded verification timeout.
+        "peer upload start request", PeerFinalizeTimeoutSeconds());
     const auto start_json = nlohmann::json::parse(start.body, nullptr, false);
     if (!start_json.is_discarded() &&
         start_json.value("status", std::string{}) == "already_exists") {
