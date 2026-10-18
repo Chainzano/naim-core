@@ -430,12 +430,13 @@ Json SavedCheckpointSteps(const std::string &output_root, const Json &report) {
 Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
              const Json &input, const std::string &id) {
   const auto type = block.at("type").get<std::string>();
-  auto s = Settings(block, run.value("executors", Json::array()));
+  const auto stage_executors = TrainingStageExecutors(run, block.at("id"));
+  auto s = Settings(block, stage_executors);
   const auto node = s.value("node_name", std::string{});
   const auto root = NodeRoot(store, node);
   Json config = block.value("advanced", Json::object());
   config.update(s);
-  const auto definition = Definition(type, run.value("executors", Json::array()));
+  const auto definition = Definition(type, stage_executors);
   if (input.contains("parameters") && std::any_of(definition.at("inputs").begin(), definition.at("inputs").end(), [](const Json &port) { return port.at("key") == "parameters" && port.at("type") == "parameters"; })) {
     const auto values = input.at("parameters").at("parameters");
     for (auto value = values.begin(); value != values.end(); ++value) {
@@ -470,14 +471,13 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
       {"id", id},
       {"node_name", node},
       {"output_name",
-       block.value("label",
-                   Definition(type, run.value("executors", Json::array()))
-                       .at("label")
-                       .get<std::string>())},
+       block.value(
+           "label",
+           Definition(type, stage_executors).at("label").get<std::string>())},
       {"output_root", root + "/" + run.at("id").get<std::string>() + "/" + id},
       {"training_config", config}};
   if (type.starts_with("runtime.")) {
-    const auto binding = TrainingExecutorOperation(run.at("executors"), type);
+    const auto binding = TrainingExecutorOperation(stage_executors, type);
     const auto &executor = binding.at("executor");
     const auto &operation = binding.at("operation");
     auto parameters = s.at("parameters");
@@ -1050,7 +1050,12 @@ Json TrainingWorkflowBudget(ControllerStore &store, const Json &run) {
   return budget;
 }
 
-Json ValidateTrainingWorkflow(const Json &graph, const Json &executors) {
+Json ValidateTrainingWorkflow(const Json &graph, const Json &executors,
+                              const Json &stages) {
+  const Json context = {{"executors", executors}, {"stages", stages}};
+  const auto scope = [&](const std::string &id) {
+    return TrainingStageExecutors(context, id);
+  };
   Json errors = Json::array();
   auto error = [&](const std::string &block, const std::string &message) {
     errors.push_back({{"block_id", block}, {"message", message}});
@@ -1074,14 +1079,19 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors) {
         error(id, "Block IDs must be distinct and valid.");
         continue;
       }
-      auto def = Definition(b.at("type"), executors);
+      auto def = Definition(b.at("type"), scope(id));
       if (b.value("version", 1) != 1)
         error(id, "Block version is unsupported.");
       nodes[id] = b;
       degree[id] = 0;
-      auto settings = Settings(b, executors);
+      auto settings = Settings(b, scope(id));
+      for (const auto &stage : stages)
+        if (stage.at("key") == id &&
+            stage.value("recovery_input", Json::object())
+                    .value("mode", std::string{}) == "full_state")
+          settings["parameters"] = stage.at("recovery_input").at("parameters");
       if (b.at("type").get<std::string>().starts_with("runtime.")) {
-        const auto binding = TrainingExecutorOperation(executors, b.at("type"));
+        const auto binding = TrainingExecutorOperation(scope(id), b.at("type"));
         TrainingExecutorParameters(binding.at("operation"), settings.at("parameters"));
       }
       if (b.at("type") == "model" &&
@@ -1191,12 +1201,14 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors) {
       }
       bool valid = false;
       bool multiple = false;
-      const auto target_definition = Definition(nodes[to].at("type"), executors);
+      const auto target_definition =
+          Definition(nodes[to].at("type"), scope(to));
       for (const auto &p : target_definition.at("inputs"))
         if (p.at("key") == port) {
           multiple = p.value("multiple", false);
           const auto accepted = p.value("accepts", Json::array({p.at("type")}));
-          const auto source_definition = Definition(nodes[from].at("type"), executors);
+          const auto source_definition =
+              Definition(nodes[from].at("type"), scope(from));
           Json output = source_definition.at("output");
           Json descriptor = Json::object();
           if (source_definition.contains("outputs")) {
@@ -1245,7 +1257,7 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors) {
       error("", e2.what());
     }
   for (const auto &[id, b] : nodes) {
-    const auto def = Definition(b.at("type"), executors);
+    const auto def = Definition(b.at("type"), scope(id));
     for (const auto &p : def.at("inputs"))
       if (p.at("required").get<bool>() &&
           !bindings.contains(id + ":" + p.at("key").get<std::string>()))
@@ -1727,12 +1739,27 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
     if ((action == "snapshot" || action == "results") &&
         request.method == "GET") {
       Json reports = Json::array();
+      const auto registered_executors = TrainingExecutors(store);
       for (auto &stage : run["stages"]) {
         if (stage.contains("job_id")) {
           auto response = GetJob(db_path, stage.at("job_id"));
           auto job = Json::parse(response.body).value("job", Json::object());
           stage["job"] = job;
           stage["recovery_options"] = TrainingRecoveryOptions(store, stage, job);
+          stage["executor_versions"] = TrainingExecutorRecoveryVersions(
+              registered_executors,
+              job.value("training_config", Json::object()));
+          if (stage.contains("executor_manifest")) {
+            const auto block = std::find_if(
+                raw.at("graph").at("nodes").begin(),
+                raw.at("graph").at("nodes").end(), [&](const Json &node) {
+                  return node.at("id") == stage.at("key");
+                });
+            if (block != raw.at("graph").at("nodes").end())
+              stage["execution_definition"] =
+                  Definition(block->at("type"),
+                             TrainingStageExecutors(raw, stage.at("key")));
+          }
           if (job.contains("result"))
             stage["report"] = job.at("result");
         }
@@ -1751,6 +1778,12 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       auto requested = recovery.value("action", std::string{});
       const auto changes = recovery.value("settings", Json::object());
       const auto recovery_input = recovery.value("recovery_input", Json(nullptr));
+      if (recovery.contains("executor_update") &&
+          !recovery.at("executor_update").is_string())
+        throw std::invalid_argument("Select an available executor version.");
+      if (recovery.contains("executor_update") && requested != "new_attempt")
+        throw std::invalid_argument(
+            "Select an executor update for a new attempt only.");
       if (!recovery_input.is_null() && requested != "new_attempt")
         throw std::invalid_argument("Select a recovery source for a new attempt.");
       if (!changes.is_object())
@@ -1787,6 +1820,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       }
       if (it->value("manual_status", std::string{}) == "completed")
         throw Conflict("Completed work cannot be restarted by recovery. Create a new draft.");
+      if (recovery.contains("executor_update") && it->at("job_ids").empty())
+        throw std::invalid_argument(
+            "This action has no recorded executor attempt to update.");
       if (!it->at("job_ids").empty()) {
         const auto job_id = it->at("job_ids").back().get<std::string>();
         const auto detail = Json::parse(GetJob(db_path, job_id).body).at("job");
@@ -1829,19 +1865,65 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           throw Conflict("Reconcile the original execution before starting "
                          "another attempt.");
         auto report = detail.value("result", Json::object());
+        if (recovery.contains("executor_update")) {
+          if (recovery_input.is_object() &&
+              recovery_input.value("mode", std::string{}) == "full_state")
+            throw std::invalid_argument(
+                "Complete training state requires its original executor. Start "
+                "from graph inputs or model weights to change versions.");
+          const auto original = detail.at("training_config");
+          if (!original.contains("executor_manifest"))
+            throw std::invalid_argument(
+                "Select a registered executor action to change its version.");
+          const auto selected = ResolveTrainingExecutorUpdate(
+              store, original,
+              recovery.at("executor_update").get<std::string>());
+          (*it)["executor_manifest"] = selected;
+          const auto actor =
+              AuthSupportService().AuthenticateControllerUserSession(store,
+                                                                     request);
+          raw["executor_revisions"].push_back(
+              {{"block_id", key},
+               {"attempt", it->value("attempt", 0) + 1},
+               {"actor_user_id", actor ? actor->first.id : 0},
+               {"before", original.at("executor_manifest")},
+               {"after", selected},
+               {"updated_at", ControllerTimeSupport::UtcNowSqlTimestamp()}});
+        }
         if (requested == "new_attempt") {
           const auto previous = it->value("recovery_input", Json(nullptr));
           if (!recovery_input.is_null()) {
             if (!recovery_input.is_object())
               throw std::invalid_argument("Select a saved recovery mode and version.");
             auto config = detail.at("training_config");
+            if (it->contains("executor_manifest"))
+              config["executor_manifest"] = it->at("executor_manifest");
             const auto mode = recovery_input.at("mode").get<std::string>();
             if (mode == "full_state") {
               const auto source = TrainingRecoverySourceConfiguration(store, *it,
                   recovery_input.at("version"));
-              if (source.at("executor_manifest").at("image") != config.at("executor_manifest").at("image") ||
-                  source.at("executor_operation") != config.at("executor_operation"))
-                throw std::invalid_argument("Complete state requires the original pinned runtime and operation.");
+              if (source.at("executor_manifest").at("id") !=
+                      config.at("executor_manifest").at("id") ||
+                  source.at("executor_operation") !=
+                      config.at("executor_operation"))
+                throw std::invalid_argument("Complete state requires its "
+                                            "recorded executor and operation.");
+              if (source.at("executor_manifest") !=
+                  config.at("executor_manifest")) {
+                const auto actor =
+                    AuthSupportService().AuthenticateControllerUserSession(
+                        store, request);
+                raw["executor_revisions"].push_back(
+                    {{"block_id", key},
+                     {"attempt", it->value("attempt", 0) + 1},
+                     {"actor_user_id", actor ? actor->first.id : 0},
+                     {"source", "complete_state"},
+                     {"before", config.at("executor_manifest")},
+                     {"after", source.at("executor_manifest")},
+                     {"updated_at",
+                      ControllerTimeSupport::UtcNowSqlTimestamp()}});
+              }
+              (*it)["executor_manifest"] = source.at("executor_manifest");
               config = source;
             }
             if (changes.contains("parameters")) config["executor_parameters"] = changes.at("parameters");
@@ -1917,9 +1999,10 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                                   [&](const Json &v) { return v.at("id") == key; });
         if (block == graph["nodes"].end())
           throw std::invalid_argument("The recovery action is missing from the plan.");
-        const auto before = Settings(*block, raw.value("executors", Json::array()));
+        const auto before = Settings(*block, TrainingStageExecutors(raw, key));
         std::set<std::string> supported;
-        const auto definition = Definition(block->at("type"), raw.value("executors", Json::array()));
+        const auto definition =
+            Definition(block->at("type"), TrainingStageExecutors(raw, key));
         for (const auto &field : definition.at("fields"))
           supported.insert(field.at("key").get<std::string>());
         for (auto setting = changes.begin(); setting != changes.end(); ++setting)
@@ -1927,7 +2010,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
             throw std::invalid_argument("Choose settings from this action's parameter fields.");
         (*block)["settings"] = block->value("settings", Json::object());
         (*block)["settings"].update(changes);
-        const auto validation = ValidateTrainingWorkflow(graph, raw.value("executors", Json::array()));
+        const auto validation = ValidateTrainingWorkflow(
+            graph, raw.value("executors", Json::array()), raw.at("stages"));
         if (!validation.at("ok").get<bool>())
           return BuildJson(422, {{"message", validation.at("errors").front().at("message")},
                                  {"validation", validation}});
@@ -1939,13 +2023,32 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                            + run.at("budget").value("reserved_hours", 0.0);
         if (!std::isfinite(next_budget) || next_budget < old_budget || next_budget < spent)
           throw std::invalid_argument("Use a run budget at least as large as its current limit and recorded GPU time.");
-        raw["recovery_revisions"].push_back({
-            {"block_id", key}, {"attempt", it->value("attempt", 0)},
-            {"settings_before", before}, {"settings_after", Settings(*block, raw.value("executors", Json::array()))},
-            {"budget_before", old_budget}, {"budget_after", next_budget},
-            {"updated_at", ControllerTimeSupport::UtcNowSqlTimestamp()}});
+        raw["recovery_revisions"].push_back(
+            {{"block_id", key},
+             {"attempt", it->value("attempt", 0)},
+             {"settings_before", before},
+             {"settings_after",
+              Settings(*block, TrainingStageExecutors(raw, key))},
+             {"budget_before", old_budget},
+             {"budget_after", next_budget},
+             {"updated_at", ControllerTimeSupport::UtcNowSqlTimestamp()}});
         raw["graph"] = std::move(graph);
         raw["budget"]["limit_hours"] = next_budget;
+      }
+      if (requested == "new_attempt" && it->contains("executor_manifest")) {
+        const auto block = std::find_if(
+            raw.at("graph").at("nodes").begin(),
+            raw.at("graph").at("nodes").end(),
+            [&](const Json &node) { return node.at("id") == key; });
+        if (block == raw.at("graph").at("nodes").end())
+          throw std::invalid_argument(
+              "The recovery action is missing from the plan.");
+        const auto executors = TrainingStageExecutors(raw, key);
+        const auto binding =
+            TrainingExecutorOperation(executors, block->at("type"));
+        (void)TrainingExecutorParameters(
+            binding.at("operation"),
+            Settings(*block, executors).at("parameters"));
       }
       if (requested == "new_attempt") {
         (*it)["recovery_pending"] = true;
@@ -2235,7 +2338,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
       }
       try {
         auto input = Inputs(store, raw, block);
-        auto settings = Settings(block, raw.value("executors", Json::array()));
+        auto settings =
+            Settings(block, TrainingStageExecutors(raw, block.at("id")));
         Json result;
         if (type == "model") {
           const auto path = settings.value("model_path", std::string{});
@@ -2595,12 +2699,12 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             r.path = "/api/v1/training/jobs";
             r.body = job.dump();
             const auto response = CreateJob(db_path, artifacts_root, r);
-            if (response.status_code != 202)
+            if (response.status_code != 202) {
+              const auto failure = Json::parse(response.body);
               throw std::runtime_error(
-                  Json::parse(response.body)
-                      .value(
-                          "message",
-                          std::string("Unable to dispatch training block.")));
+                  failure.value("error", Json::object()).value("message",
+                      failure.value("message", std::string("Unable to dispatch training block."))));
+            }
           } else {
             const auto existing = *store.LoadModelTrainingJob(jid);
             HostAssignment a;

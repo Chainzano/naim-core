@@ -11,5 +11,6 @@ nlohmann::json TrainingWorkflowEstimate(const nlohmann::json &graph,
                                         double budget_hours);
 nlohmann::json ValidateTrainingWorkflow(
     const nlohmann::json &graph,
-    const nlohmann::json &executors = nlohmann::json::array());
+    const nlohmann::json &executors = nlohmann::json::array(),
+    const nlohmann::json &stages = nlohmann::json::array());
 } // namespace naim::controller

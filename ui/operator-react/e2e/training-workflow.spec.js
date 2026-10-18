@@ -134,6 +134,23 @@ test("operator can connect several artifacts to one declared input and remove on
   expect(state.errors).toEqual([]);
 });
 
+test("graph dimensions settle through repeated layout changes", async ({page},testInfo) => {
+  const state=await fixture(page);
+  const graph={nodes:["model","train","publish"].map((type,index)=>({id:type,type,position:{x:index*360,y:0},settings:{},label:`${type} · Long measured action label with several lines of text`})),edges:[]};
+  state.runs.push({id:"measured-run",kind:"run",output_name:"Graph resize · interface fixture",graph,status:"running",budget:{limit_hours:1},stages:graph.nodes.map(node=>({key:node.id,label:node.label,status:"pending"}))});
+  await page.goto("/?page=models&tab=training&run=measured-run");
+  await page.getByRole("button",{name:"Graph",exact:true}).click();
+  await expect(page.locator(".react-flow__node")).toHaveCount(3);
+  for (const width of [810,768,1024,810,768,834,1024,810]) {
+    await page.setViewportSize({width,height:1080});
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  }
+  await expect.poll(()=>page.locator(".react-flow__node").evaluateAll(nodes=>nodes.every(node=>node.getBoundingClientRect().width>0 && node.getBoundingClientRect().height>0))).toBe(true);
+  await page.locator(".wf-canvas").scrollIntoViewIfNeeded();
+  await screenshot(page,testInfo,"workflow-measurement-stability",{fullPage:false});
+  expect(state.errors).toEqual([]);
+});
+
 test("run blocks move independently of frozen settings and survive progress updates and reload", async ({ page, browserName }, testInfo) => {
   const state = await fixture(page);
   const graph = { nodes: ["model", "dataset"].map((type, index) => ({ id: type, type, position: { x: index * 360, y: 0 }, settings: {} })), edges: [] };
@@ -457,13 +474,13 @@ test("recipient settings are visible in Settings and can queue a test", async ({
 });
 
 
-test("interrupted publication keeps retained transfer recovery after a partial response", async ({page}, testInfo) => {
+for (const executionStatus of ["failed", "running"]) test(`interrupted publication keeps retained transfer recovery after a partial response (${executionStatus})`, async ({page}, testInfo) => {
   const source={type:"runtime.files.adopt",label:"Import recorded files",description:"Use checked source files.",inputs:[],outputs:[{key:"data",type:"dataset",label:"Source data"}],fields:[]};
   const state = await fixture(page,"training_operator",[source]);
   const node={id:"source",type:"runtime.files.adopt",label:"Retained source files",position:{x:0,y:0},settings:{node_name:"buildhost",parameters:{}}};
   const report={compute_status:"completed",storage_publication:{node_name:"store01",status:"publishing"}};
-  const stage={key:node.id,label:node.label,status:"failed",job_id:"retained-source",job:{id:"retained-source",status:"failed",phase:"publishing",result:report},result:report,error_message:"Assignment lease expired during file publication."};
-  const run={id:"interrupted-publication",kind:"run",output_name:"Retained file transfer · interface fixture",graph:{nodes:[node],edges:[]},status:"failed",completed_stages:0,total_stages:1,budget:{limit_hours:0},stages:[stage]};
+  const stage={key:node.id,label:node.label,status:executionStatus,job_id:"retained-source",job:{id:"retained-source",status:"failed",phase:"publishing",result:report},result:report,error_message:"Assignment lease expired during file publication."};
+  const run={id:"interrupted-publication",kind:"run",output_name:"Retained file transfer · interface fixture",graph:{nodes:[node],edges:[]},status:executionStatus,completed_stages:0,total_stages:1,budget:{limit_hours:0},stages:[stage]};
   state.runs.push(run);
   state.executionJobs.push(stage.job);
   await page.route("**/training/runs/interrupted-publication/blocks/source/recover",async route=>{
@@ -475,7 +492,7 @@ test("interrupted publication keeps retained transfer recovery after a partial r
   const retry=panel.getByRole("button",{name:"Retry file transfer",exact:true});
   await expect(retry).toBeVisible();
   await panel.locator(".wf-recovery").scrollIntoViewIfNeeded();
-  await screenshot(page,testInfo,"interrupted-publication-recovery",{fullPage:false});
+  await screenshot(page,testInfo,`interrupted-publication-recovery-${executionStatus}`,{fullPage:false});
   await retry.click();
   await expect.poll(()=>state.recoveries.length).toBe(1);
   await expect(retry).toBeVisible();
@@ -1314,7 +1331,7 @@ test("shared budgets can be created, attached and raised without changing the ru
   await screenshot(page, testInfo, "shared-budget-increased");
 });
 
-async function nativeRecoveryFixture(page) {
+async function nativeRecoveryFixture(page, configure = () => {}) {
   const block={type:"runtime.example.train",label:"Train a model",category:"train",description:"Train with checked inputs and native state.",
     inputs:[{key:"model",type:"model"},{key:"checkpoint",type:"checkpoint",required:false}],
     outputs:[{key:"model",type:"model"},{key:"checkpoint",type:"checkpoint",required:false}],fields:[
@@ -1345,12 +1362,94 @@ async function nativeRecoveryFixture(page) {
       recovery_options:[{mode:"full_state",version:checkpoint,step:25,attempt:1,gpu_count:1,parameters:{learning_rate:.00002,max_steps:100},compatible:true},
         {mode:"weights_only",version:model,attempt:1,compatible:true},
         {mode:"full_state",version:unavailable,step:50,attempt:2,compatible:false,reason:"This saved state uses a different pinned runtime or operation."}]}]});
+  configure({state,block});
   await page.goto("/?page=models&tab=training&run=native-recovery");
   const panel=page.getByRole("complementary",{name:"Selected action",exact:true});
   await expect(panel.getByLabel("Start this attempt from",{exact:true})).toBeVisible();
   await expect(page.locator('[aria-label="Training workflow"]:visible').getByLabel("Output storage",{exact:true})).toHaveValue("store01");
-  return {state,panel,checkpoint,model,unavailable,graph};
+  return {state,panel,checkpoint,model,unavailable,graph,block};
 }
+
+async function executorUpdateFixture(page, configure = () => {}) {
+  return nativeRecoveryFixture(page, ({state,block}) => {
+    const original=structuredClone(block),updated=structuredClone(block);
+    updated.fields.find(field=>field.key==="parameters").schema.properties.revision_note={type:"string",title:"Revision note",default:"updated",description:"A parameter supplied by the registered update."};
+    state.runs[0].stages[0].executor_versions=[{sha256:"1".repeat(64),version:"6",image:"example.invalid/runtime@sha256:"+"a".repeat(64),original:true,compatible:true,definition:original},
+      {sha256:"2".repeat(64),version:"7",image:"example.invalid/runtime@sha256:"+"b".repeat(64),original:false,compatible:true,definition:updated}];
+    configure({state,block});
+  });
+}
+
+test("executor recovery selects a registered update for one new attempt",async({page},testInfo)=>{
+  const {state,panel,graph}=await executorUpdateFixture(page);
+  const before=structuredClone(graph);
+  await panel.getByLabel("Executor for this attempt",{exact:true}).selectOption("2".repeat(64));
+  const note=panel.getByRole("textbox",{name:"Revision note",exact:true});
+  await expect(note).toHaveValue("updated");
+  await note.fill("Checked update");
+  await panel.getByRole("button",{name:"Explain Attempt executor",exact:true}).click();
+  await expect(page.getByRole("dialog",{name:"Attempt executor explanation"})).toContainText("Earlier attempts and other actions");
+  await page.keyboard.press("Escape");
+  await panel.getByLabel("Executor for this attempt",{exact:true}).scrollIntoViewIfNeeded();
+  await screenshot(page,testInfo,"executor-recovery-registered-update",{fullPage:false});
+  await panel.getByRole("button",{name:"Start a new attempt",exact:true}).click();
+  await expect.poll(()=>state.recoveries.length).toBe(1);
+  expect(state.recoveries[0]).toMatchObject({action:"new_attempt",executor_update:"2".repeat(64),use_current_runtime:false,settings:{parameters:{revision_note:"Checked update"}}});
+  expect(graph).toEqual(before);
+  expect(state.errors).toEqual([]);
+});
+
+test("executor recovery requires a new choice after the registered version changes",async({page},testInfo)=>{
+  const {state,panel}=await executorUpdateFixture(page);
+  const version=panel.getByLabel("Executor for this attempt",{exact:true});
+  await version.selectOption("2".repeat(64));
+  const update=state.runs[0].stages[0].executor_versions[1];
+  update.sha256="3".repeat(64);update.version="8";
+  await expect(panel.getByRole("alert").filter({hasText:"The registered executor changed"})).toBeVisible({timeout:10000});
+  const start=panel.getByRole("button",{name:"Start a new attempt",exact:true});
+  await expect(start).toBeDisabled();
+  await version.scrollIntoViewIfNeeded();
+  await screenshot(page,testInfo,"executor-recovery-version-changed",{fullPage:false});
+  await version.selectOption("1".repeat(64));
+  await expect(start).toBeEnabled();
+  expect(state.recoveries).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test("executor recovery keeps complete state on the recorded executor",async({page},testInfo)=>{
+  const {state,panel,checkpoint}=await executorUpdateFixture(page);
+  const version=panel.getByLabel("Executor for this attempt",{exact:true});
+  await version.selectOption("2".repeat(64));
+  await panel.getByLabel("Start this attempt from",{exact:true}).selectOption(`full_state:${checkpoint}`);
+  await expect(version).toHaveValue("1".repeat(64));
+  await expect(version).toBeDisabled();
+  await expect(panel.getByRole("textbox",{name:"Revision note",exact:true})).toHaveCount(0);
+  await version.scrollIntoViewIfNeeded();
+  await screenshot(page,testInfo,"executor-recovery-complete-state-pinned",{fullPage:false});
+  await panel.getByRole("button",{name:"Continue training",exact:true}).click();
+  await expect.poll(()=>state.recoveries.length).toBe(1);
+  expect(state.recoveries[0].executor_update).toBeUndefined();
+  expect(state.recoveries[0].recovery_input).toEqual({mode:"full_state",version:checkpoint});
+  expect(state.errors).toEqual([]);
+});
+
+test("executor recovery shows the original image of older complete state",async({page},testInfo)=>{
+  const {state,panel,checkpoint}=await executorUpdateFixture(page,({state})=>{
+    const stage=state.runs[0].stages[0];
+    stage.recovery_options[0].executor={...stage.executor_versions[0],sha256:"9".repeat(64),version:"5",image:"example.invalid/runtime@sha256:"+"c".repeat(64)};
+  });
+  await panel.getByLabel("Start this attempt from",{exact:true}).selectOption(`full_state:${checkpoint}`);
+  const version=panel.getByLabel("Executor for this attempt",{exact:true});
+  await expect(version).toHaveValue("9".repeat(64));
+  await expect(version).toBeDisabled();
+  await expect(version.locator('option:checked')).toHaveText("Recorded executor · 5");
+  await version.scrollIntoViewIfNeeded();
+  await screenshot(page,testInfo,"executor-recovery-older-state-image",{fullPage:false});
+  await panel.getByRole("button",{name:"Continue training",exact:true}).click();
+  await expect.poll(()=>state.recoveries.length).toBe(1);
+  expect(state.recoveries[0].executor_update).toBeUndefined();
+  expect(state.errors).toEqual([]);
+});
 
 test("native recovery keeps complete state separate from model weights",async({page},testInfo)=>{
   const {state,panel,checkpoint,graph}=await nativeRecoveryFixture(page);

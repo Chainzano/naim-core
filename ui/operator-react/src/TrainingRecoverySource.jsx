@@ -44,3 +44,25 @@ export function TrainingAttemptSource({ selection, pending = false, ports = [] }
     <details><summary>Verified source versions</summary><p className="wf-path">{selection.version}</p>{inputs.length > 0 && <ul>{inputs.map(input => <li key={input.key}>{input.label}<p className="wf-path">{input.version}</p></li>)}</ul>}</details>
   </section>;
 }
+
+
+export function TrainingExecutorVersion({id,options=[],selected="",disabled,onChange,Help}) {
+  if (!options.length) return null;
+  const original=options.find(option=>option.original);
+  const active=selected ? options.find(option=>option.sha256===selected) : original;
+  return <section className="wf-recovery-source" aria-label="Attempt executor">
+    <div className="wf-field"><div className="wf-field-title"><label htmlFor={id}>Executor for this attempt</label>
+      <Help label="Attempt executor">Keep the recorded executor, or select an administrator-registered update for this action. The update must keep its input, output and CUDA contract. Complete training state keeps its original executor. Earlier attempts and other actions keep their recorded versions. Changing the selection resets pending parameter edits.</Help></div>
+      <select id={id} className="text-input" value={selected || original?.sha256 || ""} disabled={disabled}
+        onChange={event=>onChange(event.target.value===original?.sha256?"":event.target.value)}>
+        {selected && !active && <option value={selected} disabled>Registered update changed · select again</option>}
+        {options.map(option=><option key={option.sha256} value={option.sha256} disabled={!option.compatible} title={option.reason || ""}>
+          {option.original?"Recorded executor":"Registered update"} · {option.version}
+        </option>)}
+      </select>
+    </div>
+    {selected && !active && <p role="alert" className="training-error">The registered executor changed. Select its current version or the recorded executor.</p>}
+    {active && <details><summary>Executor image</summary><p className="wf-path">{active.image}</p><p className="wf-path">{active.sha256}</p></details>}
+    {options.some(option=>!option.compatible) && <p className="list-detail">Some updates change this action's contract. Create a new plan to use them.</p>}
+  </section>;
+}

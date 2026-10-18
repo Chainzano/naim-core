@@ -2,6 +2,7 @@
 #include "training/training_budget.h"
 #include "training/training_executor_contract.h"
 #include "training/training_model_acceptance.h"
+#include "training/training_recovery.h"
 #include "training/training_service.h"
 #include "training/training_workflow_catalog.h"
 #include <algorithm>
@@ -15,7 +16,7 @@
 
 using nlohmann::json;
 namespace {
-void Check(bool value, const char *message) {
+void Check(bool value, const std::string &message) {
   if (!value)
     throw std::runtime_error(message);
 }
@@ -333,22 +334,160 @@ void CheckNativePackageResources(const std::filesystem::path &root,
   stopped_job.status = "stopped";
   store.UpsertModelTrainingJob(stopped_job);
   service.PumpWorkflows(path, directory.string());
-  Check(call(Request("POST", route, {{"action", "new_attempt"},
-      {"recovery_input", {{"mode", "weights_only"}, {"version", saved_model.at("sha256")}}},
-      {"settings", {{"parameters", {{"seed", 7}}}}}})).status_code == 200,
-      "saved model weights could not start new optimization");
+  auto updated_executor = native_executor;
+  updated_executor["version"] = "3";
+  updated_executor["image"] =
+      "example.invalid/runtime@sha256:" + std::string(64, 'b');
+  updated_executor["operations"].back()["parameters"]["properties"]["marker"] =
+      {{"type", "string"},
+       {"default", "v3"},
+       {"title", "Revision marker"},
+       {"description", "A new optional parameter."}};
+  store.UpsertControllerSetting("training.executors.v1",
+                                json::array({updated_executor}).dump());
+  const auto update_digest = naim::ComputeSha256Hex(updated_executor.dump());
+  const auto version_snapshot =
+      json::parse(call(Request("GET", "runs/" + native_id + "/snapshot")).body)
+          .at("run");
+  const auto versions = stage_for(version_snapshot).at("executor_versions");
+  Check(
+      versions.size() == 2 && versions[0].at("original") == true &&
+          versions[1].at("sha256") == update_digest &&
+          versions[1].at("compatible") == true,
+      "recovery did not expose the recorded and registered executor versions: " +
+          versions.dump() + "; expected update " + update_digest);
+  const auto prior_revision =
+      store.LoadModelTrainingRun(native_id)->payload_json;
+  Check(call(Request("POST", route,
+                     {{"action", "new_attempt"},
+                      {"executor_update", update_digest},
+                      {"recovery_input", selection}}))
+                .status_code == 422,
+        "complete native state accepted an executor update");
+  Check(call(Request("POST", route,
+                     {{"action", "new_attempt"},
+                      {"executor_update", std::string(64, '0')}}))
+                .status_code == 422,
+        "an unregistered executor digest was accepted");
+  auto incompatible_executor = updated_executor;
+  incompatible_executor["operations"].back()["outputs"][0]["type"] = "dataset";
+  store.UpsertControllerSetting("training.executors.v1",
+                                json::array({incompatible_executor}).dump());
+  Check(call(Request("POST", route,
+                     {{"action", "new_attempt"},
+                      {"executor_update",
+                       naim::ComputeSha256Hex(incompatible_executor.dump())}}))
+                .status_code == 422,
+        "an incompatible executor output contract was accepted");
+  store.UpsertControllerSetting("training.executors.v1",
+                                json::array({updated_executor}).dump());
+  Check(store.LoadModelTrainingRun(native_id)->payload_json == prior_revision,
+        "a rejected executor update changed run history");
+  Check(call(Request("POST", route,
+                     {{"action", "new_attempt"},
+                      {"executor_update", update_digest},
+                      {"recovery_input",
+                       {{"mode", "weights_only"},
+                        {"version", saved_model.at("sha256")}}},
+                      {"settings", {{"parameters", {{"seed", 7}}}}}}))
+                .status_code == 200,
+        "saved model weights could not start new optimization");
   service.PumpWorkflows(path, directory.string());
   native_state = json::parse(store.LoadModelTrainingRun(native_id)->payload_json);
   native_stage = stage_for(native_state);
-  const auto fresh_job = *store.LoadModelTrainingJob(native_stage.at("job_ids").back());
+  const auto fresh_record = store.LoadModelTrainingJob(native_stage.at("job_ids").back());
+  Check(fresh_record.has_value(), "Updated native attempt did not dispatch: " + native_stage.dump());
+  const auto fresh_job = *fresh_record;
   const auto fresh_config = json::parse(fresh_job.training_config_json);
-  Check(native_stage.at("job_ids").size() == 3 && fresh_job.id != next_native.id &&
-            fresh_config.at("executor_inputs").at("model").at("sha256") == saved_model.at("sha256") &&
-            !fresh_config.at("executor_inputs").contains("checkpoint") &&
-            fresh_config.at("executor_parameters").at("seed") == 7 &&
-            native_ledger.Read(original_config.at("experiment_budget_id")).at("used_gpu_ms") == 3000,
-        "weights-only recovery reused optimizer state or lost earlier GPU use");
-
+  Check(
+      native_stage.at("job_ids").size() == 3 &&
+          fresh_job.id != next_native.id &&
+          fresh_config.at("executor_inputs").at("model").at("sha256") ==
+              saved_model.at("sha256") &&
+          !fresh_config.at("executor_inputs").contains("checkpoint") &&
+          fresh_config.at("executor_parameters").at("seed") == 7 &&
+          fresh_config.at("executor_parameters").at("marker") == "v3" &&
+          fresh_config.at("executor_manifest") == updated_executor &&
+          native_state.at("executors")[0] == native_executor &&
+          native_state.at("executor_revisions").size() == 1 &&
+          naim::controller::TrainingStageExecutors(native_state, "data")[0] ==
+              native_executor &&
+          json::parse(
+              store.LoadModelTrainingJob(interrupted.id)->training_config_json)
+                  .at("executor_manifest") == native_executor &&
+          native_ledger.Read(original_config.at("experiment_budget_id"))
+                  .at("used_gpu_ms") == 3000,
+      "weights-only recovery reused optimizer state or lost earlier GPU use");
+  // Older complete state selects its own recorded image after a fresh update.
+  const auto fresh_assignment =
+      store
+          .LoadHostAssignments("buildhost", std::nullopt, "training:" + fresh_job.id)
+          .back();
+  native_ledger.CancelQueued(fresh_config.at("gpu_lease_id"));
+  store.UpdateHostAssignmentProgress(
+      fresh_assignment.id,
+      json{{"report",
+            {{"job_id", fresh_job.id},
+             {"assignment_id", fresh_assignment.id},
+             {"status", "failed"},
+             {"compute_status", "failed"},
+             {"error_message",
+              "Updated attempt fixture stopped before launch"}}}}
+          .dump());
+  store.UpdateHostAssignmentStatus(fresh_assignment.id,
+                                   naim::HostAssignmentStatus::Failed);
+  auto failed_update = *store.LoadModelTrainingJob(fresh_job.id);
+  failed_update.status = "failed";
+  store.UpsertModelTrainingJob(failed_update);
+  service.PumpWorkflows(path, directory.string());
+  const auto reconcile_response = call(Request("POST", route, {{"action", "reconcile"}}));
+  Check(reconcile_response.status_code == 202,
+        "the updated attempt could not request worker reconciliation: " + reconcile_response.body);
+  const auto stopped_probe = store.LoadHostAssignments("buildhost", std::nullopt,
+      "training-reconcile:" + fresh_job.id).back();
+  store.UpdateHostAssignmentStatus(stopped_probe.id, naim::HostAssignmentStatus::Claimed);
+  store.UpdateHostAssignmentProgress(stopped_probe.id, json{{"probe", {
+      {"job_id", fresh_job.id}, {"assignment_id", fresh_assignment.id},
+      {"running", false}, {"state", "absent"}}}}.dump());
+  store.UpdateHostAssignmentStatus(stopped_probe.id, naim::HostAssignmentStatus::Applied);
+  service.PumpWorkflows(path, directory.string());
+  const auto archived_options =
+      stage_for(
+          json::parse(
+              call(Request("GET", "runs/" + native_id + "/snapshot")).body)
+              .at("run"))
+          .at("recovery_options");
+  Check(std::any_of(archived_options.begin(), archived_options.end(),
+                    [&](const json &option) {
+                      return option.at("mode") == "full_state" &&
+                             option.at("version") ==
+                                 state_output.at("sha256") &&
+                             option.at("compatible") == true &&
+                             option.at("executor").at("image") ==
+                                 native_executor.at("image");
+                    }),
+        "older native state lost its recorded executor after an update");
+  const auto restore_response = call(Request("POST", route,
+      {{"action", "new_attempt"}, {"recovery_input", selection}}));
+  Check(restore_response.status_code == 200,
+      "older complete state could not restore its original executor: " + restore_response.body);
+  service.PumpWorkflows(path, directory.string());
+  const auto restored_state =
+      json::parse(store.LoadModelTrainingRun(native_id)->payload_json);
+  const auto restored_record = store.LoadModelTrainingJob(stage_for(restored_state).at("job_ids").back());
+  Check(restored_record.has_value(), "Restored native attempt did not dispatch: " + stage_for(restored_state).dump());
+  const auto restored_config = json::parse(restored_record->training_config_json);
+  Check(
+      restored_config.at("executor_manifest") == native_executor &&
+          restored_config.at("executor_parameters") ==
+              original_config.at("executor_parameters") &&
+          restored_config.at("executor_inputs").at("checkpoint").at("sha256") ==
+              state_output.at("sha256") &&
+          restored_state.at("executor_revisions").size() == 2 &&
+          native_ledger.Read(original_config.at("experiment_budget_id"))
+                  .at("used_gpu_ms") == 3000,
+      "restoring older state changed its image, parameters, source, audit or "
+      "GPU cost");
 
   naim::ModelTrainingJobRecord job;
   job.id = "published-reader";
