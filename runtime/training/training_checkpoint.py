@@ -50,7 +50,7 @@ def trainer_state(path, world_size=1, scaler_required=False):
     return step
 
 
-def capture_trainer(value, path, framework, scaler_required=False):
+def capture_trainer(value, path, framework, scaler_required=False, artifact_format=FORMAT):
     root = Path(path).resolve(strict=True)
     output = Path(value["output_root"]).resolve()
     if root == output or not root.is_relative_to(output):
@@ -63,7 +63,7 @@ def capture_trainer(value, path, framework, scaler_required=False):
     if scaler_required: marker["restores"].append("scaler")
     atomic_json(root / MARKER, marker)
     references, bindings = input_references(value)
-    result = artifact("checkpoint", root, format=FORMAT, dependencies=references,
+    result = artifact("checkpoint", root, format=artifact_format, dependencies=references,
                       framework=framework, step=step, recovery_mode="full_state",
                       recovery_context=saved_context)
     if bindings: result["dependency_bindings"] = bindings
@@ -72,10 +72,10 @@ def capture_trainer(value, path, framework, scaler_required=False):
 
 class TrainerCheckpoint:
     """Use native Trainer save/load. Measure a saved checkpoint once at export."""
-    def __init__(self, value, framework):
-        self.value, self.framework = value, framework
+    def __init__(self, value, framework, artifact_format=FORMAT):
+        self.value, self.framework, self.artifact_format = value, framework, artifact_format
         self.catalog = Path(value["output_root"]) / "checkpoint-catalog.json"
-        self.resume_path = resume_trainer(value, framework)
+        self.resume_path = resume_trainer(value, framework, artifact_format)
 
     def mark(self, path, scaler_required=False):
         root = Path(path).resolve(strict=True)
@@ -109,13 +109,13 @@ class TrainerCheckpoint:
             self.mark(Path(trainer.args.output_dir) / ("checkpoint-" + str(trainer.state.global_step)),
                       getattr(getattr(trainer.accelerator, "scaler", None), "is_enabled", lambda: False)())
         catalog = json.loads(self.catalog.read_text())
-        return capture_trainer(self.value, catalog["path"], self.framework, catalog["scaler_required"])
+        return capture_trainer(self.value, catalog["path"], self.framework, catalog["scaler_required"], self.artifact_format)
 
 
-def resume_trainer(value, framework):
+def resume_trainer(value, framework, artifact_format=FORMAT):
     selected = value["inputs"].get("checkpoint")
     if selected is None: return None
-    if selected.get("kind") != "checkpoint" or selected.get("format") != FORMAT:
+    if selected.get("kind") != "checkpoint" or selected.get("format") != artifact_format:
         raise ValueError("connect a complete native Trainer checkpoint")
     verify(selected)
     root = Path(selected["path"])

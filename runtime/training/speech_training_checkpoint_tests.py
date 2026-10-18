@@ -1,0 +1,71 @@
+"""Check portable speech recovery files without loading model weights."""
+import copy
+import json
+from pathlib import Path
+import shutil
+from types import SimpleNamespace
+import tempfile
+import unittest
+
+from executor_sdk import artifact, checksum
+from speech_training_checkpoint import FORMAT, STATE, SpeechTrainingCheckpoint
+from training_checkpoint_tests import native_files
+import training_checkpoint_tests as fixtures
+
+
+class SpeechTrainingCheckpointTests(unittest.TestCase):
+    def test_resume_retains_selection_candidates_and_rebases_best_model(self):
+        for best_is_latest in [False, True]:
+            with self.subTest(best_is_latest=best_is_latest), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                value = fixtures.TrainingCheckpointTests().value(root)
+                native = Path(value["output_root"]) / "native"
+                asr = native / "asr"; asr.mkdir(parents=True)
+                (asr / "words.json").write_text('["<unk>", "hello"]')
+                (asr / "reader.safetensors").write_bytes(b"baseline-reader")
+                (asr / "prototypes.safetensors").write_bytes(b"vocabulary-vectors")
+                selection = {"constraints": {"eval_wer": .2}, "objective_best": .19,
+                             "checks_without_improvement": 2, "selected_step": 1}
+                (native / "model-selection.json").write_text(json.dumps(selection))
+                candidate = native / "reader-candidates/step-1"
+                candidate.mkdir(parents=True)
+                (candidate / "model.safetensors").write_bytes(b"candidate-reader")
+                (candidate / "candidate.json").write_text(json.dumps({"step": 1,
+                    "path": str(candidate / "model.safetensors"),
+                    "sha256": checksum(candidate / "model.safetensors"), "resumable": False}))
+                first = native / "checkpoint-1"; native_files(first, 1)
+                latest = native / "checkpoint-3"; native_files(latest, 3)
+                best = latest if best_is_latest else first
+                saved_state = {"global_step": 3, "epoch": .5, "max_steps": 10,
+                               "best_model_checkpoint": str(best), "best_metric": .19}
+                (latest / "trainer_state.json").write_text(json.dumps(saved_state))
+                recovery = SpeechTrainingCheckpoint(value)
+                recovery.mark(latest)
+                trainer = SimpleNamespace(state=SimpleNamespace(global_step=3))
+                selected = recovery.output(trainer)
+                self.assertEqual(selected["format"], FORMAT)
+                canonical = root / "canonical"; shutil.copytree(latest, canonical)
+                canonical_hash = checksum(canonical / "trainer_state.json")
+                selected["path"] = str(canonical)
+                shutil.rmtree(Path(value["output_root"]))
+                resumed_value = copy.deepcopy(value)
+                resumed_value["output_root"] = str(root / "next")
+                resumed_value["inputs"]["checkpoint"] = selected
+                restored = SpeechTrainingCheckpoint(resumed_value)
+                working = Path(restored.resume_path)
+                state = json.loads((working / "trainer_state.json").read_text())
+                self.assertTrue(Path(state["best_model_checkpoint"]).is_relative_to(restored.native))
+                self.assertEqual(Path(state["best_model_checkpoint"]).name, "checkpoint-3" if best_is_latest else "checkpoint-1")
+                self.assertTrue((Path(state["best_model_checkpoint"]) / "model.safetensors").is_file())
+                self.assertEqual(state["global_step"], 3)
+                self.assertEqual(state["epoch"], .5)
+                self.assertEqual(json.loads((restored.native / "model-selection.json").read_text()), selection)
+                row = json.loads((restored.native / "reader-candidates/step-1/candidate.json").read_text())
+                self.assertEqual(Path(row["path"]), restored.native / "reader-candidates/step-1/model.safetensors")
+                self.assertEqual(checksum(row["path"]), row["sha256"])
+                self.assertEqual((restored.native / "asr/reader.safetensors").read_bytes(), b"baseline-reader")
+                self.assertEqual(checksum(canonical / "trainer_state.json"), canonical_hash)
+                self.assertEqual(artifact("checkpoint", canonical, format=FORMAT, dependencies=selected["dependencies"])["sha256"], selected["sha256"])
+
+
+if __name__ == "__main__": unittest.main()

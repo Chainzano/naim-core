@@ -84,7 +84,11 @@ def main():
         if job["method"] == "ctc_lora" and job["training_config"].get("feature_cache_paths"):
             raise ValueError("audio encoder LoRA requires raw audio; remove the frozen feature cache connection")
         from audio_ctc import train
-        train(job, progress)
+        from speech_training_checkpoint import SpeechTrainingCheckpoint
+        recovery = SpeechTrainingCheckpoint(value)
+        if recovery.resume_path:
+            job["training_config"]["resume_from_checkpoint"] = recovery.resume_path
+        train(job, progress, recovery=recovery)
     elif operation == "features":
         from speech_cache import build
         build(job, progress)
@@ -115,7 +119,7 @@ def main():
     else:
         raise ValueError("unsupported speech operation")
     report = progress.reported
-    if not report or report["status"] != "completed": raise InterruptedError("speech operation did not complete")
+    if not report or report["status"] not in {"completed", "stopped"}: raise InterruptedError("speech operation did not complete")
     root = Path(value["output_root"])
     if operation == "features":
         if not report.get("complete"): raise ValueError("speech features are incomplete")
@@ -143,7 +147,9 @@ def main():
                 shutil.copyfile(row["path"], target)
                 entries.append({"step": row["step"], "path": target.relative_to(snapshots).as_posix(), "sha256": row["sha256"]})
             atomic_json(snapshots / "index.json", entries)
-            result({"model": output, "checkpoints": artifact("checkpoint", snapshots, format="speech-reader-snapshots-v1", source_model_id=output["sha256"], source_job_id=value["job_id"])})
+            outputs = {"model": output, "checkpoints": artifact("checkpoint", snapshots, format="speech-reader-snapshots-v1", source_model_id=output["sha256"], source_job_id=value["job_id"])}
+            if report.get("training_checkpoint"): outputs["checkpoint"] = report["training_checkpoint"]
+            result(outputs)
         else:
             result({"model": output})
 

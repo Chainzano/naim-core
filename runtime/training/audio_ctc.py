@@ -339,7 +339,7 @@ def initialize_selection(trainer, config, selection, constraints, progress):
         atomic_json(progress.root / "model-selection.json", selection)
 
 
-def train_reader(trainer, config, progress, on_interrupted_checkpoint=None):
+def train_reader(trainer, config, progress, on_interrupted_checkpoint=None, on_native_save=None):
     """Retain completed optimizer work when a stop interrupts validation."""
     try:
         trainer.train(resume_from_checkpoint=config.get("resume_from_checkpoint"))
@@ -349,6 +349,7 @@ def train_reader(trainer, config, progress, on_interrupted_checkpoint=None):
         # Save current weights and optimizer together before loading a selected model.
         trainer._save_checkpoint(trainer.model, trial=None)
         if on_interrupted_checkpoint is not None: on_interrupted_checkpoint(trainer.state.global_step)
+        if on_native_save is not None: on_native_save(Path(trainer.args.output_dir) / ("checkpoint-" + str(trainer.state.global_step)))
         if trainer.state.best_model_checkpoint:
             trainer._load_best_model()
         trainer.is_in_train = False
@@ -371,7 +372,7 @@ def evaluate_reader(trainer, progress, **options):
         return {}, str(error)
 
 
-def train(job, progress=None):
+def train(job, progress=None, recovery=None):
     from transformers import AutoFeatureExtractor, Trainer, TrainerCallback, set_seed
     from safetensors.torch import save_file
     import jiwer
@@ -536,14 +537,16 @@ def train(job, progress=None):
                       eval_dataset=periodic_validation, data_collator=data_collator,
                       compute_metrics=metrics,
                       preprocess_logits_for_metrics=lambda logits, labels: (logits[0] if isinstance(logits, tuple) else logits).argmax(-1),
-                      callbacks=[trainer_callback(progress), ReaderCandidates()])
+                      callbacks=[trainer_callback(progress), ReaderCandidates()] + ([recovery.callback()] if recovery else []))
     frozen_before = frozen_parameter_hash(model.encoder) if progress.rank == 0 else None
     if config.get("dataset_sources") and not resume:
         initialize_selection(trainer, config, selection, constraints, progress)
     elif resume:
         constraints = selection.get("constraints", constraints)
     progress.emit("events", phase="training")
-    stop_detail = train_reader(trainer, config, progress, retain_candidate if deferred_selection and job["method"] == "ctc_head" and progress.rank == 0 else None)
+    stop_detail = train_reader(trainer, config, progress,
+        retain_candidate if deferred_selection and job["method"] == "ctc_head" and progress.rank == 0 else None,
+        recovery.mark if recovery and progress.rank == 0 else None)
     if config.get("dataset_sources") and not deferred_selection and not trainer.state.best_model_checkpoint:
         # A failed constraint must never replace the original selected reader.
         from safetensors.torch import load_file
@@ -572,6 +575,7 @@ def train(job, progress=None):
                              selection_state="unmeasured_trained_state")
             saved = root / ("checkpoint-" + str(trainer.state.global_step))
             checkpoint = str(saved) if saved.is_dir() else None
+        training_checkpoint = recovery.output(trainer) if recovery else None
         frozen_after = frozen_parameter_hash(model.encoder)
         if frozen_after != frozen_before:
             raise ValueError("frozen audio encoder parameters changed during training")
@@ -625,6 +629,6 @@ def train(job, progress=None):
                         full_validation_rows=len(validation), best_validation_wer=trainer.state.best_metric,
                         model_selection={**selection, "checkpoint": checkpoint},
                         dataset_sources=config.get("dataset_sources", []),
-                        reader_candidates=saved_candidates(root))
+                        reader_candidates=saved_candidates(root), training_checkpoint=training_checkpoint)
     if torch.distributed.is_initialized():
         torch.distributed.destroy_process_group()
