@@ -16,6 +16,9 @@ nlohmann::json GenerateTrainingPlan(
     const nlohmann::json &resources = nlohmann::json::object());
 nlohmann::json TrainingArtifactResources(ControllerStore &store);
 nlohmann::json TrainingArtifact(ControllerStore &store, const std::string &id);
+nlohmann::json TrainingArtifactOutput(ControllerStore &store,
+                                       const nlohmann::json &stage,
+                                       const std::string &key);
 nlohmann::json TrainingExecutorBlocks(const nlohmann::json &executors);
 nlohmann::json TrainingExecutorParameters(const nlohmann::json &operation,
                                           const nlohmann::json &parameters);

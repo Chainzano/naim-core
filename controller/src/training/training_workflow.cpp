@@ -239,7 +239,7 @@ std::string StorageRoot(ControllerStore &store, const std::string &name) {
 std::string NodeRoot(ControllerStore &store, const std::string &name) {
   return StorageRoot(store, name) + "/training/workflows";
 }
-Json Inputs(const Json &run, const Json &block) {
+Json Inputs(ControllerStore &store, const Json &run, const Json &block) {
   Json out = Json::object();
   for (const auto &e : run.at("graph").at("edges"))
     if (e.at("target") == block.at("id")) {
@@ -248,14 +248,17 @@ Json Inputs(const Json &run, const Json &block) {
           const auto result = stage.value("result", Json::object());
           const auto handle = e.value("sourceHandle", std::string("output"));
           auto bound = result.contains("outputs")
-                           ? result.at("outputs").at(handle)
+                           ? TrainingArtifactOutput(store, stage, handle)
                            : result;
+          const auto source = std::find_if(
+              run.at("graph").at("nodes").begin(),
+              run.at("graph").at("nodes").end(),
+              [&](const Json &node) { return node.at("id") == stage.at("key"); });
+          if (source != run.at("graph").at("nodes").end() &&
+              source->at("type") == "artifact")
+            bound = TrainingArtifact(
+                store, source->at("settings").at("artifact_id"));
           if (!bound.contains("kind")) {
-            const auto source = std::find_if(
-                run.at("graph").at("nodes").begin(),
-                run.at("graph").at("nodes").end(), [&](const Json &node) {
-                  return node.at("id") == stage.at("key");
-                });
             bound["kind"] = Definition(source->at("type"),
                                        run.value("executors", Json::array()))
                                 .at("output");
@@ -1921,7 +1924,6 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             }
             for (auto &output : stage["result"]["outputs"]) {
               output["node_name"] = job.at("node_name");
-              output["source_job_id"] = job.at("id");
               if (report.contains("storage_publication")) {
                 output["storage_publication"] = report.at("storage_publication");
                 if (output.contains("path"))
@@ -2041,7 +2043,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         continue;
       }
       try {
-        auto input = Inputs(raw, block);
+        auto input = Inputs(store, raw, block);
         auto settings = Settings(block, raw.value("executors", Json::array()));
         Json result;
         if (type == "model") {
@@ -2105,7 +2107,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           if (completed == raw.at("stages").end())
             throw std::invalid_argument(
                 "The selected candidate is not completed in this run.");
-          result = Inputs(lookup, reference).at("result");
+          result = Inputs(store, lookup, reference).at("result");
           if (result.at("workflow_result_id") !=
               selection.at("source_result_id"))
             throw std::invalid_argument(

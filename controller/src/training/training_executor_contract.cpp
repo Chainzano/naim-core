@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <map>
 #include <nlohmann/json-schema.hpp>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <vector>
@@ -515,6 +516,37 @@ Json TrainingArtifactResources(ControllerStore &store) {
   return artifacts;
 }
 
+Json TrainingArtifactOutput(ControllerStore &store, const Json &stage,
+                            const std::string &key) {
+  auto output = stage.at("result").at("outputs").at(key);
+  if (!output.contains("manifest_sha256") || !output.contains("source_job_id"))
+    return output;
+  // Job ownership must not replace provenance in the checked file manifest.
+  const auto producer = store.LoadModelTrainingJob(
+      stage.at("job_ids").back().get<std::string>());
+  if (!producer)
+    throw std::invalid_argument("The saved artifact producer is unavailable.");
+  std::optional<HostAssignment> latest;
+  for (const auto &assignment : store.LoadHostAssignments(
+           producer->node_name, std::nullopt, "training:" + producer->id))
+    if (assignment.assignment_type == "model-training-run" &&
+        (!latest || assignment.id > latest->id))
+      latest = assignment;
+  if (!latest)
+    throw std::invalid_argument("The saved artifact report is unavailable.");
+  const auto report = Json::parse(latest->progress_json);
+  const auto &original = report.at("report").at("outputs").at(key);
+  if (original.at("sha256") != output.at("sha256") ||
+      original.at("manifest_sha256") != output.at("manifest_sha256"))
+    throw std::invalid_argument(
+        "The saved artifact differs from its producer report.");
+  if (original.contains("source_job_id"))
+    output["source_job_id"] = original.at("source_job_id");
+  else
+    output.erase("source_job_id");
+  return output;
+}
+
 Json TrainingArtifact(ControllerStore &store, const std::string &id) {
   const auto separator = id.find(':');
   const auto record = store.LoadModelTrainingRun(id.substr(0, separator));
@@ -532,7 +564,7 @@ Json TrainingArtifact(ControllerStore &store, const std::string &id) {
               it.value()
                       .value("storage_publication", Json::object())
                       .value("status", std::string{}) == "verified")
-            return it.value();
+            return TrainingArtifactOutput(store, stage, it.key());
       }
   }
   throw std::invalid_argument("Select a verified saved artifact.");
