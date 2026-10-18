@@ -59,6 +59,7 @@ public:
           envelope, session_token,
           "request\nassignments/next\nbuildhost\n" + std::to_string(sequence));
       assignment_wait_ms = nlohmann::json::parse(decrypted).value("wait_ms", 0);
+      assignment_control_only = nlohmann::json::parse(decrypted).value("control_only", false);
     }
     if (path == "/api/v1/hostd/register") {
       if (payload.value("onboarding_key", "") != expected_onboarding_key)
@@ -140,6 +141,7 @@ public:
   mutable std::atomic_int active_requests{0};
   mutable std::atomic_int max_active_requests{0};
   mutable int assignment_wait_ms = 0;
+  mutable bool assignment_control_only = false;
   mutable std::mutex requests_mutex;
   mutable std::vector<Request> requests;
 };
@@ -215,6 +217,10 @@ void TestAssignmentClaimUsesLongPollWindow() {
          "empty assignment response should remain empty");
   Expect(support.assignment_wait_ms == 30000,
          "hostd should keep one assignment request open for 30 seconds");
+  Expect(!support.assignment_control_only, "ordinary claims must permit work");
+  Expect(!backend.ClaimNextHostAssignment("buildhost", true).has_value() &&
+             support.assignment_control_only && support.assignment_wait_ms == 1000,
+         "the authenticated claim did not carry its control-only selector");
 }
 
 void TestTransitionReopensSessionWhenPostOpenHeartbeatFails() {

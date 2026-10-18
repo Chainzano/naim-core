@@ -1,5 +1,7 @@
 #include "state_apply/hostd_assignment_service.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <fstream>
@@ -226,6 +228,8 @@ void HostdAssignmentService::ApplyNextAssignment(
   auto publication_backend = create_backend();
   auto progress_backend = create_backend();
   std::atomic<int> active_assignment{0};
+  std::array<std::atomic<int>, TrainingLaunchLimit()> training_assignments{};
+  std::array<std::future<void>, TrainingLaunchLimit()> training_tasks;
   std::jthread lease_renewal([&](std::stop_token stop) {
     std::condition_variable_any wake;
     std::mutex mutex;
@@ -238,6 +242,10 @@ void HostdAssignmentService::ApplyNextAssignment(
         if (const int id = active_assignment.load(); id > 0)
           progress_backend->UpdateHostAssignmentProgress(
               id, nlohmann::json{{"lease_only", true}});
+        for (const auto &assignment : training_assignments)
+          if (const int id = assignment.load(); id > 0)
+            progress_backend->UpdateHostAssignmentProgress(
+                id, nlohmann::json{{"lease_only", true}});
         support_.RenewModelTrainingJobLeases(node_name, progress_backend.get());
         support_.ObserveModelTrainingJobProgress(node_name,
                                                  progress_backend.get());
@@ -264,14 +272,42 @@ void HostdAssignmentService::ApplyNextAssignment(
       support_.ReconcileModelTrainingJobs(node_name, publication_backend.get());
     });
   });
+  const auto training_active = [&] {
+    return std::any_of(training_tasks.begin(), training_tasks.end(),
+                       [](auto &task) {
+                         return task.valid() &&
+                                task.wait_for(std::chrono::seconds(0)) !=
+                                    std::future_status::ready;
+                       });
+  };
   std::size_t drain_count = 0;
   while (drain_count < RuntimeProxyDrainLimit() ||
+         training_active() ||
          reconciliation.wait_for(std::chrono::seconds(0)) !=
              std::future_status::ready) {
-    const auto assignment = backend->ClaimNextHostAssignment(node_name);
+    std::size_t slot = TrainingLaunchLimit();
+    for (std::size_t index = 0; index < training_tasks.size(); ++index) {
+      auto &task = training_tasks[index];
+      if (task.valid() && task.wait_for(std::chrono::seconds(0)) ==
+                              std::future_status::ready)
+        task.get();
+      if (!task.valid() && slot == TrainingLaunchLimit())
+        slot = index;
+    }
+    const auto assignment = backend->ClaimNextHostAssignment(
+        node_name, slot == TrainingLaunchLimit());
     if (!assignment.has_value()) {
       if (drain_count == 0) {
         std::cout << "no pending assignments for node=" << node_name << "\n";
+      }
+      if (training_active()) {
+        for (auto &task : training_tasks)
+          if (task.valid() && task.wait_for(std::chrono::seconds(0)) !=
+                                  std::future_status::ready) {
+            task.wait_for(std::chrono::milliseconds(100));
+            break;
+          }
+        continue;
       }
       if (reconciliation.wait_for(std::chrono::seconds(2)) !=
           std::future_status::ready)
@@ -279,6 +315,30 @@ void HostdAssignmentService::ApplyNextAssignment(
       break;
     }
 
+    if (assignment->assignment_type == "model-training-run") {
+      if (slot == TrainingLaunchLimit())
+        throw std::runtime_error(
+            "The controller returned Training work for a control-only claim.");
+      auto training_backend = create_backend();
+      training_assignments[slot].store(assignment->id);
+      training_tasks[slot] = std::async(
+          std::launch::async,
+          [&, slot, claimed = *assignment,
+           client = std::move(training_backend)]() mutable {
+            try {
+              ApplyClaimedAssignment(
+                  client, claimed, db_path, controller_url,
+                  host_private_key_path, hostd_compose_file, node_name,
+                  storage_root, runtime_root, state_root, compose_mode);
+            } catch (...) {
+              training_assignments[slot].store(0);
+              throw;
+            }
+            training_assignments[slot].store(0);
+          });
+      ++drain_count;
+      continue;
+    }
     active_assignment.store(assignment->id);
     ApplyClaimedAssignment(
         backend,
@@ -294,12 +354,15 @@ void HostdAssignmentService::ApplyNextAssignment(
         compose_mode);
     active_assignment.store(0);
     ++drain_count;
-    if (!ShouldDrainAfterAssignment(*assignment) &&
+    if (!ShouldDrainAfterAssignment(*assignment) && !training_active() &&
         reconciliation.wait_for(std::chrono::seconds(0)) ==
             std::future_status::ready) {
       break;
     }
   }
+  for (auto &task : training_tasks)
+    if (task.valid())
+      task.get();
   reconciliation.get();
   if (drain_count > 1) {
     std::cout << "runtime_proxy_drain_count=" << drain_count << "\n";

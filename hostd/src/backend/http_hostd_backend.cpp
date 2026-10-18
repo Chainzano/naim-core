@@ -42,15 +42,16 @@ HttpHostdBackend::HttpHostdBackend(
           naim::ComputeSha256Hex(naim::RandomTokenBase64(24)).substr(0, 32)) {}
 
 std::optional<naim::HostAssignment>
-HttpHostdBackend::ClaimNextHostAssignment(const std::string &node_name) {
+HttpHostdBackend::ClaimNextHostAssignment(const std::string &node_name, bool control_only) {
   EnsureSession(node_name, "claiming next assignment");
   const auto payload = SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/assignments/next",
       nlohmann::json{
           {"node_name", node_name},
           {"preferred_control_transport", "http-long-poll"},
+          {"control_only", control_only},
           {"wait_ms",
-           naim::host_protocol_limits::kAssignmentLongPollMaximumMs},
+           control_only ? 1000 : naim::host_protocol_limits::kAssignmentLongPollMaximumMs},
       },
       "assignments/next");
   if (!payload.contains("assignment") || payload["assignment"].is_null()) {

@@ -199,6 +199,7 @@ class HostdAssignmentService {
   }
 
   static constexpr std::size_t RuntimeProxyDrainLimit() { return 32; }
+  static constexpr std::size_t TrainingLaunchLimit() { return 2; }
 
   static bool ShouldDrainAfterAssignment(
       const naim::HostAssignment& assignment) {
