@@ -1094,6 +1094,13 @@ json TrainingService::BuildRunPayload(
     if (stage.value("recovery_pending", false) &&
         run.value("control", "running") == "running")
       status = "queued";
+    if (stage.contains("release_progress") &&
+        (status == "pending" || status == "queued")) {
+      const auto progress = stage.at("release_progress");
+      if (progress.at("completed") != progress.at("total"))
+        status = run.value("control", "running") == "running" ? "running"
+                                                              : "stopped";
+    }
     stage["status"] = status;
     if (status == "completed" || status == "skipped")
       ++complete;
@@ -1371,6 +1378,25 @@ TrainingService::HandleRuns(const std::string &db_path,
         run["updated_at"] = now;
         store.UpsertModelTrainingRun({id, run.dump()});
         for (auto &stage : run["stages"]) {
+          if (stage.contains("workspace_releases") &&
+              stage.value("manual_status", std::string{}) != "completed") {
+            if (action == "resume") {
+              stage["attempt"] = stage.value("attempt", 0) + 1;
+              stage["manual_status"] = "pending";
+              stage.erase("error_message");
+            } else {
+              for (const auto &plan : stage.at("workspace_releases"))
+                for (const auto &assignment : store.LoadHostAssignments(
+                         plan.at("node_name").get<std::string>(), std::nullopt,
+                         "training-release:" + id + ":" +
+                             plan.at("job_id").get<std::string>()))
+                  if (assignment.status == HostAssignmentStatus::Pending ||
+                      assignment.status == HostAssignmentStatus::Claimed)
+                    store.UpdateHostAssignmentStatus(
+                        assignment.id, HostAssignmentStatus::Superseded,
+                        "Workspace release stopped with its owning workflow");
+            }
+          }
           if (stage.value("manual", false) && stage["job_ids"].empty()) {
             // An external executor must acknowledge stop after its work exits.
             if (action == "resume" &&
@@ -1850,7 +1876,7 @@ HttpResponse TrainingService::CreateJob(
         json{{"phase", "queued"}, {"message", "Training job was queued."}});
 
     ControllerStore store(db_path);
-    store.UpsertModelTrainingJob(job);
+    TrainingArtifacts(store).CommitJob(job);
     if (!job.node_name.empty()) {
       QueueTrainingRun(store, job, artifacts_root);
     }
@@ -1997,6 +2023,14 @@ HttpResponse TrainingService::UpdateJobStatus(
     config["resume_from_checkpoint"] = true;
     job->training_config_json = config.dump();
     job->error_message.clear();
+    job->status = status;
+    job->phase = phase;
+    job->updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
+    try {
+      TrainingArtifacts(store).CommitJob(*job);
+    } catch (const std::invalid_argument &error) {
+      return BuildJson(409, {{"message", error.what()}});
+    }
     QueueTrainingRun(store, *job,
                      std::filesystem::path(job->progress_store_path)
                          .parent_path()

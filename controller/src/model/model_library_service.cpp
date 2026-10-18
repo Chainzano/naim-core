@@ -1,4 +1,5 @@
 #include "model/model_library_service.h"
+#include "training/training_artifacts.h"
 
 #include <algorithm>
 #include <array>
@@ -483,8 +484,22 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
     const auto run = json::parse(record.payload_json);
     if (!run.contains("graph") || run.value("hidden", false)) continue;
     for (const auto& stage : run.at("stages")) {
-      const auto result = stage.value("result", json::object());
+      auto result = stage.value("result", json::object());
       if (!result.contains("library_run_id") || !result.contains("model_path")) continue;
+      bool copy_available = true;
+      if (result.value("artifact_contract_version", 0) == 2 &&
+          result.contains("sha256")) {
+        try {
+          const auto copy = naim::controller::TrainingArtifacts(store).Resolve(
+              result.at("sha256"), result.value("node_name", std::string{}),
+              false);
+          result["model_path"] = copy.at("path");
+          result["node_name"] = copy.at("node_name");
+          result["storage_publication"] = copy.at("storage_publication");
+        } catch (const std::exception &) {
+          copy_available = false;
+        }
+      }
       const auto model_path = result.at("model_path").get<std::string>();
       auto existing =
           std::find_if(items.begin(), items.end(), [&](const json &item) {
@@ -496,8 +511,9 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
         (*existing)["model_status"] = (*existing)["acceptance"].value(
             "status", std::string("experimental"));
         (*existing)["automatic_selection_eligible"] =
-            (*existing)["acceptance"].value("automatic_selection_eligible",
-                                            false);
+            copy_available && (*existing)["acceptance"].value(
+                                  "automatic_selection_eligible", false);
+        (*existing)["copy_available"] = copy_available;
         continue;
       }
       items.push_back(json{
@@ -523,6 +539,7 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
           {"part_count", 1},
           {"referenced_by", json::array()},
           {"deletable", false},
+          {"copy_available", copy_available},
           {"node_name", result.value("node_name", std::string{})},
           {"source_run_id", run.at("id")},
           {"storage_publication",
@@ -531,8 +548,9 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
           {"model_status", result.value("acceptance", json::object())
                                .value("status", std::string("experimental"))},
           {"automatic_selection_eligible",
-           result.value("acceptance", json::object())
-               .value("automatic_selection_eligible", false)}});
+           copy_available &&
+               result.value("acceptance", json::object())
+                   .value("automatic_selection_eligible", false)}});
     }
   }
   json jobs = json::array();

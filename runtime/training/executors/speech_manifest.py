@@ -59,7 +59,7 @@ def build(image, catalogue):
         category="evaluate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     for item in [train, cache, calibration, check]: item["resources"].update(min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=32768)
     check["metrics"] = [{"key": "wer", "label": "Word error rate · fraction", "direction": "minimize", "unit": ""}]
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "3", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "4", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration]}
     from executors.framework_plans import build as plan
@@ -104,6 +104,8 @@ def build(image, catalogue):
         "$merge": [{"$input": "training"}, {"method": "ctc_lora"}]}
     lora["graph"]["nodes"] = [block for block in lora["graph"]["nodes"] if block["id"] != "features"]
     lora["graph"]["edges"] = [edge for edge in lora["graph"]["edges"] if edge["source"] != "features" and edge["target"] != "features"]
+    lora["parameters"]["properties"].pop("feature_minutes")
+    lora["parameters"]["x-naim-order"] = [name for name in lora["parameters"]["x-naim-order"] if name != "feature_minutes"]
     from executors.framework_plans import saved_dataset
     manifest["plans"] = [generated, saved_dataset(generated, "naim-speech-dataset-v1"), lora, saved_dataset(lora, "naim-speech-dataset-v1")]
     return manifest

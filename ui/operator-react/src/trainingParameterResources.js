@@ -22,7 +22,7 @@ export function withResources(schema, nodes, resources, values = {}, observation
       return expected !== undefined && item[key] === expected;
     });
   }).map(item => ({ const:item.id, title:`${item.name || item.label || item.id}${(item.storage_node || item.node_name || item.artifact?.storage_node_name) ? ` · ${item.storage_node || item.node_name || item.artifact.storage_node_name}` : ""}${(item.dataset_version || item.artifact?.version) ? ` · ${item.dataset_version || item.artifact.version}` : ""}` }));
-  if (resource?.allow_empty) options = [{ const:"", title:"Public source · no credential" }, ...options];
+  if (resource?.allow_empty) options = [{ const:"", title:resource.empty_label || "No selection" }, ...options];
   delete result["x-naim-resource"];
   if (options) { delete result.format; result.oneOf = options.length ? options : [{ const:"", title:schema.format === "naim:cuda-node" ? "No node reports CUDA GPUs" : "No registered resources" }]; }
   return result;

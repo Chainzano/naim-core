@@ -17,8 +17,19 @@ public:
   nlohmann::json List();
   nlohmann::json Resolve(const std::string &sha256, const std::string &node,
                          bool require_local);
+  void CommitJob(naim::ModelTrainingJobRecord &job);
+
+  // Retire only completed, durably published work. Call under the workflow
+  // execution lease, before issuing the worker's contained deletion request.
+  nlohmann::json RetireWorkspace(const std::string &job_id,
+                                 const std::string &execution_lease);
+  void ConfirmWorkspaceRelease(const std::string &job_id,
+                               const nlohmann::json &receipt,
+                               int assignment_id);
 
 private:
+  nlohmann::json CanonicalReplica(const std::string &sha256,
+                                  const nlohmann::json &copy);
   nlohmann::json Version(const std::string &sha256);
   nlohmann::json ResolveTree(const std::string &sha256, const std::string &node,
                              bool require_local,
