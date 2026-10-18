@@ -639,7 +639,7 @@ test("a named package import keeps its zero GPU budget", async ({ page }, testIn
   await page.getByRole("button",{name:"Create editable plan",exact:true}).click();
   expect(submitted.gpu_budget_hours).toBe(0);
   expect(submitted.parameters.package).toBe("native:reader");
-  await expect(page.getByLabel("Run budget · GPU-hours",{exact:true})).toHaveValue("0");
+  await expect(page.getByRole("spinbutton",{name:"Run budget · GPU-hours",exact:true})).toHaveValue("0");
   await page.getByRole("textbox",{name:"Responsible user",exact:true}).fill("operator");
   const duplicates = await page.locator(".wf-workspace [id]").evaluateAll(elements => {
     const ids=elements.map(element=>element.id);return ids.filter((id,index)=>ids.indexOf(id)!==index);
