@@ -300,7 +300,13 @@ std::optional<Json> NativePackageResource(ControllerStore &store,
       parameters["archive_path"] =
           (std::filesystem::path(StorageRoot(store, node)) / relative).string();
       parameters["archive_sha256"] = publication.at("archive_sha256");
-      parameters["member_root"] = report.at("artifact_relative_path");
+      const auto output = std::filesystem::path(job.output_root);
+      const auto model =
+          std::filesystem::path(report.at("artifact_path").get<std::string>());
+      if (!output.is_absolute() || !model.is_absolute())
+        return std::nullopt;
+      parameters["member_root"] =
+          model.lexically_relative(output).generic_string();
       parameters["artifact_kind"] = "model";
       parameters["artifact_format"] = "gemma-audio-reader-v1";
       parameters["family"] = "stt";

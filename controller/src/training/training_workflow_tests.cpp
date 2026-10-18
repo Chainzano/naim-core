@@ -82,7 +82,6 @@ void CheckNativePackageResources(const std::filesystem::path &root,
   store.UpsertModelTrainingJob(job);
   json report = {{"artifact_type", "asr"},
                  {"artifact_path", "/compute/reader/asr"},
-                 {"artifact_relative_path", "asr"},
                  {"storage_publication",
                   {{"node_name", "store01"},
                    {"relative_path", "training/reader.tar"},
@@ -107,6 +106,15 @@ void CheckNativePackageResources(const std::filesystem::path &root,
             available[0].at("parameters").at("member_root") == "asr",
         "the named model package lost its storage location or selected "
         "directory");
+  for (const auto *model_path : {"relative/asr", "/outside/asr"}) {
+    auto bad = report;
+    bad["artifact_path"] = model_path;
+    assignment.desired_generation += 1;
+    assignment.progress_json = json{{"report", bad}}.dump();
+    store.EnsureHostAssignment(assignment);
+    Check(packages().empty(),
+          "an uncontained model directory became selectable");
+  }
   for (const auto &change :
        json::array({json{{"relative_path", "../private.tar"}},
                     json{{"relative_path", "/outside/archive.tar"}},

@@ -413,9 +413,10 @@ test("operator selects storage versions and continues a reader without entering 
   await page.locator(".wf-inspector").getByRole("button", { name: "Duplicate action", exact: true }).click();
   await page.getByLabel("Action name", { exact: true }).fill("Additional held-out test");
   await page.getByLabel("after · optional", { exact: true }).selectOption("evaluation");
-  const additionalId = (await page.getByLabel("Evaluation split", { exact: true }).getAttribute("id")).slice(3, -6);
   await page.locator(".wf-step").filter({ hasText: "Save model" }).click();
-  await page.getByLabel("check · optional", { exact: true }).selectOption(additionalId);
+  const checkOutput = page.getByLabel("check · optional", { exact: true });
+  const additionalOutput = await checkOutput.locator("option").filter({hasText:"Additional held-out test ·"}).getAttribute("value");
+  await checkOutput.selectOption(additionalOutput);
   const steps = await page.locator(".wf-step strong").allTextContents();
   expect(steps.indexOf("Additional held-out test")).toBeLessThan(steps.indexOf("Save model"));
 
@@ -618,7 +619,9 @@ test("operators generate an editable plan with registered storage resources", as
 
 test("a named package import keeps its zero GPU budget", async ({ page }, testInfo) => {
   const operation = {type:"runtime.example.restore_package",label:"Import a saved package",description:"Restore checked files on storage.",inputs:[],outputs:[{key:"output",type:"artifact",label:"Imported version"}],fields:[]};
-  await fixture(page,"training_operator",[operation]);
+  const state = await fixture(page,"training_operator",[operation]);
+  const previous = {nodes:[{id:"model",type:"model",position:{x:0,y:0},settings:{model_id:"base",model_path:"/models/base"}}],edges:[]};
+  state.runs.push({id:"previous-import",kind:"run",output_name:"Previous model result",status:"completed",graph:previous,budget:{limit_hours:0},operator:{username:"operator"},stages:[{key:"model",status:"completed",result:{complete:true}}]});
   await page.route("**/api/v1/training/resources", route => route.fulfill({contentType:"application/json",body:JSON.stringify({storage_nodes:[{node_name:"store01",connected:true}],packages:[{id:"native:reader",name:"Selected speech reader",kind:"model",node_name:"store01"}]})}));
   let submitted;
   await page.route("**/api/v1/training/plans**", route => {
@@ -626,17 +629,23 @@ test("a named package import keeps its zero GPU budget", async ({ page }, testIn
     submitted=route.request().postDataJSON();
     return route.fulfill({status:201,contentType:"application/json",body:JSON.stringify({draft:{id:"import-plan",revision:1,...submitted,graph:{nodes:[{id:"restore",type:operation.type,position:{x:0,y:0},settings:{}}],edges:[]}}})});
   });
-  await page.goto("/?page=models&tab=training");
+  await page.goto("/?page=models&tab=training&run=previous-import");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await expect(page.getByLabel("Total GPU-hours",{exact:true})).toHaveValue("0");
   await page.getByLabel("Experiment name",{exact:true}).fill("Reuse my selected reader");
-  await page.getByLabel("Output storage",{exact:true}).selectOption("store01");
+  await page.getByRole("region", { name:"Generate training plan" }).getByLabel("Output storage",{exact:true}).selectOption("store01");
   await page.getByRole("combobox",{name:/^Saved package/}).selectOption({label:"Selected speech reader · store01"});
   await screenshot(page,testInfo,"package-import");
   await page.getByRole("button",{name:"Create editable plan",exact:true}).click();
   expect(submitted.gpu_budget_hours).toBe(0);
   expect(submitted.parameters.package).toBe("native:reader");
-  await expect(page.getByLabel("Run budget · GPU-hours",{exact:true})).toHaveValue("0");
+  await expect(page.getByRole("spinbutton",{name:"Run budget · GPU-hours",exact:true})).toHaveValue("0");
+  await page.getByRole("textbox",{name:"Responsible user",exact:true}).fill("operator");
+  const duplicates = await page.locator(".wf-workspace [id]").evaluateAll(elements => {
+    const ids=elements.map(element=>element.id);return ids.filter((id,index)=>ids.indexOf(id)!==index);
+  });
+  expect(duplicates).toEqual([]);
+  await expect(page.getByRole("textbox",{name:"Run name",exact:true})).toHaveValue("Reuse my selected reader");
 });
 
 test("advanced executor fields retain values and reveal invalid saved settings", async ({ page }, testInfo) => {
