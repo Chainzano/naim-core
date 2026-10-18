@@ -1,5 +1,5 @@
 import { withResources } from "./trainingParameterResources.js";
-import TrainingRecoverySource, { TrainingAttemptSource, recoverySourceKey } from "./TrainingRecoverySource.jsx";
+import TrainingRecoverySource, { TrainingExecutorVersion, TrainingAttemptSource, recoverySourceKey } from "./TrainingRecoverySource.jsx";
 import { createPortal } from "react-dom";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { cudaTrainingNodes } from "./trainingNodeResources.js";
@@ -199,13 +199,19 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   const [saveState, setSaveState] = useState("Saved"); const [validation, setValidation] = useState(null); const [busy, setBusy] = useState(false);
   const [recoverySettings, setRecoverySettings] = useState({});
   const [recoverySources, setRecoverySources] = useState({});
+  const [recoveryExecutors, setRecoveryExecutors] = useState({});
   const [recoveryBudget, setRecoveryBudget] = useState(null);
   const [budgetBusy, setBudgetBusy] = useState(false);
   const [estimate, setEstimate] = useState(null);
-  useEffect(() => { setRecoverySettings({}); setRecoverySources({}); setRecoveryBudget(null); }, [runId]);
+  useEffect(() => { setRecoverySettings({}); setRecoverySources({}); setRecoveryExecutors({}); setRecoveryBudget(null); }, [runId]);
   const [run, setRun] = useState(null); const [expanded, setExpanded] = useState(false); const [past, setPast] = useState([]); const [future, setFuture] = useState([]);
-  const [nodeMeasurements, setNodeMeasurements] = useState({});
-  useEffect(() => { setNodeMeasurements({}); }, [runId]);
+  const nodeMeasurements = useRef(new Map());
+  const [, refreshMeasurements] = useState(0);
+  const measurementFrame = useRef(0);
+  useEffect(() => {
+    nodeMeasurements.current.clear();
+    return () => { cancelAnimationFrame(measurementFrame.current); measurementFrame.current = 0; nodeMeasurements.current.clear(); };
+  }, [runId]);
   const [runView, setRunView] = useState(() => readRunView(runId));
   useEffect(() => {
     if (!runId) return;
@@ -244,12 +250,15 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   const completeState = canRecover && recoverySource?.mode === "full_state";
   const recorded = currentStage?.job?.training_config;
   const resolvedSettings = searched && recorded ? Object.fromEntries(Object.keys(savedCurrent?.settings || {}).filter(key => key in recorded && !["gpu_ids", "max_minutes", "node_name", "method"].includes(key)).map(key => [key, recorded[key]])) : {};
-  if (readOnly && recorded?.executor_parameters && (!canRecover || searched)) resolvedSettings.parameters = recorded.executor_parameters;
+  if (readOnly && recorded?.executor_parameters && !currentStage?.recovery_pending) resolvedSettings.parameters = recorded.executor_parameters;
   if (completeState) resolvedSettings.parameters = recoverySource.parameters;
   if (currentStage?.recovery_pending && currentStage.recovery_input?.mode === "full_state") resolvedSettings.parameters = currentStage.recovery_input.parameters;
   const current = savedCurrent && { ...savedCurrent, settings: { ...savedCurrent.settings, ...(readOnly ? resolvedSettings : {}), ...(canRecover ? recoverySettings[selected] : {}) } };
-  const definition = current && byType.get(current.type);
-  function accept(value) { invalidFields.current.clear(); parameterDrafts.current.clear(); latest.current = value; revision.current = value.revision; savedEdit.current = edits.current; setDraft(value); setNodeMeasurements({}); setSaveState("Saved"); setEstimate(null); setSelected(value.graph.nodes[0]?.id || ""); setPast([]); setFuture([]); }
+  const executorDigest = recoveryExecutors[selected] || "";
+  const executorUpdate = currentStage?.executor_versions?.find(option => option.compatible && !option.original && option.sha256 === recoveryExecutors[selected]);
+  const recordedExecutor = currentStage?.executor_versions?.find(option => option.original);
+  const definition = current && ((canRecover ? (completeState && recoverySource?.executor?.definition) || executorUpdate?.definition || recordedExecutor?.definition : currentStage?.execution_definition) || byType.get(current.type));
+  function accept(value) { invalidFields.current.clear(); parameterDrafts.current.clear(); latest.current = value; revision.current = value.revision; savedEdit.current = edits.current; setDraft(value); nodeMeasurements.current.clear(); setSaveState("Saved"); setEstimate(null); setSelected(value.graph.nodes[0]?.id || ""); setPast([]); setFuture([]); }
   useEffect(() => {
     alive.current = true; let active = true;
     Promise.all([fetchJson(path("blocks")), fetchJson(path("drafts")), fetchJson(path("resources"))]).then(([catalogue, result, available]) => {
@@ -311,16 +320,19 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   async function check(start = false) { const invalid = [...invalidFields.current.values()].find(id => graph.nodes.some(node => node.id === id)); if (invalid) { chooseAction(invalid); throw new Error("Correct the marked parameter fields before checking or starting this plan."); } const saved = await flush(); const response = await fetchJson(path(`drafts/${encodeURIComponent(saved.id)}/${start ? "start" : "validate"}`), send("POST", { revision: saved.revision })); if (response.validation) { setValidation(response.validation); const id = response.validation.errors?.[0]?.block_id; if (id) setSelected(id); } if (response.run) onStarted(response.run.id); }
   const nodesById = new Map(graph.nodes.map(node => [node.id, node]));
   const incomingTypes = node => Object.fromEntries(graph.edges.filter(edge => edge.target === node.id).map(edge => [edge.targetHandle, workflowConnectionType(edge, nodesById, byType)]));
-  const flowNodes = graph.nodes.filter((node) => byType.has(node.type)).map((node) => ({ ...node, measured: nodeMeasurements[node.id], position: readOnly ? runView.positions[node.id] || node.position : node.position, type: "workflow", style: { width: 280 }, data: { label: node.label, definition: byType.get(node.type), stage: run?.stages?.find((stage) => stage.key === node.id), inputTypes: incomingTypes(node) }, selected: selected === node.id }));
+  const flowNodes = graph.nodes.filter((node) => byType.has(node.type)).map((node) => ({ ...node, measured: nodeMeasurements.current.get(node.id), position: readOnly ? runView.positions[node.id] || node.position : node.position, type: "workflow", style: { width: 280 }, data: { label: node.label, definition: byType.get(node.type), stage: run?.stages?.find((stage) => stage.key === node.id), inputTypes: incomingTypes(node) }, selected: selected === node.id }));
   function moveNodes(changes) {
-    const dimensions = changes.filter(change => change.type === "dimensions" && change.dimensions?.width > 0 && change.dimensions?.height > 0);
-    if (dimensions.length) setNodeMeasurements(previous => {
-      const next = { ...previous }; let changed = false;
-      for (const change of dimensions) {
-        if (previous[change.id]?.width === change.dimensions.width && previous[change.id]?.height === change.dimensions.height) continue;
-        next[change.id] = change.dimensions; changed = true;
-      }
-      return changed ? next : previous;
+    let measured = false;
+    for (const change of changes) {
+      if (change.type !== "dimensions" || !(change.dimensions?.width > 0) || !(change.dimensions?.height > 0)) continue;
+      const previous = nodeMeasurements.current.get(change.id);
+      if (previous && Math.abs(previous.width - change.dimensions.width) < .5 && Math.abs(previous.height - change.dimensions.height) < .5) continue;
+      // Keep geometry through other renders before the next animation frame.
+      nodeMeasurements.current.set(change.id, change.dimensions); measured = true;
+    }
+    if (measured && !measurementFrame.current) measurementFrame.current = requestAnimationFrame(() => {
+      measurementFrame.current = 0;
+      refreshMeasurements(value => value + 1);
     });
     if (readOnly) {
       const positions = changes.filter(change => change.type === "position" && change.position);
@@ -388,12 +400,14 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   }
   async function recovery(action) {
     if (action === "new_attempt") {
+      if (executorDigest && !executorUpdate) throw new Error("The registered executor changed. Select its current version or the recorded executor.");
       const invalid = [...invalidFields.current.values()].some(id => id === selected);
       if (invalid) throw new Error("Correct the marked parameter fields before starting this attempt.");
     }
     const changes = recoverySettings[selected];
     await fetchJson(path(`runs/${run.id}/blocks/${selected}/recover`), send("POST", {
       action, ...(action === "new_attempt" ? {
+        ...(executorUpdate ? {executor_update:executorUpdate.sha256} : {}),
         use_current_runtime: !current?.type.startsWith("runtime."), update_pending_runtime: !current?.type.startsWith("runtime.") && updatePendingRuntime,
         ...(changes && Object.keys(changes).length ? { settings: changes } : {}),
         ...(recoverySource ? { recovery_input: { mode: recoverySource.mode, version: recoverySource.version } } : {}),
@@ -451,15 +465,19 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
             {definition?.fields.some((f) => f.advanced) && <details className="wf-advanced"><summary>Additional settings</summary>{definition.fields.filter((f) => f.advanced && (!f.when_empty || !current.settings[f.when_empty]) && (!f.when || Object.entries(f.when).every(([key, options]) => options.includes(current.settings[key])))).map(fieldControl)}</details>}
             {current.advanced && Object.keys(current.advanced).length > 0 && <details className="wf-advanced"><summary>Retained training settings</summary><p className="list-detail">These settings come from the selected completed experiment. Current dataset, GPU budget and time limits replace the old execution settings.</p><dl>{Object.entries(current.advanced).map(([key, value]) => <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd className="wf-path">{typeof value === "object" ? JSON.stringify(value) : String(value)}</dd></div>)}</dl></details>}
             {currentStage?.job_id && <div className="wf-reconcile"><button className="ghost-button" type="button" disabled={busy} onClick={() => act(() => recovery("reconcile"))}>Reconcile worker execution</button>{currentStage.job?.reconciliation && <p className="list-detail">Worker check: {statusText(currentStage.job.reconciliation.status)} · {currentStage.job.reconciliation.result?.state || "Waiting for confirmation"}</p>}</div>}
+            {!canRecover && canRetryPublication && <section className="wf-recovery" aria-label="Recover file transfer"><h5>Recover file transfer</h5><p className="list-detail">Compute finished. Retry sending saved files without training again.</p><button className="primary-button" type="button" disabled={busy || !canManage} onClick={() => act(() => recovery("retry_transfer"))}>Retry file transfer</button></section>}
             {currentStage?.budget_wait && <p className="list-detail" role="status">{currentStage.budget_wait} Open the shared budget above to review its limit and reservations.</p>}
             {currentStage?.error_message && <p className="training-error" role="alert">{currentStage.error_message}</p>}
             {currentStage && ["failed", "stopped", "awaiting_budget"].includes(currentStage.status) && <div className="wf-recovery"><h5>Recover this action</h5>{current.type.startsWith("runtime.") && <TrainingRecoverySource id={fieldId("wf-recovery-source")} options={currentStage.recovery_options} selected={recoverySource} disabled={busy || !canManage} Help={FieldHelp} onChange={source => {
               setRecoverySources(previous => ({ ...previous, [selected]: recoverySourceKey(source) }));
+              if (source?.mode === "full_state") setRecoveryExecutors(previous => ({...previous,[selected]:""}));
               if (source?.mode === "full_state") setRecoverySettings(previous => {
                 const values = { ...(previous[selected] || {}) }; delete values.parameters;
                 return { ...previous, [selected]: values };
               });
-            }} />}{canManage && <div className="wf-field"><div className="wf-field-title"><label htmlFor={fieldId("wf-recovery-budget")}>Run budget for the next attempt · GPU-hours</label><FieldHelp label="Recovery run budget">The total run allowance includes every earlier attempt and all remaining actions. Increase it only when you want to allow more GPU time. The new limit applies when you start the next attempt.</FieldHelp></div><input id={fieldId("wf-recovery-budget")} className="text-input" type="number" step="any" min={run.budget?.limit_hours} disabled={busy || !canManage} value={recoveryBudget ?? run.budget?.limit_hours ?? ""} onChange={event => setRecoveryBudget(event.target.value)} /></div>}{canRetryPublication && <button className="primary-button" type="button" disabled={busy || !canManage} onClick={() => act(() => recovery("retry_transfer"))}>Retry file transfer</button>}{!current.type.startsWith("runtime.") && <><div className="wf-field-title"><label className="wf-email-choice"><input type="checkbox" checked={updatePendingRuntime} disabled={busy || !canManage} onChange={event => setUpdatePendingRuntime(event.target.checked)} />Use this runtime for remaining actions</label><FieldHelp label="Runtime for remaining actions">Apply the configured runtime to actions that have not started. Each earlier attempt keeps its recorded version and results.</FieldHelp></div></>}<button className="ghost-button" type="button" disabled={busy || !canManage} onClick={() => act(() => recovery("new_attempt"))}>{completeState ? "Continue training" : recoverySource?.mode === "weights_only" ? "Start from model weights" : "Start a new attempt"}</button><p className="list-detail">This attempt uses the run's remaining GPU allowance.</p></div>}
+            }} />}{current.type.startsWith("runtime.") && <TrainingExecutorVersion id={fieldId("wf-recovery-executor")} options={completeState && recoverySource?.executor ? [recoverySource.executor] : currentStage.executor_versions}
+              selected={completeState && recoverySource?.executor ? recoverySource.executor.sha256 : executorDigest} disabled={busy || !canManage || completeState}
+              onChange={digest => { setRecoveryExecutors(previous => ({...previous,[selected]:digest})); setRecoverySettings(previous => { const values={...(previous[selected] || {})}; delete values.parameters; return {...previous,[selected]:values}; }); parameterDrafts.current.clear(); invalidFields.current.clear(); }} Help={FieldHelp} />}{canManage && <div className="wf-field"><div className="wf-field-title"><label htmlFor={fieldId("wf-recovery-budget")}>Run budget for the next attempt · GPU-hours</label><FieldHelp label="Recovery run budget">The total run allowance includes every earlier attempt and all remaining actions. Increase it only when you want to allow more GPU time. The new limit applies when you start the next attempt.</FieldHelp></div><input id={fieldId("wf-recovery-budget")} className="text-input" type="number" step="any" min={run.budget?.limit_hours} disabled={busy || !canManage} value={recoveryBudget ?? run.budget?.limit_hours ?? ""} onChange={event => setRecoveryBudget(event.target.value)} /></div>}{canRetryPublication && <button className="primary-button" type="button" disabled={busy || !canManage} onClick={() => act(() => recovery("retry_transfer"))}>Retry file transfer</button>}{!current.type.startsWith("runtime.") && <><div className="wf-field-title"><label className="wf-email-choice"><input type="checkbox" checked={updatePendingRuntime} disabled={busy || !canManage} onChange={event => setUpdatePendingRuntime(event.target.checked)} />Use this runtime for remaining actions</label><FieldHelp label="Runtime for remaining actions">Apply the configured runtime to actions that have not started. Each earlier attempt keeps its recorded version and results.</FieldHelp></div></>}<button className="ghost-button" type="button" disabled={busy || !canManage || Boolean(executorDigest && !executorUpdate)} onClick={() => act(() => recovery("new_attempt"))}>{completeState ? "Continue training" : recoverySource?.mode === "weights_only" ? "Start from model weights" : "Start a new attempt"}</button><p className="list-detail">This attempt uses the run's remaining GPU allowance.</p></div>}
             {report && <section className="wf-result"><h5>Action result</h5>{report.requires_calibration && <p>Development calibration is required before publication.</p>}{report.goal && <p>{report.goal.passed ? "Goal met" : "Goal not met"}: {report.goal.actual} / {report.goal.target}</p>}{report.storage_publication && <p>Storage: {report.storage_publication.node_name} · {report.storage_publication.status}</p>}{report.model_path && <p className="wf-path">Model: {report.model_path}</p>}{Number.isFinite(report.evaluation?.hard_wer) && <p>Mean development WER: <strong>{(report.evaluation.hard_wer * 100).toFixed(2)}%</strong></p>}{report.calibration && <p>Blank bias: {report.calibration.bias} · {report.calibration.eligible ? "Quality limits met" : "Quality limits not met"}</p>}{report.selection && <p>Selected reader gain over reference: {(100 * report.selection.relative_improvement).toFixed(2)}%</p>}{report.comparison && <dl><dt>Candidate</dt><dd>{report.comparison.candidate}</dd><dt>Baseline</dt><dd>{report.comparison.baseline}</dd></dl>}<details><summary>Technical details</summary><pre>{JSON.stringify(report, null, 2)}</pre></details></section>}
           </>}
         </aside>

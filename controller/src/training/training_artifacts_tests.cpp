@@ -378,6 +378,28 @@ int training_artifacts_tests() {
                         {"type", "checkpoint"},
                         {"required", false},
                         {"formats", Json::array({"fixture-v2"})}}})}}})}}}};
+    auto &native_manifest = recovery_config["executor_manifest"];
+    native_manifest.update({{"schema_version", 1}, {"id", "native-fixture"},
+        {"version", "1"}, {"label", "Native fixture"},
+        {"description", "Native state contract checks."}});
+    auto &native_operation = native_manifest["operations"][0];
+    native_operation.update({{"label", "Train fixture"},
+        {"description", "Exercise recovery without model computation."},
+        {"entrypoint", Json::array({"python3", "/runtime/train.py"})},
+        {"outputs", Json::array({{{"key", "model"}, {"type", "model"},
+            {"label", "Model"}, {"description", "Saved weights."}}})},
+        {"parameters", {{"type", "object"}, {"additionalProperties", false},
+            {"properties", {{"max_steps", {{"type", "integer"}, {"minimum", 1},
+                {"title", "Steps"}, {"description", "Optimizer step limit."}}},
+                {"learning_rate", {{"type", "number"}, {"exclusiveMinimum", 0},
+                {"title", "Learning rate"}, {"description", "Parameter update size."}}}}}}},
+        {"resources", {{"gpu", true}, {"min_gpu_memory_mb", 0},
+            {"min_host_memory_mb", 1}, {"min_disk_mb", 1}}}});
+    for (auto &port : native_operation["inputs"]) {
+      port["label"] = port.at("key");
+      port["description"] = "Checked recovery input.";
+    }
+    naim::controller::ValidateTrainingExecutor(native_manifest);
     checkpoint["recovery_context"] = {
         {"schema_version", 2},
         {"framework", "fixture"},

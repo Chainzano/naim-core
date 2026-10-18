@@ -5,6 +5,7 @@
 #include "training/training_credentials.h"
 #include "training/training_executor_contract.h"
 #include "training/training_native_artifacts.h"
+#include "training/training_recovery.h"
 #include "training/training_workflow_catalog.h"
 
 #include <algorithm>
@@ -39,15 +40,19 @@ bool ActiveTrainingStatus(const std::string &status) {
 }
 
 std::optional<ModelTrainingRunRecord> OwningRun(ControllerStore &store,
-                                                const std::string &job_id) {
+                                                const std::string &job_id,
+                                                std::string *block_id = nullptr) {
   for (const auto &run : store.LoadModelTrainingRuns()) {
     const auto payload = json::parse(run.payload_json);
     for (const auto &stage : payload.at("stages")) {
       if (stage.value("reused", false))
         continue;
       for (const auto &id : stage.at("job_ids")) {
-        if (id == job_id)
+        if (id == job_id) {
+          if (block_id)
+            *block_id = stage.at("key").get<std::string>();
           return run;
+        }
       }
     }
   }
@@ -1713,8 +1718,9 @@ HttpResponse TrainingService::CreateJob(
     if (job.runner_profile == "naim-executor") {
       ControllerStore registry(db_path);
       auto allowed = TrainingExecutors(registry);
-      if (const auto owner = OwningRun(registry, job.id))
-        allowed = json::parse(owner->payload_json).value("executors", json::array());
+      std::string block_id;
+      if (const auto owner = OwningRun(registry, job.id, &block_id))
+        allowed = TrainingStageExecutors(json::parse(owner->payload_json), block_id);
       const auto &manifest = configuration.at("executor_manifest");
       const auto found = std::find(allowed.begin(), allowed.end(), manifest);
       if (found == allowed.end())

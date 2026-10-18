@@ -1,5 +1,7 @@
 #include "training/training_recovery.h"
+#include "naim/security/crypto_utils.h"
 #include "training/training_artifacts.h"
+#include "training/training_executor_contract.h"
 
 #include <algorithm>
 #include <functional>
@@ -10,6 +12,8 @@
 namespace naim::controller {
 namespace {
 using Json = nlohmann::json;
+Json ExecutorVersion(const Json &manifest, const Json &configuration,
+                     bool original);
 
 Json Operation(const Json &config) {
   for (const auto &operation : config.at("executor_manifest").at("operations"))
@@ -178,17 +182,19 @@ Json TrainingRecoveryOptions(ControllerStore &store, const Json &stage,
             mode == "full_state"
                 ? TrainingRecoverySourceConfiguration(store, stage, version)
                 : config;
-        if (selected_config.at("executor_manifest").at("image") !=
-                config.at("executor_manifest").at("image") ||
+        if (selected_config.at("executor_manifest").at("id") !=
+                config.at("executor_manifest").at("id") ||
             selected_config.at("executor_operation") !=
                 config.at("executor_operation"))
           throw std::invalid_argument(
-              "This saved state uses a different pinned runtime or operation.");
+              "This saved state belongs to a different executor or operation.");
         const auto artifact = ResolveTrainingRecoveryInput(
             store, stage, selected_config, job.at("node_name"), mode, version);
         option["input_key"] =
             TrainingRecoveryPort(selected_config, artifact, mode);
         if (mode == "full_state") {
+          option["executor"] = ExecutorVersion(
+              selected_config.at("executor_manifest"), selected_config, true);
           option["parameters"] = selected_config.at("executor_parameters");
           option["gpu_count"] = selected_config.at("gpu_ids").size();
         }
@@ -205,5 +211,107 @@ Json TrainingRecoveryOptions(ControllerStore &store, const Json &stage,
                      return a.at("attempt") > b.at("attempt");
                    });
   return options;
+}
+Json TrainingStageExecutors(const Json &run, const std::string &block) {
+  auto executors = run.value("executors", Json::array());
+  for (const auto &stage : run.at("stages")) {
+    if (stage.at("key") != block || !stage.contains("executor_manifest"))
+      continue;
+    const auto &selected = stage.at("executor_manifest");
+    auto found = std::find_if(
+        executors.begin(), executors.end(),
+        [&](const Json &value) { return value.at("id") == selected.at("id"); });
+    if (found == executors.end())
+      throw std::invalid_argument(
+          "The selected executor is absent from this run.");
+    *found = selected;
+    break;
+  }
+  return executors;
+}
+
+namespace {
+Json PortContract(Json ports) {
+  for (auto &port : ports) {
+    port.erase("label");
+    port.erase("description");
+  }
+  std::sort(ports.begin(), ports.end(), [](const Json &a, const Json &b) {
+    return a.at("key") < b.at("key");
+  });
+  return ports;
+}
+void CompatibleExecutorUpdate(const Json &configuration, const Json &manifest) {
+  const auto &original = configuration.at("executor_manifest");
+  if (original.at("id") != manifest.at("id") ||
+      original.value("families", Json::array()) !=
+          manifest.value("families", Json::array()))
+    throw std::invalid_argument(
+        "Select an update for this executor and model family.");
+  const auto before = Operation(configuration);
+  auto candidate = configuration;
+  candidate["executor_manifest"] = manifest;
+  const auto after = Operation(candidate);
+  if (PortContract(before.at("inputs")) != PortContract(after.at("inputs")) ||
+      PortContract(before.at("outputs")) != PortContract(after.at("outputs")) ||
+      before.at("resources").at("gpu") != after.at("resources").at("gpu"))
+    throw std::invalid_argument(
+        "This update changes the action's input, output or CUDA contract. "
+        "Create a new plan for it.");
+}
+Json ExecutorVersion(const Json &manifest, const Json &configuration,
+                     bool original) {
+  const auto type = "runtime." + manifest.at("id").get<std::string>() + "." +
+                    configuration.at("executor_operation").get<std::string>();
+  Json definition;
+  for (const auto &block : TrainingExecutorBlocks(Json::array({manifest})))
+    if (block.at("type") == type)
+      definition = block;
+  if (definition.is_null())
+    throw std::invalid_argument("The executor no longer declares this action.");
+  return {{"sha256", naim::ComputeSha256Hex(manifest.dump())},
+          {"version", manifest.at("version")},
+          {"image", manifest.at("image")},
+          {"original", original},
+          {"compatible", true},
+          {"definition", definition}};
+}
+} // namespace
+Json TrainingExecutorRecoveryVersions(const Json &registered,
+                                      const Json &configuration) {
+  Json result = Json::array();
+  if (!configuration.contains("executor_manifest") ||
+      !configuration.contains("executor_operation"))
+    return result;
+  const auto &original = configuration.at("executor_manifest");
+  result.push_back(ExecutorVersion(original, configuration, true));
+  for (const auto &manifest : registered) {
+    if (manifest.at("id") != original.at("id") || manifest == original)
+      continue;
+    try {
+      auto option = ExecutorVersion(manifest, configuration, false);
+      try {
+        CompatibleExecutorUpdate(configuration, manifest);
+      } catch (const std::exception &error) {
+        option["compatible"] = false;
+        option["reason"] = error.what();
+      }
+      result.push_back(std::move(option));
+    } catch (const std::exception &) {
+    }
+  }
+  return result;
+}
+Json ResolveTrainingExecutorUpdate(ControllerStore &store,
+                                   const Json &configuration,
+                                   const std::string &digest) {
+  for (const auto &manifest : TrainingExecutors(store)) {
+    if (naim::ComputeSha256Hex(manifest.dump()) != digest)
+      continue;
+    CompatibleExecutorUpdate(configuration, manifest);
+    return manifest;
+  }
+  throw std::invalid_argument("The registered executor changed. Reload and "
+                              "select its current version.");
 }
 } // namespace naim::controller

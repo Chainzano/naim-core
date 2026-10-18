@@ -6,6 +6,16 @@
 
 namespace naim::controller {
 
+nlohmann::json TrainingStageExecutors(const nlohmann::json &run,
+                                      const std::string &block);
+nlohmann::json
+TrainingExecutorRecoveryVersions(const nlohmann::json &registered,
+                                 const nlohmann::json &configuration);
+nlohmann::json
+ResolveTrainingExecutorUpdate(ControllerStore &store,
+                              const nlohmann::json &configuration,
+                              const std::string &digest);
+
 // Recovery uses saved, registered outputs from earlier attempts of this action.
 nlohmann::json TrainingRecoveryOptions(ControllerStore &store,
                                        const nlohmann::json &stage,
