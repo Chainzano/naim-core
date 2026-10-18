@@ -25,6 +25,22 @@ def manifest(command):
 
 
 class ExecutorRuntimeTests(unittest.TestCase):
+    def test_framework_stop_keeps_the_bound_gpu_deadline_reason(self):
+        from executors.framework_support import FrameworkProgress
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            value = {"job_id": "job", "assignment_id": 12, "output_root": str(root)}
+            (root / "control.json").write_text(json.dumps({"action": "stop", "assignment_id": 12,
+                "reason": "gpu_lease_deadline"}))
+            progress = FrameworkProgress(value)
+            self.assertTrue(progress.should_stop())
+            self.assertEqual(progress.stop_reason, "gpu_budget")
+            (root / "control.json").write_text(json.dumps({"action": "stop", "assignment_id": 13,
+                "reason": "gpu_lease_deadline"}))
+            with patch("executors.framework_support.stopped", return_value=False):
+                other = FrameworkProgress(value)
+                self.assertFalse(other.should_stop())
+
     def test_artifact_lists_validate_each_type_and_keep_scalar_ports_strict(self):
         from artifact_contract import validate_port
         port = {"key": "sources", "type": "dataset", "multiple": True}
@@ -156,6 +172,41 @@ result({"data": artifact("dataset", root)})
             self.assertTrue(report["outputs"]["data"]["sha256"])
             with self.assertRaisesRegex(ValueError, "already exists"):
                 run(job, progress)
+
+    def test_cooperative_save_can_finish_after_ten_seconds(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            child = root / "save.py"
+            child.write_text('''from pathlib import Path
+import signal, time
+from executor_sdk import request, result, artifact
+value = request()
+root = Path(value["output_root"])
+def save(signum, frame):
+    time.sleep(10.25)
+    target = root / "saved"
+    target.mkdir()
+    (target / "records.jsonl").write_text('{}\\n')
+    result({"data": artifact("dataset", target)})
+    raise SystemExit(0)
+signal.signal(signal.SIGTERM, save)
+(root / "ready").touch()
+while True: time.sleep(.1)
+''')
+            job = {"job_id": "save", "assignment_id": 1, "output_root": str(root / "attempt"),
+                   "training_config": {"executor_manifest": manifest([sys.executable, str(child)]),
+                       "executor_operation": "prepare", "executor_parameters": {}, "gpu_ids": []}}
+            class StopWhenReady(Progress):
+                def should_stop(self):
+                    if (self.root / "ready").exists():
+                        self.stop_reason = "operator_stop"
+                        return True
+                    return False
+            progress = StopWhenReady(job)
+            run(job, progress)
+            report = json.loads((progress.root / "training-report.json").read_text())
+            self.assertEqual(report["status"], "stopped")
+            self.assertTrue(report["outputs"]["data"]["sha256"])
 
     def test_nonzero_exit_is_not_accepted(self):
         with tempfile.TemporaryDirectory() as temp:

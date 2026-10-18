@@ -64,6 +64,7 @@ class FrameworkProgress(Progress):
         self.started = value.get("started_monotonic", self.started)
 
     def should_stop(self):
+        if super().should_stop(): return True
         if stopped():
             self.stop_reason = "operator_stop"
         return bool(self.stop_reason)
