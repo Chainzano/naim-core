@@ -1,5 +1,6 @@
 import { createPortal } from "react-dom";
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import { cudaTrainingNodes } from "./trainingNodeResources.js";
 import { ReactFlow, Background, Controls, Handle, Position, applyNodeChanges } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import "./trainingWorkflow.css";
@@ -327,7 +328,12 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
     else if (field.type === "gpus") {
       const obs = observations.find((o) => o.node_name === current.settings.node_name); const devices = obs?.gpu_telemetry?.devices || [];
       control = <fieldset className="wf-gpu-options"><legend className="sr-only">{field.label}</legend>{devices.map((gpu) => { const index = String(gpu.gpu_device); return <label key={index}><input type="checkbox" disabled={busy || (readOnly && !canRecover)} checked={Array.isArray(value) && value.includes(index)} onChange={(event) => settings({ gpu_ids: event.target.checked ? [...value, index] : value.filter((i) => i !== index) })} />GPU {index} · {gpu.name || "NVIDIA"}<small>{gpu.free_vram_mb ?? "Unknown"} MiB free</small></label>; })}{!devices.length && <p className="list-detail">Select a node with GPU telemetry.</p>}</fieldset>;
-    } else if (field.type === "node") control = <select {...props}><option value="">Select a node</option>{nodes.map((n) => <option key={n.value || n.node_name} value={n.value || n.node_name}>{n.label || n.node_name || n.value}</option>)}</select>;
+    } else if (field.type === "node") {
+      const needsGpu = definition.fields.some(item => item.type === "gpus");
+      const choices = needsGpu ? cudaTrainingNodes(nodes, observations) : nodes;
+      const unavailable = value && !choices.some(node => (node.value || node.node_name) === value);
+      control = <><select {...props}><option value="">{needsGpu ? "Select a CUDA node" : "Select a node"}</option>{unavailable && <option value={value} disabled>{value} · {needsGpu ? "CUDA telemetry unavailable" : "unavailable"}</option>}{choices.map(node => <option key={node.value || node.node_name} value={node.value || node.node_name}>{node.label || node.node_name || node.value}</option>)}</select>{needsGpu && !choices.length && <p className="list-detail">No registered node reports CUDA GPUs. Check its connection and GPU telemetry.</p>}</>;
+    }
     else if (field.type === "artifact") control = <select {...props}><option value="">Select a saved resource</option>{resources.artifacts?.map(item => <option key={item.id} value={item.id}>{item.name} · {item.kind} · {item.storage_node}</option>)}</select>;
     else if (field.type === "dataset") control = <select {...props}><option value="">Select a verified version</option>{prepared.map((dataset) => <option key={dataset.id} value={dataset.id}>{dataset.name || dataset.id} · {dataset.artifact.storage_node_name} · {dataset.artifact.version}</option>)}</select>;
     else if (field.type === "checkpoint_job") control = <select {...props} onChange={event => { const source = resources.checkpoint_jobs?.find(job => job.id === event.target.value); settings({ source_job_id: event.target.value, checkpoint_step: 0, node_name: source?.node_name || "" }); }}><option value="">Select a training action</option>{resources.checkpoint_jobs?.map(job => <option key={job.id} value={job.id}>{job.name || job.id} · {job.node_name}</option>)}</select>;
@@ -367,7 +373,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
     {showExecutors && <React.Suspense fallback={<p role="status">Loading executors…</p>}><TrainingExecutors fetchJson={fetchJson} path={path} canRegister={canRegister} Help={FieldHelp} onRegistered={async () => { setDefinitions((await fetchJson(path("blocks"))).blocks); setResources({ datasets:[], models:[], artifacts:[], ...await fetchJson(path("resources")) }); }} /></React.Suspense>}
     {error && <div className="error-banner" role="alert">{error}<button type="button" className="ghost-button" onClick={() => setError("")}>Dismiss</button></div>}
     {!draft && drafts.length > 0 && <div className="wf-field"><label htmlFor={fieldId("wf-open-draft")}>Open a saved draft</label><select id={fieldId("wf-open-draft")} className="text-input" defaultValue="" onChange={event => act(async () => accept((await fetchJson(path(`drafts/${event.target.value}`))).draft))}><option value="">Choose a draft</option>{drafts.map(item => <option key={item.id} value={item.id}>{item.output_name || item.id}</option>)}</select></div>}
-    {!draft && <React.Suspense fallback={<p role="status">Loading plan templates…</p>}><TrainingPlanGenerator fetchJson={fetchJson} path={path} nodes={nodes} resources={resources} Help={FieldHelp} onCreated={value => { accept(value); setDrafts(items => [value, ...items]); }} /></React.Suspense>}
+    {!draft && <React.Suspense fallback={<p role="status">Loading plan templates…</p>}><TrainingPlanGenerator fetchJson={fetchJson} path={path} nodes={nodes} resources={resources} observations={observations} Help={FieldHelp} onCreated={value => { accept(value); setDrafts(items => [value, ...items]); }} /></React.Suspense>}
     {!draft && <div className="wf-welcome"><span className="wf-emblem" aria-hidden="true">◇</span><h4>Start with a complete plan</h4><p>Select a template, then choose your model, dataset and nodes.</p><div className="toolbar"><button className="primary-button" disabled={!definitions.length || busy} type="button" onClick={() => act(() => create("speech"))}>Create speech workflow</button><button className="ghost-button" disabled={!definitions.length || busy} type="button" onClick={() => act(() => create("lora"))}>Create LoRA workflow</button></div></div>}
     {draft && <>
       <div className="wf-plan-settings">
