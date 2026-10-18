@@ -1,9 +1,11 @@
 """Check encoded clip preparation without model or GPU execution."""
 import importlib.util
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -33,18 +35,22 @@ class VideoDataTests(unittest.TestCase):
             package = artifact("dataset", source)
             params = {"frames": 9, "height": 64, "width": 64, "fps": 8}
             action = root / "action"; action.mkdir()
-            prepared = inputs({"inputs": {"dataset": package}, "parameters": params, "output_root": str(action)})
-            metadata = json.loads((Path(prepared["path"]) / "dataset.json").read_text())
-            self.assertEqual(metadata["source_data_id"], package["sha256"])
-            self.assertGreater(metadata["estimated_training_host_bytes"], 4 * 1024**3)
-            folder = Path(prepared["path"])
-            self.assertEqual((folder / "captions.txt").read_text(), "A red scene\n")
-            decoded = decode({"video": "clip-000000000.mp4"}, prepared, params)
-            self.assertEqual(decoded.shape, (9, 64, 64, 3))
-            self.assertLess(float(decoded[0, :, :, 0].mean()), 10)
-            self.assertGreater(float(decoded[-1, :, :, 0].mean()), 200)
-            with self.assertRaisesRegex(ValueError, "select at most"):
-                decode({"video": "source.mp4"}, package, {**params, "frames": 17})
+            environment = {"NAIM_EXECUTOR_OUTPUT": str(action), "NAIM_EXECUTOR_ASSIGNMENT": "1",
+                           "NAIM_TRAINING_JOB_ID": "encoded-video-inputs"}
+            with patch.dict(os.environ, environment):
+                prepared = inputs({"job_id": "encoded-video-inputs", "assignment_id": 1,
+                                   "inputs": {"dataset": package}, "parameters": params, "output_root": str(action)})
+                metadata = json.loads((Path(prepared["path"]) / "dataset.json").read_text())
+                self.assertEqual(metadata["source_data_id"], package["sha256"])
+                self.assertGreater(metadata["estimated_training_host_bytes"], 4 * 1024**3)
+                folder = Path(prepared["path"])
+                self.assertEqual((folder / "captions.txt").read_text(), "A red scene\n")
+                decoded = decode({"video": "clip-000000000.mp4"}, prepared, params)
+                self.assertEqual(decoded.shape, (9, 64, 64, 3))
+                self.assertLess(float(decoded[0, :, :, 0].mean()), 10)
+                self.assertGreater(float(decoded[-1, :, :, 0].mean()), 200)
+                with self.assertRaisesRegex(ValueError, "select at most"):
+                    decode({"video": "source.mp4"}, package, {**params, "frames": 17})
 
 
 if __name__ == "__main__":
