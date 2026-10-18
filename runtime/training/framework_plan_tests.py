@@ -13,6 +13,12 @@ from executors.framework_plans import with_saved_model_plans
 
 
 class FrameworkPlanTests(unittest.TestCase):
+    def test_simulation_plan_has_no_unused_source_storage_selector(self):
+        manifest = reinforcement("example.invalid/runtime@sha256:" + "a" * 64)
+        for plan in manifest["plans"]:
+            self.assertNotIn("storage", plan["parameters"]["properties"])
+            self.assertNotIn("storage", plan["parameters"]["required"])
+
     def test_audio_lora_has_no_frozen_cache_time_setting(self):
         text = Path(__file__).resolve().parents[2].joinpath("controller/src/training/training_workflow_catalog.inc").read_text()
         catalogue = json.loads(text[text.index("(") + 1:text.rindex(")CATALOG")])

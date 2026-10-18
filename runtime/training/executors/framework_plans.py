@@ -189,6 +189,9 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
     required = ["storage", "node", "gpus", "training", "quality_metric", "quality_target"]
     if dataset: required.extend(["dataset_source_type", "dataset_source", "preparation"])
     if base_model: required.append("model_source")
+    if not any("storage" in input_references(node) for node in nodes):
+        parameters.pop("storage")
+        required.remove("storage")
     schema = {"type": "object", "properties": parameters, "required": required, "additionalProperties": False}
     order = ["storage", "dataset_source_type", "dataset_source", "dataset_credential_profile", "dataset_configuration", "dataset_revision", "dataset_include_patterns", "dataset_endpoint_url", "preparation", "model_source", "model_credential_profile", "model_revision", "model_include_patterns"]
     order.extend(name for dependency in extra_models or [] for name in [dependency["id"] + "_source", dependency["id"] + "_revision"])
