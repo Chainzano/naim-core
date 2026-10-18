@@ -52,7 +52,7 @@ bool ControllerNetworkManager::SendAll(
   const char* data = payload.c_str();
   std::size_t remaining = payload.size();
   while (remaining > 0) {
-    const ssize_t written = send(fd, data, remaining, SocketSendFlags());
+    const ssize_t written = naim::platform::SendSocket(fd, data, remaining, SocketSendFlags());
     if (written <= 0) {
       return false;
     }

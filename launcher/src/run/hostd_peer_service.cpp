@@ -228,7 +228,7 @@ bool SendAll(int fd, const char* data, std::size_t size) {
 #else
     constexpr int kSendFlags = 0;
 #endif
-    const ssize_t count = send(fd, data + sent, size - sent, kSendFlags);
+    const ssize_t count = naim::platform::SendSocket(fd, data + sent, size - sent, kSendFlags);
     if (count <= 0) {
       return false;
     }

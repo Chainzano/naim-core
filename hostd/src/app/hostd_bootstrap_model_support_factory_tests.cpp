@@ -404,6 +404,10 @@ int hostd_bootstrap_model_support_factory_tests() {
                        request.find("X-Naim-Offset: 0") != std::string::npos,
                    "a chunk retry must preserve bytes and offset");
           }
+          if (index == 0) {
+            if (const char* delay = std::getenv("NAIM_TEST_PEER_UPLOAD_START_DELAY_SECONDS"))
+              std::this_thread::sleep_for(std::chrono::seconds(std::stoi(delay)));
+          }
           if (index == 3) {
             if (const char* delay = std::getenv("NAIM_TEST_PEER_UPLOAD_FINALIZE_DELAY_SECONDS"))
               std::this_thread::sleep_for(std::chrono::seconds(std::stoi(delay)));
