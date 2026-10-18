@@ -72,6 +72,7 @@ def build(image):
                          [port("dataset", "dataset", "Expanded source files", "Checked records and media files with the original archive identity.")], archive))
     prepare = {
         "format": field("Input format", "Select the source file format, or use automatic detection for one file format.", enum=["auto", "json", "csv", "parquet", "imagefolder", "audiofolder", "videofolder"], default="auto"),
+        "record_files": field("Record files by source split", "Optional relative file patterns for each original split, for example train: [records/train-*.jsonl]. Empty detects standard split names. JSON, CSV and Parquet readers exclude other file formats, including media assets.", "object", additionalProperties={"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}, default={}),
         "field_mapping": field("Column mapping", "Map each output field name to an existing input column. Empty keeps all columns.", "object", additionalProperties={"type": "string"}, default={}),
         "split_mode": field("Dataset splits", "Keep official source splits, or create new splits from training-only source data.", enum=["preserve", "create"], default="preserve"),
         "split_mapping": field("Source split names", "Select the source names used for training, validation and the final held-out test.", "object", properties={
@@ -137,6 +138,6 @@ def build(image):
         "parameters": {"type": "object", "properties": {"package": field("Saved package", "Select a complete model or a self-contained prepared dataset from an earlier run.", **{"x-naim-resource": {"collection": "packages"}})}, "required": ["package"], "additionalProperties": False},
         "graph": {"nodes": [{"id": "restore", "type": "runtime.self.restore_package", "position": {"x": 0, "y": 0},
             "settings": {"node_name": resource("/node_name"), "max_minutes": 240, "parameters": resource("/parameters")}}], "edges": []}}
-    return {"schema_version": 1, "id": "naim-files", "version": "6", "label": "NAIM data and artifacts",
+    return {"schema_version": 1, "id": "naim-files", "version": "7", "label": "NAIM data and artifacts",
             "description": "Versioned data acquisition, preparation and transfer without model computation.",
             "image": image, "families": ["any"], "operations": ops, "plans": [plan, archive_plan, restore_plan]}
