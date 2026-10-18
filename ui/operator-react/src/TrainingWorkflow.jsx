@@ -7,6 +7,7 @@ import { workflowDatasetSplits } from "./trainingDatasetResources.js";
 import { TrainingValues } from "./TrainingValues.jsx";
 import { ModelAcceptance } from "./ModelAcceptance.jsx";
 import TrainingEstimate from "./TrainingEstimate.jsx";
+import TrainingArtifactResults, { workflowOutputsWithResults } from "./TrainingArtifactResults.jsx";
 import { Chart, MixtureSummary, RunActivity, RunProgress } from "./TrainingWorkspace.jsx";
 import { publicPath } from "./publicPath.js";
 import { workflowBlockKind, workflowBlockKinds, workflowConnectionType, workflowDataTypes, workflowOutputs, workflowPortType, workflowTypeColor } from "./trainingWorkflowTypes.js";
@@ -131,11 +132,14 @@ function WorkflowActivity({ jobId, fetchJson, path }) {
 
 export function WorkflowResults({ run }) {
   const stages = run.stages || []; const published = stages.map((s) => s.result).filter((r) => r?.library_run_id);
+  const outputs = workflowOutputsWithResults(run);
+  const checks = outputs.filter(({ value }) => value.kind === "report" && ["accepted", "experimental"].includes(value.status));
   const actionType = stage => run.graph?.nodes?.find(node => node.id === stage.key)?.type;
   const goals = stages.filter(stage => stage.result?.goal && ["condition", "select_model"].includes(actionType(stage)));
   const evaluations = stages.filter(stage => stage.result?.evaluation && ["evaluate", "device", "calibrate"].includes(actionType(stage)));
   return <section className="wf-final-results" aria-label="Experiment results"><div className="card-row"><h4>Experiment results</h4><span className="tag">Execution {statusText(run.status)}</span></div>
-    <p>{goals.length ? goals.every((s) => s.result.goal.passed) ? "All declared quality goals were met." : "One or more quality goals were not met." : "No separate quality targets were declared for this experiment."}</p>
+    <p>{goals.length || checks.length ? goals.every((s) => s.result.goal.passed) && checks.every(({ value }) => value.passed) ? "All declared acceptance checks passed." : "One or more acceptance checks did not pass." : "No separate quality targets were declared for this experiment."}</p>
+    <TrainingArtifactResults outputs={outputs} />
     {stages.filter(stage => actionType(stage) === "select_result" && stage.result?.trial_selection?.baseline).map(stage => <p key={stage.key}>The initial reader was kept. The measured trials did not improve its eligible development score.</p>)}
     {published.map((artifact, i) => <article className="list-card" key={i}><strong>{artifact.library_name}</strong><ModelAcceptance acceptance={artifact.acceptance} /><p className="list-detail">Storage: {artifact.storage_publication?.node_name} · {artifact.storage_publication?.status}</p><p className="wf-path">{artifact.model_path}</p><a href={`${publicPath("/")}?page=models`}>Open Model Library</a></article>)}
     {goals.map((s) => <p key={s.key}>{s.label}: <strong>{s.result.goal.passed ? "Met" : "Not met"}</strong> · {s.result.goal.actual} / target {s.result.goal.target}</p>)}
@@ -145,10 +149,10 @@ export function WorkflowResults({ run }) {
         <div className="training-table-wrap"><table><caption>Reader candidates after development calibration</caption><thead><tr><th>Checkpoint</th><th>Development WER</th><th>Quality limits</th></tr></thead><tbody>{comparison.candidates?.map(candidate => <tr key={candidate.label}><th scope="row">{candidate.step == null ? "Exported reader" : `Step ${candidate.step}`}</th><td>{Number.isFinite(candidate.hard_wer) ? `${(candidate.hard_wer * 100).toFixed(3)}%` : "—"}</td><td>{candidate.eligible ? "Passed" : "Not met"}</td></tr>)}</tbody></table></div>
       </details>;
     })}
-    <div className="training-table-wrap"><table><caption>Measured quality and device results</caption><thead><tr><th>Action</th><th>Dataset / language</th><th>WER</th><th>CER</th><th>Loss</th><th>Median time</th><th>Node</th></tr></thead><tbody>{evaluations.flatMap((s) => {
+    {evaluations.length > 0 && <div className="training-table-wrap"><table><caption>Measured quality and device results</caption><thead><tr><th>Action</th><th>Dataset / language</th><th>WER</th><th>CER</th><th>Loss</th><th>Median time</th><th>Node</th></tr></thead><tbody>{evaluations.flatMap((s) => {
       const evaluation = s.result.evaluation; const rows = evaluation.languages ? Object.entries(evaluation.languages) : evaluation.subsets ? Object.entries(evaluation.subsets) : [["Aggregate", evaluation]];
       return rows.map(([language, values]) => <tr key={`${s.key}-${language}`}><th scope="row">{s.label}</th><td>{language} · {s.result.split || "validation"}</td><td>{Number.isFinite(values.wer ?? values.hard_wer) ? `${((values.wer ?? values.hard_wer) * 100).toFixed(2)}%` : "—"}</td><td>{Number.isFinite(values.cer) ? `${(values.cer * 100).toFixed(2)}%` : "—"}</td><td>{number(values.loss)}</td><td>{Number.isFinite(values.latency_p50_seconds) ? `${values.latency_p50_seconds.toFixed(3)} s` : "—"}</td><td>{s.result.node_name || s.job?.node_name || "—"}</td></tr>);
-    })}</tbody></table></div>
+    })}</tbody></table></div>}
     <dl className="training-run-stats"><div><dt>Total GPU-hours</dt><dd>{number(run.budget?.used_hours)} / {run.budget?.limit_hours}</dd></div>{stages.filter((s) => s.result?.model_selection).map((s) => <div key={s.key}><dt>{s.label} · selected checkpoint</dt><dd>{s.result.model_selection.selected_step ?? s.result.model_selection.checkpoint ?? "Reported by trainer"}</dd></div>)}</dl>
   </section>;
 }
