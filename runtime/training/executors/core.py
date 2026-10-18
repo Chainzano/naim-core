@@ -175,6 +175,9 @@ def main():
     elif operation == "restore_package":
         from archive_import import restore
         result({"output": restore(value["parameters"], root)})
+    elif operation == "unpack":
+        from source_archive import unpack
+        result({"dataset": unpack(value, root)})
     else:
         raise ValueError("unsupported core file operation")
 
