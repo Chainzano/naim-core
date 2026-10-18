@@ -7,6 +7,31 @@ const raw = await readFile(new URL("../../../controller/src/training/training_wo
 const catalogue = JSON.parse(raw.slice(raw.indexOf("(") + 1, raw.lastIndexOf(")CATALOG")));
 const gallery = process.env.NAIM_TRAINING_GALLERY;
 
+test("dependent method settings select the matching quality measure and direction", async ({page},testInfo) => {
+  const schema={type:"object",additionalProperties:false,properties:{
+    task:{type:"string",title:"Task",default:"classification",enum:["classification","regression"],description:"Choose class prediction or numeric prediction."},
+    measure:{type:"string",title:"Quality measure",default:"accuracy",enum:["accuracy","rmse"],description:"The metric used by the final quality check."},
+    direction:{type:"string",title:"Limit direction",default:"gte",enum:["gte","lte"],description:"Higher accuracy is better; lower error is better."},
+    rate:{type:"number",title:"Update size",default:.001,description:"An independently edited training value."},
+  },allOf:[
+    {if:{properties:{task:{const:"regression"}},required:["task"]},then:{properties:{measure:{const:"rmse"}}},else:{properties:{measure:{const:"accuracy"}}}},
+    {if:{properties:{measure:{const:"rmse"}},required:["measure"]},then:{properties:{direction:{const:"lte"}}},else:{properties:{direction:{const:"gte"}}}},
+  ]};
+  const operation={type:"runtime.fixture.dependent",label:"Method and quality settings",description:"Follow declared parameter dependencies.",inputs:[],output:"report",
+    fields:[{key:"parameters",type:"schema",label:"Settings",schema,default:{task:"classification",measure:"accuracy",direction:"gte",rate:.007}}]};
+  const state=await fixture(page,"training_operator",[operation]);
+  state.drafts.push({id:"dependent-settings",revision:1,output_name:"Dependent method settings · interface fixture",gpu_budget_hours:0,
+    graph:{nodes:[{id:"method",type:operation.type,position:{x:0,y:0},settings:{parameters:operation.fields[0].default}}],edges:[]}});
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByLabel("Open a saved draft",{exact:true}).selectOption("dependent-settings");
+  await page.getByRole("combobox",{name:/^Task/}).selectOption({label:"regression"});
+  await page.getByRole("button",{name:"Save draft",exact:true}).click();
+  await expect.poll(()=>state.drafts[0].graph.nodes[0].settings.parameters).toEqual({task:"regression",measure:"rmse",direction:"lte",rate:.007});
+  expect(state.errors).toEqual([]);
+  await screenshot(page,testInfo,"dependent-method-quality-settings");
+});
+
 test("workspace release selects a completed run without a native image", async ({page},testInfo) => {
   const release={type:"release_workspaces",label:"Release completed workspace copies",category:"storage",
     description:"Keep checked models and logs on storage.",inputs:[{key:"after",type:"artifact",multiple:true}],output:"report",

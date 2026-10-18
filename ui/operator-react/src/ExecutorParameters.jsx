@@ -1,18 +1,12 @@
 import React from "react";
 import Form, { getDefaultRegistry } from "@rjsf/core";
 import validator from "@rjsf/validator-ajv8";
-import { ADDITIONAL_PROPERTY_FLAG, getDefaultFormState, getTemplate, getUiOptions, orderProperties } from "@rjsf/utils";
+import { ADDITIONAL_PROPERTY_FLAG, getTemplate, getUiOptions, orderProperties } from "@rjsf/utils";
 import { WorkflowFieldType } from "./WorkflowTypes.jsx";
 import TrainingStorageSource from "./TrainingStorageSource.jsx";
 import { TrainingCredentialSelect } from "./TrainingCredentials.jsx";
 
-const defaultFormStateBehavior = { arrayMinItems: { populate: "requiredOnly" }, constAsDefaults: "skipOneOf" };
-
-export function parameterDefaults(schema) {
-  const declared = Object.fromEntries(Object.entries(schema.properties || {}).filter(([, field]) => "default" in field)
-    .map(([key, field]) => [key, structuredClone(field.default)]));
-  return getDefaultFormState(validator, schema, declared, undefined, false, defaultFormStateBehavior);
-}
+import { defaultFormStateBehavior, reconcileParameterChange } from "./trainingParameterState.js";
 
 function action(label, path) {
   return function SchemaAction({ id, className = "", onClick, disabled, style }) {
@@ -93,7 +87,7 @@ export default function ExecutorParameters({ id, schema, value, disabled, onChan
     validator={validator} formData={value} disabled={disabled} liveValidate showErrorList={false}
     templates={templates} widgets={widgets} formContext={{...formContext,Help}}
     experimental_defaultFormStateBehavior={defaultFormStateBehavior}
-    onChange={event => onChange(event.formData)}
+    onChange={event => onChange(reconcileParameterChange(schema, value, event.formData))}
     uiSchema={{ "ui:submitButtonOptions": { norender: true }, "ui:order": schema["x-naim-order"] || [...(schema.required || []), "*"], ...uiSchema }}>
     <span />
   </Form>;
