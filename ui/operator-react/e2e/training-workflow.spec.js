@@ -474,13 +474,13 @@ test("recipient settings are visible in Settings and can queue a test", async ({
 });
 
 
-test("interrupted publication keeps retained transfer recovery after a partial response", async ({page}, testInfo) => {
+for (const executionStatus of ["failed", "running"]) test(`interrupted publication keeps retained transfer recovery after a partial response (${executionStatus})`, async ({page}, testInfo) => {
   const source={type:"runtime.files.adopt",label:"Import recorded files",description:"Use checked source files.",inputs:[],outputs:[{key:"data",type:"dataset",label:"Source data"}],fields:[]};
   const state = await fixture(page,"training_operator",[source]);
   const node={id:"source",type:"runtime.files.adopt",label:"Retained source files",position:{x:0,y:0},settings:{node_name:"buildhost",parameters:{}}};
   const report={compute_status:"completed",storage_publication:{node_name:"store01",status:"publishing"}};
-  const stage={key:node.id,label:node.label,status:"failed",job_id:"retained-source",job:{id:"retained-source",status:"failed",phase:"publishing",result:report},result:report,error_message:"Assignment lease expired during file publication."};
-  const run={id:"interrupted-publication",kind:"run",output_name:"Retained file transfer · interface fixture",graph:{nodes:[node],edges:[]},status:"failed",completed_stages:0,total_stages:1,budget:{limit_hours:0},stages:[stage]};
+  const stage={key:node.id,label:node.label,status:executionStatus,job_id:"retained-source",job:{id:"retained-source",status:"failed",phase:"publishing",result:report},result:report,error_message:"Assignment lease expired during file publication."};
+  const run={id:"interrupted-publication",kind:"run",output_name:"Retained file transfer · interface fixture",graph:{nodes:[node],edges:[]},status:executionStatus,completed_stages:0,total_stages:1,budget:{limit_hours:0},stages:[stage]};
   state.runs.push(run);
   state.executionJobs.push(stage.job);
   await page.route("**/training/runs/interrupted-publication/blocks/source/recover",async route=>{
@@ -492,7 +492,7 @@ test("interrupted publication keeps retained transfer recovery after a partial r
   const retry=panel.getByRole("button",{name:"Retry file transfer",exact:true});
   await expect(retry).toBeVisible();
   await panel.locator(".wf-recovery").scrollIntoViewIfNeeded();
-  await screenshot(page,testInfo,"interrupted-publication-recovery",{fullPage:false});
+  await screenshot(page,testInfo,`interrupted-publication-recovery-${executionStatus}`,{fullPage:false});
   await retry.click();
   await expect.poll(()=>state.recoveries.length).toBe(1);
   await expect(retry).toBeVisible();
