@@ -259,16 +259,18 @@ int hostd_training_runtime_command_support_tests() {
       Contains(command, "python3 /runtime/training/runner.py --job-file"),
       "training command should invoke the training runner");
 
+  const std::string harvest_image = "registry.example/naim/training-runtime@sha256:" +
+      std::string(64, 'a');
   json harvest_job = payload;
   harvest_job["runner_profile"] = "naim-executor";
   harvest_job["training_config"]["gpu_ids"] = json::array({"GPU-a", "GPU-b"});
   harvest_job["training_config"]["gpu_lease_id"] = "already-settled";
-  harvest_job["training_config"]["executor_manifest"]["image"] = image;
+  harvest_job["training_config"]["executor_manifest"]["image"] = harvest_image;
   harvest_job["training_credentials_file"] = "/missing-private-credentials";
   harvest_job["gpu_lease_deadline_monotonic_ms"] = 1;
   const auto harvest_command =
       naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
-          command_support, harvest_job, output_root / "job.json", image, true);
+          command_support, harvest_job, output_root / "job.json", harvest_image, true);
   Expect(Contains(harvest_command, "--runtime=runc --network none") &&
              Contains(harvest_command, "NVIDIA_VISIBLE_DEVICES=void") &&
              Contains(harvest_command, "checkpoint_harvest.py --job-file") &&
