@@ -87,7 +87,8 @@ Json Metadata(Json value) {
        {"files", "path", "path_kind", "manifest_path", "manifest_sha256",
         "artifact_relative_path", "manifest_relative_path",
         "storage_publication", "node_name", "verified_node", "transfer",
-        "dependency_bindings", "producer_job_id", "assignment_id"})
+        "dependency_bindings", "producer_job_id", "assignment_id",
+        "observations"})
     value.erase(key);
   auto &references = value.at("dependencies");
   std::sort(references.begin(), references.end(),
@@ -137,7 +138,8 @@ Json TrainingArtifacts::Version(const std::string &sha) {
 void TrainingArtifacts::RegisterJob(const std::string &job_id,
                                     const std::string &name) {
   const auto job = store_.LoadModelTrainingJob(job_id);
-  if (!job || (job->status != "completed" && job->status != "stopped"))
+  if (!job || (job->status != "completed" && job->status != "stopped" &&
+               job->status != "failed"))
     throw std::invalid_argument(
         "Only a finished Training job can register file versions.");
   std::optional<HostAssignment> latest;
@@ -146,14 +148,17 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
     if (assignment.assignment_type == "model-training-run" &&
         (!latest || latest->id < assignment.id))
       latest = assignment;
-  if (!latest || latest->status != HostAssignmentStatus::Applied)
+  const bool failed = job->status == "failed";
+  if (!latest || latest->status != (failed ? HostAssignmentStatus::Failed
+                                           : HostAssignmentStatus::Applied))
     throw std::invalid_argument(
         "The artifact needs its completed worker assignment receipt.");
   const auto report = Json::parse(latest->progress_json).at("report");
   if (report.at("job_id") != job_id ||
       report.at("assignment_id") != latest->id ||
-      (report.value("status", std::string{}) != "completed" &&
-       report.value("status", std::string{}) != "stopped"))
+      (failed ? report.value("status", std::string{}) != "failed"
+              : (report.value("status", std::string{}) != "completed" &&
+                 report.value("status", std::string{}) != "stopped")))
     throw std::invalid_argument(
         "The artifact receipt belongs to different work.");
   struct Pending {
@@ -167,6 +172,29 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
   if (!outputs.is_object() || !replicas.is_array() || replicas.size() > 4096)
     throw std::invalid_argument(
         "The artifact receipt has invalid outputs or dependency copies.");
+  if (failed) {
+    const auto recovery = report.value("checkpoint_recovery", Json::object());
+    const auto publication = Json::parse(job->training_config_json)
+                                 .value("storage_publication", Json::object());
+    if (publication.value("format", std::string{}) != "files-v2" ||
+        outputs.empty() ||
+        recovery.value("status", std::string{}) != "verified" ||
+        recovery.value("mode", std::string{}) != "full_state" ||
+        !std::all_of(outputs.begin(), outputs.end(), [](const auto &output) {
+          return output.contains("path") && output.at("path").is_string() &&
+                 output.contains("step") &&
+                 output.at("step").is_number_integer() &&
+                 output.at("step").template get<std::int64_t>() > 0 &&
+                 output.value("kind", std::string{}) == "checkpoint" &&
+                 output.value("recovery_mode", std::string{}) == "full_state" &&
+                 output.value("artifact_contract_version", 0) == 2;
+        }))
+      throw std::invalid_argument(
+          "A failed attempt can register verified native checkpoints only.");
+    for (const auto &copy : replicas)
+      (void)Version(copy.at("sha256")); // Failed compute cannot introduce new
+                                        // input model versions.
+  }
   std::vector<std::pair<std::string, Json>> records;
   for (auto it = outputs.begin(); it != outputs.end(); ++it)
     records.emplace_back(it.key(), it.value());
@@ -267,6 +295,13 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
         throw std::invalid_argument(
             "The artifact copy needs a file or directory type.");
       replica["path_kind"] = output.at("path_kind");
+    }
+    if (output.contains("observations")) {
+      if (!output.at("observations").is_object() ||
+          output.at("observations").dump().size() > 16384)
+        throw std::invalid_argument(
+            "Artifact copy observations must be a bounded object.");
+      replica["observations"] = output.at("observations");
     }
     const auto sha = output.at("sha256").get<std::string>();
     const auto [entry, inserted] =

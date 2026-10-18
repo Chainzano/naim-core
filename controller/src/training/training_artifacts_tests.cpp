@@ -2,6 +2,8 @@
 #include "training/training_artifacts.h"
 #include "training/training_executor_contract.h"
 #include "training/training_native_artifacts.h"
+#include "training/training_recovery.h"
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
@@ -56,11 +58,13 @@ int training_artifacts_tests() {
     const auto job = [&](const std::string &id, const std::string &node,
                          const Json &outputs, bool complete = true,
                          const Json &replicas = Json::array(),
-                         bool files = false) {
+                         bool files = false,
+                         const std::string &outcome = "completed",
+                         bool recovered = false) {
       naim::ModelTrainingJobRecord record;
       record.id = id;
       record.output_name = id;
-      record.status = "completed";
+      record.status = outcome;
       record.node_name = node;
       record.output_root = "/compute/" + id;
       record.training_config_json =
@@ -93,16 +97,23 @@ int training_artifacts_tests() {
           saved.id, Json{{"report",
                           {{"job_id", id},
                            {"assignment_id", saved.id},
-                           {"status", "completed"},
+                           {"status", outcome},
+                           {"checkpoint_recovery",
+                            recovered ? Json{{"status", "verified"},
+                                             {"mode", "full_state"}}
+                                      : Json::object()},
                            {"outputs", outputs},
                            {"materialized_replicas", replicas},
                            {"storage_publication", publication}}}}
                         .dump());
       if (complete)
-        store.UpdateHostAssignmentStatus(saved.id,
-                                         naim::HostAssignmentStatus::Applied);
+        store.UpdateHostAssignmentStatus(
+            saved.id, outcome == "failed"
+                          ? naim::HostAssignmentStatus::Failed
+                          : naim::HostAssignmentStatus::Applied);
     };
     auto data = descriptor("data-job", "dataset", 'a');
+    data["observations"] = {{"peak_bytes", 10}};
     job("data-job", "compute", {{"data", data}});
     artifacts.RegisterJob("data-job", "Source version");
     Json dependency = {{"key", "dataset"},
@@ -144,6 +155,7 @@ int training_artifacts_tests() {
     rejects([&] { artifacts.Resolve(cache.at("sha256"), "buildhost", true); },
             "GPU work resolved a dependency tree from another node");
     auto relocated_data = descriptor("data-copy", "dataset", 'a');
+    relocated_data["observations"] = {{"peak_bytes", 20}};
     relocated_data["manifest_sha256"] = std::string(64, 'f');
     job("data-copy", "buildhost", {{"data", relocated_data}});
     artifacts.RegisterJob("data-copy", "Relocated source");
@@ -153,6 +165,11 @@ int training_artifacts_tests() {
     artifacts.RegisterJob("cache-copy", "Relocated features");
     artifacts.RegisterJob("cache-copy", "Repeated registration");
     selected = artifacts.Resolve(cache.at("sha256"), "buildhost", true);
+    check(selected.at("dependency_bindings")
+                  .at("dataset")
+                  .at("observations")
+                  .at("peak_bytes") == 20,
+          "copy measurements were lost or treated as immutable content");
     check(selected.at("path") == relocated_cache.at("path") &&
               selected.at("dependency_bindings").at("dataset").at("path") ==
                   relocated_data.at("path"),
@@ -316,7 +333,8 @@ int training_artifacts_tests() {
                {"dataset_artifact",
                 {{"manifest_sha256", std::string(64, 'a')}}}}}}
             .dump());
-    store.UpdateHostAssignmentStatus(native_assignment.id, naim::HostAssignmentStatus::Applied);
+    store.UpdateHostAssignmentStatus(native_assignment.id,
+                                     naim::HostAssignmentStatus::Applied);
     const auto native_sources =
         naim::controller::TrainingNativeArtifactSources(store);
     check(native_sources.size() == 1 &&
@@ -337,6 +355,157 @@ int training_artifacts_tests() {
     store.UpsertModelTrainingJob(native_job);
     check(naim::controller::TrainingNativeArtifactSources(store).empty(),
           "a hidden native result remained selectable");
+    auto checkpoint = descriptor("failed-checkpoint", "checkpoint", '7');
+    checkpoint["recovery_mode"] = "full_state";
+    checkpoint["step"] = 3;
+    Json recovery_config = {
+        {"executor_operation", "train"},
+        {"executor_parameters", {{"max_steps", 10}, {"learning_rate", .0001}}},
+        {"gpu_ids", Json::array({"0"})},
+        {"executor_inputs", {{"model", file_output}, {"dataset", data}}},
+        {"storage_publication",
+         {{"format", "files-v2"}, {"node_name", "store01"}}},
+        {"executor_manifest",
+         {{"image", "example.invalid/native@sha256:" + std::string(64, 'a')},
+          {"operations",
+           Json::array(
+               {{{"id", "train"},
+                 {"inputs",
+                  Json::array(
+                      {{{"key", "model"}, {"type", "model"}},
+                       {{"key", "dataset"}, {"type", "dataset"}},
+                       {{"key", "checkpoint"},
+                        {"type", "checkpoint"},
+                        {"required", false},
+                        {"formats", Json::array({"fixture-v2"})}}})}}})}}}};
+    checkpoint["recovery_context"] = {
+        {"schema_version", 2},
+        {"framework", "fixture"},
+        {"image", recovery_config.at("executor_manifest").at("image")},
+        {"operation", "train"},
+        {"parameters", recovery_config.at("executor_parameters")},
+        {"gpu_count", 1},
+        {"inputs", Json::array({{{"key", "dataset"},
+                                 {"kind", "dataset"},
+                                 {"format", "fixture-v2"},
+                                 {"sha256", data.at("sha256")}},
+                                {{"key", "model"},
+                                 {"kind", "model"},
+                                 {"format", "fixture-v2"},
+                                 {"sha256", file_output.at("sha256")}}})}};
+    const auto canonical = [](Json &item) {
+      item["storage_publication"] = {
+          {"type", "files-v2"},
+          {"status", "verified"},
+          {"node_name", "store01"},
+          {"payload_kind", "directory"},
+          {"payload_relative_path", "training/artifacts/v2/" +
+                                        item.at("sha256").get<std::string>() +
+                                        "/payload"},
+          {"manifest_relative_path",
+           "training/artifacts/manifests/" +
+               item.at("manifest_sha256").get<std::string>() + ".json"},
+          {"manifest_sha256", item.at("manifest_sha256")},
+          {"file_count", item.at("file_count")},
+          {"size_bytes", item.at("size_bytes")}};
+    };
+    canonical(checkpoint);
+    job("failed-checkpoint", "compute", {{"checkpoint", checkpoint}}, true,
+        Json::array(), true, "failed", true);
+    auto interrupted = *store.LoadModelTrainingJob("failed-checkpoint");
+    interrupted.runner_profile = "naim-executor";
+    interrupted.training_config_json = recovery_config.dump();
+    store.UpsertModelTrainingJob(interrupted);
+    artifacts.RegisterJob("failed-checkpoint", "Interrupted native training");
+    check(artifacts.Resolve(checkpoint.at("sha256"), "compute", true)
+                      .at("kind") == "checkpoint" &&
+              store.LoadModelTrainingJob("failed-checkpoint")->status ==
+                  "failed",
+          "checkpoint registration changed failed computation into success");
+    const auto state_version = checkpoint.at("sha256").get<std::string>();
+    Json recovery_stage = {
+        {"job_ids", Json::array({"file-publication", "failed-checkpoint"})},
+        {"recovery_outputs",
+         {{"file-publication", {{"model", file_output}}},
+          {"failed-checkpoint", {{"checkpoint", checkpoint}}}}}};
+    const Json recovery_job = {{"node_name", "compute"},
+                               {"training_config", recovery_config}};
+    const auto options = naim::controller::TrainingRecoveryOptions(
+        store, recovery_stage, recovery_job);
+    check(options.size() == 2 &&
+              std::all_of(options.begin(), options.end(),
+                          [](const auto &option) {
+                            return option.at("compatible").template get<bool>();
+                          }),
+          "verified native state and model weights did not have separate "
+          "recovery choices");
+    const auto native_option =
+        std::find_if(options.begin(), options.end(), [](const auto &option) {
+          return option.at("mode") == "full_state";
+        });
+    check(native_option != options.end() &&
+              native_option->at("parameters") ==
+                  recovery_config.at("executor_parameters") &&
+              native_option->at("gpu_count") == 1,
+          "native recovery did not expose its saved settings and GPU count");
+    const auto restored = naim::controller::ResolveTrainingRecoveryInput(
+        store, recovery_stage, recovery_config, "compute", "full_state",
+        state_version);
+    check(naim::controller::TrainingRecoveryPort(
+              recovery_config, restored, "full_state") == "checkpoint" &&
+              naim::controller::TrainingRecoveryPort(
+                  recovery_config, file_output, "weights_only") == "model",
+          "native state and model weights resolved to the same optimizer "
+          "semantics");
+    for (const auto &field : {"parameters", "image", "gpu_count", "dataset"}) {
+      auto changed = recovery_config;
+      if (std::string(field) == "parameters")
+        changed["executor_parameters"]["max_steps"] = 11;
+      if (std::string(field) == "image")
+        changed["executor_manifest"]["image"] = "different";
+      if (std::string(field) == "gpu_count")
+        changed["gpu_ids"] = Json::array({"0", "3"});
+      if (std::string(field) == "dataset")
+        changed["executor_inputs"]["dataset"]["sha256"] = std::string(64, '9');
+      rejects(
+          [&] {
+            naim::controller::TrainingRecoveryPort(changed, restored,
+                                                   "full_state");
+          },
+          "native recovery accepted changed input versions, settings or "
+          "runtime");
+    }
+    rejects(
+        [&] {
+          naim::controller::ResolveTrainingRecoveryInput(
+              store, Json::object(), recovery_config, "compute", "full_state",
+              state_version);
+        },
+        "a recovery request selected state outside this action's recorded "
+        "attempts");
+    check(naim::controller::TrainingRecoverySourceConfiguration(
+              store, recovery_stage, state_version)
+                  .at("executor_parameters") ==
+              recovery_config.at("executor_parameters"),
+          "older native state lost its original training settings");
+    for (const auto &name : {"failed-model", "failed-weights",
+                             "failed-unverified", "failed-unconfirmed"}) {
+      auto invalid = descriptor(name, "checkpoint", '8');
+      invalid["recovery_mode"] = "full_state";
+      invalid["step"] = 3;
+      canonical(invalid);
+      if (std::string(name) == "failed-model")
+        invalid["kind"] = "model";
+      if (std::string(name) == "failed-weights")
+        invalid["recovery_mode"] = "weights_only";
+      job(name, "compute", {{"checkpoint", invalid}},
+          std::string(name) != "failed-unconfirmed", Json::array(), true,
+          "failed", std::string(name) != "failed-unverified");
+      rejects(
+          [&] { artifacts.RegisterJob(name, "Invalid failed output"); },
+          "a failed attempt registered incomplete or unconfirmed model state");
+    }
+
   } catch (...) {
     std::filesystem::remove_all(root);
     throw;

@@ -57,8 +57,12 @@ std::int64_t TrainingGpuMilliseconds(const nlohmann::json &state, int count,
                                      std::int64_t now_ns) {
   if (count <= 0 || count > 1024)
     throw std::runtime_error("The GPU container has an invalid device count.");
-  const auto start = Timestamp(state.at("StartedAt"));
   const bool running = state.at("Running").get<bool>();
+  if (!running && state.value("Status", std::string{}) == "created" &&
+      state.value("StartedAt", std::string{}) == "0001-01-01T00:00:00Z" &&
+      state.value("FinishedAt", std::string{}) == "0001-01-01T00:00:00Z")
+    return 0;
+  const auto start = Timestamp(state.at("StartedAt"));
   const auto finish = running ? now_ns : Timestamp(state.at("FinishedAt"));
   const auto elapsed = finish - start;
   if (elapsed < 0 || elapsed > 3600000000000000000LL / count)
@@ -121,14 +125,19 @@ void ReportTrainingGpuLease(const nlohmann::json &job,
     const auto fingerprint = receipt.dump() + state.at("StartedAt").dump() +
                              state.at("FinishedAt").dump();
     receipt["receipt_id"] = naim::ComputeSha256Hex(fingerprint);
-    if (std::filesystem::exists(path)) {
+    const bool recorded = std::filesystem::exists(path);
+    if (recorded) {
       std::ifstream input(path);
       nlohmann::json saved;
       input >> saved;
       if (saved != receipt)
         throw std::runtime_error(
             "The final GPU receipt changed. Keep the reservation for review.");
-    } else {
+    }
+    QueueTrainingGpuReceipt(
+        job.at("_training_path_context").at("state_root").get<std::string>(),
+        node, receipt);
+    if (!recorded) {
       std::filesystem::create_directories(path.parent_path());
       {
         std::ofstream output(path.string() + ".tmp");
@@ -140,6 +149,14 @@ void ReportTrainingGpuLease(const nlohmann::json &job,
       std::filesystem::rename(path.string() + ".tmp", path);
     }
   }
-  backend.ExchangeTrainingBudget(node, receipt);
+  if (running) {
+    backend.ExchangeTrainingBudget(node, receipt);
+  } else {
+    SendTrainingGpuReceipt(
+        job.at("_training_path_context").at("state_root").get<std::string>(),
+        node, receipt, [&](const auto &value) {
+          return backend.ExchangeTrainingBudget(node, value);
+        });
+  }
 }
 } // namespace naim::hostd

@@ -1,5 +1,6 @@
 export const workflowDataTypes = {
   model: { label: "Model", symbol: "◇", description: "Model weights and their configuration.", pattern: undefined },
+  checkpoint: { label: "Training state", symbol: "↺", description: "Complete saved training state for native continuation.", pattern: "12 3 2 3" },
   dataset: { label: "Dataset", symbol: "▤", description: "A checked version of training or evaluation data.", pattern: undefined },
   features: { label: "Features", symbol: "▦", description: "Saved model representations reused during training.", pattern: "10 3" },
   parameters: { label: "Parameters", symbol: "ƒ", description: "Values that configure a training action.", pattern: "2 4" },

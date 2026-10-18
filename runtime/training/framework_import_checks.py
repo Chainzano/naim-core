@@ -34,26 +34,40 @@ def main():
         import xgboost
         if not xgboost.build_info()["USE_CUDA"]:
             raise ValueError("the XGBoost library does not contain CUDA support")
+        tests = ["tabular_checkpoint_tests"]
     elif pack == "reinforcement":
         import gymnasium
         from stable_baselines3 import PPO
+        tests = ["ppo_checkpoint_tests"]
     elif pack == "forecasting":
         from chronos import Chronos2Pipeline
-        tests = ["forecasting_data_tests"]
+        import hashlib
+        import inspect
+        import chronos.chronos2.pipeline as chronos_pipeline
+        import chronos.chronos2.dataset as chronos_dataset
+        import chronos.chronos2.trainer as chronos_trainer
+        from framework_sources import CHRONOS_FILES, CHRONOS_PATCHED_PIPELINE
+        for module, expected in [(chronos_pipeline, CHRONOS_PATCHED_PIPELINE),
+                                 (chronos_dataset, CHRONOS_FILES["dataset.py"]),
+                                 (chronos_trainer, CHRONOS_FILES["trainer.py"])]:
+            if hashlib.sha256(Path(inspect.getfile(module)).read_bytes()).hexdigest() != expected:
+                raise ValueError("the checked native Chronos implementation changed")
+        tests = ["forecasting_data_tests", "chronos_checkpoint_tests"]
     else:
         import hashlib
         from diffusers import StableDiffusionPipeline, DDPMScheduler
-        from framework_sources import DIFFUSERS_FILES, VIDEO_FILES
+        from framework_sources import DIFFUSERS_FILES, VIDEO_FILES, DIFFUSERS_RECOVERY_FILES
         if pack == "video":
             import decord
             import imageio_ffmpeg
             from diffusers import AutoencoderKLCogVideoX, CogVideoXPipeline, CogVideoXTransformer3DModel
-        for name, digest in (DIFFUSERS_FILES if pack == "diffusion" else VIDEO_FILES).items():
+        for name in (DIFFUSERS_FILES if pack == "diffusion" else VIDEO_FILES):
             path = Path("/opt/naim/frameworks/diffusers") / name
-            if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            if hashlib.sha256(path.read_bytes()).hexdigest() != DIFFUSERS_RECOVERY_FILES[name]:
                 raise ValueError("the installed training program changed")
             subprocess.run([sys.executable, str(path), "--help"], check=True, stdout=subprocess.DEVNULL)
         tests = ["multimodal_data_tests", "upstream_progress_tests"] if pack == "diffusion" else ["video_data_tests", "upstream_progress_tests"]
+        tests.append("accelerate_checkpoint_tests")
     suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(name)) for name in tests)
     if not unittest.TextTestRunner(verbosity=1).run(suite).wasSuccessful():
         raise SystemExit(1)

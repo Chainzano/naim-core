@@ -237,8 +237,8 @@ async function fixture(page, role = "admin", extraBlocks = []) {
   await page.addInitScript(axe.source);
   return { budgets, drafts, errors, runs, executionJobs, recoveries };
 }
-async function screenshot(page, testInfo, name) {
-  if (!gallery) return; await mkdir(gallery, { recursive: true }); await page.screenshot({ path: join(gallery, `${testInfo.project.name}-${name}.png`), fullPage: !(await page.locator("dialog[open]").count()) });
+async function screenshot(page, testInfo, name, options = {}) {
+  if (!gallery) return; await mkdir(gallery, { recursive: true }); await page.screenshot({ path: join(gallery, `${testInfo.project.name}-${name}.png`), fullPage: options.fullPage ?? !(await page.locator("dialog[open]").count()) });
 }
 
 test("graph measurements survive draft saves, result panels and viewport changes", async ({ page }, testInfo) => {
@@ -1258,4 +1258,103 @@ test("shared budgets can be created, attached and raised without changing the ru
   expect(state.recoveries).toEqual([]);
   expect(state.errors).toEqual([]);
   await screenshot(page, testInfo, "shared-budget-increased");
+});
+
+async function nativeRecoveryFixture(page) {
+  const block={type:"runtime.example.train",label:"Train a model",category:"train",description:"Train with checked inputs and native state.",
+    inputs:[{key:"model",type:"model"},{key:"checkpoint",type:"checkpoint",required:false}],
+    outputs:[{key:"model",type:"model"},{key:"checkpoint",type:"checkpoint",required:false}],fields:[
+      {key:"node_name",label:"Execution node",type:"node",default:"buildhost",help:"Run on this node."},
+      {key:"gpu_ids",label:"CUDA GPUs",type:"gpus",default:["0"],help:"Use the selected devices."},
+      {key:"max_minutes",label:"Maximum duration",type:"number",default:30,min:1,help:"Stop at this duration."},
+      {key:"parameters",label:"Operation settings",type:"schema",default:{learning_rate:.00005,max_steps:100},schema:{type:"object",properties:{
+        learning_rate:{type:"number",title:"Learning rate",default:.00005,exclusiveMinimum:0,description:"Size of each update."},
+        max_steps:{type:"integer",title:"Optimizer step limit",default:100,minimum:1,description:"Maximum updates."}},required:["learning_rate","max_steps"],additionalProperties:false}}
+    ]};
+  const state=await fixture(page,"training_operator",[block]);
+  await page.route("**/api/v1/training/jobs/native-attempt-2/*",route=>{
+    const stream=new URL(route.request().url()).pathname.split("/").at(-1);
+    const payload=stream==="metrics"?{step:25,loss:.5,ts:1792330000}:
+      stream==="logs"?{level:"error",message:"Training stopped after a complete native save.",ts:1792330001}:
+      {phase:"failed",ts:1792330001};
+    return route.fulfill({contentType:"application/json",body:JSON.stringify({events:[{sequence:1,payload}]})});
+  });
+  const checkpoint="a".repeat(64),model="b".repeat(64),unavailable="c".repeat(64);
+  const parameters={learning_rate:.00005,max_steps:100};
+  const job={id:"native-attempt-2",node_name:"buildhost",method:"executor_run",status:"failed",phase:"failed",connection:{state:"connected"},
+    training_config:{executor_operation:"train",executor_parameters:parameters,max_runtime_seconds:1800,executor_manifest:{operations:[{id:"train",metrics:[{key:"loss",label:"Training loss"}]}]}}};
+  state.executionJobs.push(job);
+  const graph={nodes:[{id:"training",type:block.type,label:"Train a model",position:{x:0,y:0},settings:{node_name:"buildhost",gpu_ids:["0"],max_minutes:30,parameters}}],edges:[]};
+  state.runs.push({id:"native-recovery",kind:"run",output_name:"Native training recovery · interface fixture",status:"failed",completed_stages:0,total_stages:1,
+    operator:{username:"operator"},storage_node:"store01",budget:{limit_hours:2,used_hours:.25,reserved_hours:0,remaining_hours:1.75},graph,
+    stages:[{key:"training",label:"Train a model",status:"failed",job_id:job.id,job_ids:["native-attempt-1",job.id],job,
+      recovery_options:[{mode:"full_state",version:checkpoint,step:25,attempt:1,gpu_count:1,parameters:{learning_rate:.00002,max_steps:100},compatible:true},
+        {mode:"weights_only",version:model,attempt:1,compatible:true},
+        {mode:"full_state",version:unavailable,step:50,attempt:2,compatible:false,reason:"This saved state uses a different pinned runtime or operation."}]}]});
+  await page.goto("/?page=models&tab=training&run=native-recovery");
+  const panel=page.getByRole("complementary",{name:"Selected action",exact:true});
+  await expect(panel.getByLabel("Start this attempt from",{exact:true})).toBeVisible();
+  await expect(page.locator('[aria-label="Training workflow"]:visible').getByLabel("Output storage",{exact:true})).toHaveValue("store01");
+  return {state,panel,checkpoint,model,unavailable,graph};
+}
+
+test("native recovery keeps complete state separate from model weights",async({page},testInfo)=>{
+  const {state,panel,checkpoint,graph}=await nativeRecoveryFixture(page);
+  const before=structuredClone(graph);
+  await expect(panel.locator('.wf-type[data-type="checkpoint"]').first()).toHaveText("↺Training state");
+  const source=panel.getByLabel("Start this attempt from",{exact:true});
+  await source.selectOption(`full_state:${checkpoint}`);
+  await expect(panel.getByRole("spinbutton",{name:/^Learning rate/})).toBeDisabled();
+  await expect(panel.getByRole("spinbutton",{name:/^Learning rate/})).toHaveValue("0.00002");
+  await expect(panel.getByLabel("Maximum duration",{exact:true})).toBeEnabled();
+  await panel.getByRole("button",{name:"Explain Recovery source",exact:true}).click();
+  await expect(page.getByRole("dialog",{name:"Recovery source explanation",exact:true})).toContainText("data position");
+  await page.keyboard.press("Escape");
+  await expect(panel.getByRole("button",{name:"Explain Recovery source",exact:true})).toBeFocused();
+  await panel.locator(".wf-recovery").scrollIntoViewIfNeeded();
+  await screenshot(page,testInfo,"native-recovery-full-state",{fullPage:false});
+  await panel.getByRole("button",{name:"Continue training",exact:true}).click();
+  expect(state.recoveries.at(-1)).toMatchObject({action:"new_attempt",use_current_runtime:false,
+    recovery_input:{mode:"full_state",version:checkpoint}});
+  expect(state.recoveries.at(-1).settings?.parameters).toBeUndefined();
+  expect(graph).toEqual(before);
+  expect(state.errors).toEqual([]);
+});
+
+test("native recovery explains unavailable state and starts fresh optimization from weights",async({page},testInfo)=>{
+  const {state,panel,checkpoint,model,unavailable}=await nativeRecoveryFixture(page);
+  const source=panel.getByLabel("Start this attempt from",{exact:true});
+  await expect(source.locator(`option[value="full_state:${unavailable}"]`)).toBeDisabled();
+  await panel.getByText("Why some saved outputs are unavailable",{exact:true}).click();
+  await expect(panel.getByText(/Step 50 · Attempt 2: This saved state uses a different pinned runtime/)).toBeVisible();
+  await source.selectOption(`full_state:${checkpoint}`);
+  await source.selectOption(`weights_only:${model}`);
+  await expect(panel.getByRole("spinbutton",{name:/^Learning rate/})).toBeEnabled();
+  await panel.getByRole("spinbutton",{name:/^Learning rate/}).fill("0.00008");
+  await panel.locator(".wf-recovery").scrollIntoViewIfNeeded();
+  await screenshot(page,testInfo,"native-recovery-model-weights",{fullPage:false});
+  await panel.getByRole("button",{name:"Start from model weights",exact:true}).click();
+  expect(state.recoveries.at(-1)).toMatchObject({action:"new_attempt",
+    recovery_input:{mode:"weights_only",version:model},settings:{parameters:{learning_rate:.00008}}});
+  expect(state.errors).toEqual([]);
+});
+
+test("native recovery shows the next attempt as queued without old failure activity",async({page},testInfo)=>{
+  const {state,panel,checkpoint}=await nativeRecoveryFixture(page);
+  const run=state.runs[0],stage=run.stages[0];
+  run.status="running";stage.status="queued";stage.recovery_pending=true;
+  stage.recovery_input={mode:"full_state",version:checkpoint,step:25,input_key:"checkpoint",
+    parameters:{learning_rate:.00002,max_steps:100},inputs:{dataset:{kind:"dataset",sha256:"d".repeat(64)}}};
+  await expect(panel.getByRole("heading",{name:"Next attempt source",exact:true})).toBeVisible({timeout:10000});
+  await expect(panel.getByRole("status")).toContainText("The next attempt is queued");
+  await expect(panel.getByRole("spinbutton",{name:/^Learning rate/})).toBeDisabled();
+  await expect(panel.getByRole("spinbutton",{name:/^Learning rate/})).toHaveValue("0.00002");
+  await expect(panel.getByRole("button",{name:"Continue training",exact:true})).toHaveCount(0);
+  await expect(page.getByRole("region",{name:"Selected action progress",exact:true})).toHaveCount(0);
+  const sources=panel.getByRole("region",{name:"Attempt starting point",exact:true});
+  await sources.getByText("Verified source versions",{exact:true}).click();
+  await expect(sources).toContainText("d".repeat(64));
+  await sources.scrollIntoViewIfNeeded();
+  await screenshot(page,testInfo,"native-recovery-queued",{fullPage:false});
+  expect(state.recoveries).toEqual([]);
 });

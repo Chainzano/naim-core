@@ -1,5 +1,6 @@
 #pragma once
 
+#include <mutex>
 #include <string>
 
 #include "backend/hostd_backend.h"
@@ -64,7 +65,8 @@ class LocalDbHostdBackend final : public HostdBackend {
       const std::string& node_name) override;
 
  private:
-  naim::ControllerStore store_;
+   std::mutex mutex_;
+   naim::ControllerStore store_;
 };
 
 }  // namespace naim::hostd

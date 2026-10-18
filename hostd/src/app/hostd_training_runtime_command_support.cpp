@@ -13,7 +13,8 @@
 namespace naim::hostd {
 namespace {
 
-std::string RequiredString(const nlohmann::json& payload, const std::string& key) {
+std::string RequiredString(const nlohmann::json &payload,
+                           const std::string &key) {
   const std::string value = payload.value(key, std::string{});
   if (value.empty()) {
     throw std::runtime_error("model-training-run payload is missing " + key);
@@ -31,22 +32,31 @@ std::string MountParent(const HostdCommandSupport &command_support,
   }
   std::error_code error;
   const std::filesystem::path mount_path =
-      std::filesystem::is_directory(path, error) && !error ? path : path.parent_path();
+      std::filesystem::is_directory(path, error) && !error ? path
+                                                           : path.parent_path();
   paths.ValidateMount(mount_path);
-  if (mount_path == "/") throw std::runtime_error("training must not mount the host root");
-  if (mount_path.empty() || !std::filesystem::exists(mount_path, error) || error) {
+  if (mount_path == "/")
+    throw std::runtime_error("training must not mount the host root");
+  if (mount_path.empty() || !std::filesystem::exists(mount_path, error) ||
+      error) {
     return {};
   }
-  if (!mounted.insert(mount_path.string()).second) return {};
-  return " -v " + command_support.ShellQuote(
-      mount_path.string() + ":" + mount_path.string() + (read_only ? ":ro" : ":rw"));
+  if (!mounted.insert(mount_path.string()).second)
+    return {};
+  return " -v " + command_support.ShellQuote(mount_path.string() + ":" +
+                                             mount_path.string() +
+                                             (read_only ? ":ro" : ":rw"));
 }
 
-}  // namespace
+} // namespace
 
-std::string HostdTrainingRuntimeCommandSupport::ContainerName(const nlohmann::json& payload) {
-  return "naim-training-" + naim::ComputeSha256Hex(payload.value("node_name", std::string{}) + ":" +
-      payload.value("job_id", std::string{})).substr(0, 12) + "-" + std::to_string(payload.value("assignment_id", 0));
+std::string HostdTrainingRuntimeCommandSupport::ContainerName(
+    const nlohmann::json &payload) {
+  return "naim-training-" +
+         naim::ComputeSha256Hex(payload.value("node_name", std::string{}) +
+                                ":" + payload.value("job_id", std::string{}))
+             .substr(0, 12) +
+         "-" + std::to_string(payload.value("assignment_id", 0));
 }
 
 void HostdTrainingRuntimeCommandSupport::ValidatePayload(const nlohmann::json& payload) {
@@ -89,11 +99,14 @@ void HostdTrainingRuntimeCommandSupport::ValidatePayload(const nlohmann::json& p
 }
 
 std::string HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(
-    const nlohmann::json& payload) {
+    const nlohmann::json &payload) {
   std::string image = payload.value("training_image", std::string{});
-  if (image.empty()) image = payload.value("training_config", nlohmann::json::object()).value("training_image", std::string{});
+  if (image.empty())
+    image = payload.value("training_config", nlohmann::json::object())
+                .value("training_image", std::string{});
   if (image.empty()) {
-    if (const char* env_image = std::getenv("NAIM_TRAINING_IMAGE"); env_image != nullptr && !std::string(env_image).empty()) {
+    if (const char *env_image = std::getenv("NAIM_TRAINING_IMAGE");
+        env_image != nullptr && !std::string(env_image).empty()) {
       image = env_image;
     }
   }
@@ -104,23 +117,33 @@ std::string HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(
 }
 
 std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
-    const HostdCommandSupport& command_support,
-    const nlohmann::json& payload,
-    const std::filesystem::path& job_file,
-    const std::string& image) {
+    const HostdCommandSupport &command_support, const nlohmann::json &payload,
+    const std::filesystem::path &job_file, const std::string &image,
+    bool checkpoint_harvest) {
   ValidatePayload(payload);
   const std::string job_id = payload.value("job_id", std::string{});
-  const std::string base_model_path = payload.value("base_model_path", std::string{});
-  const std::string dataset_source = payload.value("dataset_source", std::string{});
+  const std::string base_model_path =
+      payload.value("base_model_path", std::string{});
+  const std::string dataset_source =
+      payload.value("dataset_source", std::string{});
   const std::string output_root = payload.value("output_root", std::string{});
   const std::filesystem::path output_path(output_root);
   const TrainingPaths paths(payload.at("_training_path_context"));
 
   const auto config =
       payload.value("training_config", nlohmann::json::object());
-  const auto devices = config.value("gpu_ids", nlohmann::json::array());
+  if (checkpoint_harvest &&
+      (payload.value("runner_profile", "") != "naim-executor" ||
+       image.find("@sha256:") == std::string::npos ||
+       config.value("executor_manifest", nlohmann::json::object())
+               .value("image", std::string{}) != image))
+    throw std::runtime_error(
+        "Checkpoint recovery requires the pinned executor image.");
+  const auto devices = checkpoint_harvest
+                           ? nlohmann::json::array()
+                           : config.value("gpu_ids", nlohmann::json::array());
   const auto assignment_id = payload.value("assignment_id", 0);
-  if (config.contains("gpu_lease_id") &&
+  if (!checkpoint_harvest && config.contains("gpu_lease_id") &&
       (!payload.contains("gpu_lease_deadline_monotonic_ms") ||
        !payload.at("gpu_lease_deadline_monotonic_ms").is_number_integer() ||
        payload.at("gpu_lease_deadline_monotonic_ms").get<std::int64_t>() <= 0 ||
@@ -132,22 +155,39 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
                                 std::set<std::string> &mounts) {
     return MountParent(support, source, read_only, mounts, paths);
   };
-  std::string command = command_support.ResolvedDockerCommand() + " run --detach --shm-size=1g";
-  command += " --name " + command_support.ShellQuote(ContainerName(payload));
-  for (const auto &label :
-       {std::string("naim.training.node=") +
-            payload.value("node_name", std::string{}),
-        std::string("naim.training.assignment=") +
-            std::to_string(assignment_id),
-        std::string("naim.training.job=") + job_id,
-           std::string("naim.training.gpu_ids=") + [&]() {
-             std::string ids;
-             for (const auto& device : devices) { if (!ids.empty()) ids += ","; ids += device.get<std::string>(); }
-             return ids;
-           }(),
-        std::string("naim.training.output=") + output_root}) {
-    command += " --label " + command_support.ShellQuote(label);
-  }
+  std::string command =
+      command_support.ResolvedDockerCommand() +
+      (checkpoint_harvest
+           ? " run --rm --runtime=runc --network none --cpus=2 --memory=4g "
+             "-e NVIDIA_VISIBLE_DEVICES=void -e CUDA_VISIBLE_DEVICES= "
+             "--shm-size=1g"
+           : " run --detach --shm-size=1g");
+  if (!checkpoint_harvest && (devices.empty() || config.value("dry_run", false)))
+    command += " --runtime=runc -e NVIDIA_VISIBLE_DEVICES=void "
+               "-e CUDA_VISIBLE_DEVICES=";
+  command += " --name " + command_support.ShellQuote(
+                              ContainerName(payload) +
+                              (checkpoint_harvest ? "-checkpoint" : ""));
+  if (!checkpoint_harvest)
+    for (const auto &label :
+         {std::string("naim.training.node=") +
+              payload.value("node_name", std::string{}),
+          std::string("naim.training.assignment=") +
+              std::to_string(assignment_id),
+          std::string("naim.training.job=") + job_id,
+          std::string("naim.training.gpu_ids=") +
+              [&]() {
+                std::string ids;
+                for (const auto &device : devices) {
+                  if (!ids.empty())
+                    ids += ",";
+                  ids += device.get<std::string>();
+                }
+                return ids;
+              }(),
+          std::string("naim.training.output=") + output_root}) {
+      command += " --label " + command_support.ShellQuote(label);
+    }
   if (!devices.empty() && !config.value("dry_run", false)) {
     std::string list;
     for (const auto &device : devices) {
@@ -159,7 +199,9 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
         " --gpus " + command_support.ShellQuote("\"device=" + list + "\"");
   }
   const auto credentials =
-      payload.value("training_credentials_file", std::string{});
+      checkpoint_harvest
+          ? std::string{}
+          : payload.value("training_credentials_file", std::string{});
   if (!credentials.empty()) {
     const std::filesystem::path file(credentials);
     if (!file.is_absolute() || !std::filesystem::is_regular_file(file) ||
@@ -180,21 +222,28 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
         " -e "
         "NAIM_TRAINING_CREDENTIALS_FILE=/run/naim/training-credentials.json";
   }
-  command += " -e " + command_support.ShellQuote("NAIM_TRAINING_JOB_ID=" + job_id);
-  command += " -e " + command_support.ShellQuote("NAIM_TRAINING_OUTPUT_ROOT=" + output_root);
-  command += " -e " + command_support.ShellQuote("NAIM_TRAINING_RUNTIME_IMAGE=" + image);
-  const auto verification_root = output_path.parent_path() / "verification-cache";
+  command +=
+      " -e " + command_support.ShellQuote("NAIM_TRAINING_JOB_ID=" + job_id);
+  command += " -e " + command_support.ShellQuote("NAIM_TRAINING_OUTPUT_ROOT=" +
+                                                 output_root);
+  command += " -e " +
+             command_support.ShellQuote("NAIM_TRAINING_RUNTIME_IMAGE=" + image);
+  const auto verification_root =
+      output_path.parent_path() / "verification-cache";
   paths.ValidateOutput(verification_root);
   std::filesystem::create_directories(verification_root);
   command +=
       mount_parent(command_support, verification_root.string(), false, mounted);
-  command += " -e " + command_support.ShellQuote(
-      "NAIM_TRAINING_VERIFICATION_ROOT=" + verification_root.string());
+  command +=
+      " -e " + command_support.ShellQuote("NAIM_TRAINING_VERIFICATION_ROOT=" +
+                                          verification_root.string());
   const bool preparation = payload.value("method", "") == "dataset_prepare" &&
-      !config.value("input_preparation", false) && !config.value("checkpoint_export", false);
+                           !config.value("input_preparation", false) &&
+                           !config.value("checkpoint_export", false);
   if (preparation && config.value("dataset_recipe", nlohmann::json::object())
-                         .value("type", "") == "hub_speech") {
-    const auto source_cache = output_path.parent_path() / "source-download-cache";
+                             .value("type", "") == "hub_speech") {
+    const auto source_cache =
+        output_path.parent_path() / "source-download-cache";
     paths.ValidateOutput(source_cache);
     std::filesystem::create_directories(source_cache);
     command +=
@@ -202,10 +251,12 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   }
   const bool executor = payload.value("runner_profile", "") == "naim-executor";
   if (executor) {
-    for (const auto &path : config.value("executor_mounts", nlohmann::json::array()))
+    for (const auto &path :
+         config.value("executor_mounts", nlohmann::json::array()))
       command +=
           mount_parent(command_support, path.get<std::string>(), true, mounted);
-    for (const auto &reference : config.value("executor_archives", nlohmann::json::array()))
+    for (const auto &reference :
+         config.value("executor_archives", nlohmann::json::array()))
       command += mount_parent(command_support,
                               reference.at("cache_root").get<std::string>(),
                               true, mounted);
@@ -227,8 +278,10 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
           if (input.value("artifact_contract_version", nlohmann::json(0)) != 2)
             throw std::runtime_error("Import this executor input into artifact "
                                      "contract v2 before mounting it.");
-          if (input.value("transfer", nlohmann::json::object()).value("type", std::string{}) == "files-v2")
-            throw std::runtime_error("Prepare checked input files before starting the executor container.");
+          if (input.value("transfer", nlohmann::json::object())
+                  .value("type", std::string{}) == "files-v2")
+            throw std::runtime_error("Prepare checked input files before "
+                                     "starting the executor container.");
           if (!input.contains("transfer")) {
             command += mount_parent(command_support,
                                     input.at("path").get<std::string>(), true,
@@ -253,8 +306,10 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   if (!executor && !preparation && !config.value("input_preparation", false))
     command += mount_parent(command_support, base_model_path, true, mounted);
   const std::string dataset_root = config.value("dataset_root", std::string{});
-  const bool cache_ready = !dataset_root.empty() && std::filesystem::exists(
-      std::filesystem::path(dataset_root) / "prepared" / "dataset-version.json");
+  const bool cache_ready =
+      !dataset_root.empty() &&
+      std::filesystem::exists(std::filesystem::path(dataset_root) / "prepared" /
+                              "dataset-version.json");
   if (!executor && !preparation &&
       (dataset_root.empty() ? dataset_source : dataset_root) != output_root)
     command += mount_parent(
@@ -262,7 +317,8 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
         !config.value("input_preparation", false) &&
             (!config.contains("dataset_artifact") || cache_ready),
         mounted);
-  const auto initial_reader = config.value("initial_reader_path", std::string{});
+  const auto initial_reader =
+      config.value("initial_reader_path", std::string{});
   if (!initial_reader.empty())
     command += mount_parent(command_support, initial_reader, true, mounted);
   for (const auto &key :
@@ -274,21 +330,25 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
           mount_parent(command_support, path,
                        !config.value("input_preparation", false), mounted);
   }
-  for (const auto &candidate : config.value("calibration_checkpoints", nlohmann::json::array()))
+  for (const auto &candidate :
+       config.value("calibration_checkpoints", nlohmann::json::array()))
     command +=
         mount_parent(command_support, candidate.at("path").get<std::string>(),
                      true, mounted);
-  for (const auto& path : config.value("feature_cache_paths", nlohmann::json::array())) {
+  for (const auto &path :
+       config.value("feature_cache_paths", nlohmann::json::array())) {
     command +=
         mount_parent(command_support, path.get<std::string>(), true, mounted);
   }
-  const auto sources = preparation
-      ? config.value("dataset_recipe", nlohmann::json::object()).value("sources", nlohmann::json::array())
-      : config.value("dataset_sources", nlohmann::json::array());
-  for (const auto& source : sources) {
+  const auto sources =
+      preparation ? config.value("dataset_recipe", nlohmann::json::object())
+                        .value("sources", nlohmann::json::array())
+                  : config.value("dataset_sources", nlohmann::json::array());
+  for (const auto &source : sources) {
     const auto root = source.at("dataset_root").get<std::string>();
     const auto cache = source.value("cache_root", std::string{});
-    const bool ready = std::filesystem::exists(std::filesystem::path(root) / "dataset-version.json");
+    const bool ready = std::filesystem::exists(std::filesystem::path(root) /
+                                               "dataset-version.json");
     command += mount_parent(command_support, cache.empty() ? root : cache,
                             !config.value("input_preparation", false) &&
                                 (cache.empty() || ready),
@@ -297,15 +357,25 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   const auto budget_path = config.value("gpu_budget_path", std::string{});
   if (!budget_path.empty())
     command += mount_parent(command_support, budget_path, false, mounted);
-  command += " -v " +
-             command_support.ShellQuote(output_path.string() + ":" + output_path.string() + ":rw");
+  command += " -v " + command_support.ShellQuote(output_path.string() + ":" +
+                                                 output_path.string() + ":rw");
   command += " " + command_support.ShellQuote(image);
+  if (checkpoint_harvest) {
+    command += " timeout --signal=TERM --kill-after=5s 1800s python3 "
+               "/runtime/training/checkpoint_harvest.py --job-file " +
+               command_support.ShellQuote(job_file.string());
+    return command;
+  }
   if (payload.contains("gpu_lease_deadline_monotonic_ms")) {
     command += " python3 /runtime/training/lease_watchdog.py --job-file " +
                command_support.ShellQuote(job_file.string()) + " --";
   } else if (config.contains("workflow_deadline_seconds")) {
-    const auto seconds=std::max(1,static_cast<int>(std::floor(config.at("workflow_deadline_seconds").get<double>()))-5);
-    command += " timeout --signal=TERM --kill-after=5s " + std::to_string(seconds) + "s";
+    const auto seconds =
+        std::max(1, static_cast<int>(std::floor(
+                        config.at("workflow_deadline_seconds").get<double>())) -
+                        5);
+    command += " timeout --signal=TERM --kill-after=5s " +
+               std::to_string(seconds) + "s";
   }
   command += !executor && devices.size() > 1 && !config.value("dry_run", false)
                  ? " torchrun --standalone --nproc_per_node=" +
@@ -316,4 +386,4 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   return command;
 }
 
-}  // namespace naim::hostd
+} // namespace naim::hostd

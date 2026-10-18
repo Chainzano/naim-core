@@ -19,6 +19,8 @@ def main():
     if model.device.type != "cuda": raise ValueError("embedding model did not use CUDA")
     root = Path(value["output_root"])
     if value["operation"] == "train":
+        from training_checkpoint import TrainerCheckpoint
+        recovery = TrainerCheckpoint(value, "sentence-transformers")
         def split(name):
             rows = list(records(data, name))
             if not rows: raise ValueError("embedding data splits must be nonempty")
@@ -29,11 +31,14 @@ def main():
                 per_device_eval_batch_size=params["batch_size"], save_steps=params["checkpoint_steps"], save_total_limit=2,
                 logging_steps=1, report_to=[], seed=params["seed"], use_cpu=False),
             train_dataset=split("train"), eval_dataset=split("validation"), loss=CoSENTLoss(model),
-            callbacks=[trainer_callback(FrameworkProgress(value))])
-        trainer.train()
+            callbacks=[trainer_callback(FrameworkProgress(value)), recovery.callback()])
+        trainer.train(resume_from_checkpoint=recovery.resume_path)
+        checkpoint = recovery.output(trainer)
         target = root / "model"; model.save_pretrained(target)
         atomic_json(target / "training.json", {"parameters": params, "dataset_id": data["sha256"], "steps": trainer.state.global_step})
-        result({"model": model_output(value, target, "embeddings", "sentence-transformers-v1", quantization="none")})
+        outputs = {"model": model_output(value, target, "embeddings", "sentence-transformers-v1", quantization="none")}
+        if checkpoint: outputs["checkpoint"] = checkpoint
+        result(outputs)
     else:
         from scipy.stats import pearsonr, spearmanr
         rows = list(records(data, params["split"]))

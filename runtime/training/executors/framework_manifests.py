@@ -22,6 +22,47 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
                       train_inputs, [port("model", "model", "Trained model", "The complete model package.", formats=[model_format])], training,
                       required=required,
                       category="train", gpu=True, entrypoint=["python3", "-m", module])
+    if family in {"text", "embeddings", "vision", "tts", "multimodal"}:
+        from training_checkpoint import FORMAT
+        train["inputs"].append(port("checkpoint", "checkpoint", "Resume training",
+            "Restore weights, optimizer, scheduler, random state and data position. Keep the original input versions and training settings. To start fresh optimization, connect an exported model to Model instead.",
+            formats=[FORMAT], required=False))
+        train["outputs"].append(port("checkpoint", "checkpoint", "Complete training checkpoint",
+            "The last complete native training state. This is separate from the exported model weights.", formats=[FORMAT], required=False))
+    if family in {"image_generation", "video_generation"}:
+        from accelerate_checkpoint import FORMAT
+        train["inputs"].append(port("checkpoint", "checkpoint", "Resume diffusion training",
+            "Continue with saved optimizer, random state and data position. Keep the same model, data, runtime and settings. Use one GPU.",
+            formats=[FORMAT], required=False))
+        train["outputs"].append(port("checkpoint", "checkpoint", "Complete diffusion checkpoint",
+            "Native Accelerate state, including its stateful data loader and mixed-precision scaler when required.",
+            formats=[FORMAT], required=False))
+    if family == "tabular":
+        from tabular_checkpoint import FORMAT
+        train["inputs"].append(port("checkpoint", "checkpoint", "Resume table training",
+            "Continue from the saved tree round and native training state. Keep the same data, runtime and settings.",
+            formats=[FORMAT], required=False))
+        train["outputs"].append(port("checkpoint", "checkpoint", "Complete table checkpoint",
+            "A native memory snapshot for recovery in the same runtime. The model export is for prediction.",
+            formats=[FORMAT], required=False))
+    if family == "time_series":
+        from chronos_checkpoint import FORMAT
+        train["inputs"].append(port("checkpoint", "checkpoint", "Resume forecast training",
+            "Continue with the next training window and the saved optimizer. Keep the same model, data, runtime and settings.",
+            formats=[FORMAT], required=False))
+        train["outputs"].append(port("checkpoint", "checkpoint", "Complete forecast checkpoint",
+            "Native Trainer state with the checked stateful data loader position.", formats=[FORMAT], required=False))
+    if family == "reinforcement_learning":
+        from ppo_checkpoint import FORMAT
+        train["inputs"].append(port("model", "model", "Policy weights to start from",
+            "Start new optimization from saved policy weights. The optimizer, step count and simulation are reset. Use the training checkpoint to continue the original run.",
+            formats=[model_format], required=False))
+        train["inputs"].append(port("checkpoint", "checkpoint", "Resume policy training",
+            "Continue after the last complete policy update. Keep the simulation, collected transitions and random state. Complete recovery currently supports local CartPole environments. Other environments can start new optimization from policy weights.",
+            formats=[FORMAT], required=False))
+        train["outputs"].append(port("checkpoint", "checkpoint", "Complete PPO checkpoint",
+            "The last complete optimizer update and environment state. A partial rollout does not replace it.",
+            formats=[FORMAT], required=False))
     check_parameters = {"split": field("Evaluation split", "Use development for selection or the final independent test for acceptance.", enum=["validation", "test"], default="test"),
                         "batch_size": common()["batch_size"], "seed": common()["seed"], **(evaluation or {})}
     check_model = {**model, "formats": [model_format]}
@@ -46,7 +87,7 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
     check["metrics"] = [{"key": key, "label": label, "direction": direction, "unit": ""} for key, label, direction in measured]
     for op in [train, check]:
         op["resources"].update(min_gpu_memory_mb=gpu_memory, min_host_memory_mb=4096, min_disk_mb=8192)
-    manifest = {"schema_version": 1, "id": name, "version": "1", "label": label,
+    manifest = {"schema_version": 1, "id": name, "version": "2", "label": label,
             "description": "Framework methods for " + label + ". Registration does not establish that a model or method passed GPU acceptance.",
             "image": image, "families": [family], "operations": [train, check]}
     from executors.framework_plans import build, saved_dataset

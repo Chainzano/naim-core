@@ -1,0 +1,26 @@
+#pragma once
+
+#include "naim/state/sqlite_store.h"
+#include <nlohmann/json.hpp>
+#include <string>
+
+namespace naim::controller {
+
+// Recovery uses saved, registered outputs from earlier attempts of this action.
+nlohmann::json TrainingRecoveryOptions(ControllerStore &store,
+                                       const nlohmann::json &stage,
+                                       const nlohmann::json &job);
+nlohmann::json ResolveTrainingRecoveryInput(ControllerStore &store,
+                                            const nlohmann::json &stage,
+                                            const nlohmann::json &configuration,
+                                            const std::string &node,
+                                            const std::string &mode,
+                                            const std::string &version);
+nlohmann::json TrainingRecoverySourceConfiguration(ControllerStore &store,
+                                                   const nlohmann::json &stage,
+                                                   const std::string &version);
+std::string TrainingRecoveryPort(const nlohmann::json &configuration,
+                                 const nlohmann::json &artifact,
+                                 const std::string &mode);
+
+} // namespace naim::controller

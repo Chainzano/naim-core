@@ -4,7 +4,7 @@
 LOCATION_FIELDS = frozenset({"path", "path_kind", "manifest_path", "manifest_sha256",
     "artifact_relative_path", "manifest_relative_path", "storage_publication",
     "node_name", "verified_node", "transfer", "dependency_bindings",
-    "producer_job_id", "assignment_id"})
+    "producer_job_id", "assignment_id", "observations"})
 
 
 def manifest_document(value):

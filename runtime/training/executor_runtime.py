@@ -79,14 +79,20 @@ def operation_for(manifest, name):
     return next(operation for operation in manifest["operations"] if operation["id"] == name)
 
 
-def validate_result(value, operation, output_root, inputs):
+def validate_result(value, operation, output_root, inputs, *, checkpoint_only=False):
     from executor_sdk import artifact, checksum
     from artifact_contract import manifest_document, validate_descriptor_metadata, validate_port
     if value.get("schema_version") != 1 or not isinstance(value.get("outputs"), dict):
         raise ValueError("executor must return versioned typed outputs")
     json.dumps(value, allow_nan=False)
     ports = {port["key"]: port for port in operation["outputs"]}
-    if set(value["outputs"]) != set(ports):
+    if checkpoint_only:
+        ports = {key: port for key, port in ports.items() if port["type"] == "checkpoint"}
+        if not value["outputs"] or any(item.get("recovery_mode") != "full_state"
+                                       for item in value["outputs"].values()):
+            raise ValueError("failed attempts may recover complete checkpoint outputs only")
+    required = set() if checkpoint_only else {key for key, port in ports.items() if port.get("required", True)}
+    if not required.issubset(value["outputs"]) or set(value["outputs"]) - set(ports):
         raise ValueError("executor outputs do not match its declared ports")
     root = Path(output_root).resolve()
     for key, output in value["outputs"].items():
@@ -268,10 +274,20 @@ def run(job, progress):
                     progress.emit("events", phase="executor-running", operation=operation["id"])
                     last_heartbeat = now
                 if progress.should_stop():
-                    atomic_json(root / "control.json", {"action": "stop", "assignment_id": job["assignment_id"]})
+                    control_path = root / "control.json"
+                    control = json.loads(control_path.read_text()) if control_path.is_file() else {}
+                    if control.get("action") != "stop" or control.get("assignment_id") != job["assignment_id"]:
+                        atomic_json(control_path, {"action": "stop", "assignment_id": job["assignment_id"],
+                            "reason": progress.stop_reason})
                     process.send_signal(signal.SIGTERM)
+                    # Native saves can take more than ten seconds. The outer
+                    # lease watchdog still enforces the original GPU deadline.
+                    grace = 120.0
+                    deadline = job.get("gpu_lease_deadline_monotonic_ms")
+                    if isinstance(deadline, int) and not isinstance(deadline, bool):
+                        grace = max(.1, min(grace, deadline / 1000 - time.monotonic() - 2))
                     try:
-                        process.wait(timeout=10)
+                        process.wait(timeout=grace)
                     except subprocess.TimeoutExpired:
                         os.killpg(process.pid, signal.SIGKILL)
                         process.wait()

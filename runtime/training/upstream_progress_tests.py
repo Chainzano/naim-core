@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -12,6 +13,32 @@ from executors.upstream import run
 
 
 class UpstreamProgressTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("tensorboard"), "requires the diffusion framework image")
+    def test_stop_allows_a_complete_native_save_after_three_seconds(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            ready, saved = root / "ready", root / "checkpoint"
+            script = """import pathlib, signal, sys, time
+stop = False
+def terminate(signum, frame):
+    global stop
+    stop = True
+signal.signal(signal.SIGTERM, terminate)
+pathlib.Path(sys.argv[1]).write_text('ready')
+deadline = time.monotonic() + 6
+while not stop and time.monotonic() < deadline: time.sleep(.01)
+if stop:
+    time.sleep(3.1)
+    pathlib.Path(sys.argv[2]).write_text('complete')
+"""
+            value = {"output_root": str(root / "output"), "job_id": "native-stop-check", "assignment_id": 1}
+            environment = {"NAIM_EXECUTOR_OUTPUT": value["output_root"], "NAIM_TRAINING_JOB_ID": value["job_id"], "NAIM_EXECUTOR_ASSIGNMENT": "1"}
+            started = time.monotonic()
+            with patch.dict(os.environ, environment), patch("executors.upstream.stopped", side_effect=ready.exists):
+                run(value, [sys.executable, "-c", script, str(ready), str(saved)], root / "logs")
+            self.assertEqual(saved.read_text(), "complete")
+            self.assertGreater(time.monotonic() - started, 3)
+
     @unittest.skipUnless(importlib.util.find_spec("tensorboard"), "requires the diffusion framework image")
     def test_fast_process_keeps_its_final_tensorboard_value(self):
         with tempfile.TemporaryDirectory() as temp:

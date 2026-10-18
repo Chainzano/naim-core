@@ -10,15 +10,23 @@ from executors.acceptance import evaluate
 class AcceptanceTests(unittest.TestCase):
     def test_calibration_keeps_profile_experimental_even_with_passing_reports(self):
         from executors.framework_support import evaluation, model_output
+        from executor_sdk import artifact
         value = {"operation": "calibrate", "parameters": {},
                  "inputs": {"model": {"profile_only": True}},
                  "resources": {"image": "test-runtime"}}
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            (root / "reader-weights").write_bytes(b"profile-reader")
+            root = Path(temp).resolve()
+            source = root / "source"; source.mkdir()
+            (source / "reader-weights").write_bytes(b"profile-reader")
+            output = root / "output"; output.mkdir()
+            value["output_root"] = str(output)
+            value["inputs"]["model"] = artifact("model", source, profile_only=True)
+            for name in ["calibrated", "trained"]:
+                target = output / name; target.mkdir()
+                (target / "reader-weights").write_bytes(b"profile-reader")
             with patch("torch.cuda.max_memory_allocated", return_value=0):
-                model = model_output(value, root, "stt", "test-reader")
-                trained = model_output({**value, "operation": "train"}, root, "stt", "test-reader")
+                model = model_output(value, output / "calibrated", "stt", "test-reader")
+                trained = model_output({**value, "operation": "train"}, output / "trained", "stt", "test-reader")
             self.assertTrue(model["profile_only"])
             self.assertFalse(trained["profile_only"])
             quality = evaluation(value, model, {"sha256": "data"}, "test", {"wer": .01},

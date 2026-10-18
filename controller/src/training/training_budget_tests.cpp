@@ -116,6 +116,47 @@ int training_budget_tests() {
               changes.front().at("limit_hours") == 9,
           "the allowance audit lost its author, values or idempotence");
 
+    // A durable worker record proves that Docker launch was never requested.
+    for (const bool activated : {false, true}) {
+      const std::string key =
+          activated ? "lost-activation-response" : "unstarted-queued";
+      const std::string unstarted =
+          ledger.Reserve(id, key, "unstarted", key, "buildhost", 1, 20000).at("id");
+      if (activated)
+        ledger.Activate(unstarted, 91, "buildhost");
+      rejects(
+          [&] { ledger.ReleaseUnstarted(unstarted, 91, "other-node", key); },
+          "another node returned an unstarted GPU reservation");
+      auto released = ledger.ReleaseUnstarted(unstarted, 91, "buildhost", key);
+      check(released.at("state") == "settled" &&
+                released.at("charged_gpu_ms") == 0 &&
+                released.at("assignment_id") == 91,
+            "an unstarted GPU reservation did not settle at zero");
+      ledger.ReleaseUnstarted(unstarted, 91, "buildhost", key);
+      rejects([&] { ledger.ReleaseUnstarted(unstarted, 92, "buildhost", key); },
+              "another assignment replayed an unstarted GPU receipt");
+      rejects(
+          [&] { ledger.ReleaseUnstarted(unstarted, 91, "buildhost", "changed"); },
+          "a changed unstarted GPU receipt replaced the final receipt");
+      rejects([&] { ledger.Activate(unstarted, 91, "buildhost"); },
+              "a settled unstarted reservation activated again");
+    }
+    const std::string observed =
+        ledger.Reserve(id, "observed-unstarted", "run", "job", "buildhost", 1, 20000)
+            .at("id");
+    ledger.Activate(observed, 93, "buildhost");
+    ledger.Observe(observed, 93, 1);
+    rejects([&] { ledger.ReleaseUnstarted(observed, 93, "buildhost", "invalid"); },
+            "an unstarted receipt erased confirmed GPU allocation");
+    ledger.Settle(observed, 93, 1, "confirmed");
+    const std::string bound =
+        ledger.Reserve(id, "bound-unstarted", "run", "job", "buildhost", 1, 20000)
+            .at("id");
+    ledger.RenewQueued(bound, 94, "buildhost", "job");
+    rejects([&] { ledger.ReleaseUnstarted(bound, 95, "buildhost", "invalid"); },
+            "another assignment returned a bound queued reservation");
+    ledger.ReleaseUnstarted(bound, 94, "buildhost", "bound");
+
     const auto auto_budget =
         ledger.CreateForRun("Idempotent start", 1, 3, 42, "unique-run");
     check(ledger.CreateForRun("Idempotent start", 1, 3, 42, "unique-run")

@@ -1,1 +1,2 @@
 chronos-forecasting==2.3.2
+torchdata==0.11.0

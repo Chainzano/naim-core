@@ -29,7 +29,9 @@ public:
   void ValidateMount(const std::filesystem::path &path) const {
     const auto mount = Canonical(path);
     const auto credentials = Canonical(state_ / "training-credentials");
-    if (Within(state_, mount) || Within(credentials, mount) ||
+    const auto receipts = Canonical(state_ / "training-gpu-receipts");
+    if (Within(receipts, mount) || Within(mount, receipts) ||
+        Within(state_, mount) || Within(credentials, mount) ||
         Within(mount, credentials) || (!key_.empty() && Within(key_, mount)) ||
         (Within(mount, state_) && !Within(mount, storage_)))
       throw std::runtime_error(

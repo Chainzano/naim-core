@@ -1,13 +1,15 @@
 #include "state_apply/hostd_assignment_service.h"
 
-#include <fstream>
 #include <atomic>
 #include <condition_variable>
+#include <fstream>
+#include <future>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
 
+#include "app/hostd_training_gpu_lease.h"
 #include "backend/local_db_hostd_backend.h"
 #include "naim/core/runtime_http_policy.h"
 #include "naim/runtime/hugging_face_auth.h"
@@ -237,6 +239,7 @@ void HostdAssignmentService::ApplyNextAssignment(
         if (const int id = active_assignment.load(); id > 0)
           backend->UpdateHostAssignmentProgress(id, nlohmann::json{{"lease_only", true}});
         support_.RenewModelTrainingJobLeases(node_name, backend.get());
+        support_.ObserveModelTrainingJobProgress(node_name, backend.get());
       });
       if (std::chrono::steady_clock::now() >= next_observation) {
         RunBestEffort("assignment host observation", [&] {
@@ -248,14 +251,30 @@ void HostdAssignmentService::ApplyNextAssignment(
       }
     }
   });
-  support_.ReconcileModelTrainingJobs(node_name, backend.get());
+  RunBestEffort("training GPU receipt delivery", [&] {
+    RetryTrainingGpuReceipts(state_root, node_name, [&](const auto &receipt) {
+      return backend->ExchangeTrainingBudget(node_name, receipt);
+    });
+  });
+  // File publication can take hours. Keep the same authenticated backend while
+  // handling new controls and source browsing during that work.
+  auto reconciliation = std::async(std::launch::async, [&] {
+    RunBestEffort("training reconciliation", [&] {
+      support_.ReconcileModelTrainingJobs(node_name, backend.get());
+    });
+  });
   std::size_t drain_count = 0;
-  while (drain_count < RuntimeProxyDrainLimit()) {
+  while (drain_count < RuntimeProxyDrainLimit() ||
+         reconciliation.wait_for(std::chrono::seconds(0)) !=
+             std::future_status::ready) {
     const auto assignment = backend->ClaimNextHostAssignment(node_name);
     if (!assignment.has_value()) {
       if (drain_count == 0) {
         std::cout << "no pending assignments for node=" << node_name << "\n";
       }
+      if (reconciliation.wait_for(std::chrono::seconds(2)) !=
+          std::future_status::ready)
+        continue;
       break;
     }
 
@@ -274,10 +293,13 @@ void HostdAssignmentService::ApplyNextAssignment(
         compose_mode);
     active_assignment.store(0);
     ++drain_count;
-    if (!ShouldDrainAfterAssignment(*assignment)) {
+    if (!ShouldDrainAfterAssignment(*assignment) &&
+        reconciliation.wait_for(std::chrono::seconds(0)) ==
+            std::future_status::ready) {
       break;
     }
   }
+  reconciliation.get();
   if (drain_count > 1) {
     std::cout << "runtime_proxy_drain_count=" << drain_count << "\n";
   }

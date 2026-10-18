@@ -8,6 +8,7 @@
 #include "training/training_executor_contract.h"
 #include "training/training_model_acceptance.h"
 #include "training/training_native_artifacts.h"
+#include "training/training_recovery.h"
 #include "training/training_service.h"
 #include "training/training_workflow_catalog.h"
 #include <algorithm>
@@ -483,10 +484,33 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     for (const auto &port : operation.at("inputs"))
       if (port.at("key") == "parameters" && port.at("type") == "parameters" && input.contains("parameters"))
         parameters.update(input.at("parameters").at("parameters"));
+    auto runtime_inputs = input;
+    const auto recovery_stage = std::find_if(run.at("stages").begin(), run.at("stages").end(),
+        [&](const Json &stage) { return stage.at("key") == block.at("id"); });
+    if (recovery_stage != run.at("stages").end() && recovery_stage->contains("recovery_input")) {
+      const auto &selection = recovery_stage->at("recovery_input");
+      const auto mode = selection.at("mode").get<std::string>();
+      if (mode == "full_state") {
+        parameters = selection.at("parameters");
+        runtime_inputs = selection.at("inputs");
+      }
+      Json recovery_config = {{"executor_manifest", executor},
+          {"executor_operation", operation.at("id")},
+          {"executor_parameters", TrainingExecutorParameters(operation, parameters)},
+          {"executor_inputs", runtime_inputs}, {"gpu_ids", s.value("gpu_ids", Json::array())}};
+      const auto artifact = ResolveTrainingRecoveryInput(store, *recovery_stage,
+          recovery_config, node, mode, selection.at("version"));
+      const auto port = TrainingRecoveryPort(recovery_config, artifact, mode);
+      if (mode == "weights_only")
+        for (const auto &candidate : operation.at("inputs"))
+          if (candidate.at("type") == "checkpoint")
+            runtime_inputs.erase(candidate.at("key").get<std::string>());
+      runtime_inputs[port] = artifact;
+    }
     const bool gpu = operation.at("resources").at("gpu");
     config = {{"executor_manifest", executor}, {"executor_operation", operation.at("id")},
               {"executor_parameters", TrainingExecutorParameters(operation, parameters)},
-              {"executor_inputs", input}, {"max_runtime_seconds", s.at("max_minutes").get<double>() * 60},
+              {"executor_inputs", runtime_inputs}, {"max_runtime_seconds", s.at("max_minutes").get<double>() * 60},
               {"gpu_ids", gpu ? s.value("gpu_ids", Json::array()) : Json::array()},
               {"training_image", executor.at("image")},
               {"min_free_disk_bytes", operation.at("resources").at("min_disk_mb").get<std::uint64_t>() * 1024 * 1024},
@@ -498,11 +522,11 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
       throw std::invalid_argument("This executor operation does not support distributed execution.");
     for (const auto &port : operation.at("inputs")) {
       const auto key = port.at("key").get<std::string>();
-      if (!input.contains(key)) continue;
+      if (!runtime_inputs.contains(key)) continue;
       const auto accepted = port.value("accepts", Json::array({port.at("type")}));
       const auto values = port.value("multiple", false)
-                              ? input.at(key)
-                              : Json::array({input.at(key)});
+                              ? runtime_inputs.at(key)
+                              : Json::array({runtime_inputs.at(key)});
       if (!values.is_array() || values.size() > 256)
         throw std::invalid_argument("The artifact input list is invalid.");
       for (const auto &artifact : values)
@@ -514,9 +538,11 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     }
     config["executor_mounts"] = TrainingExecutorMounts(operation, config.at("executor_parameters"),
         std::filesystem::path(root).parent_path().parent_path().string());
-    auto resolved_inputs = input;
+    auto resolved_inputs = runtime_inputs;
     PrepareTrainingExecutorInputs(store, node, job.at("output_root"), resolved_inputs, config, gpu);
     config["executor_inputs"] = resolved_inputs;
+    if (recovery_stage != run.at("stages").end() && recovery_stage->contains("recovery_input"))
+      config["recovery_input"] = recovery_stage->at("recovery_input");
     const auto storage = s.value("storage_node", run.value("storage_node", std::string{}));
     if (!storage.empty())
       config["storage_publication"] = {{"format", "files-v2"}, {"node_name", storage}, {"relative_root", "training/workflows/" + run.at("id").get<std::string>()}};
@@ -1706,6 +1732,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           auto response = GetJob(db_path, stage.at("job_id"));
           auto job = Json::parse(response.body).value("job", Json::object());
           stage["job"] = job;
+          stage["recovery_options"] = TrainingRecoveryOptions(store, stage, job);
           if (job.contains("result"))
             stage["report"] = job.at("result");
         }
@@ -1723,6 +1750,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       const auto recovery = body();
       auto requested = recovery.value("action", std::string{});
       const auto changes = recovery.value("settings", Json::object());
+      const auto recovery_input = recovery.value("recovery_input", Json(nullptr));
+      if (!recovery_input.is_null() && requested != "new_attempt")
+        throw std::invalid_argument("Select a recovery source for a new attempt.");
       if (!changes.is_object())
         throw std::invalid_argument("Use named settings for the next attempt.");
       const bool change_budget = recovery.contains("gpu_budget_hours");
@@ -1743,6 +1773,12 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                              [&](const Json &v) { return v.at("key") == key; });
       if (it == raw["stages"].end())
         return BuildJson(404, {{"message", "Block not found."}});
+      if (requested == "new_attempt" && raw.value("control", std::string{}) == "running" &&
+          it->value("recovery_pending", false)) {
+        if (it->value("recovery_request_hash", std::string{}) != naim::ComputeSha256Hex(recovery.dump()))
+          throw Conflict("The next attempt is queued. Wait for dispatch before changing it.");
+        return BuildJson(200, {{"run", run}});
+      }
       if (recovery_image) {
         const auto block = std::find_if(raw.at("graph").at("nodes").begin(), raw.at("graph").at("nodes").end(),
                                         [&](const Json &node) { return node.at("id") == key; });
@@ -1793,6 +1829,41 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           throw Conflict("Reconcile the original execution before starting "
                          "another attempt.");
         auto report = detail.value("result", Json::object());
+        if (requested == "new_attempt") {
+          const auto previous = it->value("recovery_input", Json(nullptr));
+          if (!recovery_input.is_null()) {
+            if (!recovery_input.is_object())
+              throw std::invalid_argument("Select a saved recovery mode and version.");
+            auto config = detail.at("training_config");
+            const auto mode = recovery_input.at("mode").get<std::string>();
+            if (mode == "full_state") {
+              const auto source = TrainingRecoverySourceConfiguration(store, *it,
+                  recovery_input.at("version"));
+              if (source.at("executor_manifest").at("image") != config.at("executor_manifest").at("image") ||
+                  source.at("executor_operation") != config.at("executor_operation"))
+                throw std::invalid_argument("Complete state requires the original pinned runtime and operation.");
+              config = source;
+            }
+            if (changes.contains("parameters")) config["executor_parameters"] = changes.at("parameters");
+            if (changes.contains("gpu_ids")) config["gpu_ids"] = changes.at("gpu_ids");
+            const auto artifact = ResolveTrainingRecoveryInput(store, *it, config,
+                changes.value("node_name", detail.at("node_name").get<std::string>()),
+                recovery_input.at("mode"), recovery_input.at("version"));
+            (*it)["recovery_input"] = {{"mode", recovery_input.at("mode")},
+                {"version", artifact.at("sha256")},
+                {"input_key", TrainingRecoveryPort(config, artifact, mode)}};
+            if (mode == "full_state") {
+              (*it)["recovery_input"]["parameters"] = config.at("executor_parameters");
+              (*it)["recovery_input"]["inputs"] = config.at("executor_inputs");
+              (*it)["recovery_input"]["step"] = artifact.at("step");
+            }
+          } else it->erase("recovery_input");
+          if (previous != it->value("recovery_input", Json(nullptr)))
+            raw["recovery_sources"].push_back({{"block_id", key},
+                {"attempt", it->value("attempt", 0) + 1}, {"before", previous},
+                {"after", it->value("recovery_input", Json(nullptr))},
+                {"updated_at", ControllerTimeSupport::UtcNowSqlTimestamp()}});
+        }
         if (requested == "retry_transfer") {
           if (report.value("compute_status", std::string{}) != "completed" &&
               report.value("storage_publication", Json::object())
@@ -1818,15 +1889,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           (*it)["manual_status"] = "pending";
           (*it)["error_message"] = "";
         } else if (requested == "resume_checkpoint") {
-          bool available = false;
-          for (const auto &c : report.value("checkpoints", Json::array()))
-            available |= c.value("resumable", false);
-          if (!available)
-            throw Conflict("No verified resumable checkpoint is available.");
-          raw["control"] = "running";
-          if (!db.SaveRun(*record, raw))
-            throw Conflict("Run changed. Reload and retry.");
-          return UpdateJobStatus(db_path, job_id, "queued", "resuming");
+          throw Conflict("Select a verified native state and start a new attempt. A finished assignment cannot run again.");
         } else if (requested == "new_attempt") {
           const auto probe = detail.value("reconciliation", Json::object())
                                  .value("result", Json::object());
@@ -1842,6 +1905,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         } else
           throw std::invalid_argument("Choose a supported recovery action.");
       } else if (requested == "new_attempt") {
+        if (!recovery_input.is_null())
+          throw std::invalid_argument("This action has no saved attempt to continue.");
         (*it)["manual_status"] = "pending";
         (*it)["error_message"] = "";
       } else
@@ -1881,6 +1946,10 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
             {"updated_at", ControllerTimeSupport::UtcNowSqlTimestamp()}});
         raw["graph"] = std::move(graph);
         raw["budget"]["limit_hours"] = next_budget;
+      }
+      if (requested == "new_attempt") {
+        (*it)["recovery_pending"] = true;
+        (*it)["recovery_request_hash"] = naim::ComputeSha256Hex(recovery.dump());
       }
       raw["control"] = "running";
       raw["error_message"] = "";
@@ -1979,6 +2048,25 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             }
             store.UpsertModelTrainingJob(saved);
             stage["last_reconciled_probe"] = reconciliation.at("id");
+          }
+        }
+
+        if ((job.at("status") == "failed" || job.at("status") == "stopped" || job.at("status") == "completed") &&
+            job.value("runner_profile", std::string{}) == "naim-executor" &&
+            report.contains("outputs") && report.at("outputs").is_object() &&
+            std::any_of(report.at("outputs").begin(), report.at("outputs").end(), [](const auto &output) {
+              return output.value("kind", std::string{}) == "checkpoint" ||
+                  output.value("kind", std::string{}) == "model";
+            }) &&
+            report.value("storage_publication", Json::object()).value("status", std::string{}) == "verified" &&
+            !stage.value("recovery_outputs", Json::object()).contains(jid.get<std::string>())) {
+          try {
+            TrainingArtifacts(store).RegisterJob(jid, raw.value("output_name", std::string{}) +
+                " · " + stage.at("label").get<std::string>() + " · Recovery");
+            stage["recovery_outputs"][jid.get<std::string>()] = report.at("outputs");
+            stage.erase("checkpoint_recovery_error");
+          } catch (const std::exception &error) {
+            stage["checkpoint_recovery_error"] = error.what();
           }
         }
 
@@ -2532,11 +2620,13 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                     .dump();
             store.EnsureHostAssignment(a);
           }
+          stage.erase("recovery_pending");
           continue;
         }
         stage["result"] = result;
         stage["manual_status"] = "completed";
       } catch (const TrainingBudgetConflict &e) {
+        stage.erase("recovery_pending");
         stage["budget_wait"] = e.what();
         db.Event(raw,
                  "budget-wait:" + stage.at("key").get<std::string>() + ":" +
@@ -2546,6 +2636,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                                         .get<std::int64_t>()),
                  "action_required", "warning", e.what());
       } catch (const std::exception &e) {
+        stage.erase("recovery_pending");
         stage["manual_status"] = "failed";
         stage["error_message"] = e.what();
       }

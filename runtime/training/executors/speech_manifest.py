@@ -38,6 +38,13 @@ def build(image, catalogue):
         [model, dataset, features], [port("model", "model", "Reader", "The full reader package.", formats=["gemma-audio-reader-v1"]),
                                    port("checkpoints", "checkpoint", "Reader snapshots", "Exact saved reader tensors for calibrated comparison.", formats=["speech-reader-snapshots-v1"])], props,
         category="train", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
+    from speech_training_checkpoint import FORMAT
+    train["inputs"].append(port("checkpoint", "checkpoint", "Resume speech training",
+        "Continue from the last saved step. Keep the same model, data and settings. The checkpoint retains the optimizer, vocabulary, selection rules and saved readers used for comparison.",
+        formats=[FORMAT], required=False))
+    train["outputs"].append(port("checkpoint", "checkpoint", "Complete speech training checkpoint",
+        "Native training state and portable speech selection state. Reader snapshots are separate and contain weights only.",
+        formats=[FORMAT], required=False))
     cache_props = parameters(catalogue, "cache"); cache_props["decoder"]["default"] = "word_embeddings"
     cache = operation("features", "Extract Gemma audio features", "Compute reusable encoder features on CUDA before reader training.",
         [model, dataset], [port("features", "cache", "Audio features", "Complete indexed feature shards.", formats=["gemma-audio-features-v1"])], cache_props,
@@ -52,7 +59,7 @@ def build(image, catalogue):
         category="evaluate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     for item in [train, cache, calibration, check]: item["resources"].update(min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=32768)
     check["metrics"] = [{"key": "wer", "label": "Word error rate · fraction", "direction": "minimize", "unit": ""}]
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "1", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "2", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration]}
     from executors.framework_plans import build as plan
