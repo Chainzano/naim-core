@@ -122,6 +122,7 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
   const [selected, setSelected] = useState(() => new URLSearchParams(window.location.search).get("run") || "");
   const [selectedKind, setSelectedKind] = useState(() => new URLSearchParams(window.location.search).has("run") ? "run" : "job");
   const [runs, setRuns] = useState([]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   const [runDetails, setRunDetails] = useState(null);
   const [selectedStage, setSelectedStage] = useState(null);
   const [selectedAttempt, setSelectedAttempt] = useState("");
@@ -137,6 +138,7 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
   async function refreshHistory() {
     const response = await fetchJson(path("runs"));
     setRuns(response.runs || []);
+    setHistoryLoaded(true);
   }
   async function refreshAll() { await Promise.all([refreshJobs(), refreshHistory()]); }
   const [details, setDetails] = useState(null);
@@ -169,6 +171,7 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
           selected && selectedKind === "run" ? fetchJson(path(`runs/${encodeURIComponent(selected)}`)) : Promise.resolve(null)]);
         if (!live) return;
         setRuns(history.runs || []);
+        setHistoryLoaded(true);
         setRunDetails(detail?.run || null);
       } catch (failure) { if (live) setError(failure.message); }
       finally { polling = false; }
@@ -261,7 +264,7 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
     {!canManage && <p className="list-detail">Training history is read-only. An administrator must grant the training_operator role to start or change training.</p>}
     {view === "workflow" && <React.Suspense fallback={<p role="status">Loading workflow editor…</p>}><TrainingWorkflow canManage={canManage} canRegister={canRegister} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} onStarted={(id) => { openRun(id, "run"); refreshAll(); }} /></React.Suspense>}
     <section className="subpanel training-runs" hidden={view !== "history"}><div className="subpanel-header"><div><div className="section-label">History</div><h3>Training runs</h3></div>
-      <span className="tag">{runs.filter((job) => activeStates.has(job.status)).length} active</span></div>
+      <span className="tag">{historyLoaded ? `${runs.filter((job) => activeStates.has(job.status)).length} active` : "Loading…"}</span></div>
       <div className="training-run-filters">
         <label className="training-field"><span>Search runs</span><input type="search" className="text-input"
           value={runSearch} placeholder="Run name or ID" onChange={(event) => setRunSearch(event.target.value)} /></label>
@@ -275,9 +278,9 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
               setStatusFilter(event.target.checked ? [...current, status] : current.filter((value) => value !== status));
             }} />{status.charAt(0).toUpperCase() + status.slice(1)}</label>)}
         </fieldset>
-        <span className="list-detail" role="status">{visibleJobs.length} of {runs.length} runs</span>
+        <span className="list-detail" role="status">{historyLoaded ? `${visibleJobs.length} of ${runs.length} runs` : "Loading training runs…"}</span>
       </div>
-      {!runs.length && <p className="list-detail">No training runs. Select New run to build a workflow.</p>}
+      {historyLoaded && !runs.length && <p className="list-detail">No training runs. Select New run to build a workflow.</p>}
       {runs.length > 0 && !visibleJobs.length && <p className="list-detail">No runs match these filters.</p>}
       <div className="training-run-list">{visibleJobs.map((job) => <article className={`list-card ${selected === job.id ? "is-selected" : ""}`} key={job.id}>
         <button type="button" className="training-run-open" onClick={() => openRun(job.id, job.kind)}><strong>{job.output_name || job.id}</strong>
