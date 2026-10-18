@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -336,6 +337,38 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
          !(report.value("status", "") == "failed" && HasRecoveredTrainingCheckpoint(report)))) {
       throw std::runtime_error("finished compute attempt cannot run again; resume with a new assignment");
     }
+    const auto container =
+        HostdTrainingRuntimeCommandSupport::ContainerName(job);
+    if (command_support_.RunCommandOk(
+            command_support_.ResolvedDockerCommand() + " inspect " +
+            command_support_.ShellQuote(container) + " >/dev/null 2>&1")) {
+      // Keep retained publication in reconciliation, outside the control path.
+      // The same stopped container also keeps its assignment lease renewable.
+      const auto path =
+          output_path /
+          ("training-job-" + std::to_string(*assignment_id) + ".json");
+      nlohmann::json original;
+      {
+        std::ifstream input(path);
+        input >> original;
+      }
+      if (original.at("assignment_id") != *assignment_id ||
+          original.at("job_id") != job.at("job_id"))
+        throw std::runtime_error(
+            "The retained publication belongs to different work.");
+      original["publication_attempt"] = job.value("publication_attempt", 1);
+      original["publication_max_attempts"] =
+          job.value("publication_max_attempts", 3);
+      {
+        std::ofstream output(path.string() + ".tmp");
+        output << original.dump() << '\n';
+        output.close();
+        if (!output)
+          throw std::runtime_error("Cannot save the publication attempt.");
+      }
+      std::filesystem::rename(path.string() + ".tmp", path);
+      return;
+    }
     FinalizeModelTrainingJob(job, node_name, backend, *assignment_id, std::move(report), 0);
     return;
   }
@@ -611,6 +644,17 @@ void HostdAppAssignmentSupport::RenewModelTrainingJobLeases(
 
 void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
     const std::string &node_name, HostdBackend *backend) const {
+  ReconcileModelTrainingJobsImpl(node_name, backend, true);
+}
+
+void HostdAppAssignmentSupport::ObserveModelTrainingJobProgress(
+    const std::string &node_name, HostdBackend *backend) const {
+  ReconcileModelTrainingJobsImpl(node_name, backend, false);
+}
+
+void HostdAppAssignmentSupport::ReconcileModelTrainingJobsImpl(
+    const std::string &node_name, HostdBackend *backend, bool finalize) const {
+  static std::mutex progress_mutex;
   const std::string docker = command_support_.ResolvedDockerCommand();
   std::istringstream names(command_support_.RunCommandCapture(
       docker + " ps -a --filter " +
@@ -632,6 +676,7 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
     const int assignment_id =
         std::stoi(labels.at("naim.training.assignment").get<std::string>());
 
+    std::unique_lock progress_lock(progress_mutex);
     const std::filesystem::path output(
         labels.at("naim.training.output").get<std::string>());
     const auto cursor_path =
@@ -649,6 +694,11 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
     job_file >> job;
     ReportTrainingGpuLease(job, container.at("state"), node_name, *backend,
                            assignment_id);
+    const bool running = container.at("state").value("Running", false);
+    // Publication keeps its phase. This pass observes running work and settles
+    // stopped GPU allocations, but never repeats checkpoint export or delivery.
+    if (!finalize && !running)
+      continue;
     bool delivered = true;
     for (const std::string stream : {"metrics", "logs", "events"}) {
       std::ifstream file(output / (stream + ".jsonl"), std::ios::binary);
@@ -693,7 +743,7 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
       file << cursors.dump();
     }
     std::filesystem::rename(cursor_path.string() + ".tmp", cursor_path);
-    const bool running = container.at("state").value("Running", false);
+    progress_lock.unlock();
     if (running) {
       backend->UpdateHostAssignmentProgress(
           assignment_id,
@@ -779,6 +829,10 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
     const nlohmann::json& job, const std::string& node_name, HostdBackend* backend,
     int assignment_id, nlohmann::json report, int exit_code,
     const std::string& container_name) const {
+  static std::mutex publication_mutex;
+  const std::lock_guard publication_lock(publication_mutex);
+  if (!backend->MayContinueTrainingPublication(assignment_id, true))
+    return;
   const std::filesystem::path output(job.at("output_root").get<std::string>());
   const auto job_id = job.at("job_id").get<std::string>();
   const bool valid_report = report.is_object() &&
@@ -1036,8 +1090,10 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
           success && compute_success ? naim::HostAssignmentStatus::Applied :
               publication_retry ? naim::HostAssignmentStatus::Pending : naim::HostAssignmentStatus::Failed,
           success && compute_success ? "training " + status : error)) return;
-  if (!container_name.empty()) command_support_.RunCommandOk(
-      command_support_.ResolvedDockerCommand() + " rm " + command_support_.ShellQuote(container_name) + " >/dev/null");
+  if (!container_name.empty() && !publication_retry)
+    command_support_.RunCommandOk(
+        command_support_.ResolvedDockerCommand() + " rm " +
+        command_support_.ShellQuote(container_name) + " >/dev/null");
   if (success && config.contains("storage_publication") && !local_publication) {
     std::error_code ignored;
     std::filesystem::remove(output / ("publication-" + std::to_string(assignment_id) + ".tar"), ignored);

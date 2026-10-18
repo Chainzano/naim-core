@@ -11,6 +11,7 @@ LocalDbHostdBackend::LocalDbHostdBackend(std::string db_path) : store_(std::move
 
 std::optional<naim::HostAssignment> LocalDbHostdBackend::ClaimNextHostAssignment(
     const std::string& node_name) {
+  const std::lock_guard lock(mutex_);
   return store_.ClaimNextHostAssignment(node_name);
 }
 
@@ -18,18 +19,21 @@ bool LocalDbHostdBackend::TransitionClaimedHostAssignment(
     const int assignment_id,
     const naim::HostAssignmentStatus status,
     const std::string& status_message) {
+  const std::lock_guard lock(mutex_);
   return store_.TransitionClaimedHostAssignment(assignment_id, status, status_message);
 }
 
 bool LocalDbHostdBackend::UpdateHostAssignmentProgress(
     const int assignment_id,
     const nlohmann::json& progress) {
+  const std::lock_guard lock(mutex_);
   if (progress.value("lease_only", false)) return store_.RenewHostAssignmentLease(assignment_id);
   return store_.UpdateHostAssignmentProgress(assignment_id, progress.dump());
 }
 
 bool LocalDbHostdBackend::MayContinueTrainingPublication(
     int assignment_id, bool saving_completed_work) {
+  const std::lock_guard lock(mutex_);
   const auto assignment = store_.LoadHostAssignment(assignment_id);
   if (!assignment || assignment->assignment_type != "model-training-run" ||
       assignment->status != naim::HostAssignmentStatus::Claimed)
@@ -100,6 +104,7 @@ nlohmann::json LocalDbHostdBackend::ValidateFileUploadTicket(
 }
 
 void LocalDbHostdBackend::UpsertHostObservation(const naim::HostObservation& observation) {
+  const std::lock_guard lock(mutex_);
   store_.UpsertHostObservation(observation);
   if (auto host = store_.LoadRegisteredHost(observation.node_name)) {
     auto capabilities = nlohmann::json::parse(host->capabilities_json);
@@ -113,20 +118,24 @@ void LocalDbHostdBackend::UpsertHostObservation(const naim::HostObservation& obs
 }
 
 void LocalDbHostdBackend::UpsertHostTelemetry(const naim::HostTelemetryFrame&) {
+  const std::lock_guard lock(mutex_);
   // Local DB mode has no long-lived controller process to receive live telemetry.
 }
 
 void LocalDbHostdBackend::AppendEvent(const naim::EventRecord& event) {
+  const std::lock_guard lock(mutex_);
   store_.AppendEvent(event);
 }
 
 void LocalDbHostdBackend::UpsertDiskRuntimeState(const naim::DiskRuntimeState& state) {
+  const std::lock_guard lock(mutex_);
   store_.UpsertDiskRuntimeState(state);
 }
 
 std::optional<naim::DiskRuntimeState> LocalDbHostdBackend::LoadDiskRuntimeState(
     const std::string& disk_name,
     const std::string& node_name) {
+  const std::lock_guard lock(mutex_);
   return store_.LoadDiskRuntimeState(disk_name, node_name);
 }
 

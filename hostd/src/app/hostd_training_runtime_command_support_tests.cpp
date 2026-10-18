@@ -568,6 +568,74 @@ int hostd_training_runtime_command_support_tests() {
                             std::to_string(unsafe_assignment) + ".json")),
            "the worker must replace forged path context before writing a job");
   }
+  if (const char *binary = std::getenv("NAIM_HOSTD_TEST_BINARY")) {
+    // Block training reconciliation until a queued control reaches Docker.
+    // The old synchronous order times out before it can process that control.
+    const auto directory = root / "concurrent-reconciliation";
+    const auto tools = directory / "bin";
+    fs::create_directories(tools);
+    const auto started = directory / "reconciliation-started";
+    const auto released = directory / "control-delivered";
+    const auto timed_out = directory / "reconciliation-timeout";
+    const auto docker = tools / "docker";
+    {
+      std::ofstream script(docker);
+      script
+          << "#!/bin/sh\ncase \"$1\" in\n"
+          << "ps) : > " << command_support.ShellQuote(started.string())
+          << "\ncount=0\nwhile [ ! -f "
+          << command_support.ShellQuote(released.string())
+          << " ]; do\ncount=$((count+1))\nif [ \"$count\" -ge 100 ]; then\n: > "
+          << command_support.ShellQuote(timed_out.string())
+          << "\nexit 1\nfi\nsleep 0.05\ndone\n;;\n"
+          << "inspect) count=0\nwhile [ ! -f "
+          << command_support.ShellQuote(started.string())
+          << " ]; do\ncount=$((count+1))\n[ \"$count\" -ge 100 ] && exit "
+             "1\nsleep 0.05\ndone\n: > "
+          << command_support.ShellQuote(released.string())
+          << "\nprintf '%s\\n' "
+             "'{\"Running\":false,\"Status\":\"exited\",\"ExitCode\":0}'\n;;"
+             "\nesac\n";
+    }
+    fs::permissions(docker, fs::perms::owner_all);
+    const auto database = (directory / "controller.sqlite").string();
+    naim::ControllerStore concurrent(database);
+    concurrent.Initialize();
+    naim::HostAssignment control;
+    control.node_name = "compute";
+    control.plane_name = "training-control:concurrent";
+    control.assignment_type = "model-training-control";
+    control.desired_state_json =
+        json{{"action", "reconcile"},
+             {"job_id", "concurrent"},
+             {"assignment_id", 1},
+             {"node_name", "compute"},
+             {"output_root", (directory / "output").string()}}
+            .dump();
+    concurrent.EnqueueHostAssignments({control});
+    const auto config = directory / "config.json";
+    {
+      std::ofstream file(config);
+      file << "{}";
+    }
+    const auto executable_path =
+        tools.string() + ":" + (std::getenv("PATH") ? std::getenv("PATH") : "");
+    const auto invoke =
+        "env PATH=" + command_support.ShellQuote(executable_path) + " " +
+        command_support.ShellQuote(binary) + " apply-next-assignment --db " +
+        command_support.ShellQuote(database) + " --node compute --state-root " +
+        command_support.ShellQuote((directory / "state").string()) +
+        " --storage-root " + command_support.ShellQuote(directory.string()) +
+        " --config " + command_support.ShellQuote(config.string()) +
+        " --compose-mode skip";
+    Expect(command_support.RunCommandOk(invoke),
+           "concurrent reconciliation command failed");
+    const auto assignments = concurrent.LoadHostAssignments("compute");
+    Expect(fs::exists(started) && fs::exists(released) &&
+               !fs::exists(timed_out) && assignments.size() == 1 &&
+               assignments[0].status == naim::HostAssignmentStatus::Applied,
+           "training reconciliation blocked a queued interactive control");
+  }
   fs::remove_all(root, error);
   std::cout << "ok: hostd-training-runtime-command-support\n";
   return 0;

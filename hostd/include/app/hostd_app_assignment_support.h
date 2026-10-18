@@ -97,6 +97,8 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const std::optional<int>& assignment_id) const override;
   void ReconcileModelTrainingJobs(const std::string &node_name,
                                   HostdBackend *backend) const override;
+  void ObserveModelTrainingJobProgress(const std::string &node_name,
+                                        HostdBackend *backend) const override;
   void RenewModelTrainingJobLeases(const std::string& node_name, HostdBackend* backend) const override;
   nlohmann::json ControlModelTrainingJob(const nlohmann::json &payload) const override;
   void RunModelTrainingJob(
@@ -170,6 +172,8 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
       const std::string& severity) const override;
 
  private:
+  void ReconcileModelTrainingJobsImpl(const std::string &node_name,
+                                      HostdBackend *backend, bool finalize) const;
   void FinalizeModelTrainingJob(
       const nlohmann::json& job, const std::string& node_name, HostdBackend* backend,
       int assignment_id, nlohmann::json report, int exit_code,
