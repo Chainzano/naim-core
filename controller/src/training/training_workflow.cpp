@@ -2607,7 +2607,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             std::optional<HostAssignment> prior;
             bool saved_receipt = false;
             for (const auto &assignment : store.LoadHostAssignments(
-                     plan.at("node_name"), std::nullopt,
+                     plan.at("node_name").get<std::string>(), std::nullopt,
                      "training-release:" + raw.at("id").get<std::string>() +
                          ":" + job_id)) {
               if (assignment.assignment_type !=

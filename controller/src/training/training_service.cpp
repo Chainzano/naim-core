@@ -1387,7 +1387,7 @@ TrainingService::HandleRuns(const std::string &db_path,
             } else {
               for (const auto &plan : stage.at("workspace_releases"))
                 for (const auto &assignment : store.LoadHostAssignments(
-                         plan.at("node_name"), std::nullopt,
+                         plan.at("node_name").get<std::string>(), std::nullopt,
                          "training-release:" + id + ":" +
                              plan.at("job_id").get<std::string>()))
                   if (assignment.status == HostAssignmentStatus::Pending ||

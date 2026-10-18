@@ -490,7 +490,7 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
       if (result.value("artifact_contract_version", 0) == 2 &&
           result.contains("sha256")) {
         try {
-          const auto copy = TrainingArtifacts(store).Resolve(
+          const auto copy = naim::controller::TrainingArtifacts(store).Resolve(
               result.at("sha256"), result.value("node_name", std::string{}),
               false);
           result["model_path"] = copy.at("path");
