@@ -530,16 +530,21 @@ int hostd_training_runtime_command_support_tests() {
     std::ifstream failed_output(output_root / "training-report.json");
     json failed_publication;
     failed_output >> failed_publication;
-    Expect(failed_publication.at("status") == "publishing" &&
-               store.LoadHostAssignment(publication)->status == naim::HostAssignmentStatus::Pending && fs::exists(archive) &&
-               !fs::exists(archive.string() + ".partial"),
-           "publication failure must keep the compute output and transfer archive");
+    const auto publication_assignment = *store.LoadHostAssignment(publication);
+    const bool exhausted = publication_assignment.attempt_count >= publication_assignment.max_attempts;
+    Expect(failed_publication.at("status") == (exhausted ? "failed" : "publishing") &&
+               publication_assignment.status == (exhausted ? naim::HostAssignmentStatus::Failed : naim::HostAssignmentStatus::Pending) &&
+               fs::exists(archive) && !fs::exists(archive.string() + ".partial"),
+           "publication failure must keep its output and archive within the recorded attempt limit");
     Expect(failed_publication.at("storage_publication").at("error").get<std::string>().find(
                "upload ticket unavailable") != std::string::npos,
            "publication failure must retain the transport cause");
 
-    Expect(command_support.RunCommandOk(invoke), "the final publication attempt should finish");
-    Expect(store.LoadHostAssignment(publication)->status == naim::HostAssignmentStatus::Failed,
+    if (!exhausted)
+      Expect(command_support.RunCommandOk(invoke), "the final publication attempt should finish");
+    const auto final_publication = *store.LoadHostAssignment(publication);
+    Expect(final_publication.status == naim::HostAssignmentStatus::Failed &&
+               final_publication.attempt_count == final_publication.max_attempts,
            "publication retries must stop at the configured attempt limit");
     std::ifstream unchanged_report(output_root / "reports" /
         ("assignment-" + std::to_string(publication) + ".json"));
