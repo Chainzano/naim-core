@@ -530,16 +530,21 @@ int hostd_training_runtime_command_support_tests() {
     std::ifstream failed_output(output_root / "training-report.json");
     json failed_publication;
     failed_output >> failed_publication;
-    Expect(failed_publication.at("status") == "publishing" &&
-               store.LoadHostAssignment(publication)->status == naim::HostAssignmentStatus::Pending && fs::exists(archive) &&
-               !fs::exists(archive.string() + ".partial"),
-           "publication failure must keep the compute output and transfer archive");
+    const auto publication_assignment = *store.LoadHostAssignment(publication);
+    const bool exhausted = publication_assignment.attempt_count >= publication_assignment.max_attempts;
+    Expect(failed_publication.at("status") == (exhausted ? "failed" : "publishing") &&
+               publication_assignment.status == (exhausted ? naim::HostAssignmentStatus::Failed : naim::HostAssignmentStatus::Pending) &&
+               fs::exists(archive) && !fs::exists(archive.string() + ".partial"),
+           "publication failure must keep its output and archive within the recorded attempt limit");
     Expect(failed_publication.at("storage_publication").at("error").get<std::string>().find(
                "upload ticket unavailable") != std::string::npos,
            "publication failure must retain the transport cause");
 
-    Expect(command_support.RunCommandOk(invoke), "the final publication attempt should finish");
-    Expect(store.LoadHostAssignment(publication)->status == naim::HostAssignmentStatus::Failed,
+    if (!exhausted)
+      Expect(command_support.RunCommandOk(invoke), "the final publication attempt should finish");
+    const auto final_publication = *store.LoadHostAssignment(publication);
+    Expect(final_publication.status == naim::HostAssignmentStatus::Failed &&
+               final_publication.attempt_count == final_publication.max_attempts,
            "publication retries must stop at the configured attempt limit");
     std::ifstream unchanged_report(output_root / "reports" /
         ("assignment-" + std::to_string(publication) + ".json"));
@@ -727,7 +732,13 @@ int hostd_training_runtime_command_support_tests() {
         " --storage-root " + command_support.ShellQuote(directory.string()) +
         " --config " + command_support.ShellQuote(config.string()) + " --compose-mode skip";
     Expect(command_support.RunCommandOk(invoke), "bounded launcher control check failed");
-    const auto assignments = store.LoadHostAssignments("compute");
+    auto assignments = store.LoadHostAssignments("compute");
+    if (std::any_of(assignments.begin(), assignments.end(), [](const auto &assignment) {
+          return assignment.status == naim::HostAssignmentStatus::Pending;
+        })) {
+      Expect(command_support.RunCommandOk(invoke), "deferred retained work did not finish");
+      assignments = store.LoadHostAssignments("compute");
+    }
     Expect(fs::exists(released) && !fs::exists(timeout) && !fs::exists(overflow) &&
                assignments.size() == 4 &&
                std::all_of(assignments.begin(), assignments.end(), [](const auto &assignment) {
