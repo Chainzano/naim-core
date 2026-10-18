@@ -42,6 +42,7 @@ public:
   std::optional<std::string> public_key_base64() const;
   std::optional<std::string> state_file() const;
   std::optional<std::string> manifest() const;
+  std::optional<std::string> fingerprint() const;
   std::optional<std::string> name() const;
   std::optional<std::string> scopes() const;
   std::optional<std::string> expires_at() const;

@@ -1,4 +1,5 @@
 #include "training/training_service.h"
+#include "training/training_controller_http.h"
 #include "training/training_artifacts.h"
 #include "training/training_budget.h"
 #include "training/training_credentials.h"
@@ -1413,6 +1414,7 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
     const HttpRequest& request) const {
   if (!request.path.starts_with("/api/v1/training/"))
     return std::nullopt;
+  if (auto response = HandleTrainingControllerLinks(db_path, request)) return response;
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
   if (auto response = HandleBudgets(db_path, request))
     return response;
