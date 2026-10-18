@@ -11,7 +11,7 @@ it("shows a quality goal once when publication retains the model report", () => 
       { key: "save", label: "Save output", result: { ...report, library_run_id: "run", library_name: "Saved reader",
         acceptance: { status: "experimental", reasons: ["The declared quality goal was not met."] } } }] };
   const output = renderToStaticMarkup(<WorkflowResults run={run} />);
-  expect(output).toContain("One or more acceptance checks did not pass.");
+  expect(output).toContain("One or more quality goals were not met.");
   expect(output.match(/Final choice/g)).toHaveLength(1);
   expect(output).not.toContain("Save output:");
   expect(output.match(/20.00%/g)).toHaveLength(1);

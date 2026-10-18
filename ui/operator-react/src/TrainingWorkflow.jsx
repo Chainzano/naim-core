@@ -137,8 +137,11 @@ export function WorkflowResults({ run }) {
   const actionType = stage => run.graph?.nodes?.find(node => node.id === stage.key)?.type;
   const goals = stages.filter(stage => stage.result?.goal && ["condition", "select_model"].includes(actionType(stage)));
   const evaluations = stages.filter(stage => stage.result?.evaluation && ["evaluate", "device", "calibrate"].includes(actionType(stage)));
+  let summary = "No separate quality targets were declared for this experiment.";
+  if (goals.length) summary = goals.every(stage => stage.result.goal.passed) ? "All declared quality goals were met." : "One or more quality goals were not met.";
+  if (checks.length) summary = checks.every(({ value }) => value.passed) && goals.every(stage => stage.result.goal.passed) ? "All declared acceptance checks passed." : "One or more acceptance checks did not pass.";
   return <section className="wf-final-results" aria-label="Experiment results"><div className="card-row"><h4>Experiment results</h4><span className="tag">Execution {statusText(run.status)}</span></div>
-    <p>{goals.length || checks.length ? goals.every((s) => s.result.goal.passed) && checks.every(({ value }) => value.passed) ? "All declared acceptance checks passed." : "One or more acceptance checks did not pass." : "No separate quality targets were declared for this experiment."}</p>
+    <p>{summary}</p>
     <TrainingArtifactResults outputs={outputs} />
     {stages.filter(stage => actionType(stage) === "select_result" && stage.result?.trial_selection?.baseline).map(stage => <p key={stage.key}>The initial reader was kept. The measured trials did not improve its eligible development score.</p>)}
     {published.map((artifact, i) => <article className="list-card" key={i}><strong>{artifact.library_name}</strong><ModelAcceptance acceptance={artifact.acceptance} /><p className="list-detail">Storage: {artifact.storage_publication?.node_name} · {artifact.storage_publication?.status}</p><p className="wf-path">{artifact.model_path}</p><a href={`${publicPath("/")}?page=models`}>Open Model Library</a></article>)}
