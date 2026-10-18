@@ -732,7 +732,13 @@ int hostd_training_runtime_command_support_tests() {
         " --storage-root " + command_support.ShellQuote(directory.string()) +
         " --config " + command_support.ShellQuote(config.string()) + " --compose-mode skip";
     Expect(command_support.RunCommandOk(invoke), "bounded launcher control check failed");
-    const auto assignments = store.LoadHostAssignments("compute");
+    auto assignments = store.LoadHostAssignments("compute");
+    if (std::any_of(assignments.begin(), assignments.end(), [](const auto &assignment) {
+          return assignment.status == naim::HostAssignmentStatus::Pending;
+        })) {
+      Expect(command_support.RunCommandOk(invoke), "deferred retained work did not finish");
+      assignments = store.LoadHostAssignments("compute");
+    }
     Expect(fs::exists(released) && !fs::exists(timeout) && !fs::exists(overflow) &&
                assignments.size() == 4 &&
                std::all_of(assignments.begin(), assignments.end(), [](const auto &assignment) {
