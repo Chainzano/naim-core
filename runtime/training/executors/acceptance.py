@@ -19,6 +19,8 @@ def evaluate(model, reports, policy):
                 or (evaluated and evaluated != model.get("workflow_result_id"))):
             raise ValueError("acceptance report describes different model weights: " + name)
     checks, reasons = [], []
+    if model.get("profile_only"):
+        reasons.append("The model is a resource profile, not a final training result.")
     limits = policy["limits"]
     if not limits:
         raise ValueError("declare at least one measured model acceptance limit")

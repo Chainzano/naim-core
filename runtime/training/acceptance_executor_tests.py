@@ -1,10 +1,36 @@
 """Check that measured goals differ from invalid acceptance evidence."""
 import unittest
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
 
 from executors.acceptance import evaluate
 
 
 class AcceptanceTests(unittest.TestCase):
+    def test_calibration_keeps_profile_experimental_even_with_passing_reports(self):
+        from executors.framework_support import evaluation, model_output
+        value = {"operation": "calibrate", "parameters": {},
+                 "inputs": {"model": {"profile_only": True}},
+                 "resources": {"image": "test-runtime"}}
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "reader-weights").write_bytes(b"profile-reader")
+            with patch("torch.cuda.max_memory_allocated", return_value=0):
+                model = model_output(value, root, "stt", "test-reader")
+                trained = model_output({**value, "operation": "train"}, root, "stt", "test-reader")
+            self.assertTrue(model["profile_only"])
+            self.assertFalse(trained["profile_only"])
+            quality = evaluation(value, model, {"sha256": "data"}, "test", {"wer": .01},
+                                 passed=True, load_verified=True)
+            self.assertFalse(quality["acceptance_eligible"])
+            policy = {"limits": [{"input": "quality", "metric": "evaluation.wer", "operator": "lte", "target": .1}]}
+            for report in [quality, {**quality, "acceptance_eligible": True}]:
+                checked = evaluate(model, {"quality": report, "device": report}, policy)
+                self.assertEqual(checked["status"], "experimental")
+                self.assertFalse(checked["automatic_selection_eligible"])
+                self.assertIn("model is a resource profile", " ".join(checked["reasons"]))
+
     def test_quality_failure_saves_experimental_but_bad_evidence_is_an_error(self):
         model = {"sha256": "model-a", "workflow_result_id": "result-a"}
         quality = {"complete": True, "candidate_id": "model-a", "evaluation": {"wer": .2}}

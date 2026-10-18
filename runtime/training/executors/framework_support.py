@@ -35,9 +35,12 @@ def records(dataset, split):
 
 def model_output(value, path, family, model_format, **metadata):
     import torch
+    profiled = value["parameters"].get("profile_only", False)
+    if value["operation"] != "train":
+        profiled = profiled or value.get("inputs", {}).get("model", {}).get("profile_only", False)
     return artifact("model", path, format=model_format, family=family,
                     runtime_image=value["resources"]["image"],
-                    profile_only=value["parameters"].get("profile_only", False),
+                    profile_only=profiled,
                     torch_peak_allocated_bytes=torch.cuda.max_memory_allocated(),
                     memory_measurement="torch_allocator_only", **metadata)
 
