@@ -226,6 +226,30 @@ test("graph dimensions settle through repeated layout changes", async ({page},te
   expect(state.errors).toEqual([]);
 });
 
+test("slow run snapshots do not overlap and polling continues after a response", async ({ page }) => {
+  const state = await fixture(page);
+  const run = { id: "slow-run", output_name: "Slow response experiment", status: "running", budget: { limit_hours: 2 }, graph: { nodes: [], edges: [] }, stages: [] };
+  state.runs.push(run);
+  let requests = 0;
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/v1/training/runs/slow-run/snapshot", async route => {
+    requests++;
+    if (requests === 1) await delayed;
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ run }) });
+  });
+  await page.clock.install();
+  await page.goto("/?page=models&tab=training&run=slow-run");
+  await expect.poll(() => requests).toBe(1);
+  await page.clock.runFor(15000);
+  expect(requests).toBe(1);
+  release();
+  await expect(page.getByLabel("Run name", { exact: true })).toHaveValue(run.output_name);
+  await page.clock.runFor(5000);
+  await expect.poll(() => requests).toBe(2);
+  expect(state.errors).toEqual([]);
+});
+
 test("run blocks move independently of frozen settings and survive progress updates and reload", async ({ page, browserName }, testInfo) => {
   const state = await fixture(page);
   const graph = { nodes: ["model", "dataset"].map((type, index) => ({ id: type, type, position: { x: index * 360, y: 0 }, settings: {} })), edges: [] };
