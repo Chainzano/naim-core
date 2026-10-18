@@ -616,6 +616,42 @@ test("operators generate an editable plan with registered storage resources", as
   await screenshot(page, testInfo, "generated-plan-review");
 });
 
+test("advanced executor fields retain values and reveal invalid saved settings", async ({ page }, testInfo) => {
+  const schema = { type:"object", title:"Training parameters", additionalProperties:false, "x-naim-primary":["batch_size"], properties:{
+    batch_size:{type:"integer",title:"Batch size",description:"Records processed in each update.",minimum:1,default:4},
+    seed:{type:"integer",title:"Random seed",description:"Repeat the initial random state.",minimum:0,default:42},
+  } };
+  const operation = {type:"runtime.example.grouped",label:"Train with grouped settings",description:"Review declared parameters.",inputs:[],outputs:[{key:"model",type:"model",label:"Model"}],fields:[
+    {key:"parameters",type:"schema",label:"Training parameters",schema,default:{},help:"Framework settings."},
+  ]};
+  const state = await fixture(page,"training_operator",[operation]);
+  state.drafts.push({id:"grouped-settings",revision:1,output_name:"Grouped training settings",gpu_budget_hours:1,
+    graph:{nodes:[{id:"train",type:operation.type,position:{x:0,y:0},settings:{parameters:{batch_size:4,seed:-1}}}],edges:[]}});
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByLabel("Open a saved draft",{exact:true}).selectOption("grouped-settings");
+  await page.getByRole("button",{name:"Steps",exact:true}).click();
+  await page.getByRole("spinbutton",{name:"Batch size",exact:true}).fill("8");
+  const disclosure=page.locator("details.wf-schema-advanced");
+  await expect(disclosure).toHaveAttribute("open","");
+  const seed=page.getByRole("spinbutton",{name:"Random seed",exact:true});
+  await expect(seed).toBeVisible();
+  await seed.fill("91");
+  await expect(seed).toBeFocused();
+  await disclosure.locator("summary").click();
+  await expect(seed).toBeHidden();
+  await screenshot(page,testInfo,"advanced-parameters");
+  await disclosure.locator("summary").focus();
+  await page.keyboard.press("Enter");
+  await expect(seed).toHaveValue("91");
+  await page.getByRole("button",{name:"Save draft",exact:true}).click();
+  expect(state.drafts[0].graph.nodes[0].settings.parameters).toEqual({batch_size:8,seed:91});
+  const violations=await page.evaluate(async()=>(await window.axe.run()).violations.filter(v=>["serious","critical"].includes(v.impact)));
+  expect(violations).toEqual([]);
+  await screenshot(page,testInfo,"advanced-parameters-open");
+  expect(state.errors).toEqual([]);
+});
+
 test("completed speech trials show calibrated checkpoint choices", async ({ page }, testInfo) => {
   const state = await fixture(page);
   state.runs.push({ id:"checkpoint-review", kind:"run", output_name:"Calibrated reader comparison", status:"completed", completed_stages:3,total_stages:3,operator:{username:"operator"},

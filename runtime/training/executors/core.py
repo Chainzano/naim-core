@@ -54,6 +54,10 @@ def fetch(value, root, kind):
         provenance["revision"] = info.sha
         snapshot_download(source, repo_type=repo_type, revision=info.sha, local_dir=target,
                           allow_patterns=params.get("include_patterns") or None, token=token)
+        # Hub download receipts contain local timestamps, not repository data.
+        # Exclude them from the immutable artifact identity after completion.
+        receipts = target / ".cache/huggingface"
+        if receipts.exists(): shutil.rmtree(receipts)
     else:
         parsed = urlparse(source)
         if parsed.username or parsed.password:
@@ -62,8 +66,8 @@ def fetch(value, root, kind):
             raise ValueError("use an HTTP or HTTPS source URL")
         if params["source_type"] == "s3" and parsed.scheme != "s3":
             raise ValueError("use an s3://bucket/key source")
-        options = {}
-        endpoint = profile["endpoint_url"] if profile else params.get("endpoint_url")
+        options = {"anon": profile is None} if params["source_type"] == "s3" else {}
+        endpoint = (profile["endpoint_url"] if profile else params.get("endpoint_url")) if params["source_type"] == "s3" else None
         if profile:
             credentials = profile["credentials"]
             options.update(key=credentials["access_key_id"], secret=credentials["secret_access_key"])

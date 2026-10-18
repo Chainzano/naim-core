@@ -2450,6 +2450,20 @@ HttpResponse HostdHttpService::HandleObservations(
           json{{"status", "forbidden"},
                {"message", "node mismatch for host observation"}});
     }
+    const auto runtime = body.value("runtime_capabilities", json::object());
+    if (!runtime.is_object())
+      throw std::invalid_argument("runtime capabilities must be an object");
+    json protocols = json::object();
+    for (const auto *key :
+         {"training_executor", "reader_checkpoint_comparison",
+          "training_credentials", "training_storage_browser"}) {
+      const auto version = runtime.value(key, json(0));
+      if ((!version.is_number_unsigned() && !version.is_number_integer()) ||
+          version < 0 || version > 1)
+        throw std::invalid_argument(std::string(key) +
+                                    " protocol must be 0 or 1");
+      protocols[key] = version;
+    }
     context.store().UpsertHostObservation(observation);
     UpsertPeerLinksFromObservation(&context.store(), observation);
     if (auto current = context.store().LoadRegisteredHost(observation.node_name);
@@ -2460,15 +2474,7 @@ HttpResponse HostdHttpService::HandleObservations(
       current->role_reason = role_reason;
       current->last_inventory_scan_at = support_.utc_now_sql_timestamp();
       auto capabilities = MergeCapabilities(current->capabilities_json, inventory);
-      const auto runtime = body.value("runtime_capabilities", json::object());
-      const auto protocol = runtime.value("training_executor", json(0));
-      if ((!protocol.is_number_unsigned() && !protocol.is_number_integer()) || protocol < 0 || protocol > 1)
-        throw std::invalid_argument("training executor protocol must be 0 or 1");
-      capabilities["runtime_capabilities"]["training_executor"] = protocol;
-      const auto comparison = runtime.value("reader_checkpoint_comparison", json(0));
-      if ((!comparison.is_number_unsigned() && !comparison.is_number_integer()) || comparison < 0 || comparison > 1)
-        throw std::invalid_argument("reader checkpoint comparison protocol must be 0 or 1");
-      capabilities["runtime_capabilities"]["reader_checkpoint_comparison"] = comparison;
+      capabilities["runtime_capabilities"] = protocols;
       current->capabilities_json = capabilities.dump();
       context.store().UpsertRegisteredHost(*current);
     }

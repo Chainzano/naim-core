@@ -25,7 +25,7 @@ def saved_dataset(plan, dataset_format="naim-records-v1"):
     plan["label"] += " · saved dataset"
     plan["description"] = "Select a saved dataset version, prepare verified local inputs, train on CUDA, complete final checks and save the model with its acceptance state."
     fields = plan["parameters"]["properties"]
-    removed = {"dataset_source_type", "dataset_source", "dataset_revision", "dataset_credential_profile", "preparation", "speech_data"}
+    removed = {"dataset_source_type", "dataset_source", "dataset_revision", "dataset_credential_profile", "dataset_configuration", "dataset_include_patterns", "dataset_endpoint_url", "preparation", "speech_data"}
     for name in removed: fields.pop(name, None)
     fields["dataset_artifact"] = field("Saved dataset", "Choose a verified dataset version by name and storage node. NAIM transfers and checks that exact version before computation.",
         **{"x-naim-resource": {"collection": "artifacts", "match": {"kind": "dataset", "format": dataset_format}}})
@@ -44,7 +44,9 @@ def saved_dataset(plan, dataset_format="naim-records-v1"):
 
 
 def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_models=None):
-    training = manifest["operations"][0]["parameters"]
+    training = copy.deepcopy(manifest["operations"][0]["parameters"])
+    training["x-naim-primary"] = [key for key in ["method", "task", "feature_columns", "label_column", "learning_rate", "batch_size", "gradient_accumulation_steps", "max_steps", "profile_only"] if key in training["properties"]]
+    source_fields = files(manifest["image"])["operations"][0]["parameters"]["properties"]
     quality_metrics = next(operation for operation in manifest["operations"] if operation["id"] == "evaluate").get("metrics", [])
     binding = lambda key: {"$input": key}
     node = lambda key, kind, settings: {"id": key, "type": kind, "settings": settings, "position": {"x": 0, "y": 0}}
@@ -69,26 +71,32 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
     train = node("train", "runtime.self.train", {**compute, "max_minutes": binding("training_minutes"), "parameters": binding("training")})
     nodes.append(train)
     if dataset:
-        source_fields = files(manifest["image"])["operations"][0]["parameters"]["properties"]
-        prepare = next(operation for operation in files(manifest["image"])["operations"] if operation["id"] == "prepare")["parameters"]
+        prepare = copy.deepcopy(next(operation for operation in files(manifest["image"])["operations"] if operation["id"] == "prepare")["parameters"])
+        prepare["x-naim-primary"] = ["format", "field_mapping", "file_columns", "split_mode", "split_mapping"]
         parameters.update({"dataset_source_type": {**source_fields["source_type"], "default": "huggingface"},
                            "dataset_source": {**source_fields["source"], "title": "Original dataset source"},
                            "dataset_revision": source_fields["revision"],
+                           "dataset_configuration": source_fields["configuration"],
+                           "dataset_include_patterns": {**source_fields["include_patterns"], "title": "Dataset file patterns"},
+                           "dataset_endpoint_url": source_fields["endpoint_url"],
                            "preparation": {**prepare, "title": "Dataset preparation", "description": "Map source columns and preserve or create independent data splits."}})
         parameters["dataset_credential_profile"] = field("Dataset access", "Leave empty for public data. A private profile must match the source storage node and allowed repository or S3 path.", default="",
             **{"x-naim-resource": {"collection": "credential_profiles", "allow_empty": True, "match_parameter": {"node_name": "storage", "kind": "dataset_source_type"}}})
         nodes.extend([node("data-source", "runtime.naim-files.fetch_dataset", {"node_name": binding("storage"), "max_minutes": 120,
-                          "parameters": {"source_type": binding("dataset_source_type"), "source": binding("dataset_source"), "revision": binding("dataset_revision"), "credential_profile": binding("dataset_credential_profile")}}),
+                          "parameters": {key: binding(parameter) for key, parameter in {
+                              "source_type": "dataset_source_type", "source": "dataset_source", "revision": "dataset_revision", "credential_profile": "dataset_credential_profile",
+                              "configuration": "dataset_configuration", "include_patterns": "dataset_include_patterns", "endpoint_url": "dataset_endpoint_url"}.items()}}),
                       node("prepare", "runtime.naim-files.prepare", {"node_name": binding("storage"), "max_minutes": 120, "parameters": binding("preparation")}),
                       node("data-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}})])
         edges.extend([edge("data-source", "output", "prepare", "dataset"), edge("prepare", "dataset", "data-ready", "artifact"), edge("data-ready", "output", "train", "dataset")])
     if base_model:
         parameters.update({"model_source": field("Base model repository", "Hugging Face model repository. Its resolved commit is saved with the artifact.", minLength=1),
-                           "model_revision": field("Model revision", "Resolve this revision to a fixed source commit before training.", default="main")})
+                           "model_revision": field("Model revision", "Resolve this revision to a fixed source commit before training.", default="main"),
+                           "model_include_patterns": {**source_fields["include_patterns"], "title": "Base model file patterns", "description": "Download only the model files you need. Leave empty for the full repository. Include configuration, tokenizer and all weight shards for the selected model format."}})
         parameters["model_credential_profile"] = field("Base model access", "Leave empty for a public model. Select a node-sealed Hugging Face profile for a private or gated model.", default="",
             **{"x-naim-resource": {"collection": "credential_profiles", "allow_empty": True, "match": {"kind": "huggingface"}, "match_parameter": {"node_name": "storage"}}})
         nodes.extend([node("model-source", "runtime.naim-files.fetch_model", {"node_name": binding("storage"), "max_minutes": 120,
-                          "parameters": {"source_type": "huggingface", "source": binding("model_source"), "revision": binding("model_revision"), "credential_profile": binding("model_credential_profile")}}),
+                          "parameters": {"source_type": "huggingface", "source": binding("model_source"), "revision": binding("model_revision"), "credential_profile": binding("model_credential_profile"), "include_patterns": binding("model_include_patterns")}}),
                       node("model-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}})])
         edges.extend([edge("model-source", "output", "model-ready", "artifact"), edge("model-ready", "output", "train", "model")])
     nodes.extend([node("test", "runtime.self.evaluate", {**compute, "max_minutes": binding("test_minutes"), "parameters": {"split": "test"}}),
@@ -117,7 +125,7 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
     if dataset: required.extend(["dataset_source_type", "dataset_source", "preparation"])
     if base_model: required.append("model_source")
     schema = {"type": "object", "properties": parameters, "required": required, "additionalProperties": False}
-    order = ["storage", "dataset_source_type", "dataset_source", "dataset_credential_profile", "dataset_revision", "preparation", "model_source", "model_credential_profile", "model_revision"]
+    order = ["storage", "dataset_source_type", "dataset_source", "dataset_credential_profile", "dataset_configuration", "dataset_revision", "dataset_include_patterns", "dataset_endpoint_url", "preparation", "model_source", "model_credential_profile", "model_revision", "model_include_patterns"]
     order.extend(name for dependency in extra_models or [] for name in [dependency["id"] + "_source", dependency["id"] + "_revision"])
     order.extend(["node", "gpus", "feature_minutes", "training", "training_minutes", "quality_metric", "quality_operator", "quality_target", "test_minutes"])
     schema["x-naim-order"] = [name for name in order if name in parameters] + ["*"]

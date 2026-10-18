@@ -59,6 +59,7 @@ def build(image, catalogue):
     generated = plan(manifest, feature_stage="features")
     speech_data = next(item for item in files(image)["operations"] if item["id"] == "speech_dataset")
     generated["parameters"]["properties"]["speech_data"] = {**speech_data["parameters"], "title": "Speech data conversion", "description": speech_data["description"], "default": {}}
+    generated["parameters"]["properties"]["speech_data"]["x-naim-primary"] = ["audio_column", "text_column", "language"]
     graph = generated["graph"]
     graph["edges"] = [edge for edge in graph["edges"] if not (edge["target"] == "test" and edge["targetHandle"] == "features")]
     graph["edges"].append({"source": "model-ready", "sourceHandle": "output", "target": "features", "targetHandle": "model"})
@@ -71,6 +72,7 @@ def build(image, catalogue):
         if edge["source"] == "prepare" and edge["target"] == "data-ready": edge.update(source="speech-data", sourceHandle="dataset")
     graph["edges"].append({"source": "prepare", "sourceHandle": "dataset", "target": "speech-data", "targetHandle": "dataset"})
     generated["parameters"]["properties"]["calibration"] = {**calibration["parameters"], "title": "Calibration and retention limits", "description": calibration["description"], "default": {}}
+    generated["parameters"]["properties"]["calibration"]["x-naim-primary"] = [key for key in ["checkpoint_mode", "max_candidates"] if key in calibration["parameters"]["properties"]]
     generated["parameters"]["properties"]["calibration_minutes"] = field("Calibration time limit", "Allow enough time for all saved readers and the complete development dataset.", "number", minimum=.1, maximum=10080, default=60)
     order = generated["parameters"]["x-naim-order"]
     order.insert(order.index("training"), "speech_data")
