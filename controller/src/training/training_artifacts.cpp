@@ -645,7 +645,7 @@ Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
 }
 
 void TrainingArtifacts::ConfirmWorkspaceRelease(const std::string &job_id,
-                                                 const Json &receipt) {
+                                                 const Json &receipt, int assignment_id) {
   Exec(db_.get(), "BEGIN IMMEDIATE");
   try {
     Statement query(db_.get(), "SELECT plan_json FROM training_workspace_releases "
@@ -654,20 +654,24 @@ void TrainingArtifacts::ConfirmWorkspaceRelease(const std::string &job_id,
     if (!query.StepRow())
       throw std::invalid_argument("The workspace has no recorded release plan.");
     const auto plan = Json::parse(ToColumnText(query.raw(), 0));
-    bool confirmed = false;
-    for (const auto &assignment : store_.LoadHostAssignments(
-             plan.at("node_name"), std::nullopt, "training-release:" + job_id)) {
-      const auto progress = Json::parse(assignment.progress_json, nullptr, false);
-      if (assignment.assignment_type == "model-training-workspace-release" &&
-          assignment.status == HostAssignmentStatus::Applied && progress.is_object() &&
-          progress.value("workspace_release", Json(nullptr)) == receipt &&
-          Json::parse(assignment.desired_state_json).at("plan") == plan)
-        confirmed = true;
-    }
+    const auto assignment = store_.LoadHostAssignment(assignment_id);
+    const auto progress = assignment
+        ? Json::parse(assignment->progress_json, nullptr, false) : Json(nullptr);
+    const bool confirmed = assignment &&
+        assignment->node_name == plan.at("node_name").get<std::string>() &&
+        assignment->assignment_type == "model-training-workspace-release" &&
+        assignment->status == HostAssignmentStatus::Applied && progress.is_object() &&
+        progress.value("workspace_release", Json(nullptr)) == receipt &&
+        Json::parse(assignment->desired_state_json).at("plan") == plan;
+    const auto records = receipt.at("records_publication");
     if (!confirmed || receipt.at("release_key") != plan.at("release_key") ||
         receipt.at("job_id") != job_id || receipt.at("released") != true ||
-        receipt.at("records_publication").at("status") != "verified")
+        records.at("status") != "verified" ||
+        records.at("node_name") != plan.at("storage_node_name") ||
+        records.at("manifest_relative_path") !=
+            plan.at("records_relative_root").get<std::string>() + "/workspace-records.json")
       throw std::invalid_argument("A matching completed worker release receipt is required.");
+    Digest(records.at("manifest_sha256"));
     for (const auto &copy : plan.at("copies")) {
       Statement mark(db_.get(), "UPDATE training_artifact_replicas SET state='released' "
                                "WHERE id=?1 AND state='retiring'");

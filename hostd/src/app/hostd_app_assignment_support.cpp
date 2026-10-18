@@ -727,7 +727,7 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingWorkspace(
     { std::ifstream file(output / ("training-job-" + std::to_string(plan.at("source_assignment_id").get<int>()) + ".json")); file >> original; }
     if (report.at("job_id") != plan.at("job_id") ||
         report.at("assignment_id") != plan.at("source_assignment_id") ||
-        naim::ComputeSha256Hex(report.dump()) != plan.at("source_report_sha256") ||
+        naim::ComputeSha256Hex(report.dump()) != plan.at("source_report_sha256").get<std::string>() ||
         original.at("job_id") != plan.at("job_id") ||
         original.at("assignment_id") != plan.at("source_assignment_id") ||
         original.at("output_root") != plan.at("output_root"))

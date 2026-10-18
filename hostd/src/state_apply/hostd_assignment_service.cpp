@@ -315,7 +315,8 @@ void HostdAssignmentService::ApplyNextAssignment(
       break;
     }
 
-    if (assignment->assignment_type == "model-training-run") {
+    if (assignment->assignment_type == "model-training-run" ||
+        assignment->assignment_type == "model-training-workspace-release") {
       if (slot == TrainingLaunchLimit())
         throw std::runtime_error(
             "The controller returned Training work for a control-only claim.");

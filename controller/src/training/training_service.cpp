@@ -1094,6 +1094,12 @@ json TrainingService::BuildRunPayload(
     if (stage.value("recovery_pending", false) &&
         run.value("control", "running") == "running")
       status = "queued";
+    if (stage.contains("release_progress") &&
+        (status == "pending" || status == "queued")) {
+      const auto progress = stage.at("release_progress");
+      if (progress.at("completed") != progress.at("total"))
+        status = run.value("control", "running") == "running" ? "running" : "stopped";
+    }
     stage["status"] = status;
     if (status == "completed" || status == "skipped")
       ++complete;
@@ -1371,6 +1377,24 @@ TrainingService::HandleRuns(const std::string &db_path,
         run["updated_at"] = now;
         store.UpsertModelTrainingRun({id, run.dump()});
         for (auto &stage : run["stages"]) {
+          if (stage.contains("workspace_releases") &&
+              stage.value("manual_status", std::string{}) != "completed") {
+            if (action == "resume") {
+              stage["attempt"] = stage.value("attempt", 0) + 1;
+              stage["manual_status"] = "pending";
+              stage.erase("error_message");
+            } else {
+              for (const auto &plan : stage.at("workspace_releases"))
+                for (const auto &assignment : store.LoadHostAssignments(
+                         plan.at("node_name"), std::nullopt,
+                         "training-release:" + id + ":" + plan.at("job_id").get<std::string>()))
+                  if (assignment.status == HostAssignmentStatus::Pending ||
+                      assignment.status == HostAssignmentStatus::Claimed)
+                    store.UpdateHostAssignmentStatus(
+                        assignment.id, HostAssignmentStatus::Superseded,
+                        "Workspace release stopped with its owning workflow");
+            }
+          }
           if (stage.value("manual", false) && stage["job_ids"].empty()) {
             // An external executor must acknowledge stop after its work exits.
             if (action == "resume" &&

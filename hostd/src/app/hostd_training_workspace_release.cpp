@@ -112,8 +112,8 @@ std::vector<std::string> CheckContainers(const Json &containers,
     if (!mounts_root) continue;
     const auto labels = container.at("labels");
     const bool owned = labels.is_object() &&
-        labels.value("naim.training.job", std::string{}) == plan.at("job_id") &&
-        labels.value("naim.training.node", std::string{}) == plan.at("node_name") &&
+        labels.value("naim.training.job", std::string{}) == plan.at("job_id").get<std::string>() &&
+        labels.value("naim.training.node", std::string{}) == plan.at("node_name").get<std::string>() &&
         labels.value("naim.training.assignment", std::string{}) ==
             std::to_string(plan.at("source_assignment_id").get<int>()) &&
         labels.value("naim.training.output", std::string{}) == root.string();

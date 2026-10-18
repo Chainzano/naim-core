@@ -108,6 +108,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/training/training_recovery.cpp
     controller/src/training/training_native_artifacts.cpp
     controller/src/training/training_artifacts_tests.cpp
+    controller/src/training/training_workspace_lifecycle_tests.cpp
     controller/src/training/training_budget_service.cpp
     controller/src/training/training_storage_tests.cpp
     controller/src/training/training_upload_tests.cpp
@@ -299,6 +300,7 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/app/hostd_training_gpu_receipts.cpp
     hostd/src/app/hostd_training_artifact_publication.cpp
     hostd/src/app/hostd_training_artifact_publication_tests.cpp
+    hostd/src/app/hostd_training_workspace_release_tests.cpp
     hostd/src/app/hostd_training_gpu_lease_tests.cpp
     hostd/src/app/hostd_training_runtime_command_support_tests.cpp
     hostd/src/app/hostd_training_storage_tests.cpp

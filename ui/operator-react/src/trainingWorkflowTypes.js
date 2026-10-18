@@ -27,7 +27,7 @@ const nativeKinds = {
   verify: "validate", cache: "features", train: "train", calibrate: "validate",
   evaluate: "validate", device: "validate", compare: "validate", audit: "validate",
   condition: "control", select_model: "control", select_result: "control",
-  artifact: "storage", publish: "storage", register_model: "storage",
+  artifact: "storage", publish: "storage", register_model: "storage", release_workspaces: "storage",
 };
 
 export const workflowOutputs = definition => definition?.outputs || [{ key: "output", type: definition?.output, label: "Output" }];

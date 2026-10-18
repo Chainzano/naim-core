@@ -24,7 +24,7 @@ public:
   nlohmann::json RetireWorkspace(const std::string &job_id,
                                  const std::string &execution_lease);
   void ConfirmWorkspaceRelease(const std::string &job_id,
-                               const nlohmann::json &receipt);
+                               const nlohmann::json &receipt, int assignment_id);
 
 private:
   nlohmann::json CanonicalReplica(const std::string &sha256,
