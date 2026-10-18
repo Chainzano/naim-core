@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -15,6 +16,12 @@
 #include "naim/state/models.h"
 
 namespace naim::hostd {
+
+struct StorageUploadOptions {
+  bool if_missing = true;
+  std::string expected_sha256;
+  std::function<bool()> may_continue;
+};
 
 class HostdBootstrapModelSupport final {
  public:
@@ -39,7 +46,8 @@ class HostdBootstrapModelSupport final {
       HostdBackend* backend, const std::optional<int>& assignment_id) const;
   bool UploadStorageArtifact(const std::string& source_path, const std::string& target_node,
       const std::string& relative_path, const std::string& node_name,
-      HostdBackend* backend, const std::optional<int>& assignment_id, bool if_missing = true,
+      HostdBackend* backend, const std::optional<int>& assignment_id,
+      const StorageUploadOptions& options = {},
       std::string* failure_reason = nullptr) const;
 
  private:

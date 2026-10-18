@@ -115,7 +115,7 @@ class Progress:
         if control_path.exists():
             control = json.loads(control_path.read_text(encoding="utf-8"))
             if control.get("action") == "stop" and control.get("assignment_id") == self.attempt:
-                self.stop_reason = "operator_stop"
+                self.stop_reason = "gpu_budget" if control.get("reason") == "gpu_lease_deadline" else "operator_stop"
         return bool(self.stop_reason)
 
     def report(self, status, **values):

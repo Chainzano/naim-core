@@ -95,6 +95,10 @@
           "source_credentials": {
             "enum": ["node-sealed-file-v1"]
           },
+          "native_source_parameter": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
+          },
           "inputs": {
             "type": "array",
             "maxItems": 32,
@@ -307,6 +311,9 @@
           "maxLength": 1000
         },
         "required": {
+          "type": "boolean"
+        },
+        "multiple": {
           "type": "boolean"
         },
         "accepts": {

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from executor_runtime import validate_manifest
 from executors.framework_manifests import diffusion, forecasting, huggingface, reinforcement, tabular, video
@@ -12,6 +13,40 @@ from executors.framework_plans import with_saved_model_plans
 
 
 class FrameworkPlanTests(unittest.TestCase):
+    def test_native_mixture_retains_source_roots_weights_and_multiple_caches(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); data = root / "mixture"; data.mkdir()
+            sources, bindings = [], {}
+            for index, (name, weight) in enumerate([("first", .6), ("second", .4)]):
+                marker = str(index) * 64
+                sources.append({"name": name, "sampling_weight": weight,
+                    "vocabulary": index == 0, "dataset_artifact": {"manifest_sha256": marker, "version": name}})
+                bindings[name] = {"path": str(root / name), "native_manifest_sha256": marker}
+            (data / "sources.json").write_text(json.dumps({"sources": sources}))
+            for split in ["train", "validation", "test"]:
+                (data / (split + ".jsonl")).write_text("".join(json.dumps({"dataset_source_name": item["name"],
+                    "audio_path": "audio/clip.wav", "text": "words", "source": "corpus-label"}) + "\n" for item in sources))
+            caches = []
+            for index in range(2):
+                cache = root / ("features-" + str(index)); cache.mkdir()
+                (cache / "feature-cache.json").write_text(json.dumps({"complete": True}))
+                caches.append({"path": str(cache), "dataset_id": "mixture-content"})
+            value = {"parameters": {}, "output_root": str(root / "action"), "job_id": "action", "assignment_id": 1,
+                "resources": {"gpu_ids": ["0"], "image": "pinned"}, "inputs": {"features": caches}, "operation": "train"}
+            dataset = {"path": str(data), "sha256": "mixture-content", "format": "naim-speech-mixture-v1",
+                "dependency_bindings": bindings, "splits": {"train": 2, "validation": 2, "test": 2}}
+            with patch("executors.speech.checked_input") as checked:
+                job = native_job(value, dataset, {"path": str(root / "model")})
+                checked.assert_called_once_with(value, "features")
+            config = job["training_config"]
+            self.assertEqual(config["sampling_sources"], [{"name": "first", "sampling_weight": .6}, {"name": "second", "sampling_weight": .4}])
+            self.assertEqual([item["dataset_root"] for item in config["dataset_sources"]], [str(root / "first"), str(root / "second")])
+            self.assertEqual(config["feature_cache_paths"], [item["path"] for item in caches])
+            self.assertEqual(json.loads(Path(job["dataset_source"]).read_text().splitlines()[0])["dataset_source_name"], "first")
+            dataset["dependency_bindings"]["first"]["native_manifest_sha256"] = "changed"
+            with self.assertRaisesRegex(ValueError, "native source dependency"):
+                native_job(value, dataset, {"path": str(root / "model")})
+
     def test_file_plans_use_no_gpu_allowance_and_import_named_packages(self):
         from executors.core_manifest import build
         manifest = validate_manifest(build("example.invalid/runtime@sha256:" + "a" * 64))

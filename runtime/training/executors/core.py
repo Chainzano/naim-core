@@ -175,6 +175,9 @@ def main():
     elif operation == "restore_package":
         from archive_import import restore
         result({"output": restore(value["parameters"], root)})
+    elif operation == "adopt_native":
+        from native_artifact import adopt
+        result({"output": adopt(value)})
     elif operation == "unpack":
         from source_archive import unpack
         result({"dataset": unpack(value, root)})

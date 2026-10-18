@@ -1,4 +1,6 @@
 #include "app/hostd_app_assignment_support.h"
+#include "app/hostd_training_artifact_publication.h"
+#include "app/hostd_training_gpu_lease.h"
 #include "app/hostd_training_progress_support.h"
 
 #include "naim/planning/compose_renderer.h"
@@ -8,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -319,8 +322,52 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     FinalizeModelTrainingJob(job, node_name, backend, *assignment_id, std::move(report), 0);
     return;
   }
-  const auto config = job.value("training_config", nlohmann::json::object());
+  const std::string docker = command_support_.ResolvedDockerCommand();
+  const std::string name =
+      HostdTrainingRuntimeCommandSupport::ContainerName(job);
+  if (command_support_.RunCommandOk(docker + " inspect " +
+                                    command_support_.ShellQuote(name) +
+                                    " >/dev/null 2>&1")) {
+    return; // Monitor the existing assignment before any input preparation.
+  }
   const TrainingPaths paths(job.at("_training_path_context"));
+  auto next_preparation_control = std::chrono::steady_clock::time_point::min();
+  const auto preparation_may_continue = [&] {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_preparation_control)
+      return true;
+    const bool allowed =
+        backend->MayContinueTrainingPublication(*assignment_id);
+    next_preparation_control = now + std::chrono::seconds(1);
+    return allowed;
+  };
+  MaterializeTrainingArtifactFiles(
+      job, node_name,
+      [&](const std::string &source_node, const std::filesystem::path &source,
+          const std::filesystem::path &target, const std::string &sha) {
+        if (!preparation_may_continue())
+          throw std::runtime_error("Input preparation was stopped.");
+        if (source_node == node_name) {
+          // Resolve canonical same-node storage outside container bind mounts.
+          (void)paths.StorageRelative(source);
+          paths.ValidateOutput(target);
+          if (std::filesystem::is_symlink(source) ||
+              !std::filesystem::is_regular_file(source))
+            throw std::runtime_error(
+                "The canonical input is not a regular file.");
+          if (!std::filesystem::exists(target))
+            std::filesystem::create_hard_link(source, target);
+          if (std::filesystem::is_symlink(target) ||
+              naim::ComputeFileSha256Hex(target.string()) != sha)
+            throw std::runtime_error("The canonical input checksum changed.");
+        } else {
+          bootstrap_model_support_.AcquireStorageArtifact(
+              source_node, source.string(), target.string(), sha, node_name,
+              backend, assignment_id);
+        }
+      });
+  PrepareNativeTrainingArtifactView(job, preparation_may_continue);
+  const auto config = job.value("training_config", nlohmann::json::object());
   if (config.contains("gpu_budget_path")) {
     const std::filesystem::path budget = config.at("gpu_budget_path").get<std::string>();
     if (!budget.is_absolute() || budget.parent_path() == "/")
@@ -387,13 +434,6 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
   }
   const std::filesystem::path job_file = output_path /
       ("training-job-" + std::to_string(*assignment_id) + ".json");
-  const std::string docker = command_support_.ResolvedDockerCommand();
-  const std::string name = HostdTrainingRuntimeCommandSupport::ContainerName(job);
-  if (command_support_.RunCommandOk(docker + " inspect " +
-                                    command_support_.ShellQuote(name) +
-                                    " >/dev/null 2>&1")) {
-    return; // The same assignment can be delivered again after a hostd restart.
-  }
   std::optional<std::uint64_t> available_host_mib;
 #ifdef __linux__
   {
@@ -449,15 +489,42 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     }
   }
   if (!config.value("dry_run", false)) job["training_config"]["gpu_ids"] = canonical_devices;
-  job["hostd_started_unix"]=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+  const std::string image =
+      HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(job);
+  if (config.contains("gpu_lease_id")) {
+    // Pull and check runtime support without GPU access before activation.
+    if (image.find("@sha256:") == std::string::npos)
+      throw std::runtime_error(
+          "GPU leases require an immutable Training image.");
+    if (!command_support_.RunCommandOk(docker + " image inspect " +
+                                       command_support_.ShellQuote(image) +
+                                       " >/dev/null 2>&1") &&
+        !command_support_.RunCommandOk(docker + " pull " +
+                                       command_support_.ShellQuote(image)))
+      throw std::runtime_error(
+          "Cannot acquire the pinned Training image before GPU allocation.");
+    if (!command_support_.RunCommandOk(
+            docker + " run --rm --network none --entrypoint python3 " +
+            command_support_.ShellQuote(image) + " -c " +
+            command_support_.ShellQuote(
+                "from pathlib import Path; assert "
+                "Path('/runtime/training/lease_watchdog.py').is_file()")))
+      throw std::runtime_error(
+          "Update this Training image to support GPU lease deadlines.");
+    ActivateTrainingGpuLease(job, node_name, *backend, *assignment_id);
+  }
+  job["hostd_started_unix"] =
+      std::chrono::duration_cast<std::chrono::seconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count();
   {
     std::ofstream out(job_file, std::ios::binary | std::ios::trunc);
     if (!out)
       throw std::runtime_error("cannot write training job file");
     out << job.dump(2) << "\n";
+    if (!out)
+      throw std::runtime_error("cannot save the Training lease deadline");
   }
-  const std::string image =
-      HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(job);
   const auto command =
       HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
           command_support_, job, job_file, image);
@@ -554,6 +621,12 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
         file >> cursors;
       }
     }
+    std::ifstream job_file(
+        output / ("training-job-" + std::to_string(assignment_id) + ".json"));
+    nlohmann::json job;
+    job_file >> job;
+    ReportTrainingGpuLease(job, container.at("state"), node_name, *backend,
+                           assignment_id);
     bool delivered = true;
     for (const std::string stream : {"metrics", "logs", "events"}) {
       std::ifstream file(output / (stream + ".jsonl"), std::ios::binary);
@@ -627,9 +700,6 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
       if (file)
         file >> report;
     }
-    std::ifstream job_file(output / ("training-job-" + std::to_string(assignment_id) + ".json"));
-    nlohmann::json job;
-    job_file >> job;
     const auto exit_code=container.at("state").value("ExitCode",-1);
     if(!report.is_object() || report.value("assignment_id",-1)!=assignment_id || exit_code==124 || exit_code==137) {
       const auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
@@ -661,8 +731,32 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
   std::string error = valid_report ? report.value("error_message", std::string{})
       : "training container exited without a valid result";
   const auto config = job.value("training_config", nlohmann::json::object());
+  if (config.contains("gpu_lease_id")) {
+    const auto receipt_path =
+        output / "reports" /
+        ("gpu-receipt-" + std::to_string(assignment_id) + ".json");
+    if (std::filesystem::is_regular_file(receipt_path)) {
+      nlohmann::json receipt;
+      std::ifstream input(receipt_path);
+      input >> receipt;
+      backend->ExchangeTrainingBudget(node_name, receipt);
+    } else {
+      const auto name = HostdTrainingRuntimeCommandSupport::ContainerName(job);
+      const auto state =
+          nlohmann::json::parse(command_support_.RunCommandCapture(
+                                    command_support_.ResolvedDockerCommand() +
+                                    " inspect --format '{{json .State}}' " +
+                                    command_support_.ShellQuote(name)),
+                                nullptr, false);
+      if (!state.is_object() || state.value("Running", true))
+        throw std::runtime_error(
+            "Confirm GPU container exit before result publication.");
+      ReportTrainingGpuLease(job, state, node_name, *backend, assignment_id);
+    }
+  }
   report["compute_status"] = status;
   bool publication_retry = false;
+  bool publication_stopped = false;
   bool local_publication = false;
   if (success && config.contains("storage_publication")) {
     const auto& publication = config.at("storage_publication");
@@ -671,31 +765,120 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
     std::string relative = publication.at("relative_root").get<std::string>() +
                            "/" + job_id + "/assignment-" +
                            std::to_string(assignment_id) + ".tar";
-    if (!std::filesystem::exists(archive)) {
-      const auto partial = archive.string() + ".partial";
-      const auto command = "tar --exclude='publication-*.tar' --exclude='*.partial' -cf " +
-          command_support_.ShellQuote(partial) + " -C " + command_support_.ShellQuote(output.string()) + " .";
-      success = command_support_.RunCommandOk(command);
-      if (success) std::filesystem::rename(partial, archive);
-      if (!success) error = "training output archive could not be created";
-    }
-    if (success && target == node_name) {
-      // The output archive is already on canonical storage. Keep that exact
-      // file; self-publication must not require a LAN link to the same node.
-      relative = TrainingPaths(job.at("_training_path_context"))
-                     .StorageRelative(archive)
-                     .generic_string();
-      local_publication = true;
-    } else if (success) {
-      success = bootstrap_model_support_.UploadStorageArtifact(
-          archive.string(), target, relative, node_name, backend, assignment_id,
-          true, &error);
-    }
-    report["storage_publication"] = {{"node_name", target}, {"relative_path", relative},
-                                     {"status", success ? "verified" : "failed"}};
-    if (success) {
-      report["storage_publication"]["archive_sha256"]=naim::ComputeFileSha256Hex(archive.string());
-      report["storage_publication"]["size_bytes"]=std::filesystem::file_size(archive);
+    const bool files = publication.value("format", std::string{}) == "files-v2";
+    if (files) {
+      try {
+        auto next_control = std::chrono::steady_clock::time_point::min();
+        const auto may_continue = [&] {
+          if (publication_stopped)
+            return false;
+          const auto now = std::chrono::steady_clock::now();
+          if (now < next_control)
+            return true;
+          publication_stopped =
+              !backend->MayContinueTrainingPublication(assignment_id);
+          next_control = now + std::chrono::seconds(1);
+          return !publication_stopped;
+        };
+        std::set<std::string> existing;
+        for (const auto &version :
+             publication.value("existing_versions", nlohmann::json::array()))
+          existing.insert("training/artifacts/v2/" +
+                          version.get<std::string>() + "/payload/");
+        std::size_t reused_files = 0;
+        const auto publish = [&](const std::filesystem::path &source,
+                                 const std::string &destination,
+                                 const std::string &sha, std::uintmax_t size) {
+          if (!may_continue())
+            throw std::runtime_error(
+                "Storage publication was stopped. Local results are retained.");
+          const auto payload_marker = destination.find("/payload/");
+          if (payload_marker != std::string::npos &&
+              existing.contains(destination.substr(0, payload_marker + 9))) {
+            ++reused_files;
+            return;
+          }
+          if (target == node_name) {
+            PublishTrainingFileLocally(job, source, destination, sha, size);
+          } else {
+            StorageUploadOptions options;
+            options.expected_sha256 = sha;
+            options.may_continue = may_continue;
+            std::string failure;
+            if (!bootstrap_model_support_.UploadStorageArtifact(
+                    source.string(), target, destination, node_name, backend,
+                    assignment_id, options, &failure))
+              throw std::runtime_error(
+                  failure.empty() ? "The storage file upload did not complete."
+                                  : failure);
+          }
+        };
+        PublishTrainingArtifactFiles(job, target, report, publish);
+        report["storage_publication"]["reused_payload_files"] = reused_files;
+        // Save report-only operations too. The report does not hash itself.
+        const auto snapshot_bytes = report.dump(2) + "\n";
+        const auto report_sha = naim::ComputeSha256Hex(snapshot_bytes);
+        const auto snapshot = output / "reports" /
+                              ("publication-" + std::to_string(assignment_id) +
+                               "-" + report_sha + ".json");
+        std::filesystem::create_directories(snapshot.parent_path());
+        if (!std::filesystem::exists(snapshot)) {
+          std::ofstream saved(snapshot);
+          saved << snapshot_bytes;
+          saved.close();
+          if (!saved)
+            throw std::runtime_error(
+                "The publication report could not be saved.");
+        }
+        const auto report_relative =
+            publication.at("relative_root").get<std::string>() + "/" + job_id +
+            "/assignment-" + std::to_string(assignment_id) + "/report.json";
+        publish(snapshot, report_relative, report_sha,
+                std::filesystem::file_size(snapshot));
+        report["storage_publication"]["report_relative_path"] = report_relative;
+        report["storage_publication"]["report_sha256"] = report_sha;
+        local_publication = target == node_name;
+      } catch (const std::exception &failure) {
+        success = false;
+        error = failure.what();
+        report["storage_publication"] = {
+            {"type", "files-v2"}, {"node_name", target}, {"status", "failed"}};
+      }
+    } else {
+      if (!std::filesystem::exists(archive)) {
+        const auto partial = archive.string() + ".partial";
+        const auto command =
+            "tar --exclude='publication-*.tar' --exclude='*.partial' -cf " +
+            command_support_.ShellQuote(partial) + " -C " +
+            command_support_.ShellQuote(output.string()) + " .";
+        success = command_support_.RunCommandOk(command);
+        if (success)
+          std::filesystem::rename(partial, archive);
+        if (!success)
+          error = "training output archive could not be created";
+      }
+      if (success && target == node_name) {
+        // The output archive is already on canonical storage. Keep that exact
+        // file; self-publication must not require a LAN link to the same node.
+        relative = TrainingPaths(job.at("_training_path_context"))
+                       .StorageRelative(archive)
+                       .generic_string();
+        local_publication = true;
+      } else if (success) {
+        success = bootstrap_model_support_.UploadStorageArtifact(
+            archive.string(), target, relative, node_name, backend,
+            assignment_id, StorageUploadOptions{}, &error);
+      }
+      report["storage_publication"] = {
+          {"node_name", target},
+          {"relative_path", relative},
+          {"status", success ? "verified" : "failed"}};
+      if (success) {
+        report["storage_publication"]["archive_sha256"] =
+            naim::ComputeFileSha256Hex(archive.string());
+        report["storage_publication"]["size_bytes"] =
+            std::filesystem::file_size(archive);
+      }
     }
     if (!success) {
       if (error.empty()) error = "storage publication failed";
@@ -703,12 +886,19 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
       report["storage_publication"]["error"] = error;
       report["status"] = "failed";
       report["error_message"] = error;
-      publication_retry = std::filesystem::is_regular_file(archive) &&
-          job.value("publication_attempt", 1) < job.value("publication_max_attempts", 3);
+      publication_retry =
+          !publication_stopped &&
+          (files || std::filesystem::is_regular_file(archive)) &&
+          job.value("publication_attempt", 1) <
+              job.value("publication_max_attempts", 3);
       report["storage_publication"]["retry_pending"] = publication_retry;
       if (publication_retry) {
         report["status"] = "publishing";
         report["error_message"] = "";
+      } else if (publication_stopped) {
+        report["status"] = "stopped";
+        report["stop_reason"] = "operator_stop";
+        report["storage_publication"]["status"] = "stopped";
       }
     }
   }
@@ -716,10 +906,18 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
     std::ofstream saved(output / "training-report.json");
     saved << report.dump(2) << "\n";
   }
-  if (!backend->UpdateHostAssignmentProgress(assignment_id, nlohmann::json{
-      {"phase", success ? status : publication_retry ? "publishing" : "failed"},
-      {"event_kind", "event"}, {"report", report},
-      {"job_id", job_id}, {"error_message", success || publication_retry ? "" : error}})) return;
+  if (!backend->UpdateHostAssignmentProgress(
+          assignment_id,
+          nlohmann::json{
+              {"phase", success               ? status
+                        : publication_stopped ? "stopped"
+                        : publication_retry   ? "publishing"
+                                              : "failed"},
+              {"event_kind", "event"},
+              {"report", report},
+              {"job_id", job_id},
+              {"error_message", success || publication_retry ? "" : error}}))
+    return;
   if (!backend->TransitionClaimedHostAssignment(assignment_id,
           success ? naim::HostAssignmentStatus::Applied :
               publication_retry ? naim::HostAssignmentStatus::Pending : naim::HostAssignmentStatus::Failed,

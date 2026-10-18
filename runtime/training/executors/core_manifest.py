@@ -50,6 +50,13 @@ def build(image):
     restore["mounts"] = [{"parameter": "archive_path"}]
     restore["resources"]["min_host_memory_mb"] = 2048
     ops.append(restore)
+    adopt = operation("adopt_native", "Import native files without a copy", "Check files from a completed native result. The worker creates hard links inside this action. No archive or payload copy is made.",
+        [port("sources", "dataset", "Native source dependencies", "For a mixture, connect all original source datasets. For a feature cache, connect its target dataset. A leaf dataset needs no source connection.", multiple=True, required=False)],
+        [port("output", "artifact", "Checked native version", "A versioned dataset or cache with measured files and typed source references.")], {
+            "candidate": field("Completed native source", "Select a recorded copy on the execution node. Arbitrary host paths are not accepted.", **{"x-naim-resource": {"collection": "native_sources"}}),
+        }, ["candidate"], "source")
+    adopt["native_source_parameter"] = "candidate"
+    ops.append(adopt)
     ops.append(operation("materialize", "Prepare artifact on node", "Transfer and verify an artifact before model computation.",
                          [port("artifact", "artifact", "Artifact", "A versioned model, dataset or cache.")],
                          [port("output", "artifact", "Verified artifact", "The original artifact kind with checked local files.")], category="verify"))

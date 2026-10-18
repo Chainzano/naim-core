@@ -1,6 +1,8 @@
 #include "training/training_executor_contract.h"
+#include "training/training_artifacts.h"
 #include <algorithm>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <nlohmann/json-schema.hpp>
 #include <optional>
@@ -63,14 +65,26 @@ Json ValidateTrainingExecutor(const Json &manifest) {
     for (const auto *kind : {"inputs", "outputs"}) {
       std::set<std::string> ports;
       for (const auto &port : operation.at(kind))
-        if (!ports.insert(port.at("key")).second || port.at("key") == "after")
+        if (!ports.insert(port.at("key")).second || port.at("key") == "after" ||
+            (std::string(kind) == "outputs" && port.value("multiple", false)))
           throw std::invalid_argument(
-              "Operation ports must be distinct and must not use after.");
+              "Operation ports must be distinct, must not use after and must "
+              "produce one descriptor per output.");
     }
     LocalSchema(operation.at("parameters"));
     nlohmann::json_schema::json_validator validator(nullptr, ParameterFormat);
     validator.set_root_schema(operation.at("parameters"));
     const auto &properties = operation.at("parameters").at("properties");
+    if (operation.contains("native_source_parameter")) {
+      const auto key =
+          operation.at("native_source_parameter").get<std::string>();
+      if (operation.at("resources").at("gpu") != false ||
+          !properties.contains(key) ||
+          properties.at(key).value("type", std::string{}) != "string")
+        throw std::invalid_argument(
+            "Native source adoption needs a declared source selector and a "
+            "file-only operation.");
+    }
     for (auto it = properties.begin(); it != properties.end(); ++it)
       if (!it.value().contains("title") || !it.value().contains("description"))
         throw std::invalid_argument(
@@ -375,12 +389,18 @@ void PrepareTrainingExecutorInputs(ControllerStore &store,
                                    const std::string &root, Json &inputs,
                                    Json &configuration, bool gpu) {
   configuration["executor_archives"] = Json::array();
-  for (auto &input : inputs) {
+  configuration["executor_files"] = Json::array();
+  TrainingArtifacts artifacts(store);
+  std::set<std::string> archives;
+  std::set<std::string> file_versions;
+  std::function<void(Json &)> prepare = [&](Json &input) {
+    for (auto &dependency : input["dependency_bindings"])
+      prepare(dependency);
     if (!input.is_object() || !input.contains("path") ||
         !input.contains("node_name"))
-      continue;
+      return;
     if (input.at("node_name") == node)
-      continue;
+      return;
     if (gpu)
       throw std::invalid_argument(
           "Prepare this input on the execution node before GPU work.");
@@ -394,6 +414,38 @@ void PrepareTrainingExecutorInputs(ControllerStore &store,
           "The artifact storage node is not registered.");
     const auto capabilities = Json::parse(host->capabilities_json);
     const auto storage_root = capabilities.value("storage_root", std::string{});
+    if (publication.value("type", std::string{}) == "files-v2") {
+      const auto payload = std::filesystem::path(
+          publication.at("payload_relative_path").get<std::string>());
+      const auto manifest = std::filesystem::path(
+          publication.at("manifest_relative_path").get<std::string>());
+      const auto contained = [](const std::filesystem::path &path) {
+        return !path.empty() && !path.is_absolute() &&
+               path.lexically_normal() == path &&
+               std::none_of(path.begin(), path.end(), [](const auto &part) {
+                 return part == ".." || part == ".";
+               });
+      };
+      if (!std::filesystem::path(storage_root).is_absolute() ||
+          storage_root == "/" || !contained(payload) || !contained(manifest))
+        throw std::invalid_argument(
+            "The artifact has an invalid file storage location.");
+      const auto sha = input.at("sha256").get<std::string>();
+      const auto destination = root + "/inputs/" + sha;
+      if (file_versions.insert(sha).second)
+        configuration["executor_files"].push_back(
+            {{"storage_node_name", host->node_name},
+             {"payload_source_path",
+              (std::filesystem::path(storage_root) / payload).string()},
+             {"payload_kind", publication.at("payload_kind")},
+             {"manifest_source_path",
+              (std::filesystem::path(storage_root) / manifest).string()},
+             {"manifest_sha256", publication.at("manifest_sha256")},
+             {"sha256", sha},
+             {"target_root", destination}});
+      input["transfer"] = {{"type", "files-v2"}, {"target_root", destination}};
+      return;
+    }
     const auto relative = std::filesystem::path(
         publication.at("relative_path").get<std::string>());
     const auto artifact_relative = std::filesystem::path(
@@ -413,15 +465,43 @@ void PrepareTrainingExecutorInputs(ControllerStore &store,
                      [](unsigned char c) { return std::isxdigit(c); }))
       throw std::invalid_argument("The artifact archive checksum is invalid.");
     const auto cache = root + "/artifact-cache/" + digest;
-    configuration["executor_archives"].push_back(
-        {{"storage_node_name", host->node_name},
-         {"archive_path",
-          (std::filesystem::path(storage_root) / relative).string()},
-         {"archive_sha256", digest},
-         {"cache_root", cache}});
+    if (archives.insert(digest).second)
+      configuration["executor_archives"].push_back(
+          {{"storage_node_name", host->node_name},
+           {"archive_path",
+            (std::filesystem::path(storage_root) / relative).string()},
+           {"archive_sha256", digest},
+           {"cache_root", cache}});
     input["transfer"] = {{"archive_path", cache + "/artifact.tar"},
                          {"archive_sha256", digest}};
-  }
+  };
+  std::size_t selections = 0;
+  std::function<void(Json &, int)> select = [&](Json &input, int depth) {
+    if (depth >= 32 || ++selections > 4096)
+      throw std::invalid_argument("The input artifact list is too large.");
+    if (input.is_array()) {
+      if (input.size() > 256)
+        throw std::invalid_argument(
+            "An input can contain at most 256 artifacts.");
+      for (auto &item : input)
+        select(item, depth + 1);
+      return;
+    }
+    if (!input.is_object() || !input.contains("path"))
+      return;
+    if (input.value("artifact_contract_version", Json(0)) != 2)
+      throw std::invalid_argument(
+          "Import this saved resource into artifact contract v2 before use.");
+    auto selected = artifacts.Resolve(input.at("sha256"), node, gpu);
+    if (selected.at("kind") != input.at("kind") ||
+        selected.at("format") != input.at("format"))
+      throw std::invalid_argument(
+          "The selected artifact differs from its checked kind or format.");
+    input = std::move(selected);
+    prepare(input);
+  };
+  for (auto &input : inputs)
+    select(input, 0);
 }
 
 Json TrainingControlBlocks() {
@@ -480,7 +560,7 @@ Json TrainingControlBlocks() {
 }
 
 Json TrainingArtifactResources(ControllerStore &store) {
-  Json artifacts = Json::array();
+  Json artifacts = TrainingArtifacts(store).List();
   for (const auto &record : store.LoadModelTrainingRuns()) {
     const auto run = Json::parse(record.payload_json);
     if (run.value("hidden", false))
@@ -493,6 +573,7 @@ Json TrainingArtifactResources(ControllerStore &store) {
       for (auto it = outputs.begin(); it != outputs.end(); ++it) {
         const auto &artifact = it.value();
         if (!artifact.contains("path") ||
+            artifact.value("artifact_contract_version", Json(0)) == 2 ||
             artifact.value("storage_publication", Json::object())
                     .value("status", std::string{}) != "verified")
           continue;
@@ -548,6 +629,8 @@ Json TrainingArtifactOutput(ControllerStore &store, const Json &stage,
 }
 
 Json TrainingArtifact(ControllerStore &store, const std::string &id) {
+  if (id.size() == 73 && id.starts_with("artifact-") && id.find(':') == std::string::npos)
+    return TrainingArtifacts(store).Resolve(id.substr(9), "", false);
   const auto separator = id.find(':');
   const auto record = store.LoadModelTrainingRun(id.substr(0, separator));
   if (record) {

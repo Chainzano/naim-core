@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -23,6 +24,7 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
+#include "training/training_budget.h"
 #include "training/training_progress_store.h"
 #include "training/training_uploads.h"
 
@@ -652,6 +654,9 @@ std::optional<HttpResponse> HostdHttpService::HandleRequest(
   if (request.path == "/api/v1/hostd/file-transfer-tickets/validate") {
     return HandleFileTransferTicketValidate(db_path, request);
   }
+  if (request.path == "/api/v1/hostd/training-budget/exchange") {
+    return HandleTrainingBudgetExchange(db_path, request);
+  }
   if (request.path == "/api/v1/hostd/training-uploads/exchange") {
     return HandleTrainingUploadExchange(db_path, request);
   }
@@ -1223,11 +1228,18 @@ HttpResponse HostdHttpService::HandleFileUploadTickets(
             .lexically_normal()
             .generic_string();
     const std::string sha256 = body.value("sha256", std::string{});
+    const auto declared_size = body.value("size_bytes", json(nullptr));
+    const bool valid_size =
+        declared_size.is_number_integer() && declared_size >= 0 &&
+        declared_size <= std::numeric_limits<std::int64_t>::max();
     const std::uintmax_t size_bytes =
-        body.value("size_bytes", static_cast<std::uintmax_t>(0));
+        valid_size ? declared_size.get<std::uintmax_t>() : 0;
     const bool if_missing = body.value("if_missing", true);
     if (uploader_node_name != host.node_name || target_node_name.empty() ||
-        !IsSafeRelativePath(target_relative_path) || sha256.empty() || size_bytes == 0) {
+        !IsSafeRelativePath(target_relative_path) || !valid_size ||
+        sha256.size() != 64 ||
+        !std::all_of(sha256.begin(), sha256.end(),
+                     [](unsigned char c) { return std::isxdigit(c); })) {
       return context.Json(
           400,
           json{{"status", "bad_request"},
@@ -1856,6 +1868,31 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
     const std::string status_message =
         body.value("status_message", std::string{});
     if (action == "progress") {
+      if (body.value("control_poll", false)) {
+        bool may_continue = false;
+        if (assignment->assignment_type == "model-training-run" &&
+            assignment->status == naim::HostAssignmentStatus::Claimed) {
+          const auto payload = json::parse(assignment->desired_state_json);
+          const auto job = context.store().LoadModelTrainingJob(payload.at("job_id"));
+          may_continue = job && job->node_name == host.node_name &&
+              job->status != "stopping" && job->status != "stopped" &&
+              job->status != "failed" && job->status != "cancelled";
+          if (may_continue)
+            may_continue = context.store().RenewHostAssignmentLease(assignment_id);
+        }
+        return context.EncryptedResponse(
+            &host, "assignments/" + std::to_string(assignment_id) + "/progress",
+            json{{"continue", may_continue}, {"assignment_id", assignment_id}});
+      }
+      if (assignment->assignment_type == "model-training-run" &&
+          assignment->status == naim::HostAssignmentStatus::Claimed) {
+        const auto payload = json::parse(assignment->desired_state_json);
+        const auto config = payload.value("training_config", json::object());
+        if (config.contains("gpu_lease_id"))
+          naim::controller::TrainingBudgetLedger(db_path).RenewQueued(
+              config.at("gpu_lease_id"), assignment_id, host.node_name,
+              payload.at("job_id"));
+      }
       if (body.value("lease_only", false)) {
         const bool updated = context.store().RenewHostAssignmentLease(assignment_id);
         return context.EncryptedResponse(&host,
@@ -2458,9 +2495,9 @@ HttpResponse HostdHttpService::HandleObservations(
     if (!runtime.is_object())
       throw std::invalid_argument("runtime capabilities must be an object");
     json protocols = json::object();
-    for (const auto *key :
-         {"training_executor", "reader_checkpoint_comparison",
-          "training_credentials", "training_storage_browser", "training_upload"}) {
+    for (const auto *key : {"training_executor", "reader_checkpoint_comparison",
+                            "training_credentials", "training_storage_browser",
+                            "training_upload", "training_budget", "training_artifact_files"}) {
       const auto version = runtime.value(key, json(0));
       if ((!version.is_number_unsigned() && !version.is_number_integer()) ||
           version < 0 || version > 1)
@@ -2758,6 +2795,82 @@ HttpResponse HostdHttpService::HandleTrainingUploadExchange(
   } catch (const std::logic_error& error) {
     return support_.build_json_response(409, {{"message", error.what()}}, {});
   } catch (const std::exception& error) {
+    return support_.build_json_response(500, {{"message", error.what()}}, {});
+  }
+}
+
+HttpResponse HostdHttpService::HandleTrainingBudgetExchange(
+    const std::string &db_path, const HttpRequest &request) const {
+  if (request.method != "POST")
+    return support_.build_json_response(
+        405, {{"message", "Use POST for a GPU lease exchange."}}, {});
+  try {
+    HostdRequestContext context(support_, db_path);
+    const auto authenticated = context.Authenticate(request);
+    if (!authenticated)
+      return context.Json(403,
+                          {{"message", "Invalid or missing worker session."}});
+    auto host = *authenticated;
+    if (!json::parse(request.body).value("encrypted", false))
+      return context.Json(
+          403, {{"message", "GPU leases require an encrypted host session."}});
+    const auto body =
+        context.ParseEncryptedBody(request, &host, "training-budget/exchange");
+    const auto assignment_id = body.at("assignment_id").get<int>();
+    const auto assignment = context.store().LoadHostAssignment(assignment_id);
+    if (!assignment || assignment->node_name != host.node_name ||
+        assignment->assignment_type != "model-training-run")
+      return context.Json(
+          404, {{"message", "Training assignment not found for this node."}});
+    const auto payload = json::parse(assignment->desired_state_json);
+    const auto config = payload.at("training_config");
+    const auto lease_id = body.at("lease_id").get<std::string>();
+    if (config.value("gpu_lease_id", std::string{}) != lease_id)
+      return context.Json(
+          404, {{"message", "GPU lease not found for this assignment."}});
+    naim::controller::TrainingBudgetLedger ledger(db_path);
+    const auto lease = ledger.Lease(lease_id);
+    if (lease.at("node_name") != host.node_name ||
+        lease.at("job_id") != payload.at("job_id") ||
+        lease.at("gpu_count") != config.at("gpu_ids").size() ||
+        lease.at("budget_id") != config.at("experiment_budget_id"))
+      return context.Json(
+          409,
+          {{"message", "The GPU lease does not match the assigned work."}});
+    const auto action = body.at("action").get<std::string>();
+    json result;
+    if (action == "activate") {
+      if (assignment->status != naim::HostAssignmentStatus::Claimed)
+        return context.Json(
+            409, {{"message", "Claim the assignment before GPU allocation."}});
+      result = ledger.Activate(lease_id, assignment_id, host.node_name);
+    } else if (action == "observe" || action == "settle") {
+      if (!body.at("gpu_ms").is_number_integer())
+        throw std::invalid_argument(
+            "Send GPU allocation time as integer milliseconds.");
+      result = action == "observe"
+                   ? ledger.Observe(lease_id, assignment_id, body.at("gpu_ms"))
+                   : ledger.Settle(lease_id, assignment_id, body.at("gpu_ms"),
+                                   body.at("receipt_id"));
+    } else {
+      throw std::invalid_argument(
+          "Use activate, observe, or settle for a GPU lease.");
+    }
+    return context.EncryptedResponse(&host, "training-budget/exchange",
+                                     {{"lease", result}});
+  } catch (const naim::controller::TrainingBudgetConflict &error) {
+    return support_.build_json_response(409, {{"message", error.what()}}, {});
+  } catch (const json::exception &) {
+    return support_.build_json_response(
+        422, {{"message", "Complete the GPU lease exchange fields."}}, {});
+  } catch (const std::out_of_range &) {
+    return support_.build_json_response(
+        404, {{"message", "Training GPU lease not found."}}, {});
+  } catch (const std::invalid_argument &error) {
+    return support_.build_json_response(422, {{"message", error.what()}}, {});
+  } catch (const std::logic_error &error) {
+    return support_.build_json_response(409, {{"message", error.what()}}, {});
+  } catch (const std::exception &error) {
     return support_.build_json_response(500, {{"message", error.what()}}, {});
   }
 }

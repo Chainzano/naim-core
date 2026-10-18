@@ -1,0 +1,32 @@
+#pragma once
+
+#include "naim/state/sqlite_store.h"
+#include <memory>
+#include <nlohmann/json.hpp>
+#include <set>
+#include <sqlite3.h>
+
+namespace naim::controller {
+
+// Versions retain content identity. Replicas retain checked physical locations.
+// Registration reads completed worker receipts, never browser-supplied paths.
+class TrainingArtifacts {
+public:
+  explicit TrainingArtifacts(ControllerStore &store);
+  void RegisterJob(const std::string &job_id, const std::string &name);
+  nlohmann::json List();
+  nlohmann::json Resolve(const std::string &sha256, const std::string &node,
+                         bool require_local);
+
+private:
+  nlohmann::json Version(const std::string &sha256);
+  nlohmann::json ResolveTree(const std::string &sha256, const std::string &node,
+                             bool require_local,
+                             std::set<std::string> &ancestors,
+                             std::size_t &count);
+  ControllerStore &store_;
+  std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db_{nullptr,
+                                                         sqlite3_close};
+};
+
+} // namespace naim::controller

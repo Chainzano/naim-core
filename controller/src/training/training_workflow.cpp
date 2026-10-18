@@ -2,9 +2,12 @@
 #include "auth/auth_support_service.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
+#include "training/training_artifacts.h"
+#include "training/training_budget.h"
 #include "training/training_credentials.h"
 #include "training/training_executor_contract.h"
 #include "training/training_model_acceptance.h"
+#include "training/training_native_artifacts.h"
 #include "training/training_service.h"
 #include "training/training_workflow_catalog.h"
 #include <algorithm>
@@ -241,6 +244,9 @@ std::string NodeRoot(ControllerStore &store, const std::string &name) {
 }
 Json Inputs(ControllerStore &store, const Json &run, const Json &block) {
   Json out = Json::object();
+  const auto ports =
+      Definition(block.at("type"), run.value("executors", Json::array()))
+          .at("inputs");
   for (const auto &e : run.at("graph").at("edges"))
     if (e.at("target") == block.at("id")) {
       for (const auto &stage : run.at("stages"))
@@ -267,8 +273,25 @@ Json Inputs(ControllerStore &store, const Json &run, const Json &block) {
           bound["workflow_run_id"] = run.at("id");
           bound["workflow_stage_id"] = stage.at("key");
           bound["workflow_output_key"] = handle;
-          bound["workflow_result_id"] = naim::ComputeSha256Hex(bound.dump());
-          out[e.at("targetHandle").get<std::string>()] = std::move(bound);
+          bound["workflow_result_id"] =
+              bound.value("artifact_contract_version", Json(0)) == 2 &&
+                      bound.contains("path") && bound.contains("sha256")
+                  ? bound.at("sha256")
+                  : Json(naim::ComputeSha256Hex(bound.dump()));
+          const auto key = e.at("targetHandle").get<std::string>();
+          const auto port =
+              std::find_if(ports.begin(), ports.end(), [&](const Json &value) {
+                return value.at("key") == key;
+              });
+          if (port != ports.end() && port->value("multiple", false)) {
+            if (!out.contains(key))
+              out[key] = Json::array();
+            if (out[key].size() >= 256)
+              throw std::invalid_argument(
+                  "An input can contain at most 256 artifacts.");
+            out[key].push_back(std::move(bound));
+          } else
+            out[key] = std::move(bound);
         }
     }
   return out;
@@ -475,21 +498,27 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     for (const auto &port : operation.at("inputs")) {
       const auto key = port.at("key").get<std::string>();
       if (!input.contains(key)) continue;
-      const auto &artifact = input.at(key);
       const auto accepted = port.value("accepts", Json::array({port.at("type")}));
-      if (port.at("type") != "artifact" && std::find(accepted.begin(), accepted.end(), artifact.value("kind", Json(nullptr))) == accepted.end())
-        throw std::invalid_argument("The resolved artifact type does not match " + key + ".");
-      if (gpu && artifact.contains("node_name") && artifact.at("node_name") != node)
-        throw std::invalid_argument("Prepare this input on the execution node before GPU work.");
+      const auto values = port.value("multiple", false)
+                              ? input.at(key)
+                              : Json::array({input.at(key)});
+      if (!values.is_array() || values.size() > 256)
+        throw std::invalid_argument("The artifact input list is invalid.");
+      for (const auto &artifact : values)
+        if (port.at("type") != "artifact" &&
+            std::find(accepted.begin(), accepted.end(),
+                      artifact.value("kind", Json(nullptr))) == accepted.end())
+          throw std::invalid_argument(
+              "The resolved artifact type does not match " + key + ".");
     }
     config["executor_mounts"] = TrainingExecutorMounts(operation, config.at("executor_parameters"),
         std::filesystem::path(root).parent_path().parent_path().string());
     auto resolved_inputs = input;
-    PrepareTrainingExecutorInputs(store, node, root, resolved_inputs, config, gpu);
+    PrepareTrainingExecutorInputs(store, node, job.at("output_root"), resolved_inputs, config, gpu);
     config["executor_inputs"] = resolved_inputs;
     const auto storage = s.value("storage_node", run.value("storage_node", std::string{}));
     if (!storage.empty())
-      config["storage_publication"] = {{"node_name", storage}, {"relative_root", "training/workflows/" + run.at("id").get<std::string>()}};
+      config["storage_publication"] = {{"format", "files-v2"}, {"node_name", storage}, {"relative_root", "training/workflows/" + run.at("id").get<std::string>()}};
     job["method"] = gpu ? "executor_run" : "dataset_prepare";
     job["runner_profile"] = "naim-executor";
     job["dataset_format"] = "artifact";
@@ -944,6 +973,9 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
 }
 
 Json TrainingWorkflowBudget(ControllerStore &store, const Json &run) {
+  if (run.value("execution_contract_version", 0) == 2)
+    return TrainingBudgetLedger(store.db_path())
+        .RunUsage(run.at("id"), run.at("budget").at("limit_hours"));
   double used = 0, reserved = 0;
   for (const auto &stage : run.at("stages"))
     if (!stage.value("reused", false))
@@ -1119,6 +1151,8 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors) {
     }
   }
   std::set<std::string> bindings;
+  std::set<std::string> connections;
+  std::map<std::string, unsigned> input_counts;
   for (const auto &e : graph["edges"])
     try {
       const auto from = e.at("source").get<std::string>(),
@@ -1129,9 +1163,11 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors) {
         continue;
       }
       bool valid = false;
+      bool multiple = false;
       const auto target_definition = Definition(nodes[to].at("type"), executors);
       for (const auto &p : target_definition.at("inputs"))
         if (p.at("key") == port) {
+          multiple = p.value("multiple", false);
           const auto accepted = p.value("accepts", Json::array({p.at("type")}));
           const auto source_definition = Definition(nodes[from].at("type"), executors);
           Json output = source_definition.at("output");
@@ -1164,8 +1200,18 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors) {
         }
       if (!valid)
         error(to, "The connection has an incompatible input type.");
-      if (!bindings.insert(to + ":" + port).second)
+      if (!bindings.insert(to + ":" + port).second && !multiple)
         error(to, "Each input accepts one connection.");
+      if (++input_counts[to + ":" + port] > 256)
+        error(to, "An input can contain at most 256 artifacts.");
+      if (!connections
+               .insert(
+                   Json::array({from,
+                                e.value("sourceHandle", std::string("output")),
+                                to, port})
+                       .dump())
+               .second)
+        error(to, "The same output is connected to this input twice.");
       next[from].push_back(to);
       degree[to]++;
     } catch (const std::exception &e2) {
@@ -1287,6 +1333,7 @@ Json TrainingWorkflowResources(ControllerStore &store) {
   return {{"datasets", datasets},
           {"models", models},
           {"packages", packages},
+          {"native_sources", TrainingNativeArtifactSources(store)},
           {"checkpoint_jobs", checkpoint_jobs},
           {"storage_nodes", storage_nodes},
           {"credential_profiles", TrainingCredentialProfiles(store)},
@@ -1366,6 +1413,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       draft["output_name"] = name;
       draft["gpu_budget_hours"] = input.at("gpu_budget_hours");
       draft["storage_node"] = input.value("storage_node", std::string{});
+      draft["experiment_budget_id"] =
+          input.value("experiment_budget_id", std::string{});
       return BuildJson(201, {{"draft", db.SaveDraft("draft-" + Id(), draft, 0)}});
     }
     if (suffix == "blocks" && request.method == "GET")
@@ -1455,13 +1504,26 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
             const auto capabilities = Json::parse(host->capabilities_json);
             if (capabilities.value("runtime_capabilities", Json::object()).value("training_executor", 0) != 1)
               throw std::invalid_argument("Update the execution node to support registered Training executors.");
+            if (capabilities.value("runtime_capabilities", Json::object()).value("training_artifact_files", 0) != 1)
+              throw std::invalid_argument("Update the execution node to transfer checked artifact files.");
             const auto binding = TrainingExecutorOperation(executors, block.at("type"));
             const auto &operation = binding.at("operation");
             const auto parameters = TrainingExecutorParameters(operation, settings.at("parameters"));
+            if (operation.contains("native_source_parameter"))
+              ResolveTrainingNativeArtifactSource(
+                  store,
+                  parameters.at(operation.at("native_source_parameter")
+                                    .get<std::string>()),
+                  settings.at("node_name"));
             ResolveTrainingCredential(
                 store, settings.at("node_name").get<std::string>(), operation,
                 parameters);
             TrainingExecutorMounts(operation, parameters, capabilities.value("storage_root", std::string{}));
+            if (operation.at("resources").at("gpu").get<bool>() &&
+                capabilities.value("runtime_capabilities", Json::object())
+                        .value("training_budget", 0) != 1)
+              throw std::invalid_argument(
+                  "Update this worker to enforce shared GPU leases.");
             if (operation.at("resources").at("gpu").get<bool>())
               planned_gpu_hours += settings.at("max_minutes").get<double>() * settings.at("gpu_ids").size() / 60;
           } catch (const std::exception &error) {
@@ -1541,6 +1603,29 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                              {"user_id", responsible->id}};
           run["notifications"]["user_id"] = responsible->id;
         }
+        TrainingBudgetLedger ledger(db_path);
+        auto group_id = d.value("experiment_budget_id", std::string{});
+        if (group_id.empty()) {
+          group_id =
+              ledger
+                  .CreateForRun(
+                      d.at("output_name"), budget,
+                      run.value("operator", Json::object())
+                          .value("user_id",
+                                 current_user ? current_user->first.id : 0),
+                      current_user ? current_user->first.id : 0, run_id)
+                  .at("id");
+        } else {
+          const auto group = ledger.Read(group_id);
+          if (!current_user ||
+              (current_user->first.role != "admin" &&
+               group.at("owner_user_id") != current_user->first.id &&
+               group.at("creator_user_id") != current_user->first.id))
+            throw std::invalid_argument(
+                "Select an experiment budget that you own or created.");
+        }
+        run["experiment_budget_id"] = group_id;
+        run["execution_contract_version"] = 2;
         if (const auto image =
                 store.LoadControllerSetting("training_workflow_image"))
           run["training_image"] = *image;
@@ -1830,6 +1915,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
   WorkflowDb db(db_path);
   if (!db.Acquire())
     return;
+  TrainingBudgetLedger ledger(db_path);
+  ledger.ExpireQueued();
   for (const auto &record : store.LoadModelTrainingRuns()) {
     auto raw = Json::parse(record.payload_json);
     if (!raw.contains("graph") || raw.value("hidden", false) ||
@@ -1922,9 +2009,24 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               stage["error_message"] = "The executor returned no typed outputs.";
               continue;
             }
+            try {
+              if (stage.value("registered_job_id", std::string{}) !=
+                  job.at("id").get<std::string>()) {
+                TrainingArtifacts(store).RegisterJob(
+                    job.at("id"), raw.value("output_name", std::string{}) +
+                                      " · " +
+                                      stage.at("label").get<std::string>());
+                stage["registered_job_id"] = job.at("id");
+              }
+            } catch (const std::exception &error) {
+              stage["manual_status"] = "failed";
+              stage["error_message"] = error.what();
+              continue;
+            }
             for (auto &output : stage["result"]["outputs"]) {
               output["node_name"] = job.at("node_name");
               if (report.contains("storage_publication")) {
+                if (report.at("storage_publication").value("type", std::string{}) != "files-v2")
                 output["storage_publication"] = report.at("storage_publication");
                 if (output.contains("path"))
                   output["artifact_relative_path"] = std::filesystem::path(output.at("path").get<std::string>()).lexically_relative(job.at("output_root").get<std::string>()).string();
@@ -2318,8 +2420,25 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           const auto count = config.value("gpu_ids", Json::array()).size();
           double allowance =
               count * config.at("max_runtime_seconds").get<double>() / 3600;
+          const auto reservation_key =
+              raw.at("id").get<std::string>() + "/" + jid;
+          const auto previous_reservation =
+              raw.value("execution_contract_version", 0) == 2
+                  ? ledger.FindReservation(reservation_key)
+                  : std::nullopt;
+          if (previous_reservation) {
+            if (previous_reservation->at("state") != "queued")
+              throw TrainingBudgetConflict(
+                  "The previous GPU reservation cannot dispatch again. Create "
+                  "a new block attempt.");
+            allowance =
+                previous_reservation->at("maximum_gpu_ms").get<double>() /
+                3600000;
+          }
           if (count) {
-            const double left = budget["remaining_hours"];
+            const double left = previous_reservation
+                                    ? allowance
+                                    : budget["remaining_hours"].get<double>();
             if (left <= .0001)
               throw std::invalid_argument("The run GPU budget is exhausted.");
             allowance = std::min(allowance, left);
@@ -2331,6 +2450,34 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             config["max_runtime_seconds"] = std::max(1.0, deadline - 30);
             config["workflow_reserved_hours"] = allowance;
           }
+          if (raw.value("execution_contract_version", 0) == 2 && count &&
+              !config.value("dry_run", false)) {
+            const auto host = store.LoadRegisteredHost(job.at("node_name"));
+            if (!host || Json::parse(host->capabilities_json)
+                                 .value("runtime_capabilities", Json::object())
+                                 .value("training_budget", 0) != 1)
+              throw std::invalid_argument(
+                  "Update the selected worker to enforce shared GPU leases.");
+            const auto group =
+                raw.at("experiment_budget_id").get<std::string>();
+            const auto lease = ledger.Reserve(
+                group, reservation_key, raw.at("id"), jid, job.at("node_name"),
+                count,
+                previous_reservation
+                    ? previous_reservation->at("maximum_gpu_ms")
+                          .get<std::int64_t>()
+                    : std::min(static_cast<std::int64_t>(
+                                   std::ceil(allowance * 3600000)),
+                               ledger
+                                   .RunUsage(raw.at("id"),
+                                             raw.at("budget").at("limit_hours"))
+                                   .at("remaining_gpu_ms")
+                                   .get<std::int64_t>()));
+            config["experiment_budget_id"] = group;
+            config["gpu_lease_id"] = lease.at("id");
+            config["execution_contract_version"] = 2;
+          }
+          stage.erase("budget_wait");
           // Persist the intended attempt before dispatch; retry uses the same
           // job identity.
           if (stage["job_ids"].empty() || stage["job_ids"].back() != jid)
@@ -2340,10 +2487,12 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               Json::parse(current->payload_json)
                       .value("control", std::string{}) != "running")
             break;
-          budget["reserved_hours"] =
-              budget["reserved_hours"].get<double>() + allowance;
-          budget["remaining_hours"] =
-              budget["remaining_hours"].get<double>() - allowance;
+          if (!previous_reservation) {
+            budget["reserved_hours"] =
+                budget["reserved_hours"].get<double>() + allowance;
+            budget["remaining_hours"] =
+                budget["remaining_hours"].get<double>() - allowance;
+          }
           db.Renew();
           if (!db.SaveRun(*current, raw))
             break;
@@ -2386,6 +2535,15 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         }
         stage["result"] = result;
         stage["manual_status"] = "completed";
+      } catch (const TrainingBudgetConflict &e) {
+        stage["budget_wait"] = e.what();
+        db.Event(raw,
+                 "budget-wait:" + stage.at("key").get<std::string>() + ":" +
+                     std::to_string(stage.value("attempt", 0)) + ":" +
+                     std::to_string(ledger.Read(raw.at("experiment_budget_id"))
+                                        .at("limit_gpu_ms")
+                                        .get<std::int64_t>()),
+                 "action_required", "warning", e.what());
       } catch (const std::exception &e) {
         stage["manual_status"] = "failed";
         stage["error_message"] = e.what();

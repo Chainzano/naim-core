@@ -100,8 +100,15 @@ if (NAIM_ENABLE_TESTS)
     controller/src/training/training_upload_service.cpp
     controller/src/training/training_uploads.cpp
     controller/src/training/training_credentials.cpp
+    controller/src/training/training_budget.cpp
+    controller/src/training/training_artifacts.cpp
+    controller/src/training/training_native_artifacts.cpp
+    controller/src/training/training_artifacts_tests.cpp
+    controller/src/training/training_budget_service.cpp
     controller/src/training/training_storage_tests.cpp
     controller/src/training/training_upload_tests.cpp
+    controller/src/training/training_budget_tests.cpp
+    controller/src/training/training_budget_service_tests.cpp
     controller/src/training/training_workflow.cpp
   controller/src/training/training_executor_contract.cpp
     controller/src/training/training_service_tests.cpp
@@ -281,6 +288,10 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/app/hostd_runtime_http_proxy.cpp
     hostd/src/app/hostd_runtime_http_proxy_tests.cpp
     hostd/src/app/hostd_training_runtime_command_support.cpp
+    hostd/src/app/hostd_training_gpu_lease.cpp
+    hostd/src/app/hostd_training_artifact_publication.cpp
+    hostd/src/app/hostd_training_artifact_publication_tests.cpp
+    hostd/src/app/hostd_training_gpu_lease_tests.cpp
     hostd/src/app/hostd_training_runtime_command_support_tests.cpp
     hostd/src/app/hostd_training_storage_tests.cpp
     hostd/src/state_apply/hostd_training_upload.cpp

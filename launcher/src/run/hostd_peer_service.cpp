@@ -48,6 +48,31 @@ constexpr std::size_t kMaxTicketSourcePaths = 256;
 constexpr std::size_t kMaxTicketSourcePathBytes = 64U * 1024U;
 constexpr std::chrono::seconds kPeerStateWriteInterval{1};
 
+std::filesystem::path UploadPartPath(const std::filesystem::path &target,
+                                     const std::string &ticket) {
+  return target.string() + ".part." +
+         naim::ComputeSha256Hex(ticket).substr(0, 32);
+}
+std::optional<json> ExistingUpload(const std::filesystem::path &target,
+                                   bool if_missing, std::uintmax_t size,
+                                   const std::string &sha256, int *status) {
+  if (!if_missing || !std::filesystem::exists(target))
+    return std::nullopt;
+  auto expected = sha256;
+  std::transform(expected.begin(), expected.end(), expected.begin(),
+                 [](unsigned char c) { return std::tolower(c); });
+  if (!std::filesystem::is_regular_file(target) ||
+      std::filesystem::file_size(target) != size ||
+      naim::ComputeFileSha256Hex(target.string()) != expected) {
+    *status = 409;
+    return json{
+        {"status", "existing_file_mismatch"},
+        {"message",
+         "The stored file differs from the requested content version."}};
+  }
+  return json{{"status", "already_exists"}, {"target_path", target.string()}};
+}
+
 bool EnvFlagEnabled(const char* name, bool fallback) {
   const char* raw = std::getenv(name);
   if (raw == nullptr || *raw == '\0') {
@@ -782,6 +807,20 @@ void HostdPeerService::RecordPeerForTesting(const std::string& peer_node_name) {
 void HostdPeerService::FlushPeerStateForTesting() {
   WritePeerState(true);
 }
+void HostdPeerService::AuthorizeUploadForTesting(const std::string &id,
+                                                 const std::string &path,
+                                                 const std::string &sha,
+                                                 std::uintmax_t size) {
+  std::lock_guard lock(backend_mutex_);
+  CachedUploadTicket ticket;
+  ticket.relative_path = path;
+  ticket.sha256 = sha;
+  ticket.size_bytes = size;
+  ticket.if_missing = true;
+  ticket.max_chunk_bytes = kMaxPeerTransferChunkBytes;
+  ticket.expires_at_epoch = std::time(nullptr) + 60;
+  upload_ticket_cache_[id] = std::move(ticket);
+}
 #endif
 
 void HostdPeerService::PrunePeersLocked(const std::chrono::steady_clock::time_point now) {
@@ -1206,8 +1245,13 @@ std::string HostdPeerService::HandlePeerUploadStartRequest(
     return json{{"status", "forbidden"}}.dump();
   }
   const std::filesystem::path target = ResolveUploadTargetPath(relative_path);
-  if (if_missing && std::filesystem::exists(target)) {
-    return json{{"status", "already_exists"}, {"target_path", target.string()}}.dump();
+  if (const auto existing =
+          ExistingUpload(target, if_missing, size_bytes, sha256, status_code)) {
+    if (existing->at("status") == "already_exists") {
+      std::error_code ignored;
+      std::filesystem::remove(UploadPartPath(target, ticket_id), ignored);
+    }
+    return existing->dump();
   }
   std::error_code error;
   std::filesystem::create_directories(target.parent_path(), error);
@@ -1215,7 +1259,14 @@ std::string HostdPeerService::HandlePeerUploadStartRequest(
     *status_code = 500;
     return json{{"status", "internal_error"}, {"message", error.message()}}.dump();
   }
-  std::filesystem::remove(target.string() + ".part", error);
+  std::ofstream part(UploadPartPath(target, ticket_id),
+                     std::ios::binary | std::ios::trunc);
+  if (!part) {
+    *status_code = 500;
+    return json{{"status", "internal_error"},
+                {"message", "Cannot create the file upload."}}
+        .dump();
+  }
   return json{
       {"status", "ready"},
       {"target_path", target.string()},
@@ -1272,7 +1323,7 @@ std::string HostdPeerService::HandlePeerUploadChunkRequest(
   if (if_missing && std::filesystem::exists(target)) {
     return json{{"status", "already_exists"}, {"next_offset", offset}}.dump();
   }
-  const std::filesystem::path part = target.string() + ".part";
+  const std::filesystem::path part = UploadPartPath(target, ticket_it->second);
   std::fstream output(
       part,
       std::ios::binary | std::ios::in | std::ios::out |
@@ -1320,10 +1371,15 @@ std::string HostdPeerService::HandlePeerUploadCompleteRequest(
     return json{{"status", "forbidden"}}.dump();
   }
   const std::filesystem::path target = ResolveUploadTargetPath(relative_path);
-  if (if_missing && std::filesystem::exists(target)) {
-    return json{{"status", "already_exists"}, {"target_path", target.string()}}.dump();
+  if (const auto existing =
+          ExistingUpload(target, if_missing, size_bytes, sha256, status_code)) {
+    if (existing->at("status") == "already_exists") {
+      std::error_code ignored;
+      std::filesystem::remove(UploadPartPath(target, ticket_id), ignored);
+    }
+    return existing->dump();
   }
-  const std::filesystem::path part = target.string() + ".part";
+  const std::filesystem::path part = UploadPartPath(target, ticket_id);
   std::error_code error;
   const auto actual_size = std::filesystem::file_size(part, error);
   if (error || actual_size != size_bytes) {
@@ -1562,13 +1618,18 @@ bool HostdPeerService::ValidateUploadTicket(
       ticket.relative_path == ".." || ticket.relative_path.rfind("../", 0) == 0 ||
       ticket.relative_path.size() > kMaxTicketSourcePathBytes) return false;
   ticket.sha256 = response.value("sha256", std::string{});
-  ticket.size_bytes = response.value("size_bytes", std::uintmax_t{0});
+  if (!response.contains("size_bytes") ||
+      !response.at("size_bytes").is_number_integer() ||
+      response.at("size_bytes") < 0)
+    return false;
+  ticket.size_bytes = response.at("size_bytes").get<std::uintmax_t>();
   ticket.if_missing = response.value("if_missing", true);
   ticket.max_chunk_bytes = response.value("max_chunk_bytes", kMaxPeerTransferChunkBytes);
   if (!ticket.max_chunk_bytes) ticket.max_chunk_bytes = kMaxPeerTransferChunkBytes;
   ticket.max_chunk_bytes = std::min<std::uintmax_t>(ticket.max_chunk_bytes, kMaxPeerTransferChunkBytes);
   ticket.expires_at_epoch = ParseSqlTimestampUtc(response.value("expires_at", std::string{}));
-  if (ticket.expires_at_epoch <= now || ticket.sha256.empty() || !ticket.size_bytes) return false;
+  if (ticket.expires_at_epoch <= now || ticket.sha256.empty())
+    return false;
   if (upload_ticket_cache_.size() >= max_transfer_tickets_) {
     const auto earliest = std::min_element(upload_ticket_cache_.begin(), upload_ticket_cache_.end(),
         [](const auto& left, const auto& right) {

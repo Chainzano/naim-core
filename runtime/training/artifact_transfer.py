@@ -15,13 +15,14 @@ def safe_relative(value):
     return path
 
 
-def verify(value, progress=None):
+def verify(value, progress=None, _ancestors=(), _files_only=False):
     value = artifact_manifest(value)
-    import hashlib
+    from artifact_identity import validate_identity
     from input_verification import verify_files
-    identity = hashlib.sha256(json.dumps(value["files"], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    if identity != value["sha256"]:
-        raise ValueError("input artifact manifest identity changed")
+    validate_identity(value)
+    identity = value["sha256"]
+    if identity in _ancestors or len(_ancestors) >= 32:
+        raise ValueError("artifact dependencies contain a cycle or exceed 32 levels")
     root = Path(value["path"])
     if root.is_symlink(): raise ValueError("input artifact root must not be a link")
     paths = [root] if root.is_file() else list(root.rglob("*"))
@@ -31,10 +32,20 @@ def verify(value, progress=None):
     if actual != {entry["path"] for entry in value["files"]}:
         raise ValueError("input artifact file set changed")
     verify_files(root.parent if root.is_file() else root, value["files"], identity, progress)
+    if _files_only:
+        return value
+    bindings = value.get("dependency_bindings", {})
+    if not isinstance(bindings, dict) or set(bindings) != {item["key"] for item in value.get("dependencies", [])}:
+        raise ValueError("prepare every artifact dependency on the execution node before use")
+    for reference in value.get("dependencies", []):
+        selected = bindings[reference["key"]]
+        if not isinstance(selected, dict) or any(selected.get(key, "") != reference[key] for key in ["kind", "format", "sha256"]):
+            raise ValueError("artifact dependency binding differs from its immutable reference")
+        verify(selected, progress, (*_ancestors, identity))
     return value
 
 
-def materialize(value, output_root):
+def _materialize_files(value, output_root):
     root = Path(output_root)
     root.mkdir(parents=True)
     transfer = value.get("transfer")
@@ -63,6 +74,8 @@ def materialize(value, output_root):
                 from artifact_contract import validate_descriptor_metadata
                 validate_descriptor_metadata(document, value)
                 value = {**value, "files": document["files"]}
+        from artifact_identity import validate_identity
+        validate_identity(value)
         with tarfile.open(archive, "r:*") as source:
             for entry in source:
                 if stopped():
@@ -86,7 +99,7 @@ def materialize(value, output_root):
                 emit("metrics", phase="extracting-artifact", prepared_files=count)
     else:
         value = artifact_manifest(value)
-        verify(value)
+        verify(value, _files_only=True)
         source = Path(value["path"])
         for entry in value["files"]:
             if stopped():
@@ -99,10 +112,46 @@ def materialize(value, output_root):
                 os.link(origin, target)
             except OSError:
                 shutil.copyfile(origin, target)
+    payload = root / value["files"][0]["path"] if value.get("path_kind") == "file" else root
     output = {**{key: item for key, item in value.items() if key != "transfer"},
-              "path": str(root.resolve()), "verified_node": os.environ.get("NAIM_EXECUTOR_NODE", "")}
+              "path": str(payload.resolve()), "verified_node": os.environ.get("NAIM_EXECUTOR_NODE", "")}
     # The checked source manifest describes the exact expected file set. Reuse
     # the native verification receipts so later GPU actions only check stats
     # when these immutable files have not changed.
-    verify(output)
     return output
+
+
+def materialize(value, output_root):
+    """Prepare dependency copies beside the payload, preserving its identity."""
+    dependency_root = Path(output_root).parent / "dependencies"
+    prepared = {}
+
+    def prepare(item, target, ancestors=(), copy_current=False):
+        identity = item["sha256"]
+        if identity in ancestors or len(ancestors) >= 32:
+            raise ValueError("artifact dependencies contain a cycle or exceed 32 levels")
+        if identity in prepared:
+            return prepared[identity]
+        assignment = os.environ.get("NAIM_EXECUTOR_OUTPUT")
+        owned = assignment and Path(item["path"]).resolve().is_relative_to(Path(assignment).resolve())
+        if item.get("transfer") or (copy_current and not owned):
+            output = _materialize_files(item, target)
+        else:
+            output = dict(artifact_manifest(item))
+            verify(output, _files_only=True)
+        bindings = output.get("dependency_bindings", {})
+        references = output.get("dependencies", [])
+        if not isinstance(bindings, dict) or set(bindings) != {reference["key"] for reference in references}:
+            raise ValueError("prepare every artifact dependency on the execution node before use")
+        checked = {}
+        for reference in references:
+            child = bindings[reference["key"]]
+            if any(child.get(key, "") != reference[key] for key in ("kind", "format", "sha256")):
+                raise ValueError("artifact dependency binding differs from its immutable reference")
+            checked[reference["key"]] = prepare(child, dependency_root / reference["sha256"], (*ancestors, identity))
+        output["dependency_bindings"] = checked
+        verify(output)
+        prepared[identity] = output
+        return output
+
+    return prepare(value, Path(output_root), copy_current=True)

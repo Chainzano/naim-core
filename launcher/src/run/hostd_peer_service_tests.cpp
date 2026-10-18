@@ -1,3 +1,4 @@
+#include "naim/security/crypto_utils.h"
 #include "run/hostd_peer_service.h"
 
 #include <chrono>
@@ -321,6 +322,86 @@ void TestPeerConfiguration() {
   }
 }
 
+void TestEmptyAndConcurrentFileUploads() {
+  TemporaryDirectory temporary;
+  const int port = ReservePort(SOCK_STREAM);
+  ScopedEnvironment peer_port("NAIM_HOSTD_PEER_PORT", std::to_string(port));
+  ScopedEnvironment discovery_port("NAIM_HOSTD_DISCOVERY_PORT",
+                                   std::to_string(ReservePort(SOCK_DGRAM)));
+  ScopedEnvironment bind("NAIM_HOSTD_PEER_BIND_ADDRESS", "127.0.0.1");
+  ScopedEnvironment advertise("NAIM_HOSTD_PEER_ADVERTISE_ADDRESS", "127.0.0.1");
+  ScopedEnvironment discovery("NAIM_HOSTD_DISCOVERY_MODE", "udp-unicast");
+  ScopedEnvironment peers("NAIM_HOSTD_DISCOVERY_PEERS", "127.0.0.1");
+  naim::launcher::HostdRunOptions options;
+  options.controller_url = "http://127.0.0.1:1";
+  options.node_name = "file-publication-fixture";
+  options.state_root = temporary.path() / "state";
+  options.storage_root = (temporary.path() / "storage").string();
+  std::filesystem::create_directories(options.storage_root);
+  naim::launcher::HostdPeerService service(options);
+  service.Start();
+  WaitForListener(port);
+  const auto exchange = [&](const std::string &path, const std::string &body,
+                            const std::string &headers = "") {
+    const int socket = Connect(port);
+    Expect(socket >= 0, "file publication fixture could not connect");
+    SendText(socket, "POST /peer/v1/files/" + path +
+                         " HTTP/1.1\r\nHost: localhost\r\n" + headers +
+                         "Content-Length: " + std::to_string(body.size()) +
+                         "\r\n\r\n" + body);
+    const auto response = ReadResponse(socket);
+    close(socket);
+    return response;
+  };
+  const auto control = [&](const std::string &action,
+                           const std::string &ticket) {
+    return exchange(action, nlohmann::json{{"ticket_id", ticket}}.dump(),
+                    "Content-Type: application/json\r\n");
+  };
+  service.AuthorizeUploadForTesting("empty", "dataset/empty.jsonl",
+                                    naim::ComputeSha256Hex(""), 0);
+  Expect(control("upload-start", "empty").find(" 200 ") != std::string::npos,
+         "an empty dataset file could not start publication");
+  Expect(control("upload-complete", "empty").find("completed") !=
+                 std::string::npos &&
+             std::filesystem::file_size(
+                 std::filesystem::path(options.storage_root) /
+                 "dataset/empty.jsonl") == 0,
+         "a zero-byte file did not pass final size and checksum validation");
+  const auto digest = naim::ComputeSha256Hex("data");
+  service.AuthorizeUploadForTesting("first", "model/shared.bin", digest, 4);
+  service.AuthorizeUploadForTesting("second", "model/shared.bin", digest, 4);
+  Expect(control("upload-start", "first").find(" 200 ") != std::string::npos &&
+             control("upload-start", "second").find(" 200 ") !=
+                 std::string::npos,
+         "two tickets could not prepare the same immutable file");
+  for (const auto *ticket : {"first", "second"})
+    Expect(exchange(
+               "upload-chunk", "data",
+               "Content-Type: application/octet-stream\r\nX-Naim-Ticket-Id: " +
+                   std::string(ticket) + "\r\nX-Naim-Offset: 0\r\n")
+                   .find(" 200 ") != std::string::npos,
+           "one upload ticket truncated another ticket's partial file");
+  Expect(control("upload-complete", "first").find("completed") !=
+                 std::string::npos &&
+             control("upload-complete", "second").find("already_exists") !=
+                 std::string::npos,
+         "concurrent equal publications did not retain one checked file");
+  {
+    std::ofstream changed(std::filesystem::path(options.storage_root) /
+                          "model/shared.bin");
+    changed << "bad!";
+  }
+  Expect(
+      control("upload-start", "first").find(" 409 ") != std::string::npos,
+      "an existing file with incorrect bytes was treated as a verified copy");
+  for (const auto &entry : std::filesystem::directory_iterator(
+           std::filesystem::path(options.storage_root) / "model"))
+    Expect(entry.path().extension() == ".bin",
+           "a completed duplicate upload left a partial file");
+  service.Stop();
+}
+
 #endif
 
 }  // namespace
@@ -329,6 +410,7 @@ int hostd_peer_service_tests() {
 #if !defined(_WIN32)
   TestPeerResourceBounds();
   TestPeerConfiguration();
+  TestEmptyAndConcurrentFileUploads();
   std::cout << "ok: hostd-peer-resource-bounds\n";
 #else
   std::cout << "ok: hostd-peer-resource-bounds-skipped-on-windows\n";

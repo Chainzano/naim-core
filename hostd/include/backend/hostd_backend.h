@@ -26,6 +26,9 @@ class HostdBackend {
   virtual bool UpdateHostAssignmentProgress(
       int assignment_id,
       const nlohmann::json& progress) = 0;
+  virtual bool MayContinueTrainingPublication(int) {
+    throw std::runtime_error("Training publication requires a control check.");
+  }
   virtual nlohmann::json RequestModelArtifactChunk(
       const std::string& requester_node_name,
       const std::string& source_node_name,
@@ -62,6 +65,11 @@ class HostdBackend {
   virtual nlohmann::json ExchangeTrainingUpload(
       const std::string&, const nlohmann::json&) {
     throw std::runtime_error("Browser uploads require an outgoing controller session.");
+  }
+  virtual nlohmann::json ExchangeTrainingBudget(const std::string &,
+                                                const nlohmann::json &) {
+    throw std::runtime_error(
+        "GPU leases require an outgoing controller session.");
   }
   virtual void UpsertHostObservation(const naim::HostObservation& observation) = 0;
   virtual void UpsertHostTelemetry(const naim::HostTelemetryFrame& frame) = 0;

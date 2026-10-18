@@ -13,6 +13,17 @@ def native_job(value, data, model):
     """Create small local record views; audio remains in the checked dataset."""
     root = Path(value["output_root"]); views = root / "record-views"; views.mkdir(parents=True, exist_ok=True)
     source_root = Path(data["path"])
+    sources = json.loads((source_root / "sources.json").read_text())["sources"] if data.get("format") == "naim-speech-mixture-v1" else []
+    bindings = data.get("dependency_bindings", {})
+    source_specs = {}
+    for source in sources:
+        name = source["name"]
+        selected = bindings.get(source.get("dependency_key", name))
+        reference = source["dataset_artifact"]
+        if not selected or selected.get("native_manifest_sha256") != reference["manifest_sha256"]:
+            raise ValueError("prepare the checked native source dependency: " + name)
+        source_specs[name] = {**{key: source[key] for key in ["name", "dataset_artifact", "sampling_weight", "vocabulary", "splits"] if key in source},
+                              "dataset_root": selected["path"]}
     groups, training_groups, subsets = set(), Counter(), set()
     names = list(dict.fromkeys(["train", "validation", "test", *data.get("splits", {})]))
     for split in names:
@@ -22,7 +33,9 @@ def native_job(value, data, model):
             for line in reader:
                 if not line.strip(): continue
                 row = json.loads(line)
-                name = str(row.get("source") or "source")
+                name = str(row.get("dataset_source_name") or row.get("source") or "source")
+                if source_specs and name not in source_specs:
+                    raise ValueError("speech record refers to an unknown mixture source")
                 groups.add(name); row["dataset_source_name"] = name
                 if split == "train": training_groups[name] += 1
                 if split == "validation": subsets.add(row.get("subset", "validation"))
@@ -32,8 +45,8 @@ def native_job(value, data, model):
                    "validation_source": str(views / "validation.jsonl"),
                    "word_vocabulary_source": str(source_root / "words.json"),
                    "gpu_ids": value["resources"]["gpu_ids"], "training_image": value["resources"]["image"],
-                   "dataset_sources": [{"name": name, "dataset_root": str(source_root), "sampling_weight": 1} for name in sorted(groups)],
-                   "sampling_sources": [{"name": name, "sampling_weight": 1} for name in sorted(training_groups)]})
+                   "dataset_sources": [source_specs.get(name, {"name": name, "dataset_root": str(source_root), "sampling_weight": 1}) for name in sorted(groups)],
+                   "sampling_sources": [{"name": name, "sampling_weight": source_specs.get(name, {}).get("sampling_weight", 1)} for name in sorted(training_groups)]})
     if not config.get("selection_subsets"): config["selection_subsets"] = sorted(subsets)
     if (Path(model["path"]) / "asr-config.json").is_file():
         saved = json.loads((Path(model["path"]) / "asr-config.json").read_text())
@@ -44,13 +57,14 @@ def native_job(value, data, model):
         config["vocabulary_root"] = model["path"]
         if (Path(model["path"]) / "words.json").exists():
             config["word_vocabulary_source"] = str(Path(model["path"]) / "words.json")
-    for key, item in value["inputs"].items():
+    for key, items in value["inputs"].items():
         if key.startswith("features"):
             checked_input(value, key)
-            meta = json.loads((Path(item["path"]) / "feature-cache.json").read_text())
-            if not meta.get("complete"): raise ValueError("audio feature cache is incomplete")
-            if item.get("dataset_id") != data["sha256"]: raise ValueError("audio cache belongs to different data")
-            config.setdefault("feature_cache_paths", []).append(item["path"])
+            for item in items if isinstance(items, list) else [items]:
+                meta = json.loads((Path(item["path"]) / "feature-cache.json").read_text())
+                if not meta.get("complete"): raise ValueError("audio feature cache is incomplete")
+                if item.get("dataset_id") != data["sha256"]: raise ValueError("audio cache belongs to different data")
+                config.setdefault("feature_cache_paths", []).append(item["path"])
     split = config.get("split", "train")
     if value["operation"] == "calibrate": split = "validation"
     return {"job_id": value["job_id"], "assignment_id": value["assignment_id"],

@@ -1,0 +1,200 @@
+#include "training/training_budget.h"
+
+#include <atomic>
+#include <chrono>
+#include <exception>
+#include <filesystem>
+#include <limits>
+#include <mutex>
+#include <thread>
+
+int training_budget_tests() {
+  using naim::controller::TrainingBudgetConflict;
+  using naim::controller::TrainingBudgetLedger;
+  const auto root =
+      std::filesystem::temp_directory_path() /
+      ("naim-budget-check-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(root);
+  const auto path = (root / "controller.sqlite").string();
+  std::atomic<std::int64_t> now{1000000};
+  const auto clock = [&] { return now.load(); };
+  const auto check = [](bool ok, const char *message) {
+    if (!ok)
+      throw std::runtime_error(message);
+  };
+  const auto rejects = [&](auto operation, const char *message) {
+    bool failed = false;
+    try {
+      operation();
+    } catch (const std::exception &) {
+      failed = true;
+    }
+    check(failed, message);
+  };
+  try {
+    TrainingBudgetLedger ledger(path, clock);
+    const auto budget = ledger.Create("Complete workflow acceptance", 8, 3, 42);
+    const std::string id = budget.at("id");
+    check(budget.at("remaining_gpu_ms") == 28800000,
+          "the shared allowance lost integer precision");
+    check(ledger.List(99, false).empty() && ledger.List(3, false).size() == 1 &&
+              ledger.List(42, false).size() == 1,
+          "a budget lost its owner and creator visibility");
+    auto lease = ledger.Reserve(id, "controller/run/action/0", "run", "action",
+                                "buildhost", 1, 40000);
+    const std::string lease_id = lease.at("id");
+    check(ledger.Reserve(id, "controller/run/action/0", "run", "action", "buildhost",
+                         1, 40000)
+                  .at("id") == lease_id,
+          "retrying dispatch allocated another reservation");
+    rejects(
+        [&] {
+          ledger.Reserve(id, "controller/run/action/0", "run",
+                         "different-action", "buildhost", 1, 40000);
+        },
+        "a repeated reservation key accepted different work");
+    rejects([&] { ledger.Activate(lease_id, 12, "another-node"); },
+            "another node activated a GPU lease");
+    lease = ledger.Activate(lease_id, 12, "buildhost");
+    const auto deadline = lease.at("deadline_ms");
+    now += 1000;
+    check(ledger.Activate(lease_id, 12, "buildhost").at("deadline_ms") == deadline,
+          "retrying activation extended the GPU allocation window");
+    rejects([&] { ledger.Activate(lease_id, 13, "buildhost"); },
+            "another attempt reused an active GPU lease");
+    ledger.Observe(lease_id, 12, 10000);
+    ledger.Observe(lease_id, 12, 5000);
+    auto totals = ledger.Read(id);
+    check(totals.at("used_gpu_ms") == 10000 &&
+              totals.at("reserved_gpu_ms") == 30000,
+          "live GPU use was charged twice or moved backwards");
+    rejects([&] { ledger.CancelQueued(lease_id); },
+            "an active allocation was returned without GPU release");
+    now += 40000;
+    ledger.ExpireQueued();
+    check(ledger.Lease(lease_id).at("confirmation_required") == true &&
+              ledger.Read(id).at("confirmation_pending_count") == 1 &&
+              ledger.Read(id).at("reserved_gpu_ms") == 30000,
+          "an expired active allocation silently returned its reservation");
+    rejects([&] { ledger.Activate(lease_id, 12, "buildhost"); },
+            "an ended GPU window could start work again");
+    rejects([&] { ledger.Settle(lease_id, 12, 9000, "final"); },
+            "a final receipt reduced confirmed GPU use");
+    ledger.Settle(lease_id, 12, 14000, "controller/worker/12/final");
+    ledger.Settle(lease_id, 12, 14000, "controller/worker/12/final");
+    check(ledger.Read(id).at("used_gpu_ms") == 14000 &&
+              ledger.Read(id).at("reserved_gpu_ms") == 0,
+          "a duplicate final receipt changed the experiment charge");
+    rejects([&] { ledger.Settle(lease_id, 12, 15000, "other-receipt"); },
+            "an incompatible final receipt replaced the ledger");
+    {
+      TrainingBudgetLedger reopened(path, clock);
+      check(reopened.Read(id).at("used_gpu_ms") == 14000,
+            "a controller restart lost GPU cost");
+    }
+    const auto waiting = ledger.Reserve(id, "queued-expiry", "run2", "action2",
+                                        "buildhost", 1, 20000);
+    now += 600001;
+    ledger.ExpireQueued();
+    check(
+        ledger.Lease(waiting.at("id")).at("state") == "expired" &&
+            ledger.Read(id).at("reserved_gpu_ms") == 0,
+        "an unactivated expired reservation remained available for activation");
+    rejects([&] { ledger.Activate(waiting.at("id"), 55, "buildhost"); },
+            "an expired queued lease activated");
+    rejects([&] { ledger.Increase(id, 7); },
+            "a shared budget decrease bypassed the recorded limit");
+    check(ledger.Increase(id, 9, 3).at("limit_gpu_ms") == 32400000,
+          "an explicit budget increase was not saved");
+    ledger.Increase(id, 9, 3);
+    const auto changes = ledger.History(id);
+    check(changes.size() == 2 && changes.front().at("actor_user_id") == 3 &&
+              changes.front().at("event") == "increased" &&
+              changes.front().at("previous_hours") == 8 &&
+              changes.front().at("limit_hours") == 9,
+          "the allowance audit lost its author, values or idempotence");
+
+    const auto auto_budget =
+        ledger.CreateForRun("Idempotent start", 1, 3, 42, "unique-run");
+    check(ledger.CreateForRun("Idempotent start", 1, 3, 42, "unique-run")
+                  .at("id") == auto_budget.at("id"),
+          "a repeated Start created a second shared budget");
+    rejects(
+        [&] {
+          ledger.CreateForRun("Idempotent start", 2, 3, 42, "unique-run");
+        },
+        "a repeated Start silently changed the allowance");
+    const auto preparing =
+        ledger.Reserve(auto_budget.at("id"), "long-input", "long-run",
+                       "input-job", "buildhost", 2, 60000);
+    now += 500000;
+    ledger.RenewQueued(preparing.at("id"), 80, "buildhost", "input-job");
+    rejects(
+        [&] {
+          ledger.RenewQueued(preparing.at("id"), 81, "buildhost", "input-job");
+        },
+        "another assignment renewed a queued GPU reservation");
+    now += 500000;
+    ledger.ExpireQueued();
+    check(ledger.Lease(preparing.at("id")).at("state") == "queued",
+          "a worker that still prepares inputs lost its GPU reservation");
+    const auto preparing_active =
+        ledger.Activate(preparing.at("id"), 80, "buildhost");
+    now += 1000;
+    ledger.RenewQueued(preparing.at("id"), 80, "buildhost", "input-job");
+    check(ledger.Lease(preparing.at("id")).at("deadline_ms") ==
+              preparing_active.at("deadline_ms"),
+          "assignment heartbeat extended an active GPU deadline");
+    ledger.Observe(preparing.at("id"), 80, 20000);
+    check(ledger.RunUsage("long-run", 1).at("used_gpu_ms") == 20000 &&
+              ledger.RunUsage("long-run", 1).at("reserved_gpu_ms") == 40000 &&
+              ledger.RunUsage("different-run", 1).at("used_gpu_ms") == 0,
+          "per-run cost included another run or charged live use twice");
+
+    const std::string concurrent =
+        ledger.Create("Concurrent reservations", 1, 3, 3).at("id");
+    std::atomic<int> accepted{0}, conflicts{0};
+    std::exception_ptr failure;
+    std::mutex latch;
+    const auto reserve = [&](const std::string &key) {
+      try {
+        TrainingBudgetLedger other(path, clock);
+        other.Reserve(concurrent, key, key, key, "buildhost", 1, 2700000);
+        ++accepted;
+      } catch (const TrainingBudgetConflict &) {
+        ++conflicts;
+      } catch (...) {
+        std::lock_guard<std::mutex> lock(latch);
+        failure = std::current_exception();
+      }
+    };
+    std::thread a(reserve, "a"), b(reserve, "b");
+    a.join();
+    b.join();
+    if (failure)
+      std::rethrow_exception(failure);
+    check(accepted == 1 && conflicts == 1 &&
+              ledger.Read(concurrent).at("reserved_gpu_ms") == 2700000,
+          "concurrent controllers exceeded a shared experiment allowance");
+    const std::string empty = ledger.Create("File-only work", 0, 3, 3).at("id");
+    rejects(
+        [&] {
+          ledger.Reserve(empty, "no-gpu-budget", "run", "job", "buildhost", 1,
+                         20000);
+        },
+        "a zero-GPU experiment accepted a GPU allocation");
+    rejects(
+        [&] {
+          ledger.Create("Invalid", std::numeric_limits<double>::infinity(), 3,
+                        3);
+        },
+        "an unbounded experiment allowance was accepted");
+  } catch (...) {
+    std::filesystem::remove_all(root);
+    throw;
+  }
+  std::filesystem::remove_all(root);
+  return 0;
+}

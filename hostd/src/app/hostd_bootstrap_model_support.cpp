@@ -1720,23 +1720,32 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
 }
 
 bool HostdBootstrapModelSupport::UploadStorageArtifact(
-    const std::string& source_path, const std::string& target_node,
-    const std::string& relative_path, const std::string& node_name,
-    HostdBackend* backend, const std::optional<int>& assignment_id, bool if_missing, std::string* failure_reason) const {
+    const std::string &source_path, const std::string &target_node,
+    const std::string &relative_path, const std::string &node_name,
+    HostdBackend *backend, const std::optional<int> &assignment_id,
+    const StorageUploadOptions &options, std::string *failure_reason) const {
   if (!backend || !fs::is_regular_file(source_path)) return false;
   const auto size = transfer_support_.FileSizeIfExists(source_path);
-  if (!size.has_value() || *size == 0) return false;
-  PublishAssignmentProgress(backend, assignment_id, "verifying-artifact", "Verifying artifact",
-      "Calculating the checksum before storage upload.", 86, "training-artifact", node_name);
-  const auto sha256 = naim::ComputeFileSha256Hex(source_path);
+  if (!size.has_value())
+    return false;
   try {
-    const nlohmann::json ticket = backend->RequestFileUploadTicket(
-        node_name,
-        target_node,
-        relative_path,
-        sha256,
-        *size,
-        if_missing);
+    const auto check_control = [&] {
+      if (options.may_continue && !options.may_continue())
+        throw std::runtime_error(
+            "Storage publication was stopped. Local results are retained.");
+    };
+    check_control();
+    // Checked manifests pin the bytes. The storage receiver verifies this hash.
+    const auto sha256 = options.expected_sha256.empty()
+                            ? naim::ComputeFileSha256Hex(source_path)
+                            : options.expected_sha256;
+    if (sha256.size() != 64 ||
+        !std::all_of(sha256.begin(), sha256.end(),
+                     [](unsigned char c) { return std::isxdigit(c); }))
+      throw std::runtime_error("Storage publication needs a SHA-256 checksum.");
+    const nlohmann::json ticket =
+        backend->RequestFileUploadTicket(node_name, target_node, relative_path,
+                                         sha256, *size, options.if_missing);
     if (ticket.value("status", std::string{}) != "issued") {
       if (failure_reason) *failure_reason = ticket.value("message", std::string("upload ticket unavailable"));
       PublishAssignmentProgress(
@@ -1771,6 +1780,8 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
     std::uintmax_t offset = 0;
     auto next_progress = std::chrono::steady_clock::now();
     while (input.good()) {
+      if (std::chrono::steady_clock::now() >= next_progress)
+        check_control();
       input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
       const auto count = input.gcount();
       if (count <= 0) {
@@ -1803,6 +1814,10 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
           offset,
           *size);
     }
+    if (offset != *size || !input.eof())
+      throw std::runtime_error(
+          "The publication source changed or could not be read.");
+    check_control();
     const PeerHttpResponse complete = SendPeerHttpRequestWithRetries(
         endpoint,
         "/peer/v1/files/upload-complete",
@@ -1874,8 +1889,11 @@ bool HostdBootstrapModelSupport::TryWriteBackPreparedModel(
         "prepared/" + SanitizePathPart(bootstrap_model.model_id) + "/" +
         SanitizePathPart(quantization) + "/" +
         SanitizePathPart(fs::path(prepared_path).filename().string());
-    return UploadStorageArtifact(prepared_path, target_node, relative_path,
-                                 node_name, backend, assignment_id, bootstrap_model.writeback_if_missing);
+    return UploadStorageArtifact(
+        prepared_path, target_node, relative_path, node_name, backend,
+        assignment_id,
+        StorageUploadOptions{.if_missing =
+                                 bootstrap_model.writeback_if_missing});
   } catch (const std::exception& error) {
     PublishAssignmentProgress(
         backend,

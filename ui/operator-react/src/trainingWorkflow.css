@@ -135,7 +135,7 @@
 .wf-node-kind, .wf-inspector-kind { font-size: 11px; font-weight: 600; letter-spacing: .03em; }
 .wf-status { gap: 5px; }
 .wf-status svg { flex: none; }
-.wf-status-queued, .wf-status-awaiting_review, .wf-status-stopping, .wf-status-stopped { color: var(--yellow); }
+.wf-status-queued, .wf-status-awaiting_budget, .wf-status-awaiting_review, .wf-status-stopping, .wf-status-stopped { color: var(--yellow); }
 .wf-status-skipped { color: var(--text-muted); }
 .wf-type {
   display: inline-flex; align-items: center; gap: 4px; flex: none;
@@ -175,3 +175,26 @@
 .wf-upload-progress{display:grid;gap:8px;font-variant-numeric:tabular-nums}
 .wf-upload-progress progress{width:100%;accent-color:var(--blue)}
 .wf-source-upload .training-error{margin:0}
+
+.wf-budget-summary { padding-block:20px; border-block-end:1px solid var(--panel-border); }
+.wf-budget-summary h4 { margin:0; }
+.wf-budget-summary .training-run-stats { margin-block:16px; }
+.wf-budget-create { margin-block-start:12px; }
+.wf-budget-create[open] { padding-block:12px; }
+.wf-budget-increase { display:flex; align-items:end; flex-wrap:wrap; gap:16px; padding-block:12px; }
+.wf-budget-increase .wf-field { flex:1 1 220px; margin:0; }
+.wf-shared-budget { min-width:0; }
+.wf-shared-budget select { width:100%; }
+
+.wf-plan-settings > .wf-shared-budget { grid-column:1 / -1; }
+.wf-budget-create[open] { display:grid; grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) auto; align-items:end; gap:16px; }
+.wf-budget-create > summary, .wf-budget-create > .list-detail { grid-column:1 / -1; }
+.wf-budget-create .wf-field { margin:0; }
+@media(max-width:800px) { .wf-budget-create[open] { grid-template-columns:minmax(0,1fr); } }
+
+.wf-input-choices { display: grid; gap: 0.4rem; min-inline-size: 0; }
+.wf-input-choice { display: flex; align-items: center; gap: 0.7rem; min-block-size: 44px; padding: 0.5rem 0.65rem; border: 1px solid var(--border); cursor: pointer; }
+.wf-input-choice:focus-within { outline: 2px solid var(--blue); outline-offset: 2px; }
+.wf-input-choice input { flex: 0 0 auto; inline-size: 18px; block-size: 18px; accent-color: var(--blue); }
+.wf-input-choice span { min-inline-size: 0; overflow-wrap: anywhere; }
+.wf-input-choice small { display: block; color: var(--text-muted); }

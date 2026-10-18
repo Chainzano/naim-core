@@ -36,6 +36,8 @@ class HostdHttpService {
       const HttpRequest& request) const;
   HttpResponse HandleTrainingUploadExchange(
       const std::string& db_path, const HttpRequest& request) const;
+  HttpResponse HandleTrainingBudgetExchange(const std::string &db_path,
+                                            const HttpRequest &request) const;
   HttpResponse HandleFileUploadTickets(
       const std::string& db_path,
       const HttpRequest& request) const;

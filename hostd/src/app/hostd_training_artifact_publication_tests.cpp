@@ -1,0 +1,248 @@
+#include "app/hostd_training_artifact_publication.h"
+#include "naim/security/crypto_utils.h"
+#include <chrono>
+#include <fstream>
+#include <map>
+#include <stdexcept>
+#include <vector>
+
+int hostd_training_artifact_publication_tests() {
+  using Json = nlohmann::json;
+  const auto root =
+      std::filesystem::temp_directory_path() /
+      ("naim-file-publication-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  const auto output = root / "storage" / "job";
+  std::filesystem::create_directories(output / "model");
+  std::filesystem::create_directories(output / "manifests");
+  const auto check = [](bool value, const char *message) {
+    if (!value)
+      throw std::runtime_error(message);
+  };
+  try {
+    {
+      std::ofstream data(output / "model" / "weights.bin");
+      data << "model";
+    }
+    {
+      std::ofstream empty(output / "model" / "empty.txt");
+    }
+    const auto id = std::string(64, 'a');
+    const Json document = {
+        {"artifact_contract_version", 2},
+        {"kind", "model"},
+        {"format", "fixture-v2"},
+        {"sha256", id},
+        {"dependencies", Json::array()},
+        {"files", Json::array({{{"path", "weights.bin"},
+                                {"size_bytes", 5},
+                                {"sha256", naim::ComputeSha256Hex("model")}},
+                               {{"path", "empty.txt"},
+                                {"size_bytes", 0},
+                                {"sha256", naim::ComputeSha256Hex("")}}})}};
+    const auto bytes = document.dump();
+    {
+      std::ofstream manifest(output / "manifests" / "model.json");
+      manifest << bytes;
+    }
+    const Json descriptor = {
+        {"artifact_contract_version", 2},
+        {"kind", "model"},
+        {"format", "fixture-v2"},
+        {"sha256", id},
+        {"dependencies", Json::array()},
+        {"file_count", 2},
+        {"size_bytes", 5},
+        {"path", (output / "model").string()},
+        {"manifest_path", (output / "manifests" / "model.json").string()},
+        {"manifest_sha256", naim::ComputeSha256Hex(bytes)}};
+    const Json job = {
+        {"output_root", output.string()},
+        {"_training_path_context",
+         {{"storage_root", (root / "storage").string()},
+          {"state_root", (root / "private").string()},
+          {"private_key_path", (root / "private" / "node.key").string()}}}};
+    std::filesystem::copy(output / "model", output / "alias",
+                          std::filesystem::copy_options::recursive);
+    auto alias = descriptor;
+    alias["path"] = (output / "alias").string();
+    Json report = {{"outputs", {{"model", descriptor}, {"alias", alias}}}};
+    std::map<std::string, std::string> uploaded;
+    std::vector<std::string> order;
+    const auto publish = [&](const std::filesystem::path &source,
+                             const std::string &relative,
+                             const std::string &sha, std::uintmax_t size) {
+      std::ifstream input(source, std::ios::binary);
+      const std::string data((std::istreambuf_iterator<char>(input)), {});
+      check(data.size() == size && naim::ComputeSha256Hex(data) == sha,
+            "publication did not preserve measured bytes and their checksum");
+      const auto [_, inserted] = uploaded.emplace(relative, data);
+      order.push_back(relative);
+      check(inserted, "the same content file was transferred twice");
+    };
+    naim::hostd::PublishTrainingArtifactFiles(job, "store01", report, publish);
+    check(uploaded.size() == 3 &&
+              report.at("storage_publication").at("status") == "verified" &&
+              report.at("outputs")
+                      .at("model")
+                      .at("storage_publication")
+                      .at("payload_relative_path") ==
+                  "training/artifacts/v2/" + id + "/payload",
+          "a model did not retain file publication metadata without a TAR "
+          "archive");
+    const auto manifest_target = "training/artifacts/manifests/" +
+                                 naim::ComputeSha256Hex(bytes) + ".json";
+    check(uploaded.at(manifest_target) == bytes &&
+              order.back() == manifest_target,
+          "the checked manifest was not published last by its own checksum");
+    const auto local = [&](const auto &source, const auto &relative,
+                           const auto &sha, auto size) {
+      naim::hostd::PublishTrainingFileLocally(job, source, relative, sha, size);
+    };
+    auto linked = Json{{"outputs", {{"model", descriptor}}}};
+    naim::hostd::PublishTrainingArtifactFiles(job, "store01", linked, local);
+    const auto canonical =
+        root / "storage" / "training/artifacts/v2" / id / "payload/weights.bin";
+    check(std::filesystem::equivalent(canonical, output / "model/weights.bin"),
+          "same-node publication copied payload bytes instead of linking them");
+    naim::hostd::PublishTrainingArtifactFiles(job, "store01", linked, local);
+    {
+      std::ofstream changed(canonical);
+      changed << "other";
+    }
+    bool corrupt_rejected = false;
+    try {
+      naim::hostd::PublishTrainingArtifactFiles(job, "store01", linked, local);
+    } catch (const std::exception &) {
+      corrupt_rejected = true;
+    }
+    check(corrupt_rejected,
+          "an existing canonical file with changed bytes was accepted");
+    {
+      std::ofstream restored(canonical);
+      restored << "model";
+    }
+    auto consumer = job;
+    const auto consumer_root = root / "storage" / "consumer";
+    consumer["output_root"] = consumer_root.string();
+    const auto target_root = consumer_root / "inputs" / id;
+    auto incoming = report.at("outputs").at("model");
+    incoming["transfer"] = {{"type", "files-v2"},
+                            {"target_root", target_root.string()}};
+    consumer["training_config"] = {
+        {"executor_inputs", {{"model", incoming}}},
+        {"executor_files",
+         Json::array(
+             {{{"storage_node_name", "store01"},
+               {"sha256", id},
+               {"manifest_sha256", descriptor.at("manifest_sha256")},
+               {"manifest_source_path",
+                (root / "storage" / manifest_target).string()},
+               {"payload_source_path", canonical.parent_path().string()},
+               {"payload_kind", "directory"},
+               {"target_root", target_root.string()}}})}};
+    int downloads = 0;
+    naim::hostd::MaterializeTrainingArtifactFiles(
+        consumer, "compute",
+        [&](const auto &node, const auto &source, const auto &target,
+            const auto &sha) {
+          check(node == "store01",
+                "the input selected an unregistered source");
+          ++downloads;
+          std::filesystem::copy_file(
+              source, target,
+              std::filesystem::copy_options::overwrite_existing);
+          check(naim::ComputeFileSha256Hex(target.string()) == sha,
+                "input bytes changed in transport");
+        });
+    const auto &prepared =
+        consumer.at("training_config").at("executor_inputs").at("model");
+    check(downloads == 2 && prepared.at("node_name") == "compute" &&
+              prepared.at("path") == (target_root / "payload").string() &&
+              !prepared.contains("transfer") &&
+              std::filesystem::is_regular_file(target_root /
+                                               "payload/empty.txt") &&
+              std::filesystem::file_size(target_root / "payload/empty.txt") ==
+                  0,
+          "manifest-first acquisition did not restore a compact checked local "
+          "copy");
+    auto outside_consumer = consumer;
+    outside_consumer["training_config"]["executor_files"][0]["target_root"] =
+        (root / "private" / "input").string();
+    bool outside_rejected = false;
+    try {
+      naim::hostd::MaterializeTrainingArtifactFiles(
+          outside_consumer, "compute",
+          [](const auto &, const auto &, const auto &, const auto &) {});
+    } catch (const std::exception &) {
+      outside_rejected = true;
+    }
+    check(outside_rejected, "input acquisition wrote outside its assignment");
+    const auto native_marker = output / "model/dataset-version.json";
+    {
+      std::ofstream saved(native_marker);
+      saved << bytes;
+    }
+    {
+      std::ofstream extra(output / "model/unrelated.log");
+      extra << "exclude";
+    }
+    auto native_consumer = job;
+    const auto native_output = root / "storage/native-consumer";
+    native_consumer["output_root"] = native_output.string();
+    native_consumer["training_config"] = {
+        {"native_source",
+         {{"id", "completed-source"},
+          {"kind", "dataset"},
+          {"format", "fixture-v2"},
+          {"source_path", (output / "model").string()},
+          {"marker", "dataset-version.json"},
+          {"manifest_sha256", naim::ComputeSha256Hex(bytes)}}}};
+    naim::hostd::PrepareNativeTrainingArtifactView(native_consumer,
+                                                   [] { return true; });
+    check(std::filesystem::equivalent(output / "model/weights.bin",
+                                      native_output /
+                                          "native-source/weights.bin") &&
+              std::filesystem::is_regular_file(
+                  native_output / "native-source/dataset-version.json") &&
+              !std::filesystem::exists(native_output /
+                                       "native-source/unrelated.log") &&
+              !native_consumer.at("training_config")
+                   .at("native_source")
+                   .contains("source_path"),
+          "native adoption copied files, included unrelated data or kept an "
+          "unchecked source binding");
+    auto invalid = Json{{"outputs", {{"model", descriptor}}}};
+    invalid["outputs"]["model"]["path"] = (root / "private").string();
+    bool rejected = false;
+    try {
+      naim::hostd::PublishTrainingArtifactFiles(job, "store01", invalid,
+                                                publish);
+    } catch (const std::exception &) {
+      rejected = true;
+    }
+    check(rejected &&
+              invalid.at("storage_publication").at("status") != "verified",
+          "an ungranted path became a verified publication");
+    auto failed = Json{{"outputs", {{"model", descriptor}}}};
+    rejected = false;
+    try {
+      naim::hostd::PublishTrainingArtifactFiles(
+          job, "store01", failed,
+          [](const auto &, const auto &, const auto &, auto) {
+            throw std::runtime_error("transport interrupted");
+          });
+    } catch (const std::exception &) {
+      rejected = true;
+    }
+    check(rejected &&
+              failed.at("storage_publication").at("status") != "verified",
+          "an interrupted file transfer reported a complete artifact");
+  } catch (...) {
+    std::filesystem::remove_all(root);
+    throw;
+  }
+  std::filesystem::remove_all(root);
+  return 0;
+}

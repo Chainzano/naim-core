@@ -62,10 +62,16 @@ def validate_manifest(manifest):
     for operation in manifest["operations"]:
         local_schema(operation["parameters"])
         Draft7Validator.check_schema(operation["parameters"])
+        if "native_source_parameter" in operation:
+            selector = operation["native_source_parameter"]
+            if operation["resources"]["gpu"] or operation["parameters"]["properties"].get(selector, {}).get("type") != "string":
+                raise ValueError("native source adoption needs a source selector and file-only operation")
         for direction in ["inputs", "outputs"]:
             keys = [port["key"] for port in operation[direction]]
             if len(keys) != len(set(keys)) or "after" in keys:
                 raise ValueError("executor ports must be distinct and must not use after")
+            if direction == "outputs" and any(port.get("multiple", False) for port in operation[direction]):
+                raise ValueError("an executor output must produce one descriptor")
     return manifest
 
 
@@ -75,7 +81,7 @@ def operation_for(manifest, name):
 
 def validate_result(value, operation, output_root, inputs):
     from executor_sdk import artifact, checksum
-    from artifact_contract import validate_port
+    from artifact_contract import manifest_document, validate_descriptor_metadata, validate_port
     if value.get("schema_version") != 1 or not isinstance(value.get("outputs"), dict):
         raise ValueError("executor must return versioned typed outputs")
     json.dumps(value, allow_nan=False)
@@ -89,14 +95,15 @@ def validate_result(value, operation, output_root, inputs):
             path = Path(output["path"]).resolve(strict=True)
             if path == root or not path.is_relative_to(root):
                 raise ValueError("executor output must be inside its assignment directory")
-            measured = artifact(output["kind"], path)
+            measured = artifact(output["kind"], path, format=output.get("format", ""),
+                                dependencies=output.get("dependencies", []))
             if "sha256" in output and output["sha256"] != measured["sha256"]:
                 raise ValueError("executor output file checksums changed")
             output.update(measured)
             manifest_path = root / "manifests" / (key + "-" + measured["sha256"] + ".json")
             # Preserve format, columns, splits and provenance in the checked
             # manifest. File hashes alone do not describe a usable dataset.
-            atomic_json(manifest_path, output)
+            atomic_json(manifest_path, manifest_document(output))
             output["manifest_path"] = str(manifest_path)
             output["manifest_relative_path"] = manifest_path.relative_to(root).as_posix()
             output["manifest_sha256"] = checksum(manifest_path)
@@ -105,6 +112,106 @@ def validate_result(value, operation, output_root, inputs):
             output.pop("files", None)
         elif output["kind"] in {"model", "dataset", "checkpoint", "cache", "media"}:
             raise ValueError("file artifacts must include an existing path")
+    # A copy can change location only inside this assignment. Its measured
+    # bytes and protected metadata must retain a checked input identity.
+    value.pop("materialized_replicas", None)
+    known, known_locations = {}, {}
+    def remember(item, trusted_bindings=True):
+        if isinstance(item, list):
+            for child in item: remember(child, trusted_bindings)
+            return
+        if not isinstance(item, dict) or "path" not in item or "sha256" not in item:
+            return
+        key = (item.get("kind"), item.get("format", ""), item["sha256"])
+        location = str(Path(item["path"]).resolve())
+        copies = known_locations.setdefault(key, {})
+        if location in copies:
+            return
+        if key in known:
+            validate_descriptor_metadata(known[key], item)
+        else:
+            known[key] = item
+        copies[location] = item
+        bindings = item.get("dependency_bindings", {})
+        if not isinstance(bindings, dict):
+            raise ValueError("artifact dependency bindings must be an object")
+        if trusted_bindings:
+            for child in bindings.values(): remember(child)
+    for item in inputs.values(): remember(item)
+    for item in value["outputs"].values(): remember(item, False)
+    from artifact_transfer import verify
+    output_paths = {Path(item["path"]).resolve() for item in value["outputs"].values() if "path" in item}
+    copies, visits = {}, 0
+
+    def bind(reference, candidate=None, ancestors=()):
+        nonlocal visits
+        visits += 1
+        key = (reference["kind"], reference["format"], reference["sha256"])
+        if key not in known:
+            raise ValueError("output dependency must reference a checked input or declared output")
+        if key in ancestors or len(ancestors) >= 32 or visits > 4096:
+            raise ValueError("artifact dependency graph is cyclic or too large")
+        expected = known[key]
+        candidate = candidate if candidate is not None else expected
+        expected = known_locations[key].get(str(Path(candidate["path"]).resolve()), expected)
+        validate_descriptor_metadata(expected, candidate)
+        path = Path(candidate["path"]).resolve(strict=True)
+        original = Path(expected["path"]).resolve()
+        copied = path != original
+        if copied:
+            if path == root or not path.is_relative_to(root):
+                raise ValueError("dependency copies must stay inside their assignment directory")
+            measured = artifact(reference["kind"], path, format=reference["format"], dependencies=expected.get("dependencies", []))
+            if measured["sha256"] != reference["sha256"]:
+                raise ValueError("dependency copy differs from the checked input identity")
+            bound = {**candidate, **measured}
+            manifest_path = root / "manifests" / ("dependency-" + measured["sha256"] + ".json")
+            atomic_json(manifest_path, manifest_document(bound))
+            bound.update(manifest_path=str(manifest_path), manifest_relative_path=manifest_path.relative_to(root).as_posix(),
+                         manifest_sha256=checksum(manifest_path), file_count=len(measured["files"]),
+                         size_bytes=sum(entry["size_bytes"] for entry in measured["files"]))
+        else:
+            bound = dict(expected)
+        provided = candidate.get("dependency_bindings", {})
+        if not isinstance(provided, dict) or set(provided) != {item["key"] for item in bound.get("dependencies", [])}:
+            raise ValueError("prepare every artifact dependency on the execution node before use")
+        bound["dependency_bindings"] = {item["key"]: bind(item, provided[item["key"]], (*ancestors, key))
+                                        for item in bound.get("dependencies", [])}
+        verify(bound)
+        if path not in output_paths and path != root and path.is_relative_to(root):
+            manifest = Path(bound["manifest_path"]).resolve(strict=True)
+            if not manifest.is_relative_to(root):
+                raise ValueError("a prepared input manifest must stay inside its assignment")
+            bound["manifest_relative_path"] = manifest.relative_to(root).as_posix()
+            bound.pop("files", None)
+            copies[(bound["sha256"], str(path))] = bound
+        return bound
+
+    for output in value["outputs"].values():
+        if "path" not in output:
+            continue
+        provided = output.get("dependency_bindings", {})
+        if not isinstance(provided, dict):
+            raise ValueError("artifact dependency bindings must be an object")
+        if provided and set(provided) != {reference["key"] for reference in output.get("dependencies", [])}:
+            raise ValueError("output dependency bindings must match its immutable references")
+        bindings = {reference["key"]: bind(reference, provided.get(reference["key"]))
+                    for reference in output.get("dependencies", [])}
+        if bindings:
+            output["dependency_bindings"] = bindings
+        else:
+            output.pop("dependency_bindings", None)
+        verify(output)
+    # Host preparation can place checked inputs in this assignment before the
+    # executor starts. Record those copies even for report-only operations.
+    def record_owned(item):
+        if isinstance(item, list):
+            for child in item: record_owned(child)
+        elif isinstance(item, dict) and "path" in item and Path(item["path"]).resolve().is_relative_to(root):
+            bind({key: item.get(key, "") for key in ("kind", "format", "sha256")})
+    for item in inputs.values(): record_owned(item)
+    if copies:
+        value["materialized_replicas"] = list(copies.values())
     return value
 
 
@@ -137,6 +244,7 @@ def run(job, progress):
     atomic_json(request_file, {"schema_version": 1, "operation": operation["id"],
                               "started_monotonic": progress.started,
                               "parameters": parameters, "inputs": inputs,
+                              "native_source": config.get("native_source"),
                               "output_root": str(root), "job_id": job["job_id"],
                               "resources": {"gpu_ids": config.get("gpu_ids", []), "image": manifest["image"]},
                               "assignment_id": job["assignment_id"]})
@@ -181,6 +289,6 @@ def run(job, progress):
         raise RuntimeError(f"executor {manifest['id']}/{operation['id']} exited with code {process.returncode}; inspect executor-console.log")
     value = validate_result(json.loads(result_file.read_text()), operation, root, inputs)
     progress.report("stopped" if progress.stop_reason else "completed",
-                    **{key: item for key, item in value.items() if key not in {"status", "elapsed_seconds", "gpu_count", "job_id", "assignment_id", "stop_reason", "executor_id", "executor_version", "executor_image", "world_size", "gpu_budget_used_hours", "dry_run", "compute_status"}},
+                    **{key: item for key, item in value.items() if key not in {"status", "elapsed_seconds", "gpu_count", "job_id", "assignment_id", "stop_reason", "executor_id", "executor_version", "executor_image", "world_size", "gpu_budget_used_hours", "dry_run", "compute_status", "storage_publication"}},
                     executor_id=manifest["id"], executor_version=manifest["version"],
                     executor_image=manifest["image"])

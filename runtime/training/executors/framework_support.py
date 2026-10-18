@@ -19,7 +19,10 @@ def cuda(value):
 
 def checked_input(value, key):
     item = value["inputs"][key]
-    verify(item, FrameworkProgress(value))
+    if isinstance(item, list):
+        for selected in item: verify(selected, FrameworkProgress(value))
+    else:
+        verify(item, FrameworkProgress(value))
     return item
 
 

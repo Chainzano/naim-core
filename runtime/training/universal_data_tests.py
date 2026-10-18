@@ -24,6 +24,41 @@ class Rows(list):
 
 
 class UniversalDataTests(unittest.TestCase):
+    def test_prepared_file_input_is_reused_and_registered_without_copy(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            payload = root / "inputs/version/payload"
+            payload.mkdir(parents=True)
+            file = payload / "rows.jsonl"
+            file.write_text('{"text":"kept"}\n')
+            operation = {"outputs": [{"key": "data", "type": "dataset"}]}
+            checked = validate_result({"schema_version": 1, "outputs": {
+                "data": artifact("dataset", file, format="records")}}, operation, root, {})["outputs"]["data"]
+            environment = {"NAIM_EXECUTOR_OUTPUT": str(root)}
+            with patch.dict(os.environ, environment), patch("artifact_transfer.shutil.copyfile", side_effect=AssertionError("unexpected copy")):
+                moved = materialize(checked, root / "materialized")
+            self.assertEqual(Path(moved["path"]), file)
+            self.assertTrue(Path(moved["path"]).is_file())
+            self.assertFalse((root / "materialized").exists())
+            report = validate_result({"schema_version": 1, "outputs": {"report": {"kind": "report", "valid": True}}},
+                {"outputs": [{"key": "report", "type": "report"}]}, root, {"data": checked})
+            self.assertEqual(len(report["materialized_replicas"]), 1)
+            self.assertEqual(report["materialized_replicas"][0]["sha256"], checked["sha256"])
+            self.assertTrue(Path(report["materialized_replicas"][0]["manifest_path"]).is_relative_to(root))
+
+    def test_local_single_file_materialization_preserves_file_shape(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source"; source.mkdir()
+            file = source / "weights.bin"; file.write_bytes(b"weights")
+            selected = artifact("model", file)
+            with patch.dict(os.environ, {"NAIM_EXECUTOR_OUTPUT": str(root / "consumer")}):
+                moved = materialize(selected, root / "consumer/prepared")
+            self.assertEqual(Path(moved["path"]).read_bytes(), b"weights")
+            self.assertTrue(Path(moved["path"]).is_file())
+            self.assertEqual(moved["sha256"], selected["sha256"])
+            verify(moved)
+
     def test_unchanged_files_use_receipts_but_same_size_replacement_is_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); source = root / "source"; source.mkdir()

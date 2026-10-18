@@ -92,6 +92,18 @@ int hostd_training_runtime_command_support_tests() {
   auto bounded=payload;bounded["training_config"]["workflow_deadline_seconds"]=60;
   const auto bounded_command=naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(command_support,bounded,output_root/"training-job.json",image);
   Expect(Contains(bounded_command,"timeout --signal=TERM --kill-after=5s 55s"),"workflow deadline must include a hard process limit");
+  auto leased = payload;
+  leased["gpu_lease_deadline_monotonic_ms"] = 123456;
+  leased["gpu_lease_boot_id"] = "fixture";
+  const auto leased_command =
+      naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+          command_support, leased, output_root / "training-job.json", image);
+  Expect(Contains(leased_command,
+                  "python3 /runtime/training/lease_watchdog.py --job-file "),
+         "a leased container must start its independent watchdog before the "
+         "runner");
+  Expect(!Contains(leased_command, " timeout "),
+         "a relative timeout must not replace the original lease deadline");
   Expect(Contains(command, " run --detach"),
          "training command should run a supervised container");
   Expect(Contains(command, "--name " + command_support.ShellQuote(
@@ -183,6 +195,40 @@ int hostd_training_runtime_command_support_tests() {
                  "executor inputs must not mount private state ancestors");
   unsafe["training_config"]["executor_mounts"] = json::array({escape.string()});
   reject_command(unsafe, "executor input links must not expose private state");
+  auto nested_inputs = payload;
+  nested_inputs["runner_profile"] = "naim-executor";
+  const auto feature_dir = root / "feature-cache";
+  fs::create_directories(feature_dir);
+  nested_inputs["training_config"]["executor_inputs"] = {
+      {"model",
+       {{"artifact_contract_version", 2},
+        {"path", model_dir.string()},
+        {"dependency_bindings",
+         {{"features",
+           {{"artifact_contract_version", 2},
+            {"path", feature_dir.string()}}}}}}}};
+  const auto nested_command =
+      naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+          command_support, nested_inputs, output_root / "job.json", image);
+  Expect(Contains(nested_command,
+                  feature_dir.string() + ":" + feature_dir.string() + ":ro"),
+         "a checked dependency outside the payload directory was not mounted "
+         "read-only");
+  nested_inputs["training_config"]["executor_inputs"]["model"]
+               ["dependency_bindings"]["features"]["path"] =
+                   private_file.string();
+  reject_command(nested_inputs, "a nested dependency exposed private state");
+  nested_inputs["training_config"]["executor_inputs"] = {
+      {"report",
+       {{"kind", "report"},
+        {"dependency_bindings",
+         {{"untrusted", {{"path", private_file.string()}}}}}}}};
+  const auto report_command =
+      naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+          command_support, nested_inputs, output_root / "job.json", image);
+  Expect(
+      !Contains(report_command, private_file.string()),
+      "a plain JSON report acquired a file mount through a dependency field");
   const auto separate = root / "node-state";
   const naim::hostd::TrainingPaths nested(
       {{"storage_root", (separate / "storage").string()},
@@ -313,6 +359,12 @@ int hostd_training_runtime_command_support_tests() {
     store.Initialize();
     json recovery = payload;
     recovery["job_id"] = "retained-compute";
+    naim::ModelTrainingJobRecord publication_job;
+    publication_job.id = "retained-compute";
+    publication_job.node_name = "compute";
+    publication_job.status = "running";
+    publication_job.training_config_json = "{}";
+    store.UpsertModelTrainingJob(publication_job);
     recovery["base_model_path"] = (root / "missing-model").string();
     recovery["dataset_source"] = (root / "missing-dataset.jsonl").string();
     const auto config_file = root / "local-config.json";
@@ -381,6 +433,36 @@ int hostd_training_runtime_command_support_tests() {
     Expect(published.at("gpu_budget_used_hours") ==
                completed.at("gpu_budget_used_hours"),
            "local publication must preserve the original compute cost");
+
+    recovery["training_config"]["storage_publication"] = {
+        {"format", "files-v2"}, {"node_name", "compute"}, {"relative_root", "training"}};
+    const int files_publication = enqueue("training:files-publication");
+    auto files_report = completed;
+    files_report["assignment_id"] = files_publication;
+    files_report["outputs"] = json::object();
+    { std::ofstream saved(output_root / "reports" /
+        ("assignment-" + std::to_string(files_publication) + ".json"));
+      saved << files_report.dump(); }
+    Expect(command_support.RunCommandOk(invoke), "file publication recovery did not finish");
+    std::ifstream files_output(output_root / "training-report.json");
+    json files_saved;
+    files_output >> files_saved;
+    const auto receipt = files_saved.at("storage_publication");
+    const auto canonical_report = root / receipt.at("report_relative_path").get<std::string>();
+    Expect(store.LoadHostAssignment(files_publication)->status ==
+                   naim::HostAssignmentStatus::Applied &&
+               receipt.at("type") == "files-v2" &&
+               receipt.at("status") == "verified" &&
+               fs::is_regular_file(canonical_report) &&
+               naim::ComputeFileSha256Hex(canonical_report.string()) ==
+                   receipt.at("report_sha256").get<std::string>() &&
+               !fs::exists(output_root /
+                           ("publication-" + std::to_string(files_publication) +
+                            ".tar")) &&
+               files_saved.at("gpu_budget_used_hours") ==
+                   completed.at("gpu_budget_used_hours"),
+           "report-only publication created an archive, lost its storage "
+           "report or changed GPU use");
 
     recovery["training_config"]["storage_publication"] = {
         {"node_name", "storage"}, {"relative_root", "training"}};

@@ -1,0 +1,150 @@
+"""Check dependency identity, immutable metadata and checked location bindings."""
+import copy
+import os
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from artifact_identity import identity
+from artifact_transfer import materialize, verify
+from executor_sdk import artifact, artifact_manifest, checksum
+from executor_runtime import validate_result
+
+
+class ArtifactIdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(); self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name).resolve()
+        environment = patch.dict(os.environ, {"NAIM_TRAINING_VERIFICATION_ROOT": str(self.root / "receipts")})
+        environment.start(); self.addCleanup(environment.stop)
+
+    def make(self, name, payload=b"checked", **metadata):
+        root = self.root / name; root.mkdir()
+        (root / "data").write_bytes(payload)
+        return artifact("dataset", root, format="fixture-records", **metadata)
+
+    def reference(self, value, key="source"):
+        return {"key": key, **{name: value[name] for name in ["kind", "format", "sha256"]}}
+
+    def test_identity_survives_relocation_but_binds_type_format_and_dependencies(self):
+        child = self.make("child")
+        descriptor = self.make("source", dependencies=[self.reference(child)])
+        shutil.copytree(descriptor["path"], self.root / "other")
+        moved = artifact("dataset", self.root / "other", format="fixture-records", dependencies=descriptor["dependencies"])
+        self.assertEqual(moved["sha256"], descriptor["sha256"])
+        self.assertNotEqual(descriptor["sha256"], self.make("leaf")["sha256"])
+        self.assertNotEqual(descriptor["sha256"], artifact("model", descriptor["path"], format="fixture-records", dependencies=descriptor["dependencies"])["sha256"])
+        self.assertNotEqual(descriptor["sha256"], artifact("dataset", descriptor["path"], format="other-format", dependencies=descriptor["dependencies"])["sha256"])
+
+    def test_dependency_order_is_canonical_and_duplicate_keys_are_rejected(self):
+        a, b = self.make("a", b"a"), self.make("b", b"b")
+        refs = [self.reference(a, "a"), self.reference(b, "b")]
+        one = self.make("one", dependencies=refs)
+        two = self.make("two", dependencies=list(reversed(refs)))
+        self.assertEqual(one["sha256"], two["sha256"])
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            self.make("duplicate", dependencies=[refs[0], refs[0]])
+
+    def test_missing_wrong_or_changed_dependency_fails_verification(self):
+        child = self.make("child")
+        parent = self.make("parent", dependencies=[self.reference(child)])
+        with self.assertRaisesRegex(ValueError, "prepare every"): verify(parent)
+        parent["dependency_bindings"] = {"source": child}
+        verify(parent)
+        wrong = self.make("wrong", b"other!!")
+        with self.assertRaisesRegex(ValueError, "binding differs"):
+            verify({**parent, "dependency_bindings": {"source": wrong}})
+        (Path(child["path"]) / "data").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"): verify(parent)
+
+    def test_compact_manifest_protects_dependency_references(self):
+        child = self.make("child")
+        operation = self.root / "operation"; operation.mkdir()
+        parent_root = operation / "parent"; parent_root.mkdir(); (parent_root / "data").write_bytes(b"view")
+        parent = artifact("dataset", parent_root, format="fixture-records", dependencies=[self.reference(child)])
+        checked = validate_result({"schema_version": 1, "outputs": {"data": parent}},
+            {"outputs": [{"key": "data", "type": "dataset"}]}, operation, {"source": child})["outputs"]["data"]
+        self.assertEqual(artifact_manifest(checked)["dependencies"], parent["dependencies"])
+        changed = copy.deepcopy(checked); changed["dependencies"][0]["sha256"] = "a" * 64
+        with self.assertRaisesRegex(ValueError, "checked manifest: dependencies"): artifact_manifest(changed)
+
+    def test_output_cannot_register_an_unconnected_dependency_or_outside_root(self):
+        child = self.make("child")
+        operation = self.root / "operation"; operation.mkdir()
+        parent_root = operation / "parent"; parent_root.mkdir(); (parent_root / "data").write_bytes(b"view")
+        parent = artifact("dataset", parent_root, format="fixture-records", dependencies=[self.reference(child)])
+        ports = {"outputs": [{"key": "data", "type": "dataset"}]}
+        with self.assertRaisesRegex(ValueError, "checked input or declared output"):
+            validate_result({"schema_version": 1, "outputs": {"data": parent}}, ports, operation, {})
+        with self.assertRaisesRegex(ValueError, "inside its assignment"):
+            validate_result({"schema_version": 1, "outputs": {"data": child}}, ports, operation, {})
+
+    def test_ambiguous_file_paths_and_old_contracts_need_explicit_import(self):
+        value = self.make("files")
+        for name in ["../outside", "/absolute", "C:/escape", "a//b", "a\\b", "."]:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                identity("dataset", "records", [{**value["files"][0], "path": name}], [])
+        with self.assertRaisesRegex(ValueError, "contract v2"):
+            verify({key: item for key, item in value.items() if key != "artifact_contract_version"})
+
+    def test_dependency_transfer_restores_a_dag_without_old_worker_paths(self):
+        import tarfile
+        source = self.root / "producer"; source.mkdir()
+        leaf_path = source / "leaf"; leaf_path.mkdir(); (leaf_path / "data").write_bytes(b"audio")
+        leaf = artifact("dataset", leaf_path, format="fixture-records")
+        cache_path = source / "cache"; cache_path.mkdir(); (cache_path / "data").write_bytes(b"features")
+        cache = artifact("cache", cache_path, format="fixture-features", dependencies=[self.reference(leaf)])
+        view_path = source / "view"; view_path.mkdir(); (view_path / "data").write_bytes(b"view")
+        view = artifact("dataset", view_path, format="fixture-view",
+                        dependencies=[self.reference(leaf, "audio"), self.reference(cache, "features")])
+        checked = validate_result({"schema_version":1, "outputs":{"leaf":leaf, "cache":cache, "view":view}},
+            {"outputs":[{"key":key,"type":value["kind"]} for key,value in {"leaf":leaf,"cache":cache,"view":view}.items()]},
+            source, {})["outputs"]
+        archive = self.root / "producer.tar"
+        with tarfile.open(archive, "w") as writer:
+            for path in source.iterdir(): writer.add(path, arcname=path.name)
+        archive_sha = checksum(archive)
+        versions = {value["sha256"]:value for value in checked.values()}
+        def transfer(value):
+            return {**value, "node_name":"store01", "artifact_relative_path":Path(value["path"]).relative_to(source).as_posix(),
+                "transfer":{"archive_path":str(archive), "archive_sha256":archive_sha},
+                "dependency_bindings":{ref["key"]:transfer(versions[ref["sha256"]]) for ref in value["dependencies"]}}
+        remote = transfer(checked["view"])
+        shutil.rmtree(source)
+        attempt = self.root / "destination"
+        with patch.dict(os.environ, {"NAIM_EXECUTOR_OUTPUT":str(attempt), "NAIM_TRAINING_JOB_ID":"copy", "NAIM_EXECUTOR_ASSIGNMENT":"2", "NAIM_EXECUTOR_NODE":"buildhost"}):
+            moved = materialize(remote, attempt / "materialized")
+            self.assertEqual(moved["sha256"], view["sha256"])
+            direct = moved["dependency_bindings"]["audio"]
+            nested = moved["dependency_bindings"]["features"]["dependency_bindings"]["source"]
+            self.assertEqual(direct["path"], nested["path"], "a shared dependency was copied twice")
+            result = validate_result({"schema_version":1, "outputs":{"data":moved},
+                "materialized_replicas":[{"path":"/private/untrusted"}]},
+                {"outputs":[{"key":"data","type":"dataset"}]}, attempt, {"artifact":remote})
+        self.assertEqual(len(result["materialized_replicas"]), 2)
+        for replica in result["materialized_replicas"]:
+            self.assertTrue(Path(replica["path"]).is_relative_to(attempt))
+            self.assertTrue(Path(replica["manifest_path"]).is_relative_to(attempt))
+            document = __import__("json").loads(Path(replica["manifest_path"]).read_text())
+            self.assertNotIn("path", document)
+            self.assertNotIn("dependency_bindings", document)
+        verify(result["outputs"]["data"])
+        (Path(direct["path"]) / "data").write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            verify(result["outputs"]["data"])
+
+    def test_a_dependency_cannot_claim_a_new_copy_outside_the_assignment(self):
+        child = self.make("checked-child")
+        other = self.make("ungranted-copy")
+        attempt = self.root / "attempt"; attempt.mkdir()
+        view = attempt / "view"; view.mkdir(); (view / "data").write_bytes(b"view")
+        parent = artifact("dataset", view, format="fixture-view", dependencies=[self.reference(child)])
+        parent["dependency_bindings"] = {"source":other}
+        with self.assertRaisesRegex(ValueError, "dependency copies must stay inside"):
+            validate_result({"schema_version":1,"outputs":{"data":parent}},
+                {"outputs":[{"key":"data","type":"dataset"}]}, attempt, {"source":child})
+
+
+if __name__ == "__main__": unittest.main()

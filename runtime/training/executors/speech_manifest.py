@@ -25,9 +25,9 @@ def parameters(catalogue, kind):
 
 
 def build(image, catalogue):
-    dataset = port("dataset", "dataset", "Speech data", "A complete checked 16 kHz speech dataset.", formats=["naim-speech-dataset-v1"], splits=["train", "validation", "test"])
+    dataset = port("dataset", "dataset", "Speech data", "A complete checked 16 kHz speech dataset or a mixture with checked source dependencies.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"], splits=["train", "validation", "test"])
     model = port("model", "model", "Audio model or reader", "A compatible Gemma audio model or a saved reader package.")
-    features = port("features", "cache", "Audio features", "A complete feature cache for this exact dataset and encoder.", formats=["gemma-audio-features-v1"], required=False)
+    features = port("features", "cache", "Audio features", "One or more complete caches. Together they must cover the requested recordings and use the same encoder, layer and vocabulary.", formats=["gemma-audio-features-v1"], required=False, multiple=True)
     props = parameters(catalogue, "train")
     props["method"] = field("Training method", "Train the reader with a frozen encoder, or train audio LoRA parameters.", oneOf=[{"const": "ctc_head", "title": "Frozen encoder and reader"}, {"const": "ctc_lora", "title": "Audio encoder LoRA"}], default="ctc_head")
     props["profile_only"] = field("Resource profile only", "A short resource check cannot accept the model for automatic use.", "boolean", default=False)

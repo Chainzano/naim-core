@@ -1,10 +1,12 @@
 #include "naim/security/crypto_utils.h"
+#include "training/training_budget.h"
 #include "training/training_executor_contract.h"
 #include "training/training_model_acceptance.h"
 #include "training/training_service.h"
 #include "training/training_workflow_catalog.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -38,7 +40,7 @@ void CheckNativePackageResources(const std::filesystem::path &root,
   host.session_state = "connected";
   host.storage_role_enabled = true;
   host.capabilities_json =
-      R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1}})";
+      R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
   store.UpsertRegisteredHost(host);
   naim::controller::ControllerRequestSupport support;
   naim::controller::TrainingService service(support);
@@ -70,6 +72,72 @@ void CheckNativePackageResources(const std::filesystem::path &root,
                      {{"revision", draft.at("revision")}}))
                 .status_code == 202,
         "a registered file-only operation needs a nonzero GPU allowance");
+
+  service.PumpWorkflows(path, directory.string());
+  const auto preparation = store.LoadModelTrainingJobs().front();
+  const auto preparation_assignment =
+      store
+          .LoadHostAssignments("store01", std::nullopt,
+                               "training:" + preparation.id)
+          .back();
+  store.UpdateHostAssignmentStatus(preparation_assignment.id,
+                                   naim::HostAssignmentStatus::Claimed);
+  const auto prepared_output =
+      json{{"artifact_contract_version", 2},
+           {"kind", "dataset"},
+           {"format", "fixture-records"},
+           {"sha256", std::string(64, 'b')},
+           {"dependencies", json::array()},
+           {"size_bytes", 32},
+           {"file_count", 1},
+           {"path", preparation.output_root + "/data"},
+           {"manifest_path", preparation.output_root + "/manifests/data.json"},
+           {"manifest_relative_path", "manifests/data.json"},
+           {"manifest_sha256", std::string(64, 'e')},
+           {"storage_publication",
+            {{"type", "files-v2"},
+             {"node_name", "store01"},
+             {"status", "verified"},
+             {"payload_kind", "directory"},
+             {"payload_relative_path",
+              "training/artifacts/v2/" + std::string(64, 'b') + "/payload"},
+             {"manifest_relative_path",
+              "training/artifacts/manifests/" + std::string(64, 'e') + ".json"},
+             {"manifest_sha256", std::string(64, 'e')},
+             {"file_count", 1},
+             {"size_bytes", 32}}}};
+  store.UpdateHostAssignmentProgress(
+      preparation_assignment.id,
+      json{{"report",
+            {{"job_id", preparation.id},
+             {"assignment_id", preparation_assignment.id},
+             {"status", "completed"},
+             {"outputs",
+              {{"data", prepared_output},
+               {"report", {{"kind", "report"}, {"valid", true}}}}},
+             {"storage_publication",
+              {{"node_name", "store01"},
+               {"type", "files-v2"},
+               {"status", "verified"}}}}}}
+          .dump());
+  store.UpdateHostAssignmentStatus(preparation_assignment.id,
+                                   naim::HostAssignmentStatus::Applied);
+  service.PumpWorkflows(path, directory.string());
+  const auto ready_run =
+      json::parse(store.LoadModelTrainingRuns().front().payload_json);
+  Check(
+      ready_run.at("stages")[0].at("registered_job_id") == preparation.id &&
+          ready_run.at("stages")[0].at("manual_status") == "completed",
+      "a completed version 2 workflow output was not registered before reuse");
+  const auto artifact_resources =
+      json::parse(call(Request("GET", "resources")).body).at("artifacts");
+  Check(artifact_resources.size() == 1 &&
+            artifact_resources[0].at("artifact_contract_version") == 2 &&
+            naim::controller::TrainingArtifact(store,
+                                               artifact_resources[0].at("id"))
+                    .at("sha256") == prepared_output.at("sha256"),
+        "a registered workflow version could not resolve from its saved "
+        "artifact ID");
 
   naim::ModelTrainingJobRecord job;
   job.id = "published-reader";
@@ -338,6 +406,53 @@ int training_workflow_tests() {
       {"settings", {{"node_name", "storage"}, {"parameters", {{"seed", 7}}}}}}})}, {"edges", json::array()}};
   Check(naim::controller::ValidateTrainingWorkflow(runtime_graph, json::array({executor})).at("ok"),
         "valid registered operation rejected");
+  auto list_executor = executor;
+  auto combine = executor.at("operations")[0];
+  combine["id"] = "combine";
+  combine["inputs"] =
+      json::array({{{"key", "sources"},
+                    {"type", "dataset"},
+                    {"label", "Sources"},
+                    {"description", "Use all checked source datasets."},
+                    {"required", true},
+                    {"multiple", true}}});
+  list_executor["operations"].push_back(combine);
+  Check(naim::controller::ValidateTrainingExecutor(list_executor) ==
+            list_executor,
+        "a declared artifact-list input was rejected");
+  auto list_graph = runtime_graph;
+  auto second_source = list_graph["nodes"][0];
+  second_source["id"] = "second";
+  auto combined = second_source;
+  combined["id"] = "combined";
+  combined["type"] = "runtime.files.combine";
+  list_graph["nodes"].push_back(second_source);
+  list_graph["nodes"].push_back(combined);
+  list_graph["edges"] = json::array({{{"source", "prepare"},
+                                      {"sourceHandle", "data"},
+                                      {"target", "combined"},
+                                      {"targetHandle", "sources"}},
+                                     {{"source", "second"},
+                                      {"sourceHandle", "data"},
+                                      {"target", "combined"},
+                                      {"targetHandle", "sources"}}});
+  Check(naim::controller::ValidateTrainingWorkflow(list_graph,
+                                                   json::array({list_executor}))
+            .at("ok"),
+        "a declared input lost its second artifact connection");
+  list_executor["operations"].back()["inputs"][0]["multiple"] = false;
+  Check(!naim::controller::ValidateTrainingWorkflow(
+             list_graph, json::array({list_executor}))
+             .at("ok")
+             .get<bool>(),
+        "a scalar input accepted multiple artifact connections");
+  list_executor["operations"].back()["inputs"][0]["multiple"] = true;
+  list_graph["edges"].push_back(list_graph["edges"][0]);
+  Check(!naim::controller::ValidateTrainingWorkflow(
+             list_graph, json::array({list_executor}))
+             .at("ok")
+             .get<bool>(),
+        "a duplicate artifact connection was accepted twice");
   runtime_graph["nodes"][0]["settings"]["parameters"]["seed"] = -1;
   Check(!naim::controller::ValidateTrainingWorkflow(runtime_graph, json::array({executor})).at("ok").get<bool>(),
         "executor schema range was not checked");
@@ -610,7 +725,8 @@ int training_workflow_tests() {
   // fixtures.
   naim::RegisteredHostRecord host;
   host.node_name = "compute";
-  host.capabilities_json = R"({"storage_root":"/compute"})";
+  host.capabilities_json =
+      R"({"storage_root":"/compute","runtime_capabilities":{"training_budget":1}})";
   host.registration_state = "registered";
   host.session_state = "connected";
   store.UpsertRegisteredHost(host);
@@ -771,6 +887,19 @@ int training_workflow_tests() {
     store.UpdateHostAssignmentStatus(original.id,
                                      naim::HostAssignmentStatus::Claimed,
                                      "worker fixture started");
+    const auto config = json::parse(job.training_config_json);
+    if (config.contains("gpu_lease_id")) {
+      naim::controller::TrainingBudgetLedger ledger(path);
+      const auto lease_id = config.at("gpu_lease_id").get<std::string>();
+      if (ledger.Lease(lease_id).at("state") == "queued")
+        ledger.Activate(lease_id, original.id, job.node_name);
+      if (ledger.Lease(lease_id).at("state") == "active")
+        ledger.Settle(lease_id, original.id,
+                      static_cast<std::int64_t>(
+                          std::ceil(report.value("elapsed_seconds", 0.0) *
+                                    config.at("gpu_ids").size() * 1000)),
+                      "worker-fixture/" + std::to_string(original.id));
+    }
     store.UpdateHostAssignmentProgress(original.id,
                                        json{{"report", report}}.dump());
     store.UpdateHostAssignmentStatus(original.id, status,
@@ -1027,6 +1156,20 @@ int training_workflow_tests() {
       for (const auto &after : adjusted_raw.at("stages"))
         if (after.at("key") == stage.at("key"))
           Check(after == stage, "recovery changed a completed action");
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  const auto shared_id = adjusted.at("experiment_budget_id").get<std::string>();
+  naim::controller::TrainingBudgetLedger shared_ledger(path);
+  Check(shared_ledger.Read(shared_id).at("limit_hours") == .02,
+        "run recovery silently raised the shared experiment allowance");
+  const auto waiting_budget =
+      json::parse(call(Request("GET", "runs/" + recovery_id)).body).at("run");
+  for (const auto &stage : waiting_budget.at("stages"))
+    if (stage.at("key") == "train")
+      Check(stage.at("status") == "awaiting_budget" &&
+                stage.contains("budget_wait"),
+            "insufficient shared time failed the block instead of explaining "
+            "the wait");
+  shared_ledger.Increase(shared_id, .25);
   service.PumpWorkflows(path, (root / "artifacts").string());
   std::string next_budget_job;
   const auto after_adjustment = json::parse(store.LoadModelTrainingRun(recovery_id)->payload_json);

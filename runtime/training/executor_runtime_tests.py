@@ -25,6 +25,15 @@ def manifest(command):
 
 
 class ExecutorRuntimeTests(unittest.TestCase):
+    def test_artifact_lists_validate_each_type_and_keep_scalar_ports_strict(self):
+        from artifact_contract import validate_port
+        port = {"key": "sources", "type": "dataset", "multiple": True}
+        values = [{"kind": "dataset"}, {"kind": "dataset"}]
+        self.assertEqual(validate_port(values, port), values)
+        for invalid in [{"kind": "dataset"}, [], values + [{"kind": "model"}], values * 129]:
+            with self.assertRaises(ValueError): validate_port(invalid, port)
+        with self.assertRaises(ValueError): validate_port(values, {**port, "multiple": False})
+
     def test_identical_files_on_distinct_ports_keep_distinct_checked_manifests(self):
         from executor_sdk import artifact_manifest
         with tempfile.TemporaryDirectory() as temp:

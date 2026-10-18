@@ -1,6 +1,9 @@
 #include "training/training_service.h"
+#include "training/training_artifacts.h"
+#include "training/training_budget.h"
 #include "training/training_credentials.h"
 #include "training/training_executor_contract.h"
+#include "training/training_native_artifacts.h"
 #include "training/training_workflow_catalog.h"
 
 #include <algorithm>
@@ -1077,6 +1080,11 @@ json TrainingService::BuildRunPayload(
           status = "awaiting_review";
       }
     }
+    if (stage.value("manual_status", "pending") == "pending" &&
+        stage.contains("budget_wait")) {
+      status = "awaiting_budget";
+      phase = "Waiting for shared GPU budget";
+    }
     stage["status"] = status;
     if (status == "completed" || status == "skipped")
       ++complete;
@@ -1104,6 +1112,12 @@ json TrainingService::BuildRunPayload(
   run["has_active_stages"] = active;
   run["completed_stages"] = complete;
   run["total_stages"] = total;
+  if (run.value("execution_contract_version", 0) == 2) {
+    TrainingBudgetLedger ledger(store.db_path());
+    run["budget"] =
+        ledger.RunUsage(run.at("id"), run.at("budget").at("limit_hours"));
+    run["experiment_budget"] = ledger.Read(run.at("experiment_budget_id"));
+  }
   return run;
 }
 
@@ -1392,6 +1406,8 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
   if (!request.path.starts_with("/api/v1/training/"))
     return std::nullopt;
   std::lock_guard<std::recursive_mutex> lock(training_run_mutex);
+  if (auto response = HandleBudgets(db_path, request))
+    return response;
   if (auto response = HandleCredentials(db_path, request))
     return response;
   if (auto response = HandleUploads(db_path, request))
@@ -1681,6 +1697,14 @@ HttpResponse TrainingService::CreateJob(
     }
 
     auto configuration = json::parse(job.training_config_json);
+    if (job.runner_profile != "naim-executor" &&
+        (configuration.contains("native_source") ||
+         configuration.contains("executor_files") ||
+         configuration.value("storage_publication", json::object())
+                 .value("format", std::string{}) == "files-v2"))
+      return BuildJson(422,
+                       {{"message", "Use a registered executor for checked "
+                                    "native sources and artifact files."}});
     if (job.runner_profile == "naim-executor") {
       ControllerStore registry(db_path);
       auto allowed = TrainingExecutors(registry);
@@ -1704,6 +1728,42 @@ HttpResponse TrainingService::CreateJob(
       const auto capabilities = json::parse(host->capabilities_json);
       if (capabilities.value("runtime_capabilities", json::object()).value("training_executor", 0) < 1)
         return BuildJson(422, {{"message", "Update this node's worker to support registered Training executors."}});
+      if ((configuration.value("storage_publication", json::object()).value("format", std::string{}) == "files-v2" ||
+           !configuration.value("executor_files", json::array()).empty()) &&
+          capabilities.value("runtime_capabilities", json::object()).value("training_artifact_files", 0) != 1)
+        return BuildJson(422, {{"message", "Update this worker to transfer checked artifact files."}});
+      configuration.erase("native_source");
+      if (binding.at("operation").contains("native_source_parameter")) {
+        if (capabilities.value("runtime_capabilities", json::object())
+                .value("training_artifact_files", 0) != 1)
+          return BuildJson(
+              422,
+              {{"message",
+                "Update this worker to prepare checked native source views."}});
+        const auto key = binding.at("operation")
+                             .at("native_source_parameter")
+                             .get<std::string>();
+        configuration["native_source"] = ResolveTrainingNativeArtifactSource(
+            registry, configuration.at("executor_parameters").at(key),
+            job.node_name);
+      }
+      if (configuration.value("storage_publication", json::object())
+              .value("format", std::string{}) == "files-v2") {
+        auto &publication = configuration["storage_publication"];
+        publication["existing_versions"] = json::array();
+        for (const auto &version : TrainingArtifacts(registry).List())
+          for (const auto &copy : version.at("replicas")) {
+            const auto saved =
+                copy.value("storage_publication", json::object());
+            if (copy.value("state", std::string{}) == "ready" &&
+                saved.value("type", std::string{}) == "files-v2" &&
+                saved.value("status", std::string{}) == "verified" &&
+                saved.at("node_name") == publication.at("node_name")) {
+              publication["existing_versions"].push_back(version.at("sha256"));
+              break;
+            }
+          }
+      }
       configuration["min_free_disk_bytes"] = binding.at("operation").at("resources").at("min_disk_mb").get<std::uint64_t>() * 1024 * 1024;
       configuration["min_free_gpu_mib"] = binding.at("operation").at("resources").at("min_gpu_memory_mb");
       configuration["min_free_host_mib"] = binding.at("operation").at("resources").at("min_host_memory_mb");
@@ -1735,6 +1795,25 @@ HttpResponse TrainingService::CreateJob(
         return BuildJson(
             409, json{{"message",
                        "resume the training run before submitting a stage"}});
+      if (parent.value("execution_contract_version", 0) == 2 &&
+          !configuration.value("dry_run", false) &&
+          !configuration.value("gpu_ids", json::array()).empty()) {
+        if (!configuration.contains("gpu_lease_id"))
+          return BuildJson(409, {{"message", "Reserve the shared GPU allowance "
+                                             "before submitting this block."}});
+        const auto lease = TrainingBudgetLedger(db_path).Lease(
+            configuration.at("gpu_lease_id"));
+        if (lease.at("state") != "queued" || lease.at("job_id") != job.id ||
+            lease.at("run_id") != parent.at("id") ||
+            lease.at("node_name") != job.node_name ||
+            lease.at("gpu_count") != configuration.at("gpu_ids").size() ||
+            lease.at("budget_id") != parent.at("experiment_budget_id") ||
+            configuration.value("experiment_budget_id", std::string{}) !=
+                parent.at("experiment_budget_id").get<std::string>())
+          return BuildJson(
+              409, {{"message",
+                     "The GPU reservation does not match this graph block."}});
+      }
     }
     if (duplicate_store.LoadModelTrainingJob(job.id).has_value() ||
         duplicate_store.LoadModelTrainingRun(job.id).has_value())
@@ -1885,6 +1964,10 @@ HttpResponse TrainingService::UpdateJobStatus(
       return BuildJson(200, json{{"job", BuildJobPayload(*job)}});
     }
     auto config = json::parse(job->training_config_json);
+    if (config.contains("gpu_lease_id"))
+      return BuildJson(409,
+                       {{"message", "Use the block recovery menu to create a "
+                                    "separately budgeted attempt."}});
     if(const auto owner=OwningRun(store,job_id)) {
       const auto parent=json::parse(owner->payload_json);
       if(parent.contains("graph")) {

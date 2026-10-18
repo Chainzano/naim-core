@@ -1,13 +1,29 @@
 """Shared data requirements for executor ports and saved artifact descriptors."""
 
+# These fields describe a copy or its transport, not immutable content.
+LOCATION_FIELDS = frozenset({"path", "path_kind", "manifest_path", "manifest_sha256",
+    "artifact_relative_path", "manifest_relative_path", "storage_publication",
+    "node_name", "verified_node", "transfer", "dependency_bindings",
+    "producer_job_id", "assignment_id"})
+
+
+def manifest_document(value):
+    return {key: item for key, item in value.items() if key not in LOCATION_FIELDS}
+
 
 def validate_descriptor_metadata(document, value):
-    for key in ["kind", "format", "columns", "splits", "family", "profile_only", "dataset_id", "source_model_id", "source_job_id", "dataset_manifest_sha256", "native_manifest_sha256"]:
+    for key in ["artifact_contract_version", "dependencies", "kind", "format", "columns", "splits", "family", "profile_only", "dataset_id", "source_model_id", "source_job_id", "dataset_manifest_sha256", "native_manifest_sha256"]:
         if document.get(key) != value.get(key):
             raise ValueError("artifact descriptor differs from its checked manifest: " + key)
 
 
 def validate_port(value, port):
+    if port.get("multiple", False):
+        if not isinstance(value, list) or len(value) > 256 or (port.get("required", True) and not value):
+            raise ValueError("artifact input needs a bounded list: " + port["key"])
+        for item in value:
+            validate_port(item, {**port, "multiple": False})
+        return value
     if not isinstance(value, dict):
         raise ValueError("artifact descriptor must be an object: " + port["key"])
     accepted = port.get("accepts", [port["type"]])

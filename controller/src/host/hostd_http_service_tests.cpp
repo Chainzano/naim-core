@@ -2,18 +2,21 @@
 #include <filesystem>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <thread>
 
 #include <nlohmann/json.hpp>
 
+#include "app/controller_time_support.h"
 #include "host/hostd_http_service.h"
 #include "host/hostd_http_support.h"
-#include "training/training_uploads.h"
-#include "naim/security/crypto_utils.h"
 #include "naim/runtime/runtime_status.h"
+#include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
+#include "training/training_budget.h"
+#include "training/training_uploads.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -155,7 +158,9 @@ json DecryptResponse(
   const std::string& node_name,
   const std::string& session_token,
   const std::string& message_type) {
-  Expect(response.status_code == 200, "encrypted response should be HTTP 200");
+  Expect(response.status_code == 200,
+         "encrypted response should be HTTP 200: " +
+             std::to_string(response.status_code) + " " + response.body);
   const auto payload = json::parse(response.body);
   Expect(payload.value("encrypted", false), "response should be encrypted");
   const auto sequence_number =
@@ -343,9 +348,12 @@ void TestObservationPersistsTrainingProtocols() {
                                           {"runtime_capabilities", runtime}}));
   };
   const json supported = {{"training_executor", 1},
+                          {"training_budget", 1},
+                          {"training_artifact_files", 1},
                           {"reader_checkpoint_comparison", 1},
                           {"training_credentials", 1},
-                          {"training_storage_browser", 1}, {"training_upload", 1}};
+                          {"training_storage_browser", 1},
+                          {"training_upload", 1}};
   auto advertised = supported;
   advertised["unknown_protocol"] = 1;
   (void)DecryptResponse(send(advertised), node, token, "observations/upsert");
@@ -356,7 +364,8 @@ void TestObservationPersistsTrainingProtocols() {
   Expect(stored() == supported, "all supported Training protocols must reach "
                                 "scheduling and source browsing");
   for (const auto *key : {"training_executor", "reader_checkpoint_comparison",
-                          "training_credentials", "training_storage_browser", "training_upload"}) {
+                          "training_credentials", "training_storage_browser",
+                          "training_upload", "training_budget", "training_artifact_files"}) {
     for (const auto &invalid : json::array({-1, 2, 0.5, true, "1", nullptr})) {
       auto malformed = supported;
       malformed[key] = invalid;
@@ -421,6 +430,199 @@ void TestTrainingUploadRequiresBoundEncryptedSession() {
          "another registered node reached the upload session");
 }
 
+void TestTrainingBudgetRequiresClaimedBoundEncryptedSession() {
+  const auto db = MakeTempDbPath("training-budget-session");
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "training-worker";
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.public_key_base64 = keys.public_key_base64;
+  store.UpsertRegisteredHost(host);
+  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  const auto token = OpenSession(service, db, host.node_name,
+                                 keys.private_key_base64, "GPU lease test");
+  naim::controller::TrainingBudgetLedger ledger(db);
+  const auto budget = ledger.Create("Shared GPU test", 1, 1, 1);
+  const auto lease = ledger.Reserve(budget.at("id"), "attempt-1", "run", "job",
+                                    host.node_name, 1, 60000);
+  naim::HostAssignment assignment;
+  assignment.node_name = host.node_name;
+  assignment.plane_name = "training:job";
+  assignment.assignment_type = "model-training-run";
+  assignment.desired_state_json = json{
+      {"job_id", "job"},
+      {"training_config",
+       {{"gpu_lease_id", lease.at("id")},
+        {"experiment_budget_id", budget.at("id")},
+        {"gpu_ids",
+         json::array({"0"})}}}}.dump();
+  store.EnqueueHostAssignments({assignment});
+  const auto id = store.LoadHostAssignments(host.node_name).front().id;
+  const std::string path = "/api/v1/hostd/training-budget/exchange";
+  json input = {{"action", "activate"},
+                {"assignment_id", id},
+                {"lease_id", lease.at("id")}};
+  HttpRequest plain;
+  plain.method = "POST";
+  plain.path = path;
+  plain.headers = {{"x-naim-host-token", token}};
+  plain.body = input.dump();
+  Expect(Send(service, db, plain).status_code == 403,
+         "a plaintext request activated a GPU lease");
+  std::uint64_t sequence = 0;
+  const auto exchange = [&](const json &value) {
+    return Send(service, db,
+                EncryptedHostRequest(path, host.node_name, token,
+                                     "training-budget/exchange", ++sequence,
+                                     value));
+  };
+  Expect(exchange(input).status_code == 409,
+         "a pending assignment activated a GPU lease");
+  Expect(store.ClaimNextHostAssignment(host.node_name).has_value(),
+         "test worker did not claim its assignment");
+  const auto request =
+      EncryptedHostRequest(path, host.node_name, token,
+                           "training-budget/exchange", ++sequence, input);
+  const auto activated =
+      DecryptResponse(Send(service, db, request), host.node_name, token,
+                      "training-budget/exchange");
+  Expect(activated.at("lease").at("assignment_id") == id,
+         "the GPU lease did not bind its assignment");
+  Expect(Send(service, db, request).status_code == 409,
+         "a GPU activation replay was accepted");
+  const auto deadline = activated.at("lease").at("deadline_ms");
+  const auto repeated = DecryptResponse(exchange(input), host.node_name, token,
+                                        "training-budget/exchange");
+  Expect(repeated.at("lease").at("deadline_ms") == deadline,
+         "an activation retry extended GPU time");
+  auto wrong = input;
+  wrong["lease_id"] = "other";
+  Expect(exchange(wrong).status_code == 404,
+         "an unrelated lease reached the assignment");
+  const auto other_keys = naim::GenerateSigningKeypair();
+  host.node_name = "another-worker";
+  host.public_key_base64 = other_keys.public_key_base64;
+  store.UpsertRegisteredHost(host);
+  const auto other_token =
+      OpenSession(service, db, host.node_name, other_keys.private_key_base64,
+                  "foreign worker");
+  Expect(Send(service, db,
+              EncryptedHostRequest(path, host.node_name, other_token,
+                                   "training-budget/exchange", 1, input))
+                 .status_code == 404,
+         "another worker reached the GPU lease");
+  host.node_name = "training-worker";
+  input["action"] = "observe";
+  input["gpu_ms"] = "1000";
+  Expect(exchange(input).status_code == 422,
+         "a noninteger allocation duration was accepted");
+  input["gpu_ms"] = 1000;
+  (void)DecryptResponse(exchange(input), host.node_name, token,
+                        "training-budget/exchange");
+  input["action"] = "settle";
+  input["receipt_id"] = "worker/assignment/final";
+  (void)DecryptResponse(exchange(input), host.node_name, token,
+                        "training-budget/exchange");
+  (void)DecryptResponse(exchange(input), host.node_name, token,
+                        "training-budget/exchange");
+  Expect(ledger.Read(budget.at("id")).at("used_gpu_ms") == 1000,
+         "a GPU receipt retry charged twice");
+  input["gpu_ms"] = 2000;
+  Expect(exchange(input).status_code == 409,
+         "a different final receipt replaced confirmed use");
+}
+
+void TestEmptyFileUploadTicket() {
+  const auto db = MakeTempDbPath("empty-file-upload");
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "uploader";
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.public_key_base64 = keys.public_key_base64;
+  store.UpsertRegisteredHost(host);
+  auto target = host;
+  target.node_name = "store01";
+  target.storage_role_enabled = true;
+  store.UpsertRegisteredHost(target);
+  naim::HostPeerLinkRecord link;
+  link.observer_node_name = "uploader";
+  link.peer_node_name = "store01";
+  link.peer_endpoint = "http://127.0.0.1:47001";
+  link.tcp_reachable = true;
+  link.last_probe_at =
+      naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+  store.UpsertHostPeerLink(link);
+  link.observer_node_name = "store01";
+  link.peer_node_name = "uploader";
+  store.UpsertHostPeerLink(link);
+  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  const auto token = OpenSession(service, db, "uploader",
+                                 keys.private_key_base64, "empty file fixture");
+  const std::string path = "/api/v1/hostd/file-upload-tickets";
+  json input = {{"target_node_name", "store01"},
+                {"target_relative_path", "dataset/empty.jsonl"},
+                {"sha256", naim::ComputeSha256Hex("")},
+                {"size_bytes", 0}};
+  std::uint64_t sequence = 0;
+  const auto exchange = [&](const json &body) {
+    return Send(service, db,
+                EncryptedHostRequest(path, "uploader", token,
+                                     "file-upload-tickets/create", ++sequence,
+                                     body));
+  };
+  const auto issued = DecryptResponse(exchange(input), "uploader", token,
+                                      "file-upload-tickets/create");
+  Expect(issued.at("status") == "issued" && issued.at("size_bytes") == 0,
+         "a real zero-byte file could not obtain a scoped upload ticket");
+  for (const auto &invalid :
+       json::array({-1, true, 0.5, "0", nullptr,
+                    std::numeric_limits<std::uint64_t>::max()})) {
+    input["size_bytes"] = invalid;
+    Expect(exchange(input).status_code == 400,
+           "an invalid file size obtained an upload ticket");
+  }
+  input.erase("size_bytes");
+  Expect(exchange(input).status_code == 400,
+         "a missing file size became an implicit empty upload");
+  naim::ModelTrainingJobRecord job;
+  job.id = "publication-control";
+  job.node_name = "uploader";
+  job.status = "running";
+  job.training_config_json = "{}";
+  store.UpsertModelTrainingJob(job);
+  naim::HostAssignment assignment;
+  assignment.node_name = job.node_name;
+  assignment.assignment_type = "model-training-run";
+  assignment.plane_name = "training:" + job.id;
+  assignment.desired_state_json = json{{"job_id", job.id}}.dump();
+  store.EnqueueHostAssignments({assignment});
+  const auto claimed = store.ClaimNextHostAssignment(job.node_name);
+  Expect(claimed.has_value(), "publication fixture was not claimed");
+  const auto before = store.LoadHostAssignment(claimed->id)->progress_json;
+  const auto poll = [&] {
+    const auto message = "assignments/" + std::to_string(claimed->id) + "/progress";
+    return DecryptResponse(Send(service, db, EncryptedHostRequest(
+        "/api/v1/hostd/" + message, job.node_name, token, message, ++sequence,
+        json{{"control_poll", true}})), job.node_name, token, message).at("continue");
+  };
+  Expect(poll() == true, "running work could not publish checked files");
+  Expect(store.LoadHostAssignment(claimed->id)->progress_json == before,
+         "a publication control poll overwrote progress or the compute report");
+  job.status = "stopping";
+  store.UpsertModelTrainingJob(job);
+  Expect(poll() == false, "storage publication ignored the operator stop");
+  job.status = "running";
+  store.UpsertModelTrainingJob(job);
+  store.UpdateHostAssignmentStatus(claimed->id, naim::HostAssignmentStatus::Applied);
+  Expect(poll() == false, "an already finished assignment continued publication");
+}
+
 }  // namespace
 
 int hostd_http_service_tests() {
@@ -428,6 +630,8 @@ int hostd_http_service_tests() {
   TestObservationUpdatesStoredStorageRoot();
   TestObservationPersistsTrainingProtocols();
   TestTrainingUploadRequiresBoundEncryptedSession();
+  TestEmptyFileUploadTicket();
+  TestTrainingBudgetRequiresClaimedBoundEncryptedSession();
   TestLongPollResponseUsesOriginalSessionToken();
   std::cout << "ok: long-poll-response-uses-original-session-token\n";
   return 0;

@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <set>
 #include <stdexcept>
 
@@ -119,6 +120,12 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
       payload.value("training_config", nlohmann::json::object());
   const auto devices = config.value("gpu_ids", nlohmann::json::array());
   const auto assignment_id = payload.value("assignment_id", 0);
+  if (config.contains("gpu_lease_id") &&
+      (!payload.contains("gpu_lease_deadline_monotonic_ms") ||
+       !payload.at("gpu_lease_deadline_monotonic_ms").is_number_integer() ||
+       payload.at("gpu_lease_deadline_monotonic_ms").get<std::int64_t>() <= 0 ||
+       payload.value("gpu_lease_boot_id", std::string{}).empty()))
+    throw std::runtime_error("Activate the GPU lease before container launch.");
   std::set<std::string> mounted;
   const auto mount_parent = [&](const HostdCommandSupport &support,
                                 const std::string &source, bool read_only,
@@ -202,17 +209,46 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
       command += mount_parent(command_support,
                               reference.at("cache_root").get<std::string>(),
                               true, mounted);
-    for (const auto &input : config.value("executor_inputs", nlohmann::json::object())) {
-      if (input.is_object() && input.contains("path") && !input.contains("transfer")) {
-        command +=
-            mount_parent(command_support, input.at("path").get<std::string>(),
-                         true, mounted);
-        if (input.contains("manifest_path"))
-          command += mount_parent(command_support,
-                                  input.at("manifest_path").get<std::string>(),
-                                  true, mounted);
-      }
-    }
+    std::size_t input_count = 0;
+    std::function<void(const nlohmann::json &, int)> mount_input =
+        [&](const nlohmann::json &input, int depth) {
+          if (input.is_array()) {
+            if (depth >= 32 || ++input_count > 4096 || input.size() > 256)
+              throw std::runtime_error("The input artifact list is too large.");
+            for (const auto &child : input)
+              mount_input(child, depth + 1);
+            return;
+          }
+          if (!input.is_object() || !input.contains("path"))
+            return;
+          if (depth >= 32 || ++input_count > 4096)
+            throw std::runtime_error(
+                "The executor input dependency graph is too large.");
+          if (input.value("artifact_contract_version", nlohmann::json(0)) != 2)
+            throw std::runtime_error("Import this executor input into artifact "
+                                     "contract v2 before mounting it.");
+          if (input.value("transfer", nlohmann::json::object()).value("type", std::string{}) == "files-v2")
+            throw std::runtime_error("Prepare checked input files before starting the executor container.");
+          if (!input.contains("transfer")) {
+            command += mount_parent(command_support,
+                                    input.at("path").get<std::string>(), true,
+                                    mounted);
+            if (input.contains("manifest_path"))
+              command += mount_parent(
+                  command_support, input.at("manifest_path").get<std::string>(),
+                  true, mounted);
+          }
+          const auto bindings =
+              input.value("dependency_bindings", nlohmann::json::object());
+          if (!bindings.is_object())
+            throw std::runtime_error(
+                "Executor dependency bindings must be an object.");
+          for (const auto &child : bindings)
+            mount_input(child, depth + 1);
+        };
+    for (const auto &input :
+         config.value("executor_inputs", nlohmann::json::object()))
+      mount_input(input, 0);
   }
   if (!executor && !preparation && !config.value("input_preparation", false))
     command += mount_parent(command_support, base_model_path, true, mounted);
@@ -264,7 +300,10 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   command += " -v " +
              command_support.ShellQuote(output_path.string() + ":" + output_path.string() + ":rw");
   command += " " + command_support.ShellQuote(image);
-  if(config.contains("workflow_deadline_seconds")) {
+  if (payload.contains("gpu_lease_deadline_monotonic_ms")) {
+    command += " python3 /runtime/training/lease_watchdog.py --job-file " +
+               command_support.ShellQuote(job_file.string()) + " --";
+  } else if (config.contains("workflow_deadline_seconds")) {
     const auto seconds=std::max(1,static_cast<int>(std::floor(config.at("workflow_deadline_seconds").get<double>()))-5);
     command += " timeout --signal=TERM --kill-after=5s " + std::to_string(seconds) + "s";
   }

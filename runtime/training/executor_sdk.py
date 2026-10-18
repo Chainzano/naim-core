@@ -44,32 +44,49 @@ def stopped():
     return value.get("action") == "stop" and value.get("assignment_id") == int(os.environ["NAIM_EXECUTOR_ASSIGNMENT"])
 
 
-def checksum(path):
+def checksum(path, on_progress=None):
     digest = hashlib.sha256()
     with Path(path).open("rb") as handle:
         for block in iter(lambda: handle.read(8 * 1024 * 1024), b""):
             digest.update(block)
+            if on_progress: on_progress(len(block))
     return digest.hexdigest()
 
 
-def artifact(kind, path, **metadata):
+def artifact(kind, path, *, allow_stop=False, **metadata):
     root = Path(path).resolve(strict=True)
     files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())
     if not files:
         raise ValueError("an artifact must contain files")
     entries = []
+    import time
+    last_update, checked_bytes = 0, 0
+    can_emit = all(key in os.environ for key in ["NAIM_EXECUTOR_OUTPUT", "NAIM_TRAINING_JOB_ID", "NAIM_EXECUTOR_ASSIGNMENT"])
+    def measured_block(count):
+        nonlocal last_update, checked_bytes
+        if allow_stop and stopped(): raise InterruptedError("artifact measurement stopped")
+        checked_bytes += count
+        now = time.monotonic()
+        if can_emit and now - last_update >= 1:
+            emit("metrics", phase="hashing-artifact", checked_bytes=checked_bytes,
+                 checked_files=len(entries), total_files=len(files))
+            last_update = now
     for file in files:
         if file.is_symlink() or (root.is_dir() and not file.resolve().is_relative_to(root)):
             raise ValueError("artifact files must stay inside their root")
         before = file.stat()
-        digest = checksum(file)
+        digest = checksum(file, measured_block)
         after = file.stat()
         if (before.st_size, before.st_mtime_ns, before.st_ctime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns, after.st_ino):
             raise ValueError("artifact changed during verification")
         entries.append({"path": file.name if root.is_file() else file.relative_to(root).as_posix(),
                         "size_bytes": before.st_size, "sha256": digest})
-    identity = hashlib.sha256(json.dumps(entries, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return {**metadata, "kind": kind, "path": str(root), "files": entries, "sha256": identity}
+    from artifact_identity import VERSION, dependencies, identity
+    references = dependencies(metadata.pop("dependencies", []))
+    measured = identity(kind, metadata.get("format", ""), entries, references)
+    return {**metadata, "artifact_contract_version": VERSION, "kind": kind,
+            "path": str(root), "path_kind": "file" if root.is_file() else "directory",
+            "files": entries, "dependencies": references, "sha256": measured}
 
 
 def artifact_manifest(value):

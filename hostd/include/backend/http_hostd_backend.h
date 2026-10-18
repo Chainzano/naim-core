@@ -26,6 +26,7 @@ public:
                                   const std::string &status_message) override;
   bool UpdateHostAssignmentProgress(int assignment_id,
                                     const nlohmann::json &progress) override;
+  bool MayContinueTrainingPublication(int assignment_id) override;
   nlohmann::json RequestModelArtifactChunk(
       const std::string &requester_node_name,
       const std::string &source_node_name, const std::string &source_path,
@@ -57,6 +58,8 @@ public:
                            const std::string &ticket_id) override;
   nlohmann::json ExchangeTrainingUpload(
       const std::string& node, const nlohmann::json& input) override;
+  nlohmann::json ExchangeTrainingBudget(const std::string &node,
+                                        const nlohmann::json &input) override;
   void UpsertHostObservation(const naim::HostObservation &observation) override;
   void UpsertHostTelemetry(const naim::HostTelemetryFrame &frame) override;
   void AppendEvent(const naim::EventRecord &event) override;

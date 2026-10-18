@@ -7,6 +7,36 @@ const raw = await readFile(new URL("../../../controller/src/training/training_wo
 const catalogue = JSON.parse(raw.slice(raw.indexOf("(") + 1, raw.lastIndexOf(")CATALOG")));
 const gallery = process.env.NAIM_TRAINING_GALLERY;
 
+test("operator can connect several artifacts to one declared input and remove one", async ({ page }, testInfo) => {
+  const source = { type:"runtime.example.source", label:"Source dataset", description:"Get checked data.", inputs:[],
+    outputs:[{key:"data",type:"dataset",label:"Checked records"}], output:"dataset", fields:[] };
+  const target = { type:"runtime.example.combine", label:"Combine sources", description:"Use several checked sources.",
+    inputs:[{key:"sources",type:"dataset",label:"Source datasets",multiple:true,required:true}],
+    outputs:[{key:"dataset",type:"dataset",label:"Mixture"}], output:"dataset", fields:[] };
+  const state = await fixture(page,"training_operator",[source,target]);
+  state.drafts.push({id:"multiple-inputs",revision:1,output_name:"Several source datasets",gpu_budget_hours:0,
+    graph:{nodes:[{id:"first",type:source.type,label:"First source",position:{x:0,y:0},settings:{}},
+      {id:"second",type:source.type,label:"Second source",position:{x:0,y:260},settings:{}},
+      {id:"combine",type:target.type,position:{x:380,y:130},settings:{}}],edges:[]}});
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByLabel("Open a saved draft",{exact:true}).selectOption("multiple-inputs");
+  await page.getByRole("button",{name:"Graph",exact:true}).click();
+  await page.locator('.react-flow__node[data-id="combine"]').click();
+  const choices=page.getByRole("group",{name:"Source datasets connections",exact:true});
+  await choices.getByRole("checkbox",{name:"First source Checked records"}).check();
+  await choices.getByRole("checkbox",{name:"Second source Checked records"}).check();
+  await page.getByRole("button",{name:"Save draft",exact:true}).click();
+  await expect.poll(()=>state.drafts[0].graph.edges.length).toBe(2);
+  await expect(page.locator(".react-flow__edge-path")).toHaveCount(2);
+  await screenshot(page,testInfo,"multiple-artifact-inputs");
+  await choices.getByRole("checkbox",{name:"First source Checked records"}).uncheck();
+  await page.getByRole("button",{name:"Save draft",exact:true}).click();
+  await expect.poll(()=>state.drafts[0].graph.edges.map(edge=>edge.source)).toEqual(["second"]);
+  await expect(choices.getByRole("checkbox",{name:"Second source Checked records"})).toBeChecked();
+  expect(state.errors).toEqual([]);
+});
+
 test("run blocks move independently of frozen settings and survive progress updates and reload", async ({ page, browserName }, testInfo) => {
   const state = await fixture(page);
   const graph = { nodes: ["model", "dataset"].map((type, index) => ({ id: type, type, position: { x: index * 360, y: 0 }, settings: {} })), edges: [] };
@@ -69,7 +99,7 @@ test("run blocks move independently of frozen settings and survive progress upda
 });
 
 async function fixture(page, role = "admin", extraBlocks = []) {
-  const drafts = []; const deliveries = []; const errors = []; const runs = []; const executionJobs = []; const recoveries = []; const node = { node_name: "buildhost", session_state: "connected", storage_root: "/compute", capabilities: { storage_root: "/compute" }, capacity_summary: { gpu_count: 1 } };
+  const budgets = []; const drafts = []; const deliveries = []; const errors = []; const runs = []; const executionJobs = []; const recoveries = []; const node = { node_name: "buildhost", session_state: "connected", storage_root: "/compute", capabilities: { storage_root: "/compute" }, capacity_summary: { gpu_count: 1 } };
   const prepared = { id: "prepared-version", output_name: "Verified English speech · v1", method: "dataset_prepare", status: "completed", created_at: "2026-10-15 10:00:00", training_config: {}, result: { inspection: { valid: true, splits: { train: {}, validation: {}, test: {}, "accented-test": {} } }, dataset_artifact: { version: "english-v1", storage_node_name: "store01", manifest_sha256: "abc" } } };
   let email = { email: "operator@example.com", configured: true, enabled: true, transport_ready: true, event_types: ["*"], severities: ["error", "critical"], recoveries: true };
   page.on("pageerror", (error) => errors.push(error.message));
@@ -82,6 +112,26 @@ async function fixture(page, role = "admin", extraBlocks = []) {
     if (path.endsWith("/host-observations")) return reply({ observations: [{ node_name: "buildhost", gpu_telemetry: { devices: [{ gpu_device: "0", name: "CUDA GPU", free_vram_mb: 95000 }] } }] });
     if (path.endsWith("/dashboard")) return reply({ plane: { total: 0 }, runtime: {}, rollout: {}, alerts: {} });
     if (path.endsWith("/model-library")) return reply({ items: [{ path: "/models/base", name: "Speech encoder", node_name: "buildhost" }], roots: [], nodes: [node] });
+    if (path.endsWith("/training/budgets")) {
+      if (method === "POST") {
+        const input = route.request().postDataJSON();
+        const budget = { id:`budget-${budgets.length + 1}`, ...input, used_hours:0, reserved_hours:0, remaining_hours:input.limit_hours };
+        budgets.push(budget); return reply({ budget }, 201);
+      }
+      return reply({ budgets });
+    }
+    if (path.includes("/training/budgets/")) {
+      const budget = budgets.find(item => path.split("/training/budgets/")[1].split("/")[0] === item.id);
+      if (path.endsWith("/leases")) return reply({ leases:budget.allocations || [] });
+      if (path.endsWith("/history")) return reply({ changes:budget.changes || [] });
+      if (method === "PUT") {
+        budget.changes = [{ id:1, actor_username:"operator", event:"increased", at_ms:1792285324000,
+            previous_hours:budget.limit_hours, limit_hours:route.request().postDataJSON().limit_hours }];
+        Object.assign(budget, route.request().postDataJSON());
+        budget.remaining_hours = budget.limit_hours - budget.used_hours - budget.reserved_hours;
+      }
+      return reply({ budget });
+    }
     if (path.endsWith("/training/presets")) return reply({ presets: [] });
     if (path.endsWith("/training/jobs")) return reply({ jobs: [prepared] });
     if (path.endsWith("/training/runs")) return reply({ runs });
@@ -113,7 +163,7 @@ async function fixture(page, role = "admin", extraBlocks = []) {
     return reply({ items: [], nodes: [], groups: [], skills: [], events: [] });
   });
   await page.addInitScript(axe.source);
-  return { drafts, errors, runs, executionJobs, recoveries };
+  return { budgets, drafts, errors, runs, executionJobs, recoveries };
 }
 async function screenshot(page, testInfo, name) {
   if (!gallery) return; await mkdir(gallery, { recursive: true }); await page.screenshot({ path: join(gallery, `${testInfo.project.name}-${name}.png`), fullPage: !(await page.locator("dialog[open]").count()) });
@@ -711,7 +761,7 @@ test("a named package import keeps its zero GPU budget", async ({ page }, testIn
   });
   await page.goto("/?page=models&tab=training&run=previous-import");
   await page.getByRole("button",{name:"New run",exact:true}).click();
-  await expect(page.getByLabel("Total GPU-hours",{exact:true})).toHaveValue("0");
+  await expect(page.getByLabel("Run GPU-hours",{exact:true})).toHaveValue("0");
   await page.getByLabel("Experiment name",{exact:true}).fill("Reuse my selected reader");
   await page.getByRole("region", { name:"Generate training plan" }).getByLabel("Output storage",{exact:true}).selectOption("store01");
   await page.getByRole("combobox",{name:/^Saved package/}).selectOption({label:"Selected speech reader · store01"});
@@ -1067,3 +1117,56 @@ test(`registered results show saved files and ${profileOnly ? "intentional resou
   expect(state.errors).toEqual([]);
 });
 }
+
+
+test("shared budgets can be created, attached and raised without changing the run allowance", async ({ page }, testInfo) => {
+  const state = await fixture(page, "training_operator");
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button", { name:"New run", exact:true }).click();
+  await page.getByRole("button", { name:"Create speech workflow", exact:true }).click();
+  await page.getByLabel("Responsible user", { exact:true }).fill("operator");
+  await page.getByText("Create a shared budget", { exact:true }).click();
+  await page.getByLabel("Shared budget name", { exact:true }).fill("Complete model acceptance");
+  await page.getByLabel("Shared limit · GPU-hours", { exact:true }).fill("8");
+  await page.getByRole("button", { name:"Create and select budget", exact:true }).click();
+  await expect(page.getByLabel("Experiment budget", { exact:true })).toHaveValue("budget-1");
+  await page.getByRole("button", { name:"Save draft", exact:true }).click();
+  await expect.poll(() => state.drafts[0]?.experiment_budget_id).toBe("budget-1");
+  expect(state.budgets[0].owner_username).toBe("operator");
+  await screenshot(page, testInfo, "shared-budget-draft");
+  const group = state.budgets[0];
+  Object.assign(group, { used_hours:6, reserved_hours:2, remaining_hours:0, confirmation_pending_count:1,
+    allocations:[{ id:"lease-1", run_id:"related-run", job_id:"related-action", run_name:"Related experiment",
+      job_name:"Model checks", node_name:"gpu01", state:"active", confirmation_required:true,
+      maximum_gpu_ms:8 * 3600000, observed_gpu_ms:6 * 3600000 }] });
+  const draft = state.drafts[0];
+  const run = { id:"shared-budget-run", kind:"run", output_name:"Waiting for shared GPU time", graph:draft.graph,
+    status:"queued", completed_stages:0, total_stages:draft.graph.nodes.length,
+    budget:{ limit_hours:2, used_hours:0, reserved_hours:0, remaining_hours:2 }, experiment_budget:group,
+    stages:draft.graph.nodes.map(node => ({ key:node.id, label:catalogue.blocks.find(item => item.type === node.type).label,
+      status:node.type === "train" ? "awaiting_budget" : "pending",
+      ...(node.type === "train" ? { budget_wait:"The shared experiment GPU budget has insufficient unreserved time." } : {}) })) };
+  state.runs.push(run);
+  await page.goto("/?page=models&tab=training&run=shared-budget-run");
+  const summary = page.getByRole("region", { name:"Shared experiment budget", exact:true });
+  await expect(summary).toContainText("Complete model acceptance");
+  await expect(summary.locator("dl")).toContainText("Reserved · GPU-h2");
+  await expect(summary).toContainText("await worker confirmation of release");
+  await summary.getByText("Allocations and limit changes", { exact:true }).click();
+  await expect(summary.getByRole("table", { name:"GPU allocations across related runs", exact:true })).toContainText("Release unconfirmed");
+  await page.getByRole("button", { name:"Steps", exact:true }).click();
+  await page.locator(".wf-step").filter({ hasText:"Train model" }).click();
+  await expect(page.getByRole("complementary", { name:"Selected action", exact:true })).toContainText("Open the shared budget above");
+  await summary.getByText("Increase the shared limit", { exact:true }).focus();
+  await page.keyboard.press("Enter");
+  await summary.getByLabel("New shared limit · GPU-hours", { exact:true }).fill("9");
+  await screenshot(page, testInfo, "shared-budget-wait");
+  await summary.getByRole("button", { name:"Save shared limit", exact:true }).click();
+  await expect.poll(() => state.budgets[0].limit_hours).toBe(9);
+  await expect(summary.locator("dl")).toContainText("Available · GPU-h1");
+  await expect(summary.getByRole("table", { name:"Budget limit changes", exact:true })).toContainText("operator");
+  await expect(page.getByLabel("Run budget · GPU-hours", { exact:true })).toHaveValue("2");
+  expect(state.recoveries).toEqual([]);
+  expect(state.errors).toEqual([]);
+  await screenshot(page, testInfo, "shared-budget-increased");
+});

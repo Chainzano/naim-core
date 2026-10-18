@@ -1,0 +1,346 @@
+#include "naim/security/crypto_utils.h"
+#include "training/training_artifacts.h"
+#include "training/training_executor_contract.h"
+#include "training/training_native_artifacts.h"
+#include <chrono>
+#include <filesystem>
+#include <stdexcept>
+
+int training_artifacts_tests() {
+  using Json = nlohmann::json;
+  using naim::controller::TrainingArtifacts;
+  const auto root =
+      std::filesystem::temp_directory_path() /
+      ("naim-artifact-versions-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(root);
+  const auto check = [](bool ok, const char *message) {
+    if (!ok)
+      throw std::runtime_error(message);
+  };
+  const auto rejects = [&](auto call, const char *message) {
+    bool failed = false;
+    try {
+      call();
+    } catch (const std::exception &) {
+      failed = true;
+    }
+    check(failed, message);
+  };
+  try {
+    naim::ControllerStore store((root / "controller.sqlite").string());
+    store.Initialize();
+    naim::RegisteredHostRecord storage;
+    storage.node_name = "store01";
+    storage.registration_state = "registered";
+    storage.storage_role_enabled = true;
+    storage.capabilities_json = R"({"storage_root":"/storage"})";
+    store.UpsertRegisteredHost(storage);
+    TrainingArtifacts artifacts(store);
+    const auto descriptor = [](const std::string &job, const std::string &kind,
+                               char digest, Json dependencies = Json::array()) {
+      const auto path = "/compute/" + job;
+      return Json{{"artifact_contract_version", 2},
+                  {"kind", kind},
+                  {"format", "fixture-v2"},
+                  {"sha256", std::string(64, digest)},
+                  {"dependencies", dependencies},
+                  {"size_bytes", 32},
+                  {"file_count", 1},
+                  {"path", path + "/data"},
+                  {"manifest_path", path + "/manifests/data.json"},
+                  {"manifest_relative_path", "manifests/data.json"},
+                  {"manifest_sha256", std::string(64, 'e')}};
+    };
+    const auto job = [&](const std::string &id, const std::string &node,
+                         const Json &outputs, bool complete = true,
+                         const Json &replicas = Json::array(),
+                         bool files = false) {
+      naim::ModelTrainingJobRecord record;
+      record.id = id;
+      record.output_name = id;
+      record.status = "completed";
+      record.node_name = node;
+      record.output_root = "/compute/" + id;
+      record.training_config_json =
+          files ? Json{{"storage_publication",
+                        {{"format", "files-v2"}, {"node_name", "store01"}}}}
+                      .dump()
+                : "{}";
+      store.UpsertModelTrainingJob(record);
+      naim::HostAssignment assignment;
+      assignment.node_name = node;
+      assignment.plane_name = "training:" + id;
+      assignment.assignment_type = "model-training-run";
+      assignment.desired_state_json = Json{{"job_id", id}}.dump();
+      store.EnqueueHostAssignments({assignment});
+      const auto saved =
+          store.LoadHostAssignments(node, std::nullopt, assignment.plane_name)
+              .back();
+      store.UpdateHostAssignmentStatus(saved.id,
+                                       naim::HostAssignmentStatus::Claimed);
+      Json publication =
+          files ? Json{{"type", "files-v2"},
+                       {"status", "verified"},
+                       {"node_name", "store01"}}
+                : Json{{"status", "verified"},
+                       {"node_name", "store01"},
+                       {"relative_path", "training/" + id + "/result.tar"},
+                       {"archive_sha256",
+                        naim::ComputeSha256Hex(id + "-archive")}};
+      store.UpdateHostAssignmentProgress(
+          saved.id, Json{{"report",
+                          {{"job_id", id},
+                           {"assignment_id", saved.id},
+                           {"status", "completed"},
+                           {"outputs", outputs},
+                           {"materialized_replicas", replicas},
+                           {"storage_publication", publication}}}}
+                        .dump());
+      if (complete)
+        store.UpdateHostAssignmentStatus(saved.id,
+                                         naim::HostAssignmentStatus::Applied);
+    };
+    auto data = descriptor("data-job", "dataset", 'a');
+    job("data-job", "compute", {{"data", data}});
+    artifacts.RegisterJob("data-job", "Source version");
+    Json dependency = {{"key", "dataset"},
+                       {"kind", "dataset"},
+                       {"format", "fixture-v2"},
+                       {"sha256", data.at("sha256")}};
+    auto cache =
+        descriptor("cache-job", "cache", 'b', Json::array({dependency}));
+    cache["dependency_bindings"] = {{"dataset", {{"path", "/private/key"}}}};
+    job("cache-job", "compute", {{"features", cache}});
+    artifacts.RegisterJob("cache-job", "Encoded features");
+    auto selected = artifacts.Resolve(cache.at("sha256"), "compute", true);
+    check(selected.at("dependency_bindings").at("dataset").at("path") ==
+              data.at("path"),
+          "a producer-supplied dependency path replaced the trusted version "
+          "registry");
+    auto inputs = Json{{"features", selected}};
+    inputs["features"]["path"] = "/private/injected";
+    Json configuration;
+    naim::controller::PrepareTrainingExecutorInputs(
+        store, "new-node", "/storage/preparation", inputs, configuration,
+        false);
+    check(configuration.at("executor_archives").size() == 2 &&
+              inputs.at("features").contains("transfer") &&
+              inputs.at("features")
+                  .at("dependency_bindings")
+                  .at("dataset")
+                  .contains("transfer") &&
+              inputs.at("features").at("path") != "/private/injected",
+          "CPU preparation did not resolve and transfer the complete trusted "
+          "dependency graph");
+    rejects(
+        [&] {
+          naim::controller::PrepareTrainingExecutorInputs(
+              store, "new-node", "/storage/preparation", inputs, configuration,
+              true);
+        },
+        "GPU dispatch accepted dependencies without local checked copies");
+    rejects([&] { artifacts.Resolve(cache.at("sha256"), "buildhost", true); },
+            "GPU work resolved a dependency tree from another node");
+    auto relocated_data = descriptor("data-copy", "dataset", 'a');
+    relocated_data["manifest_sha256"] = std::string(64, 'f');
+    job("data-copy", "buildhost", {{"data", relocated_data}});
+    artifacts.RegisterJob("data-copy", "Relocated source");
+    auto relocated_cache =
+        descriptor("cache-copy", "cache", 'b', Json::array({dependency}));
+    job("cache-copy", "buildhost", {{"features", relocated_cache}});
+    artifacts.RegisterJob("cache-copy", "Relocated features");
+    artifacts.RegisterJob("cache-copy", "Repeated registration");
+    selected = artifacts.Resolve(cache.at("sha256"), "buildhost", true);
+    check(selected.at("path") == relocated_cache.at("path") &&
+              selected.at("dependency_bindings").at("dataset").at("path") ==
+                  relocated_data.at("path"),
+          "relocation changed content identity or kept a foreign dependency "
+          "path");
+    auto versions = artifacts.List();
+    check(versions.size() == 2, "copies created duplicate content versions");
+    for (const auto &version : versions)
+      check(version.at("replicas").size() == 2,
+            "repeated registration created another physical replica record");
+    auto first_copy = descriptor("two-ports", "dataset", 'a');
+    auto second_copy = first_copy;
+    second_copy["path"] = "/compute/two-ports/second-data";
+    second_copy["manifest_path"] = "/compute/two-ports/manifests/second.json";
+    second_copy["manifest_relative_path"] = "manifests/second.json";
+    job("two-ports", "compute",
+        {{"first", first_copy}, {"second", second_copy}});
+    artifacts.RegisterJob("two-ports", "Two outputs with the same bytes");
+    for (const auto &version : artifacts.List())
+      if (version.at("sha256") == data.at("sha256"))
+        check(version.at("replicas").size() == 4,
+              "distinct output copies changed one content version into "
+              "conflicting versions");
+    auto conflicting =
+        descriptor("conflicting", "cache", 'b', Json::array({dependency}));
+    conflicting["family"] = "changed";
+    job("conflicting", "compute", {{"features", conflicting}});
+    rejects(
+        [&] { artifacts.RegisterJob("conflicting", "Changed metadata"); },
+        "the same artifact identity accepted conflicting immutable metadata");
+    auto outside = descriptor("outside", "model", 'c');
+    outside["path"] = "/private/key";
+    job("outside", "compute", {{"model", outside}});
+    rejects(
+        [&] { artifacts.RegisterJob("outside", "Outside output"); },
+        "an arbitrary path outside the assignment became a checked replica");
+    auto independent = descriptor("incomplete-batch", "model", 'c');
+    auto missing =
+        descriptor("incomplete-batch", "cache", 'd',
+                   Json::array({{{"key", "missing"},
+                                 {"kind", "dataset"},
+                                 {"format", "fixture-v2"},
+                                 {"sha256", std::string(64, 'f')}}}));
+    job("incomplete-batch", "compute",
+        {{"first", independent}, {"last", missing}});
+    rejects(
+        [&] {
+          artifacts.RegisterJob("incomplete-batch", "Atomic registration");
+        },
+        "unknown dependencies registered a partially valid output batch");
+    rejects([&] { artifacts.Resolve(std::string(64, 'c'), "compute", true); },
+            "a failed batch retained an earlier version insert");
+    auto unfinished = descriptor("unconfirmed", "model", 'c');
+    job("unconfirmed", "compute", {{"model", unfinished}}, false);
+    rejects([&] { artifacts.RegisterJob("unconfirmed", "No final receipt"); },
+            "an unconfirmed assignment registered a ready artifact");
+    check(artifacts.List().size() == 2,
+          "failed registration changed existing versions");
+    auto copied_data = descriptor("rebound", "dataset", 'a');
+    copied_data["path"] = "/compute/rebound/dependencies/data";
+    auto copied_cache =
+        descriptor("rebound", "cache", 'b', Json::array({dependency}));
+    copied_cache["path"] = "/compute/rebound/dependencies/cache";
+    copied_cache["manifest_path"] = "/compute/rebound/manifests/cache.json";
+    copied_cache["manifest_relative_path"] = "manifests/cache.json";
+    copied_cache["producer_job_id"] = "cache-job";
+    copied_cache["assignment_id"] = 123;
+    auto view = descriptor("rebound", "dataset", 'c',
+                           Json::array({dependency,
+                                        {{"key", "features"},
+                                         {"kind", "cache"},
+                                         {"format", "fixture-v2"},
+                                         {"sha256", cache.at("sha256")}}}));
+    view["path"] = "/compute/rebound/view";
+    view["manifest_path"] = "/compute/rebound/manifests/view.json";
+    view["manifest_relative_path"] = "manifests/view.json";
+    job("rebound", "hpc2", {{"view", view}}, true,
+        Json::array({copied_data, copied_cache}));
+    artifacts.RegisterJob("rebound", "Prepared dependency tree");
+    const auto rebound = artifacts.Resolve(view.at("sha256"), "hpc2", true);
+    check(rebound.at("dependency_bindings").at("dataset").at("path") ==
+                  copied_data.at("path") &&
+              rebound.at("dependency_bindings").at("features").at("path") ==
+                  copied_cache.at("path"),
+          "checked sibling copies were not available to the next GPU action");
+    auto file_output = descriptor("file-publication", "model", 'd');
+    file_output["storage_publication"] = {
+        {"type", "files-v2"},
+        {"status", "verified"},
+        {"node_name", "store01"},
+        {"payload_kind", "directory"},
+        {"payload_relative_path",
+         "training/artifacts/v2/" + std::string(64, 'd') + "/payload"},
+        {"manifest_relative_path",
+         "training/artifacts/manifests/" + std::string(64, 'e') + ".json"},
+        {"manifest_sha256", file_output.at("manifest_sha256")},
+        {"size_bytes", 32},
+        {"file_count", 1}};
+    job("file-publication", "compute", {{"model", file_output}}, true,
+        Json::array(), true);
+    artifacts.RegisterJob("file-publication", "Direct file publication");
+    const auto direct =
+        artifacts.Resolve(std::string(64, 'd'), "compute", true);
+    check(direct.at("storage_publication") ==
+              file_output.at("storage_publication"),
+          "file publication lost its canonical payload and manifest paths");
+    auto file_inputs =
+        Json{{"first", direct}, {"second", Json::array({direct, direct})}};
+    file_inputs["first"]["path"] = "/private/ignored";
+    Json file_configuration;
+    naim::controller::PrepareTrainingExecutorInputs(
+        store, "other-compute", "/other/assignment", file_inputs,
+        file_configuration, false);
+    check(file_configuration.at("executor_archives").empty() &&
+              file_configuration.at("executor_files").size() == 1 &&
+              file_inputs.at("first").at("transfer").at("type") == "files-v2" &&
+              file_configuration.at("executor_files")[0].at("target_root") ==
+                  "/other/assignment/inputs/" + std::string(64, 'd') &&
+              file_configuration.at("executor_files")[0].at(
+                  "manifest_source_path") ==
+                  "/storage/training/artifacts/manifests/" +
+                      std::string(64, 'e') + ".json" &&
+              file_inputs.at("first").at("path") != "/private/ignored",
+          "file preparation did not use compact trusted canonical locations or "
+          "deduplicate inputs");
+    auto mismatch = descriptor("file-mismatch", "model", 'f');
+    mismatch["storage_publication"] = file_output.at("storage_publication");
+    job("file-mismatch", "compute", {{"model", mismatch}}, true, Json::array(),
+        true);
+    rejects(
+        [&] { artifacts.RegisterJob("file-mismatch", "Wrong publication"); },
+        "a file publication for different content was accepted");
+    auto forged = descriptor("file-forged", "model", 'f');
+    forged["storage_publication"] = file_output.at("storage_publication");
+    forged["storage_publication"]["node_name"] = "compute";
+    job("file-forged", "compute", {{"model", forged}}, true, Json::array(),
+        true);
+    rejects([&] { artifacts.RegisterJob("file-forged", "Wrong storage"); },
+            "an executor selected storage outside the managed assignment");
+    job("native-dataset", "store01", Json::object(), false);
+    auto native_job = *store.LoadModelTrainingJob("native-dataset");
+    native_job.method = "dataset_prepare";
+    native_job.runner_profile = "speech-data";
+    native_job.output_root = "/storage/native-dataset";
+    store.UpsertModelTrainingJob(native_job);
+    const auto native_assignment =
+        store
+            .LoadHostAssignments("store01", std::nullopt,
+                                 "training:native-dataset")
+            .back();
+    store.UpdateHostAssignmentProgress(
+        native_assignment.id,
+        Json{{"report",
+              {{"job_id", native_job.id},
+               {"assignment_id", native_assignment.id},
+               {"status", "completed"},
+               {"artifact_type", "speech_dataset"},
+               {"dataset_path", native_job.output_root},
+               {"inspection", {{"valid", true}}},
+               {"dataset_sources", Json::array()},
+               {"dataset_artifact",
+                {{"manifest_sha256", std::string(64, 'a')}}}}}}
+            .dump());
+    store.UpdateHostAssignmentStatus(native_assignment.id, naim::HostAssignmentStatus::Applied);
+    const auto native_sources =
+        naim::controller::TrainingNativeArtifactSources(store);
+    check(native_sources.size() == 1 &&
+              native_sources[0].at("kind") == "dataset" &&
+              native_sources[0].at("manifest_sha256") == std::string(64, 'a'),
+          "native source selection did not use a completed checked result");
+    check(naim::controller::ResolveTrainingNativeArtifactSource(
+              store, native_sources[0].at("id"), "store01")
+                  .at("source_path") == native_job.output_root,
+          "native source selection changed its recorded copy path");
+    rejects(
+        [&] {
+          naim::controller::ResolveTrainingNativeArtifactSource(
+              store, native_sources[0].at("id"), "compute");
+        },
+        "native adoption selected a foreign source path");
+    native_job.hidden = true;
+    store.UpsertModelTrainingJob(native_job);
+    check(naim::controller::TrainingNativeArtifactSources(store).empty(),
+          "a hidden native result remained selectable");
+  } catch (...) {
+    std::filesystem::remove_all(root);
+    throw;
+  }
+  std::filesystem::remove_all(root);
+  return 0;
+}

@@ -37,6 +37,10 @@ class HostdPeerService final {
 #if defined(NAIM_HOSTD_PEER_SERVICE_TESTING)
   void RecordPeerForTesting(const std::string& peer_node_name);
   void FlushPeerStateForTesting();
+  void AuthorizeUploadForTesting(const std::string &ticket_id,
+                                 const std::string &relative_path,
+                                 const std::string &sha256,
+                                 std::uintmax_t size);
 #endif
 
  private:

@@ -96,6 +96,15 @@ bool HttpHostdBackend::UpdateHostAssignmentProgress(
   return result.value("updated", false);
 }
 
+bool HttpHostdBackend::MayContinueTrainingPublication(int assignment_id) {
+  EnsureSession(configured_node_name_, "checking training publication control");
+  const auto result = SendEncryptedControllerJsonRequest(
+      "/api/v1/hostd/assignments/" + std::to_string(assignment_id) + "/progress",
+      nlohmann::json{{"control_poll", true}},
+      "assignments/" + std::to_string(assignment_id) + "/progress");
+  return result.value("continue", false);
+}
+
 nlohmann::json HttpHostdBackend::RequestModelArtifactChunk(
     const std::string &requester_node_name, const std::string &source_node_name,
     const std::string &source_path, const std::uintmax_t offset,
@@ -209,16 +218,31 @@ nlohmann::json HttpHostdBackend::ExchangeTrainingUpload(
       "/api/v1/hostd/training-uploads/exchange", input, "training-uploads/exchange");
 }
 
+nlohmann::json
+HttpHostdBackend::ExchangeTrainingBudget(const std::string &node,
+                                         const nlohmann::json &input) {
+  EnsureSession(node, "updating a Training GPU lease");
+  return SendEncryptedControllerJsonRequest(
+      "/api/v1/hostd/training-budget/exchange", input,
+      "training-budget/exchange");
+}
+
 void HttpHostdBackend::UpsertHostObservation(
     const naim::HostObservation &observation) {
   EnsureSession(observation.node_name, "uploading observation");
   auto payload = support_.BuildHostObservationPayload(observation);
   payload["runtime_capabilities"] = {{"training_executor", 1},
+                                     {"training_budget", 0},
+                                     {"training_artifact_files", 0},
                                      {"reader_checkpoint_comparison", 1},
                                      {"training_credentials", 1},
                                      {"training_storage_browser", 1}};
 #if !defined(_WIN32)
   payload["runtime_capabilities"]["training_upload"] = 1;
+#endif
+#if defined(__linux__)
+  payload["runtime_capabilities"]["training_budget"] = 1;
+  payload["runtime_capabilities"]["training_artifact_files"] = 1;
 #endif
   SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/observations", payload, "observations/upsert");
