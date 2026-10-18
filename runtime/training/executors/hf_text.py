@@ -39,12 +39,12 @@ def dataset(package, split, params, tokenizer, preference=False):
     return data.map(tokenize, remove_columns=data.column_names)
 
 
-def model(path, method, params, auto_class=None):
+def model(path, method, params, auto_class=None, *, weights_only=False):
     import torch
     from transformers import AutoConfig, AutoModelForCausalLM, BitsAndBytesConfig
     auto_class = auto_class or AutoModelForCausalLM
     dtype = torch.bfloat16 if params["precision"] == "bf16" else torch.float32
-    if method == "pretrain":
+    if method == "pretrain" and not weights_only:
         loaded = auto_class.from_config(AutoConfig.from_pretrained(path, local_files_only=True, trust_remote_code=False))
         return loaded.to(device="cuda:0", dtype=dtype)
     kwargs = {"local_files_only": True, "trust_remote_code": False, "dtype": dtype, "device_map": {"": 0}}
@@ -78,7 +78,8 @@ def main():
         from training_checkpoint import TrainerCheckpoint
         recovery = TrainerCheckpoint(value, "transformers-text")
         method = params["method"]
-        loaded = model(source_path, method, params)
+        weights_only = (value.get("recovery_input") or {}).get("mode") == "weights_only"
+        loaded = model(source_path, method, params, weights_only=weights_only)
         preference = method == "dpo_full"
         train = dataset(data, "train", params, tokenizer, preference)
         validation = dataset(data, "validation", params, tokenizer, preference)
@@ -121,7 +122,9 @@ def main():
         loaded.save_pretrained(target, safe_serialization=True)
         tokenizer.save_pretrained(target)
         atomic_json(target / "training.json", {"parameters": params, "base_model_id": source["sha256"],
-                    "dataset_id": data["sha256"], "steps": steps, "runtime_image": value["resources"]["image"]})
+                    "dataset_id": data["sha256"], "steps": steps, "runtime_image": value["resources"]["image"],
+                    "initialization": "complete_state" if recovery.resume_path else
+                        ("random_weights" if method == "pretrain" and not weights_only else "model_weights")})
         outputs = {"model": model_output(value, target, "text", "transformers-causal-lm-v1", quantization="none")}
         if checkpoint: outputs["checkpoint"] = checkpoint
         result(outputs)

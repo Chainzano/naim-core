@@ -160,7 +160,8 @@ result({"data": artifact("dataset", root)})
             executor = manifest([sys.executable, str(child)])
             job = {"job_id": "files", "assignment_id": 1, "output_root": str(root / "attempt"),
                    "training_config": {"executor_manifest": executor, "executor_operation": "prepare",
-                                       "executor_parameters": {}, "executor_inputs": {}, "gpu_ids": []}}
+                                       "executor_parameters": {}, "executor_inputs": {}, "gpu_ids": [],
+                                       "recovery_input": {"mode": "weights_only", "version": "a" * 64}}}
             progress = Progress(job)
             with patch.dict(os.environ, {"PYTHONPATH": str(Path(__file__).parent.resolve())}):
                 run(job, progress)
@@ -169,6 +170,8 @@ result({"data": artifact("dataset", root)})
             self.assertEqual(report["gpu_count"], 0)
             self.assertEqual(report["outputs"]["data"]["kind"], "dataset")
             self.assertEqual(report["executor_image"], executor["image"])
+            request = json.loads((progress.root / "executor-request.json").read_text())
+            self.assertEqual(request["recovery_input"], job["training_config"]["recovery_input"])
             self.assertTrue(report["outputs"]["data"]["sha256"])
             with self.assertRaisesRegex(ValueError, "already exists"):
                 run(job, progress)

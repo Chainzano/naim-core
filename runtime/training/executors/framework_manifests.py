@@ -106,6 +106,7 @@ def huggingface(image):
                    "lora_rank": field("LoRA rank", "Number of low-rank adapter channels. A larger rank needs more memory.", "integer", default=8, minimum=1, maximum=1024),
                    "gradient_accumulation_steps": field("Gradient accumulation", "Number of batches combined for one optimizer update.", "integer", default=1, minimum=1)})
     text = pack(image, "naim-text", "Causal language models", "text", "executors.hf_text", params, [], "transformers-causal-lm-v1", 2048)
+    text["version"] = "3"
     embedding = pack(image, "naim-embeddings", "Sentence embeddings", "embeddings", "executors.embeddings", common(),
                      ["sentence1", "sentence2", "score"], "sentence-transformers-v1", 2048)
     vision = pack(image, "naim-vision", "Image classifiers", "vision", "executors.hf_vision",
