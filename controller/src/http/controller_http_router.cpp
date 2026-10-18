@@ -1250,6 +1250,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
               request.path.starts_with("/api/v1/training/") &&
               !request.path.starts_with("/api/v1/training/executors") &&
               !request.path.starts_with("/api/v1/training/peers") &&
+              !request.path.starts_with("/api/v1/training/controller-links") &&
               !request.path.starts_with("/api/v1/training/runtime") &&
               !request.path.starts_with("/api/v1/training/credentials"))) {
           return deps_.build_json_response(

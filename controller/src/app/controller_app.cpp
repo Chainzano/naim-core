@@ -6,6 +6,7 @@
 #include "app/controller_time_support.h"
 #include "auth/service_account_scopes.h"
 #include "training/training_executor_contract.h"
+#include "training/training_controller_link.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_store.h"
 
@@ -176,6 +177,38 @@ int ControllerApp::Run() {
                         {"role", enabled ? "training_operator" : "user"}}
                        .dump()
                 << '\n';
+      return 0;
+    }
+    if (command == "training-controller-identity" ||
+        command == "list-training-controllers" ||
+        command == "approve-training-controller" ||
+        command == "revoke-training-controller" ||
+        command == "check-training-controller") {
+      const auto database = ResolveDbPath(db_arg);
+      naim::ControllerStore store(database);
+      store.Initialize();
+      TrainingControllerLink link(database);
+      json output;
+      if (command == "training-controller-identity") output = link.PublicIdentity();
+      else if (command == "list-training-controllers") output = link.Peers();
+      else if (command == "check-training-controller") {
+        if (!cli_.fingerprint()) throw std::runtime_error("--fingerprint is required");
+        output = link.Exchange(*cli_.fingerprint(), {{"action", "capabilities"}}).at("payload");
+      } else {
+        const auto actor = cli_.name() ? store.LoadUserByUsername(*cli_.name()) : std::nullopt;
+        if (!actor || actor->role != "admin")
+          throw std::runtime_error("--name must select an existing administrator for the approval audit");
+        if (command == "approve-training-controller") {
+          if (!cli_.manifest() || std::filesystem::file_size(*cli_.manifest()) > 65536)
+            throw std::runtime_error("--manifest must select an approval smaller than 64 KiB");
+          output = link.Approve(json::parse(ReadRequiredFile(*cli_.manifest())), actor->username);
+        } else {
+          if (!cli_.fingerprint()) throw std::runtime_error("--fingerprint is required");
+          link.Revoke(*cli_.fingerprint(), actor->username);
+          output = {{"revoked", true}};
+        }
+      }
+      std::cout << output.dump() << '\n';
       return 0;
     }
     if (command == "register-training-executor") {

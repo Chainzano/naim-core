@@ -61,6 +61,7 @@ int training_storage_tests();
 int training_upload_tests();
 int training_budget_tests();
 int training_controller_link_tests();
+int training_controller_http_tests();
 int training_artifacts_tests();
 int training_budget_service_tests();
 int hostd_training_storage_tests();
@@ -193,6 +194,7 @@ int main(int argc, char** argv) {
         {"training_upload_tests", training_upload_tests},
         {"training_budget_tests", training_budget_tests},
         {"training_controller_link_tests", training_controller_link_tests},
+        {"training_controller_http_tests", training_controller_http_tests},
         {"training_artifacts_tests", training_artifacts_tests},
         {"training_budget_service_tests", training_budget_service_tests},
         {"hostd_training_storage_tests", hostd_training_storage_tests},
@@ -297,6 +299,7 @@ int main(int argc, char** argv) {
     training_upload_tests();
     training_budget_tests();
     training_controller_link_tests();
+    training_controller_http_tests();
     training_artifacts_tests();
     training_budget_service_tests();
     hostd_training_storage_tests();

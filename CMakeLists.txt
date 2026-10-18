@@ -798,6 +798,7 @@ add_executable(
   controller/src/training/training_uploads.cpp
   controller/src/training/training_budget.cpp
   controller/src/training/training_controller_link.cpp
+    controller/src/training/training_controller_http.cpp
   controller/src/training/training_controller_transport.cpp
   controller/src/training/training_artifacts.cpp
   controller/src/training/training_recovery.cpp

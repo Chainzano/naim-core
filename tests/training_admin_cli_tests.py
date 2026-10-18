@@ -67,6 +67,32 @@ class TrainingAdminCliTests(unittest.TestCase):
             self.assertEqual(database.execute("SELECT role FROM users WHERE username='owner'").fetchone()[0],'admin')
             self.assertEqual(database.execute('SELECT count(*) FROM auth_audit_events').fetchone()[0],2)
 
+    def test_controller_link_identity_approval_and_revocation(self):
+        local = json.loads(self.run_cli('training-controller-identity').stdout)
+        self.assertEqual(local, json.loads(self.run_cli('training-controller-identity').stdout))
+        self.assertEqual(set(local), {'protocol', 'public_key_base64', 'fingerprint'})
+        remote_db = self.root / 'remote.sqlite'
+        remote_process = subprocess.run([self.binary, 'training-controller-identity', '--db', str(remote_db)],
+                                        capture_output=True, text=True, check=True)
+        remote = json.loads(remote_process.stdout)
+        self.assertNotEqual(local['fingerprint'], remote['fingerprint'])
+        approval = {'identity': remote, 'name': 'Device check controller', 'endpoint': 'https://example.invalid/naim',
+                    'policy': {'send_checks': True, 'receive_checks': False, 'max_gpu_ms': 60000, 'max_gpus': 1,
+                               'nodes': ['gpu01'], 'runtimes': [{'action': 'evaluate', 'platform': 'linux/arm64',
+                                 'executor': 'speech', 'operation': 'evaluate', 'image': 'example.invalid/runtime@sha256:' + 'a'*64}]}}
+        path = self.root / 'approval.json'; path.write_text(json.dumps(approval))
+        self.run_cli('approve-training-controller', '--manifest', str(path), '--name', 'operator', success=False)
+        self.run_cli('approve-training-controller', '--manifest', str(path), '--name', 'owner')
+        peers = json.loads(self.run_cli('list-training-controllers').stdout)
+        self.assertEqual(len(peers), 1); self.assertTrue(peers[0]['active'])
+        self.run_cli('revoke-training-controller', '--fingerprint', remote['fingerprint'], '--name', 'operator', success=False)
+        self.run_cli('revoke-training-controller', '--fingerprint', remote['fingerprint'], '--name', 'owner')
+        self.assertFalse(json.loads(self.run_cli('list-training-controllers').stdout)[0]['active'])
+        with self.connection() as database:
+            self.assertEqual(database.execute('SELECT actor, action FROM training_controller_link_audit ORDER BY id').fetchall(),
+                             [('owner', 'approve'), ('owner', 'revoke')])
+            self.assertEqual(database.execute('SELECT count(*) FROM auth_sessions').fetchone()[0], 0)
+
     def test_executor_registration_checks_manifest_and_replaces_same_id(self):
         from sys import path
         path.insert(0,str(Path(__file__).resolve().parents[1]/'runtime/training'))
