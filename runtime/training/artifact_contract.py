@@ -2,7 +2,7 @@
 
 
 def validate_descriptor_metadata(document, value):
-    for key in ["kind", "format", "columns", "splits", "family", "profile_only", "dataset_id", "source_model_id", "source_job_id", "dataset_manifest_sha256"]:
+    for key in ["kind", "format", "columns", "splits", "family", "profile_only", "dataset_id", "source_model_id", "source_job_id", "dataset_manifest_sha256", "native_manifest_sha256"]:
         if document.get(key) != value.get(key):
             raise ValueError("artifact descriptor differs from its checked manifest: " + key)
 

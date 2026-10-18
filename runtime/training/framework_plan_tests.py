@@ -11,6 +11,14 @@ from executors.speech_manifest import build as speech
 
 
 class FrameworkPlanTests(unittest.TestCase):
+    def test_file_plans_use_no_gpu_allowance_and_import_named_packages(self):
+        from executors.core_manifest import build
+        manifest = validate_manifest(build("example.invalid/runtime@sha256:" + "a" * 64))
+        self.assertTrue(all(plan["budget_hint_hours"] == 0 for plan in manifest["plans"]))
+        plan = next(plan for plan in manifest["plans"] if plan["id"] == "import_package")
+        self.assertEqual(plan["parameters"]["properties"]["package"]["x-naim-resource"]["collection"], "packages")
+        self.assertTrue(all(not operation["resources"]["gpu"] for operation in manifest["operations"]))
+
     def test_quality_limits_match_the_selected_measure_and_tabular_task(self):
         from jsonschema import Draft7Validator, ValidationError
         plan = tabular("example.invalid/runtime@sha256:" + "a" * 64)["plans"][0]

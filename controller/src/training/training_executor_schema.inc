@@ -271,7 +271,7 @@ R"SCHEMA({
           },
           "budget_hint_hours": {
             "type": "number",
-            "exclusiveMinimum": 0
+            "minimum": 0
           }
         }
       }

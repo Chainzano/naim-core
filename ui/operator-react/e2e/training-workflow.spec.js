@@ -616,6 +616,29 @@ test("operators generate an editable plan with registered storage resources", as
   await screenshot(page, testInfo, "generated-plan-review");
 });
 
+test("a named package import keeps its zero GPU budget", async ({ page }, testInfo) => {
+  const operation = {type:"runtime.example.restore_package",label:"Import a saved package",description:"Restore checked files on storage.",inputs:[],outputs:[{key:"output",type:"artifact",label:"Imported version"}],fields:[]};
+  await fixture(page,"training_operator",[operation]);
+  await page.route("**/api/v1/training/resources", route => route.fulfill({contentType:"application/json",body:JSON.stringify({storage_nodes:[{node_name:"store01",connected:true}],packages:[{id:"native:reader",name:"Selected speech reader",kind:"model",node_name:"store01"}]})}));
+  let submitted;
+  await page.route("**/api/v1/training/plans**", route => {
+    if(route.request().method()==="GET") return route.fulfill({contentType:"application/json",body:JSON.stringify({plans:[{id:"example.import",label:"Import a saved training package",budget_hint_hours:0,parameters:{type:"object",properties:{package:{type:"string",title:"Saved package",description:"Choose a published package by name.","x-naim-resource":{collection:"packages"}}},required:["package"]}}]})});
+    submitted=route.request().postDataJSON();
+    return route.fulfill({status:201,contentType:"application/json",body:JSON.stringify({draft:{id:"import-plan",revision:1,...submitted,graph:{nodes:[{id:"restore",type:operation.type,position:{x:0,y:0},settings:{}}],edges:[]}}})});
+  });
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await expect(page.getByLabel("Total GPU-hours",{exact:true})).toHaveValue("0");
+  await page.getByLabel("Experiment name",{exact:true}).fill("Reuse my selected reader");
+  await page.getByLabel("Output storage",{exact:true}).selectOption("store01");
+  await page.getByRole("combobox",{name:/^Saved package/}).selectOption({label:"Selected speech reader · store01"});
+  await screenshot(page,testInfo,"package-import");
+  await page.getByRole("button",{name:"Create editable plan",exact:true}).click();
+  expect(submitted.gpu_budget_hours).toBe(0);
+  expect(submitted.parameters.package).toBe("native:reader");
+  await expect(page.getByLabel("Run budget · GPU-hours",{exact:true})).toHaveValue("0");
+});
+
 test("advanced executor fields retain values and reveal invalid saved settings", async ({ page }, testInfo) => {
   const schema = { type:"object", title:"Training parameters", additionalProperties:false, "x-naim-primary":["batch_size"], properties:{
     batch_size:{type:"integer",title:"Batch size",description:"Records processed in each update.",minimum:1,default:4},

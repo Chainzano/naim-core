@@ -25,6 +25,136 @@ HttpRequest Request(const std::string &method, const std::string &path,
   r.body = body.dump();
   return r;
 }
+void CheckNativePackageResources(const std::filesystem::path &root,
+                                 const json &executor) {
+  const auto directory = root / "package-import";
+  std::filesystem::create_directories(directory);
+  const auto path = (directory / "controller.sqlite").string();
+  naim::ControllerStore store(path);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "store01";
+  host.registration_state = "registered";
+  host.session_state = "connected";
+  host.storage_role_enabled = true;
+  host.capabilities_json =
+      R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1}})";
+  store.UpsertRegisteredHost(host);
+  naim::controller::ControllerRequestSupport support;
+  naim::controller::TrainingService service(support);
+  const auto call = [&](const HttpRequest &request) {
+    const auto response =
+        service.HandleRequest(path, directory.string(), request);
+    Check(response.has_value(), "package request was not routed");
+    return *response;
+  };
+  store.UpsertControllerSetting("training.executors.v1",
+                                json::array({executor}).dump());
+  const auto cpu_graph =
+      json{{"nodes", json::array({{{"id", "restore"},
+                                   {"type", "runtime.files.prepare"},
+                                   {"settings",
+                                    {{"node_name", "store01"},
+                                     {"parameters", json::object()}}}}})},
+           {"edges", json::array()}};
+  const auto draft =
+      json::parse(call(Request("POST", "drafts",
+                               {{"output_name", "Restore existing data"},
+                                {"storage_node", "store01"},
+                                {"gpu_budget_hours", 0},
+                                {"graph", cpu_graph}}))
+                      .body)
+          .at("draft");
+  Check(call(Request("POST",
+                     "drafts/" + draft.at("id").get<std::string>() + "/start",
+                     {{"revision", draft.at("revision")}}))
+                .status_code == 202,
+        "a registered file-only operation needs a nonzero GPU allowance");
+
+  naim::ModelTrainingJobRecord job;
+  job.id = "published-reader";
+  job.status = "completed";
+  job.method = "ctc_calibrate";
+  job.node_name = "compute";
+  job.output_name = "Selected reader";
+  job.output_root = "/compute/reader";
+  job.training_config_json = "{}";
+  store.UpsertModelTrainingJob(job);
+  json report = {{"artifact_type", "asr"},
+                 {"artifact_path", "/compute/reader/asr"},
+                 {"artifact_relative_path", "asr"},
+                 {"storage_publication",
+                  {{"node_name", "store01"},
+                   {"relative_path", "training/reader.tar"},
+                   {"archive_sha256", std::string(64, 'a')},
+                   {"status", "verified"}}}};
+  naim::HostAssignment assignment;
+  assignment.node_name = "compute";
+  assignment.plane_name = "training:" + job.id;
+  assignment.assignment_type = "model-training-run";
+  assignment.desired_generation = 1;
+  assignment.status = naim::HostAssignmentStatus::Applied;
+  assignment.progress_json = json{{"report", report}}.dump();
+  store.EnsureHostAssignment(assignment);
+  const auto packages = [&]() {
+    return json::parse(call(Request("GET", "resources")).body).at("packages");
+  };
+  const auto available = packages();
+  Check(available.size() == 1 &&
+            available[0].at("id") == "native:published-reader" &&
+            available[0].at("parameters").at("archive_path") ==
+                "/storage/training/reader.tar" &&
+            available[0].at("parameters").at("member_root") == "asr",
+        "the named model package lost its storage location or selected "
+        "directory");
+  for (const auto &change :
+       json::array({json{{"relative_path", "../private.tar"}},
+                    json{{"relative_path", "/outside/archive.tar"}},
+                    json{{"archive_sha256", "not-a-checksum"}},
+                    json{{"status", "pending"}}})) {
+    auto bad = report;
+    bad["storage_publication"].update(change);
+    assignment.desired_generation += 1;
+    assignment.progress_json = json{{"report", bad}}.dump();
+    store.EnsureHostAssignment(assignment);
+    Check(packages().empty(),
+          "an unsafe or unpublished package became selectable");
+  }
+  assignment.desired_generation += 1;
+  assignment.progress_json = json{{"report", report}}.dump();
+  store.EnsureHostAssignment(assignment);
+  job.hidden = true;
+  store.UpsertModelTrainingJob(job);
+  Check(packages().empty(), "a hidden result became a package source");
+  job.id = "published-dataset";
+  job.output_name = "Prepared speech data";
+  job.hidden = false;
+  job.method = "dataset_prepare";
+  job.node_name = "store01";
+  store.UpsertModelTrainingJob(job);
+  report = {{"artifact_type", "speech_dataset"},
+            {"inspection", {{"valid", true}}},
+            {"dataset_artifact",
+             {{"storage_node_name", "store01"},
+              {"archive_path", "/storage/dataset.tar"},
+              {"archive_sha256", std::string(64, 'a')},
+              {"manifest_sha256", std::string(64, 'b')}}}};
+  assignment.node_name = "store01";
+  assignment.plane_name = "training:" + job.id;
+  assignment.desired_generation = 1;
+  assignment.progress_json = json{{"report", report}}.dump();
+  store.EnsureHostAssignment(assignment);
+  Check(packages().size() == 1 &&
+            packages()[0].at("parameters").at("dataset_manifest_sha256") ==
+                std::string(64, 'b'),
+        "the native dataset version was not available by name");
+  report["dataset_sources"] = json::array({{{"name", "linked-source"}}});
+  assignment.desired_generation += 1;
+  assignment.progress_json = json{{"report", report}}.dump();
+  store.EnsureHostAssignment(assignment);
+  Check(packages().empty(),
+        "a linked mixture was offered as a self-contained archive");
+}
 } // namespace
 int training_workflow_tests() {
   const auto estimate = naim::controller::TrainingWorkflowEstimate(
@@ -125,6 +255,7 @@ int training_workflow_tests() {
       }})}};
   Check(naim::controller::ValidateTrainingExecutor(executor) == executor,
         "valid executor manifest rejected");
+  CheckNativePackageResources(root, executor);
   auto mutable_image = executor;
   mutable_image["image"] = "example.invalid/files:latest";
   bool mutable_rejected = false;
@@ -313,7 +444,7 @@ int training_workflow_tests() {
                              {{"output_name", "Workflow test"},
                               {"operator_username", "operator"},
                               {"graph", graph},
-                              {"gpu_budget_hours", 1}}));
+                              {"gpu_budget_hours", 0}}));
   Check(create.status_code == 201, "draft not created");
   auto draft = json::parse(create.body).at("draft");
   const auto id = draft.at("id").get<std::string>();
@@ -327,6 +458,8 @@ int training_workflow_tests() {
                             {{"revision", draft.at("revision")}}));
   Check(start.status_code == 202, "workflow not launched");
   auto run = json::parse(start.body).at("run");
+  Check(run.at("budget").at("limit_hours") == 0,
+        "a file-only graph cannot use a zero GPU-hour allowance");
   Check(run.at("operator").at("username") == "operator" &&
             run.at("notifications").at("user_id") == owner.id,
         "responsible user did not receive run control and notifications");
@@ -485,6 +618,23 @@ int training_workflow_tests() {
              .at("ok")
              .get<bool>(),
         "evaluation split accepted path traversal");
+  const auto unfunded =
+      json::parse(call(Request("POST", "drafts",
+                               {{"output_name", "Unfunded GPU work"},
+                                {"graph", pipeline},
+                                {"gpu_budget_hours", 0}}))
+                      .body)
+          .at("draft");
+  const auto zero_gpu =
+      json::parse(
+          call(Request("POST",
+                       "drafts/" + unfunded.at("id").get<std::string>() +
+                           "/validate",
+                       {{"revision", unfunded.at("revision")}}))
+              .body)
+          .at("validation");
+  Check(!zero_gpu.at("ok").get<bool>(),
+        "GPU actions accepted a zero GPU-hour budget");
   auto pipeline_draft =
       json::parse(call(Request("POST", "drafts",
                                {{"output_name", "Managed training"},

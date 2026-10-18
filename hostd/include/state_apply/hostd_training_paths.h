@@ -36,6 +36,12 @@ public:
           "Training must not access the worker private state directory.");
   }
 
+  std::filesystem::path
+  StorageRelative(const std::filesystem::path &path) const {
+    ValidateOutput(path);
+    return Canonical(path).lexically_relative(storage_);
+  }
+
 private:
   static std::filesystem::path Canonical(const std::filesystem::path &path) {
     if (path.empty())
