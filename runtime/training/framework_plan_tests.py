@@ -112,6 +112,27 @@ class FrameworkPlanTests(unittest.TestCase):
                         self.assertEqual(nodes["train"]["settings"]["parameters"]["$merge"][-1]["method"], method)
                         self.assertEqual("features" in nodes, method == "ctc_head")
 
+    def test_saved_tts_plan_selects_every_model_role_and_keeps_source_plans(self):
+        manifest = next(item for item in huggingface("example.invalid/runtime@sha256:" + "a" * 64) if item["id"] == "naim-tts")
+        original = json.loads(json.dumps(manifest["plans"]))
+        with_saved_model_plans(manifest)
+        validate_manifest(manifest)
+        for plan in manifest["plans"]:
+            if not plan["id"].endswith("_saved_model"):
+                self.assertIn(plan, original)
+                continue
+            fields = plan["parameters"]["properties"]
+            for role in ["model", "speaker", "vocoder"]:
+                self.assertIn(role + "_artifact", fields)
+                self.assertIn(role + "_artifact", plan["parameters"]["required"])
+                self.assertNotIn(role + "_source", fields)
+                self.assertNotIn(role + "_revision", fields)
+            self.assertFalse(any(node["type"] == "runtime.naim-files.fetch_model" for node in plan["graph"]["nodes"]))
+            for role in ["model", "speaker", "vocoder"]:
+                self.assertTrue(any(edge["source"] == "saved-" + role and edge["target"] == role + "-ready" for edge in plan["graph"]["edges"]))
+            if plan["id"].endswith("_saved_data_saved_model"):
+                self.assertNotIn("storage", fields)
+
     def test_development_only_sources_do_not_enter_training_sampler(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); data = root / "data"; data.mkdir()

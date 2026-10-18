@@ -48,11 +48,12 @@ constexpr int kProxyAssignmentPruneBatchSize = 5000;
 
 bool HasClaimableOrExpiredHostAssignment(
     sqlite3* db,
-    const std::string& node_name) {
+    const std::string& node_name, bool control_only) {
   Statement statement(
       db,
       "SELECT 1 FROM host_assignments "
-      "WHERE node_name = ?1 AND status IN ('pending', 'claimed') AND ("
+      "WHERE node_name = ?1 AND status IN ('pending', 'claimed') "
+      "AND (?2=0 OR assignment_type IN ('runtime-http-proxy','model-training-control')) AND ("
       "  (status = 'pending' AND attempt_count < max_attempts) "
       "  OR (status = 'pending' "
       "      AND assignment_type = 'runtime-http-proxy' "
@@ -61,6 +62,7 @@ bool HasClaimableOrExpiredHostAssignment(
       "      AND updated_at <= datetime('now', '-60 seconds'))"
       ") LIMIT 1;");
   statement.BindText(1, node_name);
+  statement.BindInt(2, control_only ? 1 : 0);
   return statement.StepRow();
 }
 
@@ -238,8 +240,8 @@ std::vector<HostAssignment> AssignmentRepository::LoadHostAssignments(
 }
 
 std::optional<HostAssignment> AssignmentRepository::ClaimNextHostAssignment(
-    const std::string& node_name) {
-  if (!HasClaimableOrExpiredHostAssignment(db_, node_name)) {
+    const std::string& node_name, bool control_only) {
+  if (!HasClaimableOrExpiredHostAssignment(db_, node_name, control_only)) {
     return std::nullopt;
   }
 
@@ -291,6 +293,7 @@ std::optional<HostAssignment> AssignmentRepository::ClaimNextHostAssignment(
           "assignment_type, desired_state_json, artifacts_root, status, status_message, progress_json "
           "FROM host_assignments "
           "WHERE node_name = ?1 AND status = 'pending' AND attempt_count < max_attempts "
+          "AND (?2=0 OR assignment_type IN ('runtime-http-proxy','model-training-control')) "
           "ORDER BY "
           "datetime(updated_at, CASE "
           "  WHEN assignment_type != 'runtime-http-proxy' THEN '+20 seconds' "
@@ -300,6 +303,7 @@ std::optional<HostAssignment> AssignmentRepository::ClaimNextHostAssignment(
           "  ELSE '+0 seconds' "
           "END) ASC, id ASC LIMIT 1;");
       statement.BindText(1, node_name);
+      statement.BindInt(2, control_only ? 1 : 0);
       if (statement.StepRow()) {
         assignment = ReadHostAssignment(statement.raw());
       }

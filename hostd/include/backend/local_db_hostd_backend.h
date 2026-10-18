@@ -12,7 +12,7 @@ class LocalDbHostdBackend final : public HostdBackend {
   explicit LocalDbHostdBackend(std::string db_path);
 
   std::optional<naim::HostAssignment> ClaimNextHostAssignment(
-      const std::string& node_name) override;
+      const std::string& node_name, bool control_only = false) override;
   bool TransitionClaimedHostAssignment(
       int assignment_id,
       naim::HostAssignmentStatus status,

@@ -1,5 +1,7 @@
 #include "app/hostd_training_progress_support.h"
 #include <chrono>
+#include <algorithm>
+#include <vector>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -635,6 +637,103 @@ int hostd_training_runtime_command_support_tests() {
                !fs::exists(timed_out) && assignments.size() == 1 &&
                assignments[0].status == naim::HostAssignmentStatus::Applied,
            "training reconciliation blocked a queued interactive control");
+  }
+  if (const char *binary = std::getenv("NAIM_HOSTD_TEST_BINARY")) {
+    // Two retained transfers wait for a control. A third work item must stay
+    // pending until a launcher is free. No model or GPU is used by this test.
+    const auto directory = root / "retained-launcher-controls";
+    const auto tools = directory / "bin";
+    fs::create_directories(tools);
+    naim::ControllerStore store((directory / "controller.sqlite").string());
+    store.Initialize();
+    std::vector<std::string> containers;
+    for (int index = 0; index < 3; ++index) {
+      const auto id = "retained-" + std::to_string(index);
+      const auto output = directory / id;
+      fs::create_directories(output / "reports");
+      auto retained = payload;
+      retained["job_id"] = id;
+      retained["output_root"] = output.string();
+      retained["base_model_path"] = (directory / "absent-model").string();
+      retained["dataset_source"] = (directory / "absent-data").string();
+      naim::ModelTrainingJobRecord job;
+      job.id = id;
+      job.node_name = "compute";
+      job.status = "running";
+      job.output_root = output.string();
+      job.training_config_json = retained.at("training_config").dump();
+      store.UpsertModelTrainingJob(job);
+      naim::HostAssignment assignment;
+      assignment.node_name = "compute";
+      assignment.plane_name = "training:" + id;
+      assignment.assignment_type = "model-training-run";
+      assignment.desired_state_json = retained.dump();
+      store.EnqueueHostAssignments({assignment});
+      const auto saved = store.LoadHostAssignments("compute", std::nullopt,
+                                                    assignment.plane_name).back();
+      retained["assignment_id"] = saved.id;
+      retained["node_name"] = "compute";
+      containers.push_back(
+          naim::hostd::HostdTrainingRuntimeCommandSupport::ContainerName(retained));
+      std::ofstream report(output / "reports" /
+                           ("assignment-" + std::to_string(saved.id) + ".json"));
+      report << json{{"job_id", id}, {"assignment_id", saved.id},
+                     {"status", "completed"}}.dump();
+    }
+    naim::HostAssignment control;
+    control.node_name = "compute";
+    control.plane_name = "training-control:launchers";
+    control.assignment_type = "model-training-control";
+    control.desired_state_json = json{{"action", "reconcile"},
+        {"job_id", "launchers"}, {"assignment_id", 1000},
+        {"node_name", "compute"},
+        {"output_root", (directory / "control").string()}}.dump();
+    store.EnqueueHostAssignments({control});
+    const auto released = directory / "control-delivered";
+    const auto timeout = directory / "timeout";
+    const auto overflow = directory / "launcher-overflow";
+    {
+      std::ofstream script(tools / "docker");
+      script << "#!/bin/sh\ncase \"$1\" in\nps|info) exit 0;;\ninspect)\ncase \"$*\" in\n";
+      for (std::size_t index = 0; index < containers.size(); ++index) {
+        const auto started = directory / ("started-" + std::to_string(index));
+        script << "*" << containers[index] << "*)\n: > "
+               << command_support.ShellQuote(started.string()) << "\n";
+        if (index == 2)
+          script << "[ -f " << command_support.ShellQuote(released.string())
+                 << " ] || : > " << command_support.ShellQuote(overflow.string()) << "\n";
+        script << "count=0\nwhile [ ! -f " << command_support.ShellQuote(released.string())
+               << " ]; do\ncount=$((count+1))\nif [ \"$count\" -ge 100 ]; then\n: > "
+               << command_support.ShellQuote(timeout.string())
+               << "\nexit 1\nfi\nsleep 0.05\ndone\nexit 1;;\n";
+      }
+      script << "*) count=0\nwhile [ ! -f "
+             << command_support.ShellQuote((directory / "started-0").string())
+             << " ] || [ ! -f "
+             << command_support.ShellQuote((directory / "started-1").string())
+             << " ]; do\ncount=$((count+1))\n[ \"$count\" -ge 100 ] && exit 1\nsleep 0.05\ndone\n: > "
+             << command_support.ShellQuote(released.string())
+             << "\nprintf '%s\\n' '{\"Running\":false,\"ExitCode\":0}'\n;;\nesac\n;;\nesac\n";
+    }
+    fs::permissions(tools / "docker", fs::perms::owner_all);
+    const auto config = directory / "config.json";
+    { std::ofstream file(config); file << "{}"; }
+    const auto executable_path = tools.string() + ":" +
+                                (std::getenv("PATH") ? std::getenv("PATH") : "");
+    const auto invoke = "env PATH=" + command_support.ShellQuote(executable_path) +
+        " " + command_support.ShellQuote(binary) +
+        " apply-next-assignment --db " + command_support.ShellQuote(store.db_path()) +
+        " --node compute --state-root " + command_support.ShellQuote((directory / "state").string()) +
+        " --storage-root " + command_support.ShellQuote(directory.string()) +
+        " --config " + command_support.ShellQuote(config.string()) + " --compose-mode skip";
+    Expect(command_support.RunCommandOk(invoke), "bounded launcher control check failed");
+    const auto assignments = store.LoadHostAssignments("compute");
+    Expect(fs::exists(released) && !fs::exists(timeout) && !fs::exists(overflow) &&
+               assignments.size() == 4 &&
+               std::all_of(assignments.begin(), assignments.end(), [](const auto &assignment) {
+                 return assignment.status == naim::HostAssignmentStatus::Applied;
+               }),
+           "retained transfers blocked control, exceeded launcher capacity or lost work");
   }
   fs::remove_all(root, error);
   std::cout << "ok: hostd-training-runtime-command-support\n";
