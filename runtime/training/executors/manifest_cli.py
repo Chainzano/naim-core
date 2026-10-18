@@ -10,6 +10,7 @@ from executors.speech_plan import build as speech
 from executors.acceptance_manifest import build as acceptance
 from executors.framework_manifests import huggingface, tabular, reinforcement, forecasting, diffusion, video
 from executors.speech_manifest import build as speech_executor
+from executors.framework_plans import with_saved_model_plans
 
 
 def main():
@@ -33,6 +34,7 @@ def main():
                  'diffusion': lambda:[diffusion(arguments.image)],
                  'video': lambda:[video(arguments.image)]}[arguments.pack]()
     for manifest in manifests:
+        with_saved_model_plans(manifest)
         validate_manifest(manifest)
         target = arguments.output / (manifest['id']+'.json')
         target.write_text(json.dumps(manifest,ensure_ascii=False,indent=2)+'\n')

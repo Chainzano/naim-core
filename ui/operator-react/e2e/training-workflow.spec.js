@@ -844,3 +844,27 @@ test("unmet quality goals retain an experimental model with reasons", async ({ p
   await screenshot(page, testInfo, "experimental-model");
   expect(state.errors).toEqual([]);
 });
+
+test("registered results show saved files, declared measures and acceptance reasons", async ({ page }, testInfo) => {
+  const blocks = ["restore", "evaluate", "acceptance"].map(id => ({type:`runtime.example.${id}`,label:id,description:"A registered operation.",inputs:[],outputs:[],fields:[]}));
+  const state = await fixture(page, "training_operator", blocks);
+  state.runs.push({id:"registered-results",kind:"run",output_name:"Registered model results",status:"completed",completed_stages:3,total_stages:3,
+    graph:{nodes:blocks.map((block,index)=>({id:block.label,type:block.type,settings:{},position:{x:index*330,y:0}})),edges:[]},
+    executors:[{id:"example",operations:[{id:"evaluate",outputs:[{key:"report",label:"Final validation"}],metrics:[{key:"accuracy",label:"Classification accuracy · fraction"}]}]}],
+    stages:[{key:"restore",label:"Restore dataset",status:"completed",result:{outputs:{output:{kind:"dataset",format:"naim-records-v1",sha256:"version-a",file_count:12,size_bytes:2097152,splits:{train:8,validation:2,test:2},storage_publication:{node_name:"store01",status:"verified"}}}}},
+      {key:"evaluate",label:"Check classifier",status:"completed",job:{node_name:"buildhost"},result:{outputs:{report:{kind:"report",complete:true,split:"test",evaluation:{accuracy:.975}}}}},
+      {key:"acceptance",label:"Accept model",status:"completed",result:{outputs:{checks:{kind:"report",complete:true,passed:false,status:"experimental",reasons:["The model is a resource profile, not a final training result."]}}}}]});
+  await page.goto("/?page=models&tab=training&run=registered-results");
+  const results=page.getByRole("region",{name:"Experiment results",exact:true});
+  await expect(results.getByRole("region",{name:"Saved outputs"})).toContainText("store01 · verified");
+  const table=results.getByRole("table",{name:"Measured executor results"});
+  await expect(table).toContainText("Classification accuracy · fraction");
+  await expect(table).toContainText("0.975");
+  await expect(table).toContainText("Final validation");
+  await expect(results).toContainText("One or more acceptance checks did not pass.");
+  await results.getByText("Acceptance details",{exact:true}).click();
+  await expect(results).toContainText("The model is a resource profile, not a final training result.");
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(()=>document.documentElement.clientWidth));
+  await screenshot(page,testInfo,"registered-results");
+  expect(state.errors).toEqual([]);
+});

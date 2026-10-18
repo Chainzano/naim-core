@@ -381,7 +381,8 @@ int training_workflow_tests() {
                       {"format", "naim-records-v1"}},
                      {{"id", "saved-speech"},
                       {"kind", "dataset"},
-                      {"format", "naim-speech-dataset-v1"}}});
+                      {"format", "naim-speech-dataset-v1"}},
+                     {{"id", "saved-model"}, {"kind", "model"}}});
     for (const auto &framework : installed) {
       if (framework.at("id") == "naim-files")
         continue;
@@ -401,6 +402,8 @@ int training_workflow_tests() {
                          {"preparation", json::object()}});
         if (fields.contains("model_source"))
           values["model_source"] = "fixture/model";
+        if (fields.contains("model_artifact"))
+          values["model_artifact"] = "saved-model";
         if (fields.contains("dataset_artifact"))
           values["dataset_artifact"] = framework.at("id") == "naim-speech"
                                            ? "saved-speech"
