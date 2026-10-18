@@ -73,9 +73,10 @@ class ExecutorRuntimeTests(unittest.TestCase):
             checked = validate_result({"schema_version": 1, "outputs": {"data": descriptor}}, operation, root, {})["outputs"]["data"]
             restored = artifact_manifest(checked)
             self.assertEqual(restored["columns"], ["audio", "text"])
-            tampered = {**checked, "format": "unchecked"}
-            with self.assertRaisesRegex(ValueError, "descriptor differs"):
-                artifact_manifest(tampered)
+            for key in ["format", "source_job_id"]:
+                tampered = {**checked, key: "unchecked"}
+                with self.assertRaisesRegex(ValueError, "descriptor differs"):
+                    artifact_manifest(tampered)
             for change in [{"format": "raw"}, {"columns": ["text"]}, {"splits": {"train": 1, "test": 0}}]:
                 with self.assertRaises(ValueError):
                     validate_port({**checked, **change}, port)

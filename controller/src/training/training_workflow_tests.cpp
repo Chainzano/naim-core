@@ -163,6 +163,64 @@ void CheckNativePackageResources(const std::filesystem::path &root,
   Check(packages().empty(),
         "a linked mixture was offered as a self-contained archive");
 }
+void CheckArtifactProvenance(const std::filesystem::path &root) {
+  const auto directory = root / "artifact-provenance";
+  std::filesystem::create_directories(directory);
+  naim::ControllerStore store((directory / "controller.sqlite").string());
+  store.Initialize();
+  naim::ModelTrainingJobRecord job;
+  job.id = "artifact-producer";
+  job.node_name = "store01";
+  job.output_root = "/storage/artifact-producer";
+  job.status = "completed";
+  job.method = "dataset_prepare";
+  job.runner_profile = "naim-executor";
+  store.UpsertModelTrainingJob(job);
+  for (const bool has_source : {false, true}) {
+    json original = {{"kind", "dataset"}, {"format", "test-data"},
+                     {"path", job.output_root + "/data"},
+                     {"sha256", std::string(64, 'a')},
+                     {"manifest_sha256", std::string(64, has_source ? 'b' : 'c')},
+                     {"storage_publication", {{"status", "verified"}}}};
+    if (has_source)
+      original["source_job_id"] = "earlier-training";
+    naim::HostAssignment assignment;
+    assignment.node_name = job.node_name;
+    assignment.plane_name = "training:" + job.id;
+    assignment.assignment_type = "model-training-run";
+    assignment.desired_generation = has_source ? 2 : 1;
+    assignment.status = naim::HostAssignmentStatus::Applied;
+    assignment.progress_json =
+        json{{"report", {{"outputs", {{"output", original}}}}}}.dump();
+    store.EnsureHostAssignment(assignment);
+    auto projected = original;
+    projected["source_job_id"] = job.id;
+    const json stage = {{"key", "source"}, {"manual_status", "completed"},
+                        {"job_ids", json::array({job.id})},
+                        {"result", {{"outputs", {{"output", projected}}}}}};
+    naim::ModelTrainingRunRecord run;
+    run.id = "saved-output";
+    run.payload_json = json{{"id", run.id}, {"stages", json::array({stage})}}.dump();
+    store.UpsertModelTrainingRun(run);
+    const auto resolved =
+        naim::controller::TrainingArtifact(store, run.id + ":source:output");
+    Check(resolved.value("source_job_id", std::string{}) ==
+              original.value("source_job_id", std::string{}) &&
+              resolved.at("manifest_sha256") == original.at("manifest_sha256"),
+          "artifact routing replaced checked source provenance");
+    Check(store.LoadModelTrainingRun(run.id)->payload_json == run.payload_json,
+          "artifact resolution rewrote stored history");
+    auto conflict = stage;
+    conflict["result"]["outputs"]["output"]["sha256"] = std::string(64, 'd');
+    bool rejected = false;
+    try {
+      naim::controller::TrainingArtifactOutput(store, conflict, "output");
+    } catch (const std::exception &) {
+      rejected = true;
+    }
+    Check(rejected, "artifact resolution ignored a different file version");
+  }
+}
 } // namespace
 int training_workflow_tests() {
   const auto estimate = naim::controller::TrainingWorkflowEstimate(
@@ -264,6 +322,7 @@ int training_workflow_tests() {
   Check(naim::controller::ValidateTrainingExecutor(executor) == executor,
         "valid executor manifest rejected");
   CheckNativePackageResources(root, executor);
+  CheckArtifactProvenance(root);
   auto mutable_image = executor;
   mutable_image["image"] = "example.invalid/files:latest";
   bool mutable_rejected = false;
