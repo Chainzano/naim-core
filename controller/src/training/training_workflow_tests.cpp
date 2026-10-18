@@ -931,8 +931,11 @@ int training_workflow_tests() {
                          {"preparation", json::object()}});
         if (fields.contains("model_source"))
           values["model_source"] = "fixture/model";
-        if (fields.contains("model_artifact"))
-          values["model_artifact"] = "saved-model";
+        for (auto field = fields.begin(); field != fields.end(); ++field)
+          if (field.value().value("x-naim-resource", json::object())
+                  .value("match", json::object())
+                  .value("kind", std::string{}) == "model")
+            values[field.key()] = "saved-model";
         if (fields.contains("dataset_artifact"))
           values["dataset_artifact"] = framework.at("id") == "naim-speech"
                                            ? "saved-speech"
