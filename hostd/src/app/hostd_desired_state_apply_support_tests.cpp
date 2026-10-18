@@ -102,7 +102,7 @@ class AppModelRelayBackend final : public naim::hostd::HostdBackend {
                                std::vector<unsigned char>(chunk.begin(), chunk.end()))}}}};
   }
 
-  std::optional<naim::HostAssignment> ClaimNextHostAssignment(const std::string&) override {
+  std::optional<naim::HostAssignment> ClaimNextHostAssignment(const std::string&, bool) override {
     return std::nullopt;
   }
   bool TransitionClaimedHostAssignment(
