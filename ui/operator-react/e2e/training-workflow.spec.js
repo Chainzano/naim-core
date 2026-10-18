@@ -637,6 +637,7 @@ test("CUDA action node choices keep storage available for file actions", async (
   await expect(compute).toHaveValue("buildhost");
   await expect(compute.locator('option[value="buildhost"]')).toBeDisabled();
   await expect(editor.getByText("No registered node reports CUDA GPUs. Check its connection and GPU telemetry.")).toBeVisible();
+  await compute.scrollIntoViewIfNeeded();
   await screenshot(page,testInfo,"cuda-node-unavailable");
   expect(state.errors).toEqual([]);
 });
