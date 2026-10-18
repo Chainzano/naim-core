@@ -141,6 +141,12 @@ int training_workspace_lifecycle_tests() {
               "canonical",
           "verified publication was not available as an independent storage "
           "copy");
+    Json prepared_inputs = {{"artifact", artifacts.Resolve(sha, "store01", true)}};
+    Json prepared_configuration = Json::object();
+    naim::controller::PrepareTrainingExecutorInputs(store, "store01", "/storage/next-job",
+        prepared_inputs, prepared_configuration, false, &artifacts);
+    check(!prepared_inputs.at("artifact").contains("copy_role"),
+          "the internal copy role entered an executor content manifest");
     sqlite3 *raw = nullptr;
     check(sqlite3_open(store.db_path().c_str(), &raw) == SQLITE_OK,
           "lease fixture database unavailable");

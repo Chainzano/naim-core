@@ -400,6 +400,8 @@ void PrepareTrainingExecutorInputs(ControllerStore &store,
   std::set<std::string> archives;
   std::set<std::string> file_versions;
   std::function<void(Json &)> prepare = [&](Json &input) {
+    // The copy role belongs to the controller inventory, not the SDK manifest.
+    input.erase("copy_role");
     for (auto &dependency : input["dependency_bindings"])
       prepare(dependency);
     if (!input.is_object() || !input.contains("path") ||
