@@ -533,6 +533,37 @@ void TestTrainingBudgetRequiresClaimedBoundEncryptedSession() {
   input["gpu_ms"] = 2000;
   Expect(exchange(input).status_code == 409,
          "a different final receipt replaced confirmed use");
+  input["action"] = "release_unstarted";
+  input["gpu_ms"] = 0;
+  Expect(exchange(input).status_code == 409,
+         "an unstarted receipt replaced a charged final receipt");
+
+  const auto never_started = ledger.Reserve(budget.at("id"), "attempt-2", "run",
+                                             "job-2", host.node_name, 1, 60000);
+  auto desired = json::parse(assignment.desired_state_json);
+  desired["job_id"] = "job-2";
+  desired["training_config"]["gpu_lease_id"] = never_started.at("id");
+  assignment.desired_state_json = desired.dump();
+  assignment.plane_name = "training:job-2";
+  store.EnqueueHostAssignments({assignment});
+  const auto second = store.ClaimNextHostAssignment(host.node_name);
+  Expect(second.has_value(), "the unstarted assignment was not claimed");
+  const json unstarted = {{"action", "release_unstarted"},
+                          {"assignment_id", second->id},
+                          {"lease_id", never_started.at("id")},
+                          {"gpu_ms", 0}, {"receipt_id", "never-launched"}};
+  auto invalid = unstarted;
+  invalid["gpu_ms"] = 1;
+  Expect(exchange(invalid).status_code == 422,
+         "an unstarted receipt reported nonzero GPU use");
+  const auto returned = DecryptResponse(exchange(unstarted), host.node_name, token,
+                                         "training-budget/exchange");
+  Expect(returned.at("lease").at("charged_gpu_ms") == 0 &&
+             returned.at("lease").at("state") == "settled" &&
+             returned.at("lease").at("assignment_id") == second->id,
+         "a bound encrypted unstarted receipt did not return its reservation");
+  Expect(exchange(unstarted).status_code == 200,
+         "an unstarted GPU receipt could not be retried");
 }
 
 void TestEmptyFileUploadTicket() {

@@ -896,6 +896,7 @@ add_executable(
   hostd/src/app/hostd_runtime_http_proxy.cpp
   hostd/src/app/hostd_training_runtime_command_support.cpp
   hostd/src/app/hostd_training_gpu_lease.cpp
+  hostd/src/app/hostd_training_gpu_receipts.cpp
   hostd/src/app/hostd_training_artifact_publication.cpp
   hostd/src/app/hostd_self_update_support.cpp
   hostd/src/app/hostd_runtime_telemetry_support.cpp

@@ -2846,6 +2846,12 @@ HttpResponse HostdHttpService::HandleTrainingBudgetExchange(
         return context.Json(
             409, {{"message", "Claim the assignment before GPU allocation."}});
       result = ledger.Activate(lease_id, assignment_id, host.node_name);
+    } else if (action == "release_unstarted") {
+      if (!body.at("gpu_ms").is_number_integer() || body.at("gpu_ms") != 0)
+        throw std::invalid_argument(
+            "An unstarted GPU receipt must report zero use.");
+      result = ledger.ReleaseUnstarted(lease_id, assignment_id, host.node_name,
+                                       body.at("receipt_id"));
     } else if (action == "observe" || action == "settle") {
       if (!body.at("gpu_ms").is_number_integer())
         throw std::invalid_argument(
@@ -2856,7 +2862,7 @@ HttpResponse HostdHttpService::HandleTrainingBudgetExchange(
                                    body.at("receipt_id"));
     } else {
       throw std::invalid_argument(
-          "Use activate, observe, or settle for a GPU lease.");
+          "Use activate, observe, settle, or release_unstarted for a GPU lease.");
     }
     return context.EncryptedResponse(&host, "training-budget/exchange",
                                      {{"lease", result}});

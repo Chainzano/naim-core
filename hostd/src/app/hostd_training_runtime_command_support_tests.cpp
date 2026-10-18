@@ -244,6 +244,17 @@ int hostd_training_runtime_command_support_tests() {
   }
   Expect(state_rejected,
          "a dedicated storage subtree must not permit other private state");
+  const auto colocated = root / "colocated-storage-state";
+  const naim::hostd::TrainingPaths private_receipts(
+      {{"storage_root", colocated.string()}, {"state_root", colocated.string()}});
+  for (const auto &path : {colocated / "training-gpu-receipts",
+                           colocated / "training-gpu-receipts" / "receipt.json"}) {
+    bool rejected = false;
+    try { private_receipts.ValidateMount(path); }
+    catch (const std::runtime_error &) { rejected = true; }
+    Expect(rejected, "a Training mount exposed the private GPU receipt journal");
+  }
+
   Expect(
       Contains(command, "python3 /runtime/training/runner.py --job-file"),
       "training command should invoke the training runner");

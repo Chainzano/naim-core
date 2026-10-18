@@ -289,6 +289,7 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/app/hostd_runtime_http_proxy_tests.cpp
     hostd/src/app/hostd_training_runtime_command_support.cpp
     hostd/src/app/hostd_training_gpu_lease.cpp
+    hostd/src/app/hostd_training_gpu_receipts.cpp
     hostd/src/app/hostd_training_artifact_publication.cpp
     hostd/src/app/hostd_training_artifact_publication_tests.cpp
     hostd/src/app/hostd_training_gpu_lease_tests.cpp

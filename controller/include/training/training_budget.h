@@ -50,6 +50,9 @@ public:
   nlohmann::json Settle(const std::string &id, int assignment_id,
                         std::int64_t actual_gpu_ms,
                         const std::string &receipt_id);
+  nlohmann::json ReleaseUnstarted(const std::string &id, int assignment_id,
+                                  const std::string &node,
+                                  const std::string &receipt_id);
   void CancelQueued(const std::string &id);
   void ExpireQueued();
 

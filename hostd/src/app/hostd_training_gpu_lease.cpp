@@ -125,14 +125,19 @@ void ReportTrainingGpuLease(const nlohmann::json &job,
     const auto fingerprint = receipt.dump() + state.at("StartedAt").dump() +
                              state.at("FinishedAt").dump();
     receipt["receipt_id"] = naim::ComputeSha256Hex(fingerprint);
-    if (std::filesystem::exists(path)) {
+    const bool recorded = std::filesystem::exists(path);
+    if (recorded) {
       std::ifstream input(path);
       nlohmann::json saved;
       input >> saved;
       if (saved != receipt)
         throw std::runtime_error(
             "The final GPU receipt changed. Keep the reservation for review.");
-    } else {
+    }
+    QueueTrainingGpuReceipt(
+        job.at("_training_path_context").at("state_root").get<std::string>(),
+        node, receipt);
+    if (!recorded) {
       std::filesystem::create_directories(path.parent_path());
       {
         std::ofstream output(path.string() + ".tmp");
@@ -144,6 +149,14 @@ void ReportTrainingGpuLease(const nlohmann::json &job,
       std::filesystem::rename(path.string() + ".tmp", path);
     }
   }
-  backend.ExchangeTrainingBudget(node, receipt);
+  if (running) {
+    backend.ExchangeTrainingBudget(node, receipt);
+  } else {
+    SendTrainingGpuReceipt(
+        job.at("_training_path_context").at("state_root").get<std::string>(),
+        node, receipt, [&](const auto &value) {
+          return backend.ExchangeTrainingBudget(node, value);
+        });
+  }
 }
 } // namespace naim::hostd

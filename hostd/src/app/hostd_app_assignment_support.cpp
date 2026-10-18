@@ -513,6 +513,7 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
                 "Path('/runtime/training/lease_watchdog.py').is_file()")))
       throw std::runtime_error(
           "Update this Training image to support GPU lease deadlines.");
+    PrepareTrainingGpuLaunch(job, node_name, *assignment_id);
     ActivateTrainingGpuLease(job, node_name, *backend, *assignment_id);
   }
   job["hostd_started_unix"] =
@@ -530,6 +531,8 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
   const auto command =
       HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
           command_support_, job, job_file, image);
+  if (config.contains("gpu_lease_id"))
+    MarkTrainingGpuLaunchRequested(job, node_name, *assignment_id);
   if (!command_support_.RunCommandOk(command)) {
       throw std::runtime_error("training container could not start");
   }

@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "app/hostd_training_gpu_lease.h"
 #include "backend/local_db_hostd_backend.h"
 #include "naim/core/runtime_http_policy.h"
 #include "naim/runtime/hugging_face_auth.h"
@@ -247,6 +248,11 @@ void HostdAssignmentService::ApplyNextAssignment(
         next_observation = std::chrono::steady_clock::now() + std::chrono::seconds(30);
       }
     }
+  });
+  RunBestEffort("training GPU receipt delivery", [&] {
+    RetryTrainingGpuReceipts(state_root, node_name, [&](const auto &receipt) {
+      return backend->ExchangeTrainingBudget(node_name, receipt);
+    });
   });
   support_.ReconcileModelTrainingJobs(node_name, backend.get());
   std::size_t drain_count = 0;

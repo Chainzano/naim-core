@@ -540,6 +540,42 @@ Json TrainingBudgetLedger::Settle(const std::string &id, int assignment,
   return result;
 }
 
+Json TrainingBudgetLedger::ReleaseUnstarted(const std::string &id,
+                                            int assignment,
+                                            const std::string &node,
+                                            const std::string &receipt) {
+  TextValue(receipt);
+  if (assignment <= 0)
+    throw std::invalid_argument(
+        "Identify the worker assignment in its receipt.");
+  Transaction transaction(db_.get());
+  const auto value = Lease(id);
+  if (value.at("node_name") != node)
+    throw TrainingBudgetConflict("The GPU lease belongs to another node.");
+  if (value.at("assignment_id") != 0)
+    BoundAssignment(value, assignment);
+  if (value.at("state") == "settled") {
+    if (value.at("charged_gpu_ms") != 0 || value.at("receipt_id") != receipt)
+      throw TrainingBudgetConflict("The unstarted GPU receipt changed.");
+    transaction.Commit();
+    return value;
+  }
+  if (value.at("observed_gpu_ms") != 0)
+    throw TrainingBudgetConflict(
+        "An unstarted receipt cannot remove confirmed GPU use.");
+  Statement q(db_.get(), "UPDATE training_gpu_leases SET "
+                         "state='settled',assignment_id=?2,charged_gpu_ms=0,"
+                         "receipt_id=?3,updated_at_ms=?4 WHERE id=?1");
+  q.BindText(1, id);
+  q.BindInt(2, assignment);
+  q.BindText(3, receipt);
+  q.BindInt64(4, clock_());
+  q.StepDone();
+  const auto result = Lease(id);
+  transaction.Commit();
+  return result;
+}
+
 void TrainingBudgetLedger::CancelQueued(const std::string &id) {
   Transaction transaction(db_.get());
   const auto value = Lease(id);
