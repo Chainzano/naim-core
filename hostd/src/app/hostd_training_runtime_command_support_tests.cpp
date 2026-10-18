@@ -656,6 +656,13 @@ int hostd_training_runtime_command_support_tests() {
       retained["output_root"] = output.string();
       retained["base_model_path"] = (directory / "absent-model").string();
       retained["dataset_source"] = (directory / "absent-data").string();
+      naim::ModelTrainingJobRecord job;
+      job.id = id;
+      job.node_name = "compute";
+      job.status = "running";
+      job.output_root = output.string();
+      job.training_config_json = retained.at("training_config").dump();
+      store.UpsertModelTrainingJob(job);
       naim::HostAssignment assignment;
       assignment.node_name = "compute";
       assignment.plane_name = "training:" + id;
