@@ -1,5 +1,6 @@
 #include "app/controller_serve_support.h"
 #include "notifications/email_service.h"
+#include "training/training_controller_http.h"
 #include <thread>
 #include <chrono>
 
@@ -65,6 +66,7 @@ int ServeControllerHttp(
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> pre_auth_handlers;
   pre_auth_handlers.push_back(std::make_unique<AuthHttpRouteHandler>(auth_http_service));
   pre_auth_handlers.push_back(std::make_unique<HostdHttpRouteHandler>(hostd_http_service));
+  pre_auth_handlers.push_back(std::make_unique<TrainingControllerExchangeRouteHandler>());
 
   std::vector<std::unique_ptr<IControllerHttpRouteHandler>> post_auth_handlers;
   post_auth_handlers.push_back(std::make_unique<BundleHttpRouteHandler>(bundle_http_service));

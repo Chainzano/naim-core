@@ -42,6 +42,11 @@ void ControllerCommandLine::PrintUsage(std::ostream &output) const {
          "<path>]\n"
       << "  naim-controller register-training-executor --manifest <file> [--db "
          "<path>]\n"
+      << "  naim-controller training-controller-identity [--db <path>]\n"
+      << "  naim-controller list-training-controllers [--db <path>]\n"
+      << "  naim-controller approve-training-controller --manifest <file> --name <admin-user> [--db <path>]\n"
+      << "  naim-controller revoke-training-controller --fingerprint <sha256> --name <admin-user> [--db <path>]\n"
+      << "  naim-controller check-training-controller --fingerprint <sha256> [--db <path>]\n"
       << "  naim-controller issue-service-account --name <name> --scopes "
          "<comma-list> [--plane <name>] [--expires-at <UTC SQL timestamp>] "
          "[--ensure] [--db <path>]\n"
@@ -315,6 +320,10 @@ ControllerCommandLine::FindIntOption(const char *name) const {
     return std::nullopt;
   }
   return std::stoi(*value);
+}
+
+std::optional<std::string> ControllerCommandLine::fingerprint() const {
+  return FindOptionValue("--fingerprint");
 }
 
 bool ControllerCommandLine::HasFlag(const char *name) const {
