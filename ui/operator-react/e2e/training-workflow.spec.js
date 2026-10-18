@@ -23,6 +23,12 @@ test("workspace release selects a completed run without a native image", async (
   await page.goto("/?page=models&tab=training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByLabel("Open a saved draft",{exact:true}).selectOption("workspace-maintenance");
+  const enabled=page.getByRole("checkbox",{name:"Release local working copies",exact:true});
+  await expect(enabled).toBeChecked();
+  await enabled.uncheck();
+  await page.getByRole("button",{name:"Save draft",exact:true}).click();
+  await expect.poll(()=>state.drafts[0].graph.nodes[0].settings.enabled).toBe(false);
+  await enabled.check();
   const selector=page.getByRole("combobox",{name:/^Completed run/});
   await expect(selector.getByRole("option",{name:"This workflow",exact:true})).toHaveCount(1);
   await selector.selectOption({label:"Checked speech sample"});

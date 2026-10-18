@@ -204,3 +204,7 @@
 .wf-editor.is-empty :is(.wf-canvas,.wf-step-list){display:none}
 .wf-editor.is-empty .wf-inspector{border:0}
 .wf-editor.is-empty .wf-inspector>p{margin:0}
+
+.wf-field:has(> input[type="checkbox"]) { position:relative; padding-inline-start:30px; min-block-size:44px; justify-content:center; }
+.wf-field:has(> input[type="checkbox"]) > input { position:absolute; inset-inline-start:0; inline-size:18px; block-size:18px; }
+.wf-field:has(> input[type="checkbox"]) .wf-field-title > label { display:flex; align-items:center; min-block-size:44px; cursor:pointer; }

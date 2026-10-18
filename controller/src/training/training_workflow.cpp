@@ -1128,6 +1128,8 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors,
              (f.contains("max") && v.get<double>() > f["max"].get<double>())))
           error(id, f.at("label").get<std::string>() +
                         ": use a value within the allowed range.");
+        if (t == "boolean" && !v.is_boolean())
+          error(id, f.at("label").get<std::string>() + ": select on or off.");
         if (t == "string_list" || t == "number_list") {
           bool valid = v.is_array() && v.size() <= 100;
           std::set<std::string> seen;

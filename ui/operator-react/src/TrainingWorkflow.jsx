@@ -373,6 +373,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
       formContext={{ fetchJson, path, storageNode:current.settings.node_name, credentialProfiles:resources.credential_profiles, sourceType:value?.source_type || field.schema.properties?.source_type?.default }}
       uiSchema={{ ...(value?.source_type === "storage" && field.schema.properties?.source ? { source:{ "ui:widget":"TrainingStorageSource" } } : {}),
         ...(field.schema.properties?.credential_profile ? {credential_profile:{"ui:widget":"TrainingCredentialSelect"}} : {}) }} /></React.Suspense>;
+    else if (field.type === "boolean") control = <input id={id} type="checkbox" checked={value === true} disabled={props.disabled} onChange={event => settings({ [field.key]: event.target.checked })} />;
     else if (["string_list", "number_list", "source_weights", "named_limits"].includes(field.type)) control = <TrainingValues key={id} id={id} value={value} type={field.type} disabled={busy || (readOnly && !canRecover)} onChange={next => settings({ [field.key]: next })} retainedText={parameterDrafts.current.get(id)} onDraftChange={text => { if (text === null) parameterDrafts.current.delete(id); else parameterDrafts.current.set(id, text); }} onValidityChange={valid => { if (valid) invalidFields.current.delete(id); else invalidFields.current.set(id, current.id); }} />;
     else if (field.type === "gpus") {
       const obs = observations.find((o) => o.node_name === current.settings.node_name); const devices = obs?.gpu_telemetry?.devices || [];
