@@ -116,6 +116,7 @@ def build(image):
         description="Choose or upload one ZIP or TAR source. Expand its records and media, inspect the source, then prepare independent training, development and test splits.")
     archive_plan["parameters"]["properties"].update(archive)
     archive_plan["parameters"]["x-naim-order"] = ["storage", "source_type", "source", "member_root", "max_expanded_gib", "format", "split_mode", "*"]
+    archive_plan["parameters"]["x-naim-primary"] = ["storage", "source_type", "source", "member_root", "max_expanded_gib", "format", "split_mode"]
     archive_plan["graph"]["nodes"].insert(1, node("unpack", "unpack", {key: binding(key) for key in archive}, 330))
     for action in archive_plan["graph"]["nodes"][2:]:
         action["position"]["x"] += 330
