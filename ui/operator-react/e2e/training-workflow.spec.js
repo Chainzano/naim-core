@@ -118,6 +118,44 @@ async function screenshot(page, testInfo, name) {
   if (!gallery) return; await mkdir(gallery, { recursive: true }); await page.screenshot({ path: join(gallery, `${testInfo.project.name}-${name}.png`), fullPage: !(await page.locator("dialog[open]").count()) });
 }
 
+test("graph measurements survive draft saves, result panels and viewport changes", async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    const Observer=window.ResizeObserver;const pending=[];
+    window.pauseGraphMeasurements=false;
+    window.flushGraphMeasurements=()=>{window.pauseGraphMeasurements=false;pending.splice(0).forEach(callback=>callback());};
+    window.ResizeObserver=class extends Observer {
+      constructor(callback) { super((entries,observer)=>{
+        if(window.pauseGraphMeasurements&&entries.some(entry=>entry.target.matches(".react-flow__node"))) pending.push(()=>callback(entries,observer));
+        else callback(entries,observer);
+      }); }
+    };
+  });
+  const state = await fixture(page);
+  await page.route("**/api/v1/training/drafts/*/estimate", route => route.fulfill({contentType:"application/json",body:JSON.stringify({revision:state.drafts[0].revision,estimate:{explanation:"Configured limits.",gpu_hour_cap:1,budget_hours:2,serial_duration_cap_minutes:60,budget_covers_all_caps:true,actions:[]}})}));
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByRole("button",{name:"Create speech workflow",exact:true}).click();
+  await page.getByRole("button",{name:"Graph",exact:true}).click();
+  const editor=page.getByRole("region",{name:"Training workflow",exact:true});
+  const visibleNodes=()=>editor.locator(".react-flow__node").evaluateAll(nodes=>nodes.length===6&&nodes.every(node=>getComputedStyle(node).visibility==="visible"));
+  await expect.poll(visibleNodes).toBe(true);
+  // Background tabs can delay observer callbacks. Existing geometry must remain visible.
+  await page.evaluate(()=>{window.pauseGraphMeasurements=true;});
+  await editor.getByRole("textbox",{name:"Run name",exact:true}).fill("Measured graph");
+  await editor.getByRole("button",{name:"Save draft",exact:true}).click();
+  await expect(editor.getByRole("status").filter({hasText:/^Saved$/})).toBeVisible();
+  await editor.getByRole("button",{name:"Estimate resources",exact:true}).click();
+  await expect(editor.getByRole("region",{name:"Training resource estimate"})).toBeVisible();
+  await expect.poll(visibleNodes).toBe(true);
+  const old=page.viewportSize();await page.setViewportSize({width:old.width-24,height:old.height});
+  await expect.poll(visibleNodes).toBe(true);
+  await expect(editor.locator(".react-flow__edge-path")).toHaveCount(state.drafts[0].graph.edges.length);
+  expect(state.drafts[0].graph.nodes.every(node=>!node.measured)).toBe(true);
+  await page.evaluate(()=>window.flushGraphMeasurements());
+  await screenshot(page,testInfo,"graph-measurements");
+  expect(state.errors).toEqual([]);
+});
+
 test("generated run connections have distinct paths after polling and reload", async ({ page }, testInfo) => {
   const state = await fixture(page);
   const graph = { nodes: [

@@ -394,6 +394,11 @@ int training_workflow_tests() {
                        {"quality_metric", "evaluation.loss"},
                        {"quality_target", .2}};
         const auto &fields = plan.at("parameters").at("properties");
+        const bool step_limited = fields.at("training")
+                                      .at("properties")
+                                      .contains("max_steps");
+        if (step_limited)
+          values["training"]["max_steps"] = 20;
         if (fields.at("quality_metric").contains("default"))
           values["quality_metric"] = fields.at("quality_metric").at("default");
         if (fields.contains("dataset_source"))
@@ -424,6 +429,16 @@ int training_workflow_tests() {
         if (!validation.at("ok").get<bool>())
           throw std::runtime_error("generated framework plan is invalid: " +
                                    id + " " + validation.dump());
+        if (step_limited) {
+          const auto estimate = naim::controller::TrainingWorkflowEstimate(
+              generated.at("graph"), installed, 100);
+          const auto action = std::find_if(
+              estimate.at("actions").begin(), estimate.at("actions").end(),
+              [](const json &value) { return value.at("block_id") == "train"; });
+          Check(action != estimate.at("actions").end() &&
+                    action->at("max_steps") == 20,
+                "registered training lost its step limit in the estimate");
+        }
       }
     }
   }

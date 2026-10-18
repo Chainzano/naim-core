@@ -908,6 +908,10 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
       resources = TrainingExecutorOperation(executors, type)
                       .at("operation")
                       .at("resources");
+    const auto steps = type.starts_with("runtime.")
+                           ? settings.value("parameters", Json::object())
+                                 .value("max_steps", Json())
+                           : settings.value("max_steps", Json());
     actions.push_back(
         {{"block_id", block.at("id")},
          {"label", block.value("label", definition.at("label"))},
@@ -915,7 +919,7 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
          {"gpu_ids", gpus},
          {"duration_cap_minutes", minutes},
          {"gpu_hour_cap", hours},
-         {"max_steps", settings.value("max_steps", Json())},
+         {"max_steps", steps},
          {"resource_minimums", resources},
          {"measurement_status", "not_profiled"}});
     gpu_hours += hours;
