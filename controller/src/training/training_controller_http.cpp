@@ -130,8 +130,11 @@ std::optional<HttpResponse> TrainingControllerExchangeRouteHandler::TryHandle(
     else
       response = {
           {"error", "This controller exchange action is not supported."}};
-    return Reply(200,
-                 link.Seal(envelope.at("from"), response, opened.at("nonce")));
+    // Protocol fields are signed. API metadata must not change the envelope.
+    return HttpResponse{
+        200, "application/json",
+        link.Seal(envelope.at("from"), response, opened.at("nonce")).dump(),
+        {{"Cache-Control", "no-store"}}};
   } catch (const std::exception &) {
     return Reply(403, {{"message", "A current signed message from an approved "
                                    "controller is required."}});

@@ -86,6 +86,8 @@ int training_controller_http_tests() {
   packet.body = sealed.dump();
   const auto response = exchange.TryHandle(path, "", packet);
   check(response->status_code == 200, "approved encrypted HTTP ping failed");
+  check(Json::parse(response->body).size() == 6,
+        "API metadata changed the signed controller envelope");
   const auto opened =
       remote.Open(Json::parse(response->body), sealed.at("nonce"));
   check(opened.at("payload").at("ready") == true &&
