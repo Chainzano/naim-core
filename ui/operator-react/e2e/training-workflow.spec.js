@@ -7,6 +7,37 @@ const raw = await readFile(new URL("../../../controller/src/training/training_wo
 const catalogue = JSON.parse(raw.slice(raw.indexOf("(") + 1, raw.lastIndexOf(")CATALOG")));
 const gallery = process.env.NAIM_TRAINING_GALLERY;
 
+test("action settings select recorded sources on the execution node without entering IDs", async ({ page }, testInfo) => {
+  const source = { type:"runtime.example.adopt", label:"Import recorded files", category:"source",
+    description:"Use a completed source on its execution node.", inputs:[], output:"dataset",
+    outputs:[{key:"output",type:"dataset",label:"Checked data"}], fields:[
+      {key:"node_name",label:"Execution node",type:"node",default:"",help:"The node that has these files."},
+      {key:"parameters",label:"Operation settings",type:"schema",default:{},schema:{type:"object",
+        properties:{candidate:{type:"string",title:"Completed native source",description:"Select a recorded dataset copy.",
+          "x-naim-resource":{collection:"native_sources",match_parameter:{node_name:"node_name"}}}},
+        required:["candidate"],additionalProperties:false}}
+    ] };
+  const state = await fixture(page,"training_operator",[source]);
+  await page.route("**/api/v1/training/resources",route=>route.fulfill({contentType:"application/json",body:JSON.stringify({
+    native_sources:[{id:"native-copy:storage",name:"English speech",node_name:"store01"},
+      {id:"native-copy:compute",name:"English speech",node_name:"buildhost"}],datasets:[],models:[]})}));
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByRole("button",{name:"Create empty workflow",exact:true}).click();
+  await page.getByRole("button",{name:"Add action",exact:true}).click();
+  await page.getByRole("region",{name:"Action catalogue",exact:true}).getByRole("button",{name:/^Import recorded files/}).click();
+  const sourceField=page.getByRole("combobox",{name:/^Completed native source/});
+  await expect(sourceField.getByRole("option",{name:"English speech · store01",exact:true})).toHaveCount(1);
+  await page.getByLabel("Execution node",{exact:true}).selectOption("buildhost");
+  await expect(sourceField.getByRole("option",{name:"English speech · store01",exact:true})).toHaveCount(0);
+  await sourceField.selectOption({label:"English speech · buildhost"});
+  await page.getByRole("button",{name:"Save draft",exact:true}).click();
+  await expect.poll(()=>state.drafts[0].graph.nodes[0].settings.parameters.candidate).toBe("native-copy:compute");
+  await expect(sourceField.getByRole("option",{name:"English speech · buildhost",exact:true})).toHaveJSProperty("selected",true);
+  expect(state.errors).toEqual([]);
+  await screenshot(page,testInfo,"recorded-source-action-settings");
+});
+
 test("operator builds a custom workflow without a model-specific template or GPU allowance", async ({ page }, testInfo) => {
   const source = { type:"runtime.example.source", label:"Get recorded data", description:"Import checked input files.",
     inputs:[], outputs:[{key:"data",type:"dataset",label:"Checked data"}], output:"dataset", fields:[] };
@@ -24,6 +55,7 @@ test("operator builds a custom workflow without a model-specific template or GPU
   await screenshot(page,testInfo,"custom-workflow-methods-loading");
   releasePlans();
   await page.getByRole("button",{name:"Create empty workflow",exact:true}).click();
+  await expect(page.getByLabel("Run name",{exact:true})).toBeVisible();
   expect(state.drafts[0].gpu_budget_hours).toBe(0);
   expect(state.drafts[0].graph).toEqual({nodes:[],edges:[]});
   await expect(page.getByRole("button",{name:"Start workflow",exact:true})).toBeDisabled();
@@ -791,7 +823,7 @@ test("a named package import keeps its zero GPU budget", async ({ page }, testIn
   const operation = {type:"runtime.example.restore_package",label:"Import a saved package",description:"Restore checked files on storage.",inputs:[],outputs:[{key:"output",type:"artifact",label:"Imported version"}],fields:[]};
   const state = await fixture(page,"training_operator",[operation]);
   const previous = {nodes:[{id:"model",type:"model",position:{x:0,y:0},settings:{model_id:"base",model_path:"/models/base"}}],edges:[]};
-  state.runs.push({id:"previous-import",kind:"run",output_name:"Previous model result",status:"completed",graph:previous,budget:{limit_hours:0},operator:{username:"operator"},stages:[{key:"model",status:"completed",result:{complete:true}}]});
+  state.runs.push({id:"previous-import",kind:"run",output_name:"Previous model result",status:"completed",completed_stages:1,total_stages:1,graph:previous,budget:{limit_hours:0},operator:{username:"operator"},stages:[{key:"model",status:"completed",result:{complete:true}}]});
   await page.route("**/api/v1/training/resources", route => route.fulfill({contentType:"application/json",body:JSON.stringify({storage_nodes:[{node_name:"store01",connected:true}],packages:[{id:"native:reader",name:"Selected speech reader",kind:"model",node_name:"store01"}]})}));
   let submitted;
   await page.route("**/api/v1/training/plans**", route => {
@@ -799,9 +831,20 @@ test("a named package import keeps its zero GPU budget", async ({ page }, testIn
     submitted=route.request().postDataJSON();
     return route.fulfill({status:201,contentType:"application/json",body:JSON.stringify({draft:{id:"import-plan",revision:1,...submitted,graph:{nodes:[{id:"restore",type:operation.type,position:{x:0,y:0},settings:{}}],edges:[]}}})});
   });
+  let releaseSnapshot;
+  const snapshotReady=new Promise(resolve=>{releaseSnapshot=resolve;});
+  await page.route("**/api/v1/training/runs/previous-import/snapshot",async route=>{
+    await snapshotReady;
+    await route.fallback();
+  });
+  const requested=page.waitForRequest("**/api/v1/training/runs/previous-import/snapshot");
   await page.goto("/?page=models&tab=training&run=previous-import");
+  await requested;
+  await expect(page.getByRole("status").filter({hasText:"Loading run workflow…"})).toBeVisible();
+  await screenshot(page,testInfo,"saved-run-loading");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await expect(page.getByLabel("Run GPU-hours",{exact:true})).toHaveValue("0");
+  releaseSnapshot();
   await page.getByLabel("Experiment name",{exact:true}).fill("Reuse my selected reader");
   await page.getByRole("region", { name:"Generate training plan" }).getByLabel("Output storage",{exact:true}).selectOption("store01");
   await page.getByRole("combobox",{name:/^Saved package/}).selectOption({label:"Selected speech reader · store01"});

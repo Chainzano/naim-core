@@ -53,7 +53,7 @@ def build(image):
     adopt = operation("adopt_native", "Import native files without a copy", "Check files from a completed native result. The worker creates hard links inside this action. No archive or payload copy is made.",
         [port("sources", "dataset", "Native source dependencies", "For a mixture, connect all original source datasets. For a feature cache, connect its target dataset. A leaf dataset needs no source connection.", multiple=True, required=False)],
         [port("output", "artifact", "Checked native version", "A versioned dataset or cache with measured files and typed source references.")], {
-            "candidate": field("Completed native source", "Select a recorded copy on the execution node. Arbitrary host paths are not accepted.", **{"x-naim-resource": {"collection": "native_sources"}}),
+            "candidate": field("Completed native source", "Select a recorded copy on the execution node. Arbitrary host paths are not accepted.", **{"x-naim-resource": {"collection": "native_sources", "match_parameter": {"node_name": "node_name"}}}),
         }, ["candidate"], "source")
     adopt["native_source_parameter"] = "candidate"
     ops.append(adopt)
@@ -137,6 +137,6 @@ def build(image):
         "parameters": {"type": "object", "properties": {"package": field("Saved package", "Select a complete model or a self-contained prepared dataset from an earlier run.", **{"x-naim-resource": {"collection": "packages"}})}, "required": ["package"], "additionalProperties": False},
         "graph": {"nodes": [{"id": "restore", "type": "runtime.self.restore_package", "position": {"x": 0, "y": 0},
             "settings": {"node_name": resource("/node_name"), "max_minutes": 240, "parameters": resource("/parameters")}}], "edges": []}}
-    return {"schema_version": 1, "id": "naim-files", "version": "4", "label": "NAIM data and artifacts",
+    return {"schema_version": 1, "id": "naim-files", "version": "6", "label": "NAIM data and artifacts",
             "description": "Versioned data acquisition, preparation and transfer without model computation.",
             "image": image, "families": ["any"], "operations": ops, "plans": [plan, archive_plan, restore_plan]}
