@@ -205,12 +205,12 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   const [estimate, setEstimate] = useState(null);
   useEffect(() => { setRecoverySettings({}); setRecoverySources({}); setRecoveryExecutors({}); setRecoveryBudget(null); }, [runId]);
   const [run, setRun] = useState(null); const [expanded, setExpanded] = useState(false); const [past, setPast] = useState([]); const [future, setFuture] = useState([]);
-  const [nodeMeasurements, setNodeMeasurements] = useState({});
-  const measurementQueue = useRef(new Map());
+  const nodeMeasurements = useRef(new Map());
+  const [, refreshMeasurements] = useState(0);
   const measurementFrame = useRef(0);
   useEffect(() => {
-    setNodeMeasurements({});
-    return () => { cancelAnimationFrame(measurementFrame.current); measurementFrame.current = 0; measurementQueue.current.clear(); };
+    nodeMeasurements.current.clear();
+    return () => { cancelAnimationFrame(measurementFrame.current); measurementFrame.current = 0; nodeMeasurements.current.clear(); };
   }, [runId]);
   const [runView, setRunView] = useState(() => readRunView(runId));
   useEffect(() => {
@@ -258,7 +258,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   const executorUpdate = currentStage?.executor_versions?.find(option => option.compatible && !option.original && option.sha256 === recoveryExecutors[selected]);
   const recordedExecutor = currentStage?.executor_versions?.find(option => option.original);
   const definition = current && ((canRecover ? (completeState && recoverySource?.executor?.definition) || executorUpdate?.definition || recordedExecutor?.definition : currentStage?.execution_definition) || byType.get(current.type));
-  function accept(value) { invalidFields.current.clear(); parameterDrafts.current.clear(); latest.current = value; revision.current = value.revision; savedEdit.current = edits.current; setDraft(value); setNodeMeasurements({}); setSaveState("Saved"); setEstimate(null); setSelected(value.graph.nodes[0]?.id || ""); setPast([]); setFuture([]); }
+  function accept(value) { invalidFields.current.clear(); parameterDrafts.current.clear(); latest.current = value; revision.current = value.revision; savedEdit.current = edits.current; setDraft(value); nodeMeasurements.current.clear(); setSaveState("Saved"); setEstimate(null); setSelected(value.graph.nodes[0]?.id || ""); setPast([]); setFuture([]); }
   useEffect(() => {
     alive.current = true; let active = true;
     Promise.all([fetchJson(path("blocks")), fetchJson(path("drafts")), fetchJson(path("resources"))]).then(([catalogue, result, available]) => {
@@ -320,21 +320,19 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   async function check(start = false) { const invalid = [...invalidFields.current.values()].find(id => graph.nodes.some(node => node.id === id)); if (invalid) { chooseAction(invalid); throw new Error("Correct the marked parameter fields before checking or starting this plan."); } const saved = await flush(); const response = await fetchJson(path(`drafts/${encodeURIComponent(saved.id)}/${start ? "start" : "validate"}`), send("POST", { revision: saved.revision })); if (response.validation) { setValidation(response.validation); const id = response.validation.errors?.[0]?.block_id; if (id) setSelected(id); } if (response.run) onStarted(response.run.id); }
   const nodesById = new Map(graph.nodes.map(node => [node.id, node]));
   const incomingTypes = node => Object.fromEntries(graph.edges.filter(edge => edge.target === node.id).map(edge => [edge.targetHandle, workflowConnectionType(edge, nodesById, byType)]));
-  const flowNodes = graph.nodes.filter((node) => byType.has(node.type)).map((node) => ({ ...node, measured: nodeMeasurements[node.id], position: readOnly ? runView.positions[node.id] || node.position : node.position, type: "workflow", style: { width: 280 }, data: { label: node.label, definition: byType.get(node.type), stage: run?.stages?.find((stage) => stage.key === node.id), inputTypes: incomingTypes(node) }, selected: selected === node.id }));
+  const flowNodes = graph.nodes.filter((node) => byType.has(node.type)).map((node) => ({ ...node, measured: nodeMeasurements.current.get(node.id), position: readOnly ? runView.positions[node.id] || node.position : node.position, type: "workflow", style: { width: 280 }, data: { label: node.label, definition: byType.get(node.type), stage: run?.stages?.find((stage) => stage.key === node.id), inputTypes: incomingTypes(node) }, selected: selected === node.id }));
   function moveNodes(changes) {
-    const dimensions = changes.filter(change => change.type === "dimensions" && change.dimensions?.width > 0 && change.dimensions?.height > 0);
-    for (const change of dimensions) measurementQueue.current.set(change.id, change.dimensions);
-    if (dimensions.length && !measurementFrame.current) measurementFrame.current = requestAnimationFrame(() => {
+    let measured = false;
+    for (const change of changes) {
+      if (change.type !== "dimensions" || !(change.dimensions?.width > 0) || !(change.dimensions?.height > 0)) continue;
+      const previous = nodeMeasurements.current.get(change.id);
+      if (previous && Math.abs(previous.width - change.dimensions.width) < .5 && Math.abs(previous.height - change.dimensions.height) < .5) continue;
+      // Keep geometry through other renders before the next animation frame.
+      nodeMeasurements.current.set(change.id, change.dimensions); measured = true;
+    }
+    if (measured && !measurementFrame.current) measurementFrame.current = requestAnimationFrame(() => {
       measurementFrame.current = 0;
-      const measured = [...measurementQueue.current]; measurementQueue.current.clear();
-      setNodeMeasurements(previous => {
-        const next = { ...previous }; let changed = false;
-        for (const [id, size] of measured) {
-          if (previous[id] && Math.abs(previous[id].width - size.width) < .5 && Math.abs(previous[id].height - size.height) < .5) continue;
-          next[id] = size; changed = true;
-        }
-        return changed ? next : previous;
-      });
+      refreshMeasurements(value => value + 1);
     });
     if (readOnly) {
       const positions = changes.filter(change => change.type === "position" && change.position);
