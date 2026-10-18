@@ -34,6 +34,7 @@ def main():
         import xgboost
         if not xgboost.build_info()["USE_CUDA"]:
             raise ValueError("the XGBoost library does not contain CUDA support")
+        tests = ["tabular_checkpoint_tests"]
     elif pack == "reinforcement":
         import gymnasium
         from stable_baselines3 import PPO

@@ -34,6 +34,12 @@ def main():
     dataset = checked_input(value, "dataset")
     root = Path(value["output_root"])
     if value["operation"] == "train":
+        from tabular_checkpoint import TabularCheckpoint
+        recovery = TabularCheckpoint(value)
+        previous = recovery.restore()
+        initial_step = previous.num_boosted_rounds() if previous is not None else 0
+        if initial_step >= params["max_steps"]:
+            raise ValueError("this checkpoint has already reached the configured round limit")
         train, _ = matrix(dataset, "train", params)
         validation, _ = matrix(dataset, "validation", params)
         if params["task"] == "classification":
@@ -43,20 +49,26 @@ def main():
             objective, extra = "reg:squarederror", {"eval_metric": "rmse"}
         class Progress(xgb.callback.TrainingCallback):
             def after_iteration(self, model, epoch, history):
-                emit("metrics", step=epoch + 1, **{f"{split}_{key}": values[-1] for split, row in history.items() for key, values in row.items()})
-                if (epoch + 1) % params["checkpoint_steps"] == 0:
-                    model.save_model(root / f"checkpoint-{epoch + 1}.ubj")
-                return stopped()
+                step = model.num_boosted_rounds()
+                emit("metrics", step=step, **{f"{split}_{key}": values[-1] for split, row in history.items() for key, values in row.items()})
+                stop = stopped()
+                if step % params["checkpoint_steps"] == 0 or stop or step == params["max_steps"]:
+                    recovery.save(model)
+                return stop
         booster = xgb.train({"device": "cuda:0", "tree_method": "hist", "objective": objective,
                              "eta": params["learning_rate"], "max_depth": params["max_depth"], "seed": params["seed"], **extra},
-                            train, num_boost_round=params["max_steps"], evals=[(validation, "validation")], callbacks=[Progress()], verbose_eval=False)
+                            train, num_boost_round=params["max_steps"] - initial_step, xgb_model=previous,
+                            evals=[(validation, "validation")], callbacks=[Progress()], verbose_eval=False)
         config = json.loads(booster.save_config())
         if not config["learner"]["generic_param"]["device"].startswith("cuda"):
             raise ValueError("XGBoost did not use CUDA")
         target = root / "model"; target.mkdir()
         booster.save_model(target / "model.ubj")
         atomic_json(target / "training.json", {"parameters": params, "dataset_id": dataset["sha256"], "steps": booster.num_boosted_rounds(), "device": "cuda:0"})
-        result({"model": model_output(value, target, "tabular", "xgboost-v1", quantization="none")})
+        outputs = {"model": model_output(value, target, "tabular", "xgboost-v1", quantization="none")}
+        checkpoint = recovery.output(booster)
+        if checkpoint: outputs["checkpoint"] = checkpoint
+        result(outputs)
     else:
         model = checked_input(value, "model")
         settings = json.loads((Path(model["path"]) / "training.json").read_text())["parameters"]

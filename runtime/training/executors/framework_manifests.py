@@ -29,6 +29,14 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
             formats=[FORMAT], required=False))
         train["outputs"].append(port("checkpoint", "checkpoint", "Complete training checkpoint",
             "The last complete native training state. This is separate from the exported model weights.", formats=[FORMAT], required=False))
+    if family == "tabular":
+        from tabular_checkpoint import FORMAT
+        train["inputs"].append(port("checkpoint", "checkpoint", "Resume table training",
+            "Continue from the saved tree round and native training state. Keep the same data, runtime and settings.",
+            formats=[FORMAT], required=False))
+        train["outputs"].append(port("checkpoint", "checkpoint", "Complete table checkpoint",
+            "A native memory snapshot for recovery in the same runtime. The model export is for prediction.",
+            formats=[FORMAT], required=False))
     if family == "time_series":
         from chronos_checkpoint import FORMAT
         train["inputs"].append(port("checkpoint", "checkpoint", "Resume forecast training",
