@@ -7,6 +7,46 @@ const raw = await readFile(new URL("../../../controller/src/training/training_wo
 const catalogue = JSON.parse(raw.slice(raw.indexOf("(") + 1, raw.lastIndexOf(")CATALOG")));
 const gallery = process.env.NAIM_TRAINING_GALLERY;
 
+test("operator builds a custom workflow without a model-specific template or GPU allowance", async ({ page }, testInfo) => {
+  const source = { type:"runtime.example.source", label:"Get recorded data", description:"Import checked input files.",
+    inputs:[], outputs:[{key:"data",type:"dataset",label:"Checked data"}], output:"dataset", fields:[] };
+  const state = await fixture(page,"training_operator",[source]);
+  let releasePlans;
+  const plansReady = new Promise(resolve => { releasePlans = resolve; });
+  await page.route("**/api/v1/training/plans", async route => {
+    await plansReady;
+    await route.fulfill({contentType:"application/json",body:JSON.stringify({plans:[]})});
+  });
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await expect(page.getByRole("status").filter({hasText:"Loading training methods…"})).toBeVisible();
+  await expect(page.getByText("No plan templates are registered.",{exact:false})).toHaveCount(0);
+  await screenshot(page,testInfo,"custom-workflow-methods-loading");
+  releasePlans();
+  await page.getByRole("button",{name:"Create empty workflow",exact:true}).click();
+  expect(state.drafts[0].gpu_budget_hours).toBe(0);
+  expect(state.drafts[0].graph).toEqual({nodes:[],edges:[]});
+  await expect(page.getByRole("button",{name:"Start workflow",exact:true})).toBeDisabled();
+  await expect(page.getByText("Select Add action to start this workflow.",{exact:true})).toBeVisible();
+  expect((await page.locator(".wf-editor").boundingBox()).height).toBeLessThan(180);
+  await screenshot(page,testInfo,"custom-empty-workflow");
+  await page.getByRole("button",{name:"Add action",exact:true}).click();
+  await page.getByRole("region",{name:"Action catalogue",exact:true}).getByRole("button",{name:/^Get recorded data/}).click();
+  await page.getByLabel("Action name",{exact:true}).fill("Recorded dataset");
+  await page.getByRole("button",{name:"Save draft",exact:true}).click();
+  await expect.poll(()=>state.drafts[0].graph.nodes.map(node=>node.label)).toEqual(["Recorded dataset"]);
+  await expect(page.getByRole("heading",{name:"Recorded dataset",exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"Graph",exact:true}).click();
+  await expect.poll(async()=>page.locator(".wf-canvas").evaluate(canvas=>{
+    const node=canvas.querySelector(".react-flow__node");
+    if(!node) return false;
+    const bounds=canvas.getBoundingClientRect(), box=node.getBoundingClientRect();
+    return box.width>120 && box.left>=bounds.left && box.right<=bounds.right && box.top>=bounds.top && box.bottom<=bounds.bottom;
+  })).toBe(true);
+  await screenshot(page,testInfo,"custom-named-workflow");
+  expect(state.errors).toEqual([]);
+});
+
 test("operator can connect several artifacts to one declared input and remove one", async ({ page }, testInfo) => {
   const source = { type:"runtime.example.source", label:"Source dataset", description:"Get checked data.", inputs:[],
     outputs:[{key:"data",type:"dataset",label:"Checked records"}], output:"dataset", fields:[] };
@@ -1157,7 +1197,13 @@ test("shared budgets can be created, attached and raised without changing the ru
   await page.getByRole("button", { name:"Steps", exact:true }).click();
   await page.locator(".wf-step").filter({ hasText:"Train model" }).click();
   await expect(page.getByRole("complementary", { name:"Selected action", exact:true })).toContainText("Open the shared budget above");
-  await summary.getByText("Increase the shared limit", { exact:true }).focus();
+  // Move focus before the pending mobile inspector focus runs.
+  await page.evaluate(() => {
+    document.querySelector(".wf-step.is-selected").click();
+    [...document.querySelectorAll("summary")].find(item => item.textContent === "Increase the shared limit").focus();
+  });
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(summary.getByText("Increase the shared limit", { exact:true })).toBeFocused();
   await page.keyboard.press("Enter");
   await summary.getByLabel("New shared limit · GPU-hours", { exact:true }).fill("9");
   await screenshot(page, testInfo, "shared-budget-wait");
