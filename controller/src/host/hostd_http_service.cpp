@@ -1,5 +1,7 @@
 #include "host/hostd_http_service.h"
+#include "host/hostd_session_store.h"
 #include "naim/runtime/training_publication_control.h"
+#include "naim/security/host_session_protocol.h"
 
 #include "telemetry/telemetry_live_store.h"
 
@@ -716,12 +718,12 @@ namespace {
 
 class HostdRequestContext {
  public:
-  HostdRequestContext(
-      const HostdHttpSupport& support,
-      const std::string& db_path)
-      : support_(support), db_path_(db_path), store_(db_path) {
-    store_.Initialize();
-  }
+   HostdRequestContext(const HostdHttpSupport &support,
+                       const std::string &db_path)
+       : support_(support), db_path_(db_path), store_(db_path),
+         sessions_(db_path) {
+     store_.Initialize();
+   }
 
   naim::ControllerStore& store() { return store_; }
 
@@ -753,17 +755,30 @@ class HostdRequestContext {
     if (host->registration_state != "registered") {
       return std::nullopt;
     }
-    if (!host->session_expires_at.empty()) {
-      const auto expires_age =
-          support_.timestamp_age_seconds(host->session_expires_at);
-      if (expires_age.has_value() && *expires_age >= 0) {
-        return std::nullopt;
-      }
-    }
-    if (host->session_token.empty() || host->session_token != token_it->second) {
+    session_ = sessions_.Authenticate(host->node_name, token_it->second,
+                                      support_.utc_now_sql_timestamp());
+    if (!session_ || session_->epoch != host->session_token ||
+        session_->key_fingerprint !=
+            naim::ComputeKeyFingerprintHex(host->public_key_base64))
       return std::nullopt;
-    }
     return host;
+  }
+
+  void UpdateHeartbeat(const naim::RegisteredHostRecord &host) {
+    if (!session_)
+      throw std::runtime_error("invalid or missing host session");
+    sessions_.UpdateHeartbeat(*session_, host.session_state,
+                              host.status_message,
+                              support_.utc_now_sql_timestamp(),
+                              support_.sql_timestamp_after_seconds(600));
+  }
+
+  void UpdateInventory(const naim::RegisteredHostRecord &host) {
+    if (!session_)
+      throw std::runtime_error("invalid or missing host session");
+    sessions_.UpdateInventory(*session_, host.derived_role, host.role_reason,
+                              host.last_inventory_scan_at,
+                              host.capabilities_json);
   }
 
   json ParseEncryptedBody(
@@ -776,7 +791,7 @@ class HostdRequestContext {
     }
     const std::int64_t sequence_number =
         body.value("sequence_number", static_cast<std::int64_t>(0));
-    if (sequence_number <= host->session_host_sequence) {
+    if (!session_ || sequence_number <= session_->request_sequence) {
       throw std::runtime_error("stale or replayed host session request");
     }
     const naim::EncryptedEnvelope envelope{
@@ -784,12 +799,12 @@ class HostdRequestContext {
         body.value("ciphertext", std::string{}),
     };
     const std::string decrypted = naim::DecryptEnvelopeBase64(
-        envelope,
-        host->session_token,
+        envelope, session_->token,
         BuildHostRequestAad(message_type, host->node_name, sequence_number));
-    host->session_host_sequence = sequence_number;
-    host->session_expires_at = support_.sql_timestamp_after_seconds(600);
-    store_.UpsertRegisteredHost(*host);
+    sessions_.ConsumeRequest(*session_, sequence_number,
+                             support_.utc_now_sql_timestamp(),
+                             support_.sql_timestamp_after_seconds(600));
+    session_->request_sequence = sequence_number;
     if (decrypted.empty()) {
       return json::object();
     }
@@ -800,34 +815,22 @@ class HostdRequestContext {
       naim::RegisteredHostRecord* host,
       const std::string& message_type,
       const json& payload) {
-    const std::string response_session_token = host->session_token;
+    if (!session_)
+      throw std::runtime_error("invalid or missing host session");
+    const std::string response_session_token = session_->token;
     const std::string response_node_name = host->node_name;
-    bool persist_response_sequence = true;
-    if (const auto latest = store_.LoadRegisteredHost(host->node_name);
-        latest.has_value()) {
-      if (latest->session_token == response_session_token) {
-        *host = *latest;
-      } else {
-        persist_response_sequence = false;
-      }
-    }
-    host->session_controller_sequence += 1;
-    if (persist_response_sequence) {
-      store_.UpsertRegisteredHost(*host);
-    }
+    const auto response_sequence =
+        sessions_.NextResponse(*session_, support_.utc_now_sql_timestamp());
     const naim::EncryptedEnvelope envelope = naim::EncryptEnvelopeBase64(
-        payload.dump(),
-        response_session_token,
-        BuildHostResponseAad(
-            message_type, response_node_name, host->session_controller_sequence));
-    return Json(
-        200,
-        json{
-            {"encrypted", true},
-            {"sequence_number", host->session_controller_sequence},
-            {"nonce", envelope.nonce_base64},
-            {"ciphertext", envelope.ciphertext_base64},
-        });
+        payload.dump(), response_session_token,
+        BuildHostResponseAad(message_type, response_node_name,
+                             response_sequence));
+    return Json(200, json{
+                         {"encrypted", true},
+                         {"sequence_number", response_sequence},
+                         {"nonce", envelope.nonce_base64},
+                         {"ciphertext", envelope.ciphertext_base64},
+                     });
   }
 
   naim::controller::HostRegistryService MakeHostRegistryService() const {
@@ -851,6 +854,8 @@ class HostdRequestContext {
   const HostdHttpSupport& support_;
   std::string db_path_;
   naim::ControllerStore store_;
+  naim::controller::HostdSessionStore sessions_;
+  std::optional<naim::controller::HostdSession> session_;
 };
 
 }  // namespace
@@ -1591,8 +1596,25 @@ HttpResponse HostdHttpService::HandleSessionOpen(
           json{{"status", "bad_request"},
                {"message", "host session timestamp must be Unix epoch seconds"}});
     }
+    const auto client = body.value("client_id", std::string{});
+    if (client.size() != 32 ||
+        !std::all_of(client.begin(), client.end(), [](unsigned char c) {
+          return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        }))
+      return context.Json(
+          400, {{"message", "A signed worker client identifier is required."}});
+    if ((body.contains("force_rekey") &&
+         !body.at("force_rekey").is_boolean()) ||
+        (body.contains("supports_session_resume") &&
+         !body.at("supports_session_resume").is_boolean()))
+      return context.Json(
+          400, {{"message", "Worker session options must be boolean."}});
+    const bool force_rekey = body.value("force_rekey", false);
+    const bool supports_session_resume =
+        body.value("supports_session_resume", true);
     const std::string signed_message =
-        "hostd-session-open\n" + node_name + "\n" + timestamp + "\n" + nonce;
+        naim::HostSessionOpenMessage(node_name, client, timestamp, nonce,
+                                     force_rekey, supports_session_resume);
     if (!naim::VerifyDetachedBase64(
             signed_message, signature, current->public_key_base64)) {
       return context.Json(
@@ -1607,61 +1629,25 @@ HttpResponse HostdHttpService::HandleSessionOpen(
           json{{"status", "conflict"},
                {"message", "host session nonce was already used"}});
     }
-    if (body.contains("force_rekey") && !body.at("force_rekey").is_boolean()) {
-      return context.Json(
-          400,
-          json{{"status", "bad_request"},
-               {"message", "force_rekey must be a boolean"}});
-    }
-    if (body.contains("supports_session_resume") &&
-        !body.at("supports_session_resume").is_boolean()) {
-      return context.Json(
-          400,
-          json{{"status", "bad_request"},
-               {"message", "supports_session_resume must be a boolean"}});
-    }
-    const bool force_rekey = body.value("force_rekey", false);
-    const bool supports_session_resume =
-        body.value("supports_session_resume", false);
-    const auto expiry_age = current->session_expires_at.empty()
-                                ? std::optional<long long>{}
-                                : support_.timestamp_age_seconds(current->session_expires_at);
-    const bool active_session =
-        !current->session_token.empty() && expiry_age.has_value() && *expiry_age < 0;
-    const bool opened_new_session =
-        force_rekey || !active_session || !supports_session_resume;
-    current->session_state = "connected";
-    current->last_session_at = support_.utc_now_sql_timestamp();
-    if (opened_new_session) {
-      current->session_token = naim::RandomTokenBase64(32);
-      current->session_host_sequence = 0;
-      current->session_controller_sequence = 0;
-    }
-    current->session_expires_at = support_.sql_timestamp_after_seconds(600);
-    current->status_message =
-        body.value("status_message", std::string("session opened"));
-    context.store().UpsertRegisteredHost(*current);
-    if (opened_new_session) {
-      context.EmitHostRegistryEvent(
-          "session-opened",
-          "opened host-agent session",
-          json::object(),
-          node_name,
-          "info");
-    }
-    return context.Json(
-        200,
-        json{
-            {"service", "naim-controller"},
-            {"node_name", node_name},
-            {"session_state", current->session_state},
-            {"last_session_at", current->last_session_at},
-            {"session_token", current->session_token},
-            {"controller_public_key_fingerprint",
-             current->controller_public_key_fingerprint},
-            {"host_sequence", current->session_host_sequence},
-            {"controller_sequence", current->session_controller_sequence},
-        });
+    const auto session = naim::controller::HostdSessionStore(db_path).Open(
+        node_name, current->public_key_base64, client,
+        force_rekey || !supports_session_resume,
+        support_.utc_now_sql_timestamp(),
+        support_.sql_timestamp_after_seconds(600),
+        body.value("status_message", std::string("session opened")));
+    current = context.store().LoadRegisteredHost(node_name);
+    return context.Json(200,
+                        json{
+                            {"service", "naim-controller"},
+                            {"node_name", node_name},
+                            {"session_state", current->session_state},
+                            {"last_session_at", current->last_session_at},
+                            {"session_token", session.token},
+                            {"controller_public_key_fingerprint",
+                             current->controller_public_key_fingerprint},
+                            {"host_sequence", session.request_sequence},
+                            {"controller_sequence", session.response_sequence},
+                        });
   } catch (const std::exception& error) {
     return support_.build_json_response(
         500,
@@ -1704,7 +1690,7 @@ HttpResponse HostdHttpService::HandleSessionHeartbeat(
     current.last_session_at = current.last_heartbeat_at;
     current.status_message =
         decrypted.value("status_message", std::string("heartbeat"));
-    context.store().UpsertRegisteredHost(current);
+    context.UpdateHeartbeat(current);
     return context.EncryptedResponse(
         &current,
         "session/heartbeat",
@@ -1771,14 +1757,11 @@ HttpResponse HostdHttpService::HandleNextAssignment(
           json{{"status", "bad_request"},
                {"message", "missing required query parameter 'node'"}});
     }
-    if (!authenticated.has_value()) {
-      authenticated = context.Authenticate(request, *node_name);
-      if (!authenticated.has_value()) {
-        return context.Json(
-            403,
-            json{{"status", "forbidden"},
-                 {"message", "invalid or missing host session"}});
-      }
+    if (*node_name != host.node_name) {
+      return context.Json(
+          403, {{"status", "forbidden"},
+                {"message",
+                 "Assignment node must match the authenticated worker."}});
     }
     std::optional<naim::HostAssignment> assignment;
     const auto started_at = std::chrono::steady_clock::now();
@@ -2519,7 +2502,7 @@ HttpResponse HostdHttpService::HandleObservations(
       auto capabilities = MergeCapabilities(current->capabilities_json, inventory);
       capabilities["runtime_capabilities"] = protocols;
       current->capabilities_json = capabilities.dump();
-      context.store().UpsertRegisteredHost(*current);
+      context.UpdateInventory(*current);
     }
     return context.EncryptedResponse(
         &host,

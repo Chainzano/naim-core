@@ -753,6 +753,7 @@ add_executable(
   controller/src/infra/controller_ui_service.cpp
   controller/src/host/host_registry_service.cpp
   controller/src/host/hostd_http_service.cpp
+  controller/src/host/hostd_session_store.cpp
   controller/src/host/hostd_http_support.cpp
   controller/src/interaction/interaction_conversation_archive_service.cpp
   controller/src/interaction/interaction_continuation_payload_builder.cpp

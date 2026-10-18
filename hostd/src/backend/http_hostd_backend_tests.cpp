@@ -13,6 +13,7 @@
 
 #include "backend/http_hostd_backend.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/security/host_session_protocol.h"
 
 namespace {
 
@@ -66,6 +67,17 @@ public:
       return nlohmann::json{{"status", "registered"}};
     }
     if (path == "/api/v1/hostd/session/open") {
+      const auto client = payload.at("client_id").get<std::string>();
+      Expect(client.size() == 32, "session open requires a client identifier");
+      const auto proof = naim::HostSessionOpenMessage(
+          payload.at("node_name"), client, payload.at("timestamp"),
+          payload.at("nonce"), payload.value("force_rekey", false),
+          payload.value("supports_session_resume", true));
+      Expect(public_key.empty() ||
+                 naim::VerifyDetachedBase64(proof, payload.at("signature"),
+                                            public_key),
+             "session proof must bind client identity and rotation options");
+      session_clients.push_back(client);
       if (session_open_requires_registration && !registered)
         throw std::runtime_error("host node is not registered");
       return nlohmann::json{
@@ -116,6 +128,8 @@ public:
     std::map<std::string, std::string> headers;
   };
 
+  std::string public_key;
+  mutable std::vector<std::string> session_clients;
   bool progress_updated = true;
   std::string session_token = naim::RandomTokenBase64(32);
   mutable int heartbeat_session_failures_remaining = 0;
@@ -129,6 +143,30 @@ public:
   mutable std::mutex requests_mutex;
   mutable std::vector<Request> requests;
 };
+
+void TestClientIdentityIsStableAndIndependent() {
+  const auto keys = naim::GenerateSigningKeypair();
+  FakeHttpHostdBackendSupport support;
+  support.public_key = keys.public_key_base64;
+  naim::hostd::HttpHostdBackend first("http://controller",
+                                      keys.private_key_base64, "", "", "",
+                                      "buildhost", "/storage", support);
+  naim::hostd::HttpHostdBackend second("http://controller",
+                                       keys.private_key_base64, "", "", "",
+                                       "buildhost", "/storage", support);
+  first.UpdateHostAssignmentProgress(1, {{"phase", "running"}});
+  support.heartbeat_session_failures_remaining = 1;
+  first.UpdateHostAssignmentProgress(1, {{"phase", "running"}});
+  // Force the normal session renewal path without sharing this client's state.
+  second.UpdateHostAssignmentProgress(2, {{"phase", "running"}});
+  Expect(support.session_clients.size() >= 2 &&
+             support.session_clients.front() != support.session_clients.back(),
+         "separate backend objects must not reuse a worker client's session "
+         "space");
+  for (std::size_t i = 1; i + 1 < support.session_clients.size(); ++i)
+    Expect(support.session_clients[i] == support.session_clients.front(),
+           "renewing one backend must preserve its client identity");
+}
 
 void TestProgressRequiresControllerAcknowledgement() {
   const auto keypair = naim::GenerateSigningKeypair();
@@ -272,6 +310,7 @@ void TestOnboardingFileIsConsumedAfterRegistration() {
 } // namespace
 
 int http_hostd_backend_tests() {
+  TestClientIdentityIsStableAndIndependent();
   TestProgressRequiresControllerAcknowledgement();
   TestAssignmentClaimUsesLongPollWindow();
   std::cout << "ok: http-hostd-backend-assignment-long-poll\n";

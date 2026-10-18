@@ -1217,6 +1217,18 @@ int training_workflow_tests() {
   Check(after_retry["budget"]["used_hours"].get<double>() > .0027 &&
             after_retry["budget"]["reserved_hours"].get<double>() == 0,
         "publication retry changed compute cost or reserved GPUs");
+  retained["compute_status"] = "completed";
+  retained["storage_publication"]["status"] = "publishing";
+  finish(training_id, retained, naim::HostAssignmentStatus::Failed);
+  service.PumpWorkflows(path, (root / "artifacts").string());
+  Check(call(Request("POST", "runs/" + managed_id + "/blocks/train/recover",
+                     {{"action", "retry_transfer"}}))
+                .status_code == 200,
+        "lease expiry during retained publication could not retry transfer");
+  Check(store.LoadHostAssignment(retained_id)->status ==
+            naim::HostAssignmentStatus::Pending,
+        "interrupted transfer must reuse its original assignment");
+  retained["compute_status"] = "stopped";
   retained["status"] = "stopped";
   retained.erase("error_message");
   retained["stop_reason"] = "time_limit";

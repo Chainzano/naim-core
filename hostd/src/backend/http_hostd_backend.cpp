@@ -1,4 +1,5 @@
 #include "backend/http_hostd_backend.h"
+#include "naim/security/host_session_protocol.h"
 
 #include <chrono>
 #include <ctime>
@@ -24,14 +25,11 @@ std::string JsonNullableStringOrEmpty(const nlohmann::json &payload,
 
 } // namespace
 
-HttpHostdBackend::HttpHostdBackend(std::string controller_url,
-                                   std::string private_key_base64,
-                                   std::string trusted_controller_fingerprint,
-                                   std::string onboarding_key,
-                                   std::string onboarding_key_file,
-                                   std::string node_name,
-                                   std::string storage_root,
-                                   const IHttpHostdBackendSupport &support)
+HttpHostdBackend::HttpHostdBackend(
+    std::string controller_url, std::string private_key_base64,
+    std::string trusted_controller_fingerprint, std::string onboarding_key,
+    std::string onboarding_key_file, std::string node_name,
+    std::string storage_root, const IHttpHostdBackendSupport &support)
     : controller_url_(std::move(controller_url)),
       private_key_base64_(std::move(private_key_base64)),
       trusted_controller_fingerprint_(
@@ -39,7 +37,9 @@ HttpHostdBackend::HttpHostdBackend(std::string controller_url,
       onboarding_key_(std::move(onboarding_key)),
       onboarding_key_file_(std::move(onboarding_key_file)),
       configured_node_name_(std::move(node_name)),
-      storage_root_(std::move(storage_root)), support_(support) {}
+      storage_root_(std::move(storage_root)), support_(support),
+      client_id_(
+          naim::ComputeSha256Hex(naim::RandomTokenBase64(24)).substr(0, 32)) {}
 
 std::optional<naim::HostAssignment>
 HttpHostdBackend::ClaimNextHostAssignment(const std::string &node_name) {
@@ -473,8 +473,8 @@ void HttpHostdBackend::EnsureSession(const std::string &node_name,
   for (int attempt = 0; attempt < kSessionOpenAttempts; ++attempt) {
     const std::string nonce = naim::RandomTokenBase64(24);
     const std::string timestamp = std::to_string(std::time(nullptr));
-    const std::string message =
-        "hostd-session-open\n" + node_name + "\n" + timestamp + "\n" + nonce;
+    const std::string message = naim::HostSessionOpenMessage(
+        node_name, client_id_, timestamp, nonce, force_rekey, true);
     const std::string signature =
         naim::SignDetachedBase64(message, private_key_base64_);
     nlohmann::json response;
@@ -483,6 +483,7 @@ void HttpHostdBackend::EnsureSession(const std::string &node_name,
           controller_url_, "POST", "/api/v1/hostd/session/open",
           nlohmann::json{
               {"node_name", node_name},
+              {"client_id", client_id_},
               {"timestamp", timestamp},
               {"nonce", nonce},
               {"signature", signature},
@@ -500,6 +501,7 @@ void HttpHostdBackend::EnsureSession(const std::string &node_name,
           controller_url_, "POST", "/api/v1/hostd/session/open",
           nlohmann::json{
               {"node_name", node_name},
+              {"client_id", client_id_},
               {"timestamp", timestamp},
               {"nonce", nonce},
               {"signature", signature},
