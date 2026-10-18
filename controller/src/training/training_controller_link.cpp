@@ -155,9 +155,18 @@ void Audit(sqlite3 *database, const std::string &peer, const std::string &actor,
 }
 } // namespace
 
-TrainingControllerLink::TrainingControllerLink(const std::string &path,
+TrainingControllerLink::TrainingControllerLink(const std::string &database,
                                                Clock clock)
     : clock_(clock ? std::move(clock) : Clock(Now)) {
+  const std::filesystem::path requested(database);
+  if (std::filesystem::is_symlink(requested))
+    throw std::runtime_error("Use a regular private controller database.");
+  // Standard paths such as macOS /tmp can resolve through a directory link.
+  // Resolve the parent before SQLite rejects links in the database path.
+  const auto parent = requested.parent_path().empty()
+                          ? std::filesystem::current_path()
+                          : std::filesystem::canonical(requested.parent_path());
+  const auto path = (parent / requested.filename()).string();
   sqlite3 *raw = nullptr;
   if (sqlite3_open_v2(path.c_str(), &raw,
                       SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE |

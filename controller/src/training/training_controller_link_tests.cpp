@@ -68,6 +68,10 @@ int training_controller_link_tests() {
               "an unsafe controller address was accepted");
     TrainingControllerLink first((root / "first.sqlite").string(), clock);
     TrainingControllerLink second((root / "second.sqlite").string(), clock);
+    const auto alias = root / "linked-database.sqlite";
+    std::filesystem::create_symlink(root / "first.sqlite", alias);
+    rejects([&] { TrainingControllerLink linked(alias.string(), clock); },
+            "a linked database file could hold a controller signing key");
     const auto first_identity = first.PublicIdentity();
     const auto second_identity = second.PublicIdentity();
     const std::string first_id = first_identity.at("fingerprint");
