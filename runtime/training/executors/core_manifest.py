@@ -1,4 +1,5 @@
 """Build the file-operation manifest for an immutable Training image."""
+from copy import deepcopy
 
 
 def field(title, description, kind="string", **values):
@@ -55,6 +56,13 @@ def build(image):
     ops.append(operation("inspect", "Inspect source data", "Show source columns, examples, size and file counts.",
                          [port("artifact", "artifact", "Source", "Files to inspect.")],
                          [port("report", "report", "Data summary", "Measured file metadata and input examples.")], category="verify"))
+    archive = {
+        "member_root": field("Directory in archive", "Optional directory to use inside the archive. Empty uses all files. Links and special files are rejected.", default=""),
+        "max_expanded_gib": field("Expanded size limit · GiB", "Maximum size of selected files after decompression. NAIM checks this limit and available space before writing. Later preparation can need additional space.", "number", minimum=.001, maximum=8192, default=100),
+    }
+    ops.append(operation("unpack", "Unpack source archive", "Expand one checked ZIP or TAR archive, including compressed TAR, before dataset preparation. No GPU is used.",
+                         [port("dataset", "dataset", "Source archive", "One archive file from storage, browser upload or a remote source.")],
+                         [port("dataset", "dataset", "Expanded source files", "Checked records and media files with the original archive identity.")], archive))
     prepare = {
         "format": field("Input format", "Select the source file format, or use automatic detection for one file format.", enum=["auto", "json", "csv", "parquet", "imagefolder", "audiofolder", "videofolder"], default="auto"),
         "field_mapping": field("Column mapping", "Map each output field name to an existing input column. Empty keeps all columns.", "object", additionalProperties={"type": "string"}, default={}),
@@ -102,12 +110,26 @@ def build(image):
     plan["parameters"]["properties"]["credential_profile"] = {**sources["credential_profile"], "x-naim-resource": {
         "collection": "credential_profiles", "allow_empty": True, "match_parameter": {"node_name": "storage", "kind": "source_type"}}}
     plan["parameters"]["x-naim-order"] = ["storage", "source_type", "source", "credential_profile", "revision", "configuration", "include_patterns", "endpoint_url", "format", "field_mapping", "split_mode", "split_mapping", "group_column", "time_column", "*"]
+    plan["parameters"]["x-naim-primary"] = ["storage", "source_type", "source", "format", "split_mode"]
+    archive_plan = deepcopy(plan)
+    archive_plan.update(id="prepare_archive_dataset", label="Prepare a dataset from an archive",
+        description="Choose or upload one ZIP or TAR source. Expand its records and media, inspect the source, then prepare independent training, development and test splits.")
+    archive_plan["parameters"]["properties"].update(archive)
+    archive_plan["parameters"]["x-naim-order"] = ["storage", "source_type", "source", "member_root", "max_expanded_gib", "format", "split_mode", "*"]
+    archive_plan["parameters"]["x-naim-primary"] = ["storage", "source_type", "source", "member_root", "max_expanded_gib", "format", "split_mode"]
+    archive_plan["graph"]["nodes"].insert(1, node("unpack", "unpack", {key: binding(key) for key in archive}, 330))
+    for action in archive_plan["graph"]["nodes"][2:]:
+        action["position"]["x"] += 330
+    for edge in archive_plan["graph"]["edges"]:
+        if edge["source"] == "source":
+            edge.update(source="unpack", sourceHandle="dataset")
+    archive_plan["graph"]["edges"].insert(0, {"source": "source", "sourceHandle": "output", "target": "unpack", "targetHandle": "dataset"})
     resource = lambda pointer: {"$resource": {"collection": "packages", "input": "package", "pointer": pointer}}
     restore_plan = {"id": "import_package", "label": "Import a saved training package", "budget_hint_hours": 0,
         "description": "Choose a published model or prepared dataset by name. Verify its retained archive on storage and make it available as a reusable graph input. No model computation is started.",
         "parameters": {"type": "object", "properties": {"package": field("Saved package", "Select a complete model or a self-contained prepared dataset from an earlier run.", **{"x-naim-resource": {"collection": "packages"}})}, "required": ["package"], "additionalProperties": False},
         "graph": {"nodes": [{"id": "restore", "type": "runtime.self.restore_package", "position": {"x": 0, "y": 0},
             "settings": {"node_name": resource("/node_name"), "max_minutes": 240, "parameters": resource("/parameters")}}], "edges": []}}
-    return {"schema_version": 1, "id": "naim-files", "version": "3", "label": "NAIM data and artifacts",
+    return {"schema_version": 1, "id": "naim-files", "version": "4", "label": "NAIM data and artifacts",
             "description": "Versioned data acquisition, preparation and transfer without model computation.",
-            "image": image, "families": ["any"], "operations": ops, "plans": [plan, restore_plan]}
+            "image": image, "families": ["any"], "operations": ops, "plans": [plan, archive_plan, restore_plan]}

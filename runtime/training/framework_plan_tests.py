@@ -19,6 +19,12 @@ class FrameworkPlanTests(unittest.TestCase):
         plan = next(plan for plan in manifest["plans"] if plan["id"] == "import_package")
         self.assertEqual(plan["parameters"]["properties"]["package"]["x-naim-resource"]["collection"], "packages")
         self.assertTrue(all(not operation["resources"]["gpu"] for operation in manifest["operations"]))
+        for plan in manifest["plans"]:
+            properties = plan["parameters"]["properties"]
+            self.assertTrue(set(plan["parameters"].get("x-naim-primary", [])).issubset(properties))
+            for edge in plan["graph"]["edges"]:
+                self.assertIn(edge["source"], {node["id"] for node in plan["graph"]["nodes"]})
+                self.assertIn(edge["target"], {node["id"] for node in plan["graph"]["nodes"]})
 
     def test_quality_limits_match_the_selected_measure_and_tabular_task(self):
         from jsonschema import Draft7Validator, ValidationError

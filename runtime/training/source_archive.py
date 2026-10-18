@@ -1,0 +1,106 @@
+"""Expand one checked source archive before dataset preparation, without a GPU."""
+from contextlib import contextmanager
+from pathlib import Path, PureWindowsPath
+import shutil
+import stat
+import tarfile
+import time
+import zipfile
+
+from artifact_transfer import safe_relative, verify
+from executor_sdk import artifact, emit, stopped
+
+
+def archive_path(name):
+    # Reject paths that could escape after transfer to another operating system.
+    if "\\" in name or "\x00" in name or PureWindowsPath(name).drive:
+        raise ValueError("archive paths must be relative and contained")
+    return safe_relative(name)
+
+
+@contextmanager
+def open_archive(path):
+    if zipfile.is_zipfile(path):
+        with zipfile.ZipFile(path) as source:
+            def entries():
+                for item in source.infolist():
+                    mode = stat.S_IFMT(item.external_attr >> 16)
+                    directory = item.is_dir()
+                    if item.flag_bits & 1 or mode not in {0, stat.S_IFDIR if directory else stat.S_IFREG}:
+                        raise ValueError("archives must contain unencrypted regular files and directories")
+                    yield item.filename, directory, item.file_size, item
+            yield entries(), lambda item: source.open(item, "r")
+    else:
+        with tarfile.open(path, "r:*") as source:
+            def entries():
+                for item in source:
+                    if not (item.isfile() or item.isdir()) or item.size < 0:
+                        raise ValueError("archives must contain regular files and directories")
+                    yield item.name, item.isdir(), item.size, item
+            yield entries(), source.extractfile
+
+
+def unpack(value, output_root):
+    source = verify(value["inputs"]["dataset"])
+    if len(source["files"]) != 1:
+        raise ValueError("select exactly one source archive for the unpack action")
+    root = Path(source["path"])
+    entry = source["files"][0]
+    path = root / safe_relative(entry["path"]) if root.is_dir() else root
+    before = path.stat()
+    params = value["parameters"]
+    member_root = archive_path(params.get("member_root", ""))
+    limit = int(params.get("max_expanded_gib", 100) * 1024**3)
+    target = Path(output_root) / "unpacked"
+    chosen, names, total = [], {}, 0
+    next_update = 0
+    with open_archive(path) as (entries, reader):
+        # Inspect every header before writing, including unselected directories.
+        for name, directory, size, item in entries:
+            if stopped(): raise InterruptedError("archive expansion stopped")
+            relative = archive_path(name)
+            if relative in names or (not relative.parts and not directory):
+                raise ValueError("archive member paths must be unique")
+            names[relative] = directory
+            if len(names) > 1000000:
+                raise ValueError("the source archive contains too many entries")
+            if not directory and (relative == member_root or member_root in relative.parents):
+                selected = relative.relative_to(member_root)
+                if not selected.parts:
+                    raise ValueError("select a directory in the archive, not one file")
+                total += size
+                if total > limit:
+                    raise ValueError("expanded files exceed the configured archive size limit")
+                chosen.append((selected, size, item))
+        if any(names.get(parent) is False for name in names for parent in name.parents):
+            raise ValueError("an archive file conflicts with another member directory")
+        if not chosen:
+            raise ValueError("the selected archive directory is missing or empty")
+        if total + 1024**3 > shutil.disk_usage(output_root).free:
+            raise ValueError("the storage node needs more free space for expanded files and a 1 GiB reserve")
+        target.mkdir()
+        written, count = 0, 0
+        for relative, expected, item in chosen:
+            destination = target / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            copied = 0
+            with reader(item) as stream, destination.open("xb") as writer:
+                while block := stream.read(8 * 1024 * 1024):
+                    if stopped(): raise InterruptedError("archive expansion stopped")
+                    copied += len(block)
+                    if copied > expected:
+                        raise ValueError("archive member size changed during expansion")
+                    writer.write(block); written += len(block)
+                    if time.monotonic() >= next_update:
+                        emit("metrics", phase="unpacking-source", prepared_files=count,
+                             total_files=len(chosen), expanded_bytes=written, total_bytes=total)
+                        next_update = time.monotonic() + 1
+            if copied != expected:
+                raise ValueError("archive member is incomplete")
+            count += 1
+    after = path.stat()
+    if (before.st_size, before.st_mtime_ns, before.st_ctime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ctime_ns, after.st_ino):
+        raise ValueError("the source archive changed during expansion")
+    return artifact("dataset", target, provenance={**source.get("provenance", {}),
+        "source_artifact_id": source["sha256"], "archive_sha256": entry["sha256"],
+        "member_root": member_root.as_posix()})
