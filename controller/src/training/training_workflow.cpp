@@ -2696,12 +2696,12 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             r.path = "/api/v1/training/jobs";
             r.body = job.dump();
             const auto response = CreateJob(db_path, artifacts_root, r);
-            if (response.status_code != 202)
+            if (response.status_code != 202) {
+              const auto failure = Json::parse(response.body);
               throw std::runtime_error(
-                  Json::parse(response.body)
-                      .value(
-                          "message",
-                          std::string("Unable to dispatch training block.")));
+                  failure.value("error", Json::object()).value("message",
+                      failure.value("message", std::string("Unable to dispatch training block."))));
+            }
           } else {
             const auto existing = *store.LoadModelTrainingJob(jid);
             HostAssignment a;

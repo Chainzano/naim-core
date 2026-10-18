@@ -393,7 +393,9 @@ void CheckNativePackageResources(const std::filesystem::path &root,
   service.PumpWorkflows(path, directory.string());
   native_state = json::parse(store.LoadModelTrainingRun(native_id)->payload_json);
   native_stage = stage_for(native_state);
-  const auto fresh_job = *store.LoadModelTrainingJob(native_stage.at("job_ids").back());
+  const auto fresh_record = store.LoadModelTrainingJob(native_stage.at("job_ids").back());
+  Check(fresh_record.has_value(), "Updated native attempt did not dispatch: " + native_stage.dump());
+  const auto fresh_job = *fresh_record;
   const auto fresh_config = json::parse(fresh_job.training_config_json);
   Check(
       native_stage.at("job_ids").size() == 3 &&
@@ -436,6 +438,17 @@ void CheckNativePackageResources(const std::filesystem::path &root,
   failed_update.status = "failed";
   store.UpsertModelTrainingJob(failed_update);
   service.PumpWorkflows(path, directory.string());
+  const auto reconcile_response = call(Request("POST", route, {{"action", "reconcile"}}));
+  Check(reconcile_response.status_code == 202,
+        "the updated attempt could not request worker reconciliation: " + reconcile_response.body);
+  const auto stopped_probe = store.LoadHostAssignments("buildhost", std::nullopt,
+      "training-reconcile:" + fresh_job.id).back();
+  store.UpdateHostAssignmentStatus(stopped_probe.id, naim::HostAssignmentStatus::Claimed);
+  store.UpdateHostAssignmentProgress(stopped_probe.id, json{{"probe", {
+      {"job_id", fresh_job.id}, {"assignment_id", fresh_assignment.id},
+      {"running", false}, {"state", "absent"}}}}.dump());
+  store.UpdateHostAssignmentStatus(stopped_probe.id, naim::HostAssignmentStatus::Applied);
+  service.PumpWorkflows(path, directory.string());
   const auto archived_options =
       stage_for(
           json::parse(
@@ -452,18 +465,16 @@ void CheckNativePackageResources(const std::filesystem::path &root,
                                  native_executor.at("image");
                     }),
         "older native state lost its recorded executor after an update");
-  Check(
-      call(Request("POST", route,
-                   {{"action", "new_attempt"}, {"recovery_input", selection}}))
-              .status_code == 200,
-      "older complete state could not restore its original executor");
+  const auto restore_response = call(Request("POST", route,
+      {{"action", "new_attempt"}, {"recovery_input", selection}}));
+  Check(restore_response.status_code == 200,
+      "older complete state could not restore its original executor: " + restore_response.body);
   service.PumpWorkflows(path, directory.string());
   const auto restored_state =
       json::parse(store.LoadModelTrainingRun(native_id)->payload_json);
-  const auto restored_config = json::parse(
-      store
-          .LoadModelTrainingJob(stage_for(restored_state).at("job_ids").back())
-          ->training_config_json);
+  const auto restored_record = store.LoadModelTrainingJob(stage_for(restored_state).at("job_ids").back());
+  Check(restored_record.has_value(), "Restored native attempt did not dispatch: " + stage_for(restored_state).dump());
+  const auto restored_config = json::parse(restored_record->training_config_json);
   Check(
       restored_config.at("executor_manifest") == native_executor &&
           restored_config.at("executor_parameters") ==
