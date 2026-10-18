@@ -176,6 +176,8 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   const [estimate, setEstimate] = useState(null);
   useEffect(() => { setRecoverySettings({}); setRecoveryBudget(null); }, [runId]);
   const [run, setRun] = useState(null); const [expanded, setExpanded] = useState(false); const [past, setPast] = useState([]); const [future, setFuture] = useState([]);
+  const [nodeMeasurements, setNodeMeasurements] = useState({});
+  useEffect(() => { setNodeMeasurements({}); }, [runId]);
   const [runView, setRunView] = useState(() => readRunView(runId));
   useEffect(() => {
     if (!runId) return;
@@ -211,7 +213,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   if (searched && recorded?.executor_parameters) resolvedSettings.parameters = recorded.executor_parameters;
   const current = savedCurrent && { ...savedCurrent, settings: { ...savedCurrent.settings, ...(readOnly ? resolvedSettings : {}), ...(canRecover ? recoverySettings[selected] : {}) } };
   const definition = current && byType.get(current.type);
-  function accept(value) { invalidFields.current.clear(); parameterDrafts.current.clear(); latest.current = value; revision.current = value.revision; savedEdit.current = edits.current; setDraft(value); setSaveState("Saved"); setEstimate(null); setSelected(value.graph.nodes[0]?.id || ""); setPast([]); setFuture([]); }
+  function accept(value) { invalidFields.current.clear(); parameterDrafts.current.clear(); latest.current = value; revision.current = value.revision; savedEdit.current = edits.current; setDraft(value); setNodeMeasurements({}); setSaveState("Saved"); setEstimate(null); setSelected(value.graph.nodes[0]?.id || ""); setPast([]); setFuture([]); }
   useEffect(() => {
     alive.current = true; let active = true;
     Promise.all([fetchJson(path("blocks")), fetchJson(path("drafts")), fetchJson(path("resources"))]).then(([catalogue, result, available]) => {
@@ -272,8 +274,17 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   async function check(start = false) { const invalid = [...invalidFields.current.values()].find(id => graph.nodes.some(node => node.id === id)); if (invalid) { chooseAction(invalid); throw new Error("Correct the marked parameter fields before checking or starting this plan."); } const saved = await flush(); const response = await fetchJson(path(`drafts/${encodeURIComponent(saved.id)}/${start ? "start" : "validate"}`), send("POST", { revision: saved.revision })); if (response.validation) { setValidation(response.validation); const id = response.validation.errors?.[0]?.block_id; if (id) setSelected(id); } if (response.run) onStarted(response.run.id); }
   const nodesById = new Map(graph.nodes.map(node => [node.id, node]));
   const incomingTypes = node => Object.fromEntries(graph.edges.filter(edge => edge.target === node.id).map(edge => [edge.targetHandle, workflowConnectionType(edge, nodesById, byType)]));
-  const flowNodes = graph.nodes.filter((node) => byType.has(node.type)).map((node) => ({ ...node, position: readOnly ? runView.positions[node.id] || node.position : node.position, type: "workflow", style: { width: 280 }, data: { label: node.label, definition: byType.get(node.type), stage: run?.stages?.find((stage) => stage.key === node.id), inputTypes: incomingTypes(node) }, selected: selected === node.id }));
+  const flowNodes = graph.nodes.filter((node) => byType.has(node.type)).map((node) => ({ ...node, measured: nodeMeasurements[node.id], position: readOnly ? runView.positions[node.id] || node.position : node.position, type: "workflow", style: { width: 280 }, data: { label: node.label, definition: byType.get(node.type), stage: run?.stages?.find((stage) => stage.key === node.id), inputTypes: incomingTypes(node) }, selected: selected === node.id }));
   function moveNodes(changes) {
+    const dimensions = changes.filter(change => change.type === "dimensions" && change.dimensions?.width > 0 && change.dimensions?.height > 0);
+    if (dimensions.length) setNodeMeasurements(previous => {
+      const next = { ...previous }; let changed = false;
+      for (const change of dimensions) {
+        if (previous[change.id]?.width === change.dimensions.width && previous[change.id]?.height === change.dimensions.height) continue;
+        next[change.id] = change.dimensions; changed = true;
+      }
+      return changed ? next : previous;
+    });
     if (readOnly) {
       const positions = changes.filter(change => change.type === "position" && change.position);
       if (positions.length) setRunView(view => ({ ...view, positions: { ...view.positions, ...Object.fromEntries(positions.map(change => [change.id, change.position])) } }));
