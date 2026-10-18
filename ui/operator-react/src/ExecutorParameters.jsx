@@ -1,7 +1,7 @@
 import React from "react";
 import Form, { getDefaultRegistry } from "@rjsf/core";
 import validator from "@rjsf/validator-ajv8";
-import { ADDITIONAL_PROPERTY_FLAG, getDefaultFormState, getTemplate, getUiOptions } from "@rjsf/utils";
+import { ADDITIONAL_PROPERTY_FLAG, getDefaultFormState, getTemplate, getUiOptions, orderProperties } from "@rjsf/utils";
 import { WorkflowFieldType } from "./WorkflowTypes.jsx";
 import TrainingStorageSource from "./TrainingStorageSource.jsx";
 import { TrainingCredentialSelect } from "./TrainingCredentials.jsx";
@@ -34,19 +34,25 @@ function fieldErrors(value) {
 }
 
 function ObjectParameters(props) {
+  const order = props.schema["x-naim-order"];
+  const properties = Array.isArray(order)
+    ? orderProperties(props.properties.map(property => property.name), order).map(name => props.properties.find(property => property.name === name))
+    : props.properties;
+  const objectProps = { ...props, properties,
+    description: props.title && props.schema.description ? undefined : props.description };
   const primary = props.schema["x-naim-primary"];
   const visible = new Set([...(Array.isArray(primary) ? primary : []), ...(props.schema.required || [])]);
-  const advanced = Array.isArray(primary) ? props.properties.filter(property => !visible.has(property.name)) : [];
+  const advanced = Array.isArray(primary) ? properties.filter(property => !visible.has(property.name)) : [];
   const invalid = advanced.some(property => fieldErrors(props.errorSchema?.[property.name]));
   const [expanded, setExpanded] = React.useState(false);
   React.useEffect(() => { if (invalid) setExpanded(true); }, [invalid]);
-  if (!advanced.length) return <DefaultObjectFieldTemplate {...props} />;
-  const main = [...visible].map(name => props.properties.find(property => property.name === name)).filter(Boolean);
+  if (!advanced.length) return <DefaultObjectFieldTemplate {...objectProps} />;
+  const main = [...visible].map(name => properties.find(property => property.name === name)).filter(Boolean);
   const disclosure = { name: "__advanced_settings", content: <details key="advanced" className="wf-schema-advanced" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
     <summary aria-label={`${props.title || "Parameters"}: advanced settings`}><svg className="wf-schema-disclosure-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>Advanced settings <span>{invalid ? "Check values" : `${advanced.length} ${advanced.length === 1 ? "field" : "fields"}`}</span></summary>
     <div className="wf-schema-advanced-fields">{advanced.map(property => property.content)}</div>
   </details> };
-  return <DefaultObjectFieldTemplate {...props} properties={[...main, disclosure]} />;
+  return <DefaultObjectFieldTemplate {...objectProps} properties={[...main, disclosure]} />;
 }
 
 export default function ExecutorParameters({ id, schema, value, disabled, onChange, Help, uiSchema = {}, formContext }) {
