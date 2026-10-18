@@ -22,6 +22,13 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
                       train_inputs, [port("model", "model", "Trained model", "The complete model package.", formats=[model_format])], training,
                       required=required,
                       category="train", gpu=True, entrypoint=["python3", "-m", module])
+    if family in {"text", "embeddings", "vision", "tts", "multimodal"}:
+        from training_checkpoint import FORMAT
+        train["inputs"].append(port("checkpoint", "checkpoint", "Resume complete training state",
+            "Restore weights, optimizer, scheduler, random state and data position. Keep the original input versions and training settings. To start fresh optimization, connect an exported model to Model instead.",
+            formats=[FORMAT], required=False))
+        train["outputs"].append(port("checkpoint", "checkpoint", "Complete training checkpoint",
+            "The last complete native training state. This is separate from the exported model weights.", formats=[FORMAT], required=False))
     check_parameters = {"split": field("Evaluation split", "Use development for selection or the final independent test for acceptance.", enum=["validation", "test"], default="test"),
                         "batch_size": common()["batch_size"], "seed": common()["seed"], **(evaluation or {})}
     check_model = {**model, "formats": [model_format]}

@@ -75,6 +75,8 @@ def main():
     set_seed(params["seed"])
     progress = FrameworkProgress(value)
     if value["operation"] == "train":
+        from training_checkpoint import TrainerCheckpoint
+        recovery = TrainerCheckpoint(value, "transformers-text")
         method = params["method"]
         loaded = model(source_path, method, params)
         preference = method == "dpo_full"
@@ -91,13 +93,14 @@ def main():
             from trl import DPOTrainer, DPOConfig
             trainer = DPOTrainer(model=loaded, args=DPOConfig(**arguments, max_length=params["max_tokens"]),
                                  train_dataset=train, eval_dataset=validation, processing_class=tokenizer,
-                                 callbacks=[trainer_callback(progress)])
+                                 callbacks=[trainer_callback(progress), recovery.callback()])
         else:
             trainer = Trainer(model=loaded, args=TrainingArguments(**arguments), train_dataset=train,
                               eval_dataset=validation, processing_class=tokenizer,
                               data_collator=DataCollatorForSeq2Seq(tokenizer, label_pad_token_id=-100),
-                              callbacks=[trainer_callback(progress)])
-        trainer.train()
+                              callbacks=[trainer_callback(progress), recovery.callback()])
+        trainer.train(resume_from_checkpoint=recovery.resume_path)
+        checkpoint = recovery.output(trainer)
         target = root / "model"; target.mkdir()
         steps = trainer.state.global_step
         if method == "sft_qlora":
@@ -119,7 +122,9 @@ def main():
         tokenizer.save_pretrained(target)
         atomic_json(target / "training.json", {"parameters": params, "base_model_id": source["sha256"],
                     "dataset_id": data["sha256"], "steps": steps, "runtime_image": value["resources"]["image"]})
-        result({"model": model_output(value, target, "text", "transformers-causal-lm-v1", quantization="none")})
+        outputs = {"model": model_output(value, target, "text", "transformers-causal-lm-v1", quantization="none")}
+        if checkpoint: outputs["checkpoint"] = checkpoint
+        result(outputs)
     else:
         saved = json.loads((Path(source_path) / "training.json").read_text())["parameters"]
         # A final likelihood check uses every row of its selected split. It

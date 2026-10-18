@@ -86,7 +86,8 @@ def validate_result(value, operation, output_root, inputs):
         raise ValueError("executor must return versioned typed outputs")
     json.dumps(value, allow_nan=False)
     ports = {port["key"]: port for port in operation["outputs"]}
-    if set(value["outputs"]) != set(ports):
+    required = {key for key, port in ports.items() if port.get("required", True)}
+    if not required.issubset(value["outputs"]) or set(value["outputs"]) - set(ports):
         raise ValueError("executor outputs do not match its declared ports")
     root = Path(output_root).resolve()
     for key, output in value["outputs"].items():

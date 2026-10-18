@@ -93,17 +93,22 @@ def main():
         arguments.update(max_steps=params["max_steps"], learning_rate=params["learning_rate"], save_steps=params["checkpoint_steps"], save_total_limit=2)
     split = "validation" if value["operation"] == "train" else params["split"]
     checked = SpeechRows(split); progress = FrameworkProgress(value)
+    from training_checkpoint import TrainerCheckpoint
+    recovery = TrainerCheckpoint(value, "transformers-tts") if value["operation"] == "train" else None
     trainer = Trainer(model=model, args=TrainingArguments(**arguments), data_collator=collate,
                       train_dataset=SpeechRows("train") if value["operation"] == "train" else None,
-                      eval_dataset=checked, callbacks=[trainer_callback(progress)])
+                      eval_dataset=checked, callbacks=[trainer_callback(progress)] + ([recovery.callback()] if recovery else []))
     if value["operation"] == "train":
         vocoder = checked_input(value, "vocoder")
-        trainer.train()
+        trainer.train(resume_from_checkpoint=recovery.resume_path)
+        checkpoint = recovery.output(trainer)
         target = root / "model"; target.mkdir()
         model.save_pretrained(target, safe_serialization=True); processor.save_pretrained(target)
         shutil.copytree(vocoder["path"], target / "vocoder")
         atomic_json(target / "training.json", {"parameters": params, "dataset_id": data["sha256"], "speaker_encoder_id": feature_meta["encoder_id"], "steps": trainer.state.global_step})
-        result({"model": model_output(value, target, "tts", "transformers-speecht5-v1", quantization="none")})
+        outputs = {"model": model_output(value, target, "tts", "transformers-speecht5-v1", quantization="none")}
+        if checkpoint: outputs["checkpoint"] = checkpoint
+        result(outputs)
     else:
         measured = trainer.evaluate()
         if progress.should_stop(): raise InterruptedError("speech synthesis evaluation stopped")

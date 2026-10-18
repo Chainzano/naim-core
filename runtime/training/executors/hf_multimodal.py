@@ -62,15 +62,18 @@ def main():
     split = "validation" if training else params["split"]
     checked = dataset(data, split, processor, settings)
     if training:
+        from training_checkpoint import TrainerCheckpoint
+        recovery = TrainerCheckpoint(value, "transformers-multimodal")
         trainer = SFTTrainer(model=loaded, args=SFTConfig(**arguments, max_length=None, completion_only_loss=True),
                              processing_class=processor, train_dataset=dataset(data, "train", processor, settings),
-                             eval_dataset=checked, callbacks=[trainer_callback(progress)])
+                             eval_dataset=checked, callbacks=[trainer_callback(progress), recovery.callback()])
     else:
         trainer = Trainer(model=loaded, args=TrainingArguments(**arguments), processing_class=processor,
                           data_collator=DataCollatorForVisionLanguageModeling(processor=processor, completion_only_loss=True, max_length=None),
                           eval_dataset=checked, callbacks=[trainer_callback(progress)])
     if training:
-        trainer.train()
+        trainer.train(resume_from_checkpoint=recovery.resume_path)
+        checkpoint = recovery.output(trainer)
         steps = trainer.state.global_step
         target = root / "model"; target.mkdir()
         if settings["method"] == "sft_qlora":
@@ -84,7 +87,9 @@ def main():
             loaded = trainer.model.merge_and_unload()
         loaded.save_pretrained(target, safe_serialization=True); processor.save_pretrained(target)
         atomic_json(target / "training.json", {"parameters": params, "dataset_id": data["sha256"], "base_model_id": source["sha256"], "steps": steps})
-        result({"model": model_output(value, target, "multimodal", "transformers-image-text-v1", quantization="none")})
+        outputs = {"model": model_output(value, target, "multimodal", "transformers-image-text-v1", quantization="none")}
+        if checkpoint: outputs["checkpoint"] = checkpoint
+        result(outputs)
     else:
         measured = trainer.evaluate()
         if progress.should_stop(): raise InterruptedError("visual model evaluation stopped")

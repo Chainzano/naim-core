@@ -49,6 +49,8 @@ def main():
         arguments.update(max_steps=params["max_steps"], learning_rate=params["learning_rate"],
                          save_steps=params["checkpoint_steps"], save_total_limit=2)
     progress = FrameworkProgress(value)
+    from training_checkpoint import TrainerCheckpoint
+    recovery = TrainerCheckpoint(value, "transformers-vision") if value["operation"] == "train" else None
     def metrics(value):
         logits = value.predictions[0] if isinstance(value.predictions, tuple) else value.predictions
         return {"accuracy": float(np.mean(logits.argmax(axis=-1) == value.label_ids))}
@@ -57,13 +59,16 @@ def main():
     trainer = Trainer(model=loaded, args=TrainingArguments(**arguments),
                       train_dataset=dataset(data, "train", processor) if value["operation"] == "train" else None,
                       eval_dataset=checked, data_collator=collate, compute_metrics=metrics,
-                      callbacks=[trainer_callback(progress)])
+                      callbacks=[trainer_callback(progress)] + ([recovery.callback()] if recovery else []))
     if value["operation"] == "train":
-        trainer.train()
+        trainer.train(resume_from_checkpoint=recovery.resume_path)
+        checkpoint = recovery.output(trainer)
         target = root / "model"; target.mkdir()
         trainer.model.save_pretrained(target, safe_serialization=True); processor.save_pretrained(target)
         atomic_json(target / "training.json", {"parameters": params, "dataset_id": data["sha256"], "steps": trainer.state.global_step})
-        result({"model": model_output(value, target, "vision", "transformers-image-classification-v1", quantization="none")})
+        outputs = {"model": model_output(value, target, "vision", "transformers-image-classification-v1", quantization="none")}
+        if checkpoint: outputs["checkpoint"] = checkpoint
+        result(outputs)
     else:
         measured = trainer.evaluate()
         if progress.should_stop(): raise InterruptedError("image evaluation stopped")
