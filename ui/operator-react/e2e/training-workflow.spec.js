@@ -432,6 +432,32 @@ test("recipient settings are visible in Settings and can queue a test", async ({
 });
 
 
+test("interrupted publication keeps retained transfer recovery after a partial response", async ({page}, testInfo) => {
+  const source={type:"runtime.files.adopt",label:"Import recorded files",description:"Use checked source files.",inputs:[],outputs:[{key:"data",type:"dataset",label:"Source data"}],fields:[]};
+  const state = await fixture(page,"training_operator",[source]);
+  const node={id:"source",type:"runtime.files.adopt",label:"Retained source files",position:{x:0,y:0},settings:{node_name:"buildhost",parameters:{}}};
+  const report={compute_status:"completed",storage_publication:{node_name:"store01",status:"publishing"}};
+  const stage={key:node.id,label:node.label,status:"failed",job_id:"retained-source",job:{id:"retained-source",status:"failed",phase:"publishing",result:report},result:report,error_message:"Assignment lease expired during file publication."};
+  const run={id:"interrupted-publication",kind:"run",output_name:"Retained file transfer · interface fixture",graph:{nodes:[node],edges:[]},status:"failed",completed_stages:0,total_stages:1,budget:{limit_hours:0},stages:[stage]};
+  state.runs.push(run);
+  state.executionJobs.push(stage.job);
+  await page.route("**/training/runs/interrupted-publication/blocks/source/recover",async route=>{
+    state.recoveries.push(route.request().postDataJSON());
+    return route.fulfill({contentType:"application/json",body:JSON.stringify({run:{...run,stages:[{key:node.id,status:"queued"}]}})});
+  });
+  await page.goto("/?page=models&tab=training&run=interrupted-publication");
+  const panel=page.getByRole("complementary",{name:"Selected action"});
+  const retry=panel.getByRole("button",{name:"Retry file transfer",exact:true});
+  await expect(retry).toBeVisible();
+  await panel.locator(".wf-recovery").scrollIntoViewIfNeeded();
+  await screenshot(page,testInfo,"interrupted-publication-recovery",{fullPage:false});
+  await retry.click();
+  await expect.poll(()=>state.recoveries.length).toBe(1);
+  await expect(retry).toBeVisible();
+  expect(state.recoveries[0]).toEqual({action:"retry_transfer"});
+  expect(state.errors).toEqual([]);
+});
+
 test("active progress, recovery and complete results stay in the same workflow", async ({ page }, testInfo) => {
   const state = await fixture(page);
   const make = (id, type) => ({ id, type, position: { x: ({ model: 0, data: 0, inputs: 330, training: 660, evaluation: 990, save: 1320 })[id], y: id === "data" ? 280 : 0 }, settings: { ...Object.fromEntries(catalogue.blocks.find((b) => b.type === type).fields.map((f) => [f.key, f.default])), node_name: "buildhost", gpu_ids: ["0"] } });

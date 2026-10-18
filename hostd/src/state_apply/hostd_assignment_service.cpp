@@ -217,15 +217,14 @@ void HostdAssignmentService::ApplyNextAssignment(
     return;
   }
 
-  auto backend = backend_factory_.CreateBackend(
-      db_path,
-      controller_url,
-      host_private_key_path,
-      controller_fingerprint,
-      onboarding_key,
-      onboarding_key_file,
-      node_name,
-      storage_root);
+  const auto create_backend = [&] {
+    return backend_factory_.CreateBackend(
+        db_path, controller_url, host_private_key_path, controller_fingerprint,
+        onboarding_key, onboarding_key_file, node_name, storage_root);
+  };
+  auto backend = create_backend();
+  auto publication_backend = create_backend();
+  auto progress_backend = create_backend();
   std::atomic<int> active_assignment{0};
   std::jthread lease_renewal([&](std::stop_token stop) {
     std::condition_variable_any wake;
@@ -237,9 +236,11 @@ void HostdAssignmentService::ApplyNextAssignment(
       if (stop.stop_requested()) break;
       RunBestEffort("training lease renewal", [&] {
         if (const int id = active_assignment.load(); id > 0)
-          backend->UpdateHostAssignmentProgress(id, nlohmann::json{{"lease_only", true}});
-        support_.RenewModelTrainingJobLeases(node_name, backend.get());
-        support_.ObserveModelTrainingJobProgress(node_name, backend.get());
+          progress_backend->UpdateHostAssignmentProgress(
+              id, nlohmann::json{{"lease_only", true}});
+        support_.RenewModelTrainingJobLeases(node_name, progress_backend.get());
+        support_.ObserveModelTrainingJobProgress(node_name,
+                                                 progress_backend.get());
       });
       if (std::chrono::steady_clock::now() >= next_observation) {
         RunBestEffort("assignment host observation", [&] {
@@ -256,11 +257,11 @@ void HostdAssignmentService::ApplyNextAssignment(
       return backend->ExchangeTrainingBudget(node_name, receipt);
     });
   });
-  // File publication can take hours. Keep the same authenticated backend while
-  // handling new controls and source browsing during that work.
+  // Independent client sessions keep long polling and file publication from
+  // blocking progress reports and lease renewal for this same worker.
   auto reconciliation = std::async(std::launch::async, [&] {
     RunBestEffort("training reconciliation", [&] {
-      support_.ReconcileModelTrainingJobs(node_name, backend.get());
+      support_.ReconcileModelTrainingJobs(node_name, publication_backend.get());
     });
   });
   std::size_t drain_count = 0;

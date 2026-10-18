@@ -1,4 +1,6 @@
+#include <atomic>
 #include <chrono>
+#include <ctime>
 #include <filesystem>
 #include <future>
 #include <iostream>
@@ -12,8 +14,10 @@
 #include "app/controller_time_support.h"
 #include "host/hostd_http_service.h"
 #include "host/hostd_http_support.h"
+#include "host/hostd_session_store.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/security/host_session_protocol.h"
 #include "naim/state/sqlite_store.h"
 #include "training/training_budget.h"
 #include "training/training_uploads.h"
@@ -72,33 +76,35 @@ HttpResponse Send(
   return *response;
 }
 
-std::string OpenSession(
-  const HostdHttpService& service,
-  const std::string& db_path,
-  const std::string& node_name,
-  const std::string& private_key_base64,
-  const std::string& status_message,
-  const bool force_rekey = false,
-  const bool supports_session_resume = true) {
+std::string
+OpenSession(const HostdHttpService &service, const std::string &db_path,
+            const std::string &node_name, const std::string &private_key_base64,
+            const std::string &status_message, const bool force_rekey = false,
+            const bool supports_session_resume = true,
+            const std::string &client = std::string(32, 'a')) {
   const std::string nonce = naim::RandomTokenBase64(24);
   const std::string timestamp =
     std::to_string(std::chrono::system_clock::to_time_t(
       std::chrono::system_clock::now()));
   const std::string signed_message =
-    "hostd-session-open\n" + node_name + "\n" + timestamp + "\n" + nonce;
+      naim::HostSessionOpenMessage(node_name, client, timestamp, nonce,
+                                   force_rekey, supports_session_resume);
   HttpRequest request;
   request.method = "POST";
   request.path = "/api/v1/hostd/session/open";
   request.body =
-    json{
-         {"node_name", node_name},
-         {"timestamp", timestamp},
-         {"nonce", nonce},
-         {"signature", naim::SignDetachedBase64(signed_message, private_key_base64)},
-         {"force_rekey", force_rekey},
-         {"supports_session_resume", supports_session_resume},
-         {"status_message", status_message},
-         }.dump();
+      json{
+          {"node_name", node_name},
+          {"client_id", client},
+          {"timestamp", timestamp},
+          {"nonce", nonce},
+          {"signature",
+           naim::SignDetachedBase64(signed_message, private_key_base64)},
+          {"force_rekey", force_rekey},
+          {"supports_session_resume", supports_session_resume},
+          {"status_message", status_message},
+      }
+          .dump();
   const auto response = Send(service, db_path, request);
   Expect(response.status_code == 200, "session open should succeed");
   const auto payload = json::parse(response.body);
@@ -112,17 +118,22 @@ HttpRequest SessionOpenRequest(
   const std::string& private_key_base64,
   const std::string& timestamp,
   const std::string& nonce) {
-  const std::string signed_message =
-    "hostd-session-open\n" + node_name + "\n" + timestamp + "\n" + nonce;
+  const std::string client(32, 'a');
+  const std::string signed_message = naim::HostSessionOpenMessage(
+      node_name, client, timestamp, nonce, false, true);
   HttpRequest request;
   request.method = "POST";
   request.path = "/api/v1/hostd/session/open";
-  request.body = json{
-                   {"node_name", node_name},
-                   {"timestamp", timestamp},
-                   {"nonce", nonce},
-                   {"signature", naim::SignDetachedBase64(signed_message, private_key_base64)},
-                 }.dump();
+  request.body =
+      json{
+          {"node_name", node_name},
+          {"client_id", client},
+          {"timestamp", timestamp},
+          {"nonce", nonce},
+          {"signature",
+           naim::SignDetachedBase64(signed_message, private_key_base64)},
+      }
+          .dump();
   return request;
 }
 
@@ -257,16 +268,129 @@ void TestLongPollResponseUsesOriginalSessionToken() {
   store.Initialize();
   const auto host = store.LoadRegisteredHost(node_name);
   Expect(host.has_value(), "host should remain registered");
-  Expect(host->session_token == second_token,
-         "late long-poll response must not restore the old session token");
+  naim::controller::HostdSessionStore sessions(db_path);
+  const auto now =
+      naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+  Expect(sessions.Authenticate(node_name, second_token, now).has_value() &&
+             !sessions.Authenticate(node_name, first_token, now).has_value(),
+         "late long-poll response must not reactivate the old client token");
 
-  const std::string legacy_token = OpenSession(
-    service, db_path, node_name, keypair.private_key_base64, "legacy", false, false);
-  const std::string next_legacy_token = OpenSession(
-    service, db_path, node_name, keypair.private_key_base64, "legacy-next", false, false);
-  Expect(
-    next_legacy_token != legacy_token,
-    "legacy hosts without session-resume capability must receive a fresh sequence space");
+  const std::string fresh_token =
+      OpenSession(service, db_path, node_name, keypair.private_key_base64,
+                  "fresh", false, false);
+  const std::string next_fresh_token =
+      OpenSession(service, db_path, node_name, keypair.private_key_base64,
+                  "fresh-next", false, false);
+  Expect(next_fresh_token != fresh_token,
+         "clients that request a fresh session must receive a fresh sequence "
+         "space");
+}
+
+void TestIndependentWorkerClientSessions() {
+  const auto db = MakeTempDbPath("independent-client-sessions");
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "buildhost";
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.public_key_base64 = keys.public_key_base64;
+  store.UpsertRegisteredHost(host);
+  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  const auto first = OpenSession(service, db, "buildhost", keys.private_key_base64,
+                                 "control", false, true, std::string(32, 'a'));
+  const auto second =
+      OpenSession(service, db, "buildhost", keys.private_key_base64, "publication",
+                  false, true, std::string(32, 'b'));
+  Expect(first != second,
+         "separate worker clients must have independent tokens");
+  const auto heartbeat = [&](const std::string &token, int sequence) {
+    return Send(service, db,
+                EncryptedHostRequest("/api/v1/hostd/session/heartbeat", "buildhost",
+                                     token, "session/heartbeat", sequence,
+                                     json{{"node_name", "buildhost"}}));
+  };
+  (void)DecryptResponse(heartbeat(first, 1), "buildhost", first,
+                        "session/heartbeat");
+  (void)DecryptResponse(heartbeat(second, 1), "buildhost", second,
+                        "session/heartbeat");
+  Expect(heartbeat(first, 1).status_code == 409,
+         "replay protection must remain local to each client");
+  const auto now =
+      naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+  const auto active =
+      *naim::controller::HostdSessionStore(db).Authenticate("buildhost", first, now);
+  std::atomic<int> accepted{0};
+  std::vector<std::thread> requests;
+  for (int i = 0; i < 8; ++i)
+    requests.emplace_back([&] {
+      try {
+        naim::controller::HostdSessionStore(db).ConsumeRequest(
+            active, 100, now,
+            naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(
+                600));
+        ++accepted;
+      } catch (const std::exception &) {
+      }
+    });
+  for (auto &request : requests)
+    request.join();
+  Expect(accepted == 1,
+         "concurrent copies must consume a sequence exactly once");
+  const auto persisted =
+      naim::controller::HostdSessionStore(db).Authenticate("buildhost", first, now);
+  Expect(persisted && persisted->request_sequence == 100,
+         "accepted session counters must survive reopening the store");
+  const auto rotated =
+      OpenSession(service, db, "buildhost", keys.private_key_base64, "control rekey",
+                  true, true, std::string(32, 'a'));
+  Expect(rotated != first && heartbeat(first, 2).status_code == 403,
+         "a retired client token must not authorize new requests");
+  (void)DecryptResponse(heartbeat(second, 2), "buildhost", second,
+                        "session/heartbeat");
+  (void)DecryptResponse(heartbeat(rotated, 1), "buildhost", rotated,
+                        "session/heartbeat");
+  const auto foreign = Send(
+      service, db,
+      EncryptedHostRequest("/api/v1/hostd/assignments/next", "buildhost", second,
+                           "assignments/next", 3,
+                           json{{"node_name", "store01"}, {"wait_ms", 1000}}));
+  Expect(foreign.status_code == 403,
+         "a worker session must not claim another node's assignments");
+  const auto proof = SessionOpenRequest("buildhost", keys.private_key_base64,
+                                        std::to_string(std::time(nullptr)),
+                                        naim::RandomTokenBase64(24));
+  auto tampered = proof;
+  auto body = json::parse(tampered.body);
+  body["client_id"] = std::string(32, 'c');
+  tampered.body = body.dump();
+  Expect(Send(service, db, tampered).status_code == 403,
+         "the signed proof must bind the client identifier");
+  body = json::parse(proof.body);
+  body["force_rekey"] = true;
+  tampered.body = body.dump();
+  Expect(Send(service, db, tampered).status_code == 403,
+         "the signed proof must bind session rotation");
+  const auto before_reset =
+      *naim::controller::HostdSessionStore(db).Authenticate("buildhost", second,
+                                                            now);
+  auto reset = *store.LoadRegisteredHost("buildhost");
+  reset.session_token.clear();
+  store.UpsertRegisteredHost(reset);
+  bool rejected = false;
+  try {
+    naim::controller::HostdSessionStore(db).UpdateHeartbeat(
+        before_reset, "connected", "late heartbeat", now,
+        naim::controller::ControllerTimeSupport::SqlTimestampAfterSeconds(600));
+  } catch (const std::exception &) {
+    rejected = true;
+  }
+  Expect(rejected && store.LoadRegisteredHost("buildhost")->session_token.empty(),
+         "a late heartbeat must not restore a revoked node epoch");
+  Expect(heartbeat(second, 4).status_code == 403 &&
+             heartbeat(rotated, 2).status_code == 403,
+         "node reset must revoke every client session");
 }
 
 void TestObservationUpdatesStoredStorageRoot() {
@@ -318,8 +442,13 @@ void TestObservationUpdatesStoredStorageRoot() {
   Expect(json::parse(replay.body).at("error").at("message") ==
              "stale or replayed host session request",
          "the backend must receive the session conflict instead of a redacted 500");
-  Expect(store.LoadRegisteredHost(node)->session_host_sequence == 2,
-         "a rejected replay must not change the accepted sequence");
+  Expect(
+      naim::controller::HostdSessionStore(db_path)
+              .Authenticate(
+                  node, token,
+                  naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp())
+              ->request_sequence == 2,
+      "a rejected replay must not change the accepted sequence");
 }
 
 void TestObservationPersistsTrainingProtocols() {
@@ -711,6 +840,7 @@ void TestEmptyFileUploadTicket() {
 
 int hostd_http_service_tests() {
   naim::InitializeCrypto();
+  TestIndependentWorkerClientSessions();
   TestObservationUpdatesStoredStorageRoot();
   TestObservationPersistsTrainingProtocols();
   TestTrainingUploadRequiresBoundEncryptedSession();
