@@ -303,6 +303,10 @@ int hostd_training_runtime_command_support_tests() {
   const auto preparation_command = naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
       command_support, preparation, output_root / "job.json", image);
   Expect(!Contains(preparation_command, "--gpus"), "dataset preparation must not allocate a GPU");
+  Expect(Contains(preparation_command, "--runtime=runc") &&
+             Contains(preparation_command, "NVIDIA_VISIBLE_DEVICES=void") &&
+             Contains(preparation_command, "CUDA_VISIBLE_DEVICES="),
+         "file-only preparation inherited GPU access from its image or Docker defaults");
   Expect(!Contains(preparation_command, output_root.string() + ":" + output_root.string() + ":ro"),
          "preparation output must not have duplicate read-only mounts");
   auto hub = preparation;

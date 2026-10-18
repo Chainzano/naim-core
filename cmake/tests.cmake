@@ -102,6 +102,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/training/training_credentials.cpp
     controller/src/training/training_budget.cpp
     controller/src/training/training_artifacts.cpp
+    controller/src/training/training_recovery.cpp
     controller/src/training/training_native_artifacts.cpp
     controller/src/training/training_artifacts_tests.cpp
     controller/src/training/training_budget_service.cpp

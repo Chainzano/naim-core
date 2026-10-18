@@ -117,6 +117,7 @@
 /* Graph accents identify data and action types. State colours remain separate. */
 .wf-workspace {
   --wf-type-model: #c9a4ff;
+  --wf-type-checkpoint: #e2c58c;
   --wf-type-dataset: #5dd9eb;
   --wf-type-features: #82b4ff;
   --wf-type-parameters: #f4cf7a;

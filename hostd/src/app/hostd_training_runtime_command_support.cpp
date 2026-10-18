@@ -162,6 +162,9 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
              "-e NVIDIA_VISIBLE_DEVICES=void -e CUDA_VISIBLE_DEVICES= "
              "--shm-size=1g"
            : " run --detach --shm-size=1g");
+  if (!checkpoint_harvest && (devices.empty() || config.value("dry_run", false)))
+    command += " --runtime=runc -e NVIDIA_VISIBLE_DEVICES=void "
+               "-e CUDA_VISIBLE_DEVICES=";
   command += " --name " + command_support.ShellQuote(
                               ContainerName(payload) +
                               (checkpoint_harvest ? "-checkpoint" : ""));

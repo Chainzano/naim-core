@@ -164,6 +164,175 @@ void CheckNativePackageResources(const std::filesystem::path &root,
         "a registered workflow version could not resolve from its saved "
         "artifact ID");
 
+  // A failed native operation retains its state without reusing its assignment.
+  auto native_executor = executor;
+  native_executor["version"] = "2";
+  auto native_train = executor.at("operations")[0];
+  native_train["id"] = "train";
+  native_train["category"] = "train";
+  native_train["resources"]["gpu"] = true;
+  native_train["inputs"] = json::array({
+      {{"key", "dataset"}, {"type", "dataset"}, {"label", "Dataset"}, {"description", "Checked data."}},
+      {{"key", "model"}, {"type", "model"}, {"label", "Model weights"}, {"description", "Start new optimization."}, {"required", false}},
+      {{"key", "checkpoint"}, {"type", "checkpoint"}, {"label", "Native state"},
+       {"description", "Continue complete state."}, {"required", false},
+       {"formats", json::array({"fixture-native-v2"})}}});
+  native_train["outputs"] = json::array({
+      {{"key", "model"}, {"type", "model"}, {"label", "Saved model"}, {"description", "Exported weights."}},
+      {{"key", "checkpoint"}, {"type", "checkpoint"}, {"label", "Saved state"},
+       {"description", "Complete native training state."}, {"required", false},
+       {"formats", json::array({"fixture-native-v2"})}}});
+  native_executor["operations"].push_back(native_train);
+  Check(naim::controller::ValidateTrainingExecutor(native_executor) == native_executor,
+        "native recovery fixture did not declare a valid operation");
+  store.UpsertControllerSetting("training.executors.v1", json::array({native_executor}).dump());
+  const json native_graph = {{"nodes", json::array({
+      {{"id", "data"}, {"type", "artifact"}, {"settings", {{"artifact_id", artifact_resources[0].at("id")}}}},
+      {{"id", "training"}, {"type", "runtime.files.train"}, {"settings", {
+          {"node_name", "buildhost"}, {"gpu_ids", json::array({"0"})}, {"max_minutes", 1},
+          {"parameters", {{"seed", 42}}}}}}})},
+      {"edges", json::array({{{"source", "data"}, {"sourceHandle", "output"},
+                              {"target", "training"}, {"targetHandle", "dataset"}}})}};
+  const auto native_draft = json::parse(call(Request("POST", "drafts", {
+      {"output_name", "Native recovery protocol"}, {"storage_node", "store01"},
+      {"gpu_budget_hours", .05}, {"graph", native_graph}})).body).at("draft");
+  const auto launched_native = call(Request("POST", "drafts/" + native_draft.at("id").get<std::string>() + "/start",
+      {{"revision", native_draft.at("revision")}}));
+  Check(launched_native.status_code == 202, "native recovery run could not start");
+  const auto native_id = json::parse(launched_native.body).at("run").at("id").get<std::string>();
+  service.PumpWorkflows(path, directory.string());
+  auto native_state = json::parse(store.LoadModelTrainingRun(native_id)->payload_json);
+  const auto stage_for = [](const json &run) {
+    return *std::find_if(run.at("stages").begin(), run.at("stages").end(),
+        [](const json &stage) { return stage.at("key") == "training"; });
+  };
+  auto native_stage = stage_for(native_state);
+  Check(!native_stage.at("job_ids").empty(), "native fixture did not dispatch training");
+  auto interrupted = *store.LoadModelTrainingJob(native_stage.at("job_ids").back());
+  const auto original_config = json::parse(interrupted.training_config_json);
+  const auto original_assignment = store.LoadHostAssignments("buildhost", std::nullopt,
+      "training:" + interrupted.id).back();
+  store.UpdateHostAssignmentStatus(original_assignment.id, naim::HostAssignmentStatus::Claimed);
+  naim::controller::TrainingBudgetLedger native_ledger(path);
+  native_ledger.Activate(original_config.at("gpu_lease_id"), original_assignment.id, "buildhost");
+  native_ledger.Settle(original_config.at("gpu_lease_id"), original_assignment.id, 1000, "native-fixture-final");
+  auto state_output = prepared_output;
+  state_output["kind"] = "checkpoint";
+  state_output["format"] = "fixture-native-v2";
+  state_output["sha256"] = std::string(64, 'c');
+  state_output["path"] = interrupted.output_root + "/native/checkpoint-5";
+  state_output["manifest_path"] = interrupted.output_root + "/manifests/checkpoint.json";
+  state_output["manifest_relative_path"] = "manifests/checkpoint.json";
+  state_output["storage_publication"]["payload_relative_path"] =
+      "training/artifacts/v2/" + std::string(64, 'c') + "/payload";
+  state_output["recovery_mode"] = "full_state";
+  state_output["step"] = 5;
+  state_output["dependencies"] = json::array({{{"key", "dataset"}, {"kind", "dataset"},
+      {"format", prepared_output.at("format")}, {"sha256", prepared_output.at("sha256")}}});
+  state_output["recovery_context"] = {{"schema_version", 2}, {"framework", "fixture"},
+      {"operation", original_config.at("executor_operation")},
+      {"image", original_config.at("executor_manifest").at("image")},
+      {"parameters", original_config.at("executor_parameters")}, {"gpu_count", 1},
+      {"inputs", state_output.at("dependencies")}};
+  const json failed_report = {{"job_id", interrupted.id}, {"assignment_id", original_assignment.id},
+      {"status", "failed"}, {"compute_status", "failed"}, {"error_message", "Interrupted fixture"},
+      {"outputs", {{"checkpoint", state_output}}},
+      {"checkpoint_recovery", {{"status", "verified"}, {"mode", "full_state"}, {"step", 5}}},
+      {"storage_publication", {{"type", "files-v2"}, {"node_name", "store01"}, {"status", "verified"}}}};
+  store.UpdateHostAssignmentProgress(original_assignment.id, json{{"report", failed_report}}.dump());
+  store.UpdateHostAssignmentStatus(original_assignment.id, naim::HostAssignmentStatus::Failed);
+  interrupted.status = "failed";
+  store.UpsertModelTrainingJob(interrupted);
+  service.PumpWorkflows(path, directory.string());
+  const auto snapshot = json::parse(call(Request("GET", "runs/" + native_id + "/snapshot")).body).at("run");
+  const auto failed_stage = stage_for(snapshot);
+  Check(snapshot.at("status") == "failed" && failed_stage.at("recovery_options").size() == 1 &&
+            failed_stage.at("recovery_options")[0].at("compatible") == true,
+        "a failed action did not expose its registered native recovery state");
+  const auto original_state = store.LoadModelTrainingRun(native_id)->payload_json;
+  const auto route = "runs/" + native_id + "/blocks/training/recover";
+  const json selection = {{"mode", "full_state"}, {"version", state_output.at("sha256")}};
+  Check(call(Request("POST", route, {{"action", "new_attempt"}, {"recovery_input", selection},
+      {"settings", {{"parameters", {{"seed", 7}}}}}})).status_code == 422,
+      "native recovery accepted a changed training seed");
+  Check(store.LoadModelTrainingRun(native_id)->payload_json == original_state,
+        "a rejected native recovery changed its graph or attempt");
+  Check(call(Request("POST", route, {{"action", "new_attempt"}, {"recovery_input", selection}})).status_code == 200,
+        "verified native recovery did not create a new attempt");
+  const auto pending = json::parse(call(Request("POST", route, {{"action", "new_attempt"},
+      {"recovery_input", selection}})).body).at("run");
+  Check(stage_for(pending).at("status") == "queued" && stage_for(pending).at("attempt") == 1,
+        "a repeated recovery before dispatch created another attempt or retained the failed view");
+  service.PumpWorkflows(path, directory.string());
+  native_state = json::parse(store.LoadModelTrainingRun(native_id)->payload_json);
+  native_stage = stage_for(native_state);
+  Check(native_state.at("graph") == native_graph && native_stage.at("job_ids").size() == 2,
+        "native recovery changed its fixed graph or reused its attempt identity");
+  const auto next_native = *store.LoadModelTrainingJob(native_stage.at("job_ids").back());
+  const auto continued_config = json::parse(next_native.training_config_json);
+  Check(next_native.id != interrupted.id && continued_config.at("gpu_lease_id") != original_config.at("gpu_lease_id") &&
+            continued_config.at("executor_inputs").at("checkpoint").at("sha256") == state_output.at("sha256") &&
+            continued_config.at("executor_inputs").at("dataset").at("sha256") == prepared_output.at("sha256") &&
+            continued_config.at("executor_parameters") == original_config.at("executor_parameters") &&
+            native_ledger.Read(original_config.at("experiment_budget_id")).at("used_gpu_ms") == 1000 &&
+            store.LoadHostAssignment(original_assignment.id)->status == naim::HostAssignmentStatus::Failed,
+        "native recovery lost its original state, input versions, failed receipt or GPU cost");
+  Check(call(Request("POST", route, {{"action", "new_attempt"}, {"recovery_input", selection}})).status_code == 409,
+        "an active native recovery could allocate a duplicate attempt");
+  const auto continued_assignment = store.LoadHostAssignments("buildhost", std::nullopt,
+      "training:" + next_native.id).back();
+  store.UpdateHostAssignmentStatus(continued_assignment.id, naim::HostAssignmentStatus::Claimed);
+  native_ledger.Activate(continued_config.at("gpu_lease_id"), continued_assignment.id, "buildhost");
+  native_ledger.Settle(continued_config.at("gpu_lease_id"), continued_assignment.id, 2000, "continued-fixture-final");
+  auto later_state = state_output;
+  later_state["sha256"] = std::string(64, 'd');
+  later_state["step"] = 10;
+  later_state["path"] = next_native.output_root + "/native/checkpoint-10";
+  later_state["manifest_path"] = next_native.output_root + "/manifests/checkpoint.json";
+  later_state["storage_publication"]["payload_relative_path"] =
+      "training/artifacts/v2/" + std::string(64, 'd') + "/payload";
+  auto saved_model = later_state;
+  saved_model["sha256"] = std::string(64, 'f');
+  saved_model["kind"] = "model";
+  saved_model["format"] = "fixture-model-v2";
+  saved_model["path"] = next_native.output_root + "/model";
+  saved_model["manifest_path"] = next_native.output_root + "/manifests/model.json";
+  saved_model["manifest_relative_path"] = "manifests/model.json";
+  saved_model["dependencies"] = json::array();
+  saved_model.erase("step"); saved_model.erase("recovery_context"); saved_model.erase("recovery_mode");
+  saved_model["storage_publication"]["payload_relative_path"] =
+      "training/artifacts/v2/" + std::string(64, 'f') + "/payload";
+  auto stopped_report = failed_report;
+  stopped_report["job_id"] = next_native.id;
+  stopped_report["assignment_id"] = continued_assignment.id;
+  stopped_report["status"] = "stopped";
+  stopped_report["compute_status"] = "stopped";
+  stopped_report["stop_reason"] = "operator_stop";
+  stopped_report.erase("error_message");
+  stopped_report["outputs"] = {{"model", saved_model}, {"checkpoint", later_state}};
+  store.UpdateHostAssignmentProgress(continued_assignment.id, json{{"report", stopped_report}}.dump());
+  store.UpdateHostAssignmentStatus(continued_assignment.id, naim::HostAssignmentStatus::Applied);
+  auto stopped_job = *store.LoadModelTrainingJob(next_native.id);
+  stopped_job.status = "stopped";
+  store.UpsertModelTrainingJob(stopped_job);
+  service.PumpWorkflows(path, directory.string());
+  Check(call(Request("POST", route, {{"action", "new_attempt"},
+      {"recovery_input", {{"mode", "weights_only"}, {"version", saved_model.at("sha256")}}},
+      {"settings", {{"parameters", {{"seed", 7}}}}}})).status_code == 200,
+      "saved model weights could not start new optimization");
+  service.PumpWorkflows(path, directory.string());
+  native_state = json::parse(store.LoadModelTrainingRun(native_id)->payload_json);
+  native_stage = stage_for(native_state);
+  const auto fresh_job = *store.LoadModelTrainingJob(native_stage.at("job_ids").back());
+  const auto fresh_config = json::parse(fresh_job.training_config_json);
+  Check(native_stage.at("job_ids").size() == 3 && fresh_job.id != next_native.id &&
+            fresh_config.at("executor_inputs").at("model").at("sha256") == saved_model.at("sha256") &&
+            !fresh_config.at("executor_inputs").contains("checkpoint") &&
+            fresh_config.at("executor_parameters").at("seed") == 7 &&
+            native_ledger.Read(original_config.at("experiment_budget_id")).at("used_gpu_ms") == 3000,
+        "weights-only recovery reused optimizer state or lost earlier GPU use");
+
+
   naim::ModelTrainingJobRecord job;
   job.id = "published-reader";
   job.status = "completed";
