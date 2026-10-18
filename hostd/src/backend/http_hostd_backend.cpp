@@ -202,6 +202,13 @@ HttpHostdBackend::ValidateFileUploadTicket(const std::string &target_node_name,
       nlohmann::json{{"ticket_id", ticket_id}}, "file-upload-tickets/validate");
 }
 
+nlohmann::json HttpHostdBackend::ExchangeTrainingUpload(
+    const std::string& node, const nlohmann::json& input) {
+  EnsureSession(node, "receiving a Training source upload");
+  return SendEncryptedControllerJsonRequest(
+      "/api/v1/hostd/training-uploads/exchange", input, "training-uploads/exchange");
+}
+
 void HttpHostdBackend::UpsertHostObservation(
     const naim::HostObservation &observation) {
   EnsureSession(observation.node_name, "uploading observation");
@@ -210,6 +217,9 @@ void HttpHostdBackend::UpsertHostObservation(
                                      {"reader_checkpoint_comparison", 1},
                                      {"training_credentials", 1},
                                      {"training_storage_browser", 1}};
+#if !defined(_WIN32)
+  payload["runtime_capabilities"]["training_upload"] = 1;
+#endif
   SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/observations", payload, "observations/upsert");
 }

@@ -18,6 +18,7 @@
 #include "state_apply/hostd_training_credentials.h"
 #include "state_apply/hostd_training_paths.h"
 #include "state_apply/hostd_training_storage.h"
+#include "state_apply/hostd_training_upload.h"
 
 namespace naim::hostd {
 
@@ -381,6 +382,20 @@ void HostdAssignmentService::ApplyClaimedAssignment(
           assignment->id,
           std::nullopt,
           "info");
+      return;
+    }
+    if (assignment->assignment_type == "training-storage-upload") {
+      const auto payload = nlohmann::json::parse(assignment->desired_state_json);
+      const auto received = ReceiveTrainingUpload(
+          storage_root, payload.at("upload_id"), assignment->id,
+          [&](const nlohmann::json& input) { return backend->ExchangeTrainingUpload(node_name, input); },
+          [&](const nlohmann::json& progress) {
+            backend->UpdateHostAssignmentProgress(assignment->id, {{"report", progress}});
+          });
+      backend->UpdateHostAssignmentProgress(assignment->id, {{"report", received}});
+      backend->TransitionClaimedHostAssignment(
+          assignment->id, naim::HostAssignmentStatus::Applied,
+          "Training upload " + received.at("state").get<std::string>());
       return;
     }
     if (assignment->assignment_type == "training-storage-list") {

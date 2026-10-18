@@ -140,10 +140,11 @@ void TrainingUploads::Queue(Json& upload) {
   store_.EnqueueHostAssignments({assignment}, "receive Training source upload");
   const auto saved = store_.LoadHostAssignments(host->node_name, std::nullopt, assignment.plane_name);
   upload["assignment_id"] = saved.back().id;
-  upload["status"] = "uploading";
+  const bool finishing = upload.contains("expected_sha256") && upload.at("committed_offset") == upload.at("size_bytes");
+  upload["status"] = finishing ? "checking" : "uploading";
   upload["expires_at"] = Now() + ttl_seconds;
   upload.erase("error");
-  upload.erase("expected_sha256");
+  if (!finishing) upload.erase("expected_sha256");
 }
 Json TrainingUploads::List(long long owner, bool admin) const {
   auto values = Json::array();
@@ -288,7 +289,7 @@ Json TrainingUploads::Exchange(const std::string& node, const Json& input) {
                    {"relative_path", upload.at("relative_path")}, {"file_size_bytes", upload.at("size_bytes")},
                    {"committed_offset", upload.at("committed_offset")},
                    {"committed_prefix_sha256", upload.at("prefix_sha256")}};
-  if (upload.contains("chunk")) {
+  if (upload.contains("chunk") && !input.value("metadata_only", false)) {
     const auto path = ChunkPath(upload.at("id"));
     if (fs::is_symlink(path) || !fs::is_regular_file(path) ||
         fs::file_size(path) != upload.at("chunk").at("size_bytes").get<std::uint64_t>() ||

@@ -902,6 +902,7 @@ add_executable(
   hostd/src/observation/hostd_observation_service.cpp
   hostd/src/state_apply/hostd_assignment_lock.cpp
   hostd/src/state_apply/hostd_assignment_service.cpp
+  hostd/src/state_apply/hostd_training_upload.cpp
   hostd/src/cli/hostd_cli.cpp
   hostd/src/cli/hostd_command_line.cpp
   hostd/src/config/node_config_loader.cpp

@@ -283,6 +283,7 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/app/hostd_training_runtime_command_support.cpp
     hostd/src/app/hostd_training_runtime_command_support_tests.cpp
     hostd/src/app/hostd_training_storage_tests.cpp
+    hostd/src/state_apply/hostd_training_upload.cpp
     hostd/src/app/hostd_post_deploy_support.cpp
     hostd/src/app/hostd_repo_root_support.cpp
     hostd/src/app/hostd_post_deploy_support_tests.cpp

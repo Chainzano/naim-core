@@ -1,4 +1,5 @@
 #include "training/training_uploads.h"
+#include "state_apply/hostd_training_upload.h"
 #include "naim/security/crypto_utils.h"
 
 #include <chrono>
@@ -87,7 +88,8 @@ int training_upload_tests() {
     check(exchange(ack).at("state") == "paused", "a paused upload continued sending chunks");
     upload = call([&](auto& uploads) { return uploads.Command(42, false, id, "resume", Json::object()); });
     check(exchange(ack).at("state") == "superseded", "an earlier worker attempt retained its upload grant");
-    check(store.TransitionClaimedHostAssignment(assignment, naim::HostAssignmentStatus::Applied, "paused"), "the earlier upload assignment did not end");
+    check(store.LoadHostAssignment(assignment)->status == naim::HostAssignmentStatus::Superseded,
+          "a resumed upload did not supersede its earlier worker assignment");
     assignment = upload.at("assignment_id");
     const auto resumed = store.ClaimNextHostAssignment("store01");
     check(resumed && resumed->id == assignment, "the resumed upload could not be claimed");
@@ -122,6 +124,80 @@ int training_upload_tests() {
     store.UpsertControllerSetting("training.uploads.v1", registry.dump());
     check(call([&](auto& uploads) { return uploads.Read(42, false, next_id); }).at("status") == "expired",
           "an expired upload retained its transfer grant");
+    store.TransitionClaimedHostAssignment(next_claim->id, naim::HostAssignmentStatus::Applied, "expired");
+    const auto storage = root / "storage";
+    fs::create_directories(storage);
+    const std::string content = std::string(5000, 'x') + "\nUTF-8 storage check: голос\n";
+    const auto content_sha = naim::ComputeSha256Hex(content);
+    Json source_meta = metadata;
+    source_meta["size_bytes"] = std::uint64_t(content.size());
+    auto source = call([&](auto& uploads) { return uploads.Create(42, source_meta); });
+    const std::string source_id = source.at("id");
+    int source_assignment = source.at("assignment_id");
+    check(store.ClaimNextHostAssignment("store01")->id == source_assignment, "the source receiver was not claimed");
+    bool pause_once = true, lose_final_ack = true;
+    std::vector<Json> reports;
+    const auto transport = [&](const Json& input) -> Json {
+      if (input.value("state", std::string{}) == "completed" && lose_final_ack) {
+        lose_final_ack = false;
+        throw std::runtime_error("fixture lost final acknowledgement");
+      }
+      naim::controller::TrainingUploads uploads(store, db);
+      auto response = uploads.Exchange("store01", input);
+      auto current = uploads.Read(42, false, source_id);
+      const auto confirmed = current.at("committed_offset").get<std::uint64_t>();
+      if (pause_once && confirmed > 0 && current.at("status") == "uploading") {
+        pause_once = false;
+        uploads.Command(42, false, source_id, "pause", Json::object());
+        return uploads.Exchange("store01", input);
+      }
+      if (current.at("status") == "uploading") {
+        if (confirmed < content.size()) {
+          const auto bytes = content.substr(confirmed, 1024);
+          uploads.Command(42, false, source_id, "chunk", chunk(bytes, confirmed,
+              naim::ComputeSha256Hex(content.substr(0, confirmed + bytes.size()))));
+        } else uploads.Command(42, false, source_id, "finish", {{"sha256", content_sha}});
+        response = uploads.Exchange("store01", input);
+      }
+      return response;
+    };
+    const auto receive = [&] {
+      return naim::hostd::ReceiveTrainingUpload(storage.string(), source_id, source_assignment,
+          transport, [&](const Json& report) { reports.push_back(report); });
+    };
+    check(receive().at("state") == "paused", "a requested pause did not stop the storage receiver");
+    const auto directory = storage / "training/uploads" / source_id;
+    check(fs::file_size(directory / ".upload.part") == 1024, "pause discarded or advanced confirmed storage bytes");
+    store.TransitionClaimedHostAssignment(source_assignment, naim::HostAssignmentStatus::Applied, "paused");
+    source = call([&](auto& uploads) { return uploads.Command(42, false, source_id, "resume", Json::object()); });
+    source_assignment = source.at("assignment_id");
+    check(store.ClaimNextHostAssignment("store01")->id == source_assignment, "the resumed receiver was not claimed");
+    rejects([&] { receive(); }, "the lost final acknowledgement was not exercised");
+    const auto target = directory / "data.jsonl";
+    check(fs::is_regular_file(target) && naim::ComputeFileSha256Hex(target.string()) == content_sha,
+          "the receiver did not retain the exact checked file before its final acknowledgement");
+    store.TransitionClaimedHostAssignment(source_assignment, naim::HostAssignmentStatus::Failed, "lost final acknowledgement");
+    source = call([&](auto& uploads) { return uploads.Command(42, false, source_id, "resume", Json::object()); });
+    check(source.at("status") == "checking", "recovery discarded the expected hash after final file publication");
+    source_assignment = source.at("assignment_id");
+    check(store.ClaimNextHostAssignment("store01")->id == source_assignment, "the final acknowledgement recovery was not claimed");
+    check(receive().at("state") == "completed", "a saved exact file could not recover its final acknowledgement");
+    check(!fs::exists(directory / ".upload.part"), "completion retained an unnecessary upload working file");
+    check(call([&](auto& uploads) { return uploads.Read(42, false, source_id); }).at("sha256") == content_sha,
+          "the complete browser-to-storage transfer lost its canonical checksum");
+    check(!reports.empty() && Json(reports).dump().find(content) == std::string::npos,
+          "storage progress included uploaded file contents");
+    const auto outside = root / "outside";
+    fs::create_directories(outside);
+    const auto untrusted_storage = root / "untrusted-storage";
+    fs::create_directories(untrusted_storage);
+    fs::create_directory_symlink(outside, untrusted_storage / "training");
+    rejects([&] {
+      naim::hostd::ReceiveTrainingUpload(untrusted_storage.string(), std::string(32, 'a'), 1,
+          [](const Json&) -> Json { throw std::runtime_error("directory validation must happen first"); },
+          [](const Json&) {});
+    }, "the storage upload receiver accepted a symlink outside its registered root");
+    check(fs::is_empty(outside), "an upload wrote outside its registered storage directory");
   } catch (...) {
     fs::remove_all(root);
     throw;

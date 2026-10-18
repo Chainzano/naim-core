@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <stdexcept>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -58,6 +59,10 @@ class HostdBackend {
   virtual nlohmann::json ValidateFileUploadTicket(
       const std::string& target_node_name,
       const std::string& ticket_id) = 0;
+  virtual nlohmann::json ExchangeTrainingUpload(
+      const std::string&, const nlohmann::json&) {
+    throw std::runtime_error("Browser uploads require an outgoing controller session.");
+  }
   virtual void UpsertHostObservation(const naim::HostObservation& observation) = 0;
   virtual void UpsertHostTelemetry(const naim::HostTelemetryFrame& frame) = 0;
   virtual void AppendEvent(const naim::EventRecord& event) = 0;
