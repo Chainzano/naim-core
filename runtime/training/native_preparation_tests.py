@@ -31,6 +31,36 @@ class NativePreparationTests(unittest.TestCase):
             for split in restored["splits"]:
                 self.assertEqual(json.loads((Path(restored["path"]) / (split + ".jsonl")).read_text()), {"text": split + " document"})
 
+    def test_source_sample_limits_preserve_order_partitions_and_provenance(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); source = root / "source"; source.mkdir()
+            output = root / "operation"; output.mkdir()
+            splits = ["train", "validation", "test"]
+            for split in splits:
+                (source / (split + ".jsonl")).write_text("".join(
+                    json.dumps({"text": split + " record " + str(index)}) + "\n" for index in range(8)))
+            data = artifact("dataset", source, format="naim-text-dataset-v1", splits={key: 8 for key in splits})
+            operation = next(value for value in build("example.invalid/runtime@sha256:" + "a" * 64)["operations"] if value["id"] == "prepare")
+            params = {key: value["default"] for key, value in operation["parameters"]["properties"].items() if "default" in value}
+            limits = {"train": 3, "validation": 2, "test": 1}
+            params["row_limits"] = limits
+            environment = {"NAIM_EXECUTOR_OUTPUT": str(output), "NAIM_TRAINING_JOB_ID": "sample", "NAIM_EXECUTOR_ASSIGNMENT": "1"}
+            with patch.dict(os.environ, environment), patch("executors.core.result") as saved:
+                prepare({"parameters": params, "inputs": {"dataset": data}}, output)
+            restored = saved.call_args.args[0]["dataset"]
+            self.assertEqual(restored["splits"], limits)
+            sample = restored["provenance"]["source_sampling"]
+            self.assertEqual(sample["limits"], limits)
+            self.assertEqual(sample["source_counts"], {key: 8 for key in splits})
+            self.assertEqual(sample["selected_counts"], limits)
+            for split, count in limits.items():
+                rows = [json.loads(line) for line in (Path(restored["path"]) / (split + ".jsonl")).read_text().splitlines()]
+                self.assertEqual(rows, [{"text": split + " record " + str(index)} for index in range(count)])
+            for invalid in [{"unknown": 1}, {"train": 0}, {"train": True}, []]:
+                with self.subTest(limits=invalid), patch.dict(os.environ, environment):
+                    with self.assertRaisesRegex(ValueError, "positive sample limits"):
+                        prepare({"parameters": {**params, "row_limits": invalid}, "inputs": {"dataset": data}}, output)
+
     def check_mixed_records(self, explicit):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); source = root / "source"; source.mkdir()

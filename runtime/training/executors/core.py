@@ -165,10 +165,22 @@ def prepare(value, root):
     names = params.get("split_mapping") or {"train": "train", "validation": "validation", "test": "test"}
     selected = {key: rows[name] for key, name in names.items() if name in rows}
     if "train" not in selected: raise ValueError("select an existing training split")
+    limits = params.get("row_limits", {})
+    if not isinstance(limits, dict) or any(
+            key not in selected or isinstance(limit, bool) or not isinstance(limit, int) or limit < 1
+            for key, limit in limits.items()):
+        raise ValueError("Use positive sample limits for existing mapped source splits.")
+    source_counts = {key: len(dataset) for key, dataset in selected.items()}
+    selected = {key: dataset.select(range(min(len(dataset), limits[key]))) if key in limits else dataset
+                for key, dataset in selected.items()}
     metadata = write_prepared(selected, params, root / "prepared", source_root,
                               lambda split, count: emit("metrics", phase="preparing-dataset", split=split, prepared_rows=count))
     metadata["source_artifact_id"] = source["sha256"]
     metadata["source_splits"] = names
+    if limits:
+        metadata["source_sampling"] = {"policy": "first_records_per_source_split",
+            "limits": limits, "source_counts": source_counts,
+            "selected_counts": {key: len(dataset) for key, dataset in selected.items()}}
     atomic_json(root / "prepared/dataset.json", metadata)
     result({"dataset": artifact("dataset", root / "prepared", format="naim-records-v1", splits=metadata["splits"],
                                  columns=list(metadata["field_mapping"]), provenance=metadata),
