@@ -38,6 +38,31 @@ test("action settings select recorded sources on the execution node without ente
   await screenshot(page,testInfo,"recorded-source-action-settings");
 });
 
+test("operator edits record file patterns by source split", async ({page},testInfo) => {
+  const schema={type:"object",properties:{record_files:{type:"object",title:"Record files by source split",
+    description:"Select relative record file patterns. Media assets stay outside the record parser.",
+    additionalProperties:{type:"array",items:{type:"string",minLength:1},minItems:1},default:{train:["records/train-*.jsonl"]}}},additionalProperties:false};
+  const source={type:"runtime.files.prepare",label:"Prepare training dataset",description:"Prepare checked record splits.",inputs:[],outputs:[{key:"dataset",type:"dataset",label:"Prepared data"}],
+    fields:[{key:"parameters",label:"Preparation settings",type:"schema",default:{},schema,help:"Prepare a versioned dataset."}]};
+  const state=await fixture(page,"training_operator",[source]);
+  state.drafts.push({id:"record-patterns",revision:1,output_name:"Record file selection · interface fixture",gpu_budget_hours:0,
+    graph:{nodes:[{id:"prepare",type:source.type,position:{x:0,y:0},settings:{parameters:{record_files:{train:["records/train-*.jsonl"]}}}}],edges:[]}});
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByLabel("Open a saved draft",{exact:true}).selectOption("record-patterns");
+  const pattern=page.locator('input[id$="record_files_train_0"]');
+  await expect(pattern).toHaveValue("records/train-*.jsonl");
+  await pattern.fill("records/learning-*.jsonl");
+  await page.getByRole("button",{name:"Save draft",exact:true}).click();
+  await expect.poll(()=>state.drafts[0].graph.nodes[0].settings.parameters.record_files.train).toEqual(["records/learning-*.jsonl"]);
+  await page.getByRole("button",{name:"Explain Record files by source split",exact:true}).click();
+  await expect(page.getByRole("dialog",{name:"Record files by source split explanation"})).toContainText("Media assets");
+  await page.keyboard.press("Escape");
+  await pattern.scrollIntoViewIfNeeded();
+  await screenshot(page,testInfo,"dataset-record-file-patterns",{fullPage:false});
+  expect(state.errors).toEqual([]);
+});
+
 test("operator builds a custom workflow without a model-specific template or GPU allowance", async ({ page }, testInfo) => {
   const source = { type:"runtime.example.source", label:"Get recorded data", description:"Import checked input files.",
     inputs:[], outputs:[{key:"data",type:"dataset",label:"Checked data"}], output:"dataset", fields:[] };

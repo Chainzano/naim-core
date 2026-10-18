@@ -131,10 +131,29 @@ def prepare(value, root):
         # only the declared record splits, never those auxiliary files.
         rows = load_dataset("json", data_files={split: str(source_root / safe_relative(split + ".jsonl"))
                             for split, count in source["splits"].items() if count}, **kwargs)
-    elif data_format == "auto":
-        rows = load_dataset(str(source_root), name=configuration, **kwargs)
     else:
-        rows = load_dataset(data_format, data_dir=str(source_root), **kwargs)
+        from datasets.data_files import DataFilesDict, get_data_patterns
+        extensions = {"json": [".json", ".jsonl", ".ndjson"],
+                      "csv": [".csv", ".tsv"], "parquet": [".parquet"]}
+        patterns = params.get("record_files") or None
+        if patterns:
+            if not isinstance(patterns, dict) or any(
+                    not isinstance(paths, list) or not paths or
+                    any(not isinstance(path, str) or not path for path in paths)
+                    for paths in patterns.values()):
+                raise ValueError("Select a non-empty list of record file patterns for each source split.")
+            patterns = {split: [str(safe_relative(path)) for path in paths]
+                        for split, paths in patterns.items()}
+        elif data_format in extensions:
+            patterns = get_data_patterns(str(source_root))
+        if patterns:
+            kwargs["data_files"] = DataFilesDict.from_patterns(
+                patterns, base_path=str(source_root),
+                allowed_extensions=extensions.get(data_format))
+        if data_format == "auto":
+            rows = load_dataset(str(source_root), name=configuration, **kwargs)
+        else:
+            rows = load_dataset(data_format, data_dir=str(source_root), **kwargs)
     # Raw media stays encoded until the selected model executor prepares it.
     for split, dataset in rows.items():
         for name, feature in dataset.features.items():
