@@ -24,6 +24,7 @@ test("operator builds a custom workflow without a model-specific template or GPU
   await screenshot(page,testInfo,"custom-workflow-methods-loading");
   releasePlans();
   await page.getByRole("button",{name:"Create empty workflow",exact:true}).click();
+  await expect(page.getByLabel("Run name",{exact:true})).toBeVisible();
   expect(state.drafts[0].gpu_budget_hours).toBe(0);
   expect(state.drafts[0].graph).toEqual({nodes:[],edges:[]});
   await expect(page.getByRole("button",{name:"Start workflow",exact:true})).toBeDisabled();
