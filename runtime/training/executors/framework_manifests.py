@@ -41,6 +41,7 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
         "time_series": [("mae", "Forecast error · MAE", "minimize"), ("rmse", "Forecast error · RMSE", "minimize")],
         "reinforcement_learning": [("mean_reward", "Mean episode reward", "maximize")],
         "image_generation": [("denoising_loss", "Held-out denoising loss", "minimize")],
+        "video_generation": [("denoising_loss", "Held-out weighted latent loss", "minimize")],
     }[family]
     check["metrics"] = [{"key": key, "label": label, "direction": direction, "unit": ""} for key, label, direction in measured]
     for op in [train, check]:
@@ -151,13 +152,31 @@ def diffusion(image):
         [port("dataset", "dataset", "Image folder", "Checked local training images and captions.", formats=["diffusers-imagefolder-v1"])],
         {"resolution": params["resolution"]}, category="prepare", entrypoint=["python3", "-m", "executors.diffusion"])
     value["operations"].append(prepare)
-    from executors.framework_plans import build, saved_dataset
-    generated = build(value)
-    graph = generated["graph"]
-    for edge in graph["edges"]:
-        if edge["target"] == "train" and edge["targetHandle"] == "dataset": edge.update(source="image-inputs", sourceHandle="dataset")
-    graph["nodes"].append({"id": "image-inputs", "type": "runtime.self.imagefolder", "position": {"x": 0, "y": 0}, "settings": {
-        "node_name": {"$input": "node"}, "max_minutes": 120, "parameters": {"$input": "training", "pick": ["resolution"]}}})
-    graph["edges"].append({"source": "data-ready", "sourceHandle": "output", "target": "image-inputs", "targetHandle": "dataset"})
-    value["plans"] = [generated, saved_dataset(generated)]
+    from executors.framework_plans import prepared_training_inputs
+    value["plans"] = prepared_training_inputs(value, "imagefolder", "image-inputs", ["resolution"])
+    return value
+
+
+def video(image):
+    params = {**common(),
+        "precision": field("Compute precision", "Use the model's supported precision. CogVideoX-2b uses FP16; other compatible checkpoints can use BF16.", enum=["fp16", "bf16"], default="fp16"),
+        "frames": field("Frames per clip", "Sample this many frames across each full clip. Use 4k + 1, such as 9, 17 or 49. Every clip must contain enough frames.", "integer", minimum=5, maximum=257, default=17),
+        "height": field("Frame height", "Crop each frame to this height before GPU allocation. Use a multiple of sixteen.", "integer", minimum=64, maximum=2048, multipleOf=16, default=256),
+        "width": field("Frame width", "Crop each frame to this width before GPU allocation. Use a multiple of sixteen.", "integer", minimum=64, maximum=2048, multipleOf=16, default=256),
+        "fps": field("Prepared clip frame rate", "Playback rate of the normalized training clips and saved preview. Input frames are sampled across the full source clip.", "integer", minimum=1, maximum=120, default=8),
+        "lora_rank": field("LoRA rank", "Number of low-rank adapter channels. The final model contains merged full weights.", "integer", minimum=1, maximum=1024, default=8),
+        "gradient_accumulation_steps": field("Gradient accumulation", "Batches combined for each optimizer update.", "integer", minimum=1, default=1)}
+    params["batch_size"]["default"] = 1
+    value = pack(image, "naim-video", "CogVideoX video LoRA", "video_generation", "executors.video", params,
+        ["video", "caption"], "diffusers-cogvideox-v1", 12288,
+        evaluation={"preview_steps": field("Preview denoising steps", "Inference steps for one saved preview. Quality checks cover every held-out clip with the stated latent loss, not human video quality.", "integer", minimum=1, maximum=1000, default=20)})
+    value["operations"][0]["resources"].update(min_disk_mb=65536, min_host_memory_mb=8192)
+    value["operations"][0]["inputs"][1] = port("dataset", "dataset", "Prepared videos", "Normalized training clips and captions. The public trainer's host-memory estimate is checked before model loading.", formats=["cogvideox-videos-v1"], splits=["train"])
+    value["operations"][1]["outputs"].append(port("preview", "media", "Generated video", "A video from the complete saved pipeline.", formats=["mp4"]))
+    value["operations"].append(operation("video_inputs", "Prepare video clips", "Decode all training clips, sample frames, crop on the CPU and estimate the public trainer's host-memory needs.",
+        [port("dataset", "dataset", "Prepared records", "Mapped video paths and captions.", formats=["naim-records-v1"], columns=["video", "caption"], splits=["train"])],
+        [port("dataset", "dataset", "Normalized clips", "Checked videos and their exact preparation settings.", formats=["cogvideox-videos-v1"])],
+        {key: params[key] for key in ["frames", "height", "width", "fps"]}, category="prepare", entrypoint=["python3", "-m", "executors.video"]))
+    from executors.framework_plans import prepared_training_inputs
+    value["plans"] = prepared_training_inputs(value, "video_inputs", "video-inputs", ["frames", "height", "width", "fps"])
     return value
