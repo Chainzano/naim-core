@@ -96,11 +96,14 @@ bool HttpHostdBackend::UpdateHostAssignmentProgress(
   return result.value("updated", false);
 }
 
-bool HttpHostdBackend::MayContinueTrainingPublication(int assignment_id) {
+bool HttpHostdBackend::MayContinueTrainingPublication(
+    int assignment_id, bool saving_completed_work) {
   EnsureSession(configured_node_name_, "checking training publication control");
   const auto result = SendEncryptedControllerJsonRequest(
-      "/api/v1/hostd/assignments/" + std::to_string(assignment_id) + "/progress",
-      nlohmann::json{{"control_poll", true}},
+      "/api/v1/hostd/assignments/" + std::to_string(assignment_id) +
+          "/progress",
+      nlohmann::json{{"control_poll", true},
+                     {"saving_completed_work", saving_completed_work}},
       "assignments/" + std::to_string(assignment_id) + "/progress");
   return result.value("continue", false);
 }

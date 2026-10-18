@@ -26,7 +26,7 @@ class HostdBackend {
   virtual bool UpdateHostAssignmentProgress(
       int assignment_id,
       const nlohmann::json& progress) = 0;
-  virtual bool MayContinueTrainingPublication(int) {
+  virtual bool MayContinueTrainingPublication(int, bool = false) {
     throw std::runtime_error("Training publication requires a control check.");
   }
   virtual nlohmann::json RequestModelArtifactChunk(

@@ -23,17 +23,17 @@ void PublishTrainingArtifactFiles(const nlohmann::json &job,
 
 // The worker creates canonical files in its own storage namespace. No payload
 // copy is allowed: an unsupported hard link must fail the publication.
-void PublishTrainingFileLocally(const nlohmann::json &job,
-                                const std::filesystem::path &source,
-                                const std::string &relative_target,
-                                const std::string &sha256,
-                                std::uintmax_t size);
+void PublishTrainingFileLocally(
+    const nlohmann::json &job, const std::filesystem::path &source,
+    const std::string &relative_target, const std::string &sha256,
+    std::uintmax_t size,
+    const std::function<void(std::uintmax_t)> &progress = {});
 
 // Acquire pinned manifests first; keep file lists out of controller messages.
 void MaterializeTrainingArtifactFiles(nlohmann::json &job,
                                       const std::string &node_name,
                                       const TrainingFileAcquirer &acquire);
-void PrepareNativeTrainingArtifactView(nlohmann::json &job,
-                                       const std::function<bool()> &may_continue);
+void PrepareNativeTrainingArtifactView(
+    nlohmann::json &job, const std::function<bool()> &may_continue);
 
 } // namespace naim::hostd

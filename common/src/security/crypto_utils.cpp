@@ -255,7 +255,7 @@ std::string ComputeFileSha256Hex(
   }
   crypto_hash_sha256_state context;
   crypto_hash_sha256_init(&context);
-  std::array<char, 1024 * 1024> buffer{};
+  std::vector<char> buffer(1024 * 1024);
   std::uintmax_t bytes = 0;
   if (progress) progress(bytes);
   while (input.good()) {

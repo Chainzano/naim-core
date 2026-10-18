@@ -2,8 +2,8 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -11,6 +11,7 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <vector>
 
 #include <sodium.h>
 
@@ -141,7 +142,7 @@ void HostdBootstrapTransferSupport::CopyFileWithProgress(
         throw std::runtime_error(
             "failed to open bootstrap model target file: " + temp_target.string());
       }
-      std::array<char, 1024 * 1024> buffer{};
+      std::vector<char> buffer(1024 * 1024);
       while (input.good()) {
         input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
         const auto count = input.gcount();
@@ -197,7 +198,7 @@ void HostdBootstrapTransferSupport::CopyFileWithProgress(
   if (!output.is_open()) {
     throw std::runtime_error("failed to open bootstrap model target: " + temp_path);
   }
-  std::array<char, 1024 * 1024> buffer{};
+  std::vector<char> buffer(1024 * 1024);
   std::uintmax_t copied = 0;
   while (input.good()) {
     input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
@@ -370,7 +371,7 @@ std::string HostdBootstrapTransferSupport::ComputeFileSha256Hex(const std::strin
   }
   crypto_hash_sha256_state context;
   crypto_hash_sha256_init(&context);
-  std::array<char, 1024 * 1024> buffer{};
+  std::vector<char> buffer(1024 * 1024);
   while (input.good()) {
     input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
     const auto count = input.gcount();

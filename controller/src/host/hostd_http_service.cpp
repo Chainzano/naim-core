@@ -1,4 +1,5 @@
 #include "host/hostd_http_service.h"
+#include "naim/runtime/training_publication_control.h"
 
 #include "telemetry/telemetry_live_store.h"
 
@@ -1875,8 +1876,9 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
           const auto payload = json::parse(assignment->desired_state_json);
           const auto job = context.store().LoadModelTrainingJob(payload.at("job_id"));
           may_continue = job && job->node_name == host.node_name &&
-              job->status != "stopping" && job->status != "stopped" &&
-              job->status != "failed" && job->status != "cancelled";
+                         naim::MaySaveTrainingResults(
+                             *assignment, *job,
+                             body.value("saving_completed_work", false));
           if (may_continue)
             may_continue = context.store().RenewHostAssignmentLease(assignment_id);
         }

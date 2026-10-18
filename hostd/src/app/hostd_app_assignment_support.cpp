@@ -768,6 +768,18 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
     const bool files = publication.value("format", std::string{}) == "files-v2";
     if (files) {
       try {
+        auto retained_compute = report;
+        retained_compute["status"] = "publishing";
+        retained_compute["storage_publication"] = {{"type", "files-v2"},
+                                                   {"node_name", target},
+                                                   {"status", "publishing"}};
+        if (!backend->UpdateHostAssignmentProgress(
+                assignment_id, nlohmann::json{{"phase", "publishing"},
+                                              {"event_kind", "event"},
+                                              {"job_id", job_id},
+                                              {"report", retained_compute}}))
+          throw std::runtime_error(
+              "The assignment no longer accepts result publication.");
         auto next_control = std::chrono::steady_clock::time_point::min();
         const auto may_continue = [&] {
           if (publication_stopped)
@@ -776,7 +788,7 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
           if (now < next_control)
             return true;
           publication_stopped =
-              !backend->MayContinueTrainingPublication(assignment_id);
+              !backend->MayContinueTrainingPublication(assignment_id, true);
           next_control = now + std::chrono::seconds(1);
           return !publication_stopped;
         };
@@ -786,6 +798,32 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
           existing.insert("training/artifacts/v2/" +
                           version.get<std::string>() + "/payload/");
         std::size_t reused_files = 0;
+        std::size_t files_done = 0;
+        std::uintmax_t bytes_done = 0;
+        auto next_progress = std::chrono::steady_clock::time_point::min();
+        const auto publication_progress = [&](std::uintmax_t current_file,
+                                              bool force = false) {
+          if (!may_continue())
+            throw std::runtime_error(
+                "Storage publication was stopped. Local results are retained.");
+          const auto now = std::chrono::steady_clock::now();
+          if (!force && now < next_progress)
+            return;
+          next_progress = now + std::chrono::seconds(1);
+          if (!backend->UpdateHostAssignmentProgress(
+                  assignment_id,
+                  nlohmann::json{{"phase", "publishing"},
+                                 {"title", "Saving checked results"},
+                                 {"event_kind", "metrics"},
+                                 {"job_id", job_id},
+                                 {"files_done", files_done},
+                                 {"bytes_done", bytes_done + current_file},
+                                 {"reused_payload_files", reused_files}})) {
+            publication_stopped = true;
+            throw std::runtime_error(
+                "The assignment no longer accepts publication progress.");
+          }
+        };
         const auto publish = [&](const std::filesystem::path &source,
                                  const std::string &destination,
                                  const std::string &sha, std::uintmax_t size) {
@@ -796,10 +834,15 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
           if (payload_marker != std::string::npos &&
               existing.contains(destination.substr(0, payload_marker + 9))) {
             ++reused_files;
+            ++files_done;
+            bytes_done += size;
+            publication_progress(0);
             return;
           }
           if (target == node_name) {
-            PublishTrainingFileLocally(job, source, destination, sha, size);
+            PublishTrainingFileLocally(
+                job, source, destination, sha, size,
+                [&](std::uintmax_t done) { publication_progress(done); });
           } else {
             StorageUploadOptions options;
             options.expected_sha256 = sha;
@@ -812,6 +855,9 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
                   failure.empty() ? "The storage file upload did not complete."
                                   : failure);
           }
+          ++files_done;
+          bytes_done += size;
+          publication_progress(0);
         };
         PublishTrainingArtifactFiles(job, target, report, publish);
         report["storage_publication"]["reused_payload_files"] = reused_files;
@@ -837,6 +883,7 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
                 std::filesystem::file_size(snapshot));
         report["storage_publication"]["report_relative_path"] = report_relative;
         report["storage_publication"]["report_sha256"] = report_sha;
+        publication_progress(0, true);
         local_publication = target == node_name;
       } catch (const std::exception &failure) {
         success = false;

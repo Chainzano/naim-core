@@ -15,15 +15,16 @@ nlohmann::json ReceiveTrainingUpload(
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <regex>
-#include <stdexcept>
-#include <thread>
 #include <sodium.h>
-#include <fcntl.h>
+#include <stdexcept>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace naim::hostd {
 namespace {
@@ -126,7 +127,7 @@ Json ReceiveTrainingUpload(
     throw std::runtime_error("Cannot restore the confirmed upload offset.");
   crypto_hash_sha256_state hash;
   crypto_hash_sha256_init(&hash);
-  std::array<unsigned char, 1024 * 1024> buffer{};
+  std::vector<unsigned char> buffer(1024 * 1024);
   std::uint64_t checked = 0;
   auto next_progress = std::chrono::steady_clock::now();
   while (checked < offset) {

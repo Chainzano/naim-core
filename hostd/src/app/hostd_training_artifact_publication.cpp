@@ -43,10 +43,10 @@ bool Within(const std::filesystem::path &path,
 }
 } // namespace
 
-void PublishTrainingFileLocally(const Json &job,
-                                const std::filesystem::path &source,
-                                const std::string &relative,
-                                const std::string &sha, std::uintmax_t size) {
+void PublishTrainingFileLocally(
+    const Json &job, const std::filesystem::path &source,
+    const std::string &relative, const std::string &sha, std::uintmax_t size,
+    const std::function<void(std::uintmax_t)> &progress) {
   Digest(sha);
   const auto &context = job.at("_training_path_context");
   const TrainingPaths paths(context);
@@ -75,7 +75,7 @@ void PublishTrainingFileLocally(const Json &job,
   if (std::filesystem::is_symlink(target) ||
       !std::filesystem::is_regular_file(target) ||
       std::filesystem::file_size(target) != size ||
-      naim::ComputeFileSha256Hex(target.string()) != sha)
+      naim::ComputeFileSha256Hex(target.string(), progress) != sha)
     throw std::runtime_error(
         "The canonical file differs from its checked bytes.");
 }
