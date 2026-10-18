@@ -58,20 +58,30 @@ def main():
             if any(len(group) < 2 * horizon for group in groups):
                 raise ValueError("each forecast training and development series needs at least two prediction horizons")
             return [{"target": group} for group in groups]
+        from chronos_checkpoint import ChronosCheckpoint, components
+        recovery = ChronosCheckpoint(value)
+        dataset_class, trainer_class = components(value, recovery)
         model.fit(inputs=inputs("train"), validation_inputs=inputs("validation"),
                   prediction_length=horizon, finetune_mode=params["method"],
                   context_length=params["context_length"], learning_rate=params["learning_rate"],
                   num_steps=params["max_steps"], batch_size=params["batch_size"],
                   output_dir=root / "checkpoints", finetuned_ckpt_name="fitted",
-                  callbacks=[trainer_callback(FrameworkProgress(value))], logging_steps=1, report_to=[],
+                  callbacks=[trainer_callback(FrameworkProgress(value)), recovery.callback()], logging_steps=1, report_to=[],
                   save_strategy="steps", save_steps=params["checkpoint_steps"],
-                  eval_steps=params["checkpoint_steps"], save_total_limit=2, use_cpu=False)
+                  eval_steps=params["checkpoint_steps"], save_total_limit=2, use_cpu=False,
+                  save_only_model=False, load_best_model_at_end=False, metric_for_best_model=None,
+                  ignore_data_skip=True, seed=params["seed"],
+                  resume_from_checkpoint=recovery.resume_path,
+                  trainer_class=trainer_class, dataset_class=dataset_class)
+        checkpoint = recovery.output(recovery.trainer)
         # The public loader merges a LoRA checkpoint into its base before
         # export. The saved package does not depend on a worker cache path.
         completed = Chronos2Pipeline.from_pretrained(root / "checkpoints/fitted", device_map="cuda:0", local_files_only=True)
         target = root / "model"; completed.save_pretrained(target)
         atomic_json(target / "training.json", {"parameters": params, "dataset_id": package["sha256"]})
-        result({"model": model_output(value, target, "time_series", "chronos2-v1", quantization="none")})
+        outputs = {"model": model_output(value, target, "time_series", "chronos2-v1", quantization="none")}
+        if checkpoint: outputs["checkpoint"] = checkpoint
+        result(outputs)
     else:
         split = params["split"]
         history = data["train"] if split == "validation" else pd.concat([data["train"], data["validation"]])

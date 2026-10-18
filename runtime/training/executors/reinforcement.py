@@ -45,6 +45,14 @@ def main():
                         seed=params["seed"], verbose=0)
             if model.device.type != "cuda":
                 raise ValueError("PPO policy did not use CUDA")
+            if not resuming and "model" in value["inputs"]:
+                from io import BytesIO
+                import torch
+                from zipfile import ZipFile
+                source = checked_input(value, "model")
+                with ZipFile(Path(source["path"]) / "policy.zip") as package:
+                    weights = torch.load(BytesIO(package.read("policy.pth")), map_location="cuda:0", weights_only=True)
+                model.policy.load_state_dict(weights, strict=True)
             model._checkpoint_writer = recovery
             remaining = params["max_steps"] - model.num_timesteps
             if remaining < 0: raise ValueError("the PPO checkpoint exceeds the original transition limit")

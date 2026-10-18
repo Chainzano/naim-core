@@ -90,7 +90,7 @@ class PPOCheckpoint:
         environment = cloudpickle.loads((root / "environment.pkl").read_bytes())
         if not supports_environment(environment):
             environment.close()
-            raise ValueError("this environment has no verified complete-state recovery")
+            raise ValueError("This environment cannot resume full training state. Start new optimization from the saved policy weights.")
         try:
             model = algorithm.load(root / "policy.zip", env=environment, device="cuda:0", force_reset=False)
             model.rollout_buffer = cloudpickle.loads((root / "rollout.pkl").read_bytes())

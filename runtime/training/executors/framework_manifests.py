@@ -24,15 +24,25 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
                       category="train", gpu=True, entrypoint=["python3", "-m", module])
     if family in {"text", "embeddings", "vision", "tts", "multimodal"}:
         from training_checkpoint import FORMAT
-        train["inputs"].append(port("checkpoint", "checkpoint", "Resume complete training state",
+        train["inputs"].append(port("checkpoint", "checkpoint", "Resume training",
             "Restore weights, optimizer, scheduler, random state and data position. Keep the original input versions and training settings. To start fresh optimization, connect an exported model to Model instead.",
             formats=[FORMAT], required=False))
         train["outputs"].append(port("checkpoint", "checkpoint", "Complete training checkpoint",
             "The last complete native training state. This is separate from the exported model weights.", formats=[FORMAT], required=False))
+    if family == "time_series":
+        from chronos_checkpoint import FORMAT
+        train["inputs"].append(port("checkpoint", "checkpoint", "Resume forecast training",
+            "Continue with the next training window and the saved optimizer. Keep the same model, data, runtime and settings.",
+            formats=[FORMAT], required=False))
+        train["outputs"].append(port("checkpoint", "checkpoint", "Complete forecast checkpoint",
+            "Native Trainer state with the checked stateful data loader position.", formats=[FORMAT], required=False))
     if family == "reinforcement_learning":
         from ppo_checkpoint import FORMAT
-        train["inputs"].append(port("checkpoint", "checkpoint", "Resume complete PPO state",
-            "Restore a completed rollout, optimizer, schedule, random state and environment. Complete recovery is currently verified only for local Gymnasium CartPole environments; other environments export policy weights.",
+        train["inputs"].append(port("model", "model", "Policy weights to start from",
+            "Start new optimization from saved policy weights. The optimizer, step count and simulation are reset. Use the training checkpoint to continue the original run.",
+            formats=[model_format], required=False))
+        train["inputs"].append(port("checkpoint", "checkpoint", "Resume policy training",
+            "Continue after the last complete policy update. Keep the simulation, collected transitions and random state. Complete recovery currently supports local CartPole environments. Other environments can start new optimization from policy weights.",
             formats=[FORMAT], required=False))
         train["outputs"].append(port("checkpoint", "checkpoint", "Complete PPO checkpoint",
             "The last complete optimizer update and environment state. A partial rollout does not replace it.",
