@@ -244,7 +244,8 @@ Json PortContract(Json ports) {
 void CompatibleExecutorUpdate(const Json &configuration, const Json &manifest) {
   const auto &original = configuration.at("executor_manifest");
   if (original.at("id") != manifest.at("id") ||
-      original.at("families") != manifest.at("families"))
+      original.value("families", Json::array()) !=
+          manifest.value("families", Json::array()))
     throw std::invalid_argument(
         "Select an update for this executor and model family.");
   const auto before = Operation(configuration);
