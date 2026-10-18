@@ -836,7 +836,9 @@ test("operators generate an editable plan with registered storage resources", as
   const operation = { type:"runtime.example.train", label:"Train a model", description:"Use the selected data.", inputs:[], outputs:[{ key:"model", type:"model", label:"Model" }], fields:[{ key:"parameters", type:"schema", label:"Settings", default:{}, schema:{ type:"object", properties:{} }, help:"Training settings." }] };
   await fixture(page, "training_operator", [operation]);
   await page.route("**/api/v1/hostd/hosts**", route => route.fulfill({ contentType:"application/json", body:JSON.stringify({ items:[{node_name:"buildhost",session_state:"connected"},{node_name:"store01",session_state:"connected"},{node_name:"no-telemetry",session_state:"connected",capacity_summary:{gpu_count:2}}] }) }));
-  const schema = { type:"object", additionalProperties:false, required:["dataset","node"], "x-naim-order":["dataset","node","search_space"], properties:{
+  const schema = { type:"object", additionalProperties:false, required:["dataset","node"], "x-naim-order":["dataset","node","row_limits","search_space"], properties:{
+    row_limits:{type:"object",title:"Source split sample limits",description:"Keep independent source partitions when taking a sample.","x-naim-order":["train","validation","test"],properties:{
+      test:{type:"integer",title:"Test row limit"},train:{type:"integer",title:"Training row limit"},validation:{type:"integer",title:"Development row limit"}}},
     node:{type:"string",title:"Compute node",description:"Use a node that reports CUDA GPUs.",format:"naim:cuda-node"},
     search_space:{ type:"object", title:"Search ranges", description:"The bounded parameter suggestions.", default:{ learning_rate:{ low:0.000001, high:0.00005, log:true } }, additionalProperties:{ type:"object", title:"Range", properties:{
       low:{ type:"number", title:"Minimum", description:"The smallest allowed value." }, high:{ type:"number", title:"Maximum", description:"The largest allowed value." },
@@ -868,6 +870,13 @@ test("operators generate an editable plan with registered storage resources", as
   await expect(compute).not.toContainText("store01");
   await expect(compute).not.toContainText("no-telemetry");
   await compute.selectOption({label:"buildhost"});
+  const limits = page.locator('fieldset[id$="_row_limits"]');
+  await expect(limits.locator("label")).toHaveText(["Training row limit", "Development row limit", "Test row limit"]);
+  await expect(limits.getByText("Keep independent source partitions when taking a sample.",{exact:true})).not.toBeVisible();
+  await limits.getByRole("button",{name:"Explain Source split sample limits",exact:true}).click();
+  await expect(page.getByRole("dialog").getByText("Keep independent source partitions when taking a sample.",{exact:true})).toBeVisible();
+  await page.getByRole("dialog").getByRole("button",{name:"Close explanation",exact:true}).click();
+  await page.getByRole("spinbutton",{name:"Training row limit",exact:true}).fill("16");
   const minimum = page.getByRole("spinbutton", { name:"Minimum", exact:true });
   await expect(minimum).toHaveValue("0.000001");
   await expect(page.getByRole("checkbox", { name:"Logarithmic", exact:true })).toBeChecked();

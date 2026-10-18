@@ -43,27 +43,60 @@ def saved_dataset(plan, dataset_format="naim-records-v1"):
     return plan
 
 
+def input_references(value):
+    if isinstance(value, dict):
+        if isinstance(value.get("$input"), str):
+            yield value["$input"]
+        for child in value.values():
+            yield from input_references(child)
+    elif isinstance(value, list):
+        for child in value:
+            yield from input_references(child)
+
+
 def saved_model(plan):
-    """Use a checked model version instead of downloading another base model."""
+    """Select every model role from checked versions, with no repeated fetch."""
     plan = copy.deepcopy(plan)
     plan["id"] += "_saved_model"
     plan["label"] += " · saved model"
-    plan["description"] = "Select a saved model version by name, prepare its checked files on the compute node, train, complete final checks and save the result."
+    plan["description"] = "Select each required model by name, prepare its checked files on the compute node, train, complete final checks and save the result."
     fields = plan["parameters"]["properties"]
-    removed = {"model_source", "model_revision", "model_include_patterns", "model_credential_profile"}
-    for name in removed: fields.pop(name, None)
-    fields["model_artifact"] = field("Saved model", "Select a compatible checked model version. NAIM transfers its exact weights before computation.",
-        **{"x-naim-resource": {"collection": "artifacts", "match": {"kind": "model"}}})
-    plan["parameters"]["required"] = [name for name in plan["parameters"]["required"] if name not in removed] + ["model_artifact"]
     graph = plan["graph"]
-    graph["nodes"] = [node for node in graph["nodes"] if node["id"] != "model-source"]
-    graph["nodes"].append({"id": "saved-model", "label": "Saved model", "type": "artifact", "position": {"x": 0, "y": 0}, "settings": {"artifact_id": {"$input": "model_artifact"}}})
-    graph["edges"] = [edge for edge in graph["edges"] if edge["source"] != "model-source" and edge["target"] != "model-source"]
-    graph["edges"].append({"source": "saved-model", "sourceHandle": "output", "target": "model-ready", "targetHandle": "artifact"})
-    if not any(node.get("settings", {}).get("node_name") == {"$input": "storage"} for node in graph["nodes"]):
-        fields.pop("storage", None)
-        plan["parameters"]["required"] = [name for name in plan["parameters"]["required"] if name != "storage"]
-    plan["parameters"]["x-naim-order"] = ["model_artifact", *[name for name in plan["parameters"].get("x-naim-order", []) if name in fields or name == "*"]]
+    sources = [node for node in graph["nodes"] if node["type"] == "runtime.naim-files.fetch_model"]
+    sources.sort(key=lambda node: node["id"] != "model-source")
+    replaced, removed, selections = {}, set(), []
+    for source in sources:
+        role = source["id"].removesuffix("-source")
+        parameter = role.replace("-", "_") + "_artifact"
+        node_id = "saved-" + role
+        if parameter in fields or any(node["id"] == node_id for node in graph["nodes"]):
+            raise ValueError("The saved model role conflicts with an existing graph input.")
+        source_parameter = source["settings"]["parameters"].get("source", {})
+        source_field = fields.get(source_parameter.get("$input"), {}) if isinstance(source_parameter, dict) else {}
+        title = "Saved model" if role == "model" else "Saved model · " + source_field.get("title", role).removesuffix(" repository")
+        description = "Select a compatible checked model version for this role. NAIM transfers its exact weights before computation."
+        if source_field.get("description"):
+            description += " " + source_field["description"]
+        fields[parameter] = field(title, description,
+            **{"x-naim-resource": {"collection": "artifacts", "match": {"kind": "model"}}})
+        selections.append(parameter)
+        removed.update(input_references(source["settings"]))
+        replaced[source["id"]] = node_id
+        graph["nodes"].append({"id": node_id, "label": title, "type": "artifact",
+            "position": source["position"], "settings": {"artifact_id": {"$input": parameter}}})
+    graph["nodes"] = [node for node in graph["nodes"] if node["id"] not in replaced]
+    for edge in graph["edges"]:
+        if edge["source"] in replaced:
+            edge["source"] = replaced[edge["source"]]
+        if edge["target"] in replaced:
+            raise ValueError("A model source with incoming dependencies needs an explicit saved-model graph.")
+    remaining = set(input_references(graph))
+    removed.difference_update(remaining)
+    for name in removed:
+        fields.pop(name, None)
+    plan["parameters"]["required"] = [name for name in plan["parameters"]["required"] if name not in removed] + selections
+    order = [name for name in plan["parameters"].get("x-naim-order", []) if name in fields or name == "*"]
+    plan["parameters"]["x-naim-order"] = [*selections, *order]
     return plan
 
 

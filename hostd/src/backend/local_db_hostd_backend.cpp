@@ -10,9 +10,9 @@ LocalDbHostdBackend::LocalDbHostdBackend(std::string db_path) : store_(std::move
 }
 
 std::optional<naim::HostAssignment> LocalDbHostdBackend::ClaimNextHostAssignment(
-    const std::string& node_name) {
+    const std::string& node_name, bool control_only) {
   const std::lock_guard lock(mutex_);
-  return store_.ClaimNextHostAssignment(node_name);
+  return store_.ClaimNextHostAssignment(node_name, control_only);
 }
 
 bool LocalDbHostdBackend::TransitionClaimedHostAssignment(

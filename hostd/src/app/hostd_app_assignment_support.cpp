@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -829,8 +830,25 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
     const nlohmann::json& job, const std::string& node_name, HostdBackend* backend,
     int assignment_id, nlohmann::json report, int exit_code,
     const std::string& container_name) const {
-  static std::mutex publication_mutex;
-  const std::lock_guard publication_lock(publication_mutex);
+  // Serialize one workspace, not all publications on this worker. Retained
+  // file transfers use the bounded launcher pool while the supervisor can
+  // finish unrelated model results.
+  static std::mutex locks_mutex;
+  static std::map<std::string, std::weak_ptr<std::mutex>> locks;
+  std::shared_ptr<std::mutex> workspace_mutex;
+  {
+    const std::lock_guard guard(locks_mutex);
+    std::erase_if(locks, [](const auto &entry) {
+      return entry.second.expired();
+    });
+    auto &saved = locks[job.at("output_root").get<std::string>()];
+    workspace_mutex = saved.lock();
+    if (!workspace_mutex) {
+      workspace_mutex = std::make_shared<std::mutex>();
+      saved = workspace_mutex;
+    }
+  }
+  const std::lock_guard publication_lock(*workspace_mutex);
   if (!backend->MayContinueTrainingPublication(assignment_id, true))
     return;
   const std::filesystem::path output(job.at("output_root").get<std::string>());

@@ -467,6 +467,30 @@ void FailedAssignmentRetryUsesItsOwnPlaneGeneration() {
   std::cout << "ok: failed-assignment-retry-plane-generation\n";
 }
 
+void ControlOnlyClaimsKeepTrainingWorkPending() {
+  const auto path = TempDbPath("naim-control-only-claim");
+  naim::ControllerStore store(path.string());
+  store.Initialize();
+  store.EnqueueHostAssignments({
+      MakeAssignment("compute", "training:files", "model-training-run"),
+      MakeAssignment("compute", "training-control:stop", "model-training-control"),
+      MakeAssignment("compute", "runtime-http-proxy:skills:request")});
+  const auto first = store.ClaimNextHostAssignment("compute", true);
+  Expect(first && first->assignment_type != "model-training-run",
+         "a control-only claim consumed a Training launcher slot");
+  const auto second = store.ClaimNextHostAssignment("compute", true);
+  Expect(second && second->assignment_type != "model-training-run",
+         "the second control-only claim consumed ordinary work");
+  Expect(!store.ClaimNextHostAssignment("compute", true),
+         "control-only polling claimed work while every launcher was busy");
+  const auto work = store.ClaimNextHostAssignment("compute");
+  Expect(work && work->assignment_type == "model-training-run" &&
+             work->attempt_count == 1,
+         "deferred work was lost or its attempt was consumed");
+  std::filesystem::remove(path);
+  std::cout << "ok: control-only-assignment-claims\n";
+}
+
 void InteractionProxySecretIsPrivateStableAndRotatable() {
   const auto db_path = TempDbPath("naim-interaction-proxy-secret-test");
   naim::ControllerStore store(db_path.string());
@@ -567,6 +591,7 @@ int assignment_repository_tests() {
   CompletedProxyAssignmentsCanReleasePayloads();
   TerminalProxyAssignmentsAreRetainedWithinBounds();
   FailedAssignmentRetryUsesItsOwnPlaneGeneration();
+  ControlOnlyClaimsKeepTrainingWorkPending();
   InteractionProxySecretIsPrivateStableAndRotatable();
   return 0;
 }

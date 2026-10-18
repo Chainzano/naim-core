@@ -76,13 +76,13 @@ def build(image):
         "row_limits": field("Source split sample limits", "Optional maximum rows for each mapped source split, for example train: 16, validation: 4, test: 4. Take the first rows in source order. Empty keeps all rows. Small samples are useful for resource checks; they do not prove quality on the complete source.", "object", properties={
             "train": field("Training row limit", "Keep at most this many training rows in source order. Leave empty to keep all training rows.", "integer", minimum=1),
             "validation": field("Development row limit", "Keep at most this many development rows. A sample does not measure complete-source quality.", "integer", minimum=1),
-            "test": field("Test row limit", "Keep at most this many held-out rows. A sample is a separate test version and does not replace a complete-source check.", "integer", minimum=1)}, additionalProperties=False, default={}),
+            "test": field("Test row limit", "Keep at most this many held-out rows. A sample is a separate test version and does not replace a complete-source check.", "integer", minimum=1)}, additionalProperties=False, default={}, **{"x-naim-order": ["train", "validation", "test"]}),
         "field_mapping": field("Column mapping", "Map each output field name to an existing input column. Empty keeps all columns.", "object", additionalProperties={"type": "string"}, default={}),
         "split_mode": field("Dataset splits", "Keep official source splits, or create new splits from training-only source data.", enum=["preserve", "create"], default="preserve"),
         "split_mapping": field("Source split names", "Select the source names used for training, validation and the final held-out test.", "object", properties={
             "train": field("Training split", "Source partition used for weight updates.", default="train"),
             "validation": field("Development split", "Source partition used for model selection.", default="validation"),
-            "test": field("Test split", "Independent partition reserved for final tests.", default="test")}, default={"train": "train", "validation": "validation", "test": "test"}, additionalProperties=False),
+            "test": field("Test split", "Independent partition reserved for final tests.", default="test")}, default={"train": "train", "validation": "validation", "test": "test"}, additionalProperties=False, **{"x-naim-order": ["train", "validation", "test"]}),
         "validation_fraction": field("Development fraction", "Fraction reserved for selection when creating new splits.", "number", minimum=0, maximum=.9, default=.1),
         "test_fraction": field("Test fraction", "Fraction reserved for final testing when creating new splits.", "number", minimum=0, maximum=.9, default=.1),
         "group_column": field("Group column", "Keep related rows, such as one speaker or subject, in the same new split.", default=""),

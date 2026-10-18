@@ -1766,7 +1766,8 @@ HttpResponse HostdHttpService::HandleNextAssignment(
     std::optional<naim::HostAssignment> assignment;
     const auto started_at = std::chrono::steady_clock::now();
     do {
-      assignment = context.store().ClaimNextHostAssignment(*node_name);
+      assignment = context.store().ClaimNextHostAssignment(
+          *node_name, decrypted.value("control_only", false));
       if (assignment.has_value()) {
         claimed_assignment = assignment;
         break;

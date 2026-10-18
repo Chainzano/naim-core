@@ -110,8 +110,7 @@ public:
   explicit RelayHostdBackend(std::map<std::string, std::string> artifacts)
     : artifacts_(std::move(artifacts)) {}
 
-  std::optional<naim::HostAssignment> ClaimNextHostAssignment(
-    const std::string&) override {
+  std::optional<naim::HostAssignment> ClaimNextHostAssignment(const std::string&, bool) override {
     return std::nullopt;
   }
 
