@@ -2023,6 +2023,14 @@ HttpResponse TrainingService::UpdateJobStatus(
     config["resume_from_checkpoint"] = true;
     job->training_config_json = config.dump();
     job->error_message.clear();
+    job->status = status;
+    job->phase = phase;
+    job->updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
+    try {
+      TrainingArtifacts(store).CommitJob(*job);
+    } catch (const std::invalid_argument &error) {
+      return BuildJson(409, {{"message", error.what()}});
+    }
     QueueTrainingRun(store, *job,
                      std::filesystem::path(job->progress_store_path)
                          .parent_path()

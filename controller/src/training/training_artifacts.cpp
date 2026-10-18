@@ -452,6 +452,14 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
           throw std::invalid_argument(
               "The artifact version has conflicting immutable metadata.");
         for (const auto &location : item->second.replicas) {
+          bool retired = false;
+          Statement released(db_.get(), "SELECT plan_json FROM training_workspace_releases");
+          while (released.StepRow()) {
+            const auto plan = Json::parse(ToColumnText(released.raw(), 0));
+            retired |= plan.at("node_name") == location.at("node_name") &&
+                PathReferences(location.at("path"), plan.at("output_root").get<std::string>());
+          }
+          if (retired) continue;
           const auto replica = location.dump();
           const auto replica_id =
               naim::ComputeSha256Hex(item->first + "\n" + replica);

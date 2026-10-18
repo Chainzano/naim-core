@@ -214,6 +214,9 @@ int training_workspace_lifecycle_tests() {
                                      naim::HostAssignmentStatus::Applied);
     artifacts.ConfirmWorkspaceRelease(job.id, receipt, release_id);
     artifacts.ConfirmWorkspaceRelease(job.id, receipt, release_id);
+    artifacts.RegisterJob(job.id, job.output_name);
+    rejects([&] { artifacts.Resolve(sha, "compute", true); },
+            "a history refresh made the released workspace available again");
     const auto copies = artifacts.List().at(0).at("replicas");
     check(
         copies.size() == 2 && std::count_if(copies.begin(), copies.end(),
