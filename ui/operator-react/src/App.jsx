@@ -127,30 +127,6 @@ const CHAT_LANGUAGE_OPTIONS = [
   { value: "pt", label: "Português" },
   { value: "zh", label: "中文" },
 ];
-const TRAINING_FALLBACK_PRESETS = [
-  {
-    id: "lora_small_dataset",
-    label: "LoRA small dataset",
-    description: "Conservative default for small SFT datasets.",
-    method: "sft_lora",
-    runner_profile: "hf-trl-sft",
-    dataset_format: "json",
-    training_config: {
-      dry_run: false,
-      dataset_text_field: "text",
-      max_seq_length: 2048,
-      per_device_train_batch_size: 1,
-      gradient_accumulation_steps: 8,
-      num_train_epochs: 1,
-      learning_rate: 0.0002,
-      logging_steps: 1,
-      save_steps: 100,
-      save_total_limit: 2,
-      device_map: "auto",
-    },
-  },
-];
-
 class HttpError extends Error {
   constructor(status, message, payload) {
     super(message);
@@ -2290,7 +2266,6 @@ function App() {
   const [visibleModelCount, setVisibleModelCount] = useState(MODEL_LIBRARY_PAGE_SIZE);
   const [modelJobPage, setModelJobPage] = useState(0);
   const [trainingJobs, setTrainingJobs] = useState([]);
-  const [trainingPresets, setTrainingPresets] = useState(TRAINING_FALLBACK_PRESETS);
   const [modelDownloadForm, setModelDownloadForm] = useState({
     modelId: "",
     targetRoot: "",
@@ -2628,24 +2603,6 @@ function App() {
         return;
       }
       throw error;
-    }
-  }
-
-  async function refreshTrainingPresets() {
-    try {
-      const payload = await fetchJson(trainingPath("presets"));
-      const presets = Array.isArray(payload.presets) && payload.presets.length > 0
-        ? payload.presets
-        : TRAINING_FALLBACK_PRESETS;
-      startTransition(() => {
-        setTrainingPresets(presets);
-      });
-    } catch (error) {
-      if (error?.status === 401) {
-        handleUnauthorized();
-        return;
-      }
-      setTrainingPresets(TRAINING_FALLBACK_PRESETS);
     }
   }
 
@@ -4112,7 +4069,6 @@ function App() {
           refreshAll(initialPlane),
           refreshModelLibrary().catch(() => {}),
           refreshHuggingFaceAuth(),
-          refreshTrainingPresets().catch(() => {}),
           refreshTrainingJobs().catch(() => {}),
           refreshSkillsFactory().catch(() => {}),
           refreshAccessData(),
@@ -7441,7 +7397,7 @@ function App() {
     );
 
     const renderTrainingTab = () => (
-      <TrainingWorkspace canManage={["admin", "training_operator"].includes(authState.user?.role)} canRegister={authState.user?.role === "admin"} jobs={trainingJobs} presets={trainingPresets} nodes={planeNodeOptions} models={modelLibrary.items}
+      <TrainingWorkspace canManage={["admin", "training_operator"].includes(authState.user?.role)} canRegister={authState.user?.role === "admin"} jobs={trainingJobs} nodes={planeNodeOptions} models={modelLibrary.items}
         observations={hostObservationItemsFromPayload(globalHostObservations || hostObservations)}
         fetchJson={fetchJson} path={trainingPath} refreshJobs={refreshTrainingJobs} />
     );
@@ -7461,7 +7417,6 @@ function App() {
                 disabled={modelLibraryBusy !== ""}
                 onClick={() => Promise.all([
                   refreshModelLibrary(),
-                  refreshTrainingPresets(),
                   refreshTrainingJobs(),
                 ])}
               >

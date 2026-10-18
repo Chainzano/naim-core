@@ -101,6 +101,9 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
                                         HostdBackend *backend) const override;
   void RenewModelTrainingJobLeases(const std::string& node_name, HostdBackend* backend) const override;
   nlohmann::json ControlModelTrainingJob(const nlohmann::json &payload) const override;
+  nlohmann::json ReleaseModelTrainingWorkspace(
+      const nlohmann::json &payload, const std::string &node_name,
+      HostdBackend *backend, int assignment_id) const override;
   void RunModelTrainingJob(
       const nlohmann::json& payload,
       const std::string& node_name,

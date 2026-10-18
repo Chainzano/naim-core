@@ -229,7 +229,6 @@ void HostdAssignmentService::ApplyNextAssignment(
   auto progress_backend = create_backend();
   std::atomic<int> active_assignment{0};
   std::array<std::atomic<int>, TrainingLaunchLimit()> training_assignments{};
-  std::array<std::future<void>, TrainingLaunchLimit()> training_tasks;
   std::jthread lease_renewal([&](std::stop_token stop) {
     std::condition_variable_any wake;
     std::mutex mutex;
@@ -260,6 +259,9 @@ void HostdAssignmentService::ApplyNextAssignment(
       }
     }
   });
+  // Futures join before the lease thread is destroyed during stack unwinding.
+  // Active publication must retain its claim even if a control request fails.
+  std::array<std::future<void>, TrainingLaunchLimit()> training_tasks;
   RunBestEffort("training GPU receipt delivery", [&] {
     RetryTrainingGpuReceipts(state_root, node_name, [&](const auto &receipt) {
       return backend->ExchangeTrainingBudget(node_name, receipt);
@@ -315,7 +317,8 @@ void HostdAssignmentService::ApplyNextAssignment(
       break;
     }
 
-    if (assignment->assignment_type == "model-training-run") {
+    if (assignment->assignment_type == "model-training-run" ||
+        assignment->assignment_type == "model-training-workspace-release") {
       if (slot == TrainingLaunchLimit())
         throw std::runtime_error(
             "The controller returned Training work for a control-only claim.");
@@ -511,6 +514,23 @@ void HostdAssignmentService::ApplyClaimedAssignment(
       TrainingPaths(inspection.at("_training_path_context"))
           .ValidateOutput(inspection.at("output_root").get<std::string>());
       support_.RunModelTrainingJob(inspection, node_name, backend.get(), assignment->id);
+      return;
+    }
+    if (assignment->assignment_type == "model-training-workspace-release") {
+      auto payload = nlohmann::json::parse(assignment->desired_state_json);
+      payload["_training_path_context"] = {
+          {"storage_root", storage_root},
+          {"state_root", state_root},
+          {"private_key_path", host_private_key_path.value_or("")}};
+      const auto receipt = support_.ReleaseModelTrainingWorkspace(
+          payload, node_name, backend.get(), assignment->id);
+      if (!backend->UpdateHostAssignmentProgress(
+              assignment->id, {{"workspace_release", receipt}}) ||
+          !backend->TransitionClaimedHostAssignment(
+              assignment->id, naim::HostAssignmentStatus::Applied,
+              "Completed workspace released; records retained on storage"))
+        throw std::runtime_error(
+            "The workspace release receipt was not accepted.");
       return;
     }
     if (assignment->assignment_type == "model-training-control") {

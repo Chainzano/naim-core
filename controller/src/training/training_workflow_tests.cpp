@@ -1167,6 +1167,79 @@ int training_workflow_tests() {
             .at("ok")
             .get<bool>(),
         "valid evaluation graph rejected");
+  auto release_graph = evaluation_graph;
+  release_graph["nodes"].push_back(
+      {{"id", "release"},
+       {"type", "release_workspaces"},
+       {"settings",
+        {{"enabled", true},
+         {"options", {{"source_run", ""}, {"max_minutes", 5}}}}}});
+  release_graph["edges"].push_back({{"source", "evaluation"},
+                                    {"target", "release"},
+                                    {"sourceHandle", "report"},
+                                    {"targetHandle", "after"}});
+  Check(naim::controller::ValidateTrainingWorkflow(release_graph)
+            .at("ok")
+            .get<bool>(),
+        "a terminal workspace release rejected fully ordered actions");
+  auto early_release = release_graph;
+  early_release["edges"].erase(early_release["edges"].end() - 1);
+  Check(!naim::controller::ValidateTrainingWorkflow(early_release)
+             .at("ok")
+             .get<bool>(),
+        "workspace release could run before its action consumers");
+  auto nonterminal_release = release_graph;
+  nonterminal_release["nodes"].push_back({{"id", "later"},
+                                          {"type", "release_workspaces"},
+                                          {"settings", {{"enabled", false}}}});
+  nonterminal_release["edges"].push_back({{"source", "release"},
+                                          {"target", "later"},
+                                          {"sourceHandle", "report"},
+                                          {"targetHandle", "after"}});
+  Check(!naim::controller::ValidateTrainingWorkflow(nonterminal_release)
+             .at("ok")
+             .get<bool>(),
+        "workspace release accepted downstream actions");
+  const json maintenance_graph = {
+      {"nodes",
+       json::array(
+           {{{"id", "release"},
+             {"type", "release_workspaces"},
+             {"settings",
+              {{"enabled", true},
+               {"options",
+                {{"source_run", "completed-source"}, {"max_minutes", 5}}}}}}})},
+      {"edges", json::array()}};
+  Check(naim::controller::ValidateTrainingWorkflow(maintenance_graph)
+            .at("ok")
+            .get<bool>(),
+        "a standalone maintenance graph required new model computation");
+  const auto release_draft =
+      json::parse(call(Request("POST", "drafts",
+                               {{"output_name", "Preflight workspace release"},
+                                {"graph", release_graph},
+                                {"gpu_budget_hours", 1}}))
+                      .body)
+          .at("draft");
+  const auto release_check =
+      json::parse(
+          call(Request("POST",
+                       "drafts/" + release_draft.at("id").get<std::string>() +
+                           "/validate",
+                       {{"revision", release_draft.at("revision")}}))
+              .body)
+          .at("validation");
+  Check(std::any_of(release_check.at("errors").begin(),
+                    release_check.at("errors").end(),
+                    [](const json &error) {
+                      return error.value("block_id", std::string{}) ==
+                                 "release" &&
+                             error.at("message").get<std::string>().find(
+                                 "checked workspace release") !=
+                                 std::string::npos;
+                    }),
+        "unsupported worker release was not reported before starting GPU "
+        "actions");
   evaluation_graph["nodes"].back()["settings"]["split"] = "../outside";
   Check(!naim::controller::ValidateTrainingWorkflow(evaluation_graph)
              .at("ok")

@@ -13,6 +13,22 @@ from executors.framework_plans import with_saved_model_plans
 
 
 class FrameworkPlanTests(unittest.TestCase):
+    def test_simulation_plan_has_no_unused_source_storage_selector(self):
+        manifest = reinforcement("example.invalid/runtime@sha256:" + "a" * 64)
+        for plan in manifest["plans"]:
+            self.assertNotIn("storage", plan["parameters"]["properties"])
+            self.assertNotIn("storage", plan["parameters"]["required"])
+
+    def test_audio_lora_has_no_frozen_cache_time_setting(self):
+        text = Path(__file__).resolve().parents[2].joinpath("controller/src/training/training_workflow_catalog.inc").read_text()
+        catalogue = json.loads(text[text.index("(") + 1:text.rindex(")CATALOG")])
+        manifest = speech("example.invalid/runtime@sha256:" + "a" * 64, catalogue)
+        for plan in manifest["plans"]:
+            frozen = plan["id"].startswith("frozen_reader")
+            self.assertEqual("feature_minutes" in plan["parameters"]["properties"], frozen)
+            self.assertEqual(any(node["id"] == "features" for node in plan["graph"]["nodes"]), frozen)
+
+
     def test_native_mixture_retains_source_roots_weights_and_multiple_caches(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp); data = root / "mixture"; data.mkdir()

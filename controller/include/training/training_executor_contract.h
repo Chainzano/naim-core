@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 
 namespace naim::controller {
+class TrainingArtifacts;
 
 nlohmann::json ValidateTrainingExecutor(const nlohmann::json &manifest);
 void ValidateTrainingRuntimeImage(const nlohmann::json &image);
@@ -30,7 +31,8 @@ void PrepareTrainingExecutorInputs(ControllerStore &store,
                                    const std::string &node,
                                    const std::string &root,
                                    nlohmann::json &inputs,
-                                   nlohmann::json &configuration, bool gpu);
+                                   nlohmann::json &configuration, bool gpu,
+                                   TrainingArtifacts *versions = nullptr);
 
 nlohmann::json TrainingExecutorOperation(const nlohmann::json &executors,
                                          const std::string &block_type);

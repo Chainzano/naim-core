@@ -63,6 +63,7 @@ int training_budget_tests();
 int training_controller_link_tests();
 int training_controller_http_tests();
 int training_artifacts_tests();
+int training_workspace_lifecycle_tests();
 int training_budget_service_tests();
 int hostd_training_storage_tests();
 int hostd_bootstrap_active_model_support_tests();
@@ -85,6 +86,7 @@ int hostd_runtime_http_proxy_tests();
 int hostd_training_runtime_command_support_tests();
 int hostd_training_gpu_lease_tests();
 int hostd_training_artifact_publication_tests();
+int hostd_training_workspace_release_tests();
 int hostd_self_update_support_tests();
 int http_hostd_backend_tests();
 int hostd_cli_request_resolution_support_tests();
@@ -196,6 +198,7 @@ int main(int argc, char** argv) {
         {"training_controller_link_tests", training_controller_link_tests},
         {"training_controller_http_tests", training_controller_http_tests},
         {"training_artifacts_tests", training_artifacts_tests},
+        {"training_workspace_lifecycle_tests", training_workspace_lifecycle_tests},
         {"training_budget_service_tests", training_budget_service_tests},
         {"hostd_training_storage_tests", hostd_training_storage_tests},
         {"assignment_repository_tests", assignment_repository_tests},
@@ -211,6 +214,7 @@ int main(int argc, char** argv) {
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"hostd_training_gpu_lease_tests", hostd_training_gpu_lease_tests},
         {"hostd_training_artifact_publication_tests", hostd_training_artifact_publication_tests},
+        {"hostd_training_workspace_release_tests", hostd_training_workspace_release_tests},
         {"hostd_training_runtime_command_support_tests",
          hostd_training_runtime_command_support_tests},
         {"hostd_bootstrap_model_support_factory_tests",
@@ -301,6 +305,7 @@ int main(int argc, char** argv) {
     training_controller_link_tests();
     training_controller_http_tests();
     training_artifacts_tests();
+    training_workspace_lifecycle_tests();
     training_budget_service_tests();
     hostd_training_storage_tests();
     hostd_bootstrap_active_model_support_tests();
@@ -323,6 +328,7 @@ int main(int argc, char** argv) {
     hostd_training_runtime_command_support_tests();
     hostd_training_gpu_lease_tests();
     hostd_training_artifact_publication_tests();
+    hostd_training_workspace_release_tests();
     hostd_self_update_support_tests();
     http_hostd_backend_tests();
     hostd_cli_request_resolution_support_tests();

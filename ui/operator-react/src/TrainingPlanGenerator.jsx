@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { TrainingBudgetSelector } from "./TrainingBudget.jsx";
 import { withResources } from "./trainingParameterResources.js";
-import ExecutorParameters, { parameterDefaults } from "./ExecutorParameters.jsx";
+import ExecutorParameters from "./ExecutorParameters.jsx";
+import { parameterDefaults } from "./trainingParameterState.js";
 
 
 export default function TrainingPlanGenerator({ fetchJson, path, nodes, resources, observations = [], Help, onCreated }) {
