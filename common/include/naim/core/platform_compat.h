@@ -235,4 +235,25 @@ inline bool GmTime(const std::time_t* time_value, std::tm* output) {
 }
 #endif
 
+// A signal can interrupt a blocking socket call without closing the connection.
+// Retry only EINTR. Timeouts, disconnects and partial writes keep their normal
+// results, and the caller retains its existing byte and timeout limits.
+inline ssize_t ReceiveSocket(const SocketHandle socket_handle, char *buffer,
+                             std::size_t size, int flags = 0) {
+  ssize_t result;
+  do {
+    result = recv(socket_handle, buffer, size, flags);
+  } while (result < 0 && LastSocketErrorWasInterrupted());
+  return result;
+}
+
+inline ssize_t SendSocket(const SocketHandle socket_handle, const char *buffer,
+                          std::size_t size, int flags = 0) {
+  ssize_t result;
+  do {
+    result = send(socket_handle, buffer, size, flags);
+  } while (result < 0 && LastSocketErrorWasInterrupted());
+  return result;
+}
+
 }  // namespace naim::platform

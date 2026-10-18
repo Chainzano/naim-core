@@ -1,4 +1,9 @@
 #include <chrono>
+#include <exception>
+#if !defined(_WIN32)
+#include <csignal>
+#include <pthread.h>
+#endif
 #include <cstdlib>
 #include <iostream>
 #include <optional>
@@ -125,10 +130,66 @@ void TestControllerResponseWaitIsBounded() {
       "controller response wait should not block the hostd loop");
 }
 
+#if !defined(_WIN32)
+void TestInterruptedControllerResponseKeepsConnection() {
+  struct sigaction previous{}, handler{};
+  handler.sa_handler = +[](int) {};
+  sigemptyset(&handler.sa_mask);
+  Expect(sigaction(SIGUSR1, &handler, &previous) == 0,
+         "signal test handler should install");
+  const auto listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  address.sin_port = 0;
+  Expect(bind(listener, reinterpret_cast<const sockaddr *>(&address), sizeof(address)) == 0,
+         "signal test listener should bind");
+  socklen_t length = sizeof(address);
+  Expect(getsockname(listener, reinterpret_cast<sockaddr *>(&address), &length) == 0 &&
+             listen(listener, 1) == 0, "signal test listener should listen");
+  const auto caller = pthread_self();
+  std::thread server([listener, caller] {
+    const auto client = accept(listener, nullptr, nullptr);
+    if (naim::platform::IsSocketValid(client)) {
+      char request[2048]{};
+      naim::platform::ReceiveSocket(client, request, sizeof(request));
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      pthread_kill(caller, SIGUSR1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      const std::string response = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"ok\":true}";
+      naim::platform::SendSocket(client, response.data(), response.size(),
+#if defined(MSG_NOSIGNAL)
+                                 MSG_NOSIGNAL
+#else
+                                 0
+#endif
+      );
+      naim::platform::CloseSocket(client);
+    }
+    naim::platform::CloseSocket(listener);
+  });
+  std::exception_ptr failure;
+  nlohmann::json result;
+  try {
+    result = naim::hostd::controller_transport_support::SendControllerJsonRequest(
+        "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port)),
+        "POST", "/claim-fixture", nlohmann::json{{"claim", true}});
+  } catch (...) { failure = std::current_exception(); }
+  server.join();
+  sigaction(SIGUSR1, &previous, nullptr);
+  if (failure) std::rethrow_exception(failure);
+  Expect(result.at("ok") == true,
+         "an interrupted response lost the original connection or response");
+}
+#endif
+
 }  // namespace
 
 int hostd_controller_transport_support_tests() {
   TestControllerResponseWaitIsBounded();
+#if !defined(_WIN32)
+  TestInterruptedControllerResponseKeepsConnection();
+#endif
   std::cout << "hostd controller transport support tests passed\n";
   return 0;
 }
