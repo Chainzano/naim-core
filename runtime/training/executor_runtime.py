@@ -251,6 +251,7 @@ def run(job, progress):
                               "started_monotonic": progress.started,
                               "parameters": parameters, "inputs": inputs,
                               "native_source": config.get("native_source"),
+                              "recovery_input": config.get("recovery_input"),
                               "output_root": str(root), "job_id": job["job_id"],
                               "resources": {"gpu_ids": config.get("gpu_ids", []), "image": manifest["image"]},
                               "assignment_id": job["assignment_id"]})

@@ -225,6 +225,8 @@ void CheckNativePackageResources(const std::filesystem::path &root,
     throw std::runtime_error("Native fixture did not dispatch training: " + native_state.at("stages").dump());
   auto interrupted = *store.LoadModelTrainingJob(native_stage.at("job_ids").back());
   const auto original_config = json::parse(interrupted.training_config_json);
+  Check(original_config.at("workflow_limit_reason") == "time_limit",
+        "a fully funded action time limit was treated as exhausted GPU budget");
   const auto original_assignment = store.LoadHostAssignments("buildhost", std::nullopt,
       "training:" + interrupted.id).back();
   store.UpdateHostAssignmentStatus(original_assignment.id, naim::HostAssignmentStatus::Claimed);
@@ -1343,6 +1345,8 @@ int training_workflow_tests() {
          naim::HostAssignmentStatus::Failed);
   service.PumpWorkflows(path, (root / "artifacts").string());
   const auto original_config = store.LoadModelTrainingJob(budget_job)->training_config_json;
+  Check(json::parse(original_config).at("workflow_limit_reason") == "gpu_budget",
+        "a budget-clipped action was treated as a normal action time limit");
   const auto original_payload = store.LoadModelTrainingRun(recovery_id)->payload_json;
   const auto recover_path = "runs/" + recovery_id + "/blocks/train/recover";
   for (const auto &invalid : json::array({
@@ -1399,6 +1403,7 @@ int training_workflow_tests() {
   Check(next_budget_job != budget_job && !next_budget_job.empty(), "recovery repeated the original attempt ID");
   const auto next_config = json::parse(store.LoadModelTrainingJob(next_budget_job)->training_config_json);
   Check(next_config.at("workflow_deadline_seconds") == 180 &&
+        next_config.at("workflow_limit_reason") == "time_limit" &&
         next_config.at("gpu_budget_hours") == .25 &&
         store.LoadModelTrainingJob(budget_job)->training_config_json == original_config,
         "new recovery settings changed old compute or failed to reach the new attempt");

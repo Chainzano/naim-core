@@ -59,7 +59,7 @@ def build(image, catalogue):
         category="evaluate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     for item in [train, cache, calibration, check]: item["resources"].update(min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=32768)
     check["metrics"] = [{"key": "wer", "label": "Word error rate · fraction", "direction": "minimize", "unit": ""}]
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "2", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "3", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration]}
     from executors.framework_plans import build as plan

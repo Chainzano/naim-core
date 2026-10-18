@@ -2509,6 +2509,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           const auto count = config.value("gpu_ids", Json::array()).size();
           double allowance =
               count * config.at("max_runtime_seconds").get<double>() / 3600;
+          const double requested_allowance = allowance;
           const auto reservation_key =
               raw.at("id").get<std::string>() + "/" + jid;
           const auto previous_reservation =
@@ -2538,6 +2539,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             config["workflow_deadline_seconds"] = deadline;
             config["max_runtime_seconds"] = std::max(1.0, deadline - 30);
             config["workflow_reserved_hours"] = allowance;
+            config["workflow_limit_reason"] =
+                allowance + 1e-12 < requested_allowance ? "gpu_budget" : "time_limit";
           }
           if (raw.value("execution_contract_version", 0) == 2 && count &&
               !config.value("dry_run", false)) {
