@@ -87,7 +87,7 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
     check["metrics"] = [{"key": key, "label": label, "direction": direction, "unit": ""} for key, label, direction in measured]
     for op in [train, check]:
         op["resources"].update(min_gpu_memory_mb=gpu_memory, min_host_memory_mb=4096, min_disk_mb=8192)
-    manifest = {"schema_version": 1, "id": name, "version": "2", "label": label,
+    manifest = {"schema_version": 1, "id": name, "version": "3", "label": label,
             "description": "Framework methods for " + label + ". Registration does not establish that a model or method passed GPU acceptance.",
             "image": image, "families": [family], "operations": [train, check]}
     from executors.framework_plans import build, saved_dataset
@@ -106,7 +106,6 @@ def huggingface(image):
                    "lora_rank": field("LoRA rank", "Number of low-rank adapter channels. A larger rank needs more memory.", "integer", default=8, minimum=1, maximum=1024),
                    "gradient_accumulation_steps": field("Gradient accumulation", "Number of batches combined for one optimizer update.", "integer", default=1, minimum=1)})
     text = pack(image, "naim-text", "Causal language models", "text", "executors.hf_text", params, [], "transformers-causal-lm-v1", 2048)
-    text["version"] = "3"
     embedding = pack(image, "naim-embeddings", "Sentence embeddings", "embeddings", "executors.embeddings", common(),
                      ["sentence1", "sentence2", "score"], "sentence-transformers-v1", 2048)
     vision = pack(image, "naim-vision", "Image classifiers", "vision", "executors.hf_vision",
