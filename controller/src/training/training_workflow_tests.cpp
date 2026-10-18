@@ -164,6 +164,20 @@ void CheckNativePackageResources(const std::filesystem::path &root,
         "a registered workflow version could not resolve from its saved "
         "artifact ID");
 
+  // Model work requires a checked local copy before its GPU lease can start.
+  const auto local_assignment = store.LoadHostAssignments("buildhost", std::nullopt,
+      "training:" + next_job->id).back();
+  store.UpdateHostAssignmentStatus(local_assignment.id, naim::HostAssignmentStatus::Claimed);
+  auto local_output = prepared_output;
+  local_output["path"] = next_job->output_root + "/data";
+  local_output["manifest_path"] = next_job->output_root + "/manifests/data.json";
+  store.UpdateHostAssignmentProgress(local_assignment.id, json{{"report", {
+      {"job_id", next_job->id}, {"assignment_id", local_assignment.id}, {"status", "completed"},
+      {"outputs", {{"data", local_output}, {"report", {{"kind", "report"}, {"valid", true}}}}},
+      {"storage_publication", {{"node_name", "store01"}, {"type", "files-v2"}, {"status", "verified"}}}}}}.dump());
+  store.UpdateHostAssignmentStatus(local_assignment.id, naim::HostAssignmentStatus::Applied);
+  service.PumpWorkflows(path, directory.string());
+
   // A failed native operation retains its state without reusing its assignment.
   auto native_executor = executor;
   native_executor["version"] = "2";
