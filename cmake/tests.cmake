@@ -97,8 +97,11 @@ if (NAIM_ENABLE_TESTS)
     controller/src/training/training_progress_store.cpp
     controller/src/training/training_service.cpp
     controller/src/training/training_storage_service.cpp
+    controller/src/training/training_upload_service.cpp
+    controller/src/training/training_uploads.cpp
     controller/src/training/training_credentials.cpp
     controller/src/training/training_storage_tests.cpp
+    controller/src/training/training_upload_tests.cpp
     controller/src/training/training_workflow.cpp
   controller/src/training/training_executor_contract.cpp
     controller/src/training/training_service_tests.cpp
@@ -280,6 +283,7 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/app/hostd_training_runtime_command_support.cpp
     hostd/src/app/hostd_training_runtime_command_support_tests.cpp
     hostd/src/app/hostd_training_storage_tests.cpp
+    hostd/src/state_apply/hostd_training_upload.cpp
     hostd/src/app/hostd_post_deploy_support.cpp
     hostd/src/app/hostd_repo_root_support.cpp
     hostd/src/app/hostd_post_deploy_support_tests.cpp

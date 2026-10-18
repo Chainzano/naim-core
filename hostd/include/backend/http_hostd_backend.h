@@ -55,6 +55,8 @@ public:
   nlohmann::json
   ValidateFileUploadTicket(const std::string &target_node_name,
                            const std::string &ticket_id) override;
+  nlohmann::json ExchangeTrainingUpload(
+      const std::string& node, const nlohmann::json& input) override;
   void UpsertHostObservation(const naim::HostObservation &observation) override;
   void UpsertHostTelemetry(const naim::HostTelemetryFrame &frame) override;
   void AppendEvent(const naim::EventRecord &event) override;

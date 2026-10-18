@@ -794,6 +794,8 @@ add_executable(
   controller/src/training/training_progress_store.cpp
   controller/src/training/training_service.cpp
   controller/src/training/training_storage_service.cpp
+  controller/src/training/training_upload_service.cpp
+  controller/src/training/training_uploads.cpp
   controller/src/training/training_credentials.cpp
   controller/src/training/training_workflow.cpp
   controller/src/training/training_executor_contract.cpp
@@ -900,6 +902,7 @@ add_executable(
   hostd/src/observation/hostd_observation_service.cpp
   hostd/src/state_apply/hostd_assignment_lock.cpp
   hostd/src/state_apply/hostd_assignment_service.cpp
+  hostd/src/state_apply/hostd_training_upload.cpp
   hostd/src/cli/hostd_cli.cpp
   hostd/src/cli/hostd_command_line.cpp
   hostd/src/config/node_config_loader.cpp

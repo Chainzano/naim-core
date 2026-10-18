@@ -10,6 +10,7 @@
 
 #include "host/hostd_http_service.h"
 #include "host/hostd_http_support.h"
+#include "training/training_uploads.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/runtime/runtime_status.h"
 #include "naim/state/sqlite_store.h"
@@ -344,7 +345,7 @@ void TestObservationPersistsTrainingProtocols() {
   const json supported = {{"training_executor", 1},
                           {"reader_checkpoint_comparison", 1},
                           {"training_credentials", 1},
-                          {"training_storage_browser", 1}};
+                          {"training_storage_browser", 1}, {"training_upload", 1}};
   auto advertised = supported;
   advertised["unknown_protocol"] = 1;
   (void)DecryptResponse(send(advertised), node, token, "observations/upsert");
@@ -355,7 +356,7 @@ void TestObservationPersistsTrainingProtocols() {
   Expect(stored() == supported, "all supported Training protocols must reach "
                                 "scheduling and source browsing");
   for (const auto *key : {"training_executor", "reader_checkpoint_comparison",
-                          "training_credentials", "training_storage_browser"}) {
+                          "training_credentials", "training_storage_browser", "training_upload"}) {
     for (const auto &invalid : json::array({-1, 2, 0.5, true, "1", nullptr})) {
       auto malformed = supported;
       malformed[key] = invalid;
@@ -375,12 +376,58 @@ void TestObservationPersistsTrainingProtocols() {
         "a worker that no longer reports a protocol must lose that capability");
 }
 
+void TestTrainingUploadRequiresBoundEncryptedSession() {
+  const auto db = MakeTempDbPath("training-upload-session");
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "store01";
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.session_state = "connected";
+  host.transport_mode = "out";
+  host.public_key_base64 = keys.public_key_base64;
+  host.storage_role_enabled = true;
+  host.capabilities_json = json{{"storage_root", (fs::path(db).parent_path() / "storage").string()},
+                                {"runtime_capabilities", {{"training_upload", 1}}}}.dump();
+  store.UpsertRegisteredHost(host);
+  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  const auto token = OpenSession(service, db, "store01", keys.private_key_base64, "upload check");
+  json upload;
+  {
+    naim::controller::TrainingUploads uploads(store, db);
+    upload = uploads.Create(42, {{"file_name", "data.jsonl"}, {"size_bytes", 4ULL}, {"node_name", "store01"}});
+  }
+  const std::string path = "/api/v1/hostd/training-uploads/exchange";
+  const json input = {{"upload_id", upload.at("id")}, {"assignment_id", upload.at("assignment_id")}};
+  HttpRequest plain;
+  plain.method = "POST"; plain.path = path; plain.body = input.dump();
+  Expect(Send(service, db, plain).status_code == 403, "an anonymous caller reached upload bytes");
+  plain.headers["x-naim-host-node"] = "store01";
+  plain.headers["x-naim-host-session"] = token;
+  Expect(Send(service, db, plain).status_code == 403, "file transfer accepted an unencrypted host request");
+  const auto claimed = store.ClaimNextHostAssignment("store01");
+  Expect(claimed && claimed->id == upload.at("assignment_id"), "the upload receiver was not claimed");
+  const auto request = EncryptedHostRequest(path, "store01", token, "training-uploads/exchange", 1, input);
+  const auto result = DecryptResponse(Send(service, db, request), "store01", token, "training-uploads/exchange");
+  Expect(result.at("state") == "pending", "the assigned encrypted receiver did not reach its upload");
+  Expect(Send(service, db, request).status_code == 409, "a replayed upload request was accepted");
+  const auto other_keys = naim::GenerateSigningKeypair();
+  host.node_name = "another-storage"; host.public_key_base64 = other_keys.public_key_base64;
+  store.UpsertRegisteredHost(host);
+  const auto other_token = OpenSession(service, db, host.node_name, other_keys.private_key_base64, "other receiver");
+  Expect(Send(service, db, EncryptedHostRequest(path, host.node_name, other_token, "training-uploads/exchange", 1, input)).status_code == 404,
+         "another registered node reached the upload session");
+}
+
 }  // namespace
 
 int hostd_http_service_tests() {
   naim::InitializeCrypto();
   TestObservationUpdatesStoredStorageRoot();
   TestObservationPersistsTrainingProtocols();
+  TestTrainingUploadRequiresBoundEncryptedSession();
   TestLongPollResponseUsesOriginalSessionToken();
   std::cout << "ok: long-poll-response-uses-original-session-token\n";
   return 0;

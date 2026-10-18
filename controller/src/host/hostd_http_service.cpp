@@ -24,6 +24,7 @@
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 #include "training/training_progress_store.h"
+#include "training/training_uploads.h"
 
 using nlohmann::json;
 
@@ -650,6 +651,9 @@ std::optional<HttpResponse> HostdHttpService::HandleRequest(
   }
   if (request.path == "/api/v1/hostd/file-transfer-tickets/validate") {
     return HandleFileTransferTicketValidate(db_path, request);
+  }
+  if (request.path == "/api/v1/hostd/training-uploads/exchange") {
+    return HandleTrainingUploadExchange(db_path, request);
   }
   if (request.path == "/api/v1/hostd/file-upload-tickets") {
     return HandleFileUploadTickets(db_path, request);
@@ -2456,7 +2460,7 @@ HttpResponse HostdHttpService::HandleObservations(
     json protocols = json::object();
     for (const auto *key :
          {"training_executor", "reader_checkpoint_comparison",
-          "training_credentials", "training_storage_browser"}) {
+          "training_credentials", "training_storage_browser", "training_upload"}) {
       const auto version = runtime.value(key, json(0));
       if ((!version.is_number_unsigned() && !version.is_number_integer()) ||
           version < 0 || version > 1)
@@ -2727,5 +2731,33 @@ HttpResponse HostdHttpService::HandleDiskRuntimeStateLoad(
              {"message", error.what()},
              {"path", request.path}},
         {});
+  }
+}
+
+HttpResponse HostdHttpService::HandleTrainingUploadExchange(
+    const std::string& db_path, const HttpRequest& request) const {
+  if (request.method != "POST")
+    return support_.build_json_response(405, {{"message", "Use POST for an upload exchange."}}, {});
+  try {
+    HostdRequestContext context(support_, db_path);
+    const auto authenticated = context.Authenticate(request);
+    if (!authenticated)
+      return context.Json(403, {{"message", "Invalid or missing storage node session."}});
+    auto host = *authenticated;
+    if (!json::parse(request.body).value("encrypted", false))
+      return context.Json(403, {{"message", "Upload exchanges require an encrypted host session."}});
+    const auto body = context.ParseEncryptedBody(request, &host, "training-uploads/exchange");
+    naim::controller::TrainingUploads uploads(context.store(), db_path);
+    return context.EncryptedResponse(&host, "training-uploads/exchange", uploads.Exchange(host.node_name, body));
+  } catch (const json::exception&) {
+    return support_.build_json_response(422, {{"message", "Complete the required upload exchange fields."}}, {});
+  } catch (const std::out_of_range&) {
+    return support_.build_json_response(404, {{"message", "Upload not found for this node."}}, {});
+  } catch (const std::invalid_argument& error) {
+    return support_.build_json_response(422, {{"message", error.what()}}, {});
+  } catch (const std::logic_error& error) {
+    return support_.build_json_response(409, {{"message", error.what()}}, {});
+  } catch (const std::exception& error) {
+    return support_.build_json_response(500, {{"message", error.what()}}, {});
   }
 }
