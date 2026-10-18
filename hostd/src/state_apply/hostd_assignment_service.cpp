@@ -450,6 +450,21 @@ void HostdAssignmentService::ApplyClaimedAssignment(
       support_.RunModelTrainingJob(inspection, node_name, backend.get(), assignment->id);
       return;
     }
+    if (assignment->assignment_type == "model-training-workspace-release") {
+      auto payload = nlohmann::json::parse(assignment->desired_state_json);
+      payload["_training_path_context"] = {
+          {"storage_root", storage_root}, {"state_root", state_root},
+          {"private_key_path", host_private_key_path.value_or("")}};
+      const auto receipt = support_.ReleaseModelTrainingWorkspace(
+          payload, node_name, backend.get(), assignment->id);
+      if (!backend->UpdateHostAssignmentProgress(
+              assignment->id, {{"workspace_release", receipt}}) ||
+          !backend->TransitionClaimedHostAssignment(
+              assignment->id, naim::HostAssignmentStatus::Applied,
+              "Completed workspace released; records retained on storage"))
+        throw std::runtime_error("The workspace release receipt was not accepted.");
+      return;
+    }
     if (assignment->assignment_type == "model-training-control") {
       const auto control_result=support_.ControlModelTrainingJob(
           nlohmann::json::parse(assignment->desired_state_json));

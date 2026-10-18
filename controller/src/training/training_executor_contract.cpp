@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <nlohmann/json-schema.hpp>
 #include <optional>
 #include <set>
@@ -387,10 +388,15 @@ Json TrainingExecutorMounts(const Json &operation, const Json &parameters,
 void PrepareTrainingExecutorInputs(ControllerStore &store,
                                    const std::string &node,
                                    const std::string &root, Json &inputs,
-                                   Json &configuration, bool gpu) {
+                                   Json &configuration, bool gpu,
+                                   TrainingArtifacts *versions) {
   configuration["executor_archives"] = Json::array();
   configuration["executor_files"] = Json::array();
-  TrainingArtifacts artifacts(store);
+  std::unique_ptr<TrainingArtifacts> owned;
+  if (!versions) {
+    owned = std::make_unique<TrainingArtifacts>(store);
+    versions = owned.get();
+  }
   std::set<std::string> archives;
   std::set<std::string> file_versions;
   std::function<void(Json &)> prepare = [&](Json &input) {
@@ -492,7 +498,7 @@ void PrepareTrainingExecutorInputs(ControllerStore &store,
     if (input.value("artifact_contract_version", Json(0)) != 2)
       throw std::invalid_argument(
           "Import this saved resource into artifact contract v2 before use.");
-    auto selected = artifacts.Resolve(input.at("sha256"), node, gpu);
+    auto selected = versions->Resolve(input.at("sha256"), node, gpu);
     if (selected.at("kind") != input.at("kind") ||
         selected.at("format") != input.at("format"))
       throw std::invalid_argument(

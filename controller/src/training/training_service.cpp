@@ -1850,7 +1850,7 @@ HttpResponse TrainingService::CreateJob(
         json{{"phase", "queued"}, {"message", "Training job was queued."}});
 
     ControllerStore store(db_path);
-    store.UpsertModelTrainingJob(job);
+    TrainingArtifacts(store).CommitJob(job);
     if (!job.node_name.empty()) {
       QueueTrainingRun(store, job, artifacts_root);
     }

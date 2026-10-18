@@ -10,7 +10,7 @@ class HostdCommandSupport final {
   using EnvPack = std::vector<std::pair<std::string, std::string>>;
 
   std::string Trim(const std::string& value) const;
-  std::string RunCommandCapture(const std::string& command) const;
+  std::string RunCommandCapture(const std::string& command, int *exit_status = nullptr) const;
   std::string ShellQuote(const std::string& value) const;
   bool RunCommandOk(const std::string& command,
                     const EnvPack &additionalEnviromentVariables = {}) const;
