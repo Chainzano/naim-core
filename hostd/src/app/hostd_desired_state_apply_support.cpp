@@ -13,6 +13,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 #include "app/hostd_file_support.h"
 #include "app/hostd_desired_state_display_support.h"
@@ -287,7 +288,7 @@ PeerChunkStreamResult StreamPeerChunkToOutput(
             payload.dump(),
             "application/json"));
 
-    std::array<char, 1024 * 1024> buffer{};
+    std::vector<char> buffer(1024 * 1024);
     std::string response_prefix;
     std::size_t headers_end = std::string::npos;
     while (headers_end == std::string::npos) {
@@ -434,7 +435,7 @@ PeerHttpResponse SendPeerHttpRawRequest(
     remaining -= static_cast<std::size_t>(written);
   }
   std::string response_text;
-  std::array<char, 1024 * 1024> buffer{};
+  std::vector<char> buffer(1024 * 1024);
   bool reserved_body = false;
   while (true) {
     const ssize_t read_count = recv(fd, buffer.data(), buffer.size(), 0);

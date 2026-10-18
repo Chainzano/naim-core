@@ -605,22 +605,75 @@ void TestEmptyFileUploadTicket() {
   const auto claimed = store.ClaimNextHostAssignment(job.node_name);
   Expect(claimed.has_value(), "publication fixture was not claimed");
   const auto before = store.LoadHostAssignment(claimed->id)->progress_json;
-  const auto poll = [&] {
+  const auto poll = [&](bool saving_completed_work = false) {
     const auto message = "assignments/" + std::to_string(claimed->id) + "/progress";
-    return DecryptResponse(Send(service, db, EncryptedHostRequest(
-        "/api/v1/hostd/" + message, job.node_name, token, message, ++sequence,
-        json{{"control_poll", true}})), job.node_name, token, message).at("continue");
+    return DecryptResponse(Send(service, db,
+                                EncryptedHostRequest(
+                                    "/api/v1/hostd/" + message, job.node_name,
+                                    token, message, ++sequence,
+                                    json{{"control_poll", true},
+                                         {"saving_completed_work",
+                                          saving_completed_work}})),
+                           job.node_name, token, message)
+        .at("continue");
   };
   Expect(poll() == true, "running work could not publish checked files");
   Expect(store.LoadHostAssignment(claimed->id)->progress_json == before,
          "a publication control poll overwrote progress or the compute report");
+  const json retained = {{"job_id", job.id},
+                         {"assignment_id", claimed->id},
+                         {"status", "publishing"},
+                         {"compute_status", "completed"},
+                         {"elapsed_seconds", 10}};
+  store.UpdateHostAssignmentProgress(
+      claimed->id, json{{"phase", "publishing"}, {"report", retained}}.dump());
+  const auto message =
+      "assignments/" + std::to_string(claimed->id) + "/progress";
+  const auto tick = DecryptResponse(
+      Send(service, db,
+           EncryptedHostRequest("/api/v1/hostd/" + message, job.node_name,
+                                token, message, ++sequence,
+                                json{{"phase", "publishing"},
+                                     {"event_kind", "metrics"},
+                                     {"files_done", 3}})),
+      job.node_name, token, message);
+  const auto progress =
+      json::parse(store.LoadHostAssignment(claimed->id)->progress_json);
+  Expect(tick.at("updated") == true && progress.at("report") == retained &&
+             progress.at("files_done") == 3,
+         "publication measurements erased the retained compute receipt");
+  auto final_report = retained;
+  final_report["status"] = "completed";
+  store.UpdateHostAssignmentProgress(
+      claimed->id,
+      json{{"phase", "completed"}, {"report", final_report}}.dump());
+  Expect(
+      json::parse(store.LoadHostAssignment(claimed->id)->progress_json)
+              .at("report") == final_report,
+      "a publication result could not replace its retained in-flight receipt");
   job.status = "stopping";
   store.UpsertModelTrainingJob(job);
-  Expect(poll() == false, "storage publication ignored the operator stop");
+  Expect(poll() == false, "input preparation ignored the operator stop");
+  Expect(poll(true) == true,
+         "stop and save rejected finished, bound compute results");
+  for (const auto &field : {"job_id", "assignment_id", "compute_status"}) {
+    auto unbound = retained;
+    unbound.erase(field);
+    store.UpdateHostAssignmentProgress(claimed->id,
+                                       json{{"report", unbound}}.dump());
+    Expect(poll(true) == false,
+           "an unbound report authorized saving after stop");
+  }
+  store.UpdateHostAssignmentProgress(claimed->id,
+                                     json{{"report", retained}}.dump());
+  job.status = "failed";
+  store.UpsertModelTrainingJob(job);
+  Expect(poll(true) == false, "a failed job retained publication permission");
   job.status = "running";
   store.UpsertModelTrainingJob(job);
   store.UpdateHostAssignmentStatus(claimed->id, naim::HostAssignmentStatus::Applied);
-  Expect(poll() == false, "an already finished assignment continued publication");
+  Expect(poll(true) == false,
+         "an already finished assignment continued publication");
 }
 
 }  // namespace

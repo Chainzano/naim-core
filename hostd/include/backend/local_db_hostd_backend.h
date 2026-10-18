@@ -19,7 +19,9 @@ class LocalDbHostdBackend final : public HostdBackend {
   bool UpdateHostAssignmentProgress(
       int assignment_id,
       const nlohmann::json& progress) override;
-  bool MayContinueTrainingPublication(int assignment_id) override;
+  bool
+  MayContinueTrainingPublication(int assignment_id,
+                                 bool saving_completed_work = false) override;
   nlohmann::json RequestModelArtifactChunk(
       const std::string& requester_node_name,
       const std::string& source_node_name,

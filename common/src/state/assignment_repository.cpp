@@ -351,7 +351,15 @@ bool AssignmentRepository::UpdateHostAssignmentProgress(
   Statement statement(
       db_,
       "UPDATE host_assignments "
-      "SET progress_json = ?2, updated_at = CURRENT_TIMESTAMP "
+      "SET progress_json = CASE WHEN assignment_type='model-training-run' "
+      "AND json_valid(?2) AND json_valid(progress_json) THEN CASE WHEN "
+      "json_type(?2,'$.report') IS NULL AND "
+      "json_type(progress_json,'$.report')='object' AND "
+      "json_extract(progress_json,'$.report.assignment_id')=id AND "
+      "json_extract(progress_json,'$.report.compute_status') IN "
+      "('completed','stopped') "
+      "THEN json_set(?2,'$.report',json_extract(progress_json,'$.report')) "
+      "ELSE ?2 END ELSE ?2 END, updated_at = CURRENT_TIMESTAMP "
       "WHERE id = ?1 AND status = 'claimed';");
   statement.BindInt(1, assignment_id);
   statement.BindText(2, progress_json.empty() ? "{}" : progress_json);

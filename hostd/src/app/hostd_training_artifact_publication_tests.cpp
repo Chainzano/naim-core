@@ -106,6 +106,27 @@ int hostd_training_artifact_publication_tests() {
         root / "storage" / "training/artifacts/v2" / id / "payload/weights.bin";
     check(std::filesystem::equivalent(canonical, output / "model/weights.bin"),
           "same-node publication copied payload bytes instead of linking them");
+    std::uintmax_t hash_progress = 0;
+    naim::hostd::PublishTrainingFileLocally(
+        job, output / "model/weights.bin",
+        canonical.lexically_relative(root / "storage").generic_string(),
+        naim::ComputeSha256Hex("model"), 5,
+        [&](std::uintmax_t done) { hash_progress = done; });
+    check(hash_progress == 5,
+          "local file verification did not report byte progress");
+    bool hash_interrupted = false;
+    try {
+      naim::hostd::PublishTrainingFileLocally(
+          job, output / "model/weights.bin",
+          canonical.lexically_relative(root / "storage").generic_string(),
+          naim::ComputeSha256Hex("model"), 5, [](std::uintmax_t done) {
+            if (done)
+              throw std::runtime_error("fixture hash stopped");
+          });
+    } catch (const std::runtime_error &error) {
+      hash_interrupted = std::string(error.what()) == "fixture hash stopped";
+    }
+    check(hash_interrupted, "hash cancellation did not reach the caller");
     naim::hostd::PublishTrainingArtifactFiles(job, "store01", linked, local);
     {
       std::ofstream changed(canonical);

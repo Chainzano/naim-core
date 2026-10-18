@@ -1,5 +1,6 @@
 #include "backend/local_db_hostd_backend.h"
 
+#include "naim/runtime/training_publication_control.h"
 #include <stdexcept>
 
 namespace naim::hostd {
@@ -27,17 +28,18 @@ bool LocalDbHostdBackend::UpdateHostAssignmentProgress(
   return store_.UpdateHostAssignmentProgress(assignment_id, progress.dump());
 }
 
-bool LocalDbHostdBackend::MayContinueTrainingPublication(int assignment_id) {
+bool LocalDbHostdBackend::MayContinueTrainingPublication(
+    int assignment_id, bool saving_completed_work) {
   const auto assignment = store_.LoadHostAssignment(assignment_id);
   if (!assignment || assignment->assignment_type != "model-training-run" ||
       assignment->status != naim::HostAssignmentStatus::Claimed)
     return false;
   const auto payload = nlohmann::json::parse(assignment->desired_state_json);
   const auto job = store_.LoadModelTrainingJob(payload.at("job_id"));
-  return job && job->node_name == assignment->node_name &&
-      job->status != "stopping" && job->status != "stopped" &&
-      job->status != "failed" && job->status != "cancelled" &&
-      store_.RenewHostAssignmentLease(assignment_id);
+  return job &&
+         naim::MaySaveTrainingResults(*assignment, *job,
+                                      saving_completed_work) &&
+         store_.RenewHostAssignmentLease(assignment_id);
 }
 
 nlohmann::json LocalDbHostdBackend::RequestModelArtifactChunk(

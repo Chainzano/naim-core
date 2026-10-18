@@ -13,7 +13,7 @@ int training_upload_tests() {
       ("naim-upload-check-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
   fs::create_directories(root);
   const auto db = (root / "controller.sqlite").string();
-  const auto check = [](bool ok, const char* message) { if (!ok) throw std::runtime_error(message); };
+  const auto check = [](bool ok, const std::string& message) { if (!ok) throw std::runtime_error(message); };
   const auto rejects = [&](auto operation, const char* message) {
     bool rejected = false;
     try { operation(); } catch (const std::exception&) { rejected = true; }
@@ -172,7 +172,14 @@ int training_upload_tests() {
     source = call([&](auto& uploads) { return uploads.Command(42, false, source_id, "resume", Json::object()); });
     source_assignment = source.at("assignment_id");
     check(store.ClaimNextHostAssignment("store01")->id == source_assignment, "the resumed receiver was not claimed");
-    rejects([&] { receive(); }, "the lost final acknowledgement was not exercised");
+    bool acknowledgement_lost = false;
+    try { receive(); }
+    catch (const std::exception& error) {
+      check(std::string(error.what()) == "fixture lost final acknowledgement",
+            "storage reception failed before the final acknowledgement: " + std::string(error.what()));
+      acknowledgement_lost = true;
+    }
+    check(acknowledgement_lost, "the lost final acknowledgement was not exercised");
     const auto target = directory / "data.jsonl";
     check(fs::is_regular_file(target) && naim::ComputeFileSha256Hex(target.string()) == content_sha,
           "the receiver did not retain the exact checked file before its final acknowledgement");
