@@ -101,6 +101,8 @@ if (NAIM_ENABLE_TESTS)
     controller/src/training/training_uploads.cpp
     controller/src/training/training_credentials.cpp
     controller/src/training/training_budget.cpp
+    controller/src/training/training_controller_link.cpp
+    controller/src/training/training_controller_transport.cpp
     controller/src/training/training_artifacts.cpp
     controller/src/training/training_recovery.cpp
     controller/src/training/training_native_artifacts.cpp
@@ -109,6 +111,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/training/training_storage_tests.cpp
     controller/src/training/training_upload_tests.cpp
     controller/src/training/training_budget_tests.cpp
+    controller/src/training/training_controller_link_tests.cpp
     controller/src/training/training_budget_service_tests.cpp
     controller/src/training/training_workflow.cpp
   controller/src/training/training_executor_contract.cpp
