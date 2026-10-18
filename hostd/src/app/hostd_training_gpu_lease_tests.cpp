@@ -29,5 +29,22 @@ int hostd_training_gpu_lease_tests() {
       throw std::runtime_error(
           "An invalid GPU allocation timestamp was accepted.");
   }
+  state = {{"Status", "created"}, {"Running", false},
+           {"StartedAt", "0001-01-01T00:00:00Z"},
+           {"FinishedAt", "0001-01-01T00:00:00Z"}};
+  if (TrainingGpuMilliseconds(state, 2, 0) != 0)
+    throw std::runtime_error("A container that never started consumed GPU time.");
+  for (const auto &status : {"exited", "dead", "running", "unknown"}) {
+    state["Status"] = status;
+    bool rejected = false;
+    try {
+      TrainingGpuMilliseconds(state, 2, 0);
+    } catch (const std::exception &) {
+      rejected = true;
+    }
+    if (!rejected)
+      throw std::runtime_error(
+          "An uncertain container state returned an active GPU reservation.");
+  }
   return 0;
 }

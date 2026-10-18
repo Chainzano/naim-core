@@ -57,8 +57,12 @@ std::int64_t TrainingGpuMilliseconds(const nlohmann::json &state, int count,
                                      std::int64_t now_ns) {
   if (count <= 0 || count > 1024)
     throw std::runtime_error("The GPU container has an invalid device count.");
-  const auto start = Timestamp(state.at("StartedAt"));
   const bool running = state.at("Running").get<bool>();
+  if (!running && state.value("Status", std::string{}) == "created" &&
+      state.value("StartedAt", std::string{}) == "0001-01-01T00:00:00Z" &&
+      state.value("FinishedAt", std::string{}) == "0001-01-01T00:00:00Z")
+    return 0;
+  const auto start = Timestamp(state.at("StartedAt"));
   const auto finish = running ? now_ns : Timestamp(state.at("FinishedAt"));
   const auto elapsed = finish - start;
   if (elapsed < 0 || elapsed > 3600000000000000000LL / count)

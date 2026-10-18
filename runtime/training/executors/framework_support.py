@@ -39,7 +39,7 @@ def records(dataset, split):
 def model_output(value, path, family, model_format, **metadata):
     import torch
     from model_provenance import save_model_origin
-    if value["operation"] == "train": save_model_origin(value, path, family, model_format)
+    save_model_origin(value, path, family, model_format)
     profiled = value["parameters"].get("profile_only", False)
     if value["operation"] != "train":
         profiled = profiled or value.get("inputs", {}).get("model", {}).get("profile_only", False)

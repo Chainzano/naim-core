@@ -504,7 +504,9 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
       throw std::runtime_error(
           "Cannot acquire the pinned Training image before GPU allocation.");
     if (!command_support_.RunCommandOk(
-            docker + " run --rm --network none --entrypoint python3 " +
+            docker + " run --rm --runtime=runc --network none "
+                     "-e NVIDIA_VISIBLE_DEVICES=void -e CUDA_VISIBLE_DEVICES= "
+                     "--entrypoint python3 " +
             command_support_.ShellQuote(image) + " -c " +
             command_support_.ShellQuote(
                 "from pathlib import Path; assert "
