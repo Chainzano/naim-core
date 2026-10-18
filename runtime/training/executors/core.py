@@ -37,20 +37,23 @@ def copy_tree(source, target):
 
 def fetch(value, root, kind):
     import fsspec
+    from source_credentials import load as source_credentials
     params = value["parameters"]
+    profile = source_credentials(params)
     source = params["source"]
     target = root / "source"
-    provenance = {"source": source, "source_type": params["source_type"], "configuration": params.get("configuration", "")}
+    provenance = {"source": source, "source_type": params["source_type"], "configuration": params.get("configuration", ""), "credential_profile": params.get("credential_profile", "")}
     if params["source_type"] == "storage":
         copy_tree(source, target)
     elif params["source_type"] == "huggingface":
         from huggingface_hub import HfApi, snapshot_download
         repo_type = "model" if kind == "model" else "dataset"
-        api = HfApi()
+        token = profile["credentials"]["token"] if profile else None
+        api = HfApi(token=token)
         info = api.repo_info(source, repo_type=repo_type, revision=params.get("revision") or "main")
         provenance["revision"] = info.sha
         snapshot_download(source, repo_type=repo_type, revision=info.sha, local_dir=target,
-                          allow_patterns=params.get("include_patterns") or None)
+                          allow_patterns=params.get("include_patterns") or None, token=token)
     else:
         parsed = urlparse(source)
         if parsed.username or parsed.password:
@@ -60,10 +63,13 @@ def fetch(value, root, kind):
         if params["source_type"] == "s3" and parsed.scheme != "s3":
             raise ValueError("use an s3://bucket/key source")
         options = {}
-        if params.get("credential_profile"):
-            options["profile"] = params["credential_profile"]
-        if params.get("endpoint_url"):
-            options["client_kwargs"] = {"endpoint_url": params["endpoint_url"]}
+        endpoint = profile["endpoint_url"] if profile else params.get("endpoint_url")
+        if profile:
+            credentials = profile["credentials"]
+            options.update(key=credentials["access_key_id"], secret=credentials["secret_access_key"])
+            if credentials.get("session_token"): options["token"] = credentials["session_token"]
+        if endpoint:
+            options["client_kwargs"] = {"endpoint_url": endpoint}
         fs, path = fsspec.core.url_to_fs(source, **options)
         files = sorted(fs.find(path)) if fs.isdir(path) else [path]
         target.mkdir()

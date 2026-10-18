@@ -92,6 +92,9 @@
               "maxLength": 2048
             }
           },
+          "source_credentials": {
+            "enum": ["node-sealed-file-v1"]
+          },
           "inputs": {
             "type": "array",
             "maxItems": 32,

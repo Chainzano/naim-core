@@ -2,7 +2,6 @@
 FROM registry.example.org/naim/training-contract-tests@sha256:07e713a52e524c084b52b6a85938146aa31474717e4923a6d2096c46d3d6527a
 ARG FRAMEWORK_PACK
 ARG SOURCE_REVISION
-LABEL org.opencontainers.image.revision=${SOURCE_REVISION}
 COPY runtime/training/requirements-framework-${FRAMEWORK_PACK}.txt /tmp/framework-requirements.txt
 # Keep the tested CUDA, Transformers and PEFT stack. A dependency conflict must
 # fail the build rather than silently replacing the shared stack.
@@ -11,6 +10,7 @@ RUN python3 -m pip freeze > /tmp/base-constraints.txt && \
     python3 -m pip check
 COPY runtime/training /runtime/training
 RUN python3 /runtime/training/framework_sources.py --pack "${FRAMEWORK_PACK}"
+LABEL org.opencontainers.image.revision=${SOURCE_REVISION}
 WORKDIR /runtime
 ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["python3", "/runtime/training/runner.py", "--help"]

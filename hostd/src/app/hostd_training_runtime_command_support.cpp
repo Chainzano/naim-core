@@ -1,12 +1,13 @@
 #include "app/hostd_training_runtime_command_support.h"
 
+#include "naim/security/crypto_utils.h"
+#include "state_apply/hostd_training_paths.h"
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
 #include <cmath>
+#include <cstdlib>
 #include <set>
 #include <stdexcept>
-#include "naim/security/crypto_utils.h"
 
 namespace naim::hostd {
 namespace {
@@ -19,10 +20,10 @@ std::string RequiredString(const nlohmann::json& payload, const std::string& key
   return value;
 }
 
-std::string MountParent(
-    const HostdCommandSupport& command_support,
-    const std::string& source_path,
-    bool read_only, std::set<std::string>& mounted) {
+std::string MountParent(const HostdCommandSupport &command_support,
+                        const std::string &source_path, bool read_only,
+                        std::set<std::string> &mounted,
+                        const TrainingPaths &paths) {
   std::filesystem::path path(source_path);
   if (path.empty() || !path.is_absolute()) {
     return {};
@@ -30,6 +31,7 @@ std::string MountParent(
   std::error_code error;
   const std::filesystem::path mount_path =
       std::filesystem::is_directory(path, error) && !error ? path : path.parent_path();
+  paths.ValidateMount(mount_path);
   if (mount_path == "/") throw std::runtime_error("training must not mount the host root");
   if (mount_path.empty() || !std::filesystem::exists(mount_path, error) || error) {
     return {};
@@ -59,6 +61,8 @@ void HostdTrainingRuntimeCommandSupport::ValidatePayload(const nlohmann::json& p
           "training path must be absolute and must not be root: " + key);
     }
   }
+  TrainingPaths(payload.at("_training_path_context"))
+      .ValidateOutput(payload.at("output_root").get<std::string>());
   const auto config =
       payload.value("training_config", nlohmann::json::object());
   const auto devices = config.value("gpu_ids", nlohmann::json::array());
@@ -109,12 +113,18 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   const std::string dataset_source = payload.value("dataset_source", std::string{});
   const std::string output_root = payload.value("output_root", std::string{});
   const std::filesystem::path output_path(output_root);
+  const TrainingPaths paths(payload.at("_training_path_context"));
 
   const auto config =
       payload.value("training_config", nlohmann::json::object());
   const auto devices = config.value("gpu_ids", nlohmann::json::array());
   const auto assignment_id = payload.value("assignment_id", 0);
   std::set<std::string> mounted;
+  const auto mount_parent = [&](const HostdCommandSupport &support,
+                                const std::string &source, bool read_only,
+                                std::set<std::string> &mounts) {
+    return MountParent(support, source, read_only, mounts, paths);
+  };
   std::string command = command_support.ResolvedDockerCommand() + " run --detach --shm-size=1g";
   command += " --name " + command_support.ShellQuote(ContainerName(payload));
   for (const auto &label :
@@ -141,12 +151,36 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
     command +=
         " --gpus " + command_support.ShellQuote("\"device=" + list + "\"");
   }
+  const auto credentials =
+      payload.value("training_credentials_file", std::string{});
+  if (!credentials.empty()) {
+    const std::filesystem::path file(credentials);
+    if (!file.is_absolute() || !std::filesystem::is_regular_file(file) ||
+        std::filesystem::is_symlink(file))
+      throw std::runtime_error(
+          "The private Training credential file is unavailable.");
+    if ((std::filesystem::status(file).permissions() &
+         (std::filesystem::perms::group_all |
+          std::filesystem::perms::others_all)) != std::filesystem::perms::none)
+      throw std::runtime_error(
+          "The Training credential file has public permissions.");
+    command += " --label " + command_support.ShellQuote(
+                                 "naim.training.credentials=" + credentials);
+    command +=
+        " -v " + command_support.ShellQuote(
+                     credentials + ":/run/naim/training-credentials.json:ro");
+    command +=
+        " -e "
+        "NAIM_TRAINING_CREDENTIALS_FILE=/run/naim/training-credentials.json";
+  }
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_JOB_ID=" + job_id);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_OUTPUT_ROOT=" + output_root);
   command += " -e " + command_support.ShellQuote("NAIM_TRAINING_RUNTIME_IMAGE=" + image);
   const auto verification_root = output_path.parent_path() / "verification-cache";
+  paths.ValidateOutput(verification_root);
   std::filesystem::create_directories(verification_root);
-  command += MountParent(command_support, verification_root.string(), false, mounted);
+  command +=
+      mount_parent(command_support, verification_root.string(), false, mounted);
   command += " -e " + command_support.ShellQuote(
       "NAIM_TRAINING_VERIFICATION_ROOT=" + verification_root.string());
   const bool preparation = payload.value("method", "") == "dataset_prepare" &&
@@ -154,42 +188,63 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   if (preparation && config.value("dataset_recipe", nlohmann::json::object())
                          .value("type", "") == "hub_speech") {
     const auto source_cache = output_path.parent_path() / "source-download-cache";
+    paths.ValidateOutput(source_cache);
     std::filesystem::create_directories(source_cache);
-    command += MountParent(command_support, source_cache.string(), false, mounted);
+    command +=
+        mount_parent(command_support, source_cache.string(), false, mounted);
   }
   const bool executor = payload.value("runner_profile", "") == "naim-executor";
   if (executor) {
     for (const auto &path : config.value("executor_mounts", nlohmann::json::array()))
-      command += MountParent(command_support, path.get<std::string>(), true, mounted);
+      command +=
+          mount_parent(command_support, path.get<std::string>(), true, mounted);
     for (const auto &reference : config.value("executor_archives", nlohmann::json::array()))
-      command += MountParent(command_support, reference.at("cache_root").get<std::string>(), true, mounted);
+      command += mount_parent(command_support,
+                              reference.at("cache_root").get<std::string>(),
+                              true, mounted);
     for (const auto &input : config.value("executor_inputs", nlohmann::json::object())) {
       if (input.is_object() && input.contains("path") && !input.contains("transfer")) {
-        command += MountParent(command_support, input.at("path").get<std::string>(), true, mounted);
+        command +=
+            mount_parent(command_support, input.at("path").get<std::string>(),
+                         true, mounted);
         if (input.contains("manifest_path"))
-          command += MountParent(command_support, input.at("manifest_path").get<std::string>(), true, mounted);
+          command += mount_parent(command_support,
+                                  input.at("manifest_path").get<std::string>(),
+                                  true, mounted);
       }
     }
   }
-  if (!executor && !preparation && !config.value("input_preparation",false)) command += MountParent(command_support, base_model_path, true, mounted);
+  if (!executor && !preparation && !config.value("input_preparation", false))
+    command += mount_parent(command_support, base_model_path, true, mounted);
   const std::string dataset_root = config.value("dataset_root", std::string{});
   const bool cache_ready = !dataset_root.empty() && std::filesystem::exists(
       std::filesystem::path(dataset_root) / "prepared" / "dataset-version.json");
-  if (!executor && !preparation && (dataset_root.empty()?dataset_source:dataset_root)!=output_root) command += MountParent(command_support,
-                  dataset_root.empty() ? dataset_source : dataset_root,
-                  !config.value("input_preparation", false) && (!config.contains("dataset_artifact") || cache_ready), mounted);
+  if (!executor && !preparation &&
+      (dataset_root.empty() ? dataset_source : dataset_root) != output_root)
+    command += mount_parent(
+        command_support, dataset_root.empty() ? dataset_source : dataset_root,
+        !config.value("input_preparation", false) &&
+            (!config.contains("dataset_artifact") || cache_ready),
+        mounted);
   const auto initial_reader = config.value("initial_reader_path", std::string{});
-  if (!initial_reader.empty()) command += MountParent(command_support, initial_reader, true, mounted);
+  if (!initial_reader.empty())
+    command += mount_parent(command_support, initial_reader, true, mounted);
   for (const auto &key :
        {"feature_cache_path", "vocabulary_root", "adapter_path",
         "model_cache_root", "checkpoint_path", "calibration_resume_root"}) {
     const auto path = config.value(key, std::string{});
-    if (!path.empty()) command += MountParent(command_support, path, !config.value("input_preparation", false), mounted);
+    if (!path.empty())
+      command +=
+          mount_parent(command_support, path,
+                       !config.value("input_preparation", false), mounted);
   }
   for (const auto &candidate : config.value("calibration_checkpoints", nlohmann::json::array()))
-    command += MountParent(command_support, candidate.at("path").get<std::string>(), true, mounted);
+    command +=
+        mount_parent(command_support, candidate.at("path").get<std::string>(),
+                     true, mounted);
   for (const auto& path : config.value("feature_cache_paths", nlohmann::json::array())) {
-    command += MountParent(command_support, path.get<std::string>(), true, mounted);
+    command +=
+        mount_parent(command_support, path.get<std::string>(), true, mounted);
   }
   const auto sources = preparation
       ? config.value("dataset_recipe", nlohmann::json::object()).value("sources", nlohmann::json::array())
@@ -198,11 +253,14 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
     const auto root = source.at("dataset_root").get<std::string>();
     const auto cache = source.value("cache_root", std::string{});
     const bool ready = std::filesystem::exists(std::filesystem::path(root) / "dataset-version.json");
-    command += MountParent(command_support, cache.empty() ? root : cache,
-                           !config.value("input_preparation", false) && (cache.empty() || ready), mounted);
+    command += mount_parent(command_support, cache.empty() ? root : cache,
+                            !config.value("input_preparation", false) &&
+                                (cache.empty() || ready),
+                            mounted);
   }
   const auto budget_path = config.value("gpu_budget_path", std::string{});
-  if (!budget_path.empty()) command += MountParent(command_support, budget_path, false, mounted);
+  if (!budget_path.empty())
+    command += mount_parent(command_support, budget_path, false, mounted);
   command += " -v " +
              command_support.ShellQuote(output_path.string() + ":" + output_path.string() + ":rw");
   command += " " + command_support.ShellQuote(image);

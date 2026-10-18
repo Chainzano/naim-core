@@ -705,6 +705,38 @@ test("operator browses storage folders and selects an input without typing a pat
   expect(state.errors).toEqual([]);
 });
 
+test("administrator saves a scoped source profile and clears its secret field", async ({ page }, testInfo) => {
+  const state = await fixture(page);
+  const profiles = []; let submitted;
+  await page.route("**/api/v1/training/resources", route => route.fulfill({contentType:"application/json",body:JSON.stringify({storage_nodes:[{node_name:"store01",connected:true}],credential_profiles:profiles})}));
+  await page.route("**/api/v1/training/credentials**", route => {
+    if (route.request().method() === "GET") return route.fulfill({contentType:"application/json",body:JSON.stringify({profiles})});
+    submitted=route.request().postDataJSON();
+    const {credentials,...profile}=submitted; profiles.push(profile);
+    return route.fulfill({contentType:"application/json",body:JSON.stringify({profile})});
+  });
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByRole("button",{name:"Manage executors",exact:true}).click();
+  const section=page.getByRole("region",{name:"Training source credentials",exact:true});
+  await section.locator("summary").click();
+  await section.getByRole("textbox",{name:"Profile name",exact:true}).fill("Research data");
+  await section.getByLabel("Credential storage node",{exact:true}).selectOption("store01");
+  await section.getByRole("textbox",{name:"Allowed source",exact:true}).fill("research/");
+  await section.getByRole("checkbox",{name:"Use saved Hugging Face login",exact:true}).uncheck();
+  const token=section.getByLabel("Hugging Face profile token",{exact:true});
+  await token.fill("fixture-private-token");
+  await section.getByRole("button",{name:"Save source profile",exact:true}).click();
+  await expect(section).toContainText("Profile saved.");
+  await expect(token).toHaveValue("");
+  expect(submitted).toMatchObject({node_name:"store01",source_scope:"research/",credentials:{token:"fixture-private-token"}});
+  expect(await section.innerText()).not.toContain("fixture-private-token");
+  const violations=await page.evaluate(async()=>(await window.axe.run()).violations.filter(v=>["serious","critical"].includes(v.impact)));
+  expect(violations).toEqual([]);
+  await screenshot(page,testInfo,"source-credentials");
+  expect(state.errors).toEqual([]);
+});
+
 test("operator can review resource caps before starting a draft", async ({ page }, testInfo) => {
   const state = await fixture(page, "training_operator");
   state.drafts.push({ id: "resource-draft", revision: 1, output_name: "Speech resource review", gpu_budget_hours: 2,

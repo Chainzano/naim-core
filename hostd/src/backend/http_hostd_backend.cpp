@@ -206,7 +206,10 @@ void HttpHostdBackend::UpsertHostObservation(
     const naim::HostObservation &observation) {
   EnsureSession(observation.node_name, "uploading observation");
   auto payload = support_.BuildHostObservationPayload(observation);
-  payload["runtime_capabilities"] = {{"training_executor", 1}, {"reader_checkpoint_comparison", 1}};
+  payload["runtime_capabilities"] = {{"training_executor", 1},
+                                     {"reader_checkpoint_comparison", 1},
+                                     {"training_credentials", 1},
+                                     {"training_storage_browser", 1}};
   SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/observations", payload, "observations/upsert");
 }

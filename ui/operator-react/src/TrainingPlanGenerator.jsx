@@ -21,7 +21,8 @@ function withResources(schema, nodes, resources, values) {
       const expected = rule.pointer.slice(1).split("/").reduce((value,key) => value?.[key.replaceAll("~1","/").replaceAll("~0","~")], source);
       return expected !== undefined && item[key] === expected;
     });
-  }).map(item => ({ const:item.id, title:`${item.name || item.id}${(item.storage_node || item.node_name || item.artifact?.storage_node_name) ? ` · ${item.storage_node || item.node_name || item.artifact.storage_node_name}` : ""}${(item.dataset_version || item.artifact?.version) ? ` · ${item.dataset_version || item.artifact.version}` : ""}` }));
+  }).map(item => ({ const:item.id, title:`${item.name || item.label || item.id}${(item.storage_node || item.node_name || item.artifact?.storage_node_name) ? ` · ${item.storage_node || item.node_name || item.artifact.storage_node_name}` : ""}${(item.dataset_version || item.artifact?.version) ? ` · ${item.dataset_version || item.artifact.version}` : ""}` }));
+  if (resource?.allow_empty) options = [{ const:"", title:"Public source · no credential" }, ...options];
   delete result["x-naim-resource"];
   if (options) { delete result.format; result.oneOf = options.length ? options : [{ const:"", title:"No registered resources" }]; }
   return result;
@@ -67,7 +68,8 @@ export default function TrainingPlanGenerator({ fetchJson, path, nodes, resource
         </div>
         {schema && <ExecutorParameters id={`wf-plan-${selected}`} schema={schema} value={values} onChange={setValues} disabled={busy} Help={Help}
           formContext={{ fetchJson, path, storageNode:values.storage }}
-          uiSchema={values.dataset_source_type === "storage" ? { dataset_source:{ "ui:widget":"TrainingStorageSource" } } : {}} />}
+          uiSchema={{ ...(values.dataset_source_type === "storage" ? { dataset_source:{ "ui:widget":"TrainingStorageSource" } } : {}),
+            ...(values.source_type === "storage" && schema.properties?.source ? { source:{ "ui:widget":"TrainingStorageSource" } } : {}) }} />}
         <button className="primary-button" type="submit" disabled={busy || plan?.available === false}>{busy ? "Generating…" : "Create editable plan"}</button>
       </form>}
   </section>;

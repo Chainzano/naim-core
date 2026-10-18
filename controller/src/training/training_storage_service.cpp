@@ -31,6 +31,13 @@ TrainingService::HandleStorage(const std::string &db_path,
         throw std::invalid_argument("Choose a registered storage node.");
       if (host->session_state != "connected")
         return BuildJson(409, {{"message", "The storage node is offline."}});
+      if (Json::parse(host->capabilities_json)
+              .value("runtime_capabilities", Json::object())
+              .value("training_storage_browser", 0) < 1)
+        return BuildJson(
+            409,
+            {{"message",
+              "Update this node's worker to browse Training source files."}});
       const std::filesystem::path relative(
           body.value("relative_path", std::string{}));
       if (relative.is_absolute() || relative.string().size() > 4096)
