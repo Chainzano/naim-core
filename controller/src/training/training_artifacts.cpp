@@ -87,7 +87,7 @@ Json Metadata(Json value) {
        {"files", "path", "path_kind", "manifest_path", "manifest_sha256",
         "artifact_relative_path", "manifest_relative_path",
         "storage_publication", "node_name", "verified_node", "transfer",
-        "dependency_bindings", "producer_job_id", "assignment_id"})
+        "dependency_bindings", "producer_job_id", "assignment_id", "observations"})
     value.erase(key);
   auto &references = value.at("dependencies");
   std::sort(references.begin(), references.end(),
@@ -267,6 +267,13 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
         throw std::invalid_argument(
             "The artifact copy needs a file or directory type.");
       replica["path_kind"] = output.at("path_kind");
+    }
+    if (output.contains("observations")) {
+      if (!output.at("observations").is_object() ||
+          output.at("observations").dump().size() > 16384)
+        throw std::invalid_argument(
+            "Artifact copy observations must be a bounded object.");
+      replica["observations"] = output.at("observations");
     }
     const auto sha = output.at("sha256").get<std::string>();
     const auto [entry, inserted] =

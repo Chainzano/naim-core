@@ -38,14 +38,19 @@ def records(dataset, split):
 
 def model_output(value, path, family, model_format, **metadata):
     import torch
+    from model_provenance import save_model_origin
+    if value["operation"] == "train": save_model_origin(value, path, family, model_format)
     profiled = value["parameters"].get("profile_only", False)
     if value["operation"] != "train":
         profiled = profiled or value.get("inputs", {}).get("model", {}).get("profile_only", False)
+    observations = {"torch_peak_allocated_bytes": torch.cuda.max_memory_allocated(),
+                    "memory_measurement": "torch_allocator_only"}
+    if "training_process_memory_measured" in metadata:
+        observations["training_process_memory_measured"] = metadata.pop("training_process_memory_measured")
     return artifact("model", path, format=model_format, family=family,
                     runtime_image=value["resources"]["image"],
                     profile_only=profiled,
-                    torch_peak_allocated_bytes=torch.cuda.max_memory_allocated(),
-                    memory_measurement="torch_allocator_only", **metadata)
+                    observations=observations, **metadata)
 
 
 def evaluation(value, model, dataset, split, metrics, **metadata):

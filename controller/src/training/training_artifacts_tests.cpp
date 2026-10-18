@@ -103,6 +103,7 @@ int training_artifacts_tests() {
                                          naim::HostAssignmentStatus::Applied);
     };
     auto data = descriptor("data-job", "dataset", 'a');
+    data["observations"] = {{"peak_bytes", 10}};
     job("data-job", "compute", {{"data", data}});
     artifacts.RegisterJob("data-job", "Source version");
     Json dependency = {{"key", "dataset"},
@@ -144,6 +145,7 @@ int training_artifacts_tests() {
     rejects([&] { artifacts.Resolve(cache.at("sha256"), "buildhost", true); },
             "GPU work resolved a dependency tree from another node");
     auto relocated_data = descriptor("data-copy", "dataset", 'a');
+    relocated_data["observations"] = {{"peak_bytes", 20}};
     relocated_data["manifest_sha256"] = std::string(64, 'f');
     job("data-copy", "buildhost", {{"data", relocated_data}});
     artifacts.RegisterJob("data-copy", "Relocated source");
@@ -153,6 +155,9 @@ int training_artifacts_tests() {
     artifacts.RegisterJob("cache-copy", "Relocated features");
     artifacts.RegisterJob("cache-copy", "Repeated registration");
     selected = artifacts.Resolve(cache.at("sha256"), "buildhost", true);
+    check(selected.at("dependency_bindings").at("dataset")
+                  .at("observations").at("peak_bytes") == 20,
+          "copy measurements were lost or treated as immutable content");
     check(selected.at("path") == relocated_cache.at("path") &&
               selected.at("dependency_bindings").at("dataset").at("path") ==
                   relocated_data.at("path"),
