@@ -54,6 +54,8 @@ def main():
     training = value["operation"] == "train"
     settings = params if training else json.loads((Path(source["path"]) / "training.json").read_text())["parameters"]
     if training:
+        from accelerate_checkpoint import AccelerateCheckpoint
+        recovery = AccelerateCheckpoint(value)
         folder = Path(data["path"])
         prepared = json.loads((folder / "dataset.json").read_text())
         if prepared["resolution"] != params["resolution"]:
@@ -70,8 +72,11 @@ def main():
                    "--checkpointing_steps", str(params["checkpoint_steps"]), "--checkpoints_total_limit", "2",
                    "--report_to", "tensorboard", "--logging_dir", "logs", "--dataloader_num_workers", "0"]
         if params["method"] == "lora": command.extend(["--rank", str(params["lora_rank"])])
+        resume_path = recovery.stage(trained)
+        if resume_path: command.extend(["--resume_from_checkpoint", resume_path])
         from executors.upstream import run
         run(value, command, trained / "logs")
+        checkpoint = recovery.output()
         if params["method"] == "lora":
             pipeline = StableDiffusionPipeline.from_pretrained(source["path"], local_files_only=True, torch_dtype=torch.bfloat16).to("cuda:0")
             pipeline.load_lora_weights(trained, local_files_only=True)
@@ -80,7 +85,9 @@ def main():
             pipeline = StableDiffusionPipeline.from_pretrained(trained, local_files_only=True, torch_dtype=torch.bfloat16).to("cuda:0")
         target = root / "model"; pipeline.save_pretrained(target, safe_serialization=True)
         atomic_json(target / "training.json", {"parameters": params, "dataset_id": prepared["source_data_id"], "base_model_id": source["sha256"], "framework_revision": DIFFUSERS_REVISION})
-        result({"model": model_output(value, target, "image_generation", "diffusers-stable-diffusion-v1", quantization="none", training_process_memory_measured=False)})
+        outputs = {"model": model_output(value, target, "image_generation", "diffusers-stable-diffusion-v1", quantization="none", training_process_memory_measured=False)}
+        if checkpoint: outputs["checkpoint"] = checkpoint
+        result(outputs)
     else:
         pipeline = StableDiffusionPipeline.from_pretrained(source["path"], local_files_only=True, torch_dtype=torch.bfloat16).to("cuda:0")
         schedule = DDPMScheduler.from_config(pipeline.scheduler.config)

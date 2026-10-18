@@ -92,6 +92,8 @@ def main():
     settings = params if training else json.loads((Path(source["path"]) / "training.json").read_text())["parameters"]
     dtype = torch.float16 if settings["precision"] == "fp16" else torch.bfloat16
     if training:
+        from accelerate_checkpoint import AccelerateCheckpoint
+        recovery = AccelerateCheckpoint(value)
         import psutil
         folder = Path(data["path"])
         prepared = json.loads((folder / "dataset.json").read_text())
@@ -112,15 +114,20 @@ def main():
             "--checkpointing_steps", str(params["checkpoint_steps"]), "--checkpoints_total_limit", "2",
             "--seed", str(params["seed"]), "--mixed_precision", params["precision"], "--enable_slicing", "--enable_tiling",
             "--dataloader_num_workers", "0", "--report_to", "tensorboard", "--logging_dir", "logs"]
+        resume_path = recovery.stage(trained)
+        if resume_path: command.extend(["--resume_from_checkpoint", resume_path])
         from executors.upstream import run
         run(value, command, trained / "logs")
+        checkpoint = recovery.output()
         pipeline = CogVideoXPipeline.from_pretrained(source["path"], local_files_only=True, torch_dtype=dtype).to("cuda:0")
         pipeline.load_lora_weights(trained, local_files_only=True)
         pipeline.fuse_lora(); pipeline.unload_lora_weights()
         target = root / "model"; pipeline.save_pretrained(target, safe_serialization=True)
         atomic_json(target / "training.json", {"parameters": params, "dataset_id": prepared["source_data_id"],
                     "base_model_id": source["sha256"], "framework_revision": DIFFUSERS_REVISION})
-        result({"model": model_output(value, target, "video_generation", "diffusers-cogvideox-v1", quantization="none", training_process_memory_measured=False)})
+        outputs = {"model": model_output(value, target, "video_generation", "diffusers-cogvideox-v1", quantization="none", training_process_memory_measured=False)}
+        if checkpoint: outputs["checkpoint"] = checkpoint
+        result(outputs)
         return
     cuda(value)
     pipeline = CogVideoXPipeline.from_pretrained(source["path"], local_files_only=True, torch_dtype=dtype).to("cuda:0")

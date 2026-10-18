@@ -27,13 +27,12 @@ def run(value, command, log_root):
                     key = "framework_" + tag if tag in PROGRESS_FIELDS else tag
                     progress.emit("metrics", phase="framework-training", step=scalar.step, **{key: scalar.value})
     process = subprocess.Popen(command, env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
+    stop_sent = False
     try:
         while process.poll() is None:
-            if stopped():
-                process.send_signal(signal.SIGINT)
-                try: process.wait(timeout=3)
-                except subprocess.TimeoutExpired: process.terminate()
-                raise InterruptedError("framework training stopped; periodic checkpoints are retained")
+            if stopped() and not stop_sent:
+                process.send_signal(signal.SIGTERM)
+                stop_sent = True
             forward_scalars()
             time.sleep(.5)
         if process.returncode:

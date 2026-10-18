@@ -29,6 +29,14 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
             formats=[FORMAT], required=False))
         train["outputs"].append(port("checkpoint", "checkpoint", "Complete training checkpoint",
             "The last complete native training state. This is separate from the exported model weights.", formats=[FORMAT], required=False))
+    if family in {"image_generation", "video_generation"}:
+        from accelerate_checkpoint import FORMAT
+        train["inputs"].append(port("checkpoint", "checkpoint", "Resume diffusion training",
+            "Continue with saved optimizer, random state and data position. Keep the same model, data, runtime and settings. Use one GPU.",
+            formats=[FORMAT], required=False))
+        train["outputs"].append(port("checkpoint", "checkpoint", "Complete diffusion checkpoint",
+            "Native Accelerate state, including its stateful data loader and mixed-precision scaler when required.",
+            formats=[FORMAT], required=False))
     if family == "tabular":
         from tabular_checkpoint import FORMAT
         train["inputs"].append(port("checkpoint", "checkpoint", "Resume table training",
