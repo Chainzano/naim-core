@@ -23,6 +23,10 @@ def deadline(job):
 
 def request_stop(job, reason):
     root = Path(job["output_root"])
+    if reason == "gpu_lease_deadline":
+        limit = job.get("training_config", {}).get("workflow_limit_reason")
+        if limit in {"time_limit", "gpu_budget"}:
+            reason = limit
     temporary = root / f".lease-control-{os.getpid()}.tmp"
     try:
         temporary.write_text(json.dumps({"action": "stop", "assignment_id": job["assignment_id"], "reason": reason}))

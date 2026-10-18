@@ -38,6 +38,25 @@ class LeaseWatchdogTests(unittest.TestCase):
             with self.assertRaises((ValueError, OSError)):
                 deadline(job)
 
+    def test_control_preserves_action_time_budget_and_operator_stop(self):
+        import json
+        from progress import Progress
+        for configured, requested, expected in [
+            ("time_limit", "gpu_lease_deadline", "time_limit"),
+            ("gpu_budget", "gpu_lease_deadline", "gpu_budget"),
+            ("time_limit", "operator_stop", "operator_stop"),
+        ]:
+            with self.subTest(configured=configured, requested=requested), tempfile.TemporaryDirectory() as root:
+                job = {"job_id": "bounded", "assignment_id": 7, "output_root": root,
+                       "training_config": {"workflow_limit_reason": configured}}
+                request_stop(job, requested)
+                self.assertEqual(json.loads((Path(root) / "control.json").read_text())["reason"], expected)
+                progress = Progress(job)
+                self.assertTrue(progress.should_stop())
+                self.assertEqual(progress.stop_reason, expected)
+                other = Progress({**job, "assignment_id": 8})
+                self.assertFalse(other.should_stop())
+
     def test_cooperative_stop_can_save_before_the_original_deadline(self):
         with tempfile.TemporaryDirectory() as root:
             output = Path(root)
