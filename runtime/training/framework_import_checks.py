@@ -37,6 +37,7 @@ def main():
     elif pack == "reinforcement":
         import gymnasium
         from stable_baselines3 import PPO
+        tests = ["ppo_checkpoint_tests"]
     elif pack == "forecasting":
         from chronos import Chronos2Pipeline
         tests = ["forecasting_data_tests"]

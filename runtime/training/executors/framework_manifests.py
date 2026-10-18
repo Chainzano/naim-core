@@ -29,6 +29,14 @@ def pack(image, name, label, family, module, training, columns, model_format, gp
             formats=[FORMAT], required=False))
         train["outputs"].append(port("checkpoint", "checkpoint", "Complete training checkpoint",
             "The last complete native training state. This is separate from the exported model weights.", formats=[FORMAT], required=False))
+    if family == "reinforcement_learning":
+        from ppo_checkpoint import FORMAT
+        train["inputs"].append(port("checkpoint", "checkpoint", "Resume complete PPO state",
+            "Restore a completed rollout, optimizer, schedule, random state and environment. Complete recovery is currently verified only for local Gymnasium CartPole environments; other environments export policy weights.",
+            formats=[FORMAT], required=False))
+        train["outputs"].append(port("checkpoint", "checkpoint", "Complete PPO checkpoint",
+            "The last complete optimizer update and environment state. A partial rollout does not replace it.",
+            formats=[FORMAT], required=False))
     check_parameters = {"split": field("Evaluation split", "Use development for selection or the final independent test for acceptance.", enum=["validation", "test"], default="test"),
                         "batch_size": common()["batch_size"], "seed": common()["seed"], **(evaluation or {})}
     check_model = {**model, "formats": [model_format]}

@@ -50,24 +50,29 @@ def trainer_state(path, world_size=1, scaler_required=False):
     return step
 
 
-def capture_trainer(value, path, framework, scaler_required=False, artifact_format=FORMAT):
+def capture_checkpoint(value, path, framework, artifact_format, step, restores, **state):
     root = Path(path).resolve(strict=True)
     output = Path(value["output_root"]).resolve()
     if root == output or not root.is_relative_to(output):
         raise ValueError("save checkpoints inside their training assignment")
+    if not isinstance(step, int) or isinstance(step, bool) or step < 1:
+        raise ValueError("checkpoint must contain completed training work")
     saved_context = context(value, framework)
-    step = trainer_state(root, saved_context["gpu_count"], scaler_required)
-    marker = {"context": saved_context, "step": step,
-              "restores": ["weights", "optimizer", "scheduler", "random_state", "data_order", "global_step"],
-              "scaler_required": scaler_required, "mode": "full_state"}
-    if scaler_required: marker["restores"].append("scaler")
-    atomic_json(root / MARKER, marker)
+    atomic_json(root / MARKER, {"context": saved_context, "step": step,
+        "restores": restores, "mode": "full_state", **state})
     references, bindings = input_references(value)
     result = artifact("checkpoint", root, format=artifact_format, dependencies=references,
-                      framework=framework, step=step, recovery_mode="full_state",
-                      recovery_context=saved_context)
+        framework=framework, step=step, recovery_mode="full_state", recovery_context=saved_context)
     if bindings: result["dependency_bindings"] = bindings
     return result
+
+
+def capture_trainer(value, path, framework, scaler_required=False, artifact_format=FORMAT):
+    step = trainer_state(path, len(value["resources"]["gpu_ids"]), scaler_required)
+    restores = ["weights", "optimizer", "scheduler", "random_state", "data_order", "global_step"]
+    if scaler_required: restores.append("scaler")
+    return capture_checkpoint(value, path, framework, artifact_format, step, restores,
+                              scaler_required=scaler_required)
 
 
 class TrainerCheckpoint:
@@ -86,7 +91,7 @@ class TrainerCheckpoint:
         marker = {"context": context(self.value, self.framework), "step": step,
                   "scaler_required": scaler_required, "mode": "full_state"}
         atomic_json(root / MARKER, marker)
-        atomic_json(self.catalog, {"schema_version": 2, "framework": self.framework,
+        atomic_json(self.catalog, {"schema_version": 2, "framework": self.framework, "format": self.artifact_format,
             "path": str(root), "step": step, "scaler_required": scaler_required})
 
     def callback(self):
@@ -112,11 +117,11 @@ class TrainerCheckpoint:
         return capture_trainer(self.value, catalog["path"], self.framework, catalog["scaler_required"], self.artifact_format)
 
 
-def resume_trainer(value, framework, artifact_format=FORMAT):
+def checked_checkpoint(value, framework, artifact_format):
     selected = value["inputs"].get("checkpoint")
     if selected is None: return None
     if selected.get("kind") != "checkpoint" or selected.get("format") != artifact_format:
-        raise ValueError("connect a complete native Trainer checkpoint")
+        raise ValueError("connect a complete native training checkpoint")
     verify(selected)
     root = Path(selected["path"])
     marker = json.loads((root / MARKER).read_text())
@@ -126,7 +131,18 @@ def resume_trainer(value, framework, artifact_format=FORMAT):
         changed = [key for key in sorted(set(saved) | set(expected)) if saved.get(key) != expected.get(key)]
         raise ValueError("full-state recovery needs the original " + ", ".join(changed) +
                          ". To start fresh optimization, connect an exported model instead.")
-    step = trainer_state(root, expected["gpu_count"], marker["scaler_required"])
-    if marker.get("mode") != "full_state" or marker.get("step") != step or selected.get("step") != step:
+    step = marker.get("step")
+    if (marker.get("mode") != "full_state" or selected.get("recovery_mode") != "full_state" or
+        not isinstance(step, int) or isinstance(step, bool) or step < 1 or selected.get("step") != step):
+        raise ValueError("checkpoint state differs from its checked recovery marker")
+    return root
+
+
+def resume_trainer(value, framework, artifact_format=FORMAT):
+    root = checked_checkpoint(value, framework, artifact_format)
+    if root is None: return None
+    marker = json.loads((root / MARKER).read_text())
+    step = trainer_state(root, len(value["resources"]["gpu_ids"]), marker["scaler_required"])
+    if marker["step"] != step:
         raise ValueError("checkpoint state differs from its checked recovery marker")
     return str(root)

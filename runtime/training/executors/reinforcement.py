@@ -19,27 +19,44 @@ def main():
     if value["operation"] == "train":
         if params["max_steps"] % params["rollout_steps"] or params["rollout_steps"] % params["batch_size"]:
             raise ValueError("use a step limit divisible by rollout length, and a batch size that divides the rollout length")
-        environment = gym.make(params["environment"])
-        environment.reset(seed=params["seed"])
+        from ppo_checkpoint import PPOCheckpoint
+        recovery = PPOCheckpoint(value)
+        class CheckpointPPO(PPO):
+            def _excluded_save_params(self):
+                return super()._excluded_save_params() + ["_checkpoint_writer"]
+
+            def train(self):
+                super().train()
+                if hasattr(self, "_checkpoint_writer"):
+                    self._checkpoint_writer.save(self, force=self.num_timesteps >= params["max_steps"])
+
+        model = recovery.load(CheckpointPPO)
+        resuming = model is not None
+        environment = model.get_env() if resuming else gym.make(params["environment"])
+        if not resuming: environment.reset(seed=params["seed"])
         class Progress(BaseCallback):
             def _on_step(self):
                 if self.num_timesteps % params["log_steps"] == 0:
                     emit("metrics", step=self.num_timesteps, **{key.replace("/", "_"): float(item) for key, item in self.model.logger.name_to_value.items() if isinstance(item, (int, float))})
-                if self.num_timesteps % params["checkpoint_steps"] == 0:
-                    self.model.save(root / f"checkpoint-{self.num_timesteps}")
                 return not stopped()
         try:
-            model = PPO("MlpPolicy", environment, device="cuda:0", learning_rate=params["learning_rate"],
+            model = model or CheckpointPPO("MlpPolicy", environment, device="cuda:0", learning_rate=params["learning_rate"],
                         n_steps=params["rollout_steps"], batch_size=params["batch_size"],
                         seed=params["seed"], verbose=0)
             if model.device.type != "cuda":
                 raise ValueError("PPO policy did not use CUDA")
-            model.learn(total_timesteps=params["max_steps"], callback=Progress())
+            model._checkpoint_writer = recovery
+            remaining = params["max_steps"] - model.num_timesteps
+            if remaining < 0: raise ValueError("the PPO checkpoint exceeds the original transition limit")
+            if remaining: model.learn(total_timesteps=remaining, callback=Progress(), reset_num_timesteps=not resuming)
             target = root / "model"; target.mkdir()
             model.save(target / "policy")
             atomic_json(target / "training.json", {"parameters": params, "environment": params["environment"],
                         "gymnasium_version": gym.__version__, "steps": model.num_timesteps, "device": "cuda:0"})
-            result({"model": model_output(value, target, "reinforcement_learning", "stable-baselines3-ppo-v1", quantization="none")})
+            outputs = {"model": model_output(value, target, "reinforcement_learning", "stable-baselines3-ppo-v1", quantization="none")}
+            checkpoint = recovery.output()
+            if checkpoint: outputs["checkpoint"] = checkpoint
+            result(outputs)
         finally:
             environment.close()
     else:
