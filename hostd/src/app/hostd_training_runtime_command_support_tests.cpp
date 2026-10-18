@@ -336,6 +336,19 @@ int hostd_training_runtime_command_support_tests() {
   for (int index = 0; index < 100000; ++index)
     forwarded += sampler.ShouldForward("events", json{{"phase", "verifying-inputs"}, {"file", "audio.flac"}, {"ts", 1000 + index / 1000}});
   Expect(forwarded == 50, "file-check backlog was not bounded by time");
+  naim::hostd::HostdTrainingProgressSampler sdk_sampler;
+  int sdk_forwarded = 0;
+  for (int index = 0; index < 100000; ++index)
+    sdk_forwarded += sdk_sampler.ShouldForward("events", json{
+        {"phase", "verifying-inputs"}, {"file", "audio.flac"},
+        {"ts", 1792330000.0 + static_cast<double>(index) / 1000}});
+  Expect(sdk_forwarded == 50,
+         "fractional SDK timestamps bypassed file-check sampling");
+  Expect(sdk_sampler.ShouldForward("events", json{
+      {"phase", "verifying-inputs"}, {"file", "audio.flac"},
+      {"ts", 1792330099.75}, {"error_message", "checksum failure"}}),
+      "fractional timestamps removed a file-check diagnostic");
+
   Expect(sampler.ShouldForward("events", json{{"phase", "verifying-inputs"}, {"file", "audio.flac"}, {"ts", 1099}, {"message", "checksum failure"}}),
          "file-check diagnostics must not be sampled");
   Expect(sampler.ShouldForward("metrics", json{{"phase", "verifying-inputs"}, {"file", "audio.flac"}, {"ts", 1099}}),
