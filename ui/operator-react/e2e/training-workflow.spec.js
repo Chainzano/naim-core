@@ -1026,7 +1026,8 @@ test("unmet quality goals retain an experimental model with reasons", async ({ p
   expect(state.errors).toEqual([]);
 });
 
-test("registered results show saved files, declared measures and acceptance reasons", async ({ page }, testInfo) => {
+for (const profileOnly of [false, true]) {
+test(`registered results show saved files and ${profileOnly ? "intentional resource profile" : "acceptance failure"}`, async ({ page }, testInfo) => {
   const blocks = ["restore", "evaluate", "acceptance"].map(id => ({type:`runtime.example.${id}`,label:id,description:"A registered operation.",inputs:[],outputs:[],fields:[]}));
   const state = await fixture(page, "training_operator", blocks);
   state.runs.push({id:"registered-results",kind:"run",output_name:"Registered model results",status:"completed",completed_stages:3,total_stages:3,
@@ -1035,6 +1036,11 @@ test("registered results show saved files, declared measures and acceptance reas
     stages:[{key:"restore",label:"Restore dataset",status:"completed",result:{outputs:{output:{kind:"dataset",format:"naim-records-v1",sha256:"version-a",file_count:12,size_bytes:2097152,splits:{train:8,validation:2,test:2},storage_publication:{node_name:"store01",status:"verified"}}}}},
       {key:"evaluate",label:"Check classifier",status:"completed",job:{node_name:"buildhost"},result:{outputs:{report:{kind:"report",complete:true,split:"test",evaluation:{accuracy:.975}}}}},
       {key:"acceptance",label:"Accept model",status:"completed",result:{outputs:{checks:{kind:"report",complete:true,passed:false,status:"experimental",reasons:["The model is a resource profile, not a final training result."]}}}}]});
+  if (profileOnly) {
+    state.runs[0].stages[0].result.outputs.model = {kind:"model",profile_only:true,sha256:"profile-model",file_count:17,size_bytes:2097152};
+    state.runs[0].stages[0].result.outputs.source = {kind:"model",sha256:"unmarked-input-model"};
+  }
+  state.runs[0].stages[0].job={phase:"completed",latest_metrics:{step:2944}};
   await page.goto("/?page=models&tab=training&run=registered-results");
   const results=page.getByRole("region",{name:"Experiment results",exact:true});
   await expect(results.getByRole("region",{name:"Saved outputs"})).toContainText("store01 · verified");
@@ -1042,10 +1048,22 @@ test("registered results show saved files, declared measures and acceptance reas
   await expect(table).toContainText("Classification accuracy · fraction");
   await expect(table).toContainText("0.975");
   await expect(table).toContainText("Final validation");
-  await expect(results).toContainText("One or more acceptance checks did not pass.");
+  if (profileOnly) {
+    await expect(results).toContainText("Resource profile completed. Saved models are experimental and excluded from automatic selection.");
+    await expect(results).not.toContainText("One or more acceptance checks did not pass.");
+  } else await expect(results).toContainText("One or more acceptance checks did not pass.");
+  const alignment = await results.locator(".training-run-stats").first().evaluate(list => {
+    const items=[...list.children];const box=element=>element.getBoundingClientRect();
+    return {aligned:items.every(item=>Math.abs(box(item.querySelector("dt")).left-box(item.querySelector("dd")).left)<1),first:box(items[0]).top,second:box(items[1]).top};
+  });
+  expect(alignment.aligned).toBe(true);
+  if(page.viewportSize().width>=1000) expect(Math.abs(alignment.first-alignment.second)).toBeLessThan(1);
   await results.getByText("Acceptance details",{exact:true}).click();
   await expect(results).toContainText("The model is a resource profile, not a final training result.");
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(()=>document.documentElement.clientWidth));
-  await screenshot(page,testInfo,"registered-results");
+  await page.getByRole("button",{name:"Graph",exact:true}).click();
+  await expect(page.locator('.react-flow__node[data-id="restore"]')).not.toContainText("step 2944");
+  await screenshot(page,testInfo,profileOnly ? "resource-profile-results" : "registered-results");
   expect(state.errors).toEqual([]);
 });
+}

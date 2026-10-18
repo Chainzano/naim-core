@@ -76,7 +76,7 @@ function WorkflowNode({ data, selected, isConnectable }) {
         </div>;
       })}
     </div>
-    {stage?.job && <small>{stage.job.phase}{stage.job.latest_metrics?.step != null ? ` · step ${stage.job.latest_metrics.step}` : ""}</small>}
+    {stage?.job && stage.status !== "completed" && <small>{stage.job.phase}{stage.job.latest_metrics?.step != null ? ` · step ${stage.job.latest_metrics.step}` : ""}</small>}
   </div>;
 }
 const nodeTypes = { workflow: WorkflowNode };
@@ -135,12 +135,15 @@ export function WorkflowResults({ run }) {
   const stages = run.stages || []; const published = stages.map((s) => s.result).filter((r) => r?.library_run_id);
   const outputs = workflowOutputsWithResults(run);
   const checks = outputs.filter(({ value }) => value.kind === "report" && ["accepted", "experimental"].includes(value.status));
+  const models = published.length ? published : outputs.filter(({ value }) => value.kind === "model" && value.profile_only !== undefined).map(({ value }) => value);
+  const profileOnly = models.length > 0 && models.every(value => value.profile_only === true);
   const actionType = stage => run.graph?.nodes?.find(node => node.id === stage.key)?.type;
   const goals = stages.filter(stage => stage.result?.goal && ["condition", "select_model"].includes(actionType(stage)));
   const evaluations = stages.filter(stage => stage.result?.evaluation && ["evaluate", "device", "calibrate"].includes(actionType(stage)));
   let summary = "No separate quality targets were declared for this experiment.";
   if (goals.length) summary = goals.every(stage => stage.result.goal.passed) ? "All declared quality goals were met." : "One or more quality goals were not met.";
   if (checks.length) summary = checks.every(({ value }) => value.passed) && goals.every(stage => stage.result.goal.passed) ? "All declared acceptance checks passed." : "One or more acceptance checks did not pass.";
+  if (profileOnly && run.status === "completed") summary = "Resource profile completed. Saved models are experimental and excluded from automatic selection.";
   return <section className="wf-final-results" aria-label="Experiment results"><div className="card-row"><h4>Experiment results</h4><span className="tag">Execution {statusText(run.status)}</span></div>
     <p>{summary}</p>
     <TrainingArtifactResults outputs={outputs} />
