@@ -75,7 +75,7 @@ test("operator builds a custom workflow without a model-specific template or GPU
   });
   await page.goto("/?page=models&tab=training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
-  await expect(page.getByRole("status").filter({hasText:"Loading training methods…"})).toBeVisible();
+  await expect(page.getByRole("status").filter({hasText:"Loading workflow templates…"})).toBeVisible();
   await expect(page.getByText("No plan templates are registered.",{exact:false})).toHaveCount(0);
   await screenshot(page,testInfo,"custom-workflow-methods-loading");
   releasePlans();
