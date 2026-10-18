@@ -16,6 +16,7 @@
 #include "naim/state/state_json.h"
 #include "state_apply/hostd_assignment_lock.h"
 #include "state_apply/hostd_training_credentials.h"
+#include "state_apply/hostd_training_paths.h"
 #include "state_apply/hostd_training_storage.h"
 
 namespace naim::hostd {
@@ -401,6 +402,13 @@ void HostdAssignmentService::ApplyClaimedAssignment(
       }
       inspection["training_config"]["dry_run"] = true;
       inspection["training_config"]["inspection_only"] = true;
+      inspection.erase("training_credentials_file");
+      inspection["_training_path_context"] = {
+          {"storage_root", storage_root},
+          {"state_root", state_root},
+          {"private_key_path", host_private_key_path.value_or("")}};
+      TrainingPaths(inspection.at("_training_path_context"))
+          .ValidateOutput(inspection.at("output_root").get<std::string>());
       support_.RunModelTrainingJob(inspection, node_name, backend.get(), assignment->id);
       return;
     }
@@ -426,6 +434,13 @@ void HostdAssignmentService::ApplyClaimedAssignment(
               node_name));
       auto training_payload = nlohmann::json::parse(assignment->desired_state_json);
       training_payload.erase("training_credentials_file");
+      training_payload["_training_path_context"] = {
+          {"storage_root", storage_root},
+          {"state_root", state_root},
+          {"private_key_path", host_private_key_path.value_or("")}};
+      TrainingPaths(training_payload.at("_training_path_context"))
+          .ValidateOutput(
+              training_payload.at("output_root").get<std::string>());
       auto &training_config = training_payload["training_config"];
       if (training_config.contains("executor_credential_envelope")) {
         const auto envelope = training_config.at("executor_credential_envelope")

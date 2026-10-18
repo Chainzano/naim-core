@@ -16,6 +16,7 @@
 #include "app/hostd_training_runtime_command_support.h"
 #include "naim/runtime/hugging_face_download.h"
 #include "naim/security/crypto_utils.h"
+#include "state_apply/hostd_training_paths.h"
 
 namespace naim::hostd {
 
@@ -319,16 +320,19 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     return;
   }
   const auto config = job.value("training_config", nlohmann::json::object());
+  const TrainingPaths paths(job.at("_training_path_context"));
   if (config.contains("gpu_budget_path")) {
     const std::filesystem::path budget = config.at("gpu_budget_path").get<std::string>();
     if (!budget.is_absolute() || budget.parent_path() == "/")
       throw std::runtime_error("GPU budget ledger requires an absolute non-root directory");
+    paths.ValidateMount(budget.parent_path());
     std::filesystem::create_directories(budget.parent_path());
   }
   for (const auto &reference : config.value("executor_archives", nlohmann::json::array())) {
     const std::filesystem::path cache = reference.at("cache_root").get<std::string>();
     if (!cache.is_absolute() || cache.lexically_normal() == "/")
       throw std::runtime_error("artifact cache must use an absolute non-root directory");
+    paths.ValidateMount(cache);
     std::filesystem::create_directories(cache);
     bootstrap_model_support_.AcquireStorageArtifact(reference.at("storage_node_name"), reference.at("archive_path"),
         (cache / "artifact.tar").string(), reference.at("archive_sha256"), node_name, backend, assignment_id);
@@ -337,6 +341,7 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     const auto& reference=config.at("model_artifact");
     const std::filesystem::path cache=config.at("model_cache_root").get<std::string>();
     if(!cache.is_absolute() || cache.lexically_normal()=="/")throw std::runtime_error("model cache must be an absolute non-root path");
+    paths.ValidateMount(cache);
     std::filesystem::create_directories(cache);
     bootstrap_model_support_.AcquireStorageArtifact(reference.at("storage_node_name").get<std::string>(), reference.at("archive_path").get<std::string>(),
         (cache/"model.tar").string(), reference.at("archive_sha256").get<std::string>(),node_name,backend,assignment_id);
@@ -346,6 +351,7 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     const std::filesystem::path cache = config.at("dataset_root").get<std::string>();
     if (!cache.is_absolute() || cache.lexically_normal() == "/")
       throw std::runtime_error("dataset cache must be an absolute non-root path");
+    paths.ValidateMount(cache);
     std::filesystem::create_directories(cache);
     bootstrap_model_support_.AcquireStorageArtifact(
         source.at("storage_node_name").get<std::string>(), source.at("archive_path").get<std::string>(),
@@ -358,6 +364,7 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     const std::filesystem::path cache(cache_text);
     if (!cache.is_absolute() || cache.lexically_normal() == "/")
       throw std::runtime_error("source cache must be an absolute non-root path");
+    paths.ValidateMount(cache);
     std::filesystem::create_directories(cache);
     const auto& reference = source.at("dataset_artifact");
     bootstrap_model_support_.AcquireStorageArtifact(

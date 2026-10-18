@@ -13,6 +13,7 @@
 #include "app/hostd_training_runtime_command_support.h"
 #include "naim/state/sqlite_store.h"
 #include "state_apply/hostd_training_credentials.h"
+#include "state_apply/hostd_training_paths.h"
 
 namespace fs = std::filesystem;
 using nlohmann::json;
@@ -61,6 +62,10 @@ int hostd_training_runtime_command_support_tests() {
       {"dataset_source", dataset_path.string()},
       {"output_root", output_root.string()},
       {"adapter_artifact_path", (output_root / "adapter").string()},
+      {"_training_path_context",
+       {{"storage_root", root.string()},
+        {"state_root", (root / "private-state").string()},
+        {"private_key_path", (root / "fixture.key").string()}}},
       {"training_config", json{{"dry_run", true}}},
   };
   const naim::hostd::HostdCommandSupport command_support;
@@ -134,6 +139,64 @@ int hostd_training_runtime_command_support_tests() {
                            private_file.parent_path().string()) &&
              !Contains(credential_command, "private-fixture-canary"),
          "credentials were exposed in the command or its directory mount");
+  const auto reject_command = [&](const json &unsafe,
+                                  const std::string &reason) {
+    bool rejected = false;
+    try {
+      naim::hostd::HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+          command_support, unsafe, output_root / "job.json", image);
+    } catch (const std::runtime_error &) {
+      rejected = true;
+    }
+    Expect(rejected, reason);
+  };
+  auto unsafe = authenticated;
+  unsafe["output_root"] = private_file.parent_path().string();
+  reject_command(unsafe, "output must not archive private source profiles");
+  unsafe["output_root"] = root.string();
+  reject_command(unsafe, "output must not archive the storage root itself");
+  unsafe["_training_path_context"]["storage_root"] =
+      (root / "outputs").string();
+  unsafe["output_root"] = dataset_dir.string();
+  reject_command(unsafe, "output must stay inside the configured storage root");
+  const auto outside_storage = root / "outputs" / "dataset-link";
+  fs::create_directory_symlink(dataset_dir, outside_storage);
+  unsafe["output_root"] = (outside_storage / "result").string();
+  reject_command(unsafe, "an output link must not escape the storage root");
+  unsafe = authenticated;
+  const auto escape = root / "outputs" / "state-link";
+  fs::create_directory_symlink(private_file.parent_path(), escape);
+  unsafe["output_root"] = (escape / "result").string();
+  reject_command(unsafe, "output links must not escape into private state");
+  unsafe = authenticated;
+  unsafe["base_model_path"] = private_file.string();
+  reject_command(unsafe, "native model inputs must not mount private profiles");
+  unsafe = authenticated;
+  unsafe["dataset_source"] = (root / "missing.jsonl").string();
+  reject_command(unsafe,
+                 "a file input must not mount a private state ancestor");
+  unsafe = authenticated;
+  unsafe["runner_profile"] = "naim-executor";
+  unsafe["training_config"]["executor_mounts"] = json::array({root.string()});
+  reject_command(unsafe,
+                 "executor inputs must not mount private state ancestors");
+  unsafe["training_config"]["executor_mounts"] = json::array({escape.string()});
+  reject_command(unsafe, "executor input links must not expose private state");
+  const auto separate = root / "node-state";
+  const naim::hostd::TrainingPaths nested(
+      {{"storage_root", (separate / "storage").string()},
+       {"state_root", separate.string()},
+       {"private_key_path", (separate / "node.key").string()}});
+  nested.ValidateOutput(separate / "storage" / "run");
+  nested.ValidateMount(separate / "storage");
+  bool state_rejected = false;
+  try {
+    nested.ValidateMount(separate / "control");
+  } catch (const std::runtime_error &) {
+    state_rejected = true;
+  }
+  Expect(state_rejected,
+         "a dedicated storage subtree must not permit other private state");
   Expect(
       Contains(command, "python3 /runtime/training/runner.py --job-file"),
       "training command should invoke the training runner");
@@ -322,6 +385,20 @@ int hostd_training_runtime_command_support_tests() {
                store.LoadHostAssignment(failed_compute)->status_message.find("new assignment") != std::string::npos,
            "retry must not run GPU computation twice under one budget entry");
 
+    recovery = payload;
+    recovery["output_root"] = (root / "state").string();
+    // A controller payload cannot replace the boundary from the worker config.
+    recovery["_training_path_context"]["state_root"] =
+        (root / "unrelated-state").string();
+    const int unsafe_assignment = enqueue("training:private-output");
+    Expect(!command_support.RunCommandOk(invoke),
+           "a private output assignment must fail before execution");
+    Expect(store.LoadHostAssignment(unsafe_assignment)->status !=
+                   naim::HostAssignmentStatus::Applied &&
+               !fs::exists(root / "state" /
+                           ("training-job-" +
+                            std::to_string(unsafe_assignment) + ".json")),
+           "the worker must replace forged path context before writing a job");
   }
   fs::remove_all(root, error);
   std::cout << "ok: hostd-training-runtime-command-support\n";
