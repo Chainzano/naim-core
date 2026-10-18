@@ -35,18 +35,20 @@ export default function TrainingPlanGenerator({ fetchJson, path, nodes, resource
   const instanceId = React.useId().replaceAll(":", "");
   const fieldId = key => `${instanceId}-${key}`;
   const [plans, setPlans] = useState([]); const [selected, setSelected] = useState("");
+  const [loading, setLoading] = useState(true);
   const [values, setValues] = useState({}); const [name, setName] = useState("");
   const [experimentBudget, setExperimentBudget] = useState("");
   const [budgetBusy, setBudgetBusy] = useState(false);
   const [hours, setHours] = useState(2); const [budgetEdited, setBudgetEdited] = useState(false); const [storage, setStorage] = useState("");
   const [busy, setBusy] = useState(false); const [error, setError] = useState("");
   useEffect(() => {
-    let active = true;
+    let active = true; setLoading(true);
     fetchJson(path("plans")).then(result => { if (active) {
       const next = result.plans?.find(plan => plan.available !== false) || result.plans?.[0];
       setPlans(result.plans || []); setSelected(next?.id || ""); setValues(next ? parameterDefaults(next.parameters) : {});
     } })
-      .catch(error => { if (active) setError(error.message); });
+      .catch(error => { if (active) setError(error.message); })
+      .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [fetchJson, path]);
   const plan = plans.find(plan => plan.id === selected);
@@ -65,7 +67,7 @@ export default function TrainingPlanGenerator({ fetchJson, path, nodes, resource
   return <section className="wf-plan-generator" aria-label="Generate training plan">
     <h4>Generate an editable plan</h4><p>Choose a method from the installed executors. Set its inputs and limits, then review every action before starting.</p>
     {error && <p role="alert">{error}</p>}
-    {!plans.length ? <p className="list-detail">No plan templates are registered. An administrator can install an executor manifest with complete plans.</p> :
+    {loading ? <p className="list-detail" role="status">Loading training methods…</p> : !plans.length ? (!error && <p className="list-detail">No plan templates are registered. An administrator can install an executor manifest with complete plans.</p>) :
       <form onSubmit={generate}>
         <div className="wf-field"><label htmlFor={fieldId("wf-plan-method")}>Training method</label><select className="text-input" id={fieldId("wf-plan-method")} disabled={busy} value={selected} onChange={event => { const next = plans.find(plan => plan.id === event.target.value); setSelected(event.target.value); setValues(next ? parameterDefaults(next.parameters) : {}); }}>{plans.map(plan => <option key={plan.id} value={plan.id} disabled={plan.available === false}>{plan.label}{plan.available === false ? " · missing executor" : ""}</option>)}</select><p className="list-detail">{plan?.description}</p>{plan?.available === false && <p role="status">Install the required executor operations before creating this plan: {plan.missing_operations?.join(", ")}</p>}</div>
         <div className="wf-settings-grid">

@@ -198,3 +198,8 @@
 .wf-input-choice input { flex: 0 0 auto; inline-size: 18px; block-size: 18px; accent-color: var(--blue); }
 .wf-input-choice span { min-inline-size: 0; overflow-wrap: anywhere; }
 .wf-input-choice small { display: block; color: var(--text-muted); }
+
+.wf-editor.is-empty{display:block;min-height:0}
+.wf-editor.is-empty :is(.wf-canvas,.wf-step-list){display:none}
+.wf-editor.is-empty .wf-inspector{border:0}
+.wf-editor.is-empty .wf-inspector>p{margin:0}
