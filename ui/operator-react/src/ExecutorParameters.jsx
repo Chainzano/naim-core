@@ -1,5 +1,5 @@
 import React from "react";
-import Form from "@rjsf/core";
+import Form, { getDefaultRegistry } from "@rjsf/core";
 import validator from "@rjsf/validator-ajv8";
 import { ADDITIONAL_PROPERTY_FLAG, getDefaultFormState, getTemplate, getUiOptions } from "@rjsf/utils";
 import { WorkflowFieldType } from "./WorkflowTypes.jsx";
@@ -24,9 +24,36 @@ const ButtonTemplates = {
   MoveUpButton: action("Move up", "m6 14 6-6 6 6"), MoveDownButton: action("Move down", "m6 10 6 6 6-6"),
   CopyButton: action("Copy", "M9 9h11v11H9zM4 15V4h11"), ClearButton: action("Clear", "m6 6 12 12M6 18 18 6"),
 };
+const DefaultObjectFieldTemplate = getDefaultRegistry().templates.ObjectFieldTemplate;
+
+function fieldErrors(value) {
+  if (!value || typeof value !== "object") return false;
+  return Boolean(value.__errors?.length) || Object.values(value).some(fieldErrors);
+}
+
+function ObjectParameters(props) {
+  const primary = props.schema["x-naim-primary"];
+  const visible = new Set([...(Array.isArray(primary) ? primary : []), ...(props.schema.required || [])]);
+  const advanced = Array.isArray(primary) ? props.properties.filter(property => !visible.has(property.name)) : [];
+  const invalid = advanced.some(property => fieldErrors(props.errorSchema?.[property.name]));
+  const [expanded, setExpanded] = React.useState(false);
+  React.useEffect(() => { if (invalid) setExpanded(true); }, [invalid]);
+  if (!advanced.length) return <DefaultObjectFieldTemplate {...props} />;
+  const main = [...visible].map(name => props.properties.find(property => property.name === name)).filter(Boolean);
+  const disclosure = { name: "__advanced_settings", content: <details key="advanced" className="wf-schema-advanced" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
+    <summary aria-label={`${props.title || "Parameters"}: advanced settings`}><svg className="wf-schema-disclosure-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>Advanced settings <span>{invalid ? "Check values" : `${advanced.length} ${advanced.length === 1 ? "field" : "fields"}`}</span></summary>
+    <div className="wf-schema-advanced-fields">{advanced.map(property => property.content)}</div>
+  </details> };
+  return <DefaultObjectFieldTemplate {...props} properties={[...main, disclosure]} />;
+}
 
 export default function ExecutorParameters({ id, schema, value, disabled, onChange, Help, uiSchema = {}, formContext }) {
-  const templates = React.useMemo(() => ({ ButtonTemplates,
+  const templates = React.useMemo(() => ({ ButtonTemplates, ObjectFieldTemplate: ObjectParameters,
+    TitleFieldTemplate: function GroupTitle({ id: titleId, title, schema: fieldSchema, required }) {
+      return <legend id={titleId} className="wf-field-title"><span>{title}{required ? " *" : ""}</span><WorkflowFieldType field={fieldSchema} />
+        {fieldSchema.description && <Help label={title}>{fieldSchema.description}</Help>}
+      </legend>;
+    },
     WrapIfAdditionalTemplate: function AdditionalField(props) {
       const { id: fieldId, label, schema: fieldSchema, children, classNames = "", style, disabled: unavailable, readonly, onKeyRenameBlur, onRemoveProperty } = props;
       if (!(ADDITIONAL_PROPERTY_FLAG in fieldSchema)) return <div className={`form-group ${classNames}`} style={style}>{children}</div>;
@@ -45,7 +72,7 @@ export default function ExecutorParameters({ id, schema, value, disabled, onChan
         <WorkflowFieldType field={fieldSchema} />
         {rawDescription && <Help label={label}>{rawDescription}</Help>}
       </div>}
-      {children}{!displayLabel && fieldSchema.type !== "boolean" && rawDescription && <Help label={label}>{rawDescription}</Help>}{errors}
+      {children}{!displayLabel && !["boolean", "object", "array"].includes(fieldSchema.type) && rawDescription && <Help label={label}>{rawDescription}</Help>}{errors}
     </div></Wrap>;
   } }), [Help]);
   const widgets = React.useMemo(() => ({ TrainingStorageSource, TrainingCredentialSelect, CheckboxWidget: function Checkbox({ id: inputId, label, value, onChange: change, disabled: unavailable, readonly, schema: fieldSchema, rawErrors = [] }) {

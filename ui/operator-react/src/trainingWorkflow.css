@@ -81,6 +81,13 @@
 .wf-plan-generator > form { display: grid; gap: 20px; }
 .wf-plan-generator > form > button { justify-self: start; }
 .wf-schema-form .field-object > fieldset { display: grid; gap: 16px; }
+.wf-schema-advanced { border-inline-start: 2px solid var(--panel-border); min-width: 0; }
+.wf-schema-advanced > summary { min-height: 44px; display: flex; align-items: center; gap: 12px; padding: 8px 16px; cursor: pointer; list-style-position: inside; }
+.wf-schema-advanced > summary::-webkit-details-marker { display: none; }
+.wf-schema-disclosure-icon { flex: 0 0 auto; color: var(--muted); }
+.wf-schema-advanced[open] > summary .wf-schema-disclosure-icon { transform: rotate(90deg); }
+.wf-schema-advanced > summary span { margin-inline-start: auto; color: var(--muted); font-size: 0.85em; }
+.wf-schema-advanced-fields { display: grid; gap: 16px; padding: 8px 16px 16px; }
 .wf-schema-form .wf-schema-action { display: inline-flex; align-items: center; justify-content: center; min-width: 40px; }
 @media (pointer: coarse) { .wf-schema-form .wf-schema-action { min-width: 44px; } }
 .wf-schema-additional { border-inline-start: 2px solid var(--panel-border); padding-inline-start: 16px; margin-block: 16px; }
