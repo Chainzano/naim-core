@@ -73,7 +73,7 @@ def build(catalogue, trials=2):
         'reader':reader('Initial reader','Continue from a saved EmbeddingGemma 2 reader. Its architecture, verified cache references and sampling settings are inherited.'),
         'reference':reader('Quality reference','A calibrated reference on the same development dataset. The selection step keeps the reference if the new candidate fails its quality limits.'),
         'dataset':field('Prepared speech dataset','Choose a checked storage dataset with train, validation, test and accented-test partitions.',**{'x-naim-resource':{'collection':'datasets'}}),
-        'node':field('Compute node','Use the node with the selected reader and matching verified feature caches.',format='naim:node'),
+        'node':field('Compute node','Use the node with the selected reader and matching verified feature caches.',format='naim:cuda-node'),
         'gpus':field('CUDA GPUs','Explicit device indices or GPU UUIDs. Only these devices are exposed to the run.','array',items={'type':'string','minLength':1},minItems=1,maxItems=1,uniqueItems=True,default=['0']),
         'training_minutes':field('Training time limit','Maximum time for reader training. Final calibration and test actions have separate limits.','number',minimum=1,maximum=10080,default=30),
         'training_steps':field('Maximum optimizer steps','A second training limit. Training stops when either its step or time limit is reached.','integer',minimum=1,default=1000),

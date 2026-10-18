@@ -1,11 +1,13 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { cudaTrainingNodes } from "./trainingNodeResources.js";
 import ExecutorParameters, { parameterDefaults } from "./ExecutorParameters.jsx";
 
-function withResources(schema, nodes, resources, values) {
+function withResources(schema, nodes, resources, values, observations) {
   if (!schema || typeof schema !== "object") return schema;
-  const result = Array.isArray(schema) ? schema.map(value => withResources(value, nodes, resources, values))
-    : Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, withResources(value, nodes, resources, values)]));
+  const result = Array.isArray(schema) ? schema.map(value => withResources(value, nodes, resources, values, observations))
+    : Object.fromEntries(Object.entries(schema).map(([key, value]) => [key, withResources(value, nodes, resources, values, observations)]));
   let options = {
+    "naim:cuda-node": cudaTrainingNodes(nodes, observations).map(node => ({ const: node.value || node.node_name, title: node.label || node.node_name || node.value })),
     "naim:node": nodes.map(node => ({ const: node.value || node.node_name, title: node.label || node.node_name || node.value })),
     "naim:storage": (resources.storage_nodes || []).map(node => ({ const: node.node_name, title: node.node_name })),
     "naim:artifact": (resources.artifacts || []).map(item => ({ const: item.id, title: `${item.name} · ${item.storage_node || item.node_name}` })),
@@ -24,11 +26,11 @@ function withResources(schema, nodes, resources, values) {
   }).map(item => ({ const:item.id, title:`${item.name || item.label || item.id}${(item.storage_node || item.node_name || item.artifact?.storage_node_name) ? ` · ${item.storage_node || item.node_name || item.artifact.storage_node_name}` : ""}${(item.dataset_version || item.artifact?.version) ? ` · ${item.dataset_version || item.artifact.version}` : ""}` }));
   if (resource?.allow_empty) options = [{ const:"", title:"Public source · no credential" }, ...options];
   delete result["x-naim-resource"];
-  if (options) { delete result.format; result.oneOf = options.length ? options : [{ const:"", title:"No registered resources" }]; }
+  if (options) { delete result.format; result.oneOf = options.length ? options : [{ const:"", title:schema.format === "naim:cuda-node" ? "No node reports CUDA GPUs" : "No registered resources" }]; }
   return result;
 }
 
-export default function TrainingPlanGenerator({ fetchJson, path, nodes, resources, Help, onCreated }) {
+export default function TrainingPlanGenerator({ fetchJson, path, nodes, resources, observations = [], Help, onCreated }) {
   const instanceId = React.useId().replaceAll(":", "");
   const fieldId = key => `${instanceId}-${key}`;
   const [plans, setPlans] = useState([]); const [selected, setSelected] = useState("");
@@ -46,7 +48,7 @@ export default function TrainingPlanGenerator({ fetchJson, path, nodes, resource
   }, [fetchJson, path]);
   const plan = plans.find(plan => plan.id === selected);
   useEffect(() => { if (plan && !budgetEdited) setHours(plan.budget_hint_hours ?? 2); }, [plan, budgetEdited]);
-  const schema = useMemo(() => withResources(plan?.parameters, nodes, resources, values), [plan, nodes, resources, values]);
+  const schema = useMemo(() => withResources(plan?.parameters, nodes, resources, values, observations), [plan, nodes, resources, values, observations]);
   async function generate(event) {
     event.preventDefault(); setBusy(true); setError("");
     try {

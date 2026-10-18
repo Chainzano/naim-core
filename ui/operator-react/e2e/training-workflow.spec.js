@@ -608,10 +608,44 @@ test("registered executor fields retain focus and expose named outputs", async (
   expect(state.errors).toEqual([]);
 });
 
+
+test("CUDA action node choices keep storage available for file actions", async ({page}, testInfo) => {
+  const state = await fixture(page);
+  await page.route("**/api/v1/hostd/hosts**", route => route.fulfill({contentType:"application/json",body:JSON.stringify({items:[{node_name:"buildhost",session_state:"connected"},{node_name:"store01",session_state:"connected"}]})}));
+  let devices=[{gpu_device:"0",name:"CUDA GPU",free_vram_mb:95000}];
+  await page.route("**/api/v1/host-observations**", route => route.fulfill({contentType:"application/json",body:JSON.stringify({observations:[{node_name:"buildhost",gpu_telemetry:{devices}},{node_name:"store01",gpu_telemetry:{devices:[]}}]})}));
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByRole("button",{name:"Create speech workflow",exact:true}).click();
+  await page.getByRole("button",{name:"Steps",exact:true}).click();
+  const editor=page.getByRole("region",{name:"Training workflow",exact:true});
+  await editor.locator(".wf-step").filter({hasText:"Prepare inputs"}).click();
+  await expect(editor.getByRole("combobox",{name:/Execution node/})).toContainText("store01");
+  if(await editor.getByRole("button",{name:"Back to actions",exact:true}).isVisible()) await editor.getByRole("button",{name:"Back to actions",exact:true}).click();
+  await editor.locator(".wf-step").filter({hasText:"Train model"}).click();
+  const compute=editor.getByRole("combobox",{name:/Execution node/});
+  await expect(compute).not.toContainText("store01");
+  await compute.selectOption("buildhost");
+  await page.getByRole("button",{name:"Save draft",exact:true}).click();
+  devices=[];
+  await page.reload();
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByLabel("Open a saved draft",{exact:true}).selectOption(state.drafts[0].id);
+  await page.getByRole("button",{name:"Steps",exact:true}).click();
+  if(await editor.getByRole("button",{name:"Back to actions",exact:true}).isVisible()) await editor.getByRole("button",{name:"Back to actions",exact:true}).click();
+  await editor.locator(".wf-step").filter({hasText:"Train model"}).click();
+  await expect(compute).toHaveValue("buildhost");
+  await expect(compute.locator('option[value="buildhost"]')).toBeDisabled();
+  await expect(editor.getByText("No registered node reports CUDA GPUs. Check its connection and GPU telemetry.")).toBeVisible();
+  await screenshot(page,testInfo,"cuda-node-unavailable");
+  expect(state.errors).toEqual([]);
+});
 test("operators generate an editable plan with registered storage resources", async ({ page }, testInfo) => {
   const operation = { type:"runtime.example.train", label:"Train a model", description:"Use the selected data.", inputs:[], outputs:[{ key:"model", type:"model", label:"Model" }], fields:[{ key:"parameters", type:"schema", label:"Settings", default:{}, schema:{ type:"object", properties:{} }, help:"Training settings." }] };
   await fixture(page, "training_operator", [operation]);
-  const schema = { type:"object", additionalProperties:false, required:["dataset"], "x-naim-order":["dataset","search_space"], properties:{
+  await page.route("**/api/v1/hostd/hosts**", route => route.fulfill({ contentType:"application/json", body:JSON.stringify({ items:[{node_name:"buildhost",session_state:"connected"},{node_name:"store01",session_state:"connected"},{node_name:"no-telemetry",session_state:"connected",capacity_summary:{gpu_count:2}}] }) }));
+  const schema = { type:"object", additionalProperties:false, required:["dataset","node"], "x-naim-order":["dataset","node","search_space"], properties:{
+    node:{type:"string",title:"Compute node",description:"Use a node that reports CUDA GPUs.",format:"naim:cuda-node"},
     search_space:{ type:"object", title:"Search ranges", description:"The bounded parameter suggestions.", default:{ learning_rate:{ low:0.000001, high:0.00005, log:true } }, additionalProperties:{ type:"object", title:"Range", properties:{
       low:{ type:"number", title:"Minimum", description:"The smallest allowed value." }, high:{ type:"number", title:"Maximum", description:"The largest allowed value." },
       log:{ type:"boolean", title:"Logarithmic", description:"Sample orders of magnitude.", default:false } } } },
@@ -634,6 +668,11 @@ test("operators generate an editable plan with registered storage resources", as
   await page.getByLabel("Output storage", { exact:true }).selectOption("store01");
   await page.getByRole("combobox", { name:/^Input dataset/ }).selectOption({ label:"Speech data · checked version · store01" });
   await expect(page.getByRole("combobox", { name:/^Input dataset/ })).not.toContainText("Wrong");
+  const compute = page.getByRole("combobox", {name:/^Compute node/});
+  await expect(compute).toContainText("buildhost");
+  await expect(compute).not.toContainText("store01");
+  await expect(compute).not.toContainText("no-telemetry");
+  await compute.selectOption({label:"buildhost"});
   const minimum = page.getByRole("spinbutton", { name:"Minimum", exact:true });
   await expect(minimum).toHaveValue("0.000001");
   await expect(page.getByRole("checkbox", { name:"Logarithmic", exact:true })).toBeChecked();
@@ -648,6 +687,7 @@ test("operators generate an editable plan with registered storage resources", as
   await screenshot(page, testInfo, "generated-plan-inputs");
   await page.getByRole("button", { name:"Create editable plan", exact:true }).click();
   await expect(page.getByLabel("Run name", { exact:true })).toHaveValue("My checked speech model");
+  expect(submitted.parameters.node).toBe("buildhost");
   expect(submitted.parameters.dataset).toBe("saved:data:dataset");
   expect(submitted.storage_node).toBe("store01");
   expect(submitted.parameters.search_space.learning_rate).toEqual({ low:0.0000005, high:0.00005, log:true });

@@ -51,6 +51,11 @@ class FrameworkPlanTests(unittest.TestCase):
                     self.assertEqual(len(ordered), len(set(ordered)))
                     self.assertTrue(set(ordered).issubset(fields))
                     nodes = {node["id"]: node for node in graph["nodes"]}
+                    self.assertEqual(fields["node"]["format"], "naim:cuda-node")
+                    if "data-ready" in nodes:
+                        self.assertIn("dataset", nodes["data-ready"]["label"])
+                    if "model-ready" in nodes:
+                        self.assertIn("model", nodes["model-ready"]["label"])
                     if "model_artifact" in fields:
                         self.assertNotIn("model_source", fields)
                         self.assertNotIn("model-source", nodes)

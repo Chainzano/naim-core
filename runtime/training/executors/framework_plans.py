@@ -33,7 +33,7 @@ def saved_dataset(plan, dataset_format="naim-records-v1"):
     graph = plan["graph"]
     removed_nodes = {"data-source", "prepare", "speech-data"}
     graph["nodes"] = [node for node in graph["nodes"] if node["id"] not in removed_nodes]
-    graph["nodes"].append({"id": "saved-data", "type": "artifact", "position": {"x": 0, "y": 0}, "settings": {"artifact_id": {"$input": "dataset_artifact"}}})
+    graph["nodes"].append({"id": "saved-data", "label": "Saved dataset", "type": "artifact", "position": {"x": 0, "y": 0}, "settings": {"artifact_id": {"$input": "dataset_artifact"}}})
     graph["edges"] = [edge for edge in graph["edges"] if edge["source"] not in removed_nodes and edge["target"] not in removed_nodes]
     graph["edges"].append({"source": "saved-data", "sourceHandle": "output", "target": "data-ready", "targetHandle": "artifact"})
     if not any(node.get("settings", {}).get("node_name") == {"$input": "storage"} for node in graph["nodes"]):
@@ -57,7 +57,7 @@ def saved_model(plan):
     plan["parameters"]["required"] = [name for name in plan["parameters"]["required"] if name not in removed] + ["model_artifact"]
     graph = plan["graph"]
     graph["nodes"] = [node for node in graph["nodes"] if node["id"] != "model-source"]
-    graph["nodes"].append({"id": "saved-model", "type": "artifact", "position": {"x": 0, "y": 0}, "settings": {"artifact_id": {"$input": "model_artifact"}}})
+    graph["nodes"].append({"id": "saved-model", "label": "Saved model", "type": "artifact", "position": {"x": 0, "y": 0}, "settings": {"artifact_id": {"$input": "model_artifact"}}})
     graph["edges"] = [edge for edge in graph["edges"] if edge["source"] != "model-source" and edge["target"] != "model-source"]
     graph["edges"].append({"source": "saved-model", "sourceHandle": "output", "target": "model-ready", "targetHandle": "artifact"})
     if not any(node.get("settings", {}).get("node_name") == {"$input": "storage"} for node in graph["nodes"]):
@@ -80,11 +80,11 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
     source_fields = files(manifest["image"])["operations"][0]["parameters"]["properties"]
     quality_metrics = next(operation for operation in manifest["operations"] if operation["id"] == "evaluate").get("metrics", [])
     binding = lambda key: {"$input": key}
-    node = lambda key, kind, settings: {"id": key, "type": kind, "settings": settings, "position": {"x": 0, "y": 0}}
+    node = lambda key, kind, settings, label=None: {"id": key, "type": kind, "settings": settings, "position": {"x": 0, "y": 0}, **({"label": label} if label else {})}
     edge = lambda source, handle, target, port: {"source": source, "sourceHandle": handle, "target": target, "targetHandle": port}
     parameters = {
         "storage": field("Source storage node", "Acquire and retain original source files on this node. The experiment output storage holds final verified archives.", format="naim:storage"),
-        "node": field("Compute node", "Prepare verified local inputs and run this framework on this node.", format="naim:node"),
+        "node": field("Compute node", "Prepare verified local inputs and run this framework on this node.", format="naim:cuda-node"),
         "gpus": field("CUDA GPU IDs", "Explicit GPUs for model work. File preparation does not allocate a GPU.", "array", items={"type": "string", "minLength": 1}, minItems=1, maxItems=1, uniqueItems=True, default=["0"]),
         "training": {**copy.deepcopy(training), "title": "Training settings", "description": "Framework method, update limits and checkpoint settings."},
         "training_minutes": field("Training time limit", "The maximum training action time. The step limit can finish training earlier.", "number", minimum=.1, maximum=10080, default=30),
@@ -118,7 +118,7 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
                               "source_type": "dataset_source_type", "source": "dataset_source", "revision": "dataset_revision", "credential_profile": "dataset_credential_profile",
                               "configuration": "dataset_configuration", "include_patterns": "dataset_include_patterns", "endpoint_url": "dataset_endpoint_url"}.items()}}),
                       node("prepare", "runtime.naim-files.prepare", {"node_name": binding("storage"), "max_minutes": 120, "parameters": binding("preparation")}),
-                      node("data-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}})])
+                      node("data-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}}, "Prepare dataset on compute node")])
         edges.extend([edge("data-source", "output", "prepare", "dataset"), edge("prepare", "dataset", "data-ready", "artifact"), edge("data-ready", "output", "train", "dataset")])
     if base_model:
         parameters.update({"model_source": field("Base model repository", "Hugging Face model repository. Its resolved commit is saved with the artifact.", minLength=1),
@@ -128,7 +128,7 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
             **{"x-naim-resource": {"collection": "credential_profiles", "allow_empty": True, "match": {"kind": "huggingface"}, "match_parameter": {"node_name": "storage"}}})
         nodes.extend([node("model-source", "runtime.naim-files.fetch_model", {"node_name": binding("storage"), "max_minutes": 120,
                           "parameters": {"source_type": "huggingface", "source": binding("model_source"), "revision": binding("model_revision"), "credential_profile": binding("model_credential_profile"), "include_patterns": binding("model_include_patterns")}}),
-                      node("model-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}})])
+                      node("model-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}}, "Prepare model on compute node")])
         edges.extend([edge("model-source", "output", "model-ready", "artifact"), edge("model-ready", "output", "train", "model")])
     nodes.extend([node("test", "runtime.self.evaluate", {**compute, "max_minutes": binding("test_minutes"), "parameters": {"split": "test"}}),
                   node("acceptance", "runtime.naim-checks.acceptance", {"node_name": binding("node"), "max_minutes": 5,
@@ -148,7 +148,7 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
         parameters[key + "_revision"] = field(dependency["label"] + " revision", "Resolve this component to a fixed source commit on storage.", default="main")
         nodes.extend([node(key + "-source", "runtime.naim-files.fetch_model", {"node_name": binding("storage"), "max_minutes": 120,
                           "parameters": {"source_type": "huggingface", "source": binding(key + "_source"), "revision": binding(key + "_revision")}}),
-                      node(key + "-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}})])
+                      node(key + "-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}}, "Prepare " + dependency["label"])])
         edges.append(edge(key + "-source", "output", key + "-ready", "artifact"))
         for target, port in dependency["targets"]: edges.append(edge(key + "-ready", "output", target, port))
     for index, block in enumerate(nodes): block["position"] = {"x": index * 330, "y": 0}
