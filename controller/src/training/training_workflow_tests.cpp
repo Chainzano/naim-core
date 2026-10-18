@@ -16,7 +16,7 @@
 
 using nlohmann::json;
 namespace {
-void Check(bool value, const char *message) {
+void Check(bool value, const std::string &message) {
   if (!value)
     throw std::runtime_error(message);
 }
@@ -352,7 +352,8 @@ void CheckNativePackageResources(const std::filesystem::path &root,
       versions.size() == 2 && versions[0].at("original") == true &&
           versions[1].at("sha256") == update_digest &&
           versions[1].at("compatible") == true,
-      "recovery did not expose the recorded and registered executor versions");
+      "recovery did not expose the recorded and registered executor versions: " +
+          versions.dump() + "; expected update " + update_digest);
   const auto prior_revision =
       store.LoadModelTrainingRun(native_id)->payload_json;
   Check(call(Request("POST", route,
