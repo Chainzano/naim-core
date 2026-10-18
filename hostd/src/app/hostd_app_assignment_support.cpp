@@ -25,6 +25,22 @@ namespace naim::hostd {
 
 namespace {
 
+bool HasRecoveredTrainingCheckpoint(const nlohmann::json &report) {
+  const auto recovery = report.value("checkpoint_recovery", nlohmann::json::object());
+  const auto outputs = report.value("outputs", nlohmann::json::object());
+  return recovery.value("status", std::string{}) == "verified" &&
+      recovery.value("mode", std::string{}) == "full_state" &&
+      outputs.is_object() && !outputs.empty() &&
+      std::all_of(outputs.begin(), outputs.end(), [](const auto &output) {
+        return output.contains("path") && output.at("path").is_string() &&
+            output.contains("step") && output.at("step").is_number_integer() &&
+            output.at("step").template get<std::int64_t>() > 0 &&
+            output.value("kind", std::string{}) == "checkpoint" &&
+            output.value("recovery_mode", std::string{}) == "full_state" &&
+            output.value("artifact_contract_version", 0) == 2;
+      });
+}
+
 std::filesystem::path ResolveHostdSelfUpdateComposeFile(
     const nlohmann::json& payload,
     const std::optional<std::string>& hostd_compose_file,
@@ -316,7 +332,8 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     saved >> report;
     if (report.value("assignment_id", -1) != *assignment_id ||
         report.value("job_id", "") != job.at("job_id").get<std::string>() ||
-        (report.value("status", "") != "completed" && report.value("status", "") != "stopped")) {
+        (report.value("status", "") != "completed" && report.value("status", "") != "stopped" &&
+         !(report.value("status", "") == "failed" && HasRecoveredTrainingCheckpoint(report)))) {
       throw std::runtime_error("finished compute attempt cannot run again; resume with a new assignment");
     }
     FinalizeModelTrainingJob(job, node_name, backend, *assignment_id, std::move(report), 0);
@@ -713,10 +730,45 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
         {"gpu_count",job.value("training_config",nlohmann::json::object()).value("gpu_ids",nlohmann::json::array()).size()},
         {"error_message",exit_code==124||exit_code==137?"Training reached its hard time limit. Check the saved checkpoint before recovery.":"Training exited without a valid report."}};
     }
-    if(report.value("status",std::string{})=="failed" && !report.contains("checkpoints")) {
-      report["checkpoints"]=nlohmann::json::array();
-      for(const auto& entry:std::filesystem::directory_iterator(output))if(entry.is_directory() && entry.path().filename().string().starts_with("checkpoint-"))
-        report["checkpoints"].push_back({{"path",entry.path().string()},{"resumable",std::filesystem::is_regular_file(entry.path()/"trainer_state.json")&&std::filesystem::is_regular_file(entry.path()/"optimizer.pt")}});
+    if (report.value("status", std::string{}) == "failed") {
+      report["checkpoints"] = nlohmann::json::array();
+      if (job.value("runner_profile", std::string{}) == "naim-executor" &&
+          std::filesystem::is_regular_file(output / "checkpoint-catalog.json")) {
+        try {
+          const auto command = HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+              command_support_, job,
+              output / ("training-job-" + std::to_string(assignment_id) + ".json"),
+              HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(job), true);
+          if (!command_support_.RunCommandOk(command + " >" +
+                  command_support_.ShellQuote((output / "checkpoint-recovery.log").string()) + " 2>&1"))
+            throw std::runtime_error("The completed native checkpoint could not be verified.");
+          nlohmann::json recovered;
+          std::ifstream input(output / "checkpoint-recovery.json");
+          input >> recovered;
+          const auto image = job.at("training_config").at("executor_manifest").at("image");
+          if (recovered.value("job_id", std::string{}) != job.at("job_id") ||
+              recovered.value("assignment_id", -1) != assignment_id ||
+              recovered.at("executor_image") != image || !HasRecoveredTrainingCheckpoint(recovered))
+            throw std::runtime_error("The recovered checkpoint belongs to different work.");
+          for (const auto &key : {"outputs", "materialized_replicas", "checkpoint_recovery"})
+            if (recovered.contains(key)) report[key] = recovered.at(key);
+          for (const auto &checkpoint : report.at("outputs"))
+            report["checkpoints"].push_back({{"path", checkpoint.at("path")},
+                {"resumable", true}, {"sha256", checkpoint.at("sha256")},
+                {"format", checkpoint.at("format")}, {"step", checkpoint.at("step")}});
+          const auto saved = output / "reports" /
+              ("assignment-" + std::to_string(assignment_id) + ".json");
+          std::filesystem::create_directories(saved.parent_path());
+          { std::ofstream file(saved.string() + ".tmp"); file << report.dump(2) << "\n";
+            file.close(); if (!file) throw std::runtime_error("Cannot retain the failed compute receipt."); }
+          std::filesystem::rename(saved.string() + ".tmp", saved);
+        } catch (const std::exception &error) {
+          report["checkpoint_recovery"] = {{"status", "failed"}, {"error", error.what()}};
+          report["checkpoints"] = nlohmann::json::array();
+          report.erase("outputs");
+          report.erase("materialized_replicas");
+        }
+      }
     }
     FinalizeModelTrainingJob(job, node_name, backend, assignment_id, std::move(report),
         container.at("state").value("ExitCode", -1), name);
@@ -731,8 +783,16 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
   const auto job_id = job.at("job_id").get<std::string>();
   const bool valid_report = report.is_object() &&
       report.value("assignment_id", -1) == assignment_id && report.value("job_id", "") == job_id;
-  const auto status = valid_report ? report.value("status", std::string("failed")) : "failed";
-  bool success = valid_report && (status == "completed" || status == "stopped") && exit_code == 0;
+  const auto status = valid_report ? report.value("compute_status",
+      report.value("status", std::string("failed"))) : "failed";
+  const bool compute_success = valid_report &&
+      (status == "completed" || status == "stopped") && exit_code == 0;
+  const bool checkpoint_only = valid_report && status == "failed" &&
+      HasRecoveredTrainingCheckpoint(report) &&
+      job.at("training_config").value("storage_publication", nlohmann::json::object())
+          .value("format", std::string{}) == "files-v2";
+  bool success = compute_success || checkpoint_only;
+  if (checkpoint_only) report["status"] = "failed";
   std::string error = valid_report ? report.value("error_message", std::string{})
       : "training container exited without a valid result";
   const auto config = job.value("training_config", nlohmann::json::object());
@@ -760,6 +820,8 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
     }
   }
   report["compute_status"] = status;
+  if (status == "failed" && !report.contains("compute_error_message"))
+    report["compute_error_message"] = error;
   bool publication_retry = false;
   bool publication_stopped = false;
   bool local_publication = false;
@@ -948,7 +1010,7 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
         report["status"] = "publishing";
         report["error_message"] = "";
       } else if (publication_stopped) {
-        report["status"] = "stopped";
+        report["status"] = compute_success ? "stopped" : "failed";
         report["stop_reason"] = "operator_stop";
         report["storage_publication"]["status"] = "stopped";
       }
@@ -968,12 +1030,12 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
               {"event_kind", "event"},
               {"report", report},
               {"job_id", job_id},
-              {"error_message", success || publication_retry ? "" : error}}))
+              {"error_message", (success && compute_success) || publication_retry ? "" : error}}))
     return;
   if (!backend->TransitionClaimedHostAssignment(assignment_id,
-          success ? naim::HostAssignmentStatus::Applied :
+          success && compute_success ? naim::HostAssignmentStatus::Applied :
               publication_retry ? naim::HostAssignmentStatus::Pending : naim::HostAssignmentStatus::Failed,
-          success ? "training " + status : error)) return;
+          success && compute_success ? "training " + status : error)) return;
   if (!container_name.empty()) command_support_.RunCommandOk(
       command_support_.ResolvedDockerCommand() + " rm " + command_support_.ShellQuote(container_name) + " >/dev/null");
   if (success && config.contains("storage_publication") && !local_publication) {

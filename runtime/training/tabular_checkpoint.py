@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 
 from progress import atomic_json
+from checkpoint_catalog import write_catalog
 from training_checkpoint import MARKER, capture_checkpoint, checked_checkpoint, context
 
 FORMAT = "xgboost-training-state-v2"
@@ -48,9 +49,9 @@ class TabularCheckpoint:
         (pending / "snapshot.ubj").write_bytes(state["handle"])
         atomic_json(pending / "snapshot.json", {"version": xgb.__version__, "step": step})
         atomic_json(pending / MARKER, {"context": context(self.value, FRAMEWORK), "step": step,
-                                      "mode": "full_state"})
+                                      "mode": "full_state", "restores": ["trees", "training_configuration", "native_memory_state", "global_step"]})
         pending.rename(destination)
-        atomic_json(self.catalog, {"schema_version": 2, "framework": FRAMEWORK,
+        write_catalog(self.value, {"schema_version": 2, "framework": FRAMEWORK,
             "format": FORMAT, "path": str(destination), "step": step})
         complete = sorted((p for p in self.root.glob("checkpoint-*") if p.is_dir() and
                            (p / MARKER).is_file()), key=lambda p: int(p.name.split("-")[-1]))

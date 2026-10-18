@@ -5,6 +5,7 @@ import shutil
 
 from executor_sdk import request, stopped
 from progress import atomic_json
+from checkpoint_catalog import write_catalog
 from training_checkpoint import MARKER, capture_checkpoint, checked_checkpoint, context
 
 FORMAT = "accelerate-diffusion-state-v2"
@@ -71,8 +72,10 @@ class AccelerateCheckpoint:
             "next_epoch": epoch + int(loader.end_of_dataloader)})
         check_files(root, scaler_required)
         atomic_json(root / MARKER, {"context": context(self.value, FRAMEWORK), "step": step,
-            "mode": "full_state", "scaler_required": scaler_required})
-        atomic_json(self.catalog, {"schema_version": 2, "framework": FRAMEWORK, "format": FORMAT,
+            "mode": "full_state", "scaler_required": scaler_required,
+            "restores": ["weights", "optimizer", "scheduler", "random_state", "data_order", "global_step"] +
+                        (["scaler"] if scaler_required else [])})
+        write_catalog(self.value, {"schema_version": 2, "framework": FRAMEWORK, "format": FORMAT,
             "path": str(root), "step": step, "scaler_required": scaler_required})
 
     @staticmethod

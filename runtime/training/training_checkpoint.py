@@ -5,6 +5,7 @@ from pathlib import Path
 from artifact_transfer import verify
 from executor_sdk import artifact
 from progress import atomic_json
+from checkpoint_catalog import write_catalog
 
 FORMAT = "transformers-trainer-state-v2"
 MARKER = "naim-training-state.json"
@@ -74,6 +75,11 @@ def capture_checkpoint(value, path, framework, artifact_format, step, restores, 
     saved_context = context(value, framework)
     atomic_json(root / MARKER, {"context": saved_context, "step": step,
         "restores": restores, "mode": "full_state", **state})
+    catalog = Path(value["output_root"]) / "checkpoint-catalog.json"
+    if catalog.is_file():
+        saved = json.loads(catalog.read_text())
+        if Path(saved["path"]).resolve() == root:
+            write_catalog(value, {key: item for key, item in saved.items() if key != "file_state"})
     references, bindings = input_references(value)
     result = artifact("checkpoint", root, format=artifact_format, dependencies=references,
         framework=framework, step=step, recovery_mode="full_state", recovery_context=saved_context)
@@ -103,9 +109,11 @@ class TrainerCheckpoint:
             raise ValueError("save native checkpoints inside their assignment")
         step = trainer_state(root, len(self.value["resources"]["gpu_ids"]), scaler_required)
         marker = {"context": context(self.value, self.framework), "step": step,
-                  "scaler_required": scaler_required, "mode": "full_state"}
+                  "scaler_required": scaler_required, "mode": "full_state",
+                  "restores": ["weights", "optimizer", "scheduler", "random_state", "data_order", "global_step"] +
+                              (["scaler"] if scaler_required else [])}
         atomic_json(root / MARKER, marker)
-        atomic_json(self.catalog, {"schema_version": 2, "framework": self.framework, "format": self.artifact_format,
+        write_catalog(self.value, {"schema_version": 2, "framework": self.framework, "format": self.artifact_format,
             "path": str(root), "step": step, "scaler_required": scaler_required})
 
     def callback(self):

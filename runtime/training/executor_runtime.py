@@ -79,14 +79,19 @@ def operation_for(manifest, name):
     return next(operation for operation in manifest["operations"] if operation["id"] == name)
 
 
-def validate_result(value, operation, output_root, inputs):
+def validate_result(value, operation, output_root, inputs, *, checkpoint_only=False):
     from executor_sdk import artifact, checksum
     from artifact_contract import manifest_document, validate_descriptor_metadata, validate_port
     if value.get("schema_version") != 1 or not isinstance(value.get("outputs"), dict):
         raise ValueError("executor must return versioned typed outputs")
     json.dumps(value, allow_nan=False)
     ports = {port["key"]: port for port in operation["outputs"]}
-    required = {key for key, port in ports.items() if port.get("required", True)}
+    if checkpoint_only:
+        ports = {key: port for key, port in ports.items() if port["type"] == "checkpoint"}
+        if not value["outputs"] or any(item.get("recovery_mode") != "full_state"
+                                       for item in value["outputs"].values()):
+            raise ValueError("failed attempts may recover complete checkpoint outputs only")
+    required = set() if checkpoint_only else {key for key, port in ports.items() if port.get("required", True)}
     if not required.issubset(value["outputs"]) or set(value["outputs"]) - set(ports):
         raise ValueError("executor outputs do not match its declared ports")
     root = Path(output_root).resolve()

@@ -1982,6 +1982,20 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           }
         }
 
+        if (job.at("status") == "failed" &&
+            report.value("checkpoint_recovery", Json::object()).value("status", std::string{}) == "verified" &&
+            report.value("storage_publication", Json::object()).value("status", std::string{}) == "verified" &&
+            !stage.value("recovery_checkpoints", Json::object()).contains(jid.get<std::string>())) {
+          try {
+            TrainingArtifacts(store).RegisterJob(jid, raw.value("output_name", std::string{}) +
+                " · " + stage.at("label").get<std::string>() + " · Recovery");
+            stage["recovery_checkpoints"][jid.get<std::string>()] = report.at("outputs");
+            stage.erase("checkpoint_recovery_error");
+          } catch (const std::exception &error) {
+            stage["checkpoint_recovery_error"] = error.what();
+          }
+        }
+
         const bool bounded =
             job.at("status") == "stopped" &&
             report.value("stop_reason", std::string{}) == "time_limit" &&

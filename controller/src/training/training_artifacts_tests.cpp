@@ -56,11 +56,13 @@ int training_artifacts_tests() {
     const auto job = [&](const std::string &id, const std::string &node,
                          const Json &outputs, bool complete = true,
                          const Json &replicas = Json::array(),
-                         bool files = false) {
+                         bool files = false,
+                         const std::string &outcome = "completed",
+                         bool recovered = false) {
       naim::ModelTrainingJobRecord record;
       record.id = id;
       record.output_name = id;
-      record.status = "completed";
+      record.status = outcome;
       record.node_name = node;
       record.output_root = "/compute/" + id;
       record.training_config_json =
@@ -93,14 +95,20 @@ int training_artifacts_tests() {
           saved.id, Json{{"report",
                           {{"job_id", id},
                            {"assignment_id", saved.id},
-                           {"status", "completed"},
+                           {"status", outcome},
+                           {"checkpoint_recovery",
+                            recovered ? Json{{"status", "verified"},
+                                             {"mode", "full_state"}}
+                                      : Json::object()},
                            {"outputs", outputs},
                            {"materialized_replicas", replicas},
                            {"storage_publication", publication}}}}
                         .dump());
       if (complete)
-        store.UpdateHostAssignmentStatus(saved.id,
-                                         naim::HostAssignmentStatus::Applied);
+        store.UpdateHostAssignmentStatus(
+            saved.id, outcome == "failed"
+                          ? naim::HostAssignmentStatus::Failed
+                          : naim::HostAssignmentStatus::Applied);
     };
     auto data = descriptor("data-job", "dataset", 'a');
     data["observations"] = {{"peak_bytes", 10}};
@@ -155,8 +163,10 @@ int training_artifacts_tests() {
     artifacts.RegisterJob("cache-copy", "Relocated features");
     artifacts.RegisterJob("cache-copy", "Repeated registration");
     selected = artifacts.Resolve(cache.at("sha256"), "buildhost", true);
-    check(selected.at("dependency_bindings").at("dataset")
-                  .at("observations").at("peak_bytes") == 20,
+    check(selected.at("dependency_bindings")
+                  .at("dataset")
+                  .at("observations")
+                  .at("peak_bytes") == 20,
           "copy measurements were lost or treated as immutable content");
     check(selected.at("path") == relocated_cache.at("path") &&
               selected.at("dependency_bindings").at("dataset").at("path") ==
@@ -321,7 +331,8 @@ int training_artifacts_tests() {
                {"dataset_artifact",
                 {{"manifest_sha256", std::string(64, 'a')}}}}}}
             .dump());
-    store.UpdateHostAssignmentStatus(native_assignment.id, naim::HostAssignmentStatus::Applied);
+    store.UpdateHostAssignmentStatus(native_assignment.id,
+                                     naim::HostAssignmentStatus::Applied);
     const auto native_sources =
         naim::controller::TrainingNativeArtifactSources(store);
     check(native_sources.size() == 1 &&
@@ -342,6 +353,52 @@ int training_artifacts_tests() {
     store.UpsertModelTrainingJob(native_job);
     check(naim::controller::TrainingNativeArtifactSources(store).empty(),
           "a hidden native result remained selectable");
+    auto checkpoint = descriptor("failed-checkpoint", "checkpoint", '7');
+    checkpoint["recovery_mode"] = "full_state";
+    checkpoint["step"] = 3;
+    const auto canonical = [](Json &item) {
+      item["storage_publication"] = {
+          {"type", "files-v2"},
+          {"status", "verified"},
+          {"node_name", "store01"},
+          {"payload_kind", "directory"},
+          {"payload_relative_path", "training/artifacts/v2/" +
+                                        item.at("sha256").get<std::string>() +
+                                        "/payload"},
+          {"manifest_relative_path",
+           "training/artifacts/manifests/" +
+               item.at("manifest_sha256").get<std::string>() + ".json"},
+          {"manifest_sha256", item.at("manifest_sha256")},
+          {"file_count", item.at("file_count")},
+          {"size_bytes", item.at("size_bytes")}};
+    };
+    canonical(checkpoint);
+    job("failed-checkpoint", "compute", {{"checkpoint", checkpoint}}, true,
+        Json::array(), true, "failed", true);
+    artifacts.RegisterJob("failed-checkpoint", "Interrupted native training");
+    check(artifacts.Resolve(checkpoint.at("sha256"), "compute", true)
+                      .at("kind") == "checkpoint" &&
+              store.LoadModelTrainingJob("failed-checkpoint")->status ==
+                  "failed",
+          "checkpoint registration changed failed computation into success");
+    for (const auto &name : {"failed-model", "failed-weights",
+                             "failed-unverified", "failed-unconfirmed"}) {
+      auto invalid = descriptor(name, "checkpoint", '8');
+      invalid["recovery_mode"] = "full_state";
+      invalid["step"] = 3;
+      canonical(invalid);
+      if (std::string(name) == "failed-model")
+        invalid["kind"] = "model";
+      if (std::string(name) == "failed-weights")
+        invalid["recovery_mode"] = "weights_only";
+      job(name, "compute", {{"checkpoint", invalid}},
+          std::string(name) != "failed-unconfirmed", Json::array(), true,
+          "failed", std::string(name) != "failed-unverified");
+      rejects(
+          [&] { artifacts.RegisterJob(name, "Invalid failed output"); },
+          "a failed attempt registered incomplete or unconfirmed model state");
+    }
+
   } catch (...) {
     std::filesystem::remove_all(root);
     throw;

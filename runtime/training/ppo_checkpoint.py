@@ -5,6 +5,7 @@ import random
 import shutil
 
 from progress import atomic_json
+from checkpoint_catalog import write_catalog
 from training_checkpoint import MARKER, capture_checkpoint, checked_checkpoint, context
 
 FORMAT = "stable-baselines3-ppo-state-v2"
@@ -57,7 +58,7 @@ class PPOCheckpoint:
         atomic_json(pending / MARKER, {"context": context(self.value, FRAMEWORK),
             "step": model.num_timesteps, "mode": "full_state", "restores": RESTORES})
         pending.replace(target)
-        atomic_json(self.catalog, {"schema_version": 2, "framework": FRAMEWORK,
+        write_catalog(self.value, {"schema_version": 2, "framework": FRAMEWORK,
             "format": FORMAT, "path": str(target), "step": model.num_timesteps})
         self.last_step = model.num_timesteps
         completed = sorted((path for path in root.glob("checkpoint-*")
@@ -107,7 +108,7 @@ class PPOCheckpoint:
             self.last_step = model.num_timesteps
             local = Path(self.value["output_root"]) / ("checkpoint-" + str(model.num_timesteps))
             shutil.copytree(root, local)
-            atomic_json(self.catalog, {"schema_version": 2, "framework": FRAMEWORK,
+            write_catalog(self.value, {"schema_version": 2, "framework": FRAMEWORK,
                 "format": FORMAT, "path": str(local), "step": model.num_timesteps})
             return model
         except BaseException:
