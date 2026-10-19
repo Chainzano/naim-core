@@ -1,4 +1,5 @@
 #include <cstdint>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -13,7 +14,11 @@
 #include <openssl/params.h>
 #include <openssl/sha.h>
 
+#include "auth/auth_http_service.h"
+#include "auth/auth_support_service.h"
 #include "auth/webauthn_service.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_store.h"
 
 namespace {
 
@@ -288,35 +293,102 @@ void TestNativeRegistrationAndAuthentication() {
   const ByteVector signature = Sign(key, signed_data);
   EVP_PKEY_free(key);
 
-  const json authentication = service.Run(
-    "verify-authentication",
-    json{
-         {"expectedChallenge", challenge},
-         {"expectedOrigin", origin},
-         {"expectedRPID", rp_id},
-         {"credential",
-          {
+  json authentication_payload{
+      {"expectedChallenge", challenge},
+      {"expectedOrigin", origin},
+      {"expectedRPID", rp_id},
+      {"credential",
+       {
            {"id", EncodeBase64Url(credential_id)},
            {"publicKey", registration_info.at("credentialPublicKey")},
            {"counter", 0},
            {"transports", json::array({"internal"})},
-           }},
-         {"response",
-          {
-            {"id", EncodeBase64Url(credential_id)},
-            {"response",
-             {
-              {"authenticatorData", EncodeBase64Url(authentication_auth_data)},
-              {"clientDataJSON",
-               EncodeBase64Url(JsonBytes(authentication_client_data))},
-              {"signature", EncodeBase64Url(signature)},
-              }},
+       }},
+      {"response",
+       {
+           {"id", EncodeBase64Url(credential_id)},
+           {"response",
+            {
+                {"authenticatorData",
+                 EncodeBase64Url(authentication_auth_data)},
+                {"clientDataJSON",
+                 EncodeBase64Url(JsonBytes(authentication_client_data))},
+                {"signature", EncodeBase64Url(signature)},
             }},
-         });
-  Expect(authentication.value("verified", false), "authentication should verify");
-  Expect(
-    authentication.at("authenticationInfo").value("newCounter", 0) == 1,
-    "authentication counter should be returned");
+       }},
+  };
+  const json authentication =
+      service.Run("verify-authentication", authentication_payload);
+  Expect(authentication.value("verified", false),
+         "authentication should verify");
+  Expect(authentication.at("authenticationInfo").value("newCounter", 0) == 1,
+         "authentication counter should be returned");
+
+  for (const auto counter : {1, 2}) {
+    authentication_payload["credential"]["counter"] = counter;
+    const auto rejected =
+        service.Run("verify-authentication", authentication_payload);
+    Expect(!rejected.at("verified").get<bool>() &&
+               rejected.at("authenticationInfo").is_null(),
+           "equal and lower signed counters must fail normal verification");
+  }
+
+  struct PrivateDatabase {
+    std::filesystem::path root =
+        std::filesystem::temp_directory_path() /
+        ("naim-passkey-rejection-" +
+         naim::ComputeSha256Hex(naim::RandomTokenBase64(12)));
+    PrivateDatabase() { std::filesystem::create_directory(root); }
+    ~PrivateDatabase() {
+      std::error_code error;
+      std::filesystem::remove_all(root, error);
+    }
+  } temporary;
+  const auto database = (temporary.root / "controller.sqlite").string();
+  naim::ControllerStore store(database);
+  store.Initialize();
+  const auto user =
+      store.CreateBootstrapAdmin("counter-test", naim::HashPassword("fixture"));
+  store.InsertWebAuthnCredential(naim::WebAuthnCredentialRecord{
+      0, user.id, EncodeBase64Url(credential_id),
+      registration_info.at("credentialPublicKey"), 1, "[]", "", "", ""});
+  AuthSupportService auth;
+  PendingWebAuthnFlow flow;
+  flow.flow_id = "signed-counter-test";
+  flow.flow_kind = "login";
+  flow.user_id = user.id;
+  flow.challenge = challenge;
+  flow.rp_id = rp_id;
+  flow.origin = origin;
+  flow.expires_at = "2099-01-01 00:00:00";
+  auth.SavePendingWebAuthnFlow(flow);
+  AuthHttpService http{AuthHttpSupport(auth)};
+  HttpRequest request;
+  request.method = "POST";
+  request.path = "/api/v1/auth/login/finish";
+  request.body = json{{"flow_id", flow.flow_id},
+                      {"response", authentication_payload.at("response")}}
+                     .dump();
+  const auto rejected_login = http.HandleRequest(database, request);
+  Expect(rejected_login && rejected_login->status_code == 403 &&
+             json::parse(rejected_login->body).at("error").at("code") == "forbidden",
+         "a signed stale passkey must return an authentication refusal, not "
+         "HTTP 500");
+  Expect(!rejected_login->headers.contains("Set-Cookie") &&
+             store.LoadWebAuthnCredentialById(EncodeBase64Url(credential_id))
+                     ->counter == 1,
+         "a rejected passkey must not issue a session or alter its stored "
+         "counter");
+  store.UpdateWebAuthnCredentialCounter(EncodeBase64Url(credential_id), 0,
+                                        "2026-10-19 00:00:00");
+  const auto accepted_login = http.HandleRequest(database, request);
+  Expect(accepted_login && accepted_login->status_code == 200 &&
+             accepted_login->headers.contains("Set-Cookie") &&
+             store.LoadWebAuthnCredentialById(EncodeBase64Url(credential_id))
+                     ->counter == 1,
+         "an advancing signed counter must still issue a session and update "
+         "its counter");
+  std::cout << "ok: signed-stale-passkey-http-refusal" << '\n';
 
   std::cout << "ok: native-webauthn-registration-authentication" << '\n';
 }

@@ -1041,7 +1041,8 @@ AuthHttpService::HandleLoginFinish(const std::string &db_path,
       return support_.build_json_response(
           403,
           json{{"status", "forbidden"},
-               {"message", "WebAuthn authentication verification failed"}},
+               {"message", "Passkey verification failed. Try another passkey or "
+                           "use account recovery."}},
           {});
     }
     const json auth_info = verification.at("authenticationInfo");

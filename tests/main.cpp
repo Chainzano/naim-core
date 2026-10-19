@@ -186,6 +186,7 @@ int main(int argc, char** argv) {
          controller_language_support_tests},
         {"infer_readiness_policy_tests", infer_readiness_policy_tests},
         {"auth_http_service_tests", auth_http_service_tests},
+        {"webauthn_service_tests", webauthn_service_tests},
         {"controller_listener_policy_tests", controller_listener_policy_tests},
         {"web_ui_service_tests", web_ui_service_tests},
         {"knowledge_vault_service_tests", knowledge_vault_service_tests},
