@@ -528,7 +528,15 @@ int training_workspace_lifecycle_tests() {
               prepared_plan.at("source_assignment_id") == prepared_id &&
               prepared_plan.at("source_report_sha256") ==
                   naim::ComputeSha256Hex(prepared_receipt.dump()) &&
-              prepared_plan.at("copies").size() == 1,
+              !prepared_plan.at("copies").empty() &&
+              std::all_of(prepared_plan.at("copies").begin(),
+                          prepared_plan.at("copies").end(),
+                          [&](const Json &copy) {
+                            return copy.at("sha256") == sha &&
+                                   copy.at("path") ==
+                                       prepared_model.at("path") &&
+                                   copy.at("manifest_sha256") == manifest_sha;
+                          }),
           "prepared-copy retirement lost its canonical node or exact worker "
           "binding");
     check(Json::parse(store.LoadHostAssignment(prepared_id)->progress_json)
