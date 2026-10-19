@@ -1,11 +1,9 @@
 """Run maintained framework entrypoints and forward their scalar progress."""
 import os
 from pathlib import Path
-import signal
 import subprocess
 import time
 
-from executor_sdk import stopped
 from executors.framework_support import FrameworkProgress
 
 PROGRESS_FIELDS = {"job_id", "attempt", "ts", "step", "phase", "elapsed_seconds"}
@@ -27,12 +25,11 @@ def run(value, command, log_root):
                     key = "framework_" + tag if tag in PROGRESS_FIELDS else tag
                     progress.emit("metrics", phase="framework-training", step=scalar.step, **{key: scalar.value})
     process = subprocess.Popen(command, env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
-    stop_sent = False
     try:
         while process.poll() is None:
-            if stopped() and not stop_sent:
-                process.send_signal(signal.SIGTERM)
-                stop_sent = True
+            # The pinned entrypoints read the assignment control file. A second
+            # stop signal can interrupt their native save or final export.
+            # The outer lease watchdog still enforces the original deadline.
             forward_scalars()
             time.sleep(.5)
         if process.returncode:
