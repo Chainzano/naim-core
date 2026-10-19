@@ -1793,7 +1793,8 @@ HttpResponse HostdHttpService::HandleNextAssignment(
     const auto started_at = std::chrono::steady_clock::now();
     do {
       assignment = context.store().ClaimNextHostAssignment(
-          *node_name, decrypted.value("control_only", false));
+          *node_name, decrypted.value("control_only", false),
+          decrypted.value("workspace_release_allowed", true));
       if (assignment.has_value()) {
         claimed_assignment = assignment;
         break;

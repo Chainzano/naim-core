@@ -60,6 +60,9 @@ public:
           "request\nassignments/next\nbuildhost\n" + std::to_string(sequence));
       assignment_wait_ms = nlohmann::json::parse(decrypted).value("wait_ms", 0);
       assignment_control_only = nlohmann::json::parse(decrypted).value("control_only", false);
+      assignment_workspace_release_allowed =
+          nlohmann::json::parse(decrypted).value("workspace_release_allowed",
+                                                 true);
     }
     if (path == "/api/v1/hostd/register") {
       if (payload.value("onboarding_key", "") != expected_onboarding_key)
@@ -142,6 +145,7 @@ public:
   mutable std::atomic_int max_active_requests{0};
   mutable int assignment_wait_ms = 0;
   mutable bool assignment_control_only = false;
+  mutable bool assignment_workspace_release_allowed = true;
   mutable std::mutex requests_mutex;
   mutable std::vector<Request> requests;
 };
@@ -221,6 +225,10 @@ void TestAssignmentClaimUsesLongPollWindow() {
   Expect(!backend.ClaimNextHostAssignment("buildhost", true).has_value() &&
              support.assignment_control_only && support.assignment_wait_ms == 1000,
          "the authenticated claim did not carry its control-only selector");
+  Expect(!backend.ClaimNextHostAssignment("buildhost", false, false).has_value() &&
+             !support.assignment_workspace_release_allowed &&
+             !support.assignment_control_only,
+         "a full maintenance pool also disabled ordinary training claims");
 }
 
 void TestTransitionReopensSessionWhenPostOpenHeartbeatFails() {

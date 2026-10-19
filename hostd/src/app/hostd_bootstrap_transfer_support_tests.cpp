@@ -22,7 +22,8 @@ public:
   std::optional<int> updated_assignment_id;
   nlohmann::json updated_progress = nlohmann::json::object();
 
-  std::optional<naim::HostAssignment> ClaimNextHostAssignment(const std::string&, bool) override {
+  std::optional<naim::HostAssignment>
+  ClaimNextHostAssignment(const std::string &, bool, bool) override {
     return std::nullopt;
   }
 

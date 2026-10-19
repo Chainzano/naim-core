@@ -487,6 +487,21 @@ void ControlOnlyClaimsKeepTrainingWorkPending() {
   Expect(work && work->assignment_type == "model-training-run" &&
              work->attempt_count == 1,
          "deferred work was lost or its attempt was consumed");
+  store.EnqueueHostAssignments(
+      {MakeAssignment("compute", "cleanup:old",
+                      "model-training-workspace-release"),
+       MakeAssignment("compute", "training:new", "model-training-run")});
+  const auto ordinary = store.ClaimNextHostAssignment("compute", false, false);
+  Expect(ordinary && ordinary->assignment_type == "model-training-run",
+         "occupied maintenance slots blocked ordinary model admission");
+  Expect(!store.ClaimNextHostAssignment("compute", false, false),
+         "a disabled maintenance claim consumed cleanup work");
+  const auto maintenance = store.ClaimNextHostAssignment("compute");
+  Expect(maintenance &&
+             maintenance->assignment_type ==
+                 "model-training-workspace-release" &&
+             maintenance->attempt_count == 1,
+         "deferred maintenance lost its claim or consumed an attempt");
   std::filesystem::remove(path);
   std::cout << "ok: control-only-assignment-claims\n";
 }

@@ -27,7 +27,8 @@ public:
   nlohmann::json updated_progress = nlohmann::json::object();
   std::vector<naim::EventRecord> events;
 
-  std::optional<naim::HostAssignment> ClaimNextHostAssignment(const std::string&, bool) override {
+  std::optional<naim::HostAssignment>
+  ClaimNextHostAssignment(const std::string &, bool, bool) override {
     return std::nullopt;
   }
 

@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <mutex>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 using namespace naim::hostd;
@@ -39,6 +40,11 @@ public:
   mutable bool second_started = false;
   mutable bool control_seen = false;
   mutable bool control_before_release = false;
+  bool maintenance_case = false;
+  std::string training_output;
+  mutable int releases_started = 0;
+  mutable int training_assignment = 0;
+  mutable bool reconciled_after_launch = false;
   naim::DesiredState
   RebaseStateForRuntimeRoot(naim::DesiredState, const std::string &,
                             const std::optional<std::string> &) const override {
@@ -103,7 +109,16 @@ public:
         "Unexpected support operation: DownloadModelLibraryArtifacts");
   }
   void ReconcileModelTrainingJobs(const std::string &,
-                                  HostdBackend *) const override {}
+                                  HostdBackend *backend) const override {
+    const std::lock_guard lock(mutex);
+    if (maintenance_case && training_assignment > 0 &&
+        !reconciled_after_launch) {
+      reconciled_after_launch = backend->TransitionClaimedHostAssignment(
+          training_assignment, naim::HostAssignmentStatus::Applied,
+          "The fixture file operation finished.");
+      changed.notify_all();
+    }
+  }
   nlohmann::json
   ControlModelTrainingJob(const nlohmann::json &payload) const override {
     if (payload.value("fail", false))
@@ -118,6 +133,33 @@ public:
                                                HostdBackend *,
                                                int) const override {
     std::unique_lock lock(mutex);
+    if (maintenance_case) {
+      if (++releases_started == 2) {
+        naim::ControllerStore store(database);
+        store.Initialize();
+        naim::HostAssignment work;
+        work.node_name = "fixture";
+        work.plane_name = "fixture:ordinary";
+        work.assignment_type = "model-training-run";
+        work.desired_generation = 1;
+        work.desired_state_json = Json{
+            {"job_id", "ordinary-file-operation"},
+            {"output_root", training_output},
+            {"training_config",
+             Json::object()}}.dump();
+        store.EnsureHostAssignment(work);
+        work.plane_name = "fixture:control";
+        work.assignment_type = "model-training-control";
+        work.desired_state_json = Json{{"action", "reconcile"}}.dump();
+        control_id = store.EnsureHostAssignment(work);
+      }
+      if (!changed.wait_for(lock, std::chrono::seconds(25), [&] {
+            return reconciled_after_launch && control_seen;
+          }))
+        throw std::runtime_error(
+            "Maintenance blocked model launch, completion or control.");
+      return {{"state", "released"}};
+    }
     if (payload.at("case") == "failed") {
       if (!changed.wait_for(lock, std::chrono::seconds(5),
                             [&] { return second_started; }))
@@ -153,9 +195,16 @@ public:
                                               [&] { return control_seen; });
     return {{"state", "released"}};
   }
-  void RunModelTrainingJob(const nlohmann::json &, const std::string &,
-                           HostdBackend *,
-                           const std::optional<int> &) const override {
+  void
+  RunModelTrainingJob(const nlohmann::json &, const std::string &,
+                      HostdBackend *,
+                      const std::optional<int> &assignment) const override {
+    if (maintenance_case && assignment) {
+      const std::lock_guard lock(mutex);
+      training_assignment = *assignment;
+      changed.notify_all();
+      return;
+    }
     throw std::runtime_error(
         "Unexpected support operation: RunModelTrainingJob");
   }
@@ -297,6 +346,41 @@ int hostd_assignment_service_tests() {
                 naim::HostAssignmentStatus::Failed &&
             status(support.control_id) == naim::HostAssignmentStatus::Applied,
         "Failure isolation lost an assignment result or replayed failed work.");
+  const auto fair_database = (root / "fair.sqlite").string();
+  naim::ControllerStore fair_store(fair_database);
+  fair_store.Initialize();
+  std::vector<int> releases;
+  for (int index = 0; index < 2; ++index) {
+    naim::HostAssignment release;
+    release.node_name = "fixture";
+    release.plane_name = "fixture:maintenance:" + std::to_string(index);
+    release.assignment_type = "model-training-workspace-release";
+    release.desired_generation = 1;
+    release.desired_state_json = Json{{"case", "bounded maintenance"}}.dump();
+    releases.push_back(fair_store.EnsureHostAssignment(release));
+  }
+  LocalFactory fair_factory(fair_database);
+  Support fair_support;
+  fair_support.database = fair_database;
+  fair_support.maintenance_case = true;
+  fair_support.training_output = (root / "storage/ordinary").string();
+  std::filesystem::create_directories(root / "storage");
+  std::filesystem::create_directories(root / "private");
+  HostdObservationService fair_observations(fair_factory, fair_support);
+  HostdAssignmentService fair_service(fair_factory, fair_support,
+                                      fair_observations);
+  fair_service.ApplyNextAssignment(
+      fair_database, std::nullopt, std::nullopt, std::nullopt, std::nullopt,
+      std::nullopt, std::nullopt, "fixture", (root / "storage").string(),
+      std::nullopt, (root / "private").string(), ComposeMode::Skip);
+  Check(fair_support.releases_started == 2 &&
+            fair_support.training_assignment > 0 &&
+            fair_support.reconciled_after_launch && fair_support.control_seen,
+        "Two long releases starved launch, completion or control.");
+  for (int id : releases)
+    Check(fair_store.LoadHostAssignment(id)->status ==
+              naim::HostAssignmentStatus::Applied,
+          "A concurrent maintenance result was lost.");
   std::filesystem::remove_all(root);
   return 0;
 }

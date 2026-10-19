@@ -852,7 +852,9 @@ public:
       const std::optional<HostAssignmentStatus> &status = std::nullopt,
       const std::optional<std::string> &plane_name = std::nullopt) const;
   std::optional<HostAssignment>
-  ClaimNextHostAssignment(const std::string &node_name, bool control_only = false);
+  ClaimNextHostAssignment(const std::string &node_name,
+                          bool control_only = false,
+                          bool workspace_release_allowed = true);
   bool UpdateHostAssignmentProgress(int assignment_id,
                                     const std::string &progress_json);
   bool RenewHostAssignmentLease(int assignment_id);
