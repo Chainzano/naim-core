@@ -262,12 +262,12 @@ void HostdAssignmentService::ApplyNextAssignment(
   // Futures join before the lease thread is destroyed during stack unwinding.
   // Active publication must retain its claim even if a control request fails.
   std::array<std::future<void>, TrainingLaunchLimit()> training_tasks;
-  bool training_failed = false;
+  bool assignment_failed = false;
   const auto collect_training = [&](std::future<void> &task) {
     try {
       task.get();
     } catch (const std::exception &error) {
-      training_failed = true;
+      assignment_failed = true;
       std::cerr << "hostd warning: asynchronous Training assignment failed: "
                 << error.what() << "\n";
     }
@@ -355,18 +355,15 @@ void HostdAssignmentService::ApplyNextAssignment(
       continue;
     }
     active_assignment.store(assignment->id);
-    ApplyClaimedAssignment(
-        backend,
-        *assignment,
-        db_path,
-        controller_url,
-        host_private_key_path,
-        hostd_compose_file,
-        node_name,
-        storage_root,
-        runtime_root,
-        state_root,
-        compose_mode);
+    try {
+      ApplyClaimedAssignment(
+          backend, *assignment, db_path, controller_url, host_private_key_path,
+          hostd_compose_file, node_name, storage_root, runtime_root, state_root,
+          compose_mode);
+    } catch (const std::exception &error) {
+      assignment_failed = true;
+      std::cerr << "hostd warning: assignment failed: " << error.what() << "\n";
+    }
     active_assignment.store(0);
     ++drain_count;
     if (!ShouldDrainAfterAssignment(*assignment) && !training_active() &&
@@ -379,9 +376,9 @@ void HostdAssignmentService::ApplyNextAssignment(
     if (task.valid())
       collect_training(task);
   reconciliation.get();
-  if (training_failed)
+  if (assignment_failed)
     throw std::runtime_error(
-        "A Training assignment failed. Its recorded result is retained.");
+        "An assignment failed. Its recorded result is retained.");
   if (drain_count > 1) {
     std::cout << "runtime_proxy_drain_count=" << drain_count << "\n";
   }
