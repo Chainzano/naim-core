@@ -115,8 +115,9 @@ export function MixtureSummary({ job, metrics = [], events = [] }) {
   </section>;
 }
 
-export default function TrainingWorkspace({ canManage = true, canRegister = false, jobs, nodes, models, observations, fetchJson, path, refreshJobs }) {
+export default function TrainingWorkspace({ canManage = true, canRegister = false, jobs, nodes, models, observations, fetchJson, path, refreshJobs, onViewChange }) {
   const [view, setView] = useState("history");
+  useEffect(() => { onViewChange?.(view); return () => onViewChange?.("history"); }, [view, onViewChange]);
   const [controlBusy, setControlBusy] = useState(false);
   const [error, setError] = useState("");
   const [selected, setSelected] = useState(() => new URLSearchParams(window.location.search).get("run") || "");
@@ -136,7 +137,7 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
     setSelected(id); setSelectedKind(kind); setRunDetails(null); setSelectedStage(null); setSelectedAttempt(""); setView("history");
   }
   async function refreshHistory() {
-    const response = await fetchJson(path("runs"));
+    const response = await fetchJson(path("runs?view=summary"));
     setRuns(response.runs || []);
     setHistoryLoaded(true);
   }
@@ -169,17 +170,31 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
       if (polling) return;
       polling = true;
       try {
-        const [history, detail] = await Promise.all([fetchJson(path("runs"), { signal: controller.signal }),
-          selected && selectedKind === "run" ? fetchJson(path(`runs/${encodeURIComponent(selected)}`), { signal: controller.signal }) : Promise.resolve(null)]);
-        if (!live) return;
-        setRuns(history.runs || []);
-        setHistoryLoaded(true);
-        setRunDetails(detail?.run || null);
+        const history = await fetchJson(path("runs?view=summary"), { signal: controller.signal });
+        if (live) { setRuns(history.runs || []); setHistoryLoaded(true); }
       } catch (failure) { if (live) setError(failure.message); }
       finally { polling = false; }
     }
     poll(); const timer = setInterval(poll, 5000);
     return () => { live = false; clearInterval(timer); controller.abort(); };
+  }, [view, fetchJson, path]);
+
+  useEffect(() => {
+    if (view !== "history" || !selected || selectedKind !== "run") return;
+    let live = true;
+    let timer;
+    const controller = new AbortController();
+    async function poll() {
+      try {
+        const detail = await fetchJson(path(`runs/${encodeURIComponent(selected)}`), { signal: controller.signal });
+        if (!live) return;
+        setRunDetails(detail.run);
+        // Graph runs have their own snapshot stream. Legacy cycles still poll.
+        if (!detail.run.graph) timer = setTimeout(poll, 5000);
+      } catch (failure) { if (live) setError(failure.message); }
+    }
+    poll();
+    return () => { live = false; clearTimeout(timer); controller.abort(); };
   }, [view, selected, selectedKind, fetchJson, path]);
 
   const stageKey = selectedStage ?? runDetails?.stages.find((item) => ["running", "stopping"].includes(item.status))?.key

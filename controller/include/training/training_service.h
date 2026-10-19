@@ -44,9 +44,11 @@ class TrainingService final {
       int status_code,
       const nlohmann::json& payload,
       const std::map<std::string, std::string>& headers = {}) const;
-  nlohmann::json BuildJobPayload(const naim::ModelTrainingJobRecord& job) const;
+  nlohmann::json BuildJobPayload(const naim::ModelTrainingJobRecord& job,
+                                  bool summary = false) const;
   nlohmann::json BuildRunPayload(ControllerStore &store,
-                                 const ModelTrainingRunRecord &run) const;
+                                 const ModelTrainingRunRecord &run,
+                                 bool summary = false) const;
   std::optional<HttpResponse> HandleRuns(const std::string &db_path,
                                          const HttpRequest &request) const;
   HttpResponse ListPresets() const;

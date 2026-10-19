@@ -2266,6 +2266,8 @@ function App() {
   const [visibleModelCount, setVisibleModelCount] = useState(MODEL_LIBRARY_PAGE_SIZE);
   const [modelJobPage, setModelJobPage] = useState(0);
   const [trainingJobs, setTrainingJobs] = useState([]);
+  const [trainingView, setTrainingView] = useState("history");
+  const trainingJobsPending = useRef(null);
   const [modelDownloadForm, setModelDownloadForm] = useState({
     modelId: "",
     targetRoot: "",
@@ -2592,18 +2594,24 @@ function App() {
   }
 
   async function refreshTrainingJobs() {
-    try {
-      const payload = await fetchJson(trainingPath());
-      startTransition(() => {
-        setTrainingJobs(Array.isArray(payload.jobs) ? payload.jobs : []);
-      });
-    } catch (error) {
-      if (error?.status === 401) {
-        handleUnauthorized();
-        return;
+    if (trainingJobsPending.current) return trainingJobsPending.current;
+    const pending = (async () => {
+      try {
+        const payload = await fetchJson(`${trainingPath()}?view=summary`);
+        startTransition(() => {
+          setTrainingJobs(Array.isArray(payload.jobs) ? payload.jobs : []);
+        });
+      } catch (error) {
+        if (error?.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        throw error;
       }
-      throw error;
-    }
+    })();
+    trainingJobsPending.current = pending;
+    try { return await pending; }
+    finally { if (trainingJobsPending.current === pending) trainingJobsPending.current = null; }
   }
 
   async function refreshKnowledgeVaultGraph() {
@@ -4163,14 +4171,15 @@ function App() {
   }, [authState.authenticated, hasActiveModelJobsForPolling, selectedPage]);
 
   useEffect(() => {
-    if (!authState.authenticated || !hasActiveTrainingJobsForPolling) {
+    if (!authState.authenticated || !hasActiveTrainingJobsForPolling ||
+        (selectedPage === "models" && modelsTab === "training" && trainingView === "workflow")) {
       return undefined;
     }
     const timer = setInterval(() => {
       refreshTrainingJobs().catch(() => {});
     }, selectedPage === "models" ? MODEL_LIBRARY_ACTIVE_POLL_MS : MODEL_LIBRARY_BACKGROUND_POLL_MS);
     return () => clearInterval(timer);
-  }, [authState.authenticated, hasActiveTrainingJobsForPolling, selectedPage]);
+  }, [authState.authenticated, hasActiveTrainingJobsForPolling, selectedPage, modelsTab, trainingView]);
 
   useEffect(() => {
     if (eventSourceRef.current) {
@@ -7399,7 +7408,7 @@ function App() {
     const renderTrainingTab = () => (
       <TrainingWorkspace canManage={["admin", "training_operator"].includes(authState.user?.role)} canRegister={authState.user?.role === "admin"} jobs={trainingJobs} nodes={planeNodeOptions} models={modelLibrary.items}
         observations={hostObservationItemsFromPayload(globalHostObservations || hostObservations)}
-        fetchJson={fetchJson} path={trainingPath} refreshJobs={refreshTrainingJobs} />
+        fetchJson={fetchJson} path={trainingPath} refreshJobs={refreshTrainingJobs} onViewChange={setTrainingView} />
     );
 
     return (
