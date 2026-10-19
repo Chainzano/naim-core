@@ -623,41 +623,9 @@ Json TrainingControlBlocks() {
 }
 
 Json TrainingArtifactResources(ControllerStore &store) {
-  Json artifacts = TrainingArtifacts(store).List();
-  for (const auto &record : store.LoadModelTrainingRuns()) {
-    const auto run = Json::parse(record.payload_json);
-    if (run.value("hidden", false))
-      continue;
-    for (const auto &stage : run.value("stages", Json::array())) {
-      if (stage.value("manual_status", std::string{}) != "completed")
-        continue;
-      const auto result = stage.value("result", Json::object());
-      const auto outputs = result.value("outputs", Json::object());
-      for (auto it = outputs.begin(); it != outputs.end(); ++it) {
-        const auto &artifact = it.value();
-        if (!artifact.contains("path") ||
-            artifact.value("artifact_contract_version", Json(0)) == 2 ||
-            artifact.value("storage_publication", Json::object())
-                    .value("status", std::string{}) != "verified")
-          continue;
-        const auto id = run.at("id").get<std::string>() + ":" +
-                        stage.at("key").get<std::string>() + ":" + it.key();
-        artifacts.push_back(
-            {{"id", id},
-             {"name", run.value("output_name", std::string{}) + " · " +
-                          stage.value("label", std::string{}) + " · " +
-                          it.key()},
-             {"kind", artifact.at("kind")},
-             {"format", artifact.value("format", std::string{})},
-             {"sha256", artifact.at("sha256")},
-             {"node_name", artifact.at("node_name")},
-             {"size_bytes", artifact.value("size_bytes", std::uint64_t{0})},
-             {"storage_node",
-              artifact.at("storage_publication").at("node_name")}});
-      }
-    }
-  }
-  return artifacts;
+  // Earlier archive outputs belong in package import, not in file-version
+  // selectors. Runtime input preparation requires a registered version.
+  return TrainingArtifacts(store).List();
 }
 
 Json TrainingArtifactOutput(ControllerStore &store, const Json &stage,

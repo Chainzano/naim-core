@@ -1328,6 +1328,35 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors,
 }
 
 namespace {
+void CheckSavedArtifactInputs(ControllerStore &store, const Json &graph,
+                              Json &validation) {
+  if (!validation.at("ok").get<bool>() || !graph.is_object() ||
+      !graph.contains("nodes") || !graph.at("nodes").is_array())
+    return;
+  const auto &nodes = graph.at("nodes");
+  if (std::none_of(nodes.begin(), nodes.end(), [](const Json &node) {
+        return node.value("type", std::string{}).starts_with("runtime.");
+      }))
+    return;
+  for (const auto &node : nodes) {
+    if (node.value("type", std::string{}) != "artifact")
+      continue;
+    try {
+      const auto artifact =
+          TrainingArtifact(store, node.at("settings").at("artifact_id"));
+      if (artifact.value("artifact_contract_version", Json(0)) != 2)
+        throw std::invalid_argument(
+            "Import this saved package with Import a saved training package, "
+            "then select its registered artifact before starting.");
+    } catch (const std::exception &error) {
+      validation["ok"] = false;
+      validation["errors"].push_back(
+          {{"block_id", node.value("id", std::string{})},
+           {"message", error.what()}});
+    }
+  }
+}
+
 Json TrainingWorkflowResources(ControllerStore &store) {
   Json datasets = Json::array(), models = Json::array(),
        checkpoint_jobs = Json::array(), packages = Json::array();
@@ -1508,7 +1537,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       auto resources = TrainingWorkflowResources(store);
       resources["experiment"] = {{"output_name", name}, {"storage_node", input.value("storage_node", std::string{})}};
       auto draft = GenerateTrainingPlan(executors, suffix.substr(6), input.at("parameters"), resources);
-      const auto validation = ValidateTrainingWorkflow(draft.at("graph"), executors);
+      auto validation = ValidateTrainingWorkflow(draft.at("graph"), executors);
+      CheckSavedArtifactInputs(store, draft.at("graph"), validation);
       if (!validation.at("ok").get<bool>())
         return BuildJson(422, {{"message", "The registered plan has invalid action connections."}, {"validation", validation}});
       draft["output_name"] = name;
@@ -1570,6 +1600,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         if (input.value("revision", 0) != d.at("revision"))
           throw Conflict("Save the current draft before starting.");
         auto check = ValidateTrainingWorkflow(d.value("graph", Json::object()), executors);
+        CheckSavedArtifactInputs(store, d.value("graph", Json::object()),
+                                 check);
         if (d.value("output_name", std::string{}).empty()) {
           check["ok"] = false;
           check["errors"].push_back({{"message", "Enter a run name."}});
