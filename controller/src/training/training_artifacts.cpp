@@ -91,7 +91,7 @@ Json Metadata(Json value) {
         "artifact_relative_path", "manifest_relative_path",
         "storage_publication", "node_name", "verified_node", "transfer",
         "dependency_bindings", "producer_job_id", "assignment_id",
-        "observations", "copy_role"})
+        "observations", "copy_role", "source_controller"})
     value.erase(key);
   auto &references = value.at("dependencies");
   std::sort(references.begin(), references.end(),
@@ -828,6 +828,82 @@ void TrainingArtifacts::ConfirmWorkspaceRelease(const std::string &job_id,
     Exec(db_.get(), "COMMIT");
   } catch (...) {
     sqlite3_exec(db_.get(), "ROLLBACK", nullptr, nullptr, nullptr);
+    throw;
+  }
+}
+
+void TrainingArtifacts::RegisterControllerInputs(int assignment_id) {
+  const auto assignment = store_.LoadHostAssignment(assignment_id);
+  if (!assignment || assignment->assignment_type != "controller-check-inputs" ||
+      assignment->status != HostAssignmentStatus::Applied)
+    throw std::invalid_argument(
+        "Complete the checked input copy before registration.");
+  const auto payload = Json::parse(assignment->desired_state_json);
+  const auto receipt =
+      Json::parse(assignment->progress_json).at("controller_inputs");
+  if (receipt.at("assignment_id") != assignment_id ||
+      receipt.at("source_controller") != payload.at("source_controller") ||
+      receipt.at("spec_sha256") != payload.at("spec_sha256"))
+    throw std::invalid_argument(
+        "The input copy receipt belongs to different work.");
+  const auto output =
+      std::filesystem::path(payload.at("output_root").get<std::string>());
+  const auto &artifacts = payload.at("sources").at("artifacts");
+  const auto &copies = receipt.at("copies");
+  if (!copies.is_object() || copies.size() != artifacts.size())
+    throw std::invalid_argument("The input copy receipt is incomplete.");
+  Exec(db_.get(), "BEGIN IMMEDIATE");
+  try {
+    for (const auto &[sha, descriptor] : artifacts.items()) {
+      Digest(sha);
+      const auto copy = copies.at(sha);
+      const auto root = output / "inputs" / sha;
+      const auto manifest = root / "checked-manifest.json";
+      const auto kind = descriptor.at("storage_publication").at("payload_kind");
+      const auto name =
+          std::filesystem::path(descriptor.at("storage_publication")
+                                    .at("payload_relative_path")
+                                    .get<std::string>())
+              .filename();
+      const auto path =
+          kind == "file" ? root / "payload" / name : root / "payload";
+      if (copy.at("node_name") != assignment->node_name ||
+          copy.at("path") != path.string() || copy.at("path_kind") != kind ||
+          copy.at("manifest_path") != manifest.string() ||
+          copy.at("manifest_sha256") != descriptor.at("manifest_sha256"))
+        throw std::invalid_argument(
+            "The worker input copy differs from its selected content.");
+      const auto metadata = Metadata(descriptor);
+      References(metadata.at("dependencies"));
+      Statement version(db_.get(),
+                        "INSERT OR IGNORE INTO training_artifact_versions "
+                        "VALUES(?1,?2,?3,?4)");
+      version.BindText(1, sha);
+      version.BindText(2, "Controller check input");
+      version.BindText(3, metadata.dump());
+      version.BindInt64(4, Now());
+      version.StepDone();
+      if (Version(sha) != metadata)
+        throw std::invalid_argument(
+            "The input version has conflicting immutable metadata.");
+      auto location = copy;
+      location["storage_publication"] = descriptor.at("storage_publication");
+      location["source_controller"] = payload.at("source_controller");
+      location["copy_role"] = "prepared";
+      const auto bytes = location.dump();
+      Statement replica(db_.get(),
+                        "INSERT OR IGNORE INTO training_artifact_replicas "
+                        "VALUES(?1,?2,?3,?4,?5,'ready')");
+      replica.BindText(1, naim::ComputeSha256Hex(sha + "\n" + bytes));
+      replica.BindText(2, sha);
+      replica.BindText(3, assignment->node_name);
+      replica.BindText(4, bytes);
+      replica.BindInt64(5, Now());
+      replica.StepDone();
+    }
+    Exec(db_.get(), "COMMIT");
+  } catch (...) {
+    Exec(db_.get(), "ROLLBACK");
     throw;
   }
 }

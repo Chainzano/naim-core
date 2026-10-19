@@ -105,6 +105,16 @@ int training_controller_http_tests() {
   check(available.at("payload").at("nodes").empty() &&
             available.at("payload").at("runtimes").empty(),
         "unregistered nodes or uninstalled runtimes were advertised");
+  const auto refused_request =
+      remote.Seal(local_id, {{"action", "checks.status"},
+                             {"source_request_id", "missing-private-check"}});
+  packet.body = refused_request.dump();
+  const auto refusal = exchange.TryHandle(path, "", packet);
+  check(refusal->status_code == 200 &&
+            remote.Open(Json::parse(refusal->body), refused_request.at("nonce"))
+                .at("payload")
+                .contains("error"),
+        "An authenticated domain refusal lost its signed response binding.");
   request.method = "PUT";
   request.body = "{}";
   check(HandleTrainingControllerLinks(path, request)->status_code == 405,

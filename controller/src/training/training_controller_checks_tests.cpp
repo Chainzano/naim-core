@@ -1,9 +1,12 @@
 #include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store.h"
+#include "training/training_artifacts.h"
 #include "training/training_budget.h"
 #include "training/training_controller_checks.h"
 #include "training/training_controller_link.h"
 #include "training/training_executor_contract.h"
+#include "training/training_service.h"
 
 #include <filesystem>
 #include <stdexcept>
@@ -109,6 +112,24 @@ int training_controller_checks_tests() {
   };
   source_link.Approve(approval(target_identity, false), "operator");
   target_link.Approve(approval(source_identity, true), "operator");
+  naim::FileTransferTicketRecord controller_ticket;
+  controller_ticket.ticket_id = "controller-requester-fixture";
+  controller_ticket.source_node_name = "storage-fixture";
+  controller_ticket.requester_controller_fingerprint = target_id;
+  controller_ticket.source_paths_json =
+      "[\"/storage/training/artifacts/manifests/checked.json\"]";
+  controller_ticket.expires_at = "2099-01-01 00:00:00";
+  controller_ticket.max_chunk_bytes = 4 * 1024 * 1024;
+  source.InsertFileTransferTicket(controller_ticket);
+  const auto stored_ticket =
+      source.LoadFileTransferTicket(controller_ticket.ticket_id);
+  check(stored_ticket && stored_ticket->requester_node_name.empty() &&
+            stored_ticket->requester_controller_fingerprint == target_id,
+        "a controller file grant lost its explicit non-worker principal");
+  auto invalid_ticket = controller_ticket;
+  invalid_ticket.requester_node_name = "unrelated-worker";
+  rejected([&] { source.InsertFileTransferTicket(invalid_ticket); },
+           "a file grant accepted two different requester principals");
   TrainingControllerChecks *source_checks = nullptr, *target_checks = nullptr;
   const auto send = [&](bool to_target, const std::string &peer,
                         const Json &payload) {
@@ -123,9 +144,13 @@ int training_controller_checks_tests() {
               packet.at("nonce"))
         .at("payload");
   };
+  bool interrupt_prepare = true;
   TrainingControllerChecks sending(
       source_path, (temporary.root / "source-artifacts").string(),
       [&](const auto &peer, const auto &payload) {
+        if (interrupt_prepare && payload.at("action") == "checks.prepare")
+          throw std::runtime_error(
+              "Fixture interrupts the first prepare exchange.");
         return send(true, peer, payload);
       });
   TrainingControllerChecks receiving(
@@ -178,11 +203,27 @@ int training_controller_checks_tests() {
                      {"inputs", Json::object()}};
   const auto request =
       "check-" + naim::ComputeSha256Hex("source-run/check/0").substr(0, 48);
+  rejected([&] { sending.Dispatch(spec); },
+           "The private fixture did not interrupt initial preparation.");
+  interrupt_prepare = false;
   const auto prepared = send(true, target_id,
                              {{"action", "checks.prepare"},
                               {"source_request_id", request},
                               {"spec", spec}});
   const auto assignment_id = prepared.at("assignment_id").get<int>();
+  ControllerRequestSupport request_support;
+  TrainingService service(request_support);
+  HttpRequest direct_resume;
+  direct_resume.method = "POST";
+  direct_resume.path = "/api/v1/training/jobs/" +
+                       prepared.at("job_id").get<std::string>() + "/resume";
+  check(
+      service.HandleRequest(target_path,
+                            (temporary.root / "target-artifacts").string(),
+                            direct_resume)
+              ->status_code == 409,
+      "A direct job request bypassed the source graph's held check controls.");
+
   check(prepared.at("state") == "prepared" &&
             !target.ClaimNextHostAssignment(host.node_name),
         "a prepared remote check started without a source GPU allocation");
@@ -330,6 +371,183 @@ int training_controller_checks_tests() {
                 second->id,
         "stopping a claimed remote check did not address its actual local "
         "worker assignment");
+  // These private metadata fixtures test grants, not model quality or CUDA.
+  ledger.ReleaseUnstarted(second_config.at("gpu_lease_id"), second->id,
+                          target_id + "/" + host.node_name,
+                          "fixture-never-allocated");
+  naim::RegisteredHostRecord storage;
+  storage.node_name = "storage-fixture";
+  storage.registration_state = "registered";
+  storage.session_state = "connected";
+  storage.storage_role_enabled = true;
+  storage.capabilities_json =
+      Json{{"storage_root", (temporary.root / "source-storage").string()}}
+          .dump();
+  source.UpsertRegisteredHost(storage);
+  auto file_approval = approval(target_identity, false);
+  file_approval["policy"]["file_sources"] =
+      Json::array({{{"node_name", storage.node_name},
+                    {"endpoint", "http://127.0.0.1:29999"}}});
+  source_link.Approve(file_approval, "operator");
+  const std::string artifact_sha(64, 'd'), manifest_sha(64, 'e');
+  const Json metadata = {{"artifact_contract_version", 2},
+                         {"sha256", artifact_sha},
+                         {"manifest_sha256", manifest_sha},
+                         {"kind", "dataset"},
+                         {"format", "fixture-v2"},
+                         {"payload_kind", "directory"},
+                         {"size_bytes", 32},
+                         {"file_count", 1},
+                         {"dependencies", Json::array()}};
+  const Json publication = {
+      {"type", "files-v2"},
+      {"status", "verified"},
+      {"node_name", storage.node_name},
+      {"payload_kind", "directory"},
+      {"manifest_sha256", manifest_sha},
+      {"payload_relative_path",
+       "training/artifacts/v2/" + artifact_sha + "/payload"},
+      {"manifest_relative_path",
+       "training/artifacts/manifests/" + manifest_sha + ".json"}};
+  const Json replica = {
+      {"node_name", storage.node_name},
+      {"manifest_sha256", manifest_sha},
+      {"path", (temporary.root / "source-storage" / "payload").string()},
+      {"storage_publication", publication}};
+  TrainingArtifacts versions(source);
+  sqlite3 *raw = nullptr;
+  check(sqlite3_open(source_path.c_str(), &raw) == SQLITE_OK,
+        "The private file fixture could not open.");
+  {
+    naim::SqliteStatement version(
+        raw,
+        "INSERT INTO training_artifact_versions VALUES(?1,'fixture',?2,1)");
+    version.BindText(1, artifact_sha);
+    version.BindText(2, metadata.dump());
+    version.StepDone();
+    naim::SqliteStatement copy(raw, "INSERT INTO training_artifact_replicas "
+                                    "VALUES('fixture',?1,?2,?3,1,'ready')");
+    copy.BindText(1, artifact_sha);
+    copy.BindText(2, storage.node_name);
+    copy.BindText(3, replica.dump());
+    copy.StepDone();
+  }
+  sqlite3_close(raw);
+  next["attempt"] = 3;
+  next["inputs"]["dataset"] = metadata;
+  run["control"] = "running";
+  run["stages"][0]["attempt"] = 3;
+  source.UpsertModelTrainingRun({"source-run", run.dump()});
+  const auto copying = sending.Dispatch(next);
+  check(copying.at("state") == "preparing_inputs" &&
+            !copying.contains("assignment_id") &&
+            ledger.Read(budget.at("id")).at("reserved_gpu_ms") == 0,
+        "A foreign input created GPU work before its checked local copy "
+        "existed.");
+  const auto file_request =
+      "check-" + naim::ComputeSha256Hex("source-run/check/3").substr(0, 48);
+  const Json grant_request = {{"action", "checks.file-ticket"},
+                              {"source_request_id", file_request},
+                              {"sha256", artifact_sha}};
+  const auto granted = send(false, source_id, grant_request);
+  const auto ticket = source.LoadFileTransferTicket(granted.at("ticket_id"));
+  check(ticket && ticket->requester_node_name.empty() &&
+            ticket->requester_controller_fingerprint == target_id &&
+            Json::parse(ticket->source_paths_json).size() == 2 &&
+            granted.at("artifact").at("sha256") == artifact_sha &&
+            ledger.Read(budget.at("id")).at("reserved_gpu_ms") == 0,
+        "A controller file grant lost its principal or allocated GPU time.");
+  auto other_grant = grant_request;
+  other_grant["sha256"] = std::string(64, 'f');
+  rejected([&] { send(false, source_id, other_grant); },
+           "A controller obtained a file grant outside the selected inputs.");
+  const auto control = target.ClaimNextHostAssignment(host.node_name);
+  check(control && control->assignment_type == "model-training-control",
+        "The original claimed fixture stop control was lost.");
+  target.TransitionClaimedHostAssignment(
+      control->id, naim::HostAssignmentStatus::Applied,
+      "Private fixture control acknowledged");
+  const auto copy_assignment = target.ClaimNextHostAssignment(host.node_name);
+  check(copy_assignment &&
+            copy_assignment->id == copying.at("copy_assignment_id") &&
+            copy_assignment->assignment_type == "controller-check-inputs",
+        "The checked file copy did not use its own actual I/O assignment.");
+  const Json copy_request = {{"assignment_id", copy_assignment->id},
+                             {"action", "file_ticket"},
+                             {"sha256", artifact_sha}};
+  rejected(
+      [&] {
+        receiving.WorkerInputs("unrelated-node", copy_assignment->id,
+                               copy_request);
+      },
+      "An unrelated worker obtained another node's controller input grant.");
+  const auto worker_grant =
+      receiving.WorkerInputs(host.node_name, copy_assignment->id, copy_request);
+  check(worker_grant.at("artifact") == granted.at("artifact"),
+        "The input worker did not retain its source content identity.");
+  const auto copy_payload = Json::parse(copy_assignment->desired_state_json);
+  const auto copy_root =
+      std::filesystem::path(copy_payload.at("output_root").get<std::string>()) /
+      "inputs" / artifact_sha;
+  const Json checked_copy = {
+      {"path", (copy_root / "payload").string()},
+      {"path_kind", "directory"},
+      {"node_name", host.node_name},
+      {"manifest_path", (copy_root / "checked-manifest.json").string()},
+      {"manifest_sha256", manifest_sha}};
+  // Simulate a worker receipt only in the isolated protocol fixture.
+  target.UpdateHostAssignmentProgress(
+      copy_assignment->id,
+      Json{{"controller_inputs",
+            {{"assignment_id", copy_assignment->id},
+             {"source_controller", source_id},
+             {"spec_sha256", copy_payload.at("spec_sha256")},
+             {"copies", {{artifact_sha, checked_copy}}}}}}
+          .dump());
+  target.TransitionClaimedHostAssignment(copy_assignment->id,
+                                         naim::HostAssignmentStatus::Applied,
+                                         "Private fixture input receipt");
+  const auto imported = sending.Dispatch(next);
+  check(imported.contains("assignment_id") &&
+            imported.at("state") == "queued" &&
+            TrainingArtifacts(target)
+                    .Resolve(artifact_sha, host.node_name, true)
+                    .at("path") == checked_copy.at("path") &&
+            !target.LoadRegisteredHost(storage.node_name),
+        "Checked input registration required a fake foreign storage node or "
+        "lost its local path.");
+  Json cached_capabilities = {
+      {"nodes", Json::array({{{"node_name", host.node_name},
+                              {"session_state", "connected"}}})},
+      {"runtimes",
+       Json::array({{{"runtime", file_approval.at("policy").at("runtimes")[0]},
+                     {"operation", operation},
+                     {"executor", manifest}}})},
+      {"max_gpu_ms", 60000},
+      {"max_gpus", 1}};
+  source.UpsertControllerSetting("training.controller-capabilities." +
+                                     target_id,
+                                 cached_capabilities.dump());
+  const auto graph_executors = TrainingGraphExecutors(source);
+  check(graph_executors.size() == 1 &&
+            graph_executors[0].at("controller_check").at("fingerprint") ==
+                target_id &&
+            graph_executors[0].at("operations").size() == 1 &&
+            TrainingExecutorBlocks(graph_executors)[0]
+                    .at("controller_check")
+                    .at("nodes")[0]
+                    .at("node_name") == host.node_name,
+        "The graph catalogue lost the approved remote check's separate "
+        "controller identity.");
+  run["control"] = "stopped";
+  source.UpsertModelTrainingRun({"source-run", run.dump()});
+  rejected([&] { send(false, source_id, grant_request); },
+           "A stopped run still issued new controller file grants.");
+  const auto imported_stop = sending.Cancel(next);
+  check(
+      imported_stop.at("state") == "stopped" &&
+          ledger.Read(budget.at("id")).at("reserved_gpu_ms") == 0,
+      "Stopping a copied but unclaimed check kept an unused GPU reservation.");
   check(source.LoadRegisteredHost(host.node_name) == std::nullopt,
         "a remote check created a fake source-controller worker registration");
   return 0;

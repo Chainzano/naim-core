@@ -92,8 +92,17 @@
               "maxLength": 2048
             }
           },
+          "check_action": {
+            "type": "string",
+            "enum": [
+              "load",
+              "evaluate"
+            ]
+          },
           "source_credentials": {
-            "enum": ["node-sealed-file-v1"]
+            "enum": [
+              "node-sealed-file-v1"
+            ]
           },
           "native_source_parameter": {
             "type": "string",
@@ -277,6 +286,56 @@
             "type": "number",
             "minimum": 0
           }
+        }
+      }
+    },
+    "controller_check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fingerprint",
+        "executor",
+        "platform",
+        "name",
+        "nodes",
+        "max_gpu_ms",
+        "max_gpus"
+      ],
+      "properties": {
+        "fingerprint": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "executor": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,47}$"
+        },
+        "platform": {
+          "enum": [
+            "linux/amd64",
+            "linux/arm64"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "nodes": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object"
+          }
+        },
+        "max_gpu_ms": {
+          "type": "integer",
+          "minimum": 10000
+        },
+        "max_gpus": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
         }
       }
     }

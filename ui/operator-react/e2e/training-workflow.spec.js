@@ -7,6 +7,45 @@ const raw = await readFile(new URL("../../../controller/src/training/training_wo
 const catalogue = JSON.parse(raw.slice(raw.indexOf("(") + 1, raw.lastIndexOf(")CATALOG")));
 const gallery = process.env.NAIM_TRAINING_GALLERY;
 
+test("remote check selects its own node and GPU without a local worker registration", async ({page}, testInfo) => {
+  const remote = {fingerprint:"a".repeat(64), name:"GX checks", nodes:[{node_name:"gx-private", session_state:"connected", gpu_telemetry:{devices:[{gpu_device:"0",name:"Target CUDA",free_vram_mb:95000}]}}]};
+  const operation = {type:"runtime.remote-fixture.evaluate",label:"Check reader on target",description:"Copy checked input files before CUDA evaluation.",controller_check:remote,
+    inputs:[],output:"report",fields:[
+      {key:"node_name",type:"node",label:"Target node · GX checks",default:"",help:"Use this controller's target worker."},
+      {key:"gpu_ids",type:"gpus",label:"GPUs",default:[],help:"GPU use belongs to the source experiment."},
+      {key:"max_minutes",type:"number",label:"Maximum duration",default:2,min:1/6,max:5,help:"Maximum GPU time for this check."}]};
+  const state = await fixture(page,"training_operator",[operation]);
+  state.drafts.push({id:"remote-check",revision:1,output_name:"Remote check · interface fixture",gpu_budget_hours:.1,
+    graph:{nodes:[{id:"target",type:operation.type,position:{x:0,y:0},settings:{node_name:"",gpu_ids:[],max_minutes:2}}],edges:[]}});
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByLabel("Open a saved draft",{exact:true}).selectOption("remote-check");
+  const node = page.getByRole("combobox",{name:"Target node · GX checks",exact:true});
+  await node.selectOption("gx-private");
+  await page.getByRole("checkbox",{name:/GPU 0 · Target CUDA/}).check();
+  await page.getByRole("button",{name:"Save draft",exact:true}).click();
+  await expect.poll(()=>state.drafts[0].graph.nodes[0].settings.gpu_ids).toEqual(["0"]);
+  await expect(node.locator("option")).toHaveText(["Select a CUDA node","GX checks · gx-private"]);
+  expect(state.errors).toEqual([]);
+  await screenshot(page,testInfo,"remote-check-target-selection");
+});
+
+test("administrator can refresh approved controller check methods", async ({page},testInfo) => {
+  const state = await fixture(page);
+  const fingerprint = "b".repeat(64); let refreshed=0;
+  await page.route("**/api/v1/training/controller-links",route=>route.fulfill({contentType:"application/json",body:JSON.stringify({peers:[{identity:{fingerprint},name:"Trusted GX",endpoint:"https://gx.example",active:true,policy:{nodes:["gx-private"],runtimes:[{}]}}]})}));
+  await page.route(`**/api/v1/training/controller-links/${fingerprint}/check`,route=>{refreshed++;return route.fulfill({contentType:"application/json",body:JSON.stringify({connection:{nodes:[{}],runtimes:[{}]}})});});
+  await page.goto("/?page=models&tab=training");
+  await page.getByRole("button",{name:"New run",exact:true}).click();
+  await page.getByRole("button",{name:"Manage executors",exact:true}).click();
+  await page.getByText("Checks on another controller",{exact:true}).click();
+  await page.getByRole("button",{name:"Refresh check methods",exact:true}).click();
+  await expect.poll(()=>refreshed).toBe(1);
+  await expect(page.getByRole("status").filter({hasText:"Available checks have been refreshed"})).toBeVisible();
+  expect(state.errors).toEqual([]);
+  await screenshot(page,testInfo,"controller-check-settings");
+});
+
 test("dependent method settings select the matching quality measure and direction", async ({page},testInfo) => {
   const schema={type:"object",additionalProperties:false,properties:{
     task:{type:"string",title:"Task",default:"classification",enum:["classification","regression"],description:"Choose class prediction or numeric prediction."},

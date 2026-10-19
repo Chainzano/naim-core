@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useId, useState } from "react";
 import TrainingRuntime from "./TrainingRuntime.jsx";
 import TrainingCredentials from "./TrainingCredentials.jsx";
+import TrainingControllerLinks from "./TrainingControllerLinks.jsx";
 
 export default function TrainingExecutors({ fetchJson, path, canRegister, onRegistered, Help }) {
   const [executors, setExecutors] = useState([]);
@@ -38,6 +39,7 @@ export default function TrainingExecutors({ fetchJson, path, canRegister, onRegi
   return <section className="wf-executors" aria-labelledby={`${id}-heading`}>
     <TrainingRuntime fetchJson={fetchJson} path={path} canRegister={canRegister} />
     <TrainingCredentials fetchJson={fetchJson} path={path} canRegister={canRegister} onRegistered={onRegistered} Help={Help} />
+    <TrainingControllerLinks fetchJson={fetchJson} path={path} canRegister={canRegister} onRegistered={onRegistered} Help={Help} />
     <h4 id={`${id}-heading`}>Training executors</h4>
     <p className="list-detail">Executors provide preparation, training and evaluation methods. Each run retains the exact selected version.</p>
     <p role="status">{message}</p>

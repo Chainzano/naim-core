@@ -1,4 +1,6 @@
 #include "training/training_controller_checks.h"
+#include "app/controller_time_support.h"
+#include "training/training_artifacts.h"
 
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
@@ -65,12 +67,14 @@ void Save(const std::string &database, const std::string &peer,
           const Json &value) {
   auto db = Open(database);
   Statement write(
-      db.get(),
-      "INSERT INTO training_controller_checks "
-      "(peer,source_request,direction,payload_json,updated_at) "
-      "VALUES(?1,?2,?3,?4,CURRENT_TIMESTAMP) "
-      "ON CONFLICT(peer,source_request,direction) DO UPDATE SET "
-      "payload_json=excluded.payload_json,updated_at=CURRENT_TIMESTAMP");
+      db.get(), "INSERT INTO training_controller_checks "
+                "(peer,source_request,direction,payload_json,updated_at) "
+                "VALUES(?1,?2,?3,?4,CURRENT_TIMESTAMP) "
+                "ON CONFLICT(peer,source_request,direction) DO UPDATE SET "
+                "payload_json=CASE WHEN excluded.direction='send' THEN "
+                "json_patch(training_controller_checks.payload_json,excluded."
+                "payload_json) "
+                "ELSE excluded.payload_json END,updated_at=CURRENT_TIMESTAMP");
   write.BindText(1, peer);
   write.BindText(2, job);
   write.BindText(3, direction);
@@ -134,7 +138,8 @@ Json Runtime(ControllerStore &store, const Json &peer, const Json &spec) {
       TrainingExecutors(store),
       "runtime." + spec.at("executor").get<std::string>() + "." +
           spec.at("operation").get<std::string>());
-  if (binding.at("executor").at("image") != spec.at("image") ||
+  if (binding.at("executor").contains("controller_check") ||
+      binding.at("executor").at("image") != spec.at("image") ||
       binding.at("operation").value("check_action", std::string{}) !=
           spec.at("check_action").get<std::string>() ||
       !binding.at("operation").at("resources").at("gpu").get<bool>())
@@ -174,7 +179,126 @@ bool SendingAllowed(const Json &peer, const Json &spec) {
          spec.at("maximum_gpu_ms") <= policy.at("max_gpu_ms") &&
          spec.at("gpu_ids").size() <= policy.at("max_gpus");
 }
+Json CanonicalInputs(ControllerStore &store, const Json &inputs) {
+  TrainingArtifacts versions(store);
+  Json artifacts = Json::object();
+  std::size_t count = 0;
+  std::function<Json(const Json &, std::size_t)> bind;
+  bind = [&](const Json &value, std::size_t depth) -> Json {
+    if (depth >= 32 || ++count > 65536)
+      throw std::invalid_argument(
+          "The controller check input tree is too large.");
+    if (value.is_object() && value.contains("artifact_contract_version")) {
+      const auto sha = value.at("sha256").get<std::string>();
+      if (artifacts.contains(sha))
+        return artifacts.at(sha);
+      if (artifacts.size() >= 4096)
+        throw std::invalid_argument(
+            "The check needs too many artifact versions.");
+      auto selected = versions.Resolve(sha, "", false);
+      if (selected.at("kind") != value.at("kind") ||
+          selected.at("format") != value.at("format"))
+        throw std::invalid_argument(
+            "The selected check input differs from its registered version.");
+      const auto publication = selected.at("storage_publication");
+      if (publication.value("type", std::string{}) != "files-v2" ||
+          publication.value("status", std::string{}) != "verified")
+        throw std::invalid_argument(
+            "Publish checked input files on storage before a remote check.");
+      selected["dependency_bindings"] =
+          bind(selected.at("dependency_bindings"), depth + 1);
+      artifacts[sha] = selected;
+      return selected;
+    }
+    auto result = value;
+    if (value.is_object() || value.is_array())
+      for (auto it = result.begin(); it != result.end(); ++it)
+        it.value() = bind(it.value(), depth + 1);
+    return result;
+  };
+  auto resolved = bind(inputs, 0);
+  return {{"inputs", resolved}, {"artifacts", artifacts}};
+}
 } // namespace
+
+Json TrainingGraphExecutors(ControllerStore &store) {
+  auto result = TrainingExecutors(store);
+  TrainingControllerLink link(store.db_path());
+  for (const auto &peer : link.Peers()) {
+    if (!peer.at("active").get<bool>() ||
+        !peer.at("policy").at("send_checks").get<bool>())
+      continue;
+    const auto fingerprint = PeerId(peer);
+    const auto saved = store.LoadControllerSetting(
+        "training.controller-capabilities." + fingerprint);
+    if (!saved)
+      continue;
+    const auto capabilities = Json::parse(*saved);
+    for (const auto &offered : capabilities.at("runtimes")) {
+      const auto allowed = offered.at("runtime");
+      if (!Contains(peer.at("policy").at("runtimes"), allowed))
+        continue;
+      auto manifest = offered.at("executor");
+      ValidateTrainingExecutor(manifest);
+      auto operation = offered.at("operation");
+      if (manifest.at("id") != allowed.at("executor") ||
+          manifest.at("image") != allowed.at("image") ||
+          operation.at("id") != allowed.at("operation") ||
+          operation.value("check_action", std::string{}) !=
+              allowed.at("action").get<std::string>() ||
+          !operation.at("resources").at("gpu").get<bool>() ||
+          std::any_of(
+              operation.at("outputs").begin(), operation.at("outputs").end(),
+              [](const Json &port) { return port.at("type") != "report"; }))
+        continue;
+      Json nodes = Json::array();
+      for (const auto &node : capabilities.at("nodes"))
+        if (Contains(peer.at("policy").at("nodes"), node.at("node_name")))
+          nodes.push_back(node);
+      if (nodes.empty())
+        continue;
+      const auto original = manifest.at("id");
+      manifest["id"] =
+          "remote-" + naim::ComputeSha256Hex(
+                          fingerprint + "/" + original.get<std::string>() +
+                          "/" + operation.at("id").get<std::string>() + "/" +
+                          allowed.at("platform").get<std::string>())
+                          .substr(0, 32);
+      manifest["label"] = operation.at("label").get<std::string>() + " · " +
+                          peer.at("name").get<std::string>();
+      if (manifest.at("label").get<std::string>().size() > 120)
+        manifest["label"] = peer.at("name");
+      manifest["operations"] = Json::array({operation});
+      manifest.erase("plans");
+      manifest["controller_check"] = {
+          {"fingerprint", fingerprint},
+          {"executor", original},
+          {"platform", allowed.at("platform")},
+          {"name", peer.at("name")},
+          {"nodes", nodes},
+          {"max_gpu_ms",
+           std::min(peer.at("policy").at("max_gpu_ms").get<std::int64_t>(),
+                    capabilities.at("max_gpu_ms").get<std::int64_t>())},
+          {"max_gpus", std::min(peer.at("policy").at("max_gpus").get<int>(),
+                                capabilities.at("max_gpus").get<int>())}};
+      ValidateTrainingExecutor(manifest);
+      if (std::none_of(result.begin(), result.end(), [&](const Json &item) {
+            return item.at("id") == manifest.at("id");
+          }))
+        result.push_back(manifest);
+    }
+  }
+  return result;
+}
+
+void ValidateTrainingControllerCheckTarget(ControllerStore &store,
+                                           const Json &spec) {
+  const auto peer = TrainingControllerLink(store.db_path())
+                        .Peer(spec.at("controller_fingerprint"));
+  if (!SendingAllowed(peer, spec))
+    throw std::invalid_argument(
+        "Choose an approved controller, node, runtime and GPU bound.");
+}
 
 TrainingControllerChecks::TrainingControllerChecks(std::string database,
                                                    std::string artifacts,
@@ -192,9 +316,19 @@ TrainingControllerChecks::TrainingControllerChecks(std::string database,
   if (!exchange_)
     exchange_ = [database = database_](const std::string &peer,
                                        const Json &message) {
-      return TrainingControllerLink(database)
-          .Exchange(peer, message)
-          .at("payload");
+      Json result;
+      try {
+        result = TrainingControllerLink(database)
+                     .Exchange(peer, message)
+                     .at("payload");
+      } catch (const std::exception &) {
+        throw TrainingControllerUnavailable(
+            "The target controller is unavailable. The recorded check will "
+            "retry when the connection returns.");
+      }
+      if (result.contains("error"))
+        throw std::invalid_argument(result.at("error").get<std::string>());
+      return result;
     };
 }
 
@@ -215,7 +349,8 @@ Json TrainingControllerChecks::Prepare(const Json &peer, const Json &message) {
     if (prior.at("spec") != spec)
       throw std::invalid_argument(
           "The prepared check already identifies different inputs or limits.");
-    return Status(peer, message);
+    if (prior.contains("assignment_id"))
+      return Status(peer, message);
   }
   const auto host = store.LoadRegisteredHost(spec.at("node_name"));
   if (!host || host->registration_state != "registered")
@@ -229,14 +364,76 @@ Json TrainingControllerChecks::Prepare(const Json &peer, const Json &message) {
   const auto root = (std::filesystem::path(storage) /
                      "training/controller-checks" / origin / job_id)
                         .string();
+  auto preparation = prior;
+  if (preparation.is_null()) {
+    const auto sources =
+        exchange_(origin, {{"action", "checks.inputs"},
+                           {"source_request_id", source_request}});
+    preparation = {{"spec", spec},
+                   {"sources", sources},
+                   {"node_name", host->node_name},
+                   {"source_request_id", source_request},
+                   {"source_controller", origin}};
+    Save(database_, origin, source_request, "receive", preparation);
+  }
+  if (!preparation.at("sources").at("artifacts").empty()) {
+    HostAssignment copy;
+    copy.node_name = host->node_name;
+    copy.plane_name = "controller-check-inputs:" + job_id;
+    copy.assignment_type = "controller-check-inputs";
+    copy.desired_generation = 1;
+    copy.max_attempts = 3;
+    copy.artifacts_root = artifacts_;
+    copy.desired_state_json =
+        Json{{"source_controller", origin},
+             {"source_request_id", source_request},
+             {"spec_sha256", naim::ComputeSha256Hex(spec.dump())},
+             {"output_root", root + "/input-copy"},
+             {"sources", preparation.at("sources")}}
+            .dump();
+    const int copy_id = store.EnsureHostAssignment(copy);
+    if (preparation.contains("copy_assignment_id") &&
+        preparation.at("copy_assignment_id") != copy_id)
+      throw std::runtime_error("The input copy assignment identity changed.");
+    preparation["copy_assignment_id"] = copy_id;
+    Save(database_, origin, source_request, "receive", preparation);
+    const auto current = store.LoadHostAssignment(copy_id);
+    if (!current || current->desired_state_json != copy.desired_state_json)
+      throw std::invalid_argument(
+          "The input copy already belongs to different content.");
+    if (current->status != HostAssignmentStatus::Applied)
+      return Status(peer, message);
+    TrainingArtifacts(store).RegisterControllerInputs(copy_id);
+  }
+  auto local_inputs = preparation.at("sources").at("inputs");
+  std::function<void(Json &)> localize = [&](Json &value) {
+    if (value.is_object() && value.contains("artifact_contract_version")) {
+      value = TrainingArtifacts(store).Resolve(value.at("sha256"),
+                                               host->node_name, true);
+      return;
+    }
+    if (value.is_object() || value.is_array())
+      for (auto &child : value)
+        localize(child);
+  };
+  localize(local_inputs);
   Json config = {
       {"executor_manifest", binding.at("executor")},
       {"executor_operation", spec.at("operation")},
       {"executor_parameters",
        TrainingExecutorParameters(binding.at("operation"),
                                   spec.at("parameters"))},
-      {"executor_inputs", spec.at("inputs")},
+      {"executor_inputs", local_inputs},
       {"gpu_ids", spec.at("gpu_ids")},
+      {"min_free_disk_bytes", binding.at("operation")
+                                      .at("resources")
+                                      .at("min_disk_mb")
+                                      .get<std::uint64_t>() *
+                                  1024 * 1024},
+      {"min_free_gpu_mib",
+       binding.at("operation").at("resources").at("min_gpu_memory_mb")},
+      {"min_free_host_mib",
+       binding.at("operation").at("resources").at("min_host_memory_mb")},
       {"training_image", spec.at("image")},
       {"max_runtime_seconds", spec.at("maximum_gpu_ms").get<double>() /
                                   spec.at("gpu_ids").size() / 1000},
@@ -298,7 +495,10 @@ Json TrainingControllerChecks::Prepare(const Json &peer, const Json &message) {
                          {"node_name", host->node_name},
                          {"source_request_id", source_request},
                          {"source_controller", origin}};
-  Save(database_, origin, source_request, "receive", prepared);
+  auto complete = prepared;
+  if (preparation.contains("copy_assignment_id"))
+    complete["copy_assignment_id"] = preparation.at("copy_assignment_id");
+  Save(database_, origin, source_request, "receive", complete);
   return Status(peer, message);
 }
 
@@ -309,6 +509,22 @@ Json TrainingControllerChecks::Status(const Json &peer, const Json &message) {
   if (prepared.is_null())
     throw std::out_of_range("The prepared controller check is unavailable.");
   ControllerStore store(database_);
+  if (!prepared.contains("assignment_id")) {
+    const auto copy =
+        prepared.contains("copy_assignment_id")
+            ? store.LoadHostAssignment(prepared.at("copy_assignment_id"))
+            : std::optional<HostAssignment>{};
+    const bool failed =
+        copy && (copy->status == HostAssignmentStatus::Failed ||
+                 copy->status == HostAssignmentStatus::Superseded);
+    return {{"state", failed ? "failed" : "preparing_inputs"},
+            {"source_request_id", request},
+            {"controller_fingerprint", OwnId(database_)},
+            {"node_name", prepared.at("node_name")},
+            {"copy_assignment_id", copy ? Json(copy->id) : Json(nullptr)},
+            {"spec_sha256", naim::ComputeSha256Hex(prepared.at("spec").dump())},
+            {"error_message", copy ? copy->status_message : ""}};
+  }
   const auto job = store.LoadModelTrainingJob(prepared.at("job_id"));
   const auto assignment =
       store.LoadHostAssignment(prepared.at("assignment_id"));
@@ -321,6 +537,8 @@ Json TrainingControllerChecks::Status(const Json &peer, const Json &message) {
   Json report = Json::object();
   if (assignment->status == HostAssignmentStatus::Held)
     state = "prepared";
+  else if (assignment->status == HostAssignmentStatus::Claimed)
+    state = job->status == "stopping" ? "stopping" : "running";
   else if (assignment->status == HostAssignmentStatus::Applied) {
     const auto progress = Json::parse(assignment->progress_json);
     report = progress.value("report", Json::object());
@@ -348,6 +566,7 @@ Json TrainingControllerChecks::Status(const Json &peer, const Json &message) {
           {"controller_fingerprint", OwnId(database_)},
           {"spec_sha256", naim::ComputeSha256Hex(prepared.at("spec").dump())},
           {"report", report},
+          {"progress", Json::parse(assignment->progress_json)},
           {"error_message", assignment->status_message}};
 }
 
@@ -413,6 +632,103 @@ Json TrainingControllerChecks::Commit(const Json &peer, const Json &message) {
   return Status(peer, message);
 }
 
+Json TrainingControllerChecks::InputSources(const Json &peer,
+                                            const Json &message) {
+  const auto target = PeerId(peer);
+  const auto request = message.at("source_request_id").get<std::string>();
+  const auto sent = Read(database_, target, request, "send");
+  ControllerStore store(database_);
+  if (sent.is_null() || !SendingAllowed(peer, sent.at("spec")) ||
+      !SourceCurrent(store, sent.at("spec")))
+    throw std::invalid_argument("The source run does not permit this check to "
+                                "read its selected inputs.");
+  const auto cached = sent.value("file_inputs", Json(nullptr));
+  if (!cached.is_null())
+    return cached;
+  const auto inputs = CanonicalInputs(store, sent.at("spec").at("inputs"));
+  auto db = Open(database_);
+  Statement cache(
+      db.get(), "UPDATE training_controller_checks SET "
+                "payload_json=json_set(payload_json,'$.file_inputs',json(?3)) "
+                "WHERE peer=?1 AND source_request=?2 AND direction='send'");
+  cache.BindText(1, target);
+  cache.BindText(2, request);
+  cache.BindText(3, inputs.dump());
+  cache.StepDone();
+  return inputs;
+}
+
+Json TrainingControllerChecks::InputTicket(const Json &peer,
+                                           const Json &message) {
+  const auto sources = InputSources(peer, message);
+  const auto sha = message.at("sha256").get<std::string>();
+  if (!sources.at("artifacts").contains(sha))
+    throw std::invalid_argument(
+        "The file grant must belong to a selected check input or dependency.");
+  const auto descriptor = sources.at("artifacts").at(sha);
+  const auto publication = descriptor.at("storage_publication");
+  const auto node = publication.at("node_name").get<std::string>();
+  std::string endpoint;
+  for (const auto &source :
+       peer.at("policy").value("file_sources", Json::array()))
+    if (source.at("node_name") == node)
+      endpoint = source.at("endpoint");
+  if (endpoint.empty())
+    throw std::invalid_argument("Approve a data endpoint for this storage node "
+                                "in the controller link.");
+  ControllerStore store(database_);
+  const auto host = store.LoadRegisteredHost(node);
+  if (!host || host->registration_state != "registered" ||
+      host->session_state != "connected" ||
+      (!host->storage_role_enabled && host->derived_role != "storage"))
+    throw std::invalid_argument("Connect the approved source storage node "
+                                "before copying check inputs.");
+  const std::filesystem::path root(Json::parse(host->capabilities_json)
+                                       .at("storage_root")
+                                       .get<std::string>());
+  const auto payload =
+      publication.at("payload_relative_path").get<std::string>();
+  const auto manifest =
+      publication.at("manifest_relative_path").get<std::string>();
+  const auto prefix = "training/artifacts/v2/" + sha + "/payload";
+  const auto kind = publication.at("payload_kind").get<std::string>();
+  if ((kind != "file" && kind != "directory") ||
+      (kind == "directory" && payload != prefix) ||
+      (kind == "file" && payload == prefix) || !root.is_absolute() ||
+      root == "/" || root.lexically_normal() != root ||
+      (payload != prefix &&
+       (std::filesystem::path(payload).parent_path().generic_string() !=
+            prefix ||
+        std::filesystem::path(payload).filename().empty())) ||
+      std::filesystem::path(payload).lexically_normal().generic_string() !=
+          payload ||
+      manifest != "training/artifacts/manifests/" +
+                      descriptor.at("manifest_sha256").get<std::string>() +
+                      ".json")
+    throw std::invalid_argument(
+        "The selected input has no bounded canonical content paths.");
+  naim::FileTransferTicketRecord ticket;
+  ticket.ticket_id = naim::RandomTokenBase64(32);
+  ticket.source_node_name = node;
+  ticket.requester_controller_fingerprint = PeerId(peer);
+  ticket.source_paths_json =
+      Json::array({(root / payload).string(), (root / manifest).string()})
+          .dump();
+  ticket.expires_at = ControllerTimeSupport::SqlTimestampAfterSeconds(600);
+  ticket.max_chunk_bytes = 4ULL * 1024 * 1024;
+  store.InsertFileTransferTicket(ticket);
+  return {{"status", "issued"},
+          {"ticket_id", ticket.ticket_id},
+          {"requester_kind", "controller"},
+          {"requester_controller_fingerprint", PeerId(peer)},
+          {"source_node_name", node},
+          {"source_paths", Json::parse(ticket.source_paths_json)},
+          {"source_endpoint", endpoint},
+          {"expires_at", ticket.expires_at},
+          {"max_chunk_bytes", ticket.max_chunk_bytes},
+          {"artifact", descriptor}};
+}
+
 Json TrainingControllerChecks::Stop(const Json &peer, const Json &message) {
   const auto origin = PeerId(peer);
   const auto request = message.at("source_request_id").get<std::string>();
@@ -420,6 +736,15 @@ Json TrainingControllerChecks::Stop(const Json &peer, const Json &message) {
   if (prepared.is_null())
     throw std::out_of_range("The target check is unavailable.");
   ControllerStore store(database_);
+  if (!prepared.contains("assignment_id")) {
+    store.SupersedeHostAssignmentsForPlane(
+        "controller-check-inputs:" + CheckJob(origin, request),
+        "Source controller stopped the input copy");
+    auto result = Status(peer, message);
+    result["state"] = "stopped";
+    result["unstarted"] = true;
+    return result;
+  }
   auto job = store.LoadModelTrainingJob(prepared.at("job_id"));
   if (!job)
     throw std::out_of_range("The target check job is unavailable.");
@@ -451,6 +776,26 @@ Json TrainingControllerChecks::Stop(const Json &peer, const Json &message) {
   return Status(peer, message);
 }
 
+Json TrainingControllerChecks::Inspect(const Json &spec) {
+  const auto target = spec.at("controller_fingerprint").get<std::string>();
+  const auto id = RequestId(spec);
+  const auto sent = Read(database_, target, id, "send");
+  if (sent.is_null() || sent.at("spec") != spec)
+    throw std::invalid_argument(
+        "The controller check has no matching recorded request.");
+  const auto result = exchange_(
+      target, {{"action", "checks.status"}, {"source_request_id", id}});
+  if (result.at("controller_fingerprint") != target ||
+      result.at("source_request_id") != id ||
+      result.at("spec_sha256") != naim::ComputeSha256Hex(spec.dump()) ||
+      result.at("node_name") != spec.at("node_name") ||
+      (sent.contains("prepared") &&
+       result.at("assignment_id") != sent.at("prepared").at("assignment_id")))
+    throw std::runtime_error(
+        "The target check status lost its actual assignment binding.");
+  return result;
+}
+
 Json TrainingControllerChecks::Cancel(const Json &spec) {
   std::lock_guard<std::recursive_mutex> control(TrainingService::Mutex());
   const auto target = spec.at("controller_fingerprint").get<std::string>();
@@ -461,8 +806,12 @@ Json TrainingControllerChecks::Cancel(const Json &spec) {
   const auto result = exchange_(
       target, {{"action", "checks.stop"}, {"source_request_id", request}});
   if (result.at("controller_fingerprint") != target ||
-      result.at("source_request_id") != request || !sent.contains("prepared") ||
-      result.at("assignment_id") != sent.at("prepared").at("assignment_id"))
+      result.at("source_request_id") != request ||
+      (sent.contains("prepared") ? result.at("assignment_id") !=
+                                       sent.at("prepared").at("assignment_id")
+                                 : (!sent.contains("copy_assignment_id") ||
+                                    result.at("copy_assignment_id") !=
+                                        sent.at("copy_assignment_id"))))
     throw std::runtime_error(
         "The stop receipt lost its target assignment binding.");
   if (result.value("unstarted", false) && sent.contains("lease_id")) {
@@ -543,6 +892,45 @@ Json TrainingControllerChecks::Budget(const Json &peer, const Json &message) {
   return {{"lease", result}};
 }
 
+Json TrainingControllerChecks::WorkerInputs(const std::string &node,
+                                            int assignment_id,
+                                            const Json &request) {
+  ControllerStore store(database_);
+  const auto assignment = store.LoadHostAssignment(assignment_id);
+  if (!assignment || assignment->node_name != node ||
+      assignment->assignment_type != "controller-check-inputs" ||
+      assignment->status != HostAssignmentStatus::Claimed)
+    throw std::invalid_argument(
+        "Claim the input copy assigned to this worker.");
+  const auto payload = Json::parse(assignment->desired_state_json);
+  const auto origin = payload.at("source_controller").get<std::string>();
+  const auto id = payload.at("source_request_id").get<std::string>();
+  const auto prepared = Read(database_, origin, id, "receive");
+  if (prepared.is_null() ||
+      prepared.at("copy_assignment_id") != assignment_id ||
+      naim::ComputeSha256Hex(prepared.at("spec").dump()) !=
+          payload.at("spec_sha256").get<std::string>())
+    throw std::invalid_argument(
+        "The input copy has no matching controller preparation.");
+  Runtime(store, TrainingControllerLink(database_).Peer(origin),
+          prepared.at("spec"));
+  const auto action = request.at("action").get<std::string>();
+  Json message = {{"source_request_id", id}};
+  if (action == "continue")
+    message["action"] = "checks.continue";
+  else if (action == "file_ticket") {
+    const auto sha = request.at("sha256").get<std::string>();
+    if (!payload.at("sources").at("artifacts").contains(sha))
+      throw std::invalid_argument(
+          "Choose an input from this file copy assignment.");
+    message["action"] = "checks.file-ticket";
+    message["sha256"] = sha;
+  } else
+    throw std::invalid_argument(
+        "Use continue or file_ticket for checked inputs.");
+  return exchange_(origin, message);
+}
+
 Json TrainingControllerChecks::WorkerBudget(const std::string &node,
                                             int assignment_id,
                                             const Json &request) {
@@ -609,6 +997,19 @@ Json TrainingControllerChecks::Dispatch(const Json &spec) {
     auto packet = message;
     packet["action"] = "checks.prepare";
     const auto prepared = exchange_(target, packet);
+    if (prepared.value("state", std::string{}) == "preparing_inputs" ||
+        (prepared.value("state", std::string{}) == "failed" &&
+         !prepared.contains("assignment_id"))) {
+      if (prepared.at("controller_fingerprint") != target ||
+          prepared.at("source_request_id") != request ||
+          prepared.at("node_name") != spec.at("node_name") ||
+          prepared.at("spec_sha256") != naim::ComputeSha256Hex(spec.dump()))
+        throw std::runtime_error(
+            "The target input preparation lost its request binding.");
+      sent["copy_assignment_id"] = prepared.at("copy_assignment_id");
+      Save(database_, target, request, "send", sent);
+      return prepared;
+    }
     if (prepared.at("controller_fingerprint") != target ||
         prepared.at("source_request_id") != request ||
         prepared.at("node_name") != spec.at("node_name") ||
@@ -645,11 +1046,17 @@ Json TrainingControllerChecks::Dispatch(const Json &spec) {
     auto commit = message;
     commit["action"] = "checks.commit";
     commit["lease"] = ledger.Lease(lease->at("id"));
-    return exchange_(target, commit);
+    const auto result = exchange_(target, commit);
+    if (result.at("controller_fingerprint") != target ||
+        result.at("source_request_id") != request ||
+        result.at("assignment_id") != assignment ||
+        result.at("job_id") != prepared.at("job_id") ||
+        result.at("spec_sha256") != naim::ComputeSha256Hex(spec.dump()))
+      throw std::runtime_error(
+          "The committed check lost its actual target assignment binding.");
+    return result;
   }
-  auto poll = message;
-  poll["action"] = "checks.status";
-  return exchange_(target, poll);
+  return Inspect(spec);
 }
 
 Json TrainingControllerChecks::Receive(const Json &peer, const Json &message) {
@@ -662,6 +1069,14 @@ Json TrainingControllerChecks::Receive(const Json &peer, const Json &message) {
     std::lock_guard<std::recursive_mutex> control(TrainingService::Mutex());
     return Commit(peer, message);
   }
+  if (action == "checks.inputs")
+    return InputSources(peer, message);
+  if (action == "checks.continue") {
+    InputSources(peer, message);
+    return {{"continue", true}};
+  }
+  if (action == "checks.file-ticket")
+    return InputTicket(peer, message);
   if (action == "checks.stop") {
     std::lock_guard<std::recursive_mutex> control(TrainingService::Mutex());
     return Stop(peer, message);

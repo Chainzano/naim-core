@@ -194,6 +194,8 @@ int ControllerApp::Run() {
       else if (command == "check-training-controller") {
         if (!cli_.fingerprint()) throw std::runtime_error("--fingerprint is required");
         output = link.Exchange(*cli_.fingerprint(), {{"action", "capabilities"}}).at("payload");
+        if (output.contains("error")) throw std::runtime_error(output.at("error").get<std::string>());
+        store.UpsertControllerSetting("training.controller-capabilities." + *cli_.fingerprint(), output.dump());
       } else {
         const auto actor = cli_.name() ? store.LoadUserByUsername(*cli_.name()) : std::nullopt;
         if (!actor || actor->role != "admin")

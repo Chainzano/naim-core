@@ -24,6 +24,11 @@ struct StorageUploadOptions {
   std::function<bool()> may_continue;
 };
 
+struct StorageDownloadGrant {
+  std::function<nlohmann::json()> ticket;
+  std::function<bool()> may_continue;
+};
+
 class HostdBootstrapModelSupport final {
  public:
   HostdBootstrapModelSupport(
@@ -44,7 +49,8 @@ class HostdBootstrapModelSupport final {
   void AcquireStorageArtifact(const std::string& source_node,
       const std::string& source_path, const std::string& target_path,
       const std::string& sha256, const std::string& node_name,
-      HostdBackend* backend, const std::optional<int>& assignment_id) const;
+      HostdBackend* backend, const std::optional<int>& assignment_id,
+      const StorageDownloadGrant *grant = nullptr) const;
   bool UploadStorageArtifact(const std::string& source_path, const std::string& target_node,
       const std::string& relative_path, const std::string& node_name,
       HostdBackend* backend, const std::optional<int>& assignment_id,
@@ -85,7 +91,8 @@ private:
       const std::string& target_path,
       bool write_active_model,
       HostdBackend* backend,
-      const std::optional<int>& assignment_id) const;
+      const std::optional<int>& assignment_id,
+      const StorageDownloadGrant *grant = nullptr) const;
   bool TryPrepareWorkerBootstrapModel(
       const naim::DesiredState& state,
       const std::string& node_name,

@@ -2,6 +2,7 @@
 #include "training/training_controller_http.h"
 #include "training/training_artifacts.h"
 #include "training/training_budget.h"
+#include "training/training_controller_checks.h"
 #include "training/training_credentials.h"
 #include "training/training_executor_contract.h"
 #include "training/training_native_artifacts.h"
@@ -1126,6 +1127,13 @@ json TrainingService::BuildRunPayload(
         status = run.value("control", "running") == "running" ? "running"
                                                               : "stopped";
     }
+    if (stage.contains("controller_check") && !stage.contains("budget_wait") &&
+        !stage.contains("resource_wait") &&
+        stage.value("manual_status", std::string{}) == "pending") {
+      const auto remote = stage.at("controller_check").value("state", std::string{});
+      status = remote == "preparing_inputs" || remote == "prepared" ? "queued" : remote;
+      if (status != "running" && status != "stopping" && status != "queued") status = "queued";
+    }
     stage["status"] = status;
     continuation_blocked |= status != "completed" && status != "skipped" &&
                             status != "pending";
@@ -1332,6 +1340,8 @@ TrainingService::HandleRuns(const std::string &db_path,
       if (it == run["stages"].end())
         return BuildJson(404, json{{"message", "stage not found"}});
       auto &stage = *it;
+      if (run.contains("graph"))
+        return BuildJson(409, {{"message", "Graph actions use recorded execution results. Use the workflow and action recovery controls."}});
       if (body.contains("job_id")) {
         const auto job_id = ReadString(body, "job_id");
         if (!valid_id(job_id) || stage.value("reused", false))
@@ -1431,6 +1441,13 @@ TrainingService::HandleRuns(const std::string &db_path,
         run["updated_at"] = now;
         store.UpsertModelTrainingRun({id, run.dump()});
         for (auto &stage : run["stages"]) {
+          if (stage.contains("controller_check_spec") && action != "resume" &&
+              stage.value("manual_status", std::string{}) != "completed") {
+            const auto remote = naim::controller::TrainingControllerChecks(db_path, "")
+                                    .Cancel(stage.at("controller_check_spec"));
+            stage["controller_check"] = remote;
+            if (remote.at("state") == "stopped") stage["manual_status"] = "stopped";
+          }
           if (stage.contains("workspace_releases") &&
               stage.value("manual_status", std::string{}) != "completed") {
             if (action == "resume") {
@@ -1563,6 +1580,8 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
   if (!subpath.has_value()) {
     return std::nullopt;
   }
+  if (job_id.starts_with("rc-") && request.method != "GET")
+    return BuildJson(409, {{"message", "Control this controller check from its source training graph."}});
   if (subpath->empty()) {
     if (request.method == "GET") {
       return GetJob(db_path, job_id);

@@ -62,6 +62,8 @@ public:
                            const std::string &ticket_id) override;
   nlohmann::json ExchangeTrainingUpload(
       const std::string& node, const nlohmann::json& input) override;
+  nlohmann::json ExchangeControllerCheck(const std::string &node,
+                                           const nlohmann::json &input) override;
   nlohmann::json ExchangeTrainingBudget(const std::string &node,
                                         const nlohmann::json &input) override;
   void UpsertHostObservation(const naim::HostObservation &observation) override;

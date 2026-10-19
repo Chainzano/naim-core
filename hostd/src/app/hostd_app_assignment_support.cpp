@@ -647,6 +647,89 @@ nlohmann::json HostdAppAssignmentSupport::ControlModelTrainingJob(
   return nlohmann::json::object();
 }
 
+nlohmann::json HostdAppAssignmentSupport::PrepareControllerCheckInputs(
+    const nlohmann::json &payload, const std::string &node_name,
+    HostdBackend *backend, int assignment_id) const {
+  using Json = nlohmann::json;
+  if (!backend || assignment_id <= 0)
+    throw std::runtime_error("Use the assigned worker for controller inputs.");
+  TrainingPaths(payload.at("_training_path_context"))
+      .ValidateOutput(payload.at("output_root").get<std::string>());
+  auto next_control = std::chrono::steady_clock::time_point::min();
+  const auto may_continue = [&] {
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_control) return true;
+    next_control = now + std::chrono::seconds(5);
+    return backend->ExchangeControllerCheck(node_name,
+        {{"action", "continue"}, {"assignment_id", assignment_id}})
+        .value("continue", false);
+  };
+  if (!may_continue()) throw std::runtime_error("The source input copy was stopped.");
+  const auto &artifacts = payload.at("sources").at("artifacts");
+  Json references = Json::array();
+  Json inputs = payload.at("sources").at("inputs");
+  for (const auto &[sha, artifact] : artifacts.items()) {
+    const auto grant = backend->ExchangeControllerCheck(node_name,
+        {{"action", "file_ticket"}, {"assignment_id", assignment_id}, {"sha256", sha}});
+    if (grant.at("artifact") != artifact ||
+        grant.at("requester_kind") != "controller" || grant.at("source_paths").size() != 2)
+      throw std::runtime_error("The source file grant differs from the selected input.");
+    references.push_back({{"sha256", sha}, {"manifest_sha256", artifact.at("manifest_sha256")},
+        {"storage_node_name", grant.at("source_node_name")},
+        {"payload_source_path", grant.at("source_paths")[0]},
+        {"manifest_source_path", grant.at("source_paths")[1]},
+        {"payload_kind", artifact.at("storage_publication").at("payload_kind")},
+        {"target_root", payload.at("output_root").get<std::string>() + "/inputs/" + sha}});
+  }
+  std::function<void(Json &)> mark = [&](Json &value) {
+    if (value.is_object() && value.contains("artifact_contract_version"))
+      value["transfer"] = {{"type", "files-v2"}};
+    if (value.is_array() || value.is_object())
+      for (auto &child : value) if (child.is_object() || child.is_array()) mark(child);
+  };
+  mark(inputs);
+  Json job = {{"output_root", payload.at("output_root")},
+              {"_training_path_context", payload.at("_training_path_context")},
+              {"training_config", {{"executor_inputs", inputs}, {"executor_files", references}}}};
+  MaterializeTrainingArtifactFiles(job, node_name,
+      [&](const auto &source_node, const auto &source, const auto &target, const auto &sha) {
+        if (!may_continue()) throw std::runtime_error("The source input copy was stopped.");
+        const Json *selected = nullptr;
+        for (const auto &reference : references) {
+          const auto root = std::filesystem::path(reference.at("target_root").get<std::string>());
+          const auto relative = target.lexically_relative(root);
+          if (!relative.empty() && !relative.is_absolute() && *relative.begin() != "..") {
+            selected = &reference; break;
+          }
+        }
+        if (!selected) throw std::runtime_error("The requested file has no selected input.");
+        const auto id = selected->at("sha256").get<std::string>();
+        StorageDownloadGrant download;
+        download.may_continue = may_continue;
+        download.ticket = [&] {
+          return backend->ExchangeControllerCheck(node_name,
+              {{"action", "file_ticket"}, {"assignment_id", assignment_id}, {"sha256", id}});
+        };
+        bootstrap_model_support_.AcquireStorageArtifact(source_node, source.string(),
+            target.string(), sha, node_name, backend, assignment_id, &download);
+      });
+  if (!may_continue()) throw std::runtime_error("The source input copy was stopped.");
+  Json copies = Json::object();
+  std::function<void(const Json &)> collect = [&](const Json &value) {
+    if (value.is_object() && value.contains("artifact_contract_version")) {
+      Json copy = Json::object();
+      for (const auto *key : {"path", "path_kind", "node_name", "manifest_path", "manifest_sha256", "manifest_relative_path"})
+        copy[key] = value.at(key);
+      copies[value.at("sha256").get<std::string>()] = copy;
+    }
+    if (value.is_object() || value.is_array())
+      for (const auto &child : value) if (child.is_object() || child.is_array()) collect(child);
+  };
+  collect(job.at("training_config").at("executor_inputs"));
+  return {{"assignment_id", assignment_id}, {"source_controller", payload.at("source_controller")},
+          {"spec_sha256", payload.at("spec_sha256")}, {"copies", copies}};
+}
+
 nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingWorkspace(
     const nlohmann::json &payload, const std::string &node_name,
     HostdBackend *backend, int assignment_id) const {

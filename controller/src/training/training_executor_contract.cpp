@@ -721,6 +721,14 @@ Json TrainingExecutorBlocks(const Json &executors) {
                         {"schema", operation.at("parameters")},
                         {"help", "Settings declared by this executor. Each "
                                  "field explains its effect and limits."}});
+      if (executor.contains("controller_check")) {
+        const auto target = executor.at("controller_check");
+        fields[0]["label"] = "Target node · " + target.at("name").get<std::string>();
+        fields[0]["help"] = "Copy selected checked inputs to this controller's node, then run its approved CUDA check. GPU use stays in this experiment's shared budget.";
+        fields[1]["min"] = 1.0 / 6;
+        fields[1]["max"] = target.at("max_gpu_ms").get<double>() / 60000;
+        fields[1]["default"] = std::min(5.0, fields[1]["max"].get<double>());
+      }
       auto inputs = operation.at("inputs");
       for (auto &port : inputs)
         port["required"] = port.value("required", true);
@@ -738,6 +746,7 @@ Json TrainingExecutorBlocks(const Json &executors) {
            {"inputs", inputs},
            {"outputs", operation.at("outputs")},
            {"output", operation.at("outputs")[0].at("type")},
+           {"controller_check", executor.value("controller_check", Json(nullptr))},
            {"fields", fields},
            {"executor_id", executor.at("id")},
            {"category", operation.value("category", "train")},
