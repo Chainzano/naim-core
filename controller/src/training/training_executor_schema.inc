@@ -92,6 +92,10 @@ R"SCHEMA({
               "maxLength": 2048
             }
           },
+          "check_action": {
+            "type": "string",
+            "enum": ["load", "evaluate"]
+          },
           "source_credentials": {
             "enum": ["node-sealed-file-v1"]
           },

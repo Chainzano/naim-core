@@ -14,6 +14,7 @@ namespace naim {
 class SkillsFactoryRepository;
 
 enum class HostAssignmentStatus {
+  Held,
   Pending,
   Claimed,
   Applied,

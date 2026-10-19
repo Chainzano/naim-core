@@ -7,6 +7,8 @@ namespace naim {
 
 std::string ToString(HostAssignmentStatus status) {
   switch (status) {
+    case HostAssignmentStatus::Held:
+      return "held";
     case HostAssignmentStatus::Pending:
       return "pending";
     case HostAssignmentStatus::Claimed:
@@ -22,6 +24,9 @@ std::string ToString(HostAssignmentStatus status) {
 }
 
 HostAssignmentStatus ParseHostAssignmentStatus(const std::string& value) {
+  if (value == "held") {
+    return HostAssignmentStatus::Held;
+  }
   if (value == "pending") {
     return HostAssignmentStatus::Pending;
   }

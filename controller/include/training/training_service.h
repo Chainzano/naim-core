@@ -16,6 +16,8 @@
 
 namespace naim::controller {
 
+class TrainingControllerChecks;
+
 class TrainingService final {
  public:
   explicit TrainingService(const ControllerRequestSupport& request_support);
@@ -28,7 +30,12 @@ class TrainingService final {
   void PumpWorkflows(const std::string& db_path, const std::string& artifacts_root) const;
 
  private:
+  friend class TrainingControllerChecks;
   static std::recursive_mutex& Mutex();
+  static int EnsureHeldControllerCheck(ControllerStore &store,
+                                      const ModelTrainingJobRecord &job,
+                                      const std::string &artifacts_root);
+
   std::optional<HttpResponse> HandleBudgets(const std::string &db_path,
                                            const HttpRequest &request) const;
   std::optional<HttpResponse>
@@ -63,7 +70,8 @@ class TrainingService final {
   HttpResponse CreateJob(
       const std::string& db_path,
       const std::string& artifacts_root,
-      const HttpRequest& request) const;
+      const HttpRequest& request,
+      naim::HostAssignmentStatus initial_status = naim::HostAssignmentStatus::Pending) const;
   HttpResponse ListJobs(
       const std::string& db_path,
       const HttpRequest& request) const;
