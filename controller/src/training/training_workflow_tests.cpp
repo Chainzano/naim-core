@@ -202,11 +202,14 @@ void CheckNativePackageResources(const std::filesystem::path &root,
         "POST",
         "drafts/" + stale_draft.at("id").get<std::string>() + "/" + action,
         {{"revision", stale_draft.at("revision")}}));
-    Check(rejected.status_code == 422 &&
+    const auto expected_status = std::string(action) == "start" ? 422 : 200;
+    Check(rejected.status_code == expected_status &&
+              !json::parse(rejected.body).at("validation").at("ok").get<bool>() &&
               rejected.body.find("Import a saved training package") !=
                   std::string::npos &&
               rejected.body.find("old-model") != std::string::npos,
-          "an old archive passed graph preflight as a registered artifact");
+          "an old archive passed graph preflight as a registered artifact: " +
+              rejected.body);
   }
   Check(store.LoadModelTrainingJobs().size() == job_count &&
             store.LoadModelTrainingRun(legacy_run.id)->payload_json ==
