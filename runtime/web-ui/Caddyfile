@@ -22,7 +22,15 @@
       header_up X-Forwarded-Host {host}
     }
 
-    try_files {path} /index.html
-    file_server
+    @assets path /assets/*
+    handle @assets {
+      file_server
+    }
+
+    handle {
+      header Cache-Control "no-cache"
+      try_files {path} /index.html
+      file_server
+    }
   }
 }

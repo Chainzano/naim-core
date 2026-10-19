@@ -2483,7 +2483,8 @@ HttpResponse HostdHttpService::HandleObservations(
     json protocols = json::object();
     for (const auto *key : {"training_executor", "reader_checkpoint_comparison",
                             "training_credentials", "training_storage_browser",
-                            "training_upload", "training_budget", "training_artifact_files"}) {
+                            "training_upload", "training_budget", "training_artifact_files",
+                            "training_workspace_release"}) {
       const auto version = runtime.value(key, json(0));
       if ((!version.is_number_unsigned() && !version.is_number_integer()) ||
           version < 0 || version > 1)
