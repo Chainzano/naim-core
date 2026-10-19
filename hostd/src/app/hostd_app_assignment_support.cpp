@@ -671,6 +671,8 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingWorkspace(
   const auto target = plan.at("storage_node_name").get<std::string>();
   const auto docker = command_support_.ResolvedDockerCommand();
   TrainingWorkspaceReleaseIO io;
+  std::ifstream mountinfo("/proc/self/mountinfo");
+  io.supervisor_container_id = TrainingSupervisorContainerId(mountinfo);
   io.inspect_containers = [&] {
     check();
     int status = -1;
