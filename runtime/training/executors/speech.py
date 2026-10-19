@@ -9,6 +9,25 @@ from progress import atomic_json
 from reader_candidates import copy_candidate
 
 
+def export_reader_snapshots(root, candidates, model_id, job_id):
+    snapshots = Path(root) / "snapshots"
+    snapshots.mkdir()
+    entries = []
+    for row in candidates:
+        target = snapshots / ("step-" + str(row["step"])) / "model.safetensors"
+        target.parent.mkdir()
+        if checksum(row["path"]) != row["sha256"]:
+            raise ValueError("reader snapshot changed before export")
+        copy_candidate(row["path"], target)
+        entries.append({"step": row["step"], "path": target.relative_to(snapshots).as_posix(), "sha256": row["sha256"]})
+    atomic_json(snapshots / "index.json", entries)
+    # Preserved candidates can have identical tensors in several continuations.
+    # Bind their model and producer to payload bytes as well as descriptor fields.
+    atomic_json(snapshots / "origin.json", {"source_model_id": model_id, "source_job_id": job_id})
+    return artifact("checkpoint", snapshots, format="speech-reader-snapshots-v1",
+                    source_model_id=model_id, source_job_id=job_id)
+
+
 def native_job(value, data, model):
     """Create small local record views; audio remains in the checked dataset."""
     root = Path(value["output_root"]); views = root / "record-views"; views.mkdir(parents=True, exist_ok=True)
@@ -138,16 +157,8 @@ def main():
                               requires_calibration=report.get("requires_calibration", False),
                               dataset_manifest_sha256=data["sha256"], split="validation", **metadata)
         if operation == "train":
-            snapshots = root / "snapshots"; snapshots.mkdir()
-            entries = []
-            for row in report.get("reader_candidates", []):
-                target = snapshots / ("step-" + str(row["step"])) / "model.safetensors"
-                target.parent.mkdir()
-                if checksum(row["path"]) != row["sha256"]: raise ValueError("reader snapshot changed before export")
-                copy_candidate(row["path"], target)
-                entries.append({"step": row["step"], "path": target.relative_to(snapshots).as_posix(), "sha256": row["sha256"]})
-            atomic_json(snapshots / "index.json", entries)
-            outputs = {"model": output, "checkpoints": artifact("checkpoint", snapshots, format="speech-reader-snapshots-v1", source_model_id=output["sha256"], source_job_id=value["job_id"])}
+            outputs = {"model": output, "checkpoints": export_reader_snapshots(
+                root, report.get("reader_candidates", []), output["sha256"], value["job_id"])}
             if report.get("training_checkpoint"): outputs["checkpoint"] = report["training_checkpoint"]
             result(outputs)
         else:
