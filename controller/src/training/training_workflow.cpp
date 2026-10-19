@@ -2301,6 +2301,27 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               saved.status = state;
               saved.phase = state;
               stage["manual_status"] = "pending";
+            } else if (raw.value("control", std::string{}) == "stopped" &&
+                       saved.status == "stopping" &&
+                       job.value("runner_profile", std::string{}) ==
+                           "naim-executor" &&
+                       job.at("training_config")
+                           .value("gpu_ids", Json::array())
+                           .empty() &&
+                       !job.at("training_config").contains("gpu_lease_id") &&
+                       (probe.value("state", std::string{}) == "absent" ||
+                        probe.value("state", std::string{}) == "exited")) {
+              // A file operation has no GPU receipt to settle. Do not declare
+              // exported output: only close its confirmed stopped execution.
+              store.UpdateHostAssignmentStatus(
+                  target->id, HostAssignmentStatus::Failed,
+                  "The worker confirmed no execution container for the stopped "
+                  "file operation.");
+              saved.status = "stopped";
+              saved.phase = "stopped";
+              saved.error_message.clear();
+              saved.updated_at = ControllerTimeSupport::UtcNowSqlTimestamp();
+              stage["manual_status"] = "stopped";
             }
             store.UpsertModelTrainingJob(saved);
             stage["last_reconciled_probe"] = reconciliation.at("id");

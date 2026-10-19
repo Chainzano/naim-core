@@ -28,6 +28,105 @@ HttpRequest Request(const std::string &method, const std::string &path,
   r.body = body.dump();
   return r;
 }
+void CheckStoppedFileReconciliation(const std::filesystem::path &root,
+                                    const json &executor) {
+  for (const std::string state : {"absent", "exited", "running"}) {
+    const auto directory = root / ("stopped-file-" + state);
+    std::filesystem::create_directories(directory);
+    const auto path = (directory / "controller.sqlite").string();
+    naim::ControllerStore store(path);
+    store.Initialize();
+    naim::RegisteredHostRecord host;
+    host.node_name = "store01";
+    host.registration_state = "registered";
+    host.session_state = "connected";
+    host.storage_role_enabled = true;
+    host.capabilities_json =
+        R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
+    store.UpsertRegisteredHost(host);
+    store.UpsertControllerSetting("training.executors.v1",
+                                  json::array({executor}).dump());
+    naim::controller::ControllerRequestSupport support;
+    naim::controller::TrainingService service(support);
+    const auto call = [&](const HttpRequest &request) {
+      const auto response =
+          service.HandleRequest(path, directory.string(), request);
+      Check(response.has_value(), "file stop request was not routed");
+      return *response;
+    };
+    const json graph = {
+        {"nodes", json::array({{{"id", "work"},
+                                {"type", "runtime.files.prepare"},
+                                {"settings",
+                                 {{"node_name", "store01"},
+                                  {"parameters", json::object()}}}}})},
+        {"edges", json::array()}};
+    const auto draft =
+        json::parse(call(Request("POST", "drafts",
+                                 {{"output_name", "Stopped file check"},
+                                  {"storage_node", "store01"},
+                                  {"gpu_budget_hours", 0},
+                                  {"graph", graph}}))
+                        .body)
+            .at("draft");
+    const auto started = call(Request(
+        "POST", "drafts/" + draft.at("id").get<std::string>() + "/start",
+        {{"revision", draft.at("revision")}}));
+    Check(started.status_code == 202, "file stop fixture did not start");
+    const auto run_id =
+        json::parse(started.body).at("run").at("id").get<std::string>();
+    service.PumpWorkflows(path, directory.string());
+    auto job = store.LoadModelTrainingJobs().front();
+    const auto assignment =
+        store
+            .LoadHostAssignments("store01", std::nullopt, "training:" + job.id)
+            .back();
+    store.UpdateHostAssignmentStatus(assignment.id,
+                                     naim::HostAssignmentStatus::Claimed);
+    job.status = "running";
+    job.phase = "preparing-inputs";
+    store.UpsertModelTrainingJob(job);
+    Check(call(Request("POST", "runs/" + run_id + "/stop")).status_code == 200,
+          "file stop fixture did not accept stop");
+    Check(store.LoadModelTrainingJob(job.id)->status == "stopping",
+          "file operation stopped without worker confirmation");
+    const auto probe =
+        call(Request("POST", "runs/" + run_id + "/blocks/work/recover",
+                     {{"action", "reconcile"}}));
+    Check(probe.status_code == 202,
+          "stopped file operation could not reconcile");
+    const int probe_id = json::parse(probe.body).at("probe_assignment_id");
+    store.UpdateHostAssignmentStatus(probe_id,
+                                     naim::HostAssignmentStatus::Claimed);
+    store.UpdateHostAssignmentProgress(probe_id,
+                                       json{{"probe",
+                                             {{"job_id", job.id},
+                                              {"assignment_id", assignment.id},
+                                              {"running", state == "running"},
+                                              {"state", state}}}}
+                                           .dump());
+    store.UpdateHostAssignmentStatus(probe_id,
+                                     naim::HostAssignmentStatus::Applied);
+    service.PumpWorkflows(path, directory.string());
+    service.PumpWorkflows(path, directory.string());
+    const auto run =
+        json::parse(call(Request("GET", "runs/" + run_id + "/snapshot")).body)
+            .at("run");
+    Check(
+        store.LoadModelTrainingJob(job.id)->status ==
+            (state == "running" ? "running" : "stopped"),
+        "worker file confirmation did not preserve its actual execution state");
+    Check(run.at("has_active_stages") == (state == "running") &&
+              run.at("budget").at("used_gpu_ms") == 0,
+          "file stop confirmation changed GPU use or retained a stopped active "
+          "stage");
+    Check(store.LoadHostAssignments("store01", std::nullopt,
+                                    "training:" + job.id)
+                  .size() == 1,
+          "file reconciliation dispatched another attempt");
+  }
+}
+
 void CheckNativePackageResources(const std::filesystem::path &root,
                                  const json &executor) {
   const auto directory = root / "package-import";
@@ -864,6 +963,7 @@ int training_workflow_tests() {
       }})}};
   Check(naim::controller::ValidateTrainingExecutor(executor) == executor,
         "valid executor manifest rejected");
+  CheckStoppedFileReconciliation(root, executor);
   CheckNativePackageResources(root, executor);
   CheckArtifactProvenance(root);
   auto mutable_image = executor;
