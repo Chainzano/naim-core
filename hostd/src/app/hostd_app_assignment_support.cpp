@@ -1234,6 +1234,8 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
       }
     }
   }
+  if (success)
+    report["status"] = status;
   {
     std::ofstream saved(output / "training-report.json");
     saved << report.dump(2) << "\n";

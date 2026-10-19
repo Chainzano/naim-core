@@ -101,6 +101,38 @@ Json Metadata(Json value) {
             });
   return value;
 }
+bool SelectedCopy(const Json &inputs, const Json &output, std::size_t depth,
+                  std::size_t &visits) {
+  if (depth >= 32 || ++visits > 4096)
+    throw std::invalid_argument("The selected input tree is too large.");
+  if (!inputs.is_object() && !inputs.is_array())
+    return false;
+  if (inputs.is_object() && inputs.contains("artifact_contract_version")) {
+    if (Metadata(inputs) == Metadata(output) &&
+        inputs.value("manifest_sha256", Json()) ==
+            output.at("manifest_sha256") &&
+        inputs.value("storage_publication", Json()) ==
+            output.at("storage_publication"))
+      return true;
+    return SelectedCopy(inputs.value("dependency_bindings", Json::object()),
+                        output, depth + 1, visits);
+  }
+  return std::any_of(inputs.begin(), inputs.end(), [&](const auto &input) {
+    return SelectedCopy(input, output, depth + 1, visits);
+  });
+}
+// A retained publication retry can preserve its intermediate report status.
+// Read the terminal compute outcome only after storage confirms publication.
+std::string ReceiptStatus(const Json &report) {
+  const auto status = report.value("status", std::string{});
+  const auto compute = report.value("compute_status", std::string{});
+  if (status == "publishing" &&
+      (compute == "completed" || compute == "stopped") &&
+      report.value("storage_publication", Json::object())
+              .value("status", std::string{}) == "verified")
+    return compute;
+  return status;
+}
 bool PathReferences(const Json &value, const std::filesystem::path &root) {
   if (value.is_string()) {
     const std::filesystem::path path(value.get<std::string>());
@@ -254,9 +286,8 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
   const auto report = Json::parse(latest->progress_json).at("report");
   if (report.at("job_id") != job_id ||
       report.at("assignment_id") != latest->id ||
-      (failed ? report.value("status", std::string{}) != "failed"
-              : (report.value("status", std::string{}) != "completed" &&
-                 report.value("status", std::string{}) != "stopped")))
+      (failed ? ReceiptStatus(report) != "failed"
+              : ReceiptStatus(report) != job->status))
     throw std::invalid_argument(
         "The artifact receipt belongs to different work.");
   struct Pending {
@@ -311,7 +342,35 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
     Digest(output.at("sha256"));
     Digest(output.at("manifest_sha256"));
     References(output.at("dependencies"));
-    const auto aggregate = report.at("storage_publication");
+    auto aggregate = report.value("storage_publication", Json::object());
+    if (aggregate.empty()) {
+      // Copying an existing input does not publish a new content version.
+      // Bind the receipt to both the selected input and a trusted storage copy.
+      const auto config = Json::parse(job->training_config_json);
+      std::size_t visits = 0;
+      if (job->status != "completed" ||
+          output.value("verified_node", std::string{}) != job->node_name ||
+          !SelectedCopy(config.value("executor_inputs", Json::object()), output,
+                        0, visits) ||
+          Version(output.at("sha256")) != Metadata(output))
+        throw std::invalid_argument(
+            "The prepared copy differs from its registered input version.");
+      bool known_publication = false;
+      Statement source(db_.get(),
+                       "SELECT replica_json FROM training_artifact_replicas "
+                       "WHERE sha256=?1 AND state='ready'");
+      source.BindText(1, output.at("sha256"));
+      while (source.StepRow()) {
+        const auto copy = Json::parse(ToColumnText(source.raw(), 0));
+        known_publication |=
+            copy.value("storage_publication", Json::object()) ==
+            output.at("storage_publication");
+      }
+      if (!known_publication)
+        throw std::invalid_argument(
+            "The prepared copy has no registered storage publication.");
+      aggregate = output.at("storage_publication");
+    }
     const bool files = aggregate.value("type", std::string{}) == "files-v2";
     const auto configured_publication =
         Json::parse(job->training_config_json)
@@ -513,7 +572,7 @@ bool TrainingArtifacts::CanRetireWorkspace(const std::string &job_id) {
   const auto report = progress.value("report", Json::object());
   return report.value("job_id", std::string{}) == job_id &&
          report.value("assignment_id", 0) == latest->id &&
-         report.value("status", std::string{}) == "stopped" &&
+         ReceiptStatus(report) == "stopped" &&
          report.value("stop_reason", std::string{}) == "time_limit" &&
          report.value("storage_publication", Json::object())
                  .value("status", std::string{}) == "verified";

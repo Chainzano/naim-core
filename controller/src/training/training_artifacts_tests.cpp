@@ -276,6 +276,110 @@ int training_artifacts_tests() {
     check(direct.at("storage_publication") ==
               file_output.at("storage_publication"),
           "file publication lost its canonical payload and manifest paths");
+    const auto change_receipt = [&](const std::string &id, auto change) {
+      const auto assignment =
+          store.LoadHostAssignments("compute", std::nullopt, "training:" + id)
+              .back();
+      auto progress = Json::parse(assignment.progress_json);
+      change(progress.at("report"));
+      store.UpdateHostAssignmentStatus(assignment.id,
+                                       naim::HostAssignmentStatus::Claimed);
+      store.UpdateHostAssignmentProgress(assignment.id, progress.dump());
+      store.UpdateHostAssignmentStatus(assignment.id,
+                                       naim::HostAssignmentStatus::Applied);
+    };
+    auto retried = descriptor("publication-retry", "model", 'd');
+    retried["storage_publication"] = file_output.at("storage_publication");
+    job("publication-retry", "compute", {{"model", retried}}, true,
+        Json::array(), true, "stopped");
+    change_receipt("publication-retry", [](Json &report) {
+      report["status"] = "publishing";
+      report["compute_status"] = "stopped";
+      report["stop_reason"] = "time_limit";
+    });
+    artifacts.RegisterJob("publication-retry", "Retained publication retry");
+    check(artifacts.CanRetireWorkspace("publication-retry"),
+          "verified retained publication could not release its workspace");
+    change_receipt("publication-retry", [](Json &report) {
+      report["storage_publication"]["status"] = "publishing";
+    });
+    rejects([&] { artifacts.RegisterJob("publication-retry", "Unverified"); },
+            "intermediate publication registered unfinished storage output");
+    check(!artifacts.CanRetireWorkspace("publication-retry"),
+          "unfinished publication allowed workspace retirement");
+    change_receipt("publication-retry", [](Json &report) {
+      report["storage_publication"]["status"] = "verified";
+      report["compute_status"] = "completed";
+    });
+    rejects(
+        [&] { artifacts.RegisterJob("publication-retry", "Wrong outcome"); },
+        "publication accepted a different terminal compute outcome");
+
+    const auto copied_receipt = [&](const std::string &id, auto change) {
+      auto copy = descriptor(id, "model", 'd');
+      copy["storage_publication"] = direct.at("storage_publication");
+      copy["verified_node"] = "compute";
+      change(copy);
+      job(id, "compute", {{"output", copy}}, true, Json::array(), true);
+      auto saved = *store.LoadModelTrainingJob(id);
+      auto config = Json::parse(saved.training_config_json);
+      config["executor_operation"] = "materialize";
+      config["executor_inputs"] = {{"artifact", direct}};
+      saved.training_config_json = config.dump();
+      store.UpsertModelTrainingJob(saved);
+      change_receipt(id,
+                     [](Json &report) { report.erase("storage_publication"); });
+    };
+    copied_receipt("prepared-existing", [](Json &) {});
+    artifacts.RegisterJob("prepared-existing", "Prepared registered input");
+    artifacts.RegisterJob("prepared-existing", "Idempotent prepared copy");
+    bool prepared_registered = false;
+    for (const auto &version : artifacts.List())
+      if (version.at("sha256") == std::string(64, 'd'))
+        for (const auto &copy : version.at("replicas"))
+          prepared_registered |=
+              copy.at("path") == "/compute/prepared-existing/data";
+    check(prepared_registered,
+          "prepared input copy was not registered for downstream CUDA work");
+    for (const std::string field : {"sha256", "manifest_sha256", "path",
+                                    "verified_node", "storage_publication"}) {
+      const auto id = "prepared-forged-" + field;
+      copied_receipt(id, [&](Json &copy) {
+        if (field == "storage_publication")
+          copy[field]["node_name"] = "other-storage";
+        else if (field == "path")
+          copy[field] = "/private/outside";
+        else if (field == "verified_node")
+          copy[field] = "other-node";
+        else
+          copy[field] = std::string(64, 'f');
+      });
+      rejects([&] { artifacts.RegisterJob(id, "Forged prepared copy"); },
+              "prepared copy accepted an unbound identity, path or receipt");
+    }
+    copied_receipt("prepared-unselected", [](Json &) {});
+    auto unselected_job = *store.LoadModelTrainingJob("prepared-unselected");
+    auto unselected_config = Json::parse(unselected_job.training_config_json);
+    unselected_config["executor_inputs"] = Json::object();
+    unselected_job.training_config_json = unselected_config.dump();
+    store.UpsertModelTrainingJob(unselected_job);
+    rejects([&] { artifacts.RegisterJob("prepared-unselected", "Unselected"); },
+            "prepared copy registered content outside the selected input tree");
+    copied_receipt("prepared-unregistered-storage", [](Json &) {});
+    auto unknown_job =
+        *store.LoadModelTrainingJob("prepared-unregistered-storage");
+    auto unknown_config = Json::parse(unknown_job.training_config_json);
+    unknown_config["executor_inputs"]["artifact"]["storage_publication"]
+                  ["report_relative_path"] = "unregistered-report.json";
+    unknown_job.training_config_json = unknown_config.dump();
+    store.UpsertModelTrainingJob(unknown_job);
+    change_receipt(unknown_job.id, [&](Json &report) {
+      report["outputs"]["output"]["storage_publication"] =
+          unknown_config["executor_inputs"]["artifact"]["storage_publication"];
+    });
+    rejects(
+        [&] { artifacts.RegisterJob(unknown_job.id, "Unknown storage proof"); },
+        "input metadata replaced an independently registered storage proof");
     auto file_inputs =
         Json{{"first", direct}, {"second", Json::array({direct, direct})}};
     file_inputs["first"]["path"] = "/private/ignored";
