@@ -322,7 +322,7 @@ void TestPeerConfiguration() {
   }
 }
 
-void TestEmptyAndConcurrentFileUploads() {
+void TestScopedFileTransfers() {
   TemporaryDirectory temporary;
   const int port = ReservePort(SOCK_STREAM);
   ScopedEnvironment peer_port("NAIM_HOSTD_PEER_PORT", std::to_string(port));
@@ -387,6 +387,33 @@ void TestEmptyAndConcurrentFileUploads() {
              control("upload-complete", "second").find("already_exists") !=
                  std::string::npos,
          "concurrent equal publications did not retain one checked file");
+  // A grant can cover a payload directory and its manifest. A per-file
+  // download must return only the requested path, including on cached grants.
+  const auto storage = std::filesystem::path(options.storage_root);
+  const auto manifest_path = storage / "checked-manifest.json";
+  std::ofstream(manifest_path) << "{}";
+  service.AuthorizeDownloadForTesting(
+      "scoped", {(storage / "model").string(), manifest_path.string()});
+  for (const auto &selected : {manifest_path, storage / "model/shared.bin"}) {
+    const auto response = exchange(
+        "manifest", nlohmann::json{{"ticket_id", "scoped"},
+                                  {"source_paths", {selected.string()}}}.dump());
+    Expect(response.find(" 200 ") != std::string::npos,
+           "an authorized file could not produce its manifest");
+    const auto body = nlohmann::json::parse(
+        response.substr(response.find("\r\n\r\n") + 4));
+    Expect(body.at("roots").size() == 1 &&
+               body.at("roots")[0].at("source_path") == selected.string() &&
+               body.at("roots")[0].at("kind") == "file" &&
+               body.at("files").size() == 1 &&
+               body.at("files")[0].at("source_path") == selected.string(),
+           "a file request expanded to all paths allowed by its grant");
+  }
+  Expect(exchange("manifest", nlohmann::json{
+             {"ticket_id", "scoped"},
+             {"source_paths", {(storage / "dataset/empty.jsonl").string()}}}.dump())
+                 .find(" 403 ") != std::string::npos,
+         "a file outside the selected grant entered a manifest");
   {
     std::ofstream changed(std::filesystem::path(options.storage_root) /
                           "model/shared.bin");
@@ -410,7 +437,7 @@ int hostd_peer_service_tests() {
 #if !defined(_WIN32)
   TestPeerResourceBounds();
   TestPeerConfiguration();
-  TestEmptyAndConcurrentFileUploads();
+  TestScopedFileTransfers();
   std::cout << "ok: hostd-peer-resource-bounds\n";
 #else
   std::cout << "ok: hostd-peer-resource-bounds-skipped-on-windows\n";
