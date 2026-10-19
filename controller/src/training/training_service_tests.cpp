@@ -305,6 +305,19 @@ int training_service_tests() {
   Expect(list_response.has_value() && list_response->status_code == 200,
          "training job list should work");
   Expect(Body(*list_response).at("jobs").size() == 1, "training job list should include one job");
+  auto summary_request = GetRequest("/api/v1/training/jobs");
+  summary_request.query_params["view"] = "summary";
+  const auto summary_response = service.HandleRequest(db_path.string(), artifacts_root.string(), summary_request);
+  Expect(summary_response && summary_response->status_code == 200,
+         "compact job history should load");
+  const auto compact_job = Body(*summary_response).at("jobs")[0];
+  const auto full_job = Body(*list_response).at("jobs")[0];
+  Expect(compact_job.at("id") == full_job.at("id") &&
+             compact_job.at("status") == full_job.at("status") &&
+             !compact_job.contains("base_model_path") &&
+             compact_job.dump().size() < full_job.dump().size(),
+         "job summaries changed status or retained full execution settings");
+
 
   const auto metrics_response = service.HandleRequest(
       db_path.string(),
@@ -441,6 +454,18 @@ int training_service_tests() {
   auto history = Body(invoke("GET", "runs")).at("runs");
   Expect(history.size() == 1 && history[0].at("id") == "full-cycle",
          "history must contain one parent, without member duplicates");
+  auto cycle_summary_request = GetRequest("/api/v1/training/runs");
+  cycle_summary_request.query_params["view"] = "summary";
+  const auto cycle_summary_response = service.HandleRequest(db_path.string(), artifacts_root.string(), cycle_summary_request);
+  Expect(cycle_summary_response && cycle_summary_response->status_code == 200,
+         "compact cycle history should load");
+  const auto compact_run = Body(*cycle_summary_response).at("runs")[0];
+  Expect(compact_run.at("id") == "full-cycle" &&
+             compact_run.at("completed_stages") == history[0].at("completed_stages") &&
+             compact_run.at("total_stages") == history[0].at("total_stages") &&
+             !compact_run.contains("stages"),
+         "run summaries lost progress or retained stage execution data");
+
   Expect(Body(invoke("GET", "jobs")).at("jobs").size() == 1,
          "source catalogues must retain stage jobs");
   Expect(invoke("DELETE", "jobs/prepared-source").status_code == 409,

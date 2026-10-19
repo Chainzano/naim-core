@@ -1058,10 +1058,10 @@ TrainingService::TrainingService(const ControllerRequestSupport& request_support
     : request_support_(request_support) {}
 
 json TrainingService::BuildRunPayload(
-    ControllerStore &store, const ModelTrainingRunRecord &record) const {
+    ControllerStore &store, const ModelTrainingRunRecord &record, bool summary) const {
   auto run = json::parse(record.payload_json);
   run["kind"] = "run";
-  if (run.contains("executors"))
+  if (!summary && run.contains("executors"))
     run["catalogue"] = TrainingWorkflowCatalog(run.at("executors"));
   std::size_t complete = 0;
   bool active = false, failed = false, interrupted = false;
@@ -1075,7 +1075,7 @@ json TrainingService::BuildRunPayload(
       auto job = store.LoadModelTrainingJob(id);
       if (job) {
         ReconcileTrainingJob(store, *job);
-        stage["job"] = BuildJobPayload(*job);
+        if (!summary) stage["job"] = BuildJobPayload(*job);
         finished_at = std::max(finished_at, job->updated_at);
         status = job->status;
         if (stage.value("confirmed", false) &&
@@ -1128,6 +1128,18 @@ json TrainingService::BuildRunPayload(
   run["has_active_stages"] = active;
   run["completed_stages"] = complete;
   run["total_stages"] = total;
+  if (summary) {
+    json result;
+    for (const auto *key : {"id", "kind", "output_name", "created_at", "updated_at",
+                            "status", "phase", "hidden", "completed_stages",
+                            "total_stages", "has_active_stages"})
+      if (run.contains(key)) result[key] = run.at(key);
+    result["stages"] = json::array();
+    for (const auto &stage : run.at("stages"))
+      result["stages"].push_back({{"job_ids", stage.at("job_ids")},
+                                  {"reused", stage.value("reused", false)}});
+    return result;
+  }
   if (run.value("execution_contract_version", 0) == 2) {
     TrainingBudgetLedger ledger(store.db_path());
     run["budget"] =
@@ -1155,15 +1167,18 @@ TrainingService::HandleRuns(const std::string &db_path,
     };
     if (request.path == root) {
       if (request.method == "GET") {
+        const auto view = request.query_params.find("view");
+        const bool summary = view != request.query_params.end() && view->second == "summary";
         json runs = json::array();
         std::set<std::string> members;
         for (const auto &record : store.LoadModelTrainingRuns()) {
-          auto run = BuildRunPayload(store, record);
+          auto run = BuildRunPayload(store, record, summary);
           for (const auto &stage : run["stages"]) {
             if (!stage.value("reused", false))
               for (const auto &id : stage["job_ids"])
                 members.insert(id.get<std::string>());
           }
+          if (summary) run.erase("stages");
           if (!run.value("hidden", false))
             runs.push_back(std::move(run));
         }
@@ -1173,7 +1188,7 @@ TrainingService::HandleRuns(const std::string &db_path,
           if (job.hidden || members.contains(job.id))
             continue;
           ReconcileTrainingJob(store, job);
-          auto item = BuildJobPayload(job);
+          auto item = BuildJobPayload(job, summary);
           item["kind"] = "job";
           runs.push_back(std::move(item));
         }
@@ -1547,7 +1562,19 @@ HttpResponse TrainingService::BuildJson(
   return composition_support::BuildJsonResponse(status_code, payload, headers);
 }
 
-json TrainingService::BuildJobPayload(const ModelTrainingJobRecord& job) const {
+json TrainingService::BuildJobPayload(const ModelTrainingJobRecord& job, bool summary) const {
+  if (summary) {
+    json result = {{"id", job.id}, {"status", job.status}, {"phase", job.phase},
+                   {"method", job.method}, {"node_name", job.node_name},
+                   {"output_name", job.output_name}, {"created_at", job.created_at},
+                   {"updated_at", job.updated_at}};
+    if (job.method == "ctc_cache") {
+      const auto config = json::parse(job.training_config_json, nullptr, false);
+      if (config.is_object())
+        result["training_config"] = {{"audio_feature_layer", config.value("audio_feature_layer", "projected")}};
+    }
+    return result;
+  }
   json config = json::parse(job.training_config_json, nullptr, false);
   if (config.is_discarded()) {
     config = json::object();
@@ -1899,13 +1926,14 @@ HttpResponse TrainingService::ListJobs(
     if (status_it != request.query_params.end() && !status_it->second.empty()) {
       status = status_it->second;
     }
+    const auto view = request.query_params.find("view");
+    const bool summary = view != request.query_params.end() && view->second == "summary";
     ControllerStore store(db_path);
     json jobs = json::array();
     for (auto job : store.LoadModelTrainingJobs(status)) {
+      if (job.hidden) continue;
       ReconcileTrainingJob(store, job);
-      if (!job.hidden) {
-        jobs.push_back(BuildJobPayload(job));
-      }
+      jobs.push_back(BuildJobPayload(job, summary));
     }
     return BuildJson(200, json{{"status", "ok"}, {"jobs", std::move(jobs)}});
   } catch (const std::exception& error) {
