@@ -490,11 +490,41 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
   }
 }
 
+bool TrainingArtifacts::CanRetireWorkspace(const std::string &job_id) {
+  const auto job = store_.LoadModelTrainingJob(job_id);
+  if (!job)
+    return false;
+  if (job->status == "completed")
+    return true;
+  if (job->status != "stopped")
+    return false;
+  std::optional<HostAssignment> latest;
+  for (const auto &assignment : store_.LoadHostAssignments(
+           job->node_name, std::nullopt, "training:" + job_id))
+    if (assignment.assignment_type == "model-training-run" &&
+        (!latest || latest->id < assignment.id))
+      latest = assignment;
+  if (!latest || latest->status != HostAssignmentStatus::Applied)
+    return false;
+  const auto progress = Json::parse(latest->progress_json, nullptr, false);
+  if (!progress.is_object() ||
+      !progress.value("report", Json::object()).is_object())
+    return false;
+  const auto report = progress.value("report", Json::object());
+  return report.value("job_id", std::string{}) == job_id &&
+         report.value("assignment_id", 0) == latest->id &&
+         report.value("status", std::string{}) == "stopped" &&
+         report.value("stop_reason", std::string{}) == "time_limit" &&
+         report.value("storage_publication", Json::object())
+                 .value("status", std::string{}) == "verified";
+}
+
 Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
                                         const std::string &execution_lease) {
   const auto job = store_.LoadModelTrainingJob(job_id);
-  if (!job || job->status != "completed")
-    throw std::invalid_argument("Release only a completed Training workspace.");
+  if (!job || !CanRetireWorkspace(job_id))
+    throw std::invalid_argument(
+        "Release only completed work or verified time-limited work.");
   const auto config = Json::parse(job->training_config_json);
   if (!config.contains("executor_manifest") ||
       config.value("storage_publication", Json::object())

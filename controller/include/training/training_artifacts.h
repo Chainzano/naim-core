@@ -19,8 +19,11 @@ public:
                          bool require_local);
   void CommitJob(naim::ModelTrainingJobRecord &job);
 
-  // Retire only completed, durably published work. Call under the workflow
-  // execution lease, before issuing the worker's contained deletion request.
+  bool CanRetireWorkspace(const std::string &job_id);
+
+  // Retire completed work or verified time-limited work. Call under the
+  // workflow execution lease, before issuing the worker's contained deletion
+  // request.
   nlohmann::json RetireWorkspace(const std::string &job_id,
                                  const std::string &execution_lease);
   void ConfirmWorkspaceRelease(const std::string &job_id,

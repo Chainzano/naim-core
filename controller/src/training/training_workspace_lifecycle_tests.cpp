@@ -1,5 +1,6 @@
 #include "training/training_artifacts.h"
 #include "training/training_executor_contract.h"
+#include "training/training_service.h"
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -119,18 +120,17 @@ int training_workspace_lifecycle_tests() {
     const int original_id = store.EnsureHostAssignment(original);
     store.UpdateHostAssignmentStatus(original_id,
                                      naim::HostAssignmentStatus::Claimed);
-    const Json report = {
-        {"job_id", job.id},
-        {"assignment_id", original_id},
-        {"status", "completed"},
-        {"outputs", {{"model", model}}},
-        {"storage_publication",
-         {{"type", "files-v2"},
-          {"status", "verified"},
-          {"node_name", "store01"},
-          {"report_relative_path",
-           "training/workflows/source-run/model-job/report.json"},
-          {"report_sha256", std::string(64, '3')}}}};
+    Json report = {{"job_id", job.id},
+                   {"assignment_id", original_id},
+                   {"status", "completed"},
+                   {"outputs", {{"model", model}}},
+                   {"storage_publication",
+                    {{"type", "files-v2"},
+                     {"status", "verified"},
+                     {"node_name", "store01"},
+                     {"report_relative_path",
+                      "training/workflows/source-run/model-job/report.json"},
+                     {"report_sha256", std::string(64, '3')}}}};
     store.UpdateHostAssignmentProgress(original_id,
                                        Json{{"report", report}}.dump());
     store.UpdateHostAssignmentStatus(original_id,
@@ -172,6 +172,33 @@ int training_workspace_lifecycle_tests() {
             "a queued consumer lost its input copy");
     consumer.status = "completed";
     store.UpsertModelTrainingJob(consumer);
+    job.status = "stopped";
+    store.UpsertModelTrainingJob(job);
+    report["status"] = "stopped";
+    report["stop_reason"] = "user";
+    store.UpdateHostAssignmentProgress(original_id,
+                                       Json{{"report", report}}.dump());
+    check(!artifacts.CanRetireWorkspace(job.id),
+          "a manual stop was treated as completed training");
+    rejects([&] { artifacts.RetireWorkspace(job.id, "lease"); },
+            "manual stop lost its recovery workspace");
+    report["stop_reason"] = "time_limit";
+    report["storage_publication"]["status"] = "pending";
+    store.UpdateHostAssignmentProgress(original_id,
+                                       Json{{"report", report}}.dump());
+    check(!artifacts.CanRetireWorkspace(job.id),
+          "time-limited work without durable publication was eligible");
+    report["storage_publication"]["status"] = "verified";
+    report["assignment_id"] = original_id + 1;
+    store.UpdateHostAssignmentProgress(original_id,
+                                       Json{{"report", report}}.dump());
+    check(!artifacts.CanRetireWorkspace(job.id),
+          "a receipt for another assignment made stopped work eligible");
+    report["assignment_id"] = original_id;
+    store.UpdateHostAssignmentProgress(original_id,
+                                       Json{{"report", report}}.dump());
+    check(artifacts.CanRetireWorkspace(job.id),
+          "published time-limited training could not release its workspace");
     const auto plan = artifacts.RetireWorkspace(job.id, "lease");
     check(artifacts.RetireWorkspace(job.id, "lease") == plan,
           "repeated retirement changed its source plan");
@@ -231,10 +258,65 @@ int training_workspace_lifecycle_tests() {
                                                      "released";
                                             }) == 1,
         "release removed the immutable version or changed its canonical copy");
-    job.status = "stopped";
-    store.UpsertModelTrainingJob(job);
+    report["stop_reason"] = "user";
+    store.UpdateHostAssignmentProgress(original_id,
+                                       Json{{"report", report}}.dump());
     rejects([&] { artifacts.RetireWorkspace(job.id, "lease"); },
             "an unfinished attempt was released");
+
+    // A reused stage borrows another run's output. It does not transfer the
+    // source workspace lifecycle to this run, even if its job is unavailable.
+    naim::ModelTrainingRunRecord maintenance;
+    maintenance.id = "borrowed-output-maintenance";
+    const Json cleanup = {
+        {"id", "release"},
+        {"type", "release_workspaces"},
+        {"settings",
+         {{"enabled", true},
+          {"options", {{"source_run", ""}, {"max_minutes", 5}}}}}};
+    maintenance.payload_json =
+        Json{{"id", maintenance.id},
+             {"control", "running"},
+             {"budget", {{"limit_hours", 0}}},
+             {"graph",
+              {{"nodes", Json::array({{{"id", "borrowed"},
+                                       {"type", "artifact"},
+                                       {"settings", Json::object()}},
+                                      cleanup})},
+               {"edges", Json::array({{{"source", "borrowed"},
+                                       {"sourceHandle", "output"},
+                                       {"target", "release"},
+                                       {"targetHandle", "after"}}})}}},
+             {"stages",
+              Json::array(
+                  {{{"key", "borrowed"},
+                    {"label", "Borrowed output"},
+                    {"reused", true},
+                    {"manual_status", "completed"},
+                    {"job_ids", Json::array({"unavailable-borrowed-job"})}},
+                   {{"key", "release"},
+                    {"label", "Release owned workspaces"},
+                    {"manual_status", "pending"},
+                    {"job_ids", Json::array()}}})}}
+            .dump();
+    store.UpsertModelTrainingRun(maintenance);
+    // The previous direct lifecycle checks used a test execution lease.
+    check(sqlite3_open(store.db_path().c_str(), &raw) == SQLITE_OK,
+          "workflow lease fixture unavailable");
+    const int expired =
+        sqlite3_exec(raw, "UPDATE training_execution_lease SET expires=0",
+                     nullptr, nullptr, nullptr);
+    sqlite3_close(raw);
+    check(expired == SQLITE_OK, "workflow lease fixture could not expire");
+    naim::controller::ControllerRequestSupport support;
+    naim::controller::TrainingService service(support);
+    service.PumpWorkflows(store.db_path(), directory.string());
+    const auto saved =
+        Json::parse(store.LoadModelTrainingRun(maintenance.id)->payload_json);
+    check(saved.at("stages").at(1).at("manual_status") == "completed" &&
+              saved.at("stages").at(1).at("result").at("released_workspaces") ==
+                  0,
+          "workspace cleanup tried to own a reused stage's source job");
   } catch (...) {
     std::filesystem::remove_all(directory);
     throw;

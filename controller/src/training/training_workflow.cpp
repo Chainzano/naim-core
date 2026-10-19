@@ -2552,16 +2552,20 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             stage["workspace_releases"] = Json::array();
           Json retained = Json::array();
           std::set<std::string> jobs;
-          for (const auto &action : source.at("stages"))
+          for (const auto &action : source.at("stages")) {
+            if (action.value("reused", false))
+              continue;
             for (const auto &id : action.at("job_ids"))
               jobs.insert(id);
+          }
+          TrainingArtifacts artifacts(store);
           for (const auto &job_id : jobs) {
             const auto job = store.LoadModelTrainingJob(job_id);
             if (!job)
               throw std::invalid_argument(
                   "A source Training job record is unavailable.");
             const auto config = Json::parse(job->training_config_json);
-            if (job->status != "completed" ||
+            if (!artifacts.CanRetireWorkspace(job_id) ||
                 !config.contains("executor_manifest") ||
                 config.value("storage_publication", Json::object())
                         .value("format", std::string{}) != "files-v2") {
@@ -2586,7 +2590,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                              })) {
               db.Renew();
               stage["workspace_releases"].push_back(
-                  TrainingArtifacts(store).RetireWorkspace(job_id, db.lease));
+                  artifacts.RetireWorkspace(job_id, db.lease));
             }
           }
           stage["retained_workspaces"] = retained;
