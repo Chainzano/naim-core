@@ -342,6 +342,10 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/app/hostd_repo_root_support_tests.cpp
     hostd/src/state_apply/hostd_assignment_lock.cpp
     hostd/src/state_apply/hostd_assignment_lock_tests.cpp
+    hostd/src/state_apply/hostd_assignment_service.cpp
+    hostd/src/state_apply/hostd_assignment_service_tests.cpp
+    hostd/src/observation/hostd_observation_service.cpp
+    hostd/src/backend/local_db_hostd_backend.cpp
     hostd/src/cli/hostd_command_line.cpp
     hostd/src/cli/hostd_cli_request_resolution_support.cpp
     hostd/src/cli/hostd_cli_request_resolution_support_tests.cpp

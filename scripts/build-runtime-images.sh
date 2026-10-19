@@ -120,6 +120,17 @@ fi
 
 resolve_docker
 
+build_runtime_image() {
+  "${docker_cmd[@]}" build "$@" || return "$?"
+  if [[ -n "${NAIM_LOCAL_BUILD_CACHE_MAX_USED_SPACE:-}" ]]; then
+    # Large contexts can fill the builder between release components. Keep the
+    # configured bound after each completed image, while retaining its tag.
+    bash "${script_dir}/ci/prune-builder-cache.sh" \
+      "${NAIM_LOCAL_BUILD_CACHE_MAX_USED_SPACE}" \
+      "${NAIM_LOCAL_BUILD_CACHE_RESERVED_SPACE:-}" "${docker_cmd[@]}"
+  fi
+}
+
 base_tag="${1:-naim/base-runtime:dev}"
 infer_tag="${2:-naim/infer-runtime:dev}"
 worker_tag="${3:-naim/worker-runtime:dev}"
@@ -416,7 +427,7 @@ build_vllm_deps_image() {
   fi
 
   echo "building ${vllm_deps_tag}"
-  "${docker_cmd[@]}" build \
+  build_runtime_image \
     -f "${image_context}/runtime/vllm-deps/Dockerfile" \
     "${vllm_deps_build_args[@]}" \
     -t "${vllm_deps_tag}" \
@@ -472,7 +483,7 @@ build_voice_maker_deps_image() {
   fi
 
   echo "building ${voice_maker_deps_tag}"
-  "${docker_cmd[@]}" build \
+  build_runtime_image \
     -f "${image_context}/runtime/voice-maker-deps/Dockerfile" \
     "${voice_maker_deps_build_args[@]}" \
     -t "${voice_maker_deps_tag}" \
@@ -535,7 +546,7 @@ build_training_deps_image() {
   fi
 
   echo "building ${training_deps_tag}"
-  "${docker_cmd[@]}" build \
+  build_runtime_image \
     -f "${image_context}/runtime/training-deps/Dockerfile" \
     "${training_deps_build_args[@]}" \
     -t "${training_deps_tag}" \
@@ -620,37 +631,37 @@ COPY dist/ /srv/
 EXPOSE 8080
 EOF
 
-  "${docker_cmd[@]}" build -f "${temp_root}/Dockerfile" -t "${web_ui_tag}" "${temp_root}"
+  build_runtime_image -f "${temp_root}/Dockerfile" -t "${web_ui_tag}" "${temp_root}"
 }
 
 echo "building ${base_tag}"
-"${docker_cmd[@]}" build \
+build_runtime_image \
   -f "${image_context}/runtime/base/Dockerfile" \
   -t "${base_tag}" \
   "${image_context}"
 
 echo "building ${gpu_base_tag}"
-"${docker_cmd[@]}" build \
+build_runtime_image \
   -f "${image_context}/runtime/gpu-base/Dockerfile" \
   -t "${gpu_base_tag}" \
   "${image_context}"
 
 echo "building ${controller_tag}"
-"${docker_cmd[@]}" build \
+build_runtime_image \
   -f "${image_context}/runtime/controller/Dockerfile" \
   "${artifact_build_args[@]}" \
   -t "${controller_tag}" \
   "${image_context}"
 
 echo "building ${hostd_tag}"
-"${docker_cmd[@]}" build \
+build_runtime_image \
   -f "${image_context}/runtime/hostd/Dockerfile" \
   "${artifact_build_args[@]}" \
   -t "${hostd_tag}" \
   "${image_context}"
 
 echo "building ${infer_tag}"
-"${docker_cmd[@]}" build \
+build_runtime_image \
   -f "${image_context}/runtime/infer/Dockerfile" \
   "${artifact_build_args[@]}" \
   --build-arg "BASE_IMAGE=${gpu_base_tag}" \
@@ -658,7 +669,7 @@ echo "building ${infer_tag}"
   "${image_context}"
 
 echo "building ${worker_tag}"
-"${docker_cmd[@]}" build \
+build_runtime_image \
   -f "${image_context}/runtime/worker/Dockerfile" \
   "${artifact_build_args[@]}" \
   --build-arg "BASE_IMAGE=${gpu_base_tag}" \
@@ -673,7 +684,7 @@ if [ -f "${image_context}/runtime/vllm/Dockerfile" ]; then
       --build-arg "BASE_IMAGE=${vllm_base_tag}"
     )
     echo "building ${vllm_tag}"
-    "${docker_cmd[@]}" build \
+    build_runtime_image \
       -f "${image_context}/runtime/vllm/Dockerfile" \
       "${vllm_build_args[@]}" \
       -t "${vllm_tag}" \
@@ -683,7 +694,7 @@ else
 fi
 
 echo "building ${skills_tag}"
-"${docker_cmd[@]}" build \
+build_runtime_image \
   -f "${image_context}/runtime/skills/Dockerfile" \
   "${artifact_build_args[@]}" \
   --build-arg "BASE_IMAGE=${base_tag}" \
@@ -691,7 +702,7 @@ echo "building ${skills_tag}"
   "${image_context}"
 
 echo "building ${knowledge_tag}"
-"${docker_cmd[@]}" build \
+build_runtime_image \
   -f "${image_context}/runtime/knowledge/Dockerfile" \
   "${artifact_build_args[@]}" \
   --build-arg "BASE_IMAGE=${base_tag}" \
@@ -699,7 +710,7 @@ echo "building ${knowledge_tag}"
   "${image_context}"
 
 echo "building ${webgateway_tag}"
-"${docker_cmd[@]}" build \
+build_runtime_image \
   -f "${image_context}/runtime/browsing/Dockerfile" \
   "${artifact_build_args[@]}" \
   --build-arg "BASE_IMAGE=${base_tag}" \
@@ -708,7 +719,7 @@ echo "building ${webgateway_tag}"
 "${script_dir}/verify-webgateway-runtime.sh" "${webgateway_tag}" "${docker_cmd[@]}"
 
 echo "building ${interaction_tag}"
-"${docker_cmd[@]}" build \
+build_runtime_image \
   -f "${image_context}/runtime/interaction/Dockerfile" \
   "${artifact_build_args[@]}" \
   --build-arg "BASE_IMAGE=${base_tag}" \
@@ -719,7 +730,7 @@ if ! verify_image_artifact \
     "/runtime/bin/naim-interactiond" \
     "${build_dir}/naim-interactiond"; then
   echo "warning: interaction runtime image contains a stale build artifact; rebuilding without cache" >&2
-  "${docker_cmd[@]}" build \
+  build_runtime_image \
     --no-cache \
     -f "${image_context}/runtime/interaction/Dockerfile" \
     "${artifact_build_args[@]}" \
@@ -737,7 +748,7 @@ fi
 
 if [ -f "${image_context}/runtime/voice/Dockerfile" ]; then
     echo "building ${voice_module_tag}"
-    "${docker_cmd[@]}" build \
+    build_runtime_image \
       -f "${image_context}/runtime/voice/Dockerfile" \
       "${artifact_build_args[@]}" \
       --build-arg "BASE_IMAGE=${gpu_base_tag}" \
@@ -753,7 +764,7 @@ if [ -f "${image_context}/runtime/voice-maker/Dockerfile" ]; then
       voice_maker_build_args+=(--build-arg "VOICE_MAKER_DEPS_IMAGE=${voice_maker_deps_tag}")
     fi
     echo "building ${voice_maker_tag}"
-    "${docker_cmd[@]}" build \
+    build_runtime_image \
       -f "${image_context}/runtime/voice-maker/Dockerfile" \
       "${voice_maker_build_args[@]}" \
       -t "${voice_maker_tag}" \
@@ -770,7 +781,7 @@ elif [ -f "${image_context}/runtime/training/Dockerfile" ]; then
       training_build_args+=(--build-arg "TRAINING_DEPS_IMAGE=${training_deps_tag}")
     fi
     echo "building ${training_tag}"
-    "${docker_cmd[@]}" build \
+    build_runtime_image \
       -f "${image_context}/runtime/training/Dockerfile" \
       "${training_build_args[@]}" \
       -t "${training_tag}" \
@@ -781,7 +792,7 @@ fi
 
 if [ -f "${image_context}/runtime/maglev-service/Dockerfile" ]; then
     echo "building ${maglev_service_tag}"
-    "${docker_cmd[@]}" build \
+    build_runtime_image \
       -f "${image_context}/runtime/maglev-service/Dockerfile" \
       --build-arg "BASE_IMAGE=${base_tag}" \
       -t "${maglev_service_tag}" \
