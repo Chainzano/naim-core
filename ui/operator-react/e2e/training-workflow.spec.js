@@ -250,6 +250,24 @@ test("slow run snapshots do not overlap and polling continues after a response",
   expect(state.errors).toEqual([]);
 });
 
+test("history waits for its first response before showing an empty state", async ({ page }) => {
+  const state = await fixture(page);
+  state.runs.push({ id: "delayed-history", kind: "run", output_name: "Recorded experiment", status: "completed", completed_stages: 2, total_stages: 2 });
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/v1/training/runs", async route => {
+    await pending;
+    await route.fulfill({ contentType: "application/json", body: JSON.stringify({ runs: state.runs }) });
+  });
+  await page.goto("/?page=models&tab=training");
+  await expect(page.getByText("Loading training runs…", { exact: true })).toBeVisible();
+  await expect(page.getByText("No training runs. Select New run to build a workflow.", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("0 of 0 runs", { exact: true })).toHaveCount(0);
+  release();
+  await expect(page.getByRole("button", { name: /Recorded experiment/ })).toBeVisible();
+  await expect(page.getByText("1 of 1 runs", { exact: true })).toBeVisible();
+});
+
 test("run blocks move independently of frozen settings and survive progress updates and reload", async ({ page, browserName }, testInfo) => {
   const state = await fixture(page);
   const graph = { nodes: ["model", "dataset"].map((type, index) => ({ id: type, type, position: { x: index * 360, y: 0 }, settings: {} })), edges: [] };
@@ -1586,7 +1604,8 @@ test("native recovery explains unavailable state and starts fresh optimization f
   const {state,panel,checkpoint,model,unavailable}=await nativeRecoveryFixture(page);
   const source=panel.getByLabel("Start this attempt from",{exact:true});
   await expect(source.locator(`option[value="full_state:${unavailable}"]`)).toBeDisabled();
-  await panel.getByText("Why some saved outputs are unavailable",{exact:true}).click();
+  await panel.getByText("Why some saved outputs are unavailable",{exact:true}).focus();
+  await page.keyboard.press("Enter");
   await expect(panel.getByText(/Step 50 · Attempt 2: This saved state uses a different pinned runtime/)).toBeVisible();
   await source.selectOption(`full_state:${checkpoint}`);
   await source.selectOption(`weights_only:${model}`);
