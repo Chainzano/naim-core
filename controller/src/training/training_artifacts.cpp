@@ -709,21 +709,45 @@ Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
       throw std::invalid_argument(
           "Keep the completed original worker receipt.");
     const auto report = Json::parse(original->progress_json).at("report");
-    const auto publication = report.at("storage_publication");
-    if (publication.at("status") != "verified" ||
-        publication.at("type") != "files-v2" ||
-        publication.at("node_name") !=
-            config.at("storage_publication").at("node_name"))
-      throw std::invalid_argument("Verify workspace results before release.");
-    Digest(publication.at("report_sha256"));
-    Relative(publication.at("report_relative_path"));
+    const auto publication =
+        report.value("storage_publication", Json::object());
+    const auto storage_node = config.at("storage_publication").at("node_name");
+    if (publication.empty()) {
+      // RegisterJob checked these unchanged selected inputs against their
+      // canonical publications. Keep the original receipt; the release worker
+      // verifies canonical bytes and publishes the retained records before
+      // deletion, as it does for newly published results.
+      const auto outputs = report.value("outputs", Json::object());
+      const auto replicas =
+          report.value("materialized_replicas", Json::array());
+      const bool declared =
+          std::all_of(copies.begin(), copies.end(), [&](const Json &copy) {
+            const auto matches = [&](const Json &output) {
+              return output.value("sha256", Json()) == copy.at("sha256") &&
+                     output.value("path", Json()) == copy.at("path") &&
+                     output.value("manifest_sha256", Json()) ==
+                         copy.at("manifest_sha256");
+            };
+            return std::any_of(outputs.begin(), outputs.end(), matches) ||
+                   std::any_of(replicas.begin(), replicas.end(), matches);
+          });
+      if (job->status != "completed" || copies.empty() || !declared)
+        throw std::invalid_argument("Verify workspace results before release.");
+    } else {
+      if (publication.at("status") != "verified" ||
+          publication.at("type") != "files-v2" ||
+          publication.at("node_name") != storage_node)
+        throw std::invalid_argument("Verify workspace results before release.");
+      Digest(publication.at("report_sha256"));
+      Relative(publication.at("report_relative_path"));
+    }
     Json plan = {
         {"job_id", job_id},
         {"run_id", run_id},
         {"node_name", job->node_name},
         {"output_root", root.string()},
         {"source_assignment_id", original->id},
-        {"storage_node_name", publication.at("node_name")},
+        {"storage_node_name", storage_node},
         {"records_relative_root",
          "training/workspace-records/" + run_id + "/" + job_id},
         {"copies", copies},

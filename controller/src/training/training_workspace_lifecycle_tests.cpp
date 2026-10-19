@@ -1,3 +1,4 @@
+#include "naim/security/crypto_utils.h"
 #include "training/training_artifacts.h"
 #include "training/training_executor_contract.h"
 #include "training/training_service.h"
@@ -451,6 +452,99 @@ int training_workspace_lifecycle_tests() {
               "checked work");
       }
     }
+    // An unchanged prepared input retains its original canonical publication.
+    // Its own worker receipt has no new aggregate publication or report file.
+    auto prepared_job = job;
+    prepared_job.id = "prepared-existing-input";
+    prepared_job.status = "completed";
+    prepared_job.output_root =
+        "/compute/training/workflows/prepared-run/" + prepared_job.id;
+    auto prepared_config = Json::parse(prepared_job.training_config_json);
+    prepared_config["executor_inputs"] = {
+        {"artifact", artifacts.Resolve(sha, "store01", true)}};
+    prepared_job.training_config_json = prepared_config.dump();
+    store.UpsertModelTrainingJob(prepared_job);
+    auto prepared_model = model;
+    prepared_model["path"] = prepared_job.output_root + "/model";
+    prepared_model["manifest_path"] =
+        prepared_job.output_root + "/manifests/model.json";
+    prepared_model["verified_node"] = "compute";
+    auto prepared_assignment = original;
+    prepared_assignment.plane_name = "training:" + prepared_job.id;
+    prepared_assignment.desired_state_json =
+        Json{{"job_id", prepared_job.id}}.dump();
+    auto prepared_id = store.EnsureHostAssignment(prepared_assignment);
+    Json prepared_receipt = {{"job_id", prepared_job.id},
+                             {"assignment_id", prepared_id},
+                             {"status", "completed"},
+                             {"outputs", {{"output", prepared_model}}}};
+    store.UpdateHostAssignmentStatus(prepared_id,
+                                     naim::HostAssignmentStatus::Claimed);
+    store.UpdateHostAssignmentProgress(
+        prepared_id, Json{{"report", prepared_receipt}}.dump());
+    store.UpdateHostAssignmentStatus(prepared_id,
+                                     naim::HostAssignmentStatus::Applied);
+    check(sqlite3_open(store.db_path().c_str(), &raw) == SQLITE_OK,
+          "prepared-copy lease fixture unavailable");
+    const int renewed = sqlite3_exec(
+        raw,
+        "INSERT OR REPLACE INTO training_execution_lease(id,owner,expires) "
+        "VALUES(1,'prepared-copy-lease',CAST(strftime('%s','now') AS "
+        "INTEGER)+60)",
+        nullptr, nullptr, nullptr);
+    sqlite3_close(raw);
+    check(renewed == SQLITE_OK,
+          "prepared-copy execution lease could not renew");
+    artifacts.RegisterJob(prepared_job.id, "Prepared fixture");
+    ++prepared_assignment.desired_generation;
+    const auto empty_id = store.EnsureHostAssignment(prepared_assignment);
+    const Json empty_receipt = {{"job_id", prepared_job.id},
+                                {"assignment_id", empty_id},
+                                {"status", "completed"},
+                                {"outputs", Json::object()}};
+    store.UpdateHostAssignmentStatus(empty_id,
+                                     naim::HostAssignmentStatus::Claimed);
+    store.UpdateHostAssignmentProgress(empty_id,
+                                       Json{{"report", empty_receipt}}.dump());
+    store.UpdateHostAssignmentStatus(empty_id,
+                                     naim::HostAssignmentStatus::Applied);
+    rejects(
+        [&] {
+          artifacts.RetireWorkspace(prepared_job.id, "prepared-copy-lease");
+        },
+        "old registry copies replaced the current worker's file verification");
+    ++prepared_assignment.desired_generation;
+    prepared_id = store.EnsureHostAssignment(prepared_assignment);
+    prepared_receipt["assignment_id"] = prepared_id;
+    store.UpdateHostAssignmentStatus(prepared_id,
+                                     naim::HostAssignmentStatus::Claimed);
+    store.UpdateHostAssignmentProgress(
+        prepared_id, Json{{"report", prepared_receipt}}.dump());
+    store.UpdateHostAssignmentStatus(prepared_id,
+                                     naim::HostAssignmentStatus::Applied);
+    const auto prepared_plan =
+        artifacts.RetireWorkspace(prepared_job.id, "prepared-copy-lease");
+    check(prepared_plan.at("storage_node_name") == "store01" &&
+              prepared_plan.at("source_assignment_id") == prepared_id &&
+              prepared_plan.at("source_report_sha256") ==
+                  naim::ComputeSha256Hex(prepared_receipt.dump()) &&
+              !prepared_plan.at("copies").empty() &&
+              std::all_of(prepared_plan.at("copies").begin(),
+                          prepared_plan.at("copies").end(),
+                          [&](const Json &copy) {
+                            return copy.at("sha256") == sha &&
+                                   copy.at("path") ==
+                                       prepared_model.at("path") &&
+                                   copy.at("manifest_sha256") == manifest_sha;
+                          }),
+          "prepared-copy retirement lost its canonical node or exact worker "
+          "binding");
+    check(Json::parse(store.LoadHostAssignment(prepared_id)->progress_json)
+                  .at("report") == prepared_receipt,
+          "prepared-copy retirement rewrote the original worker receipt");
+    check(artifacts.Resolve(sha, "store01", true).at("copy_role") ==
+              "canonical",
+          "prepared-copy retirement lost the canonical version");
   } catch (...) {
     std::filesystem::remove_all(directory);
     throw;
