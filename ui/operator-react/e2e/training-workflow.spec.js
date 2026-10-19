@@ -255,7 +255,8 @@ test("history waits for its first response before showing an empty state", async
   state.runs.push({ id: "delayed-history", kind: "run", output_name: "Recorded experiment", status: "completed", completed_stages: 2, total_stages: 2 });
   let release;
   const pending = new Promise(resolve => { release = resolve; });
-  await page.route("**/api/v1/training/runs", async route => {
+  await page.route(/\/api\/v1\/training\/runs(?:\?.*)?$/, async route => {
+    expect(new URL(route.request().url()).searchParams.get("view")).toBe("summary");
     await pending;
     await route.fulfill({ contentType: "application/json", body: JSON.stringify({ runs: state.runs }) });
   });
