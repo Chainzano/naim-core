@@ -91,6 +91,7 @@ int hostd_self_update_support_tests();
 int http_hostd_backend_tests();
 int hostd_cli_request_resolution_support_tests();
 int hostd_assignment_lock_tests();
+int hostd_assignment_service_tests();
 int generated_config_loader_tests();
 int controller_http_server_support_tests();
 int controller_composition_support_tests();
@@ -215,6 +216,7 @@ int main(int argc, char** argv) {
         {"hostd_training_gpu_lease_tests", hostd_training_gpu_lease_tests},
         {"hostd_training_artifact_publication_tests", hostd_training_artifact_publication_tests},
         {"hostd_training_workspace_release_tests", hostd_training_workspace_release_tests},
+        {"hostd_assignment_service_tests", hostd_assignment_service_tests},
         {"hostd_training_runtime_command_support_tests",
          hostd_training_runtime_command_support_tests},
         {"hostd_bootstrap_model_support_factory_tests",
@@ -333,6 +335,7 @@ int main(int argc, char** argv) {
     http_hostd_backend_tests();
     hostd_cli_request_resolution_support_tests();
     hostd_assignment_lock_tests();
+    hostd_assignment_service_tests();
     hostd_repo_root_support_tests();
     generated_config_loader_tests();
     browsing_server_tests();
