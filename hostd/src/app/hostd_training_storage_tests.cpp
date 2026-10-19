@@ -10,6 +10,41 @@ int hostd_training_storage_tests() {
     if (!passed)
       throw std::runtime_error(message);
   };
+  {
+    std::uintmax_t free = 40, observations = 0;
+    bool reported = false;
+    naim::hostd::WaitForTrainingStorageSpace(
+        64,
+        [&] {
+          ++observations;
+          return free;
+        },
+        [] { return true; },
+        [&](auto available, auto required) {
+          check(available == 40 && required == 64,
+                "the wait lost the available and required capacity");
+          reported = true;
+          free = 64; // An independent checked release completes.
+        },
+        std::chrono::milliseconds(1));
+    check(reported && observations == 2,
+          "a storage wait did not continue after space became available");
+    bool stopped = false, may_continue = true;
+    try {
+      naim::hostd::WaitForTrainingStorageSpace(
+          64, [] { return 40; }, [&] { return may_continue; },
+          [&](auto, auto) { may_continue = false; },
+          std::chrono::milliseconds(1));
+    } catch (const std::runtime_error &error) {
+      stopped = std::string(error.what()) ==
+                "Training stopped while waiting for storage.";
+    }
+    check(stopped, "Stop did not interrupt an active storage wait");
+    naim::hostd::WaitForTrainingStorageSpace(
+        64, [] { return 64; }, [] { return true; },
+        [&](auto, auto) { throw std::runtime_error("reported a false wait"); },
+        std::chrono::milliseconds(1));
+  }
   const auto root =
       fs::temp_directory_path() /
       ("naim-storage-list-" +

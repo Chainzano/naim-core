@@ -1,13 +1,42 @@
 #pragma once
 
+#include <chrono>
+#include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace naim::hostd {
+
+// Keep the same claimed attempt while external cleanup frees storage. This
+// runs before GPU activation; normal control polling keeps Stop effective.
+inline void WaitForTrainingStorageSpace(
+    std::uintmax_t required, const std::function<std::uintmax_t()> &available,
+    const std::function<bool()> &may_continue,
+    const std::function<void(std::uintmax_t, std::uintmax_t)> &report,
+    std::chrono::milliseconds interval = std::chrono::seconds(5)) {
+  if (interval <= std::chrono::milliseconds::zero())
+    throw std::invalid_argument("Use a positive storage check interval.");
+  auto next_report = std::chrono::steady_clock::time_point::min();
+  for (;;) {
+    if (!may_continue())
+      throw std::runtime_error("Training stopped while waiting for storage.");
+    const auto free = available();
+    if (free >= required)
+      return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next_report) {
+      report(free, required);
+      next_report = now + std::chrono::seconds(30);
+    }
+    std::this_thread::sleep_for(interval);
+  }
+}
 
 inline nlohmann::json ListTrainingStorage(const std::string &storage_root,
                                           const nlohmann::json &request) {
