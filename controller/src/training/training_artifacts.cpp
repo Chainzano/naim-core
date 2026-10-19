@@ -101,6 +101,25 @@ Json Metadata(Json value) {
             });
   return value;
 }
+bool SelectedCopy(const Json &inputs, const Json &output, std::size_t depth,
+                  std::size_t &visits) {
+  if (depth >= 32 || ++visits > 4096)
+    throw std::invalid_argument("The selected input tree is too large.");
+  if (!inputs.is_object() && !inputs.is_array())
+    return false;
+  if (inputs.is_object() && inputs.contains("artifact_contract_version")) {
+    if (Metadata(inputs) == Metadata(output) &&
+        inputs.value("manifest_sha256", Json()) == output.at("manifest_sha256") &&
+        inputs.value("storage_publication", Json()) ==
+            output.at("storage_publication"))
+      return true;
+    return SelectedCopy(inputs.value("dependency_bindings", Json::object()),
+                        output, depth + 1, visits);
+  }
+  return std::any_of(inputs.begin(), inputs.end(), [&](const auto &input) {
+    return SelectedCopy(input, output, depth + 1, visits);
+  });
+}
 // A retained publication retry can preserve its intermediate report status.
 // Read the terminal compute outcome only after storage confirms publication.
 std::string ReceiptStatus(const Json &report) {
@@ -327,15 +346,12 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
       // Copying an existing input does not publish a new content version.
       // Bind the receipt to both the selected input and a trusted storage copy.
       const auto config = Json::parse(job->training_config_json);
-      const auto input = config.value("executor_inputs", Json::object())
-                             .value("artifact", Json::object());
-      if (config.value("executor_operation", std::string{}) != "materialize" ||
-          job->status != "completed" || !replicas.empty() ||
+      std::size_t visits = 0;
+      if (job->status != "completed" ||
           output.value("verified_node", std::string{}) != job->node_name ||
-          Metadata(input) != Metadata(output) ||
-          Version(output.at("sha256")) != Metadata(output) ||
-          input.at("manifest_sha256") != output.at("manifest_sha256") ||
-          input.at("storage_publication") != output.at("storage_publication"))
+          !SelectedCopy(config.value("executor_inputs", Json::object()),
+                        output, 0, visits) ||
+          Version(output.at("sha256")) != Metadata(output))
         throw std::invalid_argument(
             "The prepared copy differs from its registered input version.");
       bool known_publication = false;

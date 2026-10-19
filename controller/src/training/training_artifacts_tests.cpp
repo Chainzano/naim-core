@@ -350,6 +350,27 @@ int training_artifacts_tests() {
       rejects([&] { artifacts.RegisterJob(id, "Forged prepared copy"); },
               "prepared copy accepted an unbound identity, path or receipt");
     }
+    copied_receipt("prepared-unselected", [](Json &) {});
+    auto unselected_job = *store.LoadModelTrainingJob("prepared-unselected");
+    auto unselected_config = Json::parse(unselected_job.training_config_json);
+    unselected_config["executor_inputs"] = Json::object();
+    unselected_job.training_config_json = unselected_config.dump();
+    store.UpsertModelTrainingJob(unselected_job);
+    rejects([&] { artifacts.RegisterJob("prepared-unselected", "Unselected"); },
+            "prepared copy registered content outside the selected input tree");
+    copied_receipt("prepared-unregistered-storage", [](Json &) {});
+    auto unknown_job = *store.LoadModelTrainingJob("prepared-unregistered-storage");
+    auto unknown_config = Json::parse(unknown_job.training_config_json);
+    unknown_config["executor_inputs"]["artifact"]["storage_publication"]
+                  ["report_relative_path"] = "unregistered-report.json";
+    unknown_job.training_config_json = unknown_config.dump();
+    store.UpsertModelTrainingJob(unknown_job);
+    change_receipt(unknown_job.id, [&](Json &report) {
+      report["outputs"]["output"]["storage_publication"] =
+          unknown_config["executor_inputs"]["artifact"]["storage_publication"];
+    });
+    rejects([&] { artifacts.RegisterJob(unknown_job.id, "Unknown storage proof"); },
+            "input metadata replaced an independently registered storage proof");
     auto file_inputs =
         Json{{"first", direct}, {"second", Json::array({direct, direct})}};
     file_inputs["first"]["path"] = "/private/ignored";
