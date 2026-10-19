@@ -7,6 +7,9 @@ ARG SOURCE_REVISION
 LABEL org.opencontainers.image.revision=${SOURCE_REVISION}
 COPY runtime/training /runtime/training
 WORKDIR /runtime/training
+RUN python3 -m venv --system-site-packages /opt/naim/speech-training-env
+ENV VIRTUAL_ENV=/opt/naim/speech-training-env
+ENV PATH="${VIRTUAL_ENV}/bin:${PATH}"
 RUN python3 -c 'import importlib.metadata as m,json;print(json.dumps({k:m.version(k) for k in ["torch","torchaudio"]}))' > /tmp/naim-speech-base.json \
     && python3 -m pip install --no-cache-dir -r requirements-speech.txt \
     && NVIDIA_VISIBLE_DEVICES=void CUDA_VISIBLE_DEVICES= python3 speech_import_checks.py --base-packages /tmp/naim-speech-base.json \
