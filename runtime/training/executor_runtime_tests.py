@@ -5,10 +5,12 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from executor_runtime import run, validate_manifest, validate_result
+from executor_runtime import finalization_deadline, run, validate_manifest, validate_result
 from executor_sdk import artifact
 from progress import Progress
 
@@ -25,6 +27,59 @@ def manifest(command):
 
 
 class ExecutorRuntimeTests(unittest.TestCase):
+    def test_finalization_uses_the_earliest_limit_and_declared_checkpoint_output(self):
+        operation = manifest(["prepare"])["operations"][0]
+        job = {"training_config": {"max_runtime_seconds": 120},
+               "gpu_lease_deadline_monotonic_ms": 80000}
+        self.assertIsNone(finalization_deadline(job, operation, 0))
+        operation["resources"]["gpu"] = True
+        self.assertIsNone(finalization_deadline(job, operation, 0))
+        operation["outputs"].append({"key": "state", "type": "checkpoint"})
+        self.assertEqual(finalization_deadline(job, operation, 0), 40)
+        job["gpu_lease_deadline_monotonic_ms"] = 200000
+        self.assertEqual(finalization_deadline(job, operation, 0), 60)
+        job["training_config"]["max_runtime_seconds"] = 3600
+        job["gpu_lease_deadline_monotonic_ms"] = 3000000
+        self.assertEqual(finalization_deadline(job, operation, 0), 2880)
+
+    def test_native_save_finishes_inside_the_original_lease(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            child = root / "save.py"
+            child.write_text('''from pathlib import Path
+import time
+from executor_sdk import request, result, artifact, stopped
+value = request()
+while not stopped(): time.sleep(.01)
+time.sleep(.6)
+target = Path(value["output_root"]) / "saved"
+target.mkdir()
+(target / "records.jsonl").write_text('{}\\n')
+result({"data": artifact("dataset", target)})
+''')
+            executor = manifest([sys.executable, str(child)])
+            operation = executor["operations"][0]
+            operation["resources"]["gpu"] = True
+            operation["outputs"].append({"key": "state", "type": "checkpoint",
+                "label": "Native state", "description": "Saved native state.", "required": False})
+            job = {"job_id": "native-save", "assignment_id": 1, "output_root": str(root / "attempt"),
+                   "training_config": {"executor_manifest": executor, "executor_operation": "prepare",
+                       "executor_parameters": {}, "gpu_ids": ["0"], "max_runtime_seconds": 8,
+                       "workflow_limit_reason": "gpu_budget"}}
+            progress = Progress(job)
+            job["gpu_lease_deadline_monotonic_ms"] = int((progress.started + 8) * 1000)
+            original_deadline = job["gpu_lease_deadline_monotonic_ms"]
+            cuda_probe = SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: True))
+            # Only CUDA admission is mocked. The child performs file I/O, no model work.
+            with patch.dict(sys.modules, {"torch": cuda_probe}):
+                run(job, progress)
+            report = json.loads((progress.root / "training-report.json").read_text())
+            self.assertEqual(report["status"], "stopped")
+            self.assertEqual(report["stop_reason"], "gpu_budget")
+            self.assertTrue(report["outputs"]["data"]["sha256"])
+            self.assertEqual(job["gpu_lease_deadline_monotonic_ms"], original_deadline)
+            self.assertLess(time.monotonic(), original_deadline / 1000)
+
     def test_stop_before_export_is_failed_without_publishable_outputs(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
