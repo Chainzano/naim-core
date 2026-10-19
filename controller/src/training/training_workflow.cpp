@@ -2696,7 +2696,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                   job_id;
               assignment.assignment_type = "model-training-workspace-release";
               assignment.desired_generation = stage.value("attempt", 0) + 1;
-              assignment.max_attempts = 1;
+              // Use the standard bounded retry policy. The checked release
+              // journal makes the same plan safe to resume after a lost claim.
               assignment.desired_state_json =
                   Json{{"plan", plan},
                        {"owner_run_id", raw.at("id")},

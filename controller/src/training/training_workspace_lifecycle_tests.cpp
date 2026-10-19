@@ -337,6 +337,40 @@ int training_workspace_lifecycle_tests() {
               saved.at("stages").at(1).at("result").at("released_workspaces") ==
                   0,
           "workspace cleanup tried to own a reused stage's source job");
+
+    // Losing the controller during a file check must allow the same checked
+    // plan to resume through normal assignment claiming, without a new run.
+    report["stop_reason"] = "time_limit";
+    record_report();
+    maintenance.id = "release-after-controller-outage";
+    auto retry_run = Json::parse(maintenance.payload_json);
+    retry_run["id"] = maintenance.id;
+    retry_run["stages"][0]["reused"] = false;
+    retry_run["stages"][0]["job_ids"] = Json::array({job.id});
+    maintenance.payload_json = retry_run.dump();
+    store.UpsertModelTrainingRun(maintenance);
+    service.PumpWorkflows(store.db_path(), directory.string());
+    const auto claimed_release = store.ClaimNextHostAssignment("compute");
+    check(claimed_release && claimed_release->assignment_type ==
+                                 "model-training-workspace-release",
+          "the maintenance graph did not dispatch its release plan");
+    check(sqlite3_open(store.db_path().c_str(), &raw) == SQLITE_OK,
+          "release retry fixture unavailable");
+    const auto expire_claim =
+        "UPDATE host_assignments SET updated_at=datetime('now','-120 seconds') "
+        "WHERE id=" +
+        std::to_string(claimed_release->id);
+    const int claim_expired =
+        sqlite3_exec(raw, expire_claim.c_str(), nullptr, nullptr, nullptr);
+    sqlite3_close(raw);
+    check(claim_expired == SQLITE_OK, "release claim could not expire");
+    const auto retry = store.ClaimNextHostAssignment("compute");
+    check(retry && retry->id == claimed_release->id &&
+              retry->attempt_count == claimed_release->attempt_count + 1 &&
+              retry->desired_state_json ==
+                  claimed_release->desired_state_json &&
+              retry->status == naim::HostAssignmentStatus::Claimed,
+          "a transient outage failed release or changed its checked plan");
   } catch (...) {
     std::filesystem::remove_all(directory);
     throw;
