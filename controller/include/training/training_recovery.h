@@ -15,6 +15,12 @@ nlohmann::json
 ResolveTrainingExecutorUpdate(ControllerStore &store,
                               const nlohmann::json &configuration,
                               const std::string &digest);
+// Validate every affected action before changing any pending executor binding.
+void UpdatePendingTrainingExecutors(nlohmann::json &run,
+                                    const std::string &source,
+                                    const nlohmann::json &original,
+                                    const nlohmann::json &selected,
+                                    int actor_user_id);
 
 // Recovery uses saved, registered outputs from earlier attempts of this action.
 nlohmann::json TrainingRecoveryOptions(ControllerStore &store,

@@ -1,4 +1,5 @@
 #include "training/training_recovery.h"
+#include "app/controller_time_support.h"
 #include "naim/security/crypto_utils.h"
 #include "training/training_artifacts.h"
 #include "training/training_executor_contract.h"
@@ -254,9 +255,10 @@ void CompatibleExecutorUpdate(const Json &configuration, const Json &manifest) {
   const auto after = Operation(candidate);
   if (PortContract(before.at("inputs")) != PortContract(after.at("inputs")) ||
       PortContract(before.at("outputs")) != PortContract(after.at("outputs")) ||
+      before.at("category") != after.at("category") ||
       before.at("resources").at("gpu") != after.at("resources").at("gpu"))
     throw std::invalid_argument(
-        "This update changes the action's input, output or CUDA contract. "
+        "This update changes the action category, ports or CUDA contract. "
         "Create a new plan for it.");
 }
 Json ExecutorVersion(const Json &manifest, const Json &configuration,
@@ -313,5 +315,64 @@ Json ResolveTrainingExecutorUpdate(ControllerStore &store,
   }
   throw std::invalid_argument("The registered executor changed. Reload and "
                               "select its current version.");
+}
+
+void UpdatePendingTrainingExecutors(Json &run, const std::string &source,
+                                    const Json &original, const Json &selected,
+                                    int actor_user_id) {
+  std::set<std::string> descendants{source};
+  bool added = true;
+  while (added) {
+    added = false;
+    for (const auto &edge : run.at("graph").at("edges"))
+      if (descendants.contains(edge.at("source").get<std::string>()))
+        added |=
+            descendants.insert(edge.at("target").get<std::string>()).second;
+  }
+  descendants.erase(source);
+  std::vector<std::size_t> updates;
+  for (std::size_t i = 0; i < run.at("stages").size(); ++i) {
+    const auto &stage = run.at("stages")[i];
+    const auto key = stage.at("key").get<std::string>();
+    if (!descendants.contains(key) || !stage.at("job_ids").empty() ||
+        stage.value("manual_status", std::string("pending")) != "pending")
+      continue;
+    const auto &nodes = run.at("graph").at("nodes");
+    const auto block =
+        std::find_if(nodes.begin(), nodes.end(),
+                     [&](const Json &node) { return node.at("id") == key; });
+    if (block == nodes.end())
+      throw std::invalid_argument("A pending action is missing from the plan.");
+    if (!block->at("type").get<std::string>().starts_with("runtime."))
+      continue;
+    const auto binding = TrainingExecutorOperation(
+        TrainingStageExecutors(run, key), block->at("type"));
+    if (binding.at("executor") != original)
+      continue;
+    const Json configuration = {
+        {"executor_manifest", original},
+        {"executor_operation", binding.at("operation").at("id")}};
+    CompatibleExecutorUpdate(configuration, selected);
+    auto next_configuration = configuration;
+    next_configuration["executor_manifest"] = selected;
+    (void)TrainingExecutorParameters(Operation(next_configuration),
+                                     block->value("settings", Json::object())
+                                         .value("parameters", Json::object()));
+    updates.push_back(i);
+  }
+  const auto now = ControllerTimeSupport::UtcNowSqlTimestamp();
+  for (const auto i : updates) {
+    auto &stage = run["stages"][i];
+    stage["executor_manifest"] = selected;
+    run["executor_revisions"].push_back(
+        {{"block_id", stage.at("key")},
+         {"attempt", stage.value("attempt", 0) + 1},
+         {"actor_user_id", actor_user_id},
+         {"source", "pending_executor_update"},
+         {"source_block_id", source},
+         {"before", original},
+         {"after", selected},
+         {"updated_at", now}});
+  }
 }
 } // namespace naim::controller

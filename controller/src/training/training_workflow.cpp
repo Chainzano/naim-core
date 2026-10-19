@@ -1896,6 +1896,10 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       if (recovery.contains("executor_update") && requested != "new_attempt")
         throw std::invalid_argument(
             "Select an executor update for a new attempt only.");
+      const bool update_pending_executor = recovery.value("update_pending_executor", false);
+      if (update_pending_executor && !recovery.contains("executor_update"))
+        throw std::invalid_argument(
+            "Select an executor update for the connected pending actions.");
       if (!recovery_input.is_null() && requested != "new_attempt")
         throw std::invalid_argument("Select a recovery source for a new attempt.");
       if (!changes.is_object())
@@ -1994,6 +1998,10 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           const auto actor =
               AuthSupportService().AuthenticateControllerUserSession(store,
                                                                      request);
+          if (update_pending_executor)
+            UpdatePendingTrainingExecutors(raw, key,
+                original.at("executor_manifest"), selected,
+                actor ? actor->first.id : 0);
           raw["executor_revisions"].push_back(
               {{"block_id", key},
                {"attempt", it->value("attempt", 0) + 1},
