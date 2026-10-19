@@ -48,6 +48,11 @@ bool ValidId(const std::string &id) {
 bool Active(const std::string &s) {
   return s == "queued" || s == "running" || s == "stopping";
 }
+bool FinishedReleaseSource(const Json &run) {
+  const auto status = run.value("status", std::string{});
+  return !run.value("has_active_stages", false) &&
+         (status == "completed" || status == "failed" || status == "stopped");
+}
 struct Conflict : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
@@ -1322,7 +1327,7 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors,
       if (!actions)
         error(
             id,
-            "Connect completed actions, or select a completed run to release.");
+            "Connect completed actions, or select a finished run to release.");
     }
   return {{"ok", errors.empty()}, {"errors", errors}};
 }
@@ -1357,7 +1362,9 @@ void CheckSavedArtifactInputs(ControllerStore &store, const Json &graph,
   }
 }
 
-Json TrainingWorkflowResources(ControllerStore &store) {
+} // namespace
+
+Json TrainingService::WorkflowResources(ControllerStore &store) const {
   Json datasets = Json::array(), models = Json::array(),
        checkpoint_jobs = Json::array(), packages = Json::array();
   std::set<std::string> bases;
@@ -1447,15 +1454,9 @@ Json TrainingWorkflowResources(ControllerStore &store) {
   Json completed_runs = Json::array();
   for (const auto &record : store.LoadModelTrainingRuns()) {
     const auto run = Json::parse(record.payload_json);
-    if (!run.contains("graph") || run.value("hidden", false) ||
-        !run.value("workflow_finished", false))
+    if (!run.contains("graph") || run.value("hidden", false))
       continue;
-    if (std::all_of(run.at("stages").begin(), run.at("stages").end(),
-                    [](const Json &stage) {
-                      const auto status =
-                          stage.value("manual_status", std::string{});
-                      return status == "completed" || status == "skipped";
-                    }))
+    if (FinishedReleaseSource(BuildRunPayload(store, record, true)))
       completed_runs.push_back(
           {{"id", record.id}, {"name", run.value("output_name", record.id)}});
   }
@@ -1469,8 +1470,6 @@ Json TrainingWorkflowResources(ControllerStore &store) {
           {"artifacts", TrainingArtifactResources(store)},
           {"completed_runs", completed_runs}};
 }
-} // namespace
-
 std::optional<HttpResponse>
 TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                                 const HttpRequest &request) const {
@@ -1534,7 +1533,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           hours < 0)
         throw std::invalid_argument("Enter an experiment name and a "
                                     "nonnegative total GPU-hour allowance.");
-      auto resources = TrainingWorkflowResources(store);
+      auto resources = WorkflowResources(store);
       resources["experiment"] = {{"output_name", name}, {"storage_node", input.value("storage_node", std::string{})}};
       auto draft = GenerateTrainingPlan(executors, suffix.substr(6), input.at("parameters"), resources);
       auto validation = ValidateTrainingWorkflow(draft.at("graph"), executors);
@@ -1551,7 +1550,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
     if (suffix == "blocks" && request.method == "GET")
       return BuildJson(200, TrainingWorkflowCatalog(executors));
     if (suffix == "resources" && request.method == "GET")
-      return BuildJson(200, TrainingWorkflowResources(store));
+      return BuildJson(200, WorkflowResources(store));
     if (suffix == "drafts") {
       if (request.method == "GET") {
         Json items = Json::array();
@@ -1628,18 +1627,24 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
             if (!source_id.empty()) {
               const auto source = store.LoadModelTrainingRun(source_id);
               if (!source ||
-                  BuildRunPayload(store, *source).at("status") != "completed")
+                  !FinishedReleaseSource(BuildRunPayload(store, *source, true)))
                 throw std::invalid_argument(
-                    "Select a completed Training run for workspace release.");
+                    "Select a finished Training run with no active actions.");
               const auto source_payload = Json::parse(source->payload_json);
-              for (const auto &stage : source_payload.at("stages"))
+              TrainingArtifacts artifacts(store);
+              for (const auto &stage : source_payload.at("stages")) {
+                if (stage.value("reused", false))
+                  continue;
                 for (const auto &id : stage.at("job_ids")) {
                   const auto job = store.LoadModelTrainingJob(id);
                   if (!job)
-                    throw std::invalid_argument(
-                        "A source Training job record is unavailable.");
-                  execution_nodes.insert(job->node_name);
+                    throw std::invalid_argument("Source Training job " +
+                                                id.get<std::string>() +
+                                                " is unavailable.");
+                  if (artifacts.CanRetireWorkspace(job->id))
+                    execution_nodes.insert(job->node_name);
                 }
+              }
             } else {
               for (const auto &action : d.at("graph").at("nodes")) {
                 const auto action_settings = Settings(action, executors);
@@ -2596,9 +2601,9 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               source_id != raw.at("id").get<std::string>()) {
             const auto saved = store.LoadModelTrainingRun(source_id);
             if (!saved ||
-                BuildRunPayload(store, *saved).at("status") != "completed")
+                !FinishedReleaseSource(BuildRunPayload(store, *saved, true)))
               throw std::invalid_argument(
-                  "Select a completed Training run for workspace release.");
+                  "Select a finished Training run with no active actions.");
             source = Json::parse(saved->payload_json);
           }
           if (!stage.contains("workspace_releases"))
@@ -2615,8 +2620,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           for (const auto &job_id : jobs) {
             const auto job = store.LoadModelTrainingJob(job_id);
             if (!job)
-              throw std::invalid_argument(
-                  "A source Training job record is unavailable.");
+              throw std::invalid_argument("Source Training job " + job_id +
+                                          " is unavailable.");
             const auto config = Json::parse(job->training_config_json);
             if (!artifacts.CanRetireWorkspace(job_id) ||
                 !config.contains("executor_manifest") ||

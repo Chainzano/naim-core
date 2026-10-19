@@ -588,11 +588,14 @@ Json TrainingControlBlocks() {
                 {"properties",
                  {{"source_run",
                    {{"type", "string"},
-                    {"title", "Completed run"},
+                    {"title", "Finished run"},
                     {"default", ""},
                     {"description",
-                     "Leave empty for this workflow. Select a completed run to "
-                     "make a separate maintenance graph."},
+                     "Leave empty for this workflow. Select a completed, "
+                     "failed "
+                     "or stopped run with no active actions. Only finished "
+                     "workspaces with checked storage copies can be released. "
+                     "Unfinished attempts are kept."},
                     {"x-naim-resource",
                      {{"collection", "completed_runs"},
                       {"allow_empty", true},

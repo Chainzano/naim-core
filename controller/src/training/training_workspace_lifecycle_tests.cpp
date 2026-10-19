@@ -371,6 +371,86 @@ int training_workspace_lifecycle_tests() {
                   claimed_release->desired_state_json &&
               retry->status == naim::HostAssignmentStatus::Claimed,
           "a transient outage failed release or changed its checked plan");
+
+    // A failed or stopped run can still own completed input preparations.
+    // Keep failed attempts while releasing only the already checked producer.
+    auto unfinished = job;
+    unfinished.id = "unfinished-job";
+    unfinished.output_root =
+        "/compute/training/workflows/source-run/unfinished-job";
+    auto source_run = retry_run;
+    source_run["id"] = "source-run";
+    source_run["output_name"] = "Finished source with retained attempts";
+    source_run["executors"] = Json::array({manifest});
+    source_run["graph"]["nodes"][0]["type"] = "runtime.workspace-fixture.train";
+    source_run["graph"]["nodes"][1]["type"] = "runtime.workspace-fixture.train";
+    for (auto &node : source_run["graph"]["nodes"])
+      node["settings"] = {{"node_name", "compute"},
+                          {"parameters", Json::object()}};
+    source_run["graph"]["edges"][0]["sourceHandle"] = "model";
+    source_run["stages"][0]["confirmed"] = true;
+    source_run["stages"][1]["job_ids"] = Json::array({unfinished.id});
+    source_run["stages"][1]["manual_status"] = "pending";
+    for (const std::string state : {"failed", "stopped", "running"}) {
+      unfinished.status = state;
+      store.UpsertModelTrainingJob(unfinished);
+      source_run["control"] = state == "failed" ? "running" : "stopped";
+      source_run["workflow_finished"] = state != "running";
+      source_run["stages"][1]["manual_status"] = state;
+      store.UpsertModelTrainingRun({"source-run", source_run.dump()});
+      HttpRequest resources_request;
+      resources_request.method = "GET";
+      resources_request.path = "/api/v1/training/resources";
+      const auto resources_response = service.HandleRequest(
+          store.db_path(), directory.string(), resources_request);
+      check(resources_response && resources_response->status_code == 200,
+            "finished workspace sources were unavailable");
+      const auto resources = Json::parse(resources_response->body);
+      const auto &sources = resources.at("completed_runs");
+      check(std::any_of(sources.begin(), sources.end(),
+                        [](const Json &item) {
+                          return item.at("id") == "source-run";
+                        }) == (state != "running"),
+            "workspace sources included active work or excluded finished work");
+      auto terminal_cleanup = cleanup;
+      terminal_cleanup["settings"]["options"]["source_run"] = "source-run";
+      const auto terminal_id = "release-terminal-" + state;
+      Json terminal_run = {
+          {"id", terminal_id},
+          {"control", "running"},
+          {"budget", {{"limit_hours", 0}}},
+          {"graph",
+           {{"nodes", Json::array({terminal_cleanup})},
+            {"edges", Json::array()}}},
+          {"stages", Json::array({{{"key", "release"},
+                                   {"label", "Release checked copies"},
+                                   {"manual_status", "pending"},
+                                   {"job_ids", Json::array()}}})}};
+      store.UpsertModelTrainingRun({terminal_id, terminal_run.dump()});
+      service.PumpWorkflows(store.db_path(), directory.string());
+      const auto outcome =
+          Json::parse(store.LoadModelTrainingRun(terminal_id)->payload_json)
+              .at("stages")
+              .at(0);
+      if (state == "running") {
+        check(outcome.at("manual_status") == "failed" &&
+                  outcome.at("error_message")
+                          .get<std::string>()
+                          .find("no active actions") != std::string::npos,
+              "an active source run entered workspace release");
+      } else {
+        if (!outcome.contains("retained_workspaces"))
+          throw std::runtime_error("Finished source " + state + ": " +
+                                   outcome.dump());
+        check(outcome.at("workspace_releases").size() == 1 &&
+                  outcome.at("workspace_releases")[0].at("job_id") == job.id &&
+                  outcome.at("retained_workspaces").size() == 1 &&
+                  outcome.at("retained_workspaces")[0].at("job_id") ==
+                      unfinished.id,
+              "finished-run cleanup lost an unfinished attempt or retained "
+              "checked work");
+      }
+    }
   } catch (...) {
     std::filesystem::remove_all(directory);
     throw;

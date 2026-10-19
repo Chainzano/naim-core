@@ -49,6 +49,7 @@ class TrainingService final {
   nlohmann::json BuildRunPayload(ControllerStore &store,
                                  const ModelTrainingRunRecord &run,
                                  bool summary = false) const;
+  nlohmann::json WorkflowResources(ControllerStore &store) const;
   std::optional<HttpResponse> HandleRuns(const std::string &db_path,
                                          const HttpRequest &request) const;
   HttpResponse ListPresets() const;
