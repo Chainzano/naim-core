@@ -903,15 +903,20 @@ void HostdBootstrapModelSupport::AcquireStorageArtifact(
     const std::string& source_node, const std::string& source_path,
     const std::string& target_path, const std::string& sha256,
     const std::string& node_name, HostdBackend* backend,
-    const std::optional<int>& assignment_id) const {
-  if (source_node.empty() || source_node == node_name || sha256.size() != 64 ||
+    const std::optional<int>& assignment_id,
+    const StorageDownloadGrant *grant) const {
+  if (source_node.empty() || (!grant && source_node == node_name) || sha256.size() != 64 ||
       !std::all_of(sha256.begin(), sha256.end(), [](unsigned char ch) { return std::isxdigit(ch); })) {
     throw std::runtime_error("remote training artifact requires another storage node and SHA-256");
   }
   const auto verify_archive = [&] {
+    if (grant && grant->may_continue && !grant->may_continue())
+      throw std::runtime_error("The controller input copy was stopped.");
     const auto total = fs::file_size(target_path);
     auto last = std::chrono::steady_clock::now();
     return naim::ComputeFileSha256Hex(target_path, [&](std::uintmax_t done) {
+      if (grant && grant->may_continue && !grant->may_continue())
+        throw std::runtime_error("The controller input copy was stopped.");
       const auto now = std::chrono::steady_clock::now();
       if (done != 0 && done != total && now - last < std::chrono::seconds(2)) return;
       last = now;
@@ -925,7 +930,7 @@ void HostdBootstrapModelSupport::AcquireStorageArtifact(
   };
   if (fs::is_regular_file(target_path) &&
       NormalizeLowercase(verify_archive()) == NormalizeLowercase(sha256)) return;
-  if (fs::exists(source_path)) {
+  if (!grant && fs::exists(source_path)) {
     throw std::runtime_error("remote artifact source path also exists locally; refusing ambiguous source");
   }
   naim::DesiredState state;
@@ -934,7 +939,7 @@ void HostdBootstrapModelSupport::AcquireStorageArtifact(
   source.source_node_name = source_node;
   source.local_path = source_path;
   if (!TryAcquireControllerRelayedBootstrapModel(state, node_name, source, target_path,
-                                                false, backend, assignment_id) ||
+                                                false, backend, assignment_id, grant) ||
       NormalizeLowercase(verify_archive()) != NormalizeLowercase(sha256)) {
     throw std::runtime_error("training artifact checksum mismatch");
   }
@@ -947,7 +952,8 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
     const std::string& target_path,
     const bool write_active_model,
     HostdBackend* backend,
-    const std::optional<int>& assignment_id) const {
+    const std::optional<int>& assignment_id,
+    const StorageDownloadGrant *grant) const {
   if (!bootstrap_model.local_path.has_value() ||
       bootstrap_model.local_path->empty() ||
       !bootstrap_model.source_node_name.has_value() ||
@@ -981,7 +987,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
         all_sources_exist_locally && fs::exists(source_path, error) && !error;
     error.clear();
   }
-  if (all_sources_exist_locally) {
+  if (!grant && all_sources_exist_locally) {
     return false;
   }
 
@@ -1001,11 +1007,26 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
   bool use_peer_direct = false;
   std::string peer_ticket_id;
   std::string peer_endpoint;
+  std::uintmax_t peer_chunk_bytes = kPeerDirectChunkBytes;
+  auto grant_refreshed = std::chrono::steady_clock::time_point::min();
+  const auto load_ticket = [&] {
+    if (grant && grant->may_continue && !grant->may_continue())
+      throw std::runtime_error("The controller input copy was stopped.");
+    auto ticket = grant ? grant->ticket() : backend->RequestFileTransferTicket(
+        node_name, *bootstrap_model.source_node_name, source_paths);
+    grant_refreshed = std::chrono::steady_clock::now();
+    if (grant) {
+      if (ticket.value("status", std::string{}) != "issued" ||
+          ticket.value("requester_kind", std::string{}) != "controller")
+        throw std::runtime_error("The source controller refused the selected file grant.");
+      peer_chunk_bytes = std::min(kPeerDirectChunkBytes,
+          ticket.at("max_chunk_bytes").get<std::uintmax_t>());
+      if (!peer_chunk_bytes) throw std::runtime_error("The file grant has no chunk bound.");
+    }
+    return ticket;
+  };
   try {
-    const nlohmann::json ticket = backend->RequestFileTransferTicket(
-        node_name,
-        *bootstrap_model.source_node_name,
-        source_paths);
+    const nlohmann::json ticket = load_ticket();
     if (ticket.value("status", std::string{}) == "issued") {
       peer_ticket_id = ticket.value("ticket_id", std::string{});
       peer_endpoint = ticket.value("source_endpoint", std::string{});
@@ -1027,6 +1048,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
       }
     }
   } catch (const std::exception& error) {
+    if (grant) throw;
     PublishAssignmentProgress(
         backend,
         assignment_id,
@@ -1040,6 +1062,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
   }
 
   if (!manifest_ready) {
+    if (grant) throw std::runtime_error("The approved source did not return a valid file manifest.");
     PublishAssignmentProgress(
         backend,
         assignment_id,
@@ -1242,6 +1265,13 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
 
     bool eof = offset >= expected_size;
     while (!eof) {
+      if (grant && grant->may_continue && !grant->may_continue())
+        throw std::runtime_error("The controller input copy was stopped.");
+      if (grant && std::chrono::steady_clock::now() - grant_refreshed > std::chrono::minutes(5)) {
+        const auto renewed = load_ticket();
+        peer_ticket_id = renewed.at("ticket_id");
+        peer_endpoint = renewed.at("source_endpoint");
+      }
       if (use_peer_direct) {
         try {
           const PeerChunkStreamResult peer_chunk = StreamPeerChunkToOutput(
@@ -1250,7 +1280,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
                   {"ticket_id", peer_ticket_id},
                   {"source_path", source_path},
                   {"offset", offset},
-                  {"max_bytes", kPeerDirectChunkBytes},
+                  {"max_bytes", peer_chunk_bytes},
               },
               output,
               deferred_peer_sha256);
@@ -1263,7 +1293,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
           const std::uintmax_t next_offset = offset + peer_chunk.bytes_written;
           aggregate_done += next_offset - offset;
           offset = next_offset;
-          eof = offset >= expected_size || peer_chunk.bytes_written < kPeerDirectChunkBytes;
+          eof = offset >= expected_size || peer_chunk.bytes_written < peer_chunk_bytes;
           int percent = 60;
           if (aggregate_total > 0) {
             percent = 20 + static_cast<int>(
@@ -1287,6 +1317,7 @@ bool HostdBootstrapModelSupport::TryAcquireControllerRelayedBootstrapModel(
               aggregate_total_progress);
           continue;
         } catch (const std::exception& direct_error) {
+          if (grant) throw;
           output.close();
           std::error_code cleanup_error;
           fs::remove(temp_path, cleanup_error);

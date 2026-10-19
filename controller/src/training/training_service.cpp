@@ -2,6 +2,7 @@
 #include "training/training_controller_http.h"
 #include "training/training_artifacts.h"
 #include "training/training_budget.h"
+#include "training/training_controller_checks.h"
 #include "training/training_credentials.h"
 #include "training/training_executor_contract.h"
 #include "training/training_native_artifacts.h"
@@ -142,12 +143,14 @@ void ReconcileTrainingJob(ControllerStore& store, ModelTrainingJobRecord& job) {
 }
 
 void QueueTrainingRun(ControllerStore &store, const ModelTrainingJobRecord &job,
-                      const std::string &artifacts_root) {
+                      const std::string &artifacts_root,
+                      HostAssignmentStatus initial_status = HostAssignmentStatus::Pending) {
   HostAssignment assignment;
   assignment.node_name = job.node_name;
   assignment.plane_name = "training:" + job.id;
   assignment.desired_generation = NextTrainingGeneration(store, job);
   assignment.assignment_type = "model-training-run";
+  assignment.status = initial_status;
   assignment.desired_state_json = TrainingAssignmentPayload(job).dump();
   assignment.artifacts_root = artifacts_root;
   if (job.id.starts_with("wf-")) store.EnsureHostAssignment(assignment);
@@ -1057,6 +1060,19 @@ std::recursive_mutex& TrainingService::Mutex() { return training_run_mutex; }
 TrainingService::TrainingService(const ControllerRequestSupport& request_support)
     : request_support_(request_support) {}
 
+int TrainingService::EnsureHeldControllerCheck(ControllerStore &store,
+                                              const ModelTrainingJobRecord &job,
+                                              const std::string &artifacts_root) {
+  auto assignments = store.LoadHostAssignments(job.node_name, std::nullopt, "training:" + job.id);
+  if (assignments.empty()) {
+    QueueTrainingRun(store, job, artifacts_root, HostAssignmentStatus::Held);
+    assignments = store.LoadHostAssignments(job.node_name, std::nullopt, "training:" + job.id);
+  }
+  if (assignments.size() != 1 || assignments.front().assignment_type != "model-training-run")
+    throw std::runtime_error("The prepared controller check needs one target assignment.");
+  return assignments.front().id;
+}
+
 json TrainingService::BuildRunPayload(
     ControllerStore &store, const ModelTrainingRunRecord &record, bool summary) const {
   auto run = json::parse(record.payload_json);
@@ -1110,6 +1126,13 @@ json TrainingService::BuildRunPayload(
       if (progress.at("completed") != progress.at("total"))
         status = run.value("control", "running") == "running" ? "running"
                                                               : "stopped";
+    }
+    if (stage.contains("controller_check") && !stage.contains("budget_wait") &&
+        !stage.contains("resource_wait") &&
+        stage.value("manual_status", std::string{}) == "pending") {
+      const auto remote = stage.at("controller_check").value("state", std::string{});
+      status = remote == "preparing_inputs" || remote == "prepared" ? "queued" : remote;
+      if (status != "running" && status != "stopping" && status != "queued") status = "queued";
     }
     stage["status"] = status;
     continuation_blocked |= status != "completed" && status != "skipped" &&
@@ -1317,6 +1340,8 @@ TrainingService::HandleRuns(const std::string &db_path,
       if (it == run["stages"].end())
         return BuildJson(404, json{{"message", "stage not found"}});
       auto &stage = *it;
+      if (run.contains("graph"))
+        return BuildJson(409, {{"message", "Graph actions use recorded execution results. Use the workflow and action recovery controls."}});
       if (body.contains("job_id")) {
         const auto job_id = ReadString(body, "job_id");
         if (!valid_id(job_id) || stage.value("reused", false))
@@ -1416,6 +1441,13 @@ TrainingService::HandleRuns(const std::string &db_path,
         run["updated_at"] = now;
         store.UpsertModelTrainingRun({id, run.dump()});
         for (auto &stage : run["stages"]) {
+          if (stage.contains("controller_check_spec") && action != "resume" &&
+              stage.value("manual_status", std::string{}) != "completed") {
+            const auto remote = naim::controller::TrainingControllerChecks(db_path, "")
+                                    .Cancel(stage.at("controller_check_spec"));
+            stage["controller_check"] = remote;
+            if (remote.at("state") == "stopped") stage["manual_status"] = "stopped";
+          }
           if (stage.contains("workspace_releases") &&
               stage.value("manual_status", std::string{}) != "completed") {
             if (action == "resume") {
@@ -1548,6 +1580,8 @@ std::optional<HttpResponse> TrainingService::HandleRequest(
   if (!subpath.has_value()) {
     return std::nullopt;
   }
+  if (job_id.starts_with("rc-") && request.method != "GET")
+    return BuildJson(409, {{"message", "Control this controller check from its source training graph."}});
   if (subpath->empty()) {
     if (request.method == "GET") {
       return GetJob(db_path, job_id);
@@ -1712,7 +1746,7 @@ HttpResponse TrainingService::PrepareDatasetRequest(
 HttpResponse TrainingService::CreateJob(
     const std::string& db_path,
     const std::string& artifacts_root,
-    const HttpRequest& request) const {
+    const HttpRequest& request, HostAssignmentStatus initial_status) const {
   try {
     const json body = request_support_.ParseJsonRequestBody(request);
     ModelTrainingJobRecord job;
@@ -1723,6 +1757,8 @@ HttpResponse TrainingService::CreateJob(
     if (job.id.size() > 128 || !std::all_of(job.id.begin(), job.id.end(), [](unsigned char ch) {
           return std::isalnum(ch) || ch == '-' || ch == '_';
         })) return BuildJson(422, json{{"message", "training id must use letters, digits, hyphens or underscores"}});
+    if (job.id.starts_with("rc-") && initial_status != HostAssignmentStatus::Held)
+      return BuildJson(422, {{"message", "This identifier is reserved for approved controller checks."}});
     job.method = ReadString(body, "method");
     if (job.method.empty()) {
       job.method = "sft_lora";
@@ -1783,6 +1819,13 @@ HttpResponse TrainingService::CreateJob(
     }
 
     auto configuration = json::parse(job.training_config_json);
+    if (initial_status != HostAssignmentStatus::Held) {
+      configuration.erase("controller_budget_source");
+      configuration.erase("controller_source_request");
+      configuration.erase("controller_check_spec_sha256");
+      job.training_config_json = configuration.dump();
+    }
+
     if (job.runner_profile != "naim-executor" &&
         (configuration.contains("native_source") ||
          configuration.contains("executor_files") ||
@@ -1928,7 +1971,7 @@ HttpResponse TrainingService::CreateJob(
     ControllerStore store(db_path);
     TrainingArtifacts(store).CommitJob(job);
     if (!job.node_name.empty()) {
-      QueueTrainingRun(store, job, artifacts_root);
+      QueueTrainingRun(store, job, artifacts_root, initial_status);
     }
     return BuildJson(202, json{{"status", "queued"}, {"job", BuildJobPayload(job)}});
   } catch (const std::invalid_argument &error) {

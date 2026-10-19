@@ -120,21 +120,44 @@ Json CheckedApproval(const Json &value) {
       throw std::invalid_argument("Approve each check runtime once.");
     checked_runtimes.push_back(std::move(checked));
   }
+  Json file_sources = Json::array();
+  std::set<std::string> source_nodes;
+  if (policy.contains("file_sources")) {
+    const auto &sources = policy.at("file_sources");
+    if (!sources.is_array() || sources.size() > 32 ||
+        (!sources.empty() && !policy.at("send_checks").get<bool>()))
+      throw std::invalid_argument(
+          "Approve bounded local file sources on a sending controller link.");
+    for (const auto &source : sources) {
+      const auto node = source.at("node_name").get<std::string>();
+      if (!std::regex_match(node,
+                            std::regex("[A-Za-z0-9][A-Za-z0-9._-]{0,127}")) ||
+          !source_nodes.insert(node).second)
+        throw std::invalid_argument(
+            "Use distinct registered local storage node names.");
+      file_sources.push_back(
+          {{"node_name", node},
+           {"endpoint", TrainingControllerEndpoint(source.at("endpoint"))}});
+    }
+  }
   // Keep only the approved fields; private keys or arbitrary manifest fields
   // cannot enter public peer responses through an imported JSON document.
-  return {{"identity",
-           {{"protocol", Protocol},
-            {"public_key_base64", key},
-            {"fingerprint", fingerprint}}},
-          {"name", name},
-          {"endpoint", endpoint},
-          {"policy",
-           {{"send_checks", policy.at("send_checks")},
-            {"receive_checks", policy.at("receive_checks")},
-            {"max_gpu_ms", policy.at("max_gpu_ms")},
-            {"max_gpus", policy.at("max_gpus")},
-            {"nodes", nodes},
-            {"runtimes", checked_runtimes}}}};
+  Json approval = {{"identity",
+                    {{"protocol", Protocol},
+                     {"public_key_base64", key},
+                     {"fingerprint", fingerprint}}},
+                   {"name", name},
+                   {"endpoint", endpoint},
+                   {"policy",
+                    {{"send_checks", policy.at("send_checks")},
+                     {"receive_checks", policy.at("receive_checks")},
+                     {"max_gpu_ms", policy.at("max_gpu_ms")},
+                     {"max_gpus", policy.at("max_gpus")},
+                     {"nodes", nodes},
+                     {"runtimes", checked_runtimes}}}};
+  if (policy.contains("file_sources"))
+    approval["policy"]["file_sources"] = file_sources;
+  return approval;
 }
 
 void Audit(sqlite3 *database, const std::string &peer, const std::string &actor,

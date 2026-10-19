@@ -28,6 +28,7 @@
 #include "naim/state/models.h"
 #include "naim/state/sqlite_store.h"
 #include "training/training_budget.h"
+#include "training/training_controller_checks.h"
 #include "training/training_progress_store.h"
 #include "training/training_uploads.h"
 
@@ -657,6 +658,8 @@ std::optional<HttpResponse> HostdHttpService::HandleRequest(
   if (request.path == "/api/v1/hostd/file-transfer-tickets/validate") {
     return HandleFileTransferTicketValidate(db_path, request);
   }
+  if (request.path == "/api/v1/hostd/controller-checks/exchange")
+    return HandleControllerCheckExchange(db_path, request);
   if (request.path == "/api/v1/hostd/training-budget/exchange") {
     return HandleTrainingBudgetExchange(db_path, request);
   }
@@ -1220,6 +1223,8 @@ HttpResponse HostdHttpService::HandleFileTransferTicketValidate(
              {"ticket_id", ticket->ticket_id},
              {"source_node_name", ticket->source_node_name},
              {"requester_node_name", ticket->requester_node_name},
+             {"requester_controller_fingerprint", ticket->requester_controller_fingerprint},
+             {"requester_kind", ticket->requester_controller_fingerprint.empty() ? "worker" : "controller"},
              {"source_paths", source_paths},
              {"expires_at", ticket->expires_at},
              {"max_chunk_bytes", ticket->max_chunk_bytes}});
@@ -1901,10 +1906,18 @@ HttpResponse HostdHttpService::HandleAssignmentAction(
           assignment->status == naim::HostAssignmentStatus::Claimed) {
         const auto payload = json::parse(assignment->desired_state_json);
         const auto config = payload.value("training_config", json::object());
-        if (config.contains("gpu_lease_id"))
-          naim::controller::TrainingBudgetLedger(db_path).RenewQueued(
-              config.at("gpu_lease_id"), assignment_id, host.node_name,
-              payload.at("job_id"));
+        if (config.contains("gpu_lease_id")) {
+          if (config.contains("controller_budget_source"))
+            naim::controller::TrainingControllerChecks(db_path, "")
+                .WorkerBudget(host.node_name, assignment_id,
+                              {{"action", "renew_queued"},
+                               {"assignment_id", assignment_id},
+                               {"lease_id", config.at("gpu_lease_id")}});
+          else
+            naim::controller::TrainingBudgetLedger(db_path).RenewQueued(
+                config.at("gpu_lease_id"), assignment_id, host.node_name,
+                payload.at("job_id"));
+        }
       }
       if (body.value("lease_only", false)) {
         const bool updated = context.store().RenewHostAssignmentLease(assignment_id);
@@ -2813,6 +2826,26 @@ HttpResponse HostdHttpService::HandleTrainingUploadExchange(
   }
 }
 
+HttpResponse HostdHttpService::HandleControllerCheckExchange(
+    const std::string &db_path, const HttpRequest &request) const {
+  if (request.method != "POST")
+    return support_.build_json_response(405, {{"message", "Use POST for a controller input exchange."}}, {});
+  try {
+    HostdRequestContext context(support_, db_path);
+    const auto authenticated = context.Authenticate(request);
+    if (!authenticated || !json::parse(request.body).value("encrypted", false))
+      return context.Json(403, {{"message", "Use an encrypted worker session."}});
+    auto host = *authenticated;
+    const auto body = context.ParseEncryptedBody(request, &host, "controller-checks/exchange");
+    const auto result = naim::controller::TrainingControllerChecks(db_path, "")
+                            .WorkerInputs(host.node_name, body.at("assignment_id"), body);
+    context.store().RenewHostAssignmentLease(body.at("assignment_id"));
+    return context.EncryptedResponse(&host, "controller-checks/exchange", result);
+  } catch (const std::exception &error) {
+    return support_.build_json_response(409, {{"message", error.what()}}, {});
+  }
+}
+
 HttpResponse HostdHttpService::HandleTrainingBudgetExchange(
     const std::string &db_path, const HttpRequest &request) const {
   if (request.method != "POST")
@@ -2842,6 +2875,11 @@ HttpResponse HostdHttpService::HandleTrainingBudgetExchange(
     if (config.value("gpu_lease_id", std::string{}) != lease_id)
       return context.Json(
           404, {{"message", "GPU lease not found for this assignment."}});
+    if (config.contains("controller_budget_source")) {
+      const auto result = naim::controller::TrainingControllerChecks(db_path, "")
+                              .WorkerBudget(host.node_name, assignment_id, body);
+      return context.EncryptedResponse(&host, "training-budget/exchange", result);
+    }
     naim::controller::TrainingBudgetLedger ledger(db_path);
     const auto lease = ledger.Lease(lease_id);
     if (lease.at("node_name") != host.node_name ||

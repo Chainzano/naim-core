@@ -70,6 +70,10 @@ class HostdBackend {
       const std::string&, const nlohmann::json&) {
     throw std::runtime_error("Browser uploads require an outgoing controller session.");
   }
+  virtual nlohmann::json ExchangeControllerCheck(const std::string &,
+                                                  const nlohmann::json &) {
+    throw std::runtime_error("Controller checks require an outgoing controller session.");
+  }
   virtual nlohmann::json ExchangeTrainingBudget(const std::string &,
                                                 const nlohmann::json &) {
     throw std::runtime_error(

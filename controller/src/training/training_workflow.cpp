@@ -4,6 +4,7 @@
 #include "naim/state/sqlite_statement.h"
 #include "training/training_artifacts.h"
 #include "training/training_budget.h"
+#include "training/training_controller_checks.h"
 #include "training/training_credentials.h"
 #include "training/training_executor_contract.h"
 #include "training/training_model_acceptance.h"
@@ -471,6 +472,17 @@ Json SavedCheckpointSteps(const std::string &output_root, const Json &report) {
   }
   return steps;
 }
+Json ControllerCheckInputReferences(const Json &value, std::size_t depth = 0) {
+  if (depth >= 32) throw std::invalid_argument("The check input tree is too deep.");
+  if (value.is_object() && value.contains("artifact_contract_version"))
+    return {{"artifact_contract_version", 2}, {"sha256", value.at("sha256")},
+            {"kind", value.at("kind")}, {"format", value.at("format")}};
+  auto selected = value;
+  if (selected.is_array() || selected.is_object())
+    for (auto &child : selected) child = ControllerCheckInputReferences(child, depth + 1);
+  return selected;
+}
+
 Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
              const Json &input, const std::string &id) {
   const auto type = block.at("type").get<std::string>();
@@ -1561,7 +1573,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       store.UpsertControllerSetting("training.executors.v1", executors.dump());
       return BuildJson(200, {{"executor", manifest}});
     }
-    const auto executors = TrainingExecutors(store);
+    const auto executors = TrainingGraphExecutors(store);
     if (suffix == "plans" && request.method == "GET")
       return BuildJson(200, {{"plans", TrainingPlans(executors)}});
     if (suffix.starts_with("plans/") && request.method == "POST") {
@@ -1725,6 +1737,27 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           }
           try {
             const auto settings = Settings(block, executors);
+            const auto remote_binding = TrainingExecutorOperation(executors, block.at("type"));
+            if (remote_binding.at("executor").contains("controller_check")) {
+              const auto target = remote_binding.at("executor").at("controller_check");
+              const auto &operation = remote_binding.at("operation");
+              const auto count = settings.at("gpu_ids").size();
+              Json spec = {{"controller_fingerprint", target.at("fingerprint")},
+                  {"executor", target.at("executor")}, {"operation", operation.at("id")},
+                  {"platform", target.at("platform")}, {"image", remote_binding.at("executor").at("image")},
+                  {"check_action", operation.at("check_action")}, {"node_name", settings.at("node_name")},
+                  {"gpu_ids", settings.at("gpu_ids")},
+                  {"maximum_gpu_ms", static_cast<std::int64_t>(std::ceil(settings.at("max_minutes").get<double>() * 60000 * count))}};
+              ValidateTrainingControllerCheckTarget(store, spec);
+              (void)TrainingExecutorParameters(operation, settings.at("parameters"));
+              if (!count || count > target.at("max_gpus").get<std::size_t>() ||
+                  spec.at("maximum_gpu_ms") > target.at("max_gpu_ms") ||
+                  std::none_of(target.at("nodes").begin(), target.at("nodes").end(),
+                      [&](const Json &node) { return node.at("node_name") == settings.at("node_name") && node.at("session_state") == "connected"; }))
+                throw std::invalid_argument("Refresh the controller link and select a connected approved target within its GPU limit.");
+              planned_gpu_hours += settings.at("max_minutes").get<double>() * count / 60;
+              continue;
+            }
             const auto host = store.LoadRegisteredHost(settings.at("node_name"));
             if (!host || host->registration_state != "registered" || host->session_state != "connected")
               throw std::invalid_argument("Select a connected registered execution node.");
@@ -2183,6 +2216,14 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         } else
           throw std::invalid_argument("Choose a supported recovery action.");
       } else if (requested == "new_attempt") {
+        if (it->contains("controller_check_spec")) {
+          const auto original = TrainingControllerChecks(db_path, "").Inspect(it->at("controller_check_spec"));
+          const auto state = original.at("state").get<std::string>();
+          if (state != "failed" && state != "stopped")
+            throw Conflict("Stop the original target check before starting a new attempt.");
+          raw["controller_check_history"].push_back({{"spec", it->at("controller_check_spec")}, {"result", original}});
+          it->erase("controller_check_spec"); it->erase("controller_check");
+        }
         if (!recovery_input.is_null())
           throw std::invalid_argument("This action has no saved attempt to continue.");
         (*it)["manual_status"] = "pending";
@@ -2296,6 +2337,15 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
     auto projected = BuildRunPayload(store, record);
     auto &budget = raw["budget"];
     for (auto &stage : raw["stages"]) {
+      if (stage.contains("controller_check_spec") && raw.value("control", std::string{}) != "running" &&
+          stage.value("manual_status", std::string{}) == "pending") {
+        try {
+          const auto status = TrainingControllerChecks(db_path, artifacts_root).Inspect(stage.at("controller_check_spec"));
+          stage["controller_check"] = status;
+          if (status.at("state") == "failed" || status.at("state") == "stopped" || status.at("state") == "completed")
+            stage["manual_status"] = "stopped";
+        } catch (const std::exception &error) { stage["error_message"] = error.what(); }
+      }
       for (const auto &jid : stage["job_ids"]) {
         const auto response = GetJob(db_path, jid);
         if (response.status_code != 200)
@@ -2559,6 +2609,51 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         auto settings =
             Settings(block, TrainingStageExecutors(raw, block.at("id")));
         Json result;
+        if (type.starts_with("runtime.")) {
+          const auto binding = TrainingExecutorOperation(TrainingStageExecutors(raw, block.at("id")), type);
+          if (binding.at("executor").contains("controller_check")) {
+            const auto target = binding.at("executor").at("controller_check");
+            const auto operation = binding.at("operation");
+            const Json spec = {{"run_id", raw.at("id")}, {"stage_id", stage.at("key")},
+                {"attempt", stage.value("attempt", 0)},
+                {"budget_id", raw.at("experiment_budget_id")}, {"run_limit_hours", raw.at("budget").at("limit_hours")},
+                {"controller_fingerprint", target.at("fingerprint")}, {"executor", target.at("executor")},
+                {"operation", operation.at("id")}, {"check_action", operation.at("check_action")},
+                {"image", binding.at("executor").at("image")}, {"platform", target.at("platform")},
+                {"node_name", settings.at("node_name")}, {"gpu_ids", settings.at("gpu_ids")},
+                {"maximum_gpu_ms", static_cast<std::int64_t>(std::ceil(settings.at("max_minutes").get<double>() * 60000 * settings.at("gpu_ids").size()))},
+                {"name", stage.at("label")}, {"parameters", TrainingExecutorParameters(operation, settings.at("parameters"))},
+                {"inputs", ControllerCheckInputReferences(input)}};
+            if (stage.contains("controller_check_spec") && stage.at("controller_check_spec") != spec)
+              throw std::invalid_argument("Start a new check attempt to change its recorded inputs or limits.");
+            stage["controller_check_spec"] = spec;
+            auto saved = store.LoadModelTrainingRun(raw.at("id"));
+            if (!saved || saved->payload_json != expected_payload || !db.SaveRun(*saved, raw)) break;
+            expected_payload = raw.dump();
+            db.Renew();
+            const auto status = TrainingControllerChecks(db_path, artifacts_root).Dispatch(spec);
+            stage["controller_check"] = status;
+            stage.erase("recovery_pending"); stage.erase("resource_wait"); stage.erase("budget_wait");
+            const auto state = status.at("state").get<std::string>();
+            if (state == "completed") {
+              const auto report = status.at("report");
+              const auto outputs = report.at("outputs");
+              for (const auto &port : operation.at("outputs"))
+                if (!outputs.contains(port.at("key").get<std::string>()) ||
+                    outputs.at(port.at("key").get<std::string>()).value("kind", std::string{}) != "report")
+                  throw std::invalid_argument("The target check returned no matching typed report.");
+              stage["result"] = report;
+              for (auto &output : stage["result"]["outputs"])
+                output["controller_fingerprint"] = target.at("fingerprint");
+              stage["manual_status"] = "completed";
+              stage["error_message"] = "";
+            } else if (state == "failed" || state == "stopped") {
+              stage["manual_status"] = state;
+              stage["error_message"] = status.value("error_message", std::string{});
+            }
+            continue;
+          }
+        }
         if (type == "model") {
           const auto path = settings.value("model_path", std::string{});
           if (!std::filesystem::path(path).is_absolute())
@@ -3116,6 +3211,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         }
         stage["result"] = result;
         stage["manual_status"] = "completed";
+      } catch (const TrainingControllerUnavailable &e) {
+        stage["resource_wait"] = {{"message", e.what()}, {"type", "controller_connection"}};
       } catch (const TrainingBudgetConflict &e) {
         stage.erase("recovery_pending");
         stage["budget_wait"] = e.what();

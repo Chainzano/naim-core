@@ -561,6 +561,8 @@ void InitializeSchema(
       "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
       "last_validated_at TEXT NOT NULL DEFAULT ''"
       ");");
+  EnsureColumn(db, "file_transfer_tickets", "requester_controller_fingerprint",
+               "requester_controller_fingerprint TEXT NOT NULL DEFAULT ''");
   Exec(
       db,
       "CREATE TABLE IF NOT EXISTS file_upload_tickets("

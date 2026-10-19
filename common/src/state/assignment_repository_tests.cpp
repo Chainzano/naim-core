@@ -88,6 +88,40 @@ int TraceSqlStatement(
   return 0;
 }
 
+void HeldTrainingAssignmentsDoNotExecuteOrBlockOtherWork() {
+  const auto db_path = TempDbPath("naim-held-training-check");
+  naim::ControllerStore store(db_path.string());
+  store.Initialize();
+  auto held = MakeAssignment("target-node", "training:controller-check", "model-training-run");
+  held.status = naim::HostAssignmentStatus::Held;
+  held.id = store.EnsureHostAssignment(held);
+  Expect(held.id > 0 && naim::ParseHostAssignmentStatus("held") == held.status,
+         "a held check must have a real target-controller assignment identity");
+  ExecSql(db_path, "UPDATE host_assignments SET updated_at=datetime('now','-1 day')");
+  for (int pass = 0; pass < 3; ++pass)
+    Expect(!store.ClaimNextHostAssignment("target-node"),
+           "an unbound held check became executable or expired into the queue");
+  Expect(store.LoadHostAssignment(held.id)->attempt_count == 0,
+         "waiting for an external budget consumed an execution attempt");
+  auto ordinary = MakeAssignment("target-node", "normal-work");
+  ordinary.id = store.EnsureHostAssignment(ordinary);
+  const auto first = store.ClaimNextHostAssignment("target-node");
+  Expect(first && first->id == ordinary.id,
+         "a held check blocked ordinary target-node control work");
+  store.UpdateHostAssignmentStatus(held.id, naim::HostAssignmentStatus::Pending);
+  const auto released = store.ClaimNextHostAssignment("target-node");
+  Expect(released && released->id == held.id && released->attempt_count == 1,
+         "a released check lost its original assignment identity or attempt");
+  auto cancelled = held;
+  cancelled.id = 0;
+  cancelled.plane_name = "training:cancel-held";
+  cancelled.id = store.EnsureHostAssignment(cancelled);
+  store.SupersedeHostAssignmentsForPlane(cancelled.plane_name, "source cancelled");
+  Expect(store.LoadHostAssignment(cancelled.id)->status == naim::HostAssignmentStatus::Superseded,
+         "a prepared check could not be cancelled before dispatch");
+  std::filesystem::remove(db_path);
+}
+
 void PlaneAssignmentHistoryUsesAnOrderedLookup() {
   const auto db_path = TempDbPath("naim-assignment-plane-lookup-test");
   naim::ControllerStore store(db_path.string());
@@ -593,6 +627,7 @@ void InteractionProxySecretIsPrivateStableAndRotatable() {
 }  // namespace
 
 int assignment_repository_tests() {
+  HeldTrainingAssignmentsDoNotExecuteOrBlockOtherWork();
   PlaneAssignmentHistoryUsesAnOrderedLookup();
   LeaseRenewalPreservesProgressAndClaim();
   EmptyAssignmentClaimDoesNotStartWriteTransaction();

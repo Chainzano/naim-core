@@ -227,6 +227,13 @@ nlohmann::json HttpHostdBackend::ExchangeTrainingUpload(
       "/api/v1/hostd/training-uploads/exchange", input, "training-uploads/exchange");
 }
 
+nlohmann::json HttpHostdBackend::ExchangeControllerCheck(
+    const std::string &node, const nlohmann::json &input) {
+  EnsureSession(node, "copying checked controller inputs");
+  return SendEncryptedControllerJsonRequest(
+      "/api/v1/hostd/controller-checks/exchange", input, "controller-checks/exchange");
+}
+
 nlohmann::json
 HttpHostdBackend::ExchangeTrainingBudget(const std::string &node,
                                          const nlohmann::json &input) {

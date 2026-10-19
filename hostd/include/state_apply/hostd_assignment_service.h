@@ -78,6 +78,10 @@ class IHostdAssignmentSupport {
                                                HostdBackend *) const {}
   virtual void RenewModelTrainingJobLeases(const std::string&, HostdBackend*) const {}
   virtual nlohmann::json ControlModelTrainingJob(const nlohmann::json &payload) const = 0;
+  virtual nlohmann::json PrepareControllerCheckInputs(
+      const nlohmann::json &, const std::string &, HostdBackend *, int) const {
+    throw std::runtime_error("This worker cannot copy controller check inputs.");
+  }
   virtual nlohmann::json ReleaseModelTrainingWorkspace(
       const nlohmann::json &payload, const std::string &node_name,
       HostdBackend *backend, int assignment_id) const = 0;

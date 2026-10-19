@@ -31,6 +31,8 @@ public:
                                int assignment_id);
 
 private:
+  friend class TrainingControllerChecks;
+  void RegisterControllerInputs(int assignment_id);
   nlohmann::json CanonicalReplica(const std::string &sha256,
                                   const nlohmann::json &copy);
   nlohmann::json Version(const std::string &sha256);

@@ -14,6 +14,7 @@ namespace naim {
 class SkillsFactoryRepository;
 
 enum class HostAssignmentStatus {
+  Held,
   Pending,
   Claimed,
   Applied,
@@ -226,6 +227,7 @@ struct FileTransferTicketRecord {
   std::uintmax_t max_chunk_bytes = 0;
   std::string created_at;
   std::string last_validated_at;
+  std::string requester_controller_fingerprint;
 };
 
 struct FileUploadTicketRecord {

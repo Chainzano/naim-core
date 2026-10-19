@@ -352,6 +352,7 @@ void HostdAssignmentService::ApplyNextAssignment(
     }
 
     if (assignment->assignment_type == "model-training-run" ||
+        assignment->assignment_type == "controller-check-inputs" ||
         assignment->assignment_type == "model-training-workspace-release") {
       if (assignment->assignment_type == "model-training-workspace-release")
         slot = release_slot;
@@ -549,6 +550,19 @@ void HostdAssignmentService::ApplyClaimedAssignment(
       TrainingPaths(inspection.at("_training_path_context"))
           .ValidateOutput(inspection.at("output_root").get<std::string>());
       support_.RunModelTrainingJob(inspection, node_name, backend.get(), assignment->id);
+      return;
+    }
+    if (assignment->assignment_type == "controller-check-inputs") {
+      auto payload = nlohmann::json::parse(assignment->desired_state_json);
+      payload["_training_path_context"] = {
+          {"storage_root", storage_root}, {"state_root", state_root},
+          {"private_key_path", host_private_key_path.value_or("")}};
+      const auto receipt = support_.PrepareControllerCheckInputs(
+          payload, node_name, backend.get(), assignment->id);
+      if (!backend->UpdateHostAssignmentProgress(assignment->id, {{"controller_inputs", receipt}}) ||
+          !backend->TransitionClaimedHostAssignment(assignment->id,
+              naim::HostAssignmentStatus::Applied, "Controller check inputs copied and verified"))
+        throw std::runtime_error("The checked input copy receipt was refused.");
       return;
     }
     if (assignment->assignment_type == "model-training-workspace-release") {

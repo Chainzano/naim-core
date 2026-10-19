@@ -52,7 +52,7 @@ bool HasClaimableOrExpiredHostAssignment(sqlite3 *db,
                                          bool workspace_release_allowed) {
   Statement statement(
       db, "SELECT 1 FROM host_assignments "
-          "WHERE node_name = ?1 AND status IN ('pending', 'claimed') "
+          "WHERE node_name = ?1 AND status IN ('held', 'pending', 'claimed') "
           "AND (?3=1 OR assignment_type!='model-training-workspace-release') "
           "AND (?2=0 OR assignment_type IN "
           "('runtime-http-proxy','model-training-control')) AND ("
@@ -85,7 +85,7 @@ void AssignmentRepository::ReplaceHostAssignments(
           "SET status = 'superseded', "
           "status_message = ?2, "
           "updated_at = CURRENT_TIMESTAMP "
-          "WHERE plane_name = ?1 AND status IN ('pending', 'claimed');");
+          "WHERE plane_name = ?1 AND status IN ('held', 'pending', 'claimed');");
       supersede_statement.BindText(1, assignments.front().plane_name);
       supersede_statement.BindText(
           2,
@@ -122,7 +122,7 @@ void AssignmentRepository::EnqueueHostAssignments(
           "SET status = 'superseded', "
           "status_message = ?3, "
           "updated_at = CURRENT_TIMESTAMP "
-          "WHERE plane_name = ?1 AND node_name = ?2 AND status IN ('pending', 'claimed');");
+          "WHERE plane_name = ?1 AND node_name = ?2 AND status IN ('held', 'pending', 'claimed');");
       supersede_statement.BindText(1, assignment.plane_name);
       supersede_statement.BindText(2, assignment.node_name);
       supersede_statement.BindText(
@@ -167,7 +167,7 @@ int AssignmentRepository::SupersedeHostAssignmentsForPlane(
       db_,
       "UPDATE host_assignments "
       "SET status = 'superseded', status_message = ?2, updated_at = CURRENT_TIMESTAMP "
-      "WHERE plane_name = ?1 AND status IN ('pending', 'claimed');");
+      "WHERE plane_name = ?1 AND status IN ('held', 'pending', 'claimed');");
   statement.BindText(1, plane_name);
   statement.BindText(2, status_message);
   statement.StepDone();

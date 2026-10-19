@@ -128,7 +128,8 @@ CREATE TABLE IF NOT EXISTS file_transfer_tickets (
     expires_at TEXT NOT NULL,
     max_chunk_bytes INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    last_validated_at TEXT NOT NULL DEFAULT ''
+    last_validated_at TEXT NOT NULL DEFAULT '',
+    requester_controller_fingerprint TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS file_upload_tickets (
@@ -1094,18 +1095,27 @@ std::vector<HostPeerLinkRecord> ControllerStore::LoadHostPeerLinks(
 
 void ControllerStore::InsertFileTransferTicket(
     const FileTransferTicketRecord &ticket) {
+  const auto &fingerprint = ticket.requester_controller_fingerprint;
+  if (ticket.requester_node_name.empty() == fingerprint.empty() ||
+      (!fingerprint.empty() && (fingerprint.size() != 64 ||
+       !std::all_of(fingerprint.begin(), fingerprint.end(), [](unsigned char c) {
+         return (c >= 'a' && c <= 'f') || (c >= '0' && c <= '9');
+       }))))
+    throw std::invalid_argument("A file ticket needs exactly one real worker or controller requester.");
+
   SqliteStatement statement(AsSqlite(db_),
                             "INSERT INTO file_transfer_tickets("
                             "ticket_id, source_node_name, requester_node_name, "
                             "source_paths_json, expires_at,"
-                            "max_chunk_bytes"
-                            ") VALUES (?1, ?2, ?3, ?4, ?5, ?6);");
+                            "max_chunk_bytes, requester_controller_fingerprint"
+                            ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7);");
   statement.BindText(1, ticket.ticket_id);
   statement.BindText(2, ticket.source_node_name);
   statement.BindText(3, ticket.requester_node_name);
   statement.BindText(4, ticket.source_paths_json);
   statement.BindText(5, ticket.expires_at);
   statement.BindInt(6, static_cast<int>(ticket.max_chunk_bytes));
+  statement.BindText(7, ticket.requester_controller_fingerprint);
   statement.StepDone();
 }
 
@@ -1115,7 +1125,7 @@ ControllerStore::LoadFileTransferTicket(const std::string &ticket_id) const {
       AsSqlite(db_),
       "SELECT ticket_id, source_node_name, requester_node_name, "
       "source_paths_json,"
-      " expires_at, max_chunk_bytes, created_at, last_validated_at"
+      " expires_at, max_chunk_bytes, created_at, last_validated_at, requester_controller_fingerprint"
       " FROM file_transfer_tickets WHERE ticket_id = ?1;");
   statement.BindText(1, ticket_id);
   if (!statement.StepRow()) {
@@ -1131,6 +1141,7 @@ ControllerStore::LoadFileTransferTicket(const std::string &ticket_id) const {
       static_cast<std::uintmax_t>(sqlite3_column_int64(statement.raw(), 5));
   ticket.created_at = ToColumnText(statement.raw(), 6);
   ticket.last_validated_at = ToColumnText(statement.raw(), 7);
+  ticket.requester_controller_fingerprint = ToColumnText(statement.raw(), 8);
   return ticket;
 }
 
