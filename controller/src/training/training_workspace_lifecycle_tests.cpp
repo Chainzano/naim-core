@@ -350,24 +350,25 @@ int training_workspace_lifecycle_tests() {
     maintenance.payload_json = retry_run.dump();
     store.UpsertModelTrainingRun(maintenance);
     service.PumpWorkflows(store.db_path(), directory.string());
-    const auto release = store.ClaimNextHostAssignment("compute");
-    check(release &&
-              release->assignment_type == "model-training-workspace-release",
+    const auto claimed_release = store.ClaimNextHostAssignment("compute");
+    check(claimed_release && claimed_release->assignment_type ==
+                                 "model-training-workspace-release",
           "the maintenance graph did not dispatch its release plan");
     check(sqlite3_open(store.db_path().c_str(), &raw) == SQLITE_OK,
           "release retry fixture unavailable");
     const auto expire_claim =
         "UPDATE host_assignments SET updated_at=datetime('now','-120 seconds') "
         "WHERE id=" +
-        std::to_string(release->id);
+        std::to_string(claimed_release->id);
     const int claim_expired =
         sqlite3_exec(raw, expire_claim.c_str(), nullptr, nullptr, nullptr);
     sqlite3_close(raw);
     check(claim_expired == SQLITE_OK, "release claim could not expire");
     const auto retry = store.ClaimNextHostAssignment("compute");
-    check(retry && retry->id == release->id &&
-              retry->attempt_count == release->attempt_count + 1 &&
-              retry->desired_state_json == release->desired_state_json &&
+    check(retry && retry->id == claimed_release->id &&
+              retry->attempt_count == claimed_release->attempt_count + 1 &&
+              retry->desired_state_json ==
+                  claimed_release->desired_state_json &&
               retry->status == naim::HostAssignmentStatus::Claimed,
           "a transient outage failed release or changed its checked plan");
   } catch (...) {
