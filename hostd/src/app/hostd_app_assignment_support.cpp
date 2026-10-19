@@ -24,6 +24,7 @@
 #include "naim/runtime/hugging_face_download.h"
 #include "naim/security/crypto_utils.h"
 #include "state_apply/hostd_training_paths.h"
+#include "state_apply/hostd_training_storage.h"
 
 namespace naim::hostd {
 
@@ -479,13 +480,26 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
           std::string("training input does not exist on node: ") + key);
     }
   }
-  const auto available = std::filesystem::space(output_path).available;
-  if (available < config.value("min_free_disk_bytes",
-                               std::uintmax_t{5ULL * 1024 * 1024 * 1024})) {
-    throw std::runtime_error(
-        "training output disk has insufficient free space");
-  }
-  const std::filesystem::path job_file = output_path /
+  WaitForTrainingStorageSpace(
+      config.value("min_free_disk_bytes",
+                   std::uintmax_t{5ULL * 1024 * 1024 * 1024}),
+      [&] { return std::filesystem::space(output_path).available; },
+      preparation_may_continue,
+      [&](std::uintmax_t available, std::uintmax_t required) {
+        auto progress = BuildAssignmentProgressPayload(
+            "waiting_for_storage", "Waiting for storage",
+            "Waiting for storage: " +
+                std::to_string(available / (1024 * 1024)) + " MiB available; " +
+                std::to_string(required / (1024 * 1024)) +
+                " MiB required. This action will continue automatically.",
+            5, "training:" + job.at("job_id").get<std::string>(), node_name);
+        progress["available_bytes"] = available;
+        progress["required_bytes"] = required;
+        progress["job_id"] = job.at("job_id");
+        PublishAssignmentProgress(backend, assignment_id, progress);
+      });
+  const std::filesystem::path job_file =
+      output_path /
       ("training-job-" + std::to_string(*assignment_id) + ".json");
   std::optional<std::uint64_t> available_host_mib;
 #ifdef __linux__

@@ -1100,6 +1100,10 @@ json TrainingService::BuildRunPayload(
     if (stage.value("recovery_pending", false) &&
         run.value("control", "running") == "running")
       status = "queued";
+    if (stage.value("manual_status", "pending") == "pending" &&
+        stage.contains("resource_wait") &&
+        run.value("control", "running") == "running")
+      status = "queued";
     if (stage.contains("release_progress") &&
         (status == "pending" || status == "queued")) {
       const auto progress = stage.at("release_progress");
@@ -1114,7 +1118,9 @@ json TrainingService::BuildRunPayload(
       ++complete;
     if (ActiveTrainingStatus(status)) {
       active = true;
-      phase = stage.at("label").get<std::string>();
+      phase = stage.contains("resource_wait")
+                  ? stage.at("resource_wait").at("message").get<std::string>()
+                  : stage.at("label").get<std::string>();
     }
     failed = failed || status == "failed";
     interrupted = interrupted || status == "stopped";

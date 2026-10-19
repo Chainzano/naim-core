@@ -48,6 +48,45 @@ bool ValidId(const std::string &id) {
 bool Active(const std::string &s) {
   return s == "queued" || s == "running" || s == "stopping";
 }
+Json StorageCapacityWait(ControllerStore &store, const Json &job) {
+  const auto required =
+      job.at("training_config").value("min_free_disk_bytes", std::uint64_t{0});
+  if (!required)
+    return Json::object();
+  const auto node = job.at("node_name").get<std::string>();
+  const auto host = store.LoadRegisteredHost(node);
+  const auto observation = store.LoadHostObservation(node);
+  // The worker still checks its actual output filesystem.
+  if (!host || !observation)
+    return Json::object();
+  const auto capabilities = Json::parse(host->capabilities_json);
+  const auto root = capabilities.value("storage_root", std::string{});
+  const auto disks =
+      Json::parse(observation->disk_telemetry_json, nullptr, false);
+  if (root.empty() || !disks.is_object() || !disks.contains("items") ||
+      !disks.at("items").is_array())
+    return Json::object();
+  for (const auto &disk : disks.at("items")) {
+    if (!disk.is_object() ||
+        disk.value("disk_name", std::string{}) != "storage-root" ||
+        disk.value("mount_point", std::string{}) != root ||
+        !disk.contains("free_bytes") ||
+        !disk.at("free_bytes").is_number_unsigned())
+      continue;
+    const auto available = disk.at("free_bytes").get<std::uint64_t>();
+    if (available >= required)
+      return Json::object();
+    return {{"node_name", node},
+            {"available_bytes", available},
+            {"required_bytes", required},
+            {"message",
+             "Waiting for storage on " + node + ": " +
+                 std::to_string(available / (1024 * 1024)) +
+                 " MiB available; " + std::to_string(required / (1024 * 1024)) +
+                 " MiB required. This action will continue automatically."}};
+  }
+  return Json::object();
+}
 bool FinishedReleaseSource(const Json &run) {
   const auto status = run.value("status", std::string{});
   return !run.value("has_active_stages", false) &&
@@ -2936,6 +2975,14 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           if (busy)
             continue;
           auto job = MakeJob(store, raw, block, input, jid);
+          const auto capacity_wait = StorageCapacityWait(store, job);
+          if (!capacity_wait.empty()) {
+            stage["resource_wait"] = capacity_wait;
+            db.Event(raw, "storage:" + jid, "resource_wait", "info",
+                     capacity_wait.at("message"));
+            continue;
+          }
+          stage.erase("resource_wait");
           auto &config = job["training_config"];
           if (type == "calibrate" && !stage["job_ids"].empty()) {
             const auto prior =
