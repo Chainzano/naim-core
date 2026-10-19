@@ -300,7 +300,8 @@ def run(job, progress):
                 process.wait()
             output.poll(final=True)
     if progress.stop_reason and not result_file.is_file():
-        progress.report("stopped", executor_id=manifest["id"], operation=operation["id"])
+        progress.report("failed", executor_id=manifest["id"], operation=operation["id"],
+                        error_message="The executor stopped before result export. Recover a verified native checkpoint or start a new attempt.")
         return
     if process.returncode and not progress.stop_reason:
         raise RuntimeError(f"executor {manifest['id']}/{operation['id']} exited with code {process.returncode}; inspect executor-console.log")

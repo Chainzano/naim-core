@@ -15,6 +15,22 @@ import training_checkpoint_tests as fixtures
 
 
 class CheckpointCatalogTests(unittest.TestCase):
+    def test_shared_weights_allow_link_changes_but_reject_changed_bytes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            value, job, native = self.fixture(Path(temp).resolve())
+            weights = native / "model.safetensors"
+            alias = native.parent / "immutable.safetensors"
+            os.link(weights, alias)
+            TrainerCheckpoint(value, "fixture-trainer").mark(native)
+            extra = native.parent / "another.safetensors"; os.link(weights, extra)
+            self.assertEqual(checked_catalog(value)["step"], 3)
+            alias.unlink(); extra.unlink()
+            self.assertEqual(checked_catalog(value)["step"], 3)
+            saved = weights.stat()
+            weights.write_bytes(b"X" * saved.st_size)
+            os.utime(weights, ns=(saved.st_atime_ns, saved.st_mtime_ns))
+            with self.assertRaisesRegex(ValueError, "changed after"): checked_catalog(value)
+
     def fixture(self, root):
         value = fixtures.TrainingCheckpointTests().value(root)
         value.update(schema_version=1, job_id="failed-job", assignment_id=77)

@@ -5,9 +5,10 @@ from pathlib import Path
 from types import SimpleNamespace
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from executor_sdk import artifact
-from training_checkpoint import FORMAT, TrainerCheckpoint, capture_trainer, resume_trainer, trainer_state
+from training_checkpoint import FORMAT, TrainerCheckpoint, capture_trainer, resume_trainer, trainer_state, save_before_rotation
 
 
 def native_files(root, step=3):
@@ -18,6 +19,32 @@ def native_files(root, step=3):
 
 
 class TrainingCheckpointTests(unittest.TestCase):
+    def test_rotation_waits_for_durable_state_and_retains_previous_on_failure(self):
+        calls = []
+        trainer = SimpleNamespace(args=SimpleNamespace(save_total_limit=2, should_save=True, output_dir="native"),
+                                  state=SimpleNamespace(best_model_checkpoint="native/checkpoint-1"))
+        def native_save():
+            self.assertIsNone(trainer.args.save_total_limit)
+            calls.append("native")
+        def complete():
+            self.assertEqual(trainer.args.save_total_limit, 2)
+            calls.append("durable")
+        # Exercise the save/rotation boundary without importing any model runtime.
+        utilities = SimpleNamespace(rotate_checkpoints=lambda **kw: calls.append(("rotate", kw)))
+        with patch.dict("sys.modules", {"transformers.trainer_utils": utilities}):
+            save_before_rotation(trainer, native_save, complete)
+            self.assertEqual(calls[:2], ["native", "durable"])
+            self.assertEqual(calls[2], ("rotate", {"output_dir": "native", "save_total_limit": 2,
+                             "best_model_checkpoint": "native/checkpoint-1", "use_mtime": True}))
+            calls.clear()
+            def interrupted(): raise InterruptedError("checkpoint sync interrupted")
+            with self.assertRaises(InterruptedError): save_before_rotation(trainer, native_save, interrupted)
+            self.assertEqual(calls, ["native"])
+            self.assertEqual(trainer.args.save_total_limit, 2)
+            def failed_save(): raise OSError("native save failed")
+            with self.assertRaises(OSError): save_before_rotation(trainer, failed_save, complete)
+            self.assertEqual(trainer.args.save_total_limit, 2)
+
     def value(self, root):
         base = root / "base"; base.mkdir()
         (base / "config.json").write_text('{}')

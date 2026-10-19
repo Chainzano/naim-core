@@ -11,6 +11,21 @@ FORMAT = "transformers-trainer-state-v2"
 MARKER = "naim-training-state.json"
 
 
+def save_before_rotation(trainer, native_save, complete):
+    """Keep the previous recovery state until the new save is durable."""
+    from transformers.trainer_utils import rotate_checkpoints
+    limit = trainer.args.save_total_limit
+    try:
+        trainer.args.save_total_limit = None
+        native_save()
+    finally:
+        trainer.args.save_total_limit = limit
+    if trainer.args.should_save:
+        complete()
+        rotate_checkpoints(output_dir=trainer.args.output_dir, save_total_limit=limit,
+                           best_model_checkpoint=trainer.state.best_model_checkpoint, use_mtime=True)
+
+
 def input_references(value):
     references, bindings = [], {}
     def add(key, item):

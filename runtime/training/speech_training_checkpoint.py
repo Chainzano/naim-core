@@ -7,6 +7,7 @@ import shutil
 
 from artifact_transfer import safe_relative
 from progress import atomic_json
+from reader_candidates import copy_candidate
 from training_checkpoint import TrainerCheckpoint
 
 FORMAT = "gemma-audio-trainer-state-v2"
@@ -39,7 +40,7 @@ class SpeechTrainingCheckpoint(TrainerCheckpoint):
         if selection.is_file(): shutil.copyfile(selection, pending / selection.name)
         candidates = self.native / "reader-candidates"
         if candidates.is_dir():
-            shutil.copytree(candidates, pending / "reader-candidates")
+            shutil.copytree(candidates, pending / "reader-candidates", copy_function=copy_candidate)
             for record in (pending / "reader-candidates").glob("step-*/candidate.json"):
                 row = json.loads(record.read_text())
                 row["path"] = "reader-candidates/" + record.parent.name + "/model.safetensors"
@@ -89,7 +90,7 @@ class SpeechTrainingCheckpoint(TrainerCheckpoint):
         if selection.is_file(): shutil.copyfile(selection, self.native / selection.name)
         candidates = extra / "reader-candidates"
         if candidates.is_dir():
-            shutil.copytree(candidates, self.native / "reader-candidates")
+            shutil.copytree(candidates, self.native / "reader-candidates", copy_function=copy_candidate)
             for record in (self.native / "reader-candidates").glob("step-*/candidate.json"):
                 row = json.loads(record.read_text())
                 selected = self.native / safe_relative(row["path"])

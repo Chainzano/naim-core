@@ -25,6 +25,35 @@ def manifest(command):
 
 
 class ExecutorRuntimeTests(unittest.TestCase):
+    def test_stop_before_export_is_failed_without_publishable_outputs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            child = root / "interrupted.py"
+            child.write_text('''import signal, time
+from pathlib import Path
+from executor_sdk import request
+value = request()
+signal.signal(signal.SIGTERM, lambda *args: exit(0))
+Path(value["output_root"], "ready").touch()
+while True: time.sleep(.01)
+''')
+            job = {"job_id": "interrupted", "assignment_id": 1, "output_root": str(root / "attempt"),
+                   "training_config": {"executor_manifest": manifest([sys.executable, str(child)]),
+                       "executor_operation": "prepare", "executor_parameters": {}, "gpu_ids": []}}
+            class StopWhenReady(Progress):
+                def should_stop(self):
+                    if (self.root / "ready").exists():
+                        self.stop_reason = "time_limit"
+                        return True
+                    return False
+            progress = StopWhenReady(job)
+            run(job, progress)
+            report = json.loads((progress.root / "training-report.json").read_text())
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual(report["stop_reason"], "time_limit")
+            self.assertIn("Recover a verified native checkpoint", report["error_message"])
+            self.assertNotIn("outputs", report)
+
     def test_framework_stop_keeps_the_bound_gpu_deadline_reason(self):
         from executors.framework_support import FrameworkProgress
         with tempfile.TemporaryDirectory() as temp:
