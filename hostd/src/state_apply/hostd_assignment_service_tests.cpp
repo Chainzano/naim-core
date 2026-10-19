@@ -262,10 +262,16 @@ int hostd_assignment_service_tests() {
   support.database = database;
   HostdObservationService observations(factory, support);
   HostdAssignmentService service(factory, support, observations);
-  service.ApplyNextAssignment(database, std::nullopt, std::nullopt,
-                              std::nullopt, std::nullopt, std::nullopt,
-                              std::nullopt, "fixture", root.string(),
-                              std::nullopt, root.string(), ComposeMode::Skip);
+  bool failure_returned = false;
+  try {
+    service.ApplyNextAssignment(database, std::nullopt, std::nullopt,
+                                std::nullopt, std::nullopt, std::nullopt,
+                                std::nullopt, "fixture", root.string(),
+                                std::nullopt, root.string(), ComposeMode::Skip);
+  } catch (const std::runtime_error &) {
+    failure_returned = true;
+  }
+  Check(failure_returned, "The worker hid an asynchronous assignment failure.");
   Check(support.second_started && support.control_before_release,
         "A failed async assignment blocked control until another long task "
         "ended.");

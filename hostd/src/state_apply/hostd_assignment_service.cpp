@@ -262,6 +262,16 @@ void HostdAssignmentService::ApplyNextAssignment(
   // Futures join before the lease thread is destroyed during stack unwinding.
   // Active publication must retain its claim even if a control request fails.
   std::array<std::future<void>, TrainingLaunchLimit()> training_tasks;
+  bool training_failed = false;
+  const auto collect_training = [&](std::future<void> &task) {
+    try {
+      task.get();
+    } catch (const std::exception &error) {
+      training_failed = true;
+      std::cerr << "hostd warning: asynchronous Training assignment failed: "
+                << error.what() << "\n";
+    }
+  };
   RunBestEffort("training GPU receipt delivery", [&] {
     RetryTrainingGpuReceipts(state_root, node_name, [&](const auto &receipt) {
       return backend->ExchangeTrainingBudget(node_name, receipt);
@@ -294,7 +304,7 @@ void HostdAssignmentService::ApplyNextAssignment(
                               std::future_status::ready)
         // Each assignment records its own failure. Do not unwind this loop
         // and join other long tasks before serving stop or reconcile requests.
-        RunBestEffort("asynchronous Training assignment", [&] { task.get(); });
+        collect_training(task);
       if (!task.valid() && slot == TrainingLaunchLimit())
         slot = index;
     }
@@ -367,8 +377,11 @@ void HostdAssignmentService::ApplyNextAssignment(
   }
   for (auto &task : training_tasks)
     if (task.valid())
-      RunBestEffort("asynchronous Training assignment", [&] { task.get(); });
+      collect_training(task);
   reconciliation.get();
+  if (training_failed)
+    throw std::runtime_error(
+        "A Training assignment failed. Its recorded result is retained.");
   if (drain_count > 1) {
     std::cout << "runtime_proxy_drain_count=" << drain_count << "\n";
   }
