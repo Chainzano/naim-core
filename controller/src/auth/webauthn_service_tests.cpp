@@ -371,7 +371,7 @@ void TestNativeRegistrationAndAuthentication() {
                      .dump();
   const auto rejected_login = http.HandleRequest(database, request);
   Expect(rejected_login && rejected_login->status_code == 403 &&
-             json::parse(rejected_login->body).at("status") == "forbidden",
+             json::parse(rejected_login->body).at("error").at("code") == "forbidden",
          "a signed stale passkey must return an authentication refusal, not "
          "HTTP 500");
   Expect(!rejected_login->headers.contains("Set-Cookie") &&
