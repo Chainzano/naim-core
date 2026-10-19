@@ -155,6 +155,24 @@ void CheckNativePackageResources(const std::filesystem::path &root,
   Check(next_config.at("executor_inputs").empty() &&
             next_config.value("executor_archives", json::array()).empty(),
         "an ordering connection transferred the source artifact as input data");
+  auto legacy_output = prepared_output;
+  legacy_output.erase("artifact_contract_version");
+  legacy_output.erase("manifest_path");
+  legacy_output.erase("manifest_relative_path");
+  legacy_output.erase("manifest_sha256");
+  naim::ModelTrainingRunRecord legacy_run;
+  legacy_run.id = "legacy-package";
+  legacy_run.payload_json =
+      json{{"id", legacy_run.id},
+           {"output_name", "Earlier archive import"},
+           {"workflow_finished", true},
+           {"stages",
+            json::array(
+                {{{"key", "restore"},
+                  {"manual_status", "completed"},
+                  {"result", {{"outputs", {{"output", legacy_output}}}}}}})}}
+          .dump();
+  store.UpsertModelTrainingRun(legacy_run);
   const auto artifact_resources =
       json::parse(call(Request("GET", "resources")).body).at("artifacts");
   Check(artifact_resources.size() == 1 &&
@@ -164,6 +182,36 @@ void CheckNativePackageResources(const std::filesystem::path &root,
                     .at("sha256") == prepared_output.at("sha256"),
         "a registered workflow version could not resolve from its saved "
         "artifact ID");
+
+  auto stale_graph = cpu_graph;
+  stale_graph["nodes"].push_back(
+      {{"id", "old-model"},
+       {"type", "artifact"},
+       {"settings", {{"artifact_id", "legacy-package:restore:output"}}}});
+  const auto stale_draft =
+      json::parse(call(Request("POST", "drafts",
+                               {{"output_name", "Stale saved resource"},
+                                {"storage_node", "store01"},
+                                {"gpu_budget_hours", 0},
+                                {"graph", stale_graph}}))
+                      .body)
+          .at("draft");
+  const auto job_count = store.LoadModelTrainingJobs().size();
+  for (const auto *action : {"validate", "start"}) {
+    const auto rejected = call(Request(
+        "POST",
+        "drafts/" + stale_draft.at("id").get<std::string>() + "/" + action,
+        {{"revision", stale_draft.at("revision")}}));
+    Check(rejected.status_code == 422 &&
+              rejected.body.find("Import a saved training package") !=
+                  std::string::npos &&
+              rejected.body.find("old-model") != std::string::npos,
+          "an old archive passed graph preflight as a registered artifact");
+  }
+  Check(store.LoadModelTrainingJobs().size() == job_count &&
+            store.LoadModelTrainingRun(legacy_run.id)->payload_json ==
+                legacy_run.payload_json,
+        "saved resource preflight started work or changed earlier history");
 
   // Model work requires a checked local copy before its GPU lease can start.
   const auto local_assignment = store.LoadHostAssignments("buildhost", std::nullopt,
