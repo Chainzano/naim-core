@@ -1,0 +1,291 @@
+#include "backend/local_db_hostd_backend.h"
+#include "state_apply/hostd_assignment_service.h"
+#include <chrono>
+#include <condition_variable>
+#include <filesystem>
+#include <mutex>
+#include <stdexcept>
+
+namespace {
+using namespace naim::hostd;
+using Json = nlohmann::json;
+void Check(bool value, const char *message) {
+  if (!value)
+    throw std::runtime_error(message);
+}
+class LocalFactory final : public IHostdBackendFactory {
+public:
+  explicit LocalFactory(std::string path) : path_(std::move(path)) {}
+  std::unique_ptr<HostdBackend> CreateBackend(
+      const std::optional<std::string> &, const std::optional<std::string> &,
+      const std::optional<std::string> &, const std::optional<std::string> &,
+      const std::optional<std::string> &, const std::optional<std::string> &,
+      const std::string &, const std::string &) const override {
+    return std::make_unique<LocalDbHostdBackend>(path_);
+  }
+
+private:
+  std::string path_;
+};
+class Support final : public IHostdAssignmentSupport,
+                      public IHostdObservationSupport {
+public:
+  mutable std::mutex mutex;
+  mutable std::condition_variable changed;
+  std::string database;
+  mutable int control_id = 0;
+  mutable bool failure_recorded = false;
+  mutable bool second_started = false;
+  mutable bool control_seen = false;
+  mutable bool control_before_release = false;
+  naim::DesiredState
+  RebaseStateForRuntimeRoot(naim::DesiredState, const std::string &,
+                            const std::optional<std::string> &) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: RebaseStateForRuntimeRoot");
+  }
+  nlohmann::json
+  BuildAssignmentProgressPayload(const std::string &, const std::string &,
+                                 const std::string &, int, const std::string &,
+                                 const std::string &) const override {
+    return Json::object();
+  }
+  void PublishAssignmentProgress(HostdBackend *, const std::optional<int> &,
+                                 const nlohmann::json &) const override {}
+  std::vector<std::string> ParseTaggedCsv(const std::string &,
+                                          const std::string &) const override {
+    throw std::runtime_error("Unexpected support operation: ParseTaggedCsv");
+  }
+  naim::HostObservation BuildObservedStateSnapshot(
+      const std::string &node_name, const std::string &, const std::string &,
+      naim::HostObservationStatus status, const std::string &,
+      const std::optional<int> &) const override {
+    naim::HostObservation observation;
+    observation.node_name = node_name;
+    observation.status = status;
+    return observation;
+  }
+  std::map<std::string, int>
+  CaptureServiceHostPids(const std::vector<std::string> &) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: CaptureServiceHostPids");
+  }
+  bool
+  VerifyEvictionAssignment(const naim::DesiredState &, const std::string &,
+                           const std::string &, const std::string &,
+                           const std::map<std::string, int> &) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: VerifyEvictionAssignment");
+  }
+  void ApplyDesiredNodeState(const naim::DesiredState &, const std::string &,
+                             const std::string &,
+                             const std::optional<std::string> &,
+                             const std::string &, ComposeMode,
+                             const std::string &, const std::optional<int> &,
+                             const std::optional<int> &,
+                             HostdBackend *) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: ApplyDesiredNodeState");
+  }
+  void AdoptDesiredNodeState(const naim::DesiredState &, const std::string &,
+                             const std::optional<std::string> &,
+                             const std::string &,
+                             const std::optional<int> &) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: AdoptDesiredNodeState");
+  }
+  void
+  DownloadModelLibraryArtifacts(const nlohmann::json &, const std::string &,
+                                HostdBackend *,
+                                const std::optional<int> &) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: DownloadModelLibraryArtifacts");
+  }
+  void ReconcileModelTrainingJobs(const std::string &,
+                                  HostdBackend *) const override {}
+  nlohmann::json
+  ControlModelTrainingJob(const nlohmann::json &) const override {
+    const std::lock_guard lock(mutex);
+    control_seen = true;
+    changed.notify_all();
+    return {{"state", "absent"}};
+  }
+  nlohmann::json ReleaseModelTrainingWorkspace(const nlohmann::json &payload,
+                                               const std::string &,
+                                               HostdBackend *,
+                                               int) const override {
+    std::unique_lock lock(mutex);
+    if (payload.at("case") == "failed") {
+      if (!changed.wait_for(lock, std::chrono::seconds(5),
+                            [&] { return second_started; }))
+        throw std::runtime_error("The concurrent assignment did not start.");
+      throw std::runtime_error("The first release failed.");
+    }
+    second_started = true;
+    changed.notify_all();
+    if (!changed.wait_for(lock, std::chrono::seconds(5),
+                          [&] { return failure_recorded; }))
+      throw std::runtime_error("The first failure was not recorded.");
+    // Let the polling loop consume the ready failed future before new control
+    // arrives. A five-second bound makes the old unwind-and-join fail safely.
+    changed.wait_for(lock, std::chrono::milliseconds(200),
+                     [] { return false; });
+    naim::ControllerStore store(database);
+    store.Initialize();
+    naim::HostAssignment control;
+    control.node_name = "fixture";
+    control.plane_name = "fixture:3";
+    control.assignment_type = "model-training-control";
+    control.desired_generation = 3;
+    control.max_attempts = 1;
+    control.desired_state_json = Json{{"action", "reconcile"}}.dump();
+    control_id = store.EnsureHostAssignment(control);
+    control_before_release = changed.wait_for(lock, std::chrono::seconds(5),
+                                              [&] { return control_seen; });
+    return {{"state", "released"}};
+  }
+  void RunModelTrainingJob(const nlohmann::json &, const std::string &,
+                           HostdBackend *,
+                           const std::optional<int> &) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: RunModelTrainingJob");
+  }
+  void ReadModelArtifactChunk(const nlohmann::json &, const std::string &,
+                              HostdBackend *,
+                              const std::optional<int> &) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: ReadModelArtifactChunk");
+  }
+  void BuildModelArtifactManifest(const nlohmann::json &, const std::string &,
+                                  HostdBackend *,
+                                  const std::optional<int> &) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: BuildModelArtifactManifest");
+  }
+  void ApplyKnowledgeVaultService(const nlohmann::json &, const std::string &,
+                                  const std::string &, HostdBackend *,
+                                  const std::optional<int> &) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: ApplyKnowledgeVaultService");
+  }
+  void InspectKnowledgeVaultService(const nlohmann::json &, const std::string &,
+                                    const std::string &, HostdBackend *,
+                                    const std::optional<int> &) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: InspectKnowledgeVaultService");
+  }
+  void StopKnowledgeVaultService(const nlohmann::json &, const std::string &,
+                                 HostdBackend *,
+                                 const std::optional<int> &) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: StopKnowledgeVaultService");
+  }
+  void ExecuteRuntimeHttpProxy(const nlohmann::json &, const std::string &,
+                               HostdBackend *,
+                               const std::optional<int> &) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: ExecuteRuntimeHttpProxy");
+  }
+  void ExecuteHostSelfUpdate(const nlohmann::json &, const std::string &,
+                             const std::optional<std::string> &,
+                             const std::optional<std::string> &, HostdBackend *,
+                             const std::optional<int> &) const override {
+    throw std::runtime_error(
+        "Unexpected support operation: ExecuteHostSelfUpdate");
+  }
+  void ShowDemoOps(const std::string &, const std::string &,
+                   const std::optional<std::string> &) const override {
+    throw std::runtime_error("Unexpected support operation: ShowDemoOps");
+  }
+  void ShowStateOps(const std::string &, const std::string &,
+                    const std::string &, const std::string &,
+                    const std::optional<std::string> &,
+                    const std::string &) const override {
+    throw std::runtime_error("Unexpected support operation: ShowStateOps");
+  }
+  nlohmann::json
+  TrimManagedDisks(const std::optional<std::string> &) const override {
+    throw std::runtime_error("Unexpected support operation: TrimManagedDisks");
+  }
+  void AppendHostdEvent(HostdBackend &, const std::string &category,
+                        const std::string &event_type, const std::string &,
+                        const Json &, const std::string &, const std::string &,
+                        const std::string &, const std::optional<int> &,
+                        const std::optional<int> &,
+                        const std::string &) const override {
+    if (category == "host-assignment" && event_type == "failed") {
+      const std::lock_guard lock(mutex);
+      failure_recorded = true;
+      changed.notify_all();
+    }
+  }
+  void ShowLocalState(const std::string &, const std::string &) const override {
+  }
+  void ShowRuntimeStatus(const std::string &,
+                         const std::string &) const override {}
+  naim::HostTelemetryFrame BuildTelemetryFrame(const std::string &,
+                                               const std::string &,
+                                               const std::string &, int, int,
+                                               bool) const override {
+    return {};
+  }
+};
+} // namespace
+
+int hostd_assignment_service_tests() {
+  const auto root =
+      std::filesystem::temp_directory_path() /
+      ("naim-assignment-failure-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(root);
+  const auto database = (root / "controller.sqlite").string();
+  naim::ControllerStore store(database);
+  store.Initialize();
+  const auto add = [&](const std::string &type, const Json &payload,
+                       int generation) {
+    naim::HostAssignment assignment;
+    assignment.node_name = "fixture";
+    assignment.plane_name = "fixture:" + std::to_string(generation);
+    assignment.assignment_type = type;
+    assignment.desired_generation = generation;
+    assignment.max_attempts = 1;
+    assignment.desired_state_json = payload.dump();
+    return store.EnsureHostAssignment(assignment);
+  };
+  const auto failed =
+      add("model-training-workspace-release", {{"case", "failed"}}, 1);
+  const auto second =
+      add("model-training-workspace-release", {{"case", "waiting"}}, 2);
+  LocalFactory factory(database);
+  Support support;
+  support.database = database;
+  HostdObservationService observations(factory, support);
+  HostdAssignmentService service(factory, support, observations);
+  bool failure_returned = false;
+  try {
+    service.ApplyNextAssignment(database, std::nullopt, std::nullopt,
+                                std::nullopt, std::nullopt, std::nullopt,
+                                std::nullopt, "fixture", root.string(),
+                                std::nullopt, root.string(), ComposeMode::Skip);
+  } catch (const std::runtime_error &) {
+    failure_returned = true;
+  }
+  Check(failure_returned, "The worker hid an asynchronous assignment failure.");
+  Check(support.second_started && support.control_before_release,
+        "A failed async assignment blocked control until another long task "
+        "ended.");
+  const auto assignments = store.LoadHostAssignments("fixture");
+  const auto status = [&](int id) {
+    for (const auto &assignment : assignments)
+      if (assignment.id == id)
+        return assignment.status;
+    throw std::runtime_error("A test assignment disappeared.");
+  };
+  Check(status(failed) == naim::HostAssignmentStatus::Failed &&
+            status(second) == naim::HostAssignmentStatus::Applied &&
+            status(support.control_id) == naim::HostAssignmentStatus::Applied,
+        "Failure isolation lost an assignment result or replayed failed work.");
+  std::filesystem::remove_all(root);
+  return 0;
+}
