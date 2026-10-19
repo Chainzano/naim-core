@@ -1,17 +1,18 @@
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <map>
 #include <optional>
-#include <thread>
-#include <cstdlib>
-#include <exception>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -23,6 +24,7 @@
 
 #if !defined(_WIN32)
 #include <arpa/inet.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #endif
@@ -255,10 +257,19 @@ public:
                           };
   }
 
-  nlohmann::json RequestFileTransferTicket(
-    const std::string&,
-    const std::string&,
-    const std::vector<std::string>&) override {
+  nlohmann::json
+  RequestFileTransferTicket(const std::string &, const std::string &,
+                            const std::vector<std::string> &paths) override {
+    if (!verification_endpoint.empty()) {
+      transfer_batch_sizes.push_back(paths.size());
+      auto resolved = nlohmann::json::array();
+      for (const auto &path : paths)
+        resolved.push_back((verification_root / path).string());
+      return nlohmann::json{{"status", "issued"},
+                            {"ticket_id", "verification-fixture"},
+                            {"source_endpoint", verification_endpoint},
+                            {"source_paths", resolved}};
+    }
     return nlohmann::json{{"status", "not_available"}};
   }
 
@@ -300,6 +311,9 @@ public:
   std::vector<nlohmann::json> progress_updates;
   int upload_ticket_requests = 0;
   std::string upload_endpoint;
+  std::string verification_endpoint;
+  std::filesystem::path verification_root;
+  std::vector<std::size_t> transfer_batch_sizes;
 
 private:
   struct Request {
@@ -313,6 +327,93 @@ private:
   std::map<int, Request> chunk_requests_;
   std::map<int, std::vector<std::string>> manifest_requests_;
 };
+
+#if !defined(_WIN32)
+class ManifestPeerFixture {
+public:
+  explicit ManifestPeerFixture(
+      std::function<nlohmann::json(const nlohmann::json &)> handler) {
+    listener_ = socket(AF_INET, SOCK_STREAM, 0);
+    Expect(listener_ >= 0, "manifest fixture socket did not open");
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    Expect(bind(listener_, reinterpret_cast<sockaddr *>(&address),
+                sizeof(address)) == 0,
+           "manifest fixture socket did not bind");
+    socklen_t size = sizeof(address);
+    getsockname(listener_, reinterpret_cast<sockaddr *>(&address), &size);
+    Expect(listen(listener_, 4) == 0, "manifest fixture did not listen");
+    endpoint = "http://127.0.0.1:" + std::to_string(ntohs(address.sin_port));
+    server_ = std::thread([this, handler] {
+      while (!stopped_) {
+        fd_set reads;
+        FD_ZERO(&reads);
+        FD_SET(listener_, &reads);
+        timeval wait{0, 100000};
+        if (select(listener_ + 1, &reads, nullptr, nullptr, &wait) <= 0)
+          continue;
+        const int client = accept(listener_, nullptr, nullptr);
+        if (client < 0)
+          continue;
+        timeval timeout{3, 0};
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+        std::string body;
+        int status = 200;
+        try {
+          std::string request;
+          char buffer[4096];
+          for (;;) {
+            const auto count = recv(client, buffer, sizeof(buffer), 0);
+            if (count <= 0)
+              throw std::runtime_error("Incomplete manifest fixture request.");
+            request.append(buffer, static_cast<std::size_t>(count));
+            const auto headers = request.find("\r\n\r\n");
+            const auto length = request.find("Content-Length: ");
+            if (headers != std::string::npos && length != std::string::npos &&
+                request.size() >=
+                    headers + 4 + std::stoull(request.substr(length + 16))) {
+              Expect(request.find("/peer/v1/files/manifest ") !=
+                         std::string::npos,
+                     "verification did not use the existing manifest route");
+              body = handler(nlohmann::json::parse(request.substr(headers + 4)))
+                         .dump();
+              break;
+            }
+          }
+        } catch (const std::exception &error) {
+          body = nlohmann::json{{"message", error.what()}}.dump();
+          status = 500;
+        }
+        const auto response =
+            "HTTP/1.1 " + std::to_string(status) +
+            " Response\r\nContent-Length: " + std::to_string(body.size()) +
+            "\r\nConnection: close\r\n\r\n" + body;
+#if defined(__APPLE__)
+        int no_sigpipe = 1;
+        setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe,
+                   sizeof(no_sigpipe));
+        send(client, response.data(), response.size(), 0);
+#else
+        send(client, response.data(), response.size(), MSG_NOSIGNAL);
+#endif
+        close(client);
+      }
+    });
+  }
+  ~ManifestPeerFixture() {
+    stopped_ = true;
+    server_.join();
+    close(listener_);
+  }
+  std::string endpoint;
+
+private:
+  int listener_ = -1;
+  std::atomic<bool> stopped_{false};
+  std::thread server_;
+};
+#endif
 
 }  // namespace
 
@@ -368,6 +469,125 @@ int hostd_bootstrap_model_support_factory_tests() {
   }
 
 #if !defined(_WIN32)
+  {
+    using Json = nlohmann::json;
+    const auto storage = temp_root / "canonical";
+    fs::create_directories(storage / "training");
+    std::vector<naim::hostd::TrainingStorageFile> files;
+    for (int index = 0; index < 129; ++index) {
+      const auto relative = "training/" + std::to_string(index) + ".bin";
+      const auto contents = "checked bytes " + std::to_string(index);
+      std::ofstream(storage / relative) << contents;
+      files.push_back(
+          {relative, naim::ComputeSha256Hex(contents), contents.size()});
+    }
+    std::atomic<int> corruption{0};
+    ManifestPeerFixture peer([&](const Json &request) {
+      Expect(request.at("ticket_id") == "verification-fixture" &&
+                 request.at("defer_sha256") == false,
+             "workspace verification deferred canonical hashes");
+      auto measured = Json::array(), roots = Json::array();
+      std::uintmax_t total = 0;
+      for (const auto &path : request.at("source_paths")) {
+        const fs::path file(path.get<std::string>());
+        const auto size = fs::file_size(file);
+        const auto index = measured.size();
+        roots.push_back({{"root_index", index},
+                         {"source_path", file.string()},
+                         {"kind", "file"}});
+        measured.push_back(
+            {{"root_index", index},
+             {"source_path", file.string()},
+             {"relative_path", file.filename().string()},
+             {"size_bytes", size},
+             {"sha256", naim::ComputeFileSha256Hex(file.string())}});
+        total += size;
+      }
+      const int mode = corruption.load();
+      if (mode == 1)
+        measured[0]["sha256"] = std::string(64, '0');
+      if (mode == 2)
+        measured[0]["size_bytes"] = 0;
+      if (mode == 3)
+        measured[0]["source_path"] = "/different/file";
+      if (mode == 4)
+        measured.erase(measured.begin());
+      if (mode == 5 && measured.size() > 1)
+        measured[1] = measured[0];
+      return Json{
+          {"status", "manifest-ready"},
+          {"sha256_deferred", mode == 6},
+          {"roots", roots},
+          {"files", measured},
+          {"bytes_total", total},
+          {"manifest_sha256", naim::ComputeSha256Hex(BuildManifestCanonicalText(
+                                  measured.get<std::vector<Json>>()))}};
+    });
+    RelayHostdBackend backend("unused");
+    backend.verification_endpoint = peer.endpoint;
+    backend.verification_root = storage;
+    auto support = factory.Create();
+    support.VerifyStorageArtifactFiles(files, "storage-a", "node-a", &backend,
+                                       78, [] { return true; });
+    Expect(
+        backend.transfer_batch_sizes == std::vector<std::size_t>({128, 1}) &&
+            backend.upload_ticket_requests == 0 &&
+            backend.progress_updates.back().at("bytes_done") ==
+                backend.progress_updates.back().at("bytes_total"),
+        "canonical verification did not batch files or report checked bytes");
+    const std::vector<naim::hostd::TrainingStorageFile> pair(files.begin(),
+                                                             files.begin() + 2);
+    for (int mode = 1; mode <= 6; ++mode) {
+      corruption = mode;
+      bool refused = false;
+      try {
+        support.VerifyStorageArtifactFiles(pair, "storage-a", "node-a",
+                                           &backend, 78, [] { return true; });
+      } catch (const std::runtime_error &) {
+        refused = true;
+      }
+      Expect(refused,
+             "an incomplete or changed canonical manifest was accepted");
+    }
+    corruption = 0;
+    const auto previous = backend.transfer_batch_sizes.size();
+    bool stopped = false;
+    try {
+      support.VerifyStorageArtifactFiles(pair, "storage-a", "node-a", &backend,
+                                         78, [] { return false; });
+    } catch (const std::runtime_error &) {
+      stopped = true;
+    }
+    Expect(stopped && backend.transfer_batch_sizes.size() == previous,
+           "a cancelled verification opened another transfer");
+    int controls = 0;
+    stopped = false;
+    try {
+      support.VerifyStorageArtifactFiles(pair, "storage-a", "node-a", &backend,
+                                         78, [&] { return ++controls < 3; });
+    } catch (const std::runtime_error &) {
+      stopped = true;
+    }
+    Expect(stopped, "a stop after hashing became a successful verification");
+    // The peer hashes real sparse files. The byte bound must split a batch
+    // before the count bound and also allow one file larger than the bound.
+    std::vector<naim::hostd::TrainingStorageFile> large;
+    for (const auto &[name, size] :
+         std::vector<std::pair<std::string, std::uintmax_t>>{
+             {"training/large-a.bin", 129ULL * 1024 * 1024},
+             {"training/large-b.bin", 257ULL * 1024 * 1024}}) {
+      std::ofstream(storage / name).close();
+      fs::resize_file(storage / name, size);
+      large.push_back(
+          {name, naim::ComputeFileSha256Hex((storage / name).string()), size});
+    }
+    backend.transfer_batch_sizes.clear();
+    support.VerifyStorageArtifactFiles(large, "storage-a", "node-a", &backend,
+                                       78, [] { return true; });
+    Expect(backend.transfer_batch_sizes == std::vector<std::size_t>({1, 1}),
+           "canonical verification ignored its byte bound");
+  }
+
   {
     const int listener = socket(AF_INET, SOCK_STREAM, 0);
     Expect(listener >= 0, "upload test socket should open");

@@ -697,6 +697,79 @@ void TestTrainingBudgetRequiresClaimedBoundEncryptedSession() {
          "an unstarted GPU receipt could not be retried");
 }
 
+void TestStorageRelativeTransferTicket() {
+  const auto db = MakeTempDbPath("relative-file-transfer");
+  const auto keys = naim::GenerateSigningKeypair();
+  naim::ControllerStore store(db);
+  store.Initialize();
+  naim::RegisteredHostRecord host;
+  host.node_name = "reader";
+  host.registration_state = "registered";
+  host.onboarding_state = "completed";
+  host.public_key_base64 = keys.public_key_base64;
+  host.capabilities_json = json{{"storage_root", "/srv/source"}}.dump();
+  store.UpsertRegisteredHost(host);
+  auto source = host;
+  source.node_name = "store01";
+  source.storage_role_enabled = true;
+  store.UpsertRegisteredHost(source);
+  HostdHttpService service{HostdHttpSupport(TestEventSink())};
+  const auto token =
+      OpenSession(service, db, host.node_name, keys.private_key_base64,
+                  "relative file fixture");
+  OpenSession(service, db, source.node_name, keys.private_key_base64,
+              "storage fixture");
+  naim::HostPeerLinkRecord link;
+  link.observer_node_name = host.node_name;
+  link.peer_node_name = source.node_name;
+  link.peer_endpoint = "http://127.0.0.1:47002";
+  link.tcp_reachable = true;
+  link.last_probe_at =
+      naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+  store.UpsertHostPeerLink(link);
+  std::swap(link.observer_node_name, link.peer_node_name);
+  store.UpsertHostPeerLink(link);
+  std::uint64_t sequence = 0;
+  const auto exchange = [&](const json &paths) {
+    return Send(service, db,
+                EncryptedHostRequest("/api/v1/hostd/file-transfer-tickets",
+                                     host.node_name, token,
+                                     "file-transfer-tickets/create", ++sequence,
+                                     {{"source_node_name", source.node_name},
+                                      {"source_paths", paths}}));
+  };
+  const auto issued = DecryptResponse(
+      exchange(json::array({"training/a.bin", "/srv/source/training/b.bin"})),
+      host.node_name, token, "file-transfer-tickets/create");
+  Expect(issued.at("status") == "issued" &&
+             issued.at("source_paths") ==
+                 json::array({"/srv/source/training/a.bin",
+                              "/srv/source/training/b.bin"}),
+         "relative storage paths did not resolve from the registered source");
+  const auto record = store.LoadFileTransferTicket(issued.at("ticket_id"));
+  Expect(record && json::parse(record->source_paths_json) ==
+                       issued.at("source_paths"),
+         "the issued ticket did not bind the resolved paths");
+  for (const auto &paths : json::array(
+           {json::array(), json::array({"../private/key"}),
+            json::array({"training/../a"}), json::array({"./a"}),
+            json::array({"/etc/passwd"}), json::array({"/srv/source-other/a"}),
+            json::array({"a\\b"}), json::array({std::string("a\0b", 3)}),
+            json::array({42}), json::array({nullptr}), json("training/a")}))
+    Expect(exchange(paths).status_code == 400,
+           "an invalid or unbounded source path obtained a transfer ticket");
+  auto too_many = json::array();
+  for (int i = 0; i < 257; ++i)
+    too_many.push_back("training/" + std::to_string(i));
+  Expect(exchange(too_many).status_code == 400,
+         "too many source paths obtained a transfer ticket");
+  source = *store.LoadRegisteredHost(source.node_name);
+  source.session_state = "disconnected";
+  store.UpsertRegisteredHost(source);
+  Expect(exchange(json::array({"training/a"})).status_code == 400,
+         "a disconnected source obtained a storage transfer ticket");
+}
+
 void TestEmptyFileUploadTicket() {
   const auto db = MakeTempDbPath("empty-file-upload");
   const auto keys = naim::GenerateSigningKeypair();
@@ -847,6 +920,7 @@ int hostd_http_service_tests() {
   TestObservationPersistsTrainingProtocols();
   TestTrainingUploadRequiresBoundEncryptedSession();
   TestEmptyFileUploadTicket();
+  TestStorageRelativeTransferTicket();
   TestTrainingBudgetRequiresClaimedBoundEncryptedSession();
   TestLongPollResponseUsesOriginalSessionToken();
   std::cout << "ok: long-poll-response-uses-original-session-token\n";
