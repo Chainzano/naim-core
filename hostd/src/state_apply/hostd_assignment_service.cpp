@@ -228,7 +228,9 @@ void HostdAssignmentService::ApplyNextAssignment(
   auto publication_backend = create_backend();
   auto progress_backend = create_backend();
   std::atomic<int> active_assignment{0};
-  std::array<std::atomic<int>, TrainingLaunchLimit()> training_assignments{};
+  // Maintenance has its own bounded slots. It must not fill model launch slots.
+  constexpr auto task_count = 2 * TrainingLaunchLimit();
+  std::array<std::atomic<int>, task_count> training_assignments{};
   std::jthread lease_renewal([&](std::stop_token stop) {
     std::condition_variable_any wake;
     std::mutex mutex;
@@ -261,7 +263,7 @@ void HostdAssignmentService::ApplyNextAssignment(
   });
   // Futures join before the lease thread is destroyed during stack unwinding.
   // Active publication must retain its claim even if a control request fails.
-  std::array<std::future<void>, TrainingLaunchLimit()> training_tasks;
+  std::array<std::future<void>, task_count> training_tasks;
   bool assignment_failed = false;
   const auto collect_training = [&](std::future<void> &task) {
     try {
@@ -272,18 +274,27 @@ void HostdAssignmentService::ApplyNextAssignment(
                 << error.what() << "\n";
     }
   };
-  RunBestEffort("training GPU receipt delivery", [&] {
-    RetryTrainingGpuReceipts(state_root, node_name, [&](const auto &receipt) {
-      return backend->ExchangeTrainingBudget(node_name, receipt);
-    });
-  });
   // Independent client sessions keep long polling and file publication from
   // blocking progress reports and lease renewal for this same worker.
-  auto reconciliation = std::async(std::launch::async, [&] {
+  const auto reconcile = [&] {
+    RunBestEffort("training GPU receipt delivery", [&] {
+      RetryTrainingGpuReceipts(state_root, node_name, [&](const auto &receipt) {
+        return publication_backend->ExchangeTrainingBudget(node_name, receipt);
+      });
+    });
     RunBestEffort("training reconciliation", [&] {
       support_.ReconcileModelTrainingJobs(node_name, publication_backend.get());
     });
-  });
+  };
+  auto reconciliation = std::async(std::launch::async, reconcile);
+  const auto reconciling = [&] {
+    return reconciliation.valid() &&
+           reconciliation.wait_for(std::chrono::seconds(0)) !=
+               std::future_status::ready;
+  };
+  const auto reconciliation_interval = std::chrono::seconds(10);
+  auto next_reconciliation =
+      std::chrono::steady_clock::now() + reconciliation_interval;
   const auto training_active = [&] {
     return std::any_of(training_tasks.begin(), training_tasks.end(),
                        [](auto &task) {
@@ -293,11 +304,17 @@ void HostdAssignmentService::ApplyNextAssignment(
                        });
   };
   std::size_t drain_count = 0;
-  while (drain_count < RuntimeProxyDrainLimit() ||
-         training_active() ||
-         reconciliation.wait_for(std::chrono::seconds(0)) !=
-             std::future_status::ready) {
-    std::size_t slot = TrainingLaunchLimit();
+  while (drain_count < RuntimeProxyDrainLimit() || training_active() ||
+         reconciling()) {
+    if (training_active() && !reconciling() &&
+        std::chrono::steady_clock::now() >= next_reconciliation) {
+      if (reconciliation.valid())
+        reconciliation.get();
+      reconciliation = std::async(std::launch::async, reconcile);
+      next_reconciliation =
+          std::chrono::steady_clock::now() + reconciliation_interval;
+    }
+    std::size_t slot = task_count, release_slot = task_count;
     for (std::size_t index = 0; index < training_tasks.size(); ++index) {
       auto &task = training_tasks[index];
       if (task.valid() && task.wait_for(std::chrono::seconds(0)) ==
@@ -305,11 +322,15 @@ void HostdAssignmentService::ApplyNextAssignment(
         // Each assignment records its own failure. Do not unwind this loop
         // and join other long tasks before serving stop or reconcile requests.
         collect_training(task);
-      if (!task.valid() && slot == TrainingLaunchLimit())
-        slot = index;
+      if (!task.valid()) {
+        if (index < TrainingLaunchLimit() && slot == task_count)
+          slot = index;
+        if (index >= TrainingLaunchLimit() && release_slot == task_count)
+          release_slot = index;
+      }
     }
     const auto assignment = backend->ClaimNextHostAssignment(
-        node_name, slot == TrainingLaunchLimit());
+        node_name, slot == task_count, release_slot != task_count);
     if (!assignment.has_value()) {
       if (drain_count == 0) {
         std::cout << "no pending assignments for node=" << node_name << "\n";
@@ -323,17 +344,20 @@ void HostdAssignmentService::ApplyNextAssignment(
           }
         continue;
       }
-      if (reconciliation.wait_for(std::chrono::seconds(2)) !=
-          std::future_status::ready)
+      if (reconciliation.valid() &&
+          reconciliation.wait_for(std::chrono::seconds(2)) !=
+              std::future_status::ready)
         continue;
       break;
     }
 
     if (assignment->assignment_type == "model-training-run" ||
         assignment->assignment_type == "model-training-workspace-release") {
-      if (slot == TrainingLaunchLimit())
+      if (assignment->assignment_type == "model-training-workspace-release")
+        slot = release_slot;
+      if (slot == task_count)
         throw std::runtime_error(
-            "The controller returned Training work for a control-only claim.");
+            "The controller returned work without an available worker slot.");
       auto training_backend = create_backend();
       training_assignments[slot].store(assignment->id);
       training_tasks[slot] = std::async(
@@ -367,8 +391,7 @@ void HostdAssignmentService::ApplyNextAssignment(
     active_assignment.store(0);
     ++drain_count;
     if (!ShouldDrainAfterAssignment(*assignment) && !training_active() &&
-        reconciliation.wait_for(std::chrono::seconds(0)) ==
-            std::future_status::ready) {
+        !reconciling()) {
       break;
     }
   }

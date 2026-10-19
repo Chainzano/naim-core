@@ -17,8 +17,10 @@ class HostdBackend {
  public:
   virtual ~HostdBackend() = default;
 
-  virtual std::optional<naim::HostAssignment> ClaimNextHostAssignment(
-      const std::string& node_name, bool control_only = false) = 0;
+  virtual std::optional<naim::HostAssignment>
+  ClaimNextHostAssignment(const std::string &node_name,
+                          bool control_only = false,
+                          bool workspace_release_allowed = true) = 0;
   virtual bool TransitionClaimedHostAssignment(
       int assignment_id,
       naim::HostAssignmentStatus status,

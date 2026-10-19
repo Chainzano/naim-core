@@ -2040,8 +2040,12 @@ std::vector<HostAssignment> ControllerStore::LoadHostAssignments(
 }
 
 std::optional<HostAssignment>
-ControllerStore::ClaimNextHostAssignment(const std::string &node_name, bool control_only) {
-  return AssignmentRepository(AsSqlite(db_)).ClaimNextHostAssignment(node_name, control_only);
+ControllerStore::ClaimNextHostAssignment(const std::string &node_name,
+                                         bool control_only,
+                                         bool workspace_release_allowed) {
+  return AssignmentRepository(AsSqlite(db_))
+      .ClaimNextHostAssignment(node_name, control_only,
+                               workspace_release_allowed);
 }
 
 bool ControllerStore::UpdateHostAssignmentProgress(

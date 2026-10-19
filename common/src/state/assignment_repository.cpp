@@ -46,23 +46,26 @@ int ProxyAssignmentRetentionCapacity() {
 
 constexpr int kProxyAssignmentPruneBatchSize = 5000;
 
-bool HasClaimableOrExpiredHostAssignment(
-    sqlite3* db,
-    const std::string& node_name, bool control_only) {
+bool HasClaimableOrExpiredHostAssignment(sqlite3 *db,
+                                         const std::string &node_name,
+                                         bool control_only,
+                                         bool workspace_release_allowed) {
   Statement statement(
-      db,
-      "SELECT 1 FROM host_assignments "
-      "WHERE node_name = ?1 AND status IN ('pending', 'claimed') "
-      "AND (?2=0 OR assignment_type IN ('runtime-http-proxy','model-training-control')) AND ("
-      "  (status = 'pending' AND attempt_count < max_attempts) "
-      "  OR (status = 'pending' "
-      "      AND assignment_type = 'runtime-http-proxy' "
-      "      AND updated_at <= datetime('now', '-120 seconds')) "
-      "  OR (status = 'claimed' "
-      "      AND updated_at <= datetime('now', '-60 seconds'))"
-      ") LIMIT 1;");
+      db, "SELECT 1 FROM host_assignments "
+          "WHERE node_name = ?1 AND status IN ('pending', 'claimed') "
+          "AND (?3=1 OR assignment_type!='model-training-workspace-release') "
+          "AND (?2=0 OR assignment_type IN "
+          "('runtime-http-proxy','model-training-control')) AND ("
+          "  (status = 'pending' AND attempt_count < max_attempts) "
+          "  OR (status = 'pending' "
+          "      AND assignment_type = 'runtime-http-proxy' "
+          "      AND updated_at <= datetime('now', '-120 seconds')) "
+          "  OR (status = 'claimed' "
+          "      AND updated_at <= datetime('now', '-60 seconds'))"
+          ") LIMIT 1;");
   statement.BindText(1, node_name);
   statement.BindInt(2, control_only ? 1 : 0);
+  statement.BindInt(3, workspace_release_allowed ? 1 : 0);
   return statement.StepRow();
 }
 
@@ -239,9 +242,12 @@ std::vector<HostAssignment> AssignmentRepository::LoadHostAssignments(
   return assignments;
 }
 
-std::optional<HostAssignment> AssignmentRepository::ClaimNextHostAssignment(
-    const std::string& node_name, bool control_only) {
-  if (!HasClaimableOrExpiredHostAssignment(db_, node_name, control_only)) {
+std::optional<HostAssignment>
+AssignmentRepository::ClaimNextHostAssignment(const std::string &node_name,
+                                              bool control_only,
+                                              bool workspace_release_allowed) {
+  if (!HasClaimableOrExpiredHostAssignment(db_, node_name, control_only,
+                                           workspace_release_allowed)) {
     return std::nullopt;
   }
 
@@ -289,21 +295,30 @@ std::optional<HostAssignment> AssignmentRepository::ClaimNextHostAssignment(
     {
       Statement statement(
           db_,
-          "SELECT id, node_name, plane_name, desired_generation, attempt_count, max_attempts, "
-          "assignment_type, desired_state_json, artifacts_root, status, status_message, progress_json "
+          "SELECT id, node_name, plane_name, desired_generation, "
+          "attempt_count, max_attempts, "
+          "assignment_type, desired_state_json, artifacts_root, status, "
+          "status_message, progress_json "
           "FROM host_assignments "
-          "WHERE node_name = ?1 AND status = 'pending' AND attempt_count < max_attempts "
-          "AND (?2=0 OR assignment_type IN ('runtime-http-proxy','model-training-control')) "
+          "WHERE node_name = ?1 AND status = 'pending' AND attempt_count < "
+          "max_attempts "
+          "AND (?3=1 OR assignment_type!='model-training-workspace-release') "
+          "AND (?2=0 OR assignment_type IN "
+          "('runtime-http-proxy','model-training-control')) "
           "ORDER BY "
           "datetime(updated_at, CASE "
           "  WHEN assignment_type != 'runtime-http-proxy' THEN '+20 seconds' "
-          "  WHEN plane_name LIKE 'runtime-http-proxy:skills:%' THEN '+0 seconds' "
-          "  WHEN plane_name LIKE 'runtime-http-proxy:webgateway:%' THEN '+5 seconds' "
-          "  WHEN plane_name LIKE 'runtime-http-proxy:knowledge-vault:%' THEN '+25 seconds' "
+          "  WHEN plane_name LIKE 'runtime-http-proxy:skills:%' THEN '+0 "
+          "seconds' "
+          "  WHEN plane_name LIKE 'runtime-http-proxy:webgateway:%' THEN '+5 "
+          "seconds' "
+          "  WHEN plane_name LIKE 'runtime-http-proxy:knowledge-vault:%' THEN "
+          "'+25 seconds' "
           "  ELSE '+0 seconds' "
           "END) ASC, id ASC LIMIT 1;");
       statement.BindText(1, node_name);
       statement.BindInt(2, control_only ? 1 : 0);
+      statement.BindInt(3, workspace_release_allowed ? 1 : 0);
       if (statement.StepRow()) {
         assignment = ReadHostAssignment(statement.raw());
       }

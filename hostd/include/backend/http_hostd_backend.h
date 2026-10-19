@@ -19,7 +19,9 @@ public:
                    const IHttpHostdBackendSupport &support);
 
   std::optional<naim::HostAssignment>
-  ClaimNextHostAssignment(const std::string &node_name, bool control_only = false) override;
+  ClaimNextHostAssignment(const std::string &node_name,
+                          bool control_only = false,
+                          bool workspace_release_allowed = true) override;
   bool
   TransitionClaimedHostAssignment(int assignment_id,
                                   naim::HostAssignmentStatus status,
