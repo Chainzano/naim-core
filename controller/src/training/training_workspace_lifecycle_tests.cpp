@@ -473,11 +473,11 @@ int training_workspace_lifecycle_tests() {
     prepared_assignment.plane_name = "training:" + prepared_job.id;
     prepared_assignment.desired_state_json =
         Json{{"job_id", prepared_job.id}}.dump();
-    const auto prepared_id = store.EnsureHostAssignment(prepared_assignment);
-    const Json prepared_receipt = {{"job_id", prepared_job.id},
-                                   {"assignment_id", prepared_id},
-                                   {"status", "completed"},
-                                   {"outputs", {{"output", prepared_model}}}};
+    auto prepared_id = store.EnsureHostAssignment(prepared_assignment);
+    Json prepared_receipt = {{"job_id", prepared_job.id},
+                             {"assignment_id", prepared_id},
+                             {"status", "completed"},
+                             {"outputs", {{"output", prepared_model}}}};
     store.UpdateHostAssignmentStatus(prepared_id,
                                      naim::HostAssignmentStatus::Claimed);
     store.UpdateHostAssignmentProgress(
@@ -489,11 +489,39 @@ int training_workspace_lifecycle_tests() {
     const int renewed = sqlite3_exec(
         raw,
         "INSERT OR REPLACE INTO training_execution_lease(id,owner,expires) "
-        "VALUES(1,'prepared-copy-lease',CAST(strftime('%s','now') AS INTEGER)+60)",
+        "VALUES(1,'prepared-copy-lease',CAST(strftime('%s','now') AS "
+        "INTEGER)+60)",
         nullptr, nullptr, nullptr);
     sqlite3_close(raw);
     check(renewed == SQLITE_OK,
           "prepared-copy execution lease could not renew");
+    artifacts.RegisterJob(prepared_job.id, "Prepared fixture");
+    ++prepared_assignment.desired_generation;
+    const auto empty_id = store.EnsureHostAssignment(prepared_assignment);
+    const Json empty_receipt = {{"job_id", prepared_job.id},
+                                {"assignment_id", empty_id},
+                                {"status", "completed"},
+                                {"outputs", Json::object()}};
+    store.UpdateHostAssignmentStatus(empty_id,
+                                     naim::HostAssignmentStatus::Claimed);
+    store.UpdateHostAssignmentProgress(empty_id,
+                                       Json{{"report", empty_receipt}}.dump());
+    store.UpdateHostAssignmentStatus(empty_id,
+                                     naim::HostAssignmentStatus::Applied);
+    rejects(
+        [&] {
+          artifacts.RetireWorkspace(prepared_job.id, "prepared-copy-lease");
+        },
+        "old registry copies replaced the current worker's file verification");
+    ++prepared_assignment.desired_generation;
+    prepared_id = store.EnsureHostAssignment(prepared_assignment);
+    prepared_receipt["assignment_id"] = prepared_id;
+    store.UpdateHostAssignmentStatus(prepared_id,
+                                     naim::HostAssignmentStatus::Claimed);
+    store.UpdateHostAssignmentProgress(
+        prepared_id, Json{{"report", prepared_receipt}}.dump());
+    store.UpdateHostAssignmentStatus(prepared_id,
+                                     naim::HostAssignmentStatus::Applied);
     const auto prepared_plan =
         artifacts.RetireWorkspace(prepared_job.id, "prepared-copy-lease");
     check(prepared_plan.at("storage_node_name") == "store01" &&
