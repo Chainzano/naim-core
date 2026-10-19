@@ -1362,7 +1362,9 @@ void CheckSavedArtifactInputs(ControllerStore &store, const Json &graph,
   }
 }
 
-Json TrainingWorkflowResources(ControllerStore &store) {
+} // namespace
+
+Json TrainingService::WorkflowResources(ControllerStore &store) const {
   Json datasets = Json::array(), models = Json::array(),
        checkpoint_jobs = Json::array(), packages = Json::array();
   std::set<std::string> bases;
@@ -1468,8 +1470,6 @@ Json TrainingWorkflowResources(ControllerStore &store) {
           {"artifacts", TrainingArtifactResources(store)},
           {"completed_runs", completed_runs}};
 }
-} // namespace
-
 std::optional<HttpResponse>
 TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                                 const HttpRequest &request) const {
@@ -1533,7 +1533,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           hours < 0)
         throw std::invalid_argument("Enter an experiment name and a "
                                     "nonnegative total GPU-hour allowance.");
-      auto resources = TrainingWorkflowResources(store);
+      auto resources = WorkflowResources(store);
       resources["experiment"] = {{"output_name", name}, {"storage_node", input.value("storage_node", std::string{})}};
       auto draft = GenerateTrainingPlan(executors, suffix.substr(6), input.at("parameters"), resources);
       auto validation = ValidateTrainingWorkflow(draft.at("graph"), executors);
@@ -1550,7 +1550,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
     if (suffix == "blocks" && request.method == "GET")
       return BuildJson(200, TrainingWorkflowCatalog(executors));
     if (suffix == "resources" && request.method == "GET")
-      return BuildJson(200, TrainingWorkflowResources(store));
+      return BuildJson(200, WorkflowResources(store));
     if (suffix == "drafts") {
       if (request.method == "GET") {
         Json items = Json::array();
