@@ -46,6 +46,14 @@ bool Contains(const std::string& value, const std::string& fragment) {
 }  // namespace
 
 int hostd_training_runtime_command_support_tests() {
+  using naim::hostd::HostdTrainingRuntimeCommandSupport;
+  for (const auto *query : {"GPU-a, [N/A], NVIDIA GB10", "GPU-a, N/A, NVIDIA GB10"})
+    Expect(HostdTrainingRuntimeCommandSupport::UsesSharedGpuMemory(query),
+           "a GB10 memory query did not select the system RAM safety check");
+  for (const auto *query : {"GPU-a, 0, NVIDIA GB10", "GPU-a, [N/A], NVIDIA RTX",
+                            "GPU-a, 24000, NVIDIA RTX", "[N/A] NVIDIA GB10"})
+    Expect(!HostdTrainingRuntimeCommandSupport::UsesSharedGpuMemory(query),
+           "discrete, malformed or measured memory bypassed the GPU memory check");
   const fs::path root = MakeTempRoot();
   const fs::path model_dir = root / "models" / "tiny";
   const fs::path dataset_dir = root / "datasets";
