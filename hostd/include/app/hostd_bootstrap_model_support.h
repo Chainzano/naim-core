@@ -12,6 +12,7 @@
 #include "app/hostd_command_support.h"
 #include "app/hostd_file_support.h"
 #include "app/hostd_reporting_support.h"
+#include "app/hostd_training_artifact_publication.h"
 #include "backend/hostd_backend.h"
 #include "naim/state/models.h"
 
@@ -49,8 +50,13 @@ class HostdBootstrapModelSupport final {
       HostdBackend* backend, const std::optional<int>& assignment_id,
       const StorageUploadOptions& options = {},
       std::string* failure_reason = nullptr) const;
+  void VerifyStorageArtifactFiles(
+      const std::vector<TrainingStorageFile> &files,
+      const std::string &source_node, const std::string &node_name,
+      HostdBackend *backend, const std::optional<int> &assignment_id,
+      const std::function<bool()> &may_continue) const;
 
- private:
+private:
   void PublishAssignmentProgress(
       HostdBackend* backend,
       const std::optional<int>& assignment_id,

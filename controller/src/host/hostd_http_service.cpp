@@ -1073,19 +1073,45 @@ HttpResponse HostdHttpService::HandleFileTransferTickets(
                {"message", "invalid requester_node_name or source_node_name"}});
     }
     std::vector<std::string> source_paths;
-    for (const auto& value : body.value("source_paths", json::array())) {
-      if (value.is_string()) {
-        const std::string path = std::filesystem::path(value.get<std::string>())
-                                     .lexically_normal()
-                                     .string();
-        if (path.empty() || path.front() != '/') {
-          return context.Json(
-              400,
-              json{{"status", "bad_request"},
-                   {"message", "source_paths must be absolute"}});
-        }
-        source_paths.push_back(path);
-      }
+    const auto requested = body.value("source_paths", json::array());
+    const auto source = context.store().LoadRegisteredHost(source_node_name);
+    if (!source || !HostAllowsModelArtifactSource(support_, *source) ||
+        !requested.is_array() || requested.empty() || requested.size() > 256) {
+      return context.Json(
+          400,
+          json{{"status", "bad_request"},
+               {"message",
+                "Select bounded file paths on a connected storage node."}});
+    }
+    std::size_t path_bytes = 0;
+    for (const auto &value : requested) {
+      if (!value.is_string())
+        return context.Json(400,
+                            json{{"status", "bad_request"},
+                                 {"message", "File paths must be strings."}});
+      const auto text = value.get<std::string>();
+      std::filesystem::path path(text);
+      if (text.empty() || text.find('\0') != std::string::npos ||
+          text.find('\\') != std::string::npos ||
+          path.lexically_normal().generic_string() != text ||
+          std::any_of(path.begin(), path.end(), [](const auto &part) {
+            return part == "." || part == "..";
+          }))
+        return context.Json(
+            400,
+            json{{"status", "bad_request"},
+                 {"message", "Use normalized file paths inside storage."}});
+      if (!path.is_absolute())
+        path = std::filesystem::path(HostStorageRoot(*source)) / path;
+      const auto resolved = path.generic_string();
+      if (!HostCanServeModelArtifactPath(support_, *source, resolved) ||
+          resolved.size() > 64U * 1024U - path_bytes)
+        return context.Json(
+            400, json{{"status", "bad_request"},
+                      {"message",
+                       "File paths must stay inside bounded storage paths."}});
+      path_bytes += resolved.size();
+      source_paths.push_back(resolved);
     }
     if (source_paths.empty()) {
       return context.Json(

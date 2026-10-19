@@ -96,6 +96,43 @@ int hostd_training_artifact_publication_tests() {
     check(uploaded.at(manifest_target) == bytes &&
               order.back() == manifest_target,
           "the checked manifest was not published last by its own checksum");
+    auto checked = Json{{"outputs", {{"model", descriptor}, {"alias", alias}}}};
+    int batches = 0;
+    naim::hostd::PublishTrainingArtifactFiles(
+        job, "store01", checked,
+        [](const auto &, const auto &, const auto &, auto) {
+          throw std::runtime_error("Verification must not upload payloads.");
+        },
+        [&](const std::vector<naim::hostd::TrainingStorageFile> &files) {
+          ++batches;
+          check(files.size() == 3,
+                "batch verification lost or duplicated files");
+          for (const auto &file : files) {
+            const auto expected = uploaded.at(file.relative_path);
+            check(file.size_bytes == expected.size() &&
+                      file.sha256 == naim::ComputeSha256Hex(expected),
+                  "batch verification changed the checked manifest binding");
+          }
+        });
+    check(batches == 1 &&
+              checked.at("storage_publication").at("status") == "verified",
+          "batch verification did not preserve deduplication and publication");
+    auto interrupted = Json{{"outputs", {{"model", descriptor}}}};
+    bool failed_verification = false;
+    try {
+      naim::hostd::PublishTrainingArtifactFiles(
+          job, "store01", interrupted, publish, [](const auto &) {
+            throw std::runtime_error("Canonical checksum changed.");
+          });
+    } catch (const std::runtime_error &) {
+      failed_verification = true;
+    }
+    check(failed_verification &&
+              interrupted.at("storage_publication").at("status") ==
+                  "publishing" &&
+              !interrupted.at("outputs").at("model").contains(
+                  "storage_publication"),
+          "a failed batch verification became a successful publication");
     const auto local = [&](const auto &source, const auto &relative,
                            const auto &sha, auto size) {
       naim::hostd::PublishTrainingFileLocally(job, source, relative, sha, size);

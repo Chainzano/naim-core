@@ -2,14 +2,16 @@
 
 #include <algorithm>
 #include <array>
-#include <chrono>
 #include <cctype>
+#include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <cstdlib>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -1717,6 +1719,119 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
       backend,
       assignment_id);
   return true;
+}
+
+void HostdBootstrapModelSupport::VerifyStorageArtifactFiles(
+    const std::vector<TrainingStorageFile> &files,
+    const std::string &source_node, const std::string &node_name,
+    HostdBackend *backend, const std::optional<int> &assignment_id,
+    const std::function<bool()> &may_continue) const {
+  if (!backend || !may_continue || source_node.empty() || files.empty())
+    throw std::runtime_error(
+        "Storage verification needs a bounded worker task.");
+  const auto check = [&] {
+    if (!may_continue())
+      throw std::runtime_error(
+          "Storage verification was stopped. Workspace files were retained.");
+  };
+  constexpr std::size_t max_files = 128;
+  constexpr std::uintmax_t max_bytes = 256ULL * 1024 * 1024;
+  std::uintmax_t total = 0, done = 0;
+  for (const auto &file : files) {
+    if (file.size_bytes > std::numeric_limits<std::uintmax_t>::max() - total)
+      throw std::runtime_error("The verification byte count is too large.");
+    total += file.size_bytes;
+  }
+  for (std::size_t begin = 0; begin < files.size();) {
+    check();
+    std::vector<std::string> relative;
+    std::uintmax_t batch_bytes = 0;
+    std::size_t end = begin;
+    while (end < files.size() && relative.size() < max_files) {
+      const auto &file = files[end];
+      if (end != begin && file.size_bytes > max_bytes - batch_bytes)
+        break;
+      const fs::path path(file.relative_path);
+      if (path.empty() || path.is_absolute() ||
+          path.lexically_normal().generic_string() != file.relative_path ||
+          file.relative_path.find('\0') != std::string::npos ||
+          file.relative_path.find('\\') != std::string::npos ||
+          std::any_of(path.begin(), path.end(), [](const auto &part) {
+            return part == "." || part == "..";
+          }))
+        throw std::runtime_error("The canonical file path is invalid.");
+      relative.push_back(file.relative_path);
+      batch_bytes += file.size_bytes;
+      ++end;
+      if (batch_bytes >= max_bytes)
+        break;
+    }
+    const auto ticket =
+        backend->RequestFileTransferTicket(node_name, source_node, relative);
+    if (ticket.value("status", std::string{}) != "issued")
+      throw std::runtime_error(
+          "The storage verification ticket is unavailable.");
+    const auto paths =
+        ticket.at("source_paths").get<std::vector<std::string>>();
+    if (paths.size() != relative.size())
+      throw std::runtime_error(
+          "The storage verification ticket changed its files.");
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+      const fs::path path(paths[i]);
+      if (!path.is_absolute() || path.lexically_normal() != path ||
+          paths[i].size() <= relative[i].size() ||
+          paths[i].compare(paths[i].size() - relative[i].size(),
+                           relative[i].size(), relative[i]) != 0 ||
+          paths[i][paths[i].size() - relative[i].size() - 1] != '/')
+        throw std::runtime_error(
+            "The storage ticket changed a canonical file path.");
+    }
+    check();
+    const auto response = SendPeerHttpRequestWithRetries(
+        ticket.at("source_endpoint"), "/peer/v1/files/manifest",
+        nlohmann::json{{"ticket_id", ticket.at("ticket_id")},
+                       {"source_paths", paths},
+                       {"defer_sha256", false}},
+        "canonical storage verification", PeerFinalizeTimeoutSeconds());
+    const auto manifest = nlohmann::json::parse(response.body);
+    const auto measured = manifest.at("files");
+    const auto roots = manifest.at("roots");
+    if (manifest.value("status", std::string{}) != "manifest-ready" ||
+        manifest.value("sha256_deferred", true) || !measured.is_array() ||
+        measured.size() != paths.size() || !roots.is_array() ||
+        roots.size() != paths.size() ||
+        manifest.at("bytes_total") != batch_bytes ||
+        manifest.at("manifest_sha256") !=
+            naim::ComputeSha256Hex(BuildManifestCanonicalText(
+                measured.get<std::vector<nlohmann::json>>())))
+      throw std::runtime_error(
+          "Storage did not return a complete checked manifest.");
+    std::set<std::size_t> seen;
+    for (const auto &file : measured) {
+      const auto index = file.at("root_index").get<std::size_t>();
+      if (index >= paths.size() || !seen.insert(index).second ||
+          file.at("source_path") != paths[index] ||
+          file.at("relative_path") !=
+              fs::path(paths[index]).filename().string() ||
+          file.at("size_bytes") != files[begin + index].size_bytes ||
+          file.at("sha256") != files[begin + index].sha256 ||
+          roots.at(index).at("root_index") != index ||
+          roots.at(index).at("source_path") != paths[index] ||
+          roots.at(index).at("kind") != "file")
+        throw std::runtime_error(
+            "A canonical storage file changed. Workspace files were retained.");
+    }
+    check();
+    done += batch_bytes;
+    PublishAssignmentProgress(
+        backend, assignment_id, "verifying-workspace-storage",
+        "Checking saved workspace files",
+        "Checked " + std::to_string(end) + " of " +
+            std::to_string(files.size()) + " files on " + source_node + ".",
+        total ? 5 + static_cast<int>(90.0 * done / total) : 95,
+        "training-artifact", node_name, done, total);
+    begin = end;
+  }
 }
 
 bool HostdBootstrapModelSupport::UploadStorageArtifact(

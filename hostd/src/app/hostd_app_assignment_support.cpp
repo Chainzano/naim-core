@@ -772,7 +772,13 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingWorkspace(
       throw std::runtime_error(
           "The saved worker results differ from the release plan.");
     original["_training_path_context"] = payload.at("_training_path_context");
-    PublishTrainingArtifactFiles(original, target, report, io.publish);
+    TrainingStorageVerifier verify;
+    if (target != node_name)
+      verify = [&](const std::vector<TrainingStorageFile> &files) {
+        bootstrap_model_support_.VerifyStorageArtifactFiles(
+            files, target, node_name, backend, assignment_id, may_continue);
+      };
+    PublishTrainingArtifactFiles(original, target, report, io.publish, verify);
   };
   return ReleaseTrainingWorkspace(payload, io);
 }

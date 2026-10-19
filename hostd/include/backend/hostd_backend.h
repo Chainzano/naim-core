@@ -45,6 +45,8 @@ class HostdBackend {
   virtual nlohmann::json LoadModelArtifactManifest(
       const std::string& requester_node_name,
       int assignment_id) = 0;
+  // Relative paths resolve against the registered source storage root. The
+  // issued ticket returns absolute paths for the existing peer transport.
   virtual nlohmann::json RequestFileTransferTicket(
       const std::string& requester_node_name,
       const std::string& source_node_name,

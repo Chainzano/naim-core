@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <functional>
 #include <nlohmann/json.hpp>
+#include <vector>
 
 namespace naim::hostd {
 
@@ -13,13 +14,22 @@ using TrainingFileAcquirer = std::function<void(
     const std::string &source_node, const std::filesystem::path &source,
     const std::filesystem::path &target, const std::string &sha256)>;
 
+struct TrainingStorageFile {
+  std::string relative_path;
+  std::string sha256;
+  std::uintmax_t size_bytes;
+};
+using TrainingStorageVerifier =
+    std::function<void(const std::vector<TrainingStorageFile> &files)>;
+
 // Publish measured files directly. The callback supplies the existing ticketed
 // transport or same-node storage operation; this function selects no model
 // policy.
 void PublishTrainingArtifactFiles(const nlohmann::json &job,
                                   const std::string &target_node,
                                   nlohmann::json &report,
-                                  const TrainingFilePublisher &publish);
+                                  const TrainingFilePublisher &publish,
+                                  const TrainingStorageVerifier &verify = {});
 
 // The worker creates canonical files in its own storage namespace. No payload
 // copy is allowed: an unsupported hard link must fail the publication.

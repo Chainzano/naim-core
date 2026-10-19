@@ -82,7 +82,8 @@ void PublishTrainingFileLocally(
 
 void PublishTrainingArtifactFiles(const Json &job, const std::string &target,
                                   Json &report,
-                                  const TrainingFilePublisher &publish) {
+                                  const TrainingFilePublisher &publish,
+                                  const TrainingStorageVerifier &verify) {
   const TrainingPaths paths(job.at("_training_path_context"));
   const auto output = std::filesystem::weakly_canonical(
       job.at("output_root").get<std::string>());
@@ -106,11 +107,16 @@ void PublishTrainingArtifactFiles(const Json &job, const std::string &target,
       artifacts.push_back(&item);
   }
   std::set<std::pair<std::string, std::string>> published;
+  std::vector<TrainingStorageFile> pending;
   const auto send = [&](const std::filesystem::path &source,
                         const std::string &relative, const std::string &sha,
                         std::uintmax_t size) {
-    if (published.insert({relative, sha}).second)
-      publish(source, relative, sha, size);
+    if (published.insert({relative, sha}).second) {
+      if (verify)
+        pending.push_back({relative, sha, size});
+      else
+        publish(source, relative, sha, size);
+    }
   };
   for (auto *descriptor : artifacts) {
     auto &item = *descriptor;
@@ -191,6 +197,10 @@ void PublishTrainingArtifactFiles(const Json &job, const std::string &target,
         "training/artifacts/manifests/" +
         item.at("manifest_sha256").get<std::string>() + ".json";
     send(manifest, manifest_relative, item.at("manifest_sha256"), bytes.size());
+    if (verify && !pending.empty()) {
+      verify(pending);
+      pending.clear();
+    }
     item["storage_publication"] = {
         {"type", "files-v2"},
         {"status", "verified"},
