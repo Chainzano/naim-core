@@ -161,14 +161,16 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
   }
 
   useEffect(() => {
+    if (view !== "history") return;
     let live = true;
     let polling = false;
+    const controller = new AbortController();
     async function poll() {
       if (polling) return;
       polling = true;
       try {
-        const [history, detail] = await Promise.all([fetchJson(path("runs")),
-          selected && selectedKind === "run" ? fetchJson(path(`runs/${encodeURIComponent(selected)}`)) : Promise.resolve(null)]);
+        const [history, detail] = await Promise.all([fetchJson(path("runs"), { signal: controller.signal }),
+          selected && selectedKind === "run" ? fetchJson(path(`runs/${encodeURIComponent(selected)}`), { signal: controller.signal }) : Promise.resolve(null)]);
         if (!live) return;
         setRuns(history.runs || []);
         setHistoryLoaded(true);
@@ -177,8 +179,8 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
       finally { polling = false; }
     }
     poll(); const timer = setInterval(poll, 5000);
-    return () => { live = false; clearInterval(timer); };
-  }, [selected, selectedKind, fetchJson, path]);
+    return () => { live = false; clearInterval(timer); controller.abort(); };
+  }, [view, selected, selectedKind, fetchJson, path]);
 
   const stageKey = selectedStage ?? runDetails?.stages.find((item) => ["running", "stopping"].includes(item.status))?.key
     ?? runDetails?.stages.find((item) => item.status === "awaiting_review")?.key
@@ -188,9 +190,11 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
   const selectedJob = runDetails?.graph ? "" : selectedKind === "run" ? (currentStage?.job_ids.includes(selectedAttempt) ? selectedAttempt : currentStage?.job?.id) || "" : selected;
 
   useEffect(() => {
+    if (view !== "history") return;
     if (!selectedJob) { setDetails(null); return; }
     let live = true;
     let polling = false;
+    const controller = new AbortController();
     cursors.current = { metrics: 0, logs: 0, events: 0 };
     setMetrics([]); setLogs([]); setEvents([]); setDetails(null);
     async function poll() {
@@ -199,8 +203,8 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
       try {
         const root = `jobs/${encodeURIComponent(selectedJob)}`;
         const [job, measured, recorded, activity] = await Promise.all([
-          fetchJson(path(root)), fetchJson(path(`${root}/metrics?limit=200&${cursors.current.metrics ? `after=${cursors.current.metrics}` : "mode=sample"}`)),
-          fetchJson(path(`${root}/logs?limit=200&${cursors.current.logs ? `after=${cursors.current.logs}` : "mode=tail"}`)), fetchJson(path(`${root}/events?limit=200&${cursors.current.events ? `after=${cursors.current.events}` : "mode=tail"}`))]);
+          fetchJson(path(root), { signal: controller.signal }), fetchJson(path(`${root}/metrics?limit=200&${cursors.current.metrics ? `after=${cursors.current.metrics}` : "mode=sample"}`), { signal: controller.signal }),
+          fetchJson(path(`${root}/logs?limit=200&${cursors.current.logs ? `after=${cursors.current.logs}` : "mode=tail"}`), { signal: controller.signal }), fetchJson(path(`${root}/events?limit=200&${cursors.current.events ? `after=${cursors.current.events}` : "mode=tail"}`), { signal: controller.signal })]);
         if (!live) return;
         setDetails(job.job);
         for (const [stream, response, setter] of [["metrics", measured, setMetrics], ["logs", recorded, setLogs], ["events", activity, setEvents]]) {
@@ -212,8 +216,8 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
       finally { polling = false; }
     }
     poll(); const timer = setInterval(poll, 5000);
-    return () => { live = false; clearInterval(timer); };
-  }, [selectedJob, fetchJson, path]);
+    return () => { live = false; clearInterval(timer); controller.abort(); };
+  }, [view, selectedJob, fetchJson, path]);
 
   useEffect(() => {
     let live = true;
@@ -287,7 +291,7 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
           <span className={`tag ${job.status === "failed" ? "is-critical" : ""}`}>{job.status}</span><span className="list-detail">{job.kind === "run" ? `${job.completed_stages} / ${job.total_stages} stages` : `${job.method} · ${job.node_name || "No node"}`}</span></button>
         {<label className="training-compare"><input type="checkbox" checked={compare.includes(job.id)} onChange={(event) => setCompare(event.target.checked ? [...compare, job.id] : compare.filter((id) => id !== job.id))} />Compare</label>}
       </article>)}</div>
-      {runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow key={runDetails.id} canManage={canManage} canRegister={canRegister} runId={runDetails.id} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
+      {view === "history" && runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow key={runDetails.id} canManage={canManage} canRegister={canRegister} runId={runDetails.id} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
       {runDetails && !runDetails.graph && <section className="training-cycle" aria-label="Training cycle">
         <div className="card-row"><h4>{runDetails.output_name}</h4><span className="tag">{runDetails.status}</span></div>
         <p className="list-detail">{runDetails.completed_stages} of {runDetails.total_stages} stages completed. Stages have different durations.</p>

@@ -16,6 +16,8 @@ def main():
         raise ValueError("framework import checks must not expose CUDA devices")
     tests = []
     if pack == "hf":
+        from framework_compiler_check import check_compiler
+        check_compiler()
         import PIL
         import torchvision
         from sentence_transformers import SentenceTransformerTrainer
