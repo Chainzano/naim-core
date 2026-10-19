@@ -1,9 +1,24 @@
 """Retain small reader snapshots while Trainer keeps bounded resume checkpoints."""
-import hashlib
+import errno
 import json
+import os
 from pathlib import Path
+import shutil
 
 from progress import atomic_json
+from executor_sdk import checksum
+
+
+def copy_candidate(source, target):
+    """Share immutable snapshot weights; keep writable metadata separate."""
+    if Path(source).name == "model.safetensors":
+        try:
+            os.link(source, target)
+            return target
+        except OSError as error:
+            if error.errno != errno.EXDEV:
+                raise
+    return shutil.copyfile(source, target)
 
 
 def save_candidate(model, root, step):
@@ -16,7 +31,7 @@ def save_candidate(model, root, step):
     save_file(state, temporary)
     path = target / "model.safetensors"
     temporary.replace(path)
-    entry = {"step":int(step), "path":str(path), "sha256":hashlib.sha256(path.read_bytes()).hexdigest(), "resumable":False}
+    entry = {"step":int(step), "path":str(path), "sha256":checksum(path), "resumable":False}
     atomic_json(target / "candidate.json", entry)
     return entry
 

@@ -6,7 +6,7 @@ from pathlib import Path
 from progress import atomic_json
 
 
-def file_state(path):
+def file_state(path, hashed_paths=()):
     root = Path(path).resolve(strict=True)
     records = []
     for file in sorted(root.rglob("*")):
@@ -17,9 +17,17 @@ def file_state(path):
                 raise ValueError("native checkpoint state contains a special file")
             continue
         stat = file.stat()
-        records.append({"path": file.relative_to(root).as_posix(), "size": stat.st_size,
-                        "mtime_ns": stat.st_mtime_ns, "ctime_ns": stat.st_ctime_ns,
-                        "inode": stat.st_ino, "device": stat.st_dev})
+        relative = file.relative_to(root).as_posix()
+        record = {"path": relative, "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+                  "inode": stat.st_ino, "device": stat.st_dev}
+        if stat.st_nlink > 1 or relative in hashed_paths:
+            # Adding or removing a link changes ctime without changing bytes.
+            # Shared immutable state therefore needs a content check.
+            from executor_sdk import checksum
+            record["sha256"] = checksum(file)
+        else:
+            record["ctime_ns"] = stat.st_ctime_ns
+        records.append(record)
     if not records:
         raise ValueError("native checkpoint state is empty")
     return records
@@ -75,7 +83,8 @@ def checked_catalog(value):
     if (record.get("schema_version") != 2 or checkpoint == root or
             not checkpoint.is_relative_to(root) or
             not isinstance(record.get("file_state"), list) or
-            record["file_state"] != file_state(checkpoint)):
+            record["file_state"] != file_state(checkpoint, {
+                item["path"] for item in record["file_state"] if "sha256" in item})):
         raise ValueError("native checkpoint files changed after their completed save")
     marker = json.loads((checkpoint / "naim-training-state.json").read_text())
     from training_checkpoint import context

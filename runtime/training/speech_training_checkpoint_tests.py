@@ -1,19 +1,42 @@
 """Check portable speech recovery files without loading model weights."""
 import copy
+import errno
 import json
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from executor_sdk import artifact, checksum
 from speech_training_checkpoint import FORMAT, STATE, SpeechTrainingCheckpoint
+from reader_candidates import copy_candidate
 from training_checkpoint_tests import native_files
 import training_checkpoint_tests as fixtures
 
 
 class SpeechTrainingCheckpointTests(unittest.TestCase):
+    def test_candidate_links_survive_atomic_replacement_and_keep_metadata_separate(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "source"; source.mkdir()
+            weights = source / "model.safetensors"; weights.write_bytes(b"saved-candidate")
+            metadata = source / "candidate.json"; metadata.write_text('{"path":"original"}')
+            copied = root / "snapshot"
+            shutil.copytree(source, copied, copy_function=copy_candidate)
+            self.assertEqual(weights.stat().st_ino, (copied / weights.name).stat().st_ino)
+            (copied / metadata.name).write_text('{"path":"snapshot"}')
+            self.assertEqual(metadata.read_text(), '{"path":"original"}')
+            pending = source / "model.safetensors.partial"; pending.write_bytes(b"new-candidate")
+            pending.replace(weights)
+            self.assertEqual((copied / weights.name).read_bytes(), b"saved-candidate")
+            with patch("reader_candidates.os.link", side_effect=OSError(errno.EXDEV, "different disk")):
+                copy_candidate(weights, root / "cross-device.safetensors")
+            self.assertEqual((root / "cross-device.safetensors").read_bytes(), b"new-candidate")
+            with patch("reader_candidates.os.link", side_effect=OSError(errno.ENOSPC, "full")):
+                with self.assertRaises(OSError): copy_candidate(weights, root / "full.safetensors")
+
     def test_resume_retains_selection_candidates_and_rebases_best_model(self):
         for best_is_latest in [False, True]:
             with self.subTest(best_is_latest=best_is_latest), tempfile.TemporaryDirectory() as temp:

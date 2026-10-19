@@ -2,11 +2,11 @@
 from collections import Counter
 import json
 from pathlib import Path
-import shutil
 
 from executor_sdk import artifact, checksum, request, result
 from executors.framework_support import FrameworkProgress, checked_input, cuda, evaluation, model_output
 from progress import atomic_json
+from reader_candidates import copy_candidate
 
 
 def native_job(value, data, model):
@@ -144,7 +144,7 @@ def main():
                 target = snapshots / ("step-" + str(row["step"])) / "model.safetensors"
                 target.parent.mkdir()
                 if checksum(row["path"]) != row["sha256"]: raise ValueError("reader snapshot changed before export")
-                shutil.copyfile(row["path"], target)
+                copy_candidate(row["path"], target)
                 entries.append({"step": row["step"], "path": target.relative_to(snapshots).as_posix(), "sha256": row["sha256"]})
             atomic_json(snapshots / "index.json", entries)
             outputs = {"model": output, "checkpoints": artifact("checkpoint", snapshots, format="speech-reader-snapshots-v1", source_model_id=output["sha256"], source_job_id=value["job_id"])}

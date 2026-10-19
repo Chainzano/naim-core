@@ -373,7 +373,7 @@ def evaluate_reader(trainer, progress, **options):
 
 
 def train(job, progress=None, recovery=None):
-    from transformers import AutoFeatureExtractor, Trainer, TrainerCallback, set_seed
+    from transformers import AutoFeatureExtractor, Trainer, set_seed
     from safetensors.torch import save_file
     import jiwer
     config = {**job.get("training_config", {}), "method": job["method"]}
@@ -487,6 +487,19 @@ def train(job, progress=None, recovery=None):
     selection["policy"] = "post_calibration" if deferred_selection else "strict"
 
     class SpeechTrainer(Trainer):
+        def _save_checkpoint(self, model, trial):
+            from training_checkpoint import save_before_rotation
+            def complete():
+                if deferred_selection and job["method"] == "ctc_head":
+                    if retain_candidate(self.state.global_step):
+                        self.control.should_training_stop = True
+                        progress.emit("events", phase="candidate-limit", message="The declared reader-candidate limit was reached.")
+                if recovery:
+                    recovery.mark(Path(self.args.output_dir) / ("checkpoint-" + str(self.state.global_step)),
+                                  bool(getattr(self.args, "fp16", False)))
+            native_save = super()._save_checkpoint
+            save_before_rotation(self, lambda: native_save(model, trial), complete)
+
         def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
             inputs["augmentation_step"] = self.state.global_step
             return super().compute_loss(model, inputs, return_outputs=return_outputs, **kwargs)
@@ -525,28 +538,18 @@ def train(job, progress=None, recovery=None):
         progress.emit("events", phase="reader-candidate-saved", **entry)
         return len(saved_candidates(root)) >= int(config.get("max_reader_candidates", 31))
 
-    class ReaderCandidates(TrainerCallback):
-        def on_save(self, args, state, control, **kwargs):
-            if deferred_selection and job["method"] == "ctc_head" and state.is_world_process_zero:
-                if retain_candidate(state.global_step):
-                    control.should_training_stop = True
-                    progress.emit("events", phase="candidate-limit", message="The declared reader-candidate limit was reached.")
-            return control
-
     trainer = SpeechTrainer(model=model, args=arguments, train_dataset=train_dataset,
                       eval_dataset=periodic_validation, data_collator=data_collator,
                       compute_metrics=metrics,
                       preprocess_logits_for_metrics=lambda logits, labels: (logits[0] if isinstance(logits, tuple) else logits).argmax(-1),
-                      callbacks=[trainer_callback(progress), ReaderCandidates()] + ([recovery.callback()] if recovery else []))
+                      callbacks=[trainer_callback(progress)])
     frozen_before = frozen_parameter_hash(model.encoder) if progress.rank == 0 else None
     if config.get("dataset_sources") and not resume:
         initialize_selection(trainer, config, selection, constraints, progress)
     elif resume:
         constraints = selection.get("constraints", constraints)
     progress.emit("events", phase="training")
-    stop_detail = train_reader(trainer, config, progress,
-        retain_candidate if deferred_selection and job["method"] == "ctc_head" and progress.rank == 0 else None,
-        recovery.mark if recovery and progress.rank == 0 else None)
+    stop_detail = train_reader(trainer, config, progress)
     if config.get("dataset_sources") and not deferred_selection and not trainer.state.best_model_checkpoint:
         # A failed constraint must never replace the original selected reader.
         from safetensors.torch import load_file
