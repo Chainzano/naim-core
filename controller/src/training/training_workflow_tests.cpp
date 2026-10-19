@@ -28,6 +28,93 @@ HttpRequest Request(const std::string &method, const std::string &path,
   r.body = body.dump();
   return r;
 }
+void CheckStorageCapacityAdmission(const std::filesystem::path &root,
+                                   json executor) {
+  const auto directory = root / "storage-admission";
+  std::filesystem::create_directory(directory);
+  const auto path = (directory / "controller.sqlite").string();
+  naim::ControllerStore store(path);
+  store.Initialize();
+  store.CreateBootstrapAdmin("operator", "unused-test-password-hash");
+  naim::RegisteredHostRecord host;
+  host.node_name = "compute";
+  host.registration_state = "registered";
+  host.session_state = "connected";
+  host.capabilities_json =
+      R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
+  host.storage_role_enabled = true;
+  store.UpsertRegisteredHost(host);
+  executor["operations"][0]["resources"]["gpu"] = true;
+  store.UpsertControllerSetting("training.executors.v1",
+                                json::array({executor}).dump());
+  naim::HostObservation observation;
+  observation.node_name = host.node_name;
+  observation.disk_telemetry_json =
+      json{{"items", json::array({{{"disk_name", "storage-root"},
+                                   {"mount_point", "/storage"},
+                                   {"free_bytes", std::uint64_t{0}}}})}}
+          .dump();
+  store.UpsertHostObservation(observation);
+  naim::controller::ControllerRequestSupport support;
+  naim::controller::TrainingService service(support);
+  const auto call = [&](const HttpRequest &request) {
+    const auto response =
+        service.HandleRequest(path, directory.string(), request);
+    Check(response.has_value(), "storage admission request was not routed");
+    return *response;
+  };
+  const json graph = {
+      {"nodes", json::array({{{"id", "work"},
+                              {"type", "runtime.files.prepare"},
+                              {"settings",
+                               {{"node_name", "compute"}, {"max_minutes", 1},
+                                {"gpu_ids", json::array({"0"})},
+                                {"parameters", json::object()}}}}})},
+      {"edges", json::array()}};
+  const auto draft_response =
+      call(Request("POST", "drafts",
+                   {{"output_name", "Storage admission"},
+                    {"storage_node", "compute"},
+                    {"gpu_budget_hours", 1},
+                    {"graph", graph}}));
+  Check(draft_response.status_code == 201,
+        "storage admission draft was refused");
+  const auto id =
+      json::parse(draft_response.body).at("draft").at("id").get<std::string>();
+  const auto started = call(
+      Request("POST", "drafts/" + id + "/start",
+              {{"revision",
+                json::parse(draft_response.body).at("draft").at("revision")}}));
+  Check(started.status_code == 202,
+        "storage admission run was refused: " + started.body);
+  const auto run_id =
+      json::parse(started.body).at("run").at("id").get<std::string>();
+  for (int pass = 0; pass < 3; ++pass)
+    service.PumpWorkflows(path, directory.string());
+  const auto waiting =
+      json::parse(call(Request("GET", "runs/" + run_id)).body).at("run");
+  Check(waiting.at("stages")[0].at("status") == "queued" &&
+            waiting.at("stages")[0].at("resource_wait").at("required_bytes") ==
+                1048576 &&
+            waiting.at("phase").get<std::string>().starts_with(
+                "Waiting for storage") &&
+            store.LoadModelTrainingJobs().empty() &&
+            store.LoadHostAssignments().empty(),
+        "storage pressure created compute work or exhausted an attempt");
+  naim::controller::TrainingBudgetLedger ledger(path);
+  Check(
+      ledger.Read(waiting.at("experiment_budget_id")).at("reserved_gpu_ms") ==
+          0,
+      "storage admission reserved GPU allowance before capacity was available");
+  auto disks = json::parse(observation.disk_telemetry_json);
+  disks["items"][0]["free_bytes"] = 2ULL * 1024 * 1024;
+  observation.disk_telemetry_json = disks.dump();
+  store.UpsertHostObservation(observation);
+  service.PumpWorkflows(path, directory.string());
+  Check(store.LoadModelTrainingJobs().size() == 1 &&
+            store.LoadHostAssignments().size() == 1,
+        "a storage wait did not dispatch once capacity became available");
+}
 void CheckStoppedFileReconciliation(const std::filesystem::path &root,
                                     const json &executor) {
   for (const std::string state : {"absent", "exited", "running"}) {
@@ -1009,6 +1096,7 @@ int training_workflow_tests() {
       }})}};
   Check(naim::controller::ValidateTrainingExecutor(executor) == executor,
         "valid executor manifest rejected");
+  CheckStorageCapacityAdmission(root, executor);
   CheckStoppedFileReconciliation(root, executor);
   CheckNativePackageResources(root, executor);
   CheckArtifactProvenance(root);
