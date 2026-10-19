@@ -11,6 +11,19 @@
 #include <stdexcept>
 
 namespace naim::hostd {
+
+bool HostdTrainingRuntimeCommandSupport::UsesSharedGpuMemory(
+    const std::string &memory_query) {
+  const auto first = memory_query.find(',');
+  const auto second = memory_query.find(',', first == std::string::npos ? 0 : first + 1);
+  if (first == std::string::npos || second == std::string::npos)
+    return false;
+  const auto memory = HostdCommandSupport().Trim(
+      memory_query.substr(first + 1, second - first - 1));
+  return (memory == "N/A" || memory == "[N/A]") &&
+         memory_query.substr(second + 1).find("GB10") != std::string::npos;
+}
+
 namespace {
 
 std::string RequiredString(const nlohmann::json &payload,

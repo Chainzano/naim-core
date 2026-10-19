@@ -531,7 +531,8 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
       if (separator == std::string::npos)
         throw std::runtime_error("selected training GPU memory could not be read");
       const auto free_value = command_support_.Trim(free_text.substr(separator + 1));
-      const bool shared_memory = free_value.starts_with("N/A") && free_text.find("GB10") != std::string::npos;
+      const bool shared_memory =
+          HostdTrainingRuntimeCommandSupport::UsesSharedGpuMemory(free_text);
       const auto minimum_gpu = config.value("min_free_gpu_mib", std::uint64_t{4096});
       if (shared_memory) {
         if (!available_host_mib || *available_host_mib < minimum_gpu + minimum_host)
