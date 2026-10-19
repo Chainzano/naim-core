@@ -4,7 +4,7 @@ ARG FRAMEWORK_PACK
 # Triton compiles its CUDA driver extension when DPO first uses its GPU loss.
 # The extension needs a C compiler and the standard C headers at runtime.
 RUN if [ "${FRAMEWORK_PACK}" = hf ]; then \
-      apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && \
+      apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev python3-dev && \
       rm -rf /var/lib/apt/lists/*; \
     fi
 COPY runtime/training/requirements-framework-${FRAMEWORK_PACK}.txt /tmp/framework-requirements.txt
