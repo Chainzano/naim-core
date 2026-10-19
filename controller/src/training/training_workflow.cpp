@@ -48,6 +48,11 @@ bool ValidId(const std::string &id) {
 bool Active(const std::string &s) {
   return s == "queued" || s == "running" || s == "stopping";
 }
+bool FinishedReleaseSource(const Json &run) {
+  const auto status = run.value("status", std::string{});
+  return !run.value("has_active_stages", false) &&
+         (status == "completed" || status == "failed" || status == "stopped");
+}
 struct Conflict : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
@@ -1322,7 +1327,7 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors,
       if (!actions)
         error(
             id,
-            "Connect completed actions, or select a completed run to release.");
+            "Connect completed actions, or select a finished run to release.");
     }
   return {{"ok", errors.empty()}, {"errors", errors}};
 }
@@ -1447,15 +1452,9 @@ Json TrainingWorkflowResources(ControllerStore &store) {
   Json completed_runs = Json::array();
   for (const auto &record : store.LoadModelTrainingRuns()) {
     const auto run = Json::parse(record.payload_json);
-    if (!run.contains("graph") || run.value("hidden", false) ||
-        !run.value("workflow_finished", false))
+    if (!run.contains("graph") || run.value("hidden", false))
       continue;
-    if (std::all_of(run.at("stages").begin(), run.at("stages").end(),
-                    [](const Json &stage) {
-                      const auto status =
-                          stage.value("manual_status", std::string{});
-                      return status == "completed" || status == "skipped";
-                    }))
+    if (FinishedReleaseSource(BuildRunPayload(store, record, true)))
       completed_runs.push_back(
           {{"id", record.id}, {"name", run.value("output_name", record.id)}});
   }
@@ -2596,9 +2595,9 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               source_id != raw.at("id").get<std::string>()) {
             const auto saved = store.LoadModelTrainingRun(source_id);
             if (!saved ||
-                BuildRunPayload(store, *saved).at("status") != "completed")
+                !FinishedReleaseSource(BuildRunPayload(store, *saved, true)))
               throw std::invalid_argument(
-                  "Select a completed Training run for workspace release.");
+                  "Select a finished Training run with no active actions.");
             source = Json::parse(saved->payload_json);
           }
           if (!stage.contains("workspace_releases"))
