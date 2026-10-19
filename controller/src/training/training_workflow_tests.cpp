@@ -124,6 +124,10 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
                                     "training:" + job.id)
                   .size() == 1,
           "file reconciliation dispatched another attempt");
+    Check(!run.at("can_continue").get<bool>() &&
+              call(Request("POST", "runs/" + run_id + "/resume"))
+                      .status_code == 409,
+          "whole-workflow continuation bypassed interrupted action recovery");
   }
 }
 
@@ -237,7 +241,35 @@ void CheckNativePackageResources(const std::filesystem::path &root,
           .dump());
   store.UpdateHostAssignmentStatus(preparation_assignment.id,
                                    naim::HostAssignmentStatus::Applied);
+  const auto run_id = store.LoadModelTrainingRuns().front().id;
+  Check(call(Request("POST", "runs/" + run_id + "/stop")).status_code == 200,
+        "completed-source workflow did not stop between actions");
   service.PumpWorkflows(path, directory.string());
+  service.PumpWorkflows(path, directory.string());
+  const auto stopped =
+      json::parse(call(Request("GET", "runs/" + run_id + "/snapshot")).body)
+          .at("run");
+  Check(stopped.at("status") == "stopped" &&
+            stopped.at("can_continue").get<bool>() &&
+            stopped.at("completed_stages") == 1 &&
+            store.LoadModelTrainingJobs().size() == 1,
+        "stopped workflow lost its completed source or submitted pending work");
+  auto stopped_record = *store.LoadModelTrainingRun(run_id);
+  auto stopped_document = json::parse(stopped_record.payload_json);
+  stopped_document["workflow_finished"] = true;
+  stopped_record.payload_json = stopped_document.dump();
+  store.UpsertModelTrainingRun(stopped_record);
+  Check(call(Request("POST", "runs/" + run_id + "/resume")).status_code == 200 &&
+            !json::parse(store.LoadModelTrainingRun(run_id)->payload_json)
+                 .value("workflow_finished", true),
+        "continuation did not reopen the durable workflow latch");
+  service.PumpWorkflows(path, directory.string());
+  Check(store.LoadModelTrainingJob(preparation.id)->status == "completed" &&
+            store.LoadHostAssignments("store01", std::nullopt,
+                                      "training:" + preparation.id)
+                    .size() == 1 &&
+            store.LoadModelTrainingJobs().size() == 2,
+        "continuation repeated completed work or did not dispatch pending work");
   const auto ready_run =
       json::parse(store.LoadModelTrainingRuns().front().payload_json);
   Check(

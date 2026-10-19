@@ -1065,6 +1065,7 @@ json TrainingService::BuildRunPayload(
     run["catalogue"] = TrainingWorkflowCatalog(run.at("executors"));
   std::size_t complete = 0;
   bool active = false, failed = false, interrupted = false;
+  bool continuation_blocked = false;
   std::string phase = "Waiting for the next stage";
   auto finished_at = run.value("updated_at", std::string{});
   for (auto &stage : run["stages"]) {
@@ -1073,6 +1074,7 @@ json TrainingService::BuildRunPayload(
       const auto id = stage.at("job_ids").back().get<std::string>();
       stage["job_id"] = id;
       auto job = store.LoadModelTrainingJob(id);
+      continuation_blocked |= !job.has_value();
       if (job) {
         ReconcileTrainingJob(store, *job);
         if (!summary) stage["job"] = BuildJobPayload(*job);
@@ -1102,6 +1104,8 @@ json TrainingService::BuildRunPayload(
                                                               : "stopped";
     }
     stage["status"] = status;
+    continuation_blocked |= status != "completed" && status != "skipped" &&
+                            status != "pending";
     if (status == "completed" || status == "skipped")
       ++complete;
     if (ActiveTrainingStatus(status)) {
@@ -1128,6 +1132,8 @@ json TrainingService::BuildRunPayload(
   run["has_active_stages"] = active;
   run["completed_stages"] = complete;
   run["total_stages"] = total;
+  run["can_continue"] = run.contains("graph") && stopped && !active &&
+                        complete < total && !continuation_blocked;
   if (summary) {
     json result;
     for (const auto *key : {"id", "kind", "output_name", "created_at", "updated_at",
@@ -1380,6 +1386,13 @@ TrainingService::HandleRuns(const std::string &db_path,
         if (action == "stop" && !ActiveTrainingStatus(status) &&
             !current.value("has_active_stages", false) && status != "stopped")
           return BuildJson(409, json{{"message", "run is not active"}});
+        if (action == "resume" && run.contains("graph")) {
+          if (!current.value("can_continue", false))
+            return BuildJson(409,
+                             json{{"message", "Select the interrupted action "
+                                              "and choose its recovery first."}});
+          run["workflow_finished"] = false;
+        }
         run["control"] = action == "resume" ? "running" : "stopped";
         run["error_message"] =
             action == "fail"

@@ -209,6 +209,47 @@ test("operator can connect several artifacts to one declared input and remove on
   expect(state.errors).toEqual([]);
 });
 
+test("stopped workflows continue pending actions through keyboard control", async ({page},testInfo) => {
+  const state = await fixture(page, "training_operator");
+  const graph = {nodes:[{id:"prepare",type:"prepare_dataset",label:"Prepared source",settings:{},position:{x:0,y:0}},
+    {id:"train",type:"train",label:"Pending training",settings:{},position:{x:360,y:0}}],edges:[]};
+  const run = {id:"pending-run",kind:"run",output_name:"Continue prepared work · interface fixture",status:"stopped",control:"stopped",
+    can_continue:true,graph,budget:{limit_hours:1},completed_stages:1,total_stages:2,stages:[
+      {key:"prepare",label:"Prepared source",status:"completed",job_ids:["saved-preparation"]},
+      {key:"train",label:"Pending training",status:"pending",job_ids:[]}]};
+  state.runs.push(run);
+  let continued = 0;
+  await page.route("**/api/v1/training/runs/pending-run/resume", async route => {
+    continued += 1;
+    Object.assign(run, {status:"queued",control:"running",can_continue:false});
+    await route.fulfill({status:200,contentType:"application/json",body:JSON.stringify({run})});
+  });
+  await page.goto("/?page=models&tab=training&run=pending-run");
+  const button = page.getByRole("button", {name:"Continue workflow",exact:true});
+  await expect(button).toBeEnabled();
+  await expect(button).toHaveAccessibleDescription("Continue with actions that have not started. Completed results stay saved.");
+  await button.focus();
+  await screenshot(page,testInfo,"continue-pending-workflow");
+  await page.keyboard.press("Enter");
+  await expect(button).toHaveCount(0);
+  expect(continued).toBe(1);
+  expect(run.stages[0].job_ids).toEqual(["saved-preparation"]);
+  expect(run.stages[0].status).toBe("completed");
+  expect(state.errors).toEqual([]);
+});
+
+test("interrupted computation keeps action recovery instead of whole-workflow continuation", async ({page}) => {
+  const state = await fixture(page, "training_operator");
+  state.runs.push({id:"interrupted-run",kind:"run",output_name:"Interrupted work · interface fixture",status:"stopped",can_continue:false,
+    graph:{nodes:[{id:"train",type:"train",label:"Interrupted training",settings:{},position:{x:0,y:0}}],edges:[]},
+    budget:{limit_hours:1},completed_stages:0,total_stages:1,
+    stages:[{key:"train",label:"Interrupted training",status:"stopped",job_ids:["stopped-training"]}]});
+  await page.goto("/?page=models&tab=training&run=interrupted-run");
+  await expect(page.getByText("Select an interrupted action to choose recovery.",{exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Continue workflow",exact:true})).toHaveCount(0);
+  expect(state.errors).toEqual([]);
+});
+
 test("graph dimensions settle through repeated layout changes", async ({page},testInfo) => {
   const state=await fixture(page);
   const graph={nodes:["model","train","publish"].map((type,index)=>({id:type,type,position:{x:index*360,y:0},settings:{},label:`${type} · Long measured action label with several lines of text`})),edges:[]};
