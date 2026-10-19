@@ -208,6 +208,11 @@ int training_workspace_lifecycle_tests() {
     record_report();
     check(artifacts.CanRetireWorkspace(job.id),
           "published time-limited training could not release its workspace");
+    artifacts.RegisterJob(job.id, job.output_name);
+    const auto copies_before_release = artifacts.List().at(0).at("replicas");
+    const auto source_copies = std::count_if(
+        copies_before_release.begin(), copies_before_release.end(),
+        [](const Json &copy) { return copy.at("node_name") == "compute"; });
     const auto plan = artifacts.RetireWorkspace(job.id, "lease");
     check(artifacts.RetireWorkspace(job.id, "lease") == plan,
           "repeated retirement changed its source plan");
@@ -261,11 +266,18 @@ int training_workspace_lifecycle_tests() {
             "a history refresh made the released workspace available again");
     const auto copies = artifacts.List().at(0).at("replicas");
     check(
-        copies.size() == 2 && std::count_if(copies.begin(), copies.end(),
-                                            [](const Json &copy) {
-                                              return copy.at("state") ==
-                                                     "released";
-                                            }) == 1,
+        copies.size() == copies_before_release.size() &&
+            std::count_if(copies.begin(), copies.end(),
+                          [](const Json &copy) {
+                            return copy.at("node_name") == "compute" &&
+                                   copy.at("state") == "released";
+                          }) == source_copies &&
+            std::all_of(copies.begin(), copies.end(),
+                        [](const Json &copy) {
+                          return copy.at("node_name") == "compute" ||
+                                 (copy.at("node_name") == "store01" &&
+                                  copy.at("state") == "ready");
+                        }),
         "release removed the immutable version or changed its canonical copy");
     report["stop_reason"] = "user";
     record_report();
