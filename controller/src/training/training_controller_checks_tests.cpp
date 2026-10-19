@@ -533,6 +533,9 @@ int training_controller_checks_tests() {
             graph_executors[0].at("controller_check").at("fingerprint") ==
                 target_id &&
             graph_executors[0].at("operations").size() == 1 &&
+            TrainingExecutorBlocks(graph_executors)[0].at("label") ==
+                operation.at("label").get<std::string>() +
+                    " · " + file_approval.at("name").get<std::string>() &&
             TrainingExecutorBlocks(graph_executors)[0]
                     .at("controller_check")
                     .at("nodes")[0]

@@ -268,6 +268,7 @@ Json TrainingGraphExecutors(ControllerStore &store) {
                           peer.at("name").get<std::string>();
       if (manifest.at("label").get<std::string>().size() > 120)
         manifest["label"] = peer.at("name");
+      operation["label"] = manifest.at("label");
       manifest["operations"] = Json::array({operation});
       manifest.erase("plans");
       manifest["controller_check"] = {
