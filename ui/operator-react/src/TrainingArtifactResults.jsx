@@ -32,7 +32,7 @@ export default function TrainingArtifactResults({ outputs }) {
     </article>)}</section>}
     {checks.map(({ id, stage, value, label }) => <article className="list-card" key={id}><strong>{stage.label || stage.key} · {label}</strong><ModelAcceptance acceptance={value} /></article>)}
     {measurements.length > 0 && <div className="training-table-wrap"><table><caption>Measured executor results</caption><thead><tr><th>Action</th><th>Report</th><th>Split</th><th>Measure</th><th>Value</th><th>Node</th></tr></thead><tbody>{measurements.map(({ id, stage, value, label, key, measured, metric }) => <tr key={`${id}:${key}`}>
-      <th scope="row">{stage.label || stage.key}</th><td>{label}</td><td>{value.split || "—"}</td><td>{metric?.label || key.replaceAll("_", " ")}</td><td>{measured.toLocaleString(undefined, { maximumSignificantDigits:6 })}{metric?.unit ? ` ${metric.unit}` : ""}</td><td>{stage.job?.node_name || value.node_name || "—"}</td>
+      <th scope="row">{stage.label || stage.key}</th><td>{label}</td><td>{value.split || "—"}</td><td>{metric?.label || key.replaceAll("_", " ")}</td><td>{measured.toLocaleString(undefined, { maximumSignificantDigits:6 })}{metric?.unit ? ` ${metric.unit}` : ""}</td><td>{stage.job?.node_name || stage.controller_check?.node_name || value.node_name || "—"}</td>
     </tr>)}</tbody></table></div>}
   </>;
 }

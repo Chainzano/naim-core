@@ -8,7 +8,7 @@ const catalogue = JSON.parse(raw.slice(raw.indexOf("(") + 1, raw.lastIndexOf(")C
 const gallery = process.env.NAIM_TRAINING_GALLERY;
 
 test("remote check selects its own node and GPU without a local worker registration", async ({page}, testInfo) => {
-  const remote = {fingerprint:"a".repeat(64), name:"GX checks", nodes:[{node_name:"gx-private", session_state:"connected", gpu_telemetry:{devices:[{gpu_device:"0",name:"Target CUDA",free_vram_mb:95000}]}}]};
+  const remote = {fingerprint:"a".repeat(64), name:"GX checks", nodes:[{node_name:"gx-private", session_state:"connected", gpu_telemetry:{devices:[{gpu_device:"0",name:"Target CUDA",total_vram_mb:0,free_vram_mb:0},{gpu_device:"1",name:"Discrete CUDA",total_vram_mb:24000,free_vram_mb:0}]}}]};
   const operation = {type:"runtime.remote-fixture.evaluate",label:"Check reader on target",description:"Copy checked input files before CUDA evaluation.",controller_check:remote,
     inputs:[],output:"report",fields:[
       {key:"node_name",type:"node",label:"Target node · GX checks",default:"",help:"Use this controller's target worker."},
@@ -22,7 +22,10 @@ test("remote check selects its own node and GPU without a local worker registrat
   await page.getByLabel("Open a saved draft",{exact:true}).selectOption("remote-check");
   const node = page.getByRole("combobox",{name:"Target node · GX checks",exact:true});
   await node.selectOption("gx-private");
-  await page.getByRole("checkbox",{name:/GPU 0 · Target CUDA/}).check();
+  const shared = page.getByRole("checkbox",{name:/GPU 0 · Target CUDA/});
+  await expect(shared.locator("..")).toContainText("Free GPU memory not reported");
+  await expect(page.getByRole("checkbox",{name:/GPU 1 · Discrete CUDA/}).locator("..")).toContainText("0 MiB free");
+  await shared.check();
   await page.getByRole("button",{name:"Save draft",exact:true}).click();
   await expect.poll(()=>state.drafts[0].graph.nodes[0].settings.gpu_ids).toEqual(["0"]);
   await expect(node.locator("option")).toHaveText(["Select a CUDA node","GX checks · gx-private"]);
