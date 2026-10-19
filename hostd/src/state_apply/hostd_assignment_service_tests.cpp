@@ -34,6 +34,7 @@ public:
   mutable std::condition_variable changed;
   std::string database;
   mutable int control_id = 0;
+  mutable int failed_control_id = 0;
   mutable bool failure_recorded = false;
   mutable bool second_started = false;
   mutable bool control_seen = false;
@@ -104,7 +105,9 @@ public:
   void ReconcileModelTrainingJobs(const std::string &,
                                   HostdBackend *) const override {}
   nlohmann::json
-  ControlModelTrainingJob(const nlohmann::json &) const override {
+  ControlModelTrainingJob(const nlohmann::json &payload) const override {
+    if (payload.value("fail", false))
+      throw std::runtime_error("The first control action failed.");
     const std::lock_guard lock(mutex);
     control_seen = true;
     changed.notify_all();
@@ -138,6 +141,12 @@ public:
     control.assignment_type = "model-training-control";
     control.desired_generation = 3;
     control.max_attempts = 1;
+    control.desired_state_json = Json{{"action", "reconcile"}}.dump();
+    control.desired_state_json =
+        Json{{"action", "reconcile"}, {"fail", true}}.dump();
+    failed_control_id = store.EnsureHostAssignment(control);
+    control.plane_name = "fixture:4";
+    control.desired_generation = 4;
     control.desired_state_json = Json{{"action", "reconcile"}}.dump();
     control_id = store.EnsureHostAssignment(control);
     control_before_release = changed.wait_for(lock, std::chrono::seconds(5),
@@ -284,6 +293,8 @@ int hostd_assignment_service_tests() {
   };
   Check(status(failed) == naim::HostAssignmentStatus::Failed &&
             status(second) == naim::HostAssignmentStatus::Applied &&
+            status(support.failed_control_id) ==
+                naim::HostAssignmentStatus::Failed &&
             status(support.control_id) == naim::HostAssignmentStatus::Applied,
         "Failure isolation lost an assignment result or replayed failed work.");
   std::filesystem::remove_all(root);
