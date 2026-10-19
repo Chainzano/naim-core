@@ -109,7 +109,8 @@ bool SelectedCopy(const Json &inputs, const Json &output, std::size_t depth,
     return false;
   if (inputs.is_object() && inputs.contains("artifact_contract_version")) {
     if (Metadata(inputs) == Metadata(output) &&
-        inputs.value("manifest_sha256", Json()) == output.at("manifest_sha256") &&
+        inputs.value("manifest_sha256", Json()) ==
+            output.at("manifest_sha256") &&
         inputs.value("storage_publication", Json()) ==
             output.at("storage_publication"))
       return true;
@@ -349,8 +350,8 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
       std::size_t visits = 0;
       if (job->status != "completed" ||
           output.value("verified_node", std::string{}) != job->node_name ||
-          !SelectedCopy(config.value("executor_inputs", Json::object()),
-                        output, 0, visits) ||
+          !SelectedCopy(config.value("executor_inputs", Json::object()), output,
+                        0, visits) ||
           Version(output.at("sha256")) != Metadata(output))
         throw std::invalid_argument(
             "The prepared copy differs from its registered input version.");

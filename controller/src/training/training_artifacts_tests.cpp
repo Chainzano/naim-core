@@ -277,8 +277,9 @@ int training_artifacts_tests() {
               file_output.at("storage_publication"),
           "file publication lost its canonical payload and manifest paths");
     const auto change_receipt = [&](const std::string &id, auto change) {
-      const auto assignment = store.LoadHostAssignments(
-          "compute", std::nullopt, "training:" + id).back();
+      const auto assignment =
+          store.LoadHostAssignments("compute", std::nullopt, "training:" + id)
+              .back();
       auto progress = Json::parse(assignment.progress_json);
       change(progress.at("report"));
       store.UpdateHostAssignmentStatus(assignment.id,
@@ -310,8 +311,9 @@ int training_artifacts_tests() {
       report["storage_publication"]["status"] = "verified";
       report["compute_status"] = "completed";
     });
-    rejects([&] { artifacts.RegisterJob("publication-retry", "Wrong outcome"); },
-            "publication accepted a different terminal compute outcome");
+    rejects(
+        [&] { artifacts.RegisterJob("publication-retry", "Wrong outcome"); },
+        "publication accepted a different terminal compute outcome");
 
     const auto copied_receipt = [&](const std::string &id, auto change) {
       auto copy = descriptor(id, "model", 'd');
@@ -325,7 +327,8 @@ int training_artifacts_tests() {
       config["executor_inputs"] = {{"artifact", direct}};
       saved.training_config_json = config.dump();
       store.UpsertModelTrainingJob(saved);
-      change_receipt(id, [](Json &report) { report.erase("storage_publication"); });
+      change_receipt(id,
+                     [](Json &report) { report.erase("storage_publication"); });
     };
     copied_receipt("prepared-existing", [](Json &) {});
     artifacts.RegisterJob("prepared-existing", "Prepared registered input");
@@ -334,7 +337,8 @@ int training_artifacts_tests() {
     for (const auto &version : artifacts.List())
       if (version.at("sha256") == std::string(64, 'd'))
         for (const auto &copy : version.at("replicas"))
-          prepared_registered |= copy.at("path") == "/compute/prepared-existing/data";
+          prepared_registered |=
+              copy.at("path") == "/compute/prepared-existing/data";
     check(prepared_registered,
           "prepared input copy was not registered for downstream CUDA work");
     for (const std::string field : {"sha256", "manifest_sha256", "path",
@@ -343,9 +347,12 @@ int training_artifacts_tests() {
       copied_receipt(id, [&](Json &copy) {
         if (field == "storage_publication")
           copy[field]["node_name"] = "other-storage";
-        else if (field == "path") copy[field] = "/private/outside";
-        else if (field == "verified_node") copy[field] = "other-node";
-        else copy[field] = std::string(64, 'f');
+        else if (field == "path")
+          copy[field] = "/private/outside";
+        else if (field == "verified_node")
+          copy[field] = "other-node";
+        else
+          copy[field] = std::string(64, 'f');
       });
       rejects([&] { artifacts.RegisterJob(id, "Forged prepared copy"); },
               "prepared copy accepted an unbound identity, path or receipt");
@@ -359,7 +366,8 @@ int training_artifacts_tests() {
     rejects([&] { artifacts.RegisterJob("prepared-unselected", "Unselected"); },
             "prepared copy registered content outside the selected input tree");
     copied_receipt("prepared-unregistered-storage", [](Json &) {});
-    auto unknown_job = *store.LoadModelTrainingJob("prepared-unregistered-storage");
+    auto unknown_job =
+        *store.LoadModelTrainingJob("prepared-unregistered-storage");
     auto unknown_config = Json::parse(unknown_job.training_config_json);
     unknown_config["executor_inputs"]["artifact"]["storage_publication"]
                   ["report_relative_path"] = "unregistered-report.json";
@@ -369,8 +377,9 @@ int training_artifacts_tests() {
       report["outputs"]["output"]["storage_publication"] =
           unknown_config["executor_inputs"]["artifact"]["storage_publication"];
     });
-    rejects([&] { artifacts.RegisterJob(unknown_job.id, "Unknown storage proof"); },
-            "input metadata replaced an independently registered storage proof");
+    rejects(
+        [&] { artifacts.RegisterJob(unknown_job.id, "Unknown storage proof"); },
+        "input metadata replaced an independently registered storage proof");
     auto file_inputs =
         Json{{"first", direct}, {"second", Json::array({direct, direct})}};
     file_inputs["first"]["path"] = "/private/ignored";
