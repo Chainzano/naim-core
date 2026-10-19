@@ -101,6 +101,18 @@ Json Metadata(Json value) {
             });
   return value;
 }
+// A retained publication retry can preserve its intermediate report status.
+// Read the terminal compute outcome only after storage confirms publication.
+std::string ReceiptStatus(const Json &report) {
+  const auto status = report.value("status", std::string{});
+  const auto compute = report.value("compute_status", std::string{});
+  if (status == "publishing" &&
+      (compute == "completed" || compute == "stopped") &&
+      report.value("storage_publication", Json::object())
+              .value("status", std::string{}) == "verified")
+    return compute;
+  return status;
+}
 bool PathReferences(const Json &value, const std::filesystem::path &root) {
   if (value.is_string()) {
     const std::filesystem::path path(value.get<std::string>());
@@ -254,9 +266,8 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
   const auto report = Json::parse(latest->progress_json).at("report");
   if (report.at("job_id") != job_id ||
       report.at("assignment_id") != latest->id ||
-      (failed ? report.value("status", std::string{}) != "failed"
-              : (report.value("status", std::string{}) != "completed" &&
-                 report.value("status", std::string{}) != "stopped")))
+      (failed ? ReceiptStatus(report) != "failed"
+              : ReceiptStatus(report) != job->status))
     throw std::invalid_argument(
         "The artifact receipt belongs to different work.");
   struct Pending {
@@ -311,7 +322,38 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
     Digest(output.at("sha256"));
     Digest(output.at("manifest_sha256"));
     References(output.at("dependencies"));
-    const auto aggregate = report.at("storage_publication");
+    auto aggregate = report.value("storage_publication", Json::object());
+    if (aggregate.empty()) {
+      // Copying an existing input does not publish a new content version.
+      // Bind the receipt to both the selected input and a trusted storage copy.
+      const auto config = Json::parse(job->training_config_json);
+      const auto input = config.value("executor_inputs", Json::object())
+                             .value("artifact", Json::object());
+      if (config.value("executor_operation", std::string{}) != "materialize" ||
+          job->status != "completed" || !replicas.empty() ||
+          output.value("verified_node", std::string{}) != job->node_name ||
+          Metadata(input) != Metadata(output) ||
+          Version(output.at("sha256")) != Metadata(output) ||
+          input.at("manifest_sha256") != output.at("manifest_sha256") ||
+          input.at("storage_publication") != output.at("storage_publication"))
+        throw std::invalid_argument(
+            "The prepared copy differs from its registered input version.");
+      bool known_publication = false;
+      Statement source(db_.get(),
+                       "SELECT replica_json FROM training_artifact_replicas "
+                       "WHERE sha256=?1 AND state='ready'");
+      source.BindText(1, output.at("sha256"));
+      while (source.StepRow()) {
+        const auto copy = Json::parse(ToColumnText(source.raw(), 0));
+        known_publication |=
+            copy.value("storage_publication", Json::object()) ==
+            output.at("storage_publication");
+      }
+      if (!known_publication)
+        throw std::invalid_argument(
+            "The prepared copy has no registered storage publication.");
+      aggregate = output.at("storage_publication");
+    }
     const bool files = aggregate.value("type", std::string{}) == "files-v2";
     const auto configured_publication =
         Json::parse(job->training_config_json)
@@ -513,7 +555,7 @@ bool TrainingArtifacts::CanRetireWorkspace(const std::string &job_id) {
   const auto report = progress.value("report", Json::object());
   return report.value("job_id", std::string{}) == job_id &&
          report.value("assignment_id", 0) == latest->id &&
-         report.value("status", std::string{}) == "stopped" &&
+         ReceiptStatus(report) == "stopped" &&
          report.value("stop_reason", std::string{}) == "time_limit" &&
          report.value("storage_publication", Json::object())
                  .value("status", std::string{}) == "verified";

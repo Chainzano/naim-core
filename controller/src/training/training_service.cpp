@@ -1088,6 +1088,10 @@ json TrainingService::BuildRunPayload(
           status = "awaiting_review";
       }
     }
+    // A finished worker job can still fail output validation or registration.
+    if (stage.value("manual_status", "pending") == "failed" &&
+        !ActiveTrainingStatus(status))
+      status = "failed";
     if (stage.value("manual_status", "pending") == "pending" &&
         stage.contains("budget_wait")) {
       status = "awaiting_budget";

@@ -256,6 +256,20 @@ void CheckNativePackageResources(const std::filesystem::path &root,
         "stopped workflow lost its completed source or submitted pending work");
   auto stopped_record = *store.LoadModelTrainingRun(run_id);
   auto stopped_document = json::parse(stopped_record.payload_json);
+  auto registration_failure = stopped_record;
+  auto failed_document = stopped_document;
+  failed_document["stages"][0]["manual_status"] = "failed";
+  failed_document["stages"][0]["error_message"] = "Storage receipt is missing.";
+  registration_failure.payload_json = failed_document.dump();
+  store.UpsertModelTrainingRun(registration_failure);
+  const auto failed_payload =
+      json::parse(call(Request("GET", "runs/" + run_id + "/snapshot")).body)
+          .at("run");
+  store.UpsertModelTrainingRun(stopped_record);
+  Check(failed_payload.at("stages")[0].at("status") == "failed" &&
+            failed_payload.at("completed_stages") == 0 &&
+            !failed_payload.at("can_continue").get<bool>(),
+        "completed worker compute hid an output registration failure");
   stopped_document["workflow_finished"] = true;
   stopped_record.payload_json = stopped_document.dump();
   store.UpsertModelTrainingRun(stopped_record);
