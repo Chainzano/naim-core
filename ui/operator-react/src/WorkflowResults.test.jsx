@@ -31,3 +31,13 @@ it("shows file-only outputs without an empty speech quality table", () => {
   expect(output).toContain("2 MiB");
   expect(output).not.toContain("<table");
 });
+
+it("shows the actual target node for a remote report without a source job", () => {
+  const run = { status:"completed", stages:[{key:"target",label:"Device check",
+    controller_check:{state:"completed",node_name:"gpu01-bcc9",assignment_id:42},
+    result:{outputs:{report:{kind:"report",complete:true,node_name:"original-copy",evaluation:{wer:.17}}}},
+  }] };
+  const output = renderToStaticMarkup(<WorkflowResults run={run} />);
+  expect(output).toContain("<td>gpu01-bcc9</td>");
+  expect(output).not.toContain("original-copy");
+});
