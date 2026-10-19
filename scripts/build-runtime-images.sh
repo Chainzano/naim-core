@@ -121,7 +121,7 @@ fi
 resolve_docker
 
 build_runtime_image() {
-  "${docker_cmd[@]}" build "$@"
+  "${docker_cmd[@]}" build "$@" || return "$?"
   if [[ -n "${NAIM_LOCAL_BUILD_CACHE_MAX_USED_SPACE:-}" ]]; then
     # Large contexts can fill the builder between release components. Keep the
     # configured bound after each completed image, while retaining its tag.
