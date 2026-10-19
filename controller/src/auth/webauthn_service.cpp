@@ -641,7 +641,7 @@ json VerifyAuthentication(const json& payload) {
       static_cast<std::uint32_t>(credential_payload.value("counter", 0));
   if (auth_data.sign_count != 0 && stored_counter != 0 &&
       auth_data.sign_count <= stored_counter) {
-    throw WebAuthnError("signature counter did not increase");
+    return json{{"verified", false}, {"authenticationInfo", nullptr}};
   }
 
   return json{
