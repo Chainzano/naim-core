@@ -356,8 +356,82 @@ void CheckNativePackageResources(const std::filesystem::path &root,
           versions[1].at("compatible") == true,
       "recovery did not expose the recorded and registered executor versions: " +
           versions.dump() + "; expected update " + update_digest);
+  // Connected pending actions can opt in without changing prior work or branches.
+  auto pending_run = native_state;
+  auto pending_block = native_graph.at("nodes")[1];
+  const auto add_pending = [&](const std::string &key, bool connected) {
+    auto block = pending_block;
+    block["id"] = key;
+    pending_run["graph"]["nodes"].push_back(block);
+    pending_run["stages"].push_back({{"key", key}, {"job_ids", json::array()},
+                                     {"manual_status", "pending"}});
+    if (connected)
+      pending_run["graph"]["edges"].push_back(
+          {{"source", "training"}, {"target", key},
+           {"sourceHandle", "checkpoint"}, {"targetHandle", "checkpoint"}});
+  };
+  add_pending("continue", true);
+  add_pending("unrelated", false);
+  add_pending("completed", true);
+  pending_run["stages"].back()["manual_status"] = "completed";
+  add_pending("started", true);
+  pending_run["stages"].back()["job_ids"] = json::array({"already-started"});
+  add_pending("separate-version", true);
+  auto separate_executor = native_executor;
+  separate_executor["version"] = "separately-selected";
+  pending_run["stages"].back()["executor_manifest"] = separate_executor;
+  add_pending("transitive", false);
+  pending_run["graph"]["edges"].push_back(
+      {{"source", "continue"}, {"target", "transitive"},
+       {"sourceHandle", "checkpoint"}, {"targetHandle", "checkpoint"}});
+  const auto unchanged_pending = pending_run;
+  auto incompatible_pending = updated_executor;
+  incompatible_pending["operations"].back()["inputs"][0]["type"] = "model";
+  bool rejected_pending = false;
+  try {
+    naim::controller::UpdatePendingTrainingExecutors(pending_run, "training",
+        native_executor, incompatible_pending, 3);
+  } catch (const std::invalid_argument &) {
+    rejected_pending = true;
+  }
+  Check(rejected_pending && pending_run == unchanged_pending,
+        "an incompatible connected update changed pending work");
+  auto missing_parameter = updated_executor;
+  auto &pending_parameters = missing_parameter["operations"].back()["parameters"];
+  pending_parameters["properties"]["required_new_value"] = {{"type", "string"}};
+  pending_parameters["required"].push_back("required_new_value");
+  rejected_pending = false;
+  try {
+    naim::controller::UpdatePendingTrainingExecutors(pending_run, "training",
+        native_executor, missing_parameter, 3);
+  } catch (const std::invalid_argument &) {
+    rejected_pending = true;
+  }
+  Check(rejected_pending && pending_run == unchanged_pending,
+        "a pending parameter error changed run history");
+  naim::controller::UpdatePendingTrainingExecutors(pending_run, "training",
+      native_executor, updated_executor, 3);
+  for (const auto &stage : pending_run.at("stages")) {
+    const auto key = stage.at("key").get<std::string>();
+    if (key == "continue" || key == "transitive")
+      Check(stage.at("executor_manifest") == updated_executor,
+            "a connected pending action kept the previous executor");
+    else {
+      const auto previous = std::find_if(unchanged_pending.at("stages").begin(),
+          unchanged_pending.at("stages").end(),
+          [&](const json &value) { return value.at("key") == key; });
+      Check(stage == *previous, "an unrelated or started action changed executor");
+    }
+  }
+  Check(pending_run.at("executor_revisions").size() == 2 &&
+            pending_run.at("executors") == unchanged_pending.at("executors"),
+        "pending executor updates lost their separate revision history");
   const auto prior_revision =
       store.LoadModelTrainingRun(native_id)->payload_json;
+  Check(call(Request("POST", route,
+                     {{"action", "new_attempt"}, {"update_pending_executor", true}}))
+                .status_code == 422,
+        "pending executor updates accepted no selected version");
   Check(call(Request("POST", route,
                      {{"action", "new_attempt"},
                       {"executor_update", update_digest},

@@ -1520,8 +1520,24 @@ test("executor recovery selects a registered update for one new attempt",async({
   await screenshot(page,testInfo,"executor-recovery-registered-update",{fullPage:false});
   await panel.getByRole("button",{name:"Start a new attempt",exact:true}).click();
   await expect.poll(()=>state.recoveries.length).toBe(1);
-  expect(state.recoveries[0]).toMatchObject({action:"new_attempt",executor_update:"2".repeat(64),use_current_runtime:false,settings:{parameters:{revision_note:"Checked update"}}});
+  expect(state.recoveries[0]).toMatchObject({action:"new_attempt",executor_update:"2".repeat(64),update_pending_executor:false,use_current_runtime:false,settings:{parameters:{revision_note:"Checked update"}}});
   expect(graph).toEqual(before);
+  expect(state.errors).toEqual([]);
+});
+
+test("executor recovery explicitly updates connected pending actions",async({page})=>{
+  const {state,panel}=await executorUpdateFixture(page);
+  await expect(panel.getByLabel("Update connected pending actions",{exact:true})).toHaveCount(0);
+  await panel.getByLabel("Executor for this attempt",{exact:true}).selectOption("2".repeat(64));
+  const pending=panel.getByLabel("Update connected pending actions",{exact:true});
+  await expect(pending).not.toBeChecked();
+  await pending.check();
+  await panel.getByRole("button",{name:"Explain Connected executor updates",exact:true}).click();
+  await expect(page.getByRole("dialog",{name:"Connected executor updates explanation"})).toContainText("before it saves any changes");
+  await page.keyboard.press("Escape");
+  await panel.getByRole("button",{name:"Start a new attempt",exact:true}).click();
+  await expect.poll(()=>state.recoveries.length).toBe(1);
+  expect(state.recoveries[0]).toMatchObject({action:"new_attempt",executor_update:"2".repeat(64),update_pending_executor:true});
   expect(state.errors).toEqual([]);
 });
 
