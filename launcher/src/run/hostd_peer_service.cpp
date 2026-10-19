@@ -807,6 +807,13 @@ void HostdPeerService::RecordPeerForTesting(const std::string& peer_node_name) {
 void HostdPeerService::FlushPeerStateForTesting() {
   WritePeerState(true);
 }
+void HostdPeerService::AuthorizeDownloadForTesting(
+    const std::string &id, const std::vector<std::string> &paths) {
+  std::lock_guard lock(backend_mutex_);
+  transfer_ticket_cache_[id] =
+      {paths, kMaxPeerTransferChunkBytes, std::time(nullptr) + 60};
+}
+
 void HostdPeerService::AuthorizeUploadForTesting(const std::string &id,
                                                  const std::string &path,
                                                  const std::string &sha,
@@ -1088,10 +1095,11 @@ std::string HostdPeerService::HandlePeerJsonRequest(
       continue;
     }
     const std::string source_path = path_value.get<std::string>();
-    if (!ValidateTicketForPath(ticket_id, source_path, &source_paths, &max_chunk_bytes)) {
+    if (!ValidateTicketForPath(ticket_id, source_path, nullptr, &max_chunk_bytes)) {
       *status_code = 403;
       return json{{"status", "forbidden"}}.dump();
     }
+    source_paths.push_back(source_path);
   }
   if (source_paths.empty()) {
     *status_code = 400;
