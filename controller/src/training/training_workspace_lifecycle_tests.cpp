@@ -395,6 +395,8 @@ int training_workspace_lifecycle_tests() {
       unfinished.status = state;
       store.UpsertModelTrainingJob(unfinished);
       source_run["control"] = state == "failed" ? "running" : "stopped";
+      source_run["workflow_finished"] = state != "running";
+      source_run["stages"][1]["manual_status"] = state;
       store.UpsertModelTrainingRun({"source-run", source_run.dump()});
       HttpRequest resources_request;
       resources_request.method = "GET";
@@ -413,25 +415,40 @@ int training_workspace_lifecycle_tests() {
       auto terminal_cleanup = cleanup;
       terminal_cleanup["settings"]["options"]["source_run"] = "source-run";
       const auto terminal_id = "release-terminal-" + state;
-      Json terminal_run = {{"id", terminal_id}, {"control", "running"},
+      Json terminal_run = {
+          {"id", terminal_id},
+          {"control", "running"},
           {"budget", {{"limit_hours", 0}}},
-          {"graph", {{"nodes", Json::array({terminal_cleanup})}, {"edges", Json::array()}}},
-          {"stages", Json::array({{{"key", "release"}, {"label", "Release checked copies"},
-                                   {"manual_status", "pending"}, {"job_ids", Json::array()}}})}};
+          {"graph",
+           {{"nodes", Json::array({terminal_cleanup})},
+            {"edges", Json::array()}}},
+          {"stages", Json::array({{{"key", "release"},
+                                   {"label", "Release checked copies"},
+                                   {"manual_status", "pending"},
+                                   {"job_ids", Json::array()}}})}};
       store.UpsertModelTrainingRun({terminal_id, terminal_run.dump()});
       service.PumpWorkflows(store.db_path(), directory.string());
-      const auto outcome = Json::parse(store.LoadModelTrainingRun(terminal_id)->payload_json)
-                               .at("stages").at(0);
+      const auto outcome =
+          Json::parse(store.LoadModelTrainingRun(terminal_id)->payload_json)
+              .at("stages")
+              .at(0);
       if (state == "running") {
         check(outcome.at("manual_status") == "failed" &&
-                  outcome.at("error_message").get<std::string>().find("no active actions") != std::string::npos,
+                  outcome.at("error_message")
+                          .get<std::string>()
+                          .find("no active actions") != std::string::npos,
               "an active source run entered workspace release");
       } else {
+        if (!outcome.contains("retained_workspaces"))
+          throw std::runtime_error("Finished source " + state + ": " +
+                                   outcome.dump());
         check(outcome.at("workspace_releases").size() == 1 &&
                   outcome.at("workspace_releases")[0].at("job_id") == job.id &&
                   outcome.at("retained_workspaces").size() == 1 &&
-                  outcome.at("retained_workspaces")[0].at("job_id") == unfinished.id,
-              "finished-run cleanup lost an unfinished attempt or retained checked work");
+                  outcome.at("retained_workspaces")[0].at("job_id") ==
+                      unfinished.id,
+              "finished-run cleanup lost an unfinished attempt or retained "
+              "checked work");
       }
     }
   } catch (...) {

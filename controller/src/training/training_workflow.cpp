@@ -1627,18 +1627,24 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
             if (!source_id.empty()) {
               const auto source = store.LoadModelTrainingRun(source_id);
               if (!source ||
-                  BuildRunPayload(store, *source).at("status") != "completed")
+                  !FinishedReleaseSource(BuildRunPayload(store, *source, true)))
                 throw std::invalid_argument(
-                    "Select a completed Training run for workspace release.");
+                    "Select a finished Training run with no active actions.");
               const auto source_payload = Json::parse(source->payload_json);
-              for (const auto &stage : source_payload.at("stages"))
+              TrainingArtifacts artifacts(store);
+              for (const auto &stage : source_payload.at("stages")) {
+                if (stage.value("reused", false))
+                  continue;
                 for (const auto &id : stage.at("job_ids")) {
                   const auto job = store.LoadModelTrainingJob(id);
                   if (!job)
-                    throw std::invalid_argument(
-                        "A source Training job record is unavailable.");
-                  execution_nodes.insert(job->node_name);
+                    throw std::invalid_argument("Source Training job " +
+                                                id.get<std::string>() +
+                                                " is unavailable.");
+                  if (artifacts.CanRetireWorkspace(job->id))
+                    execution_nodes.insert(job->node_name);
                 }
+              }
             } else {
               for (const auto &action : d.at("graph").at("nodes")) {
                 const auto action_settings = Settings(action, executors);
@@ -2614,8 +2620,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           for (const auto &job_id : jobs) {
             const auto job = store.LoadModelTrainingJob(job_id);
             if (!job)
-              throw std::invalid_argument(
-                  "A source Training job record is unavailable.");
+              throw std::invalid_argument("Source Training job " + job_id +
+                                          " is unavailable.");
             const auto config = Json::parse(job->training_config_json);
             if (!artifacts.CanRetireWorkspace(job_id) ||
                 !config.contains("executor_manifest") ||
