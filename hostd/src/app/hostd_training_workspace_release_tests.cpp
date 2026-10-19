@@ -3,6 +3,7 @@
 #include <chrono>
 #include <fstream>
 #include <future>
+#include <sstream>
 #include <stdexcept>
 
 namespace {
@@ -115,6 +116,46 @@ struct Fixture {
 } // namespace
 
 int hostd_training_workspace_release_tests() {
+  {
+    const std::string id(64, 'a');
+    const auto mount = [](const std::string &container,
+                          const std::string &name) {
+      return "1 0 8:8 /docker/containers/" + container + "/" + name + " /etc/" +
+             name + " rw - ext4 /dev/data rw\n";
+    };
+    for (const auto &source :
+         {std::string{}, mount(id, "hostname"),
+          mount(id, "hostname") + mount(std::string(64, 'b'), "hosts"),
+          mount(id, "hostname") + mount(id, "hostname") + mount(id, "hosts"),
+          mount("not-a-container-id", "hostname") + mount(id, "hosts")}) {
+      std::istringstream input(source);
+      Check(naim::hostd::TrainingSupervisorContainerId(input).empty(),
+            "incomplete or ambiguous kernel mounts identified a supervisor");
+    }
+    std::istringstream input(mount(id, "hostname") + mount(id, "hosts"));
+    Check(naim::hostd::TrainingSupervisorContainerId(input) == id,
+          "kernel bind mounts did not identify this worker container");
+  }
+  {
+    Fixture test;
+    test.io.supervisor_container_id = std::string(64, 'a');
+    auto supervisor = test.Container(false, true);
+    supervisor["mounts"][0]["Source"] = test.storage.string();
+    test.io.inspect_containers = [&] { return Json::array({supervisor}); };
+    Check(test.Run().at("released") && test.removed == 0,
+          "the supervisor mount blocked release or the supervisor was removed");
+  }
+  {
+    Fixture test;
+    test.io.supervisor_container_id = std::string(64, 'b');
+    auto foreign = test.Container(true, true);
+    foreign["mounts"][0]["Source"] = test.storage.string();
+    test.io.inspect_containers = [&] { return Json::array({foreign}); };
+    Rejects([&] { test.Run(); },
+            "foreign broad mounts escaped container protection");
+    Check(fs::exists(test.root) && test.removed == 0,
+          "a different active container lost its files");
+  }
   {
     Fixture test;
     const auto receipt = test.Run();

@@ -28,7 +28,7 @@ def main():
         from transformers.models.qwen2_5_vl.modeling_qwen2_5_vl import Qwen2_5_VLForConditionalGeneration
         from trl import DPOTrainer, SFTTrainer
         from trl.trainer.sft_trainer import DataCollatorForVisionLanguageModeling
-        tests = ["multimodal_data_tests"]
+        tests = ["multimodal_data_tests", "tts_data_tests"]
     elif pack == "tabular":
         import cupy
         import xgboost

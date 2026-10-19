@@ -12,6 +12,7 @@
 #include <memory>
 #include <set>
 #include <sqlite3.h>
+#include <sstream>
 #include <stdexcept>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -114,12 +115,14 @@ private:
 };
 
 std::vector<std::string> CheckContainers(const Json &containers,
-                                         const Json &plan,
-                                         const fs::path &root) {
+                                         const Json &plan, const fs::path &root,
+                                         const std::string &supervisor) {
   if (!containers.is_array() || containers.size() > 4096)
     throw std::runtime_error("Confirm Docker state before releasing files.");
   std::vector<std::string> removable;
   for (const auto &container : containers) {
+    if (!supervisor.empty() && container.at("id") == supervisor)
+      continue;
     bool mounts_root = false;
     for (const auto &mount : container.at("mounts")) {
       const fs::path path(mount.value("Source", std::string{}));
@@ -153,8 +156,34 @@ std::vector<std::string> CheckContainers(const Json &containers,
 }
 } // namespace
 
+std::string TrainingSupervisorContainerId(std::istream &mountinfo) {
+  std::string line, hostname_id, hosts_id;
+  while (std::getline(mountinfo, line)) {
+    std::istringstream fields(line);
+    std::string mount_id, parent_id, device, source, target;
+    if (!(fields >> mount_id >> parent_id >> device >> source >> target) ||
+        (target != "/etc/hostname" && target != "/etc/hosts"))
+      continue;
+    const fs::path path(source);
+    const auto id = path.parent_path().filename().string();
+    if (!Digest(id) ||
+        path.parent_path().parent_path().filename() != "containers" ||
+        path.filename() != fs::path(target).filename())
+      return {};
+    auto &selected = target == "/etc/hostname" ? hostname_id : hosts_id;
+    if (!selected.empty())
+      return {};
+    selected = id;
+  }
+  return !hostname_id.empty() && hostname_id == hosts_id ? hostname_id
+                                                         : std::string{};
+}
+
 Json ReleaseTrainingWorkspace(const Json &payload,
                               const TrainingWorkspaceReleaseIO &io) {
+  if (!io.supervisor_container_id.empty() &&
+      !Digest(io.supervisor_container_id))
+    throw std::runtime_error("The worker container identity is invalid.");
   const auto plan = payload.at("plan");
   const auto context = payload.at("_training_path_context");
   const TrainingPaths paths(context);
@@ -201,14 +230,16 @@ Json ReleaseTrainingWorkspace(const Json &payload,
     return saved.at("receipt");
   }
   if (!saved.is_null() && saved.value("state", std::string{}) == "deleting") {
-    for (const auto &id : CheckContainers(io.inspect_containers(), plan, root))
+    for (const auto &id : CheckContainers(io.inspect_containers(), plan, root,
+                                          io.supervisor_container_id))
       io.remove_container(id);
     fs::remove_all(root);
     saved["state"] = "released";
     journal.Save(saved);
     return saved.at("receipt");
   }
-  CheckContainers(io.inspect_containers(), plan, root);
+  CheckContainers(io.inspect_containers(), plan, root,
+                  io.supervisor_container_id);
   io.verify_outputs(); // The worker checks and confirms canonical bytes again.
   fs::create_directories(retained);
   paths.ValidateOutput(retained);
@@ -288,7 +319,8 @@ Json ReleaseTrainingWorkspace(const Json &payload,
         {"manifest_sha256", manifest_sha}}}};
   journal.Save(
       {{"plan", plan}, {"state", "records_verified"}, {"receipt", receipt}});
-  for (const auto &id : CheckContainers(io.inspect_containers(), plan, root))
+  for (const auto &id : CheckContainers(io.inspect_containers(), plan, root,
+                                        io.supervisor_container_id))
     io.remove_container(id);
   journal.Save({{"plan", plan}, {"state", "deleting"}, {"receipt", receipt}});
   fs::remove_all(root);

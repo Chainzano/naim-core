@@ -8,6 +8,18 @@ from executors.framework_support import FrameworkProgress, checked_input, cuda, 
 from progress import atomic_json, trainer_callback
 
 
+def speech_row(processor, text, waveform, speaker, mel_bins):
+    batch = processor(text=text, audio_target=waveform, sampling_rate=16000,
+                      return_attention_mask=False, return_tensors="np")
+    tokens, labels = batch["input_ids"], batch["labels"]
+    if (tokens.ndim != 2 or tokens.shape[0] != 1 or
+            labels.ndim != 3 or labels.shape[0] != 1 or
+            labels.shape[2] != mel_bins):
+        raise ValueError("SpeechT5 must return one token sequence and one mel spectrogram")
+    return {"input_ids": tokens[0].tolist(), "labels": labels[0],
+            "speaker_embeddings": speaker}
+
+
 def speaker_features(value):
     import torch
     from transformers import AutoFeatureExtractor, AutoModelForAudioXVector
@@ -74,8 +86,7 @@ def main():
             row = self.rows[index]; audio = row["audio"]
             relative = audio["path"] if isinstance(audio, dict) else audio
             waveform = read_audio(Path(data["path"]) / safe_relative(relative))
-            item = processor(text=row["text"], audio_target=waveform, sampling_rate=16000, return_attention_mask=False)
-            return {"input_ids": item["input_ids"], "labels": item["labels"], "speaker_embeddings": self.vectors[index]}
+            return speech_row(processor, row["text"], waveform, self.vectors[index], model.config.num_mel_bins)
     def collate(rows):
         batch = processor.pad(input_ids=[{"input_ids": row["input_ids"]} for row in rows],
                               labels=[{"input_values": row["labels"]} for row in rows], return_tensors="pt")
