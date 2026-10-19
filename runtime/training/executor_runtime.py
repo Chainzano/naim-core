@@ -13,6 +13,26 @@ from progress import atomic_json
 SCHEMA = Path(__file__).parent / "contracts/executor.schema.json"
 
 
+def finalization_deadline(job, operation, started):
+    """Reserve native save time inside the original GPU execution window."""
+    if not operation["resources"]["gpu"] or not any(
+        port["type"] == "checkpoint" for port in operation["outputs"]
+    ):
+        return None
+    ends = []
+    limit = float(job["training_config"].get("max_runtime_seconds", 0))
+    if limit > 0:
+        ends.append(started + limit)
+    lease = job.get("gpu_lease_deadline_monotonic_ms")
+    if isinstance(lease, int) and not isinstance(lease, bool) and lease > 0:
+        ends.append(lease / 1000)
+    if not ends:
+        return None
+    end = min(ends)
+    reserve = min(120.0, max(0.0, end - started) / 2)
+    return end - reserve
+
+
 class ConsoleProgress:
     """Forward library output as it arrives, including split UTF-8 writes."""
     def __init__(self, path, progress, offset=0):
@@ -262,6 +282,7 @@ def run(job, progress):
                    "NAIM_TRAINING_JOB_ID": job["job_id"], "NAIM_EXECUTOR_NODE": job.get("node_name", "")}
     progress.emit("events", phase="executor-starting", executor_id=manifest["id"],
                   executor_version=manifest["version"], operation=operation["id"])
+    finish_at = finalization_deadline(job, operation, progress.started)
     with (root / "executor-console.log").open("ab", buffering=0) as console:
         output = ConsoleProgress(root / "executor-console.log", progress, console.tell())
         process = subprocess.Popen(operation["entrypoint"], env=environment, stdout=console,
@@ -274,7 +295,14 @@ def run(job, progress):
                 if now - last_heartbeat >= 2:
                     progress.emit("events", phase="executor-running", operation=operation["id"])
                     last_heartbeat = now
-                if progress.should_stop():
+                stop = progress.should_stop()
+                if not stop and finish_at is not None and now >= finish_at:
+                    reason = config.get("workflow_limit_reason", "time_limit")
+                    progress.stop_reason = reason if reason in {"time_limit", "gpu_budget"} else "time_limit"
+                    progress.emit("events", phase="executor-finalizing", operation=operation["id"],
+                                  stop_reason=progress.stop_reason)
+                    stop = True
+                if stop:
                     control_path = root / "control.json"
                     control = json.loads(control_path.read_text()) if control_path.is_file() else {}
                     if control.get("action") != "stop" or control.get("assignment_id") != job["assignment_id"]:
