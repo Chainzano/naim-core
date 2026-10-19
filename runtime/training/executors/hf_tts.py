@@ -99,7 +99,9 @@ def main():
         return batch
     arguments = {"output_dir": str(root / "checkpoints"), "per_device_train_batch_size": params["batch_size"],
                  "per_device_eval_batch_size": params["batch_size"], "report_to": [], "use_cpu": False,
-                 "remove_unused_columns": False, "logging_steps": 1, "seed": params["seed"]}
+                 "remove_unused_columns": False, "logging_steps": 1, "seed": params["seed"],
+                 # SpeechT5 derives optional stop labels inside its forward pass.
+                 "label_names": ["labels"], "prediction_loss_only": True}
     if value["operation"] == "train":
         arguments.update(max_steps=params["max_steps"], learning_rate=params["learning_rate"], save_steps=params["checkpoint_steps"], save_total_limit=2)
     split = "validation" if value["operation"] == "train" else params["split"]
@@ -122,6 +124,8 @@ def main():
         result(outputs)
     else:
         measured = trainer.evaluate()
+        if "eval_loss" not in measured:
+            raise ValueError("The complete speech synthesis check did not return its measured evaluation loss")
         if progress.should_stop(): raise InterruptedError("speech synthesis evaluation stopped")
         vocoder = SpeechT5HifiGan.from_pretrained(Path(source["path"]) / "vocoder", local_files_only=True).to("cuda:0")
         first = checked[0]
