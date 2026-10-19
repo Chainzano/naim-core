@@ -117,7 +117,7 @@ int training_workspace_lifecycle_tests() {
     original.plane_name = "training:" + job.id;
     original.assignment_type = "model-training-run";
     original.desired_state_json = Json{{"job_id", job.id}}.dump();
-    const int original_id = store.EnsureHostAssignment(original);
+    int original_id = store.EnsureHostAssignment(original);
     store.UpdateHostAssignmentStatus(original_id,
                                      naim::HostAssignmentStatus::Claimed);
     Json report = {{"job_id", job.id},
@@ -172,31 +172,40 @@ int training_workspace_lifecycle_tests() {
             "a queued consumer lost its input copy");
     consumer.status = "completed";
     store.UpsertModelTrainingJob(consumer);
+    const auto record_report = [&](bool wrong_assignment = false) {
+      // Terminal worker receipts are immutable. Each fixture outcome needs a
+      // new assignment instead of rewriting an applied receipt.
+      ++original.desired_generation;
+      const int previous = original_id;
+      original_id = store.EnsureHostAssignment(original);
+      check(original_id > previous, "fixture did not create a new assignment");
+      report["assignment_id"] = original_id + (wrong_assignment ? 1 : 0);
+      store.UpdateHostAssignmentStatus(original_id,
+                                       naim::HostAssignmentStatus::Claimed);
+      store.UpdateHostAssignmentProgress(original_id,
+                                         Json{{"report", report}}.dump());
+      store.UpdateHostAssignmentStatus(original_id,
+                                       naim::HostAssignmentStatus::Applied);
+    };
     job.status = "stopped";
     store.UpsertModelTrainingJob(job);
     report["status"] = "stopped";
     report["stop_reason"] = "user";
-    store.UpdateHostAssignmentProgress(original_id,
-                                       Json{{"report", report}}.dump());
+    record_report();
     check(!artifacts.CanRetireWorkspace(job.id),
           "a manual stop was treated as completed training");
     rejects([&] { artifacts.RetireWorkspace(job.id, "lease"); },
             "manual stop lost its recovery workspace");
     report["stop_reason"] = "time_limit";
     report["storage_publication"]["status"] = "pending";
-    store.UpdateHostAssignmentProgress(original_id,
-                                       Json{{"report", report}}.dump());
+    record_report();
     check(!artifacts.CanRetireWorkspace(job.id),
           "time-limited work without durable publication was eligible");
     report["storage_publication"]["status"] = "verified";
-    report["assignment_id"] = original_id + 1;
-    store.UpdateHostAssignmentProgress(original_id,
-                                       Json{{"report", report}}.dump());
+    record_report(true);
     check(!artifacts.CanRetireWorkspace(job.id),
           "a receipt for another assignment made stopped work eligible");
-    report["assignment_id"] = original_id;
-    store.UpdateHostAssignmentProgress(original_id,
-                                       Json{{"report", report}}.dump());
+    record_report();
     check(artifacts.CanRetireWorkspace(job.id),
           "published time-limited training could not release its workspace");
     const auto plan = artifacts.RetireWorkspace(job.id, "lease");
@@ -259,8 +268,7 @@ int training_workspace_lifecycle_tests() {
                                             }) == 1,
         "release removed the immutable version or changed its canonical copy");
     report["stop_reason"] = "user";
-    store.UpdateHostAssignmentProgress(original_id,
-                                       Json{{"report", report}}.dump());
+    record_report();
     rejects([&] { artifacts.RetireWorkspace(job.id, "lease"); },
             "an unfinished attempt was released");
 
