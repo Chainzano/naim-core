@@ -88,14 +88,15 @@ def prepare_inputs(job, progress):
     if config.get("workflow_model"):
         prepare_model(job, progress)
         return
-    materialize(job, progress)
-    config = job["training_config"]
     caches = config.get("feature_cache_paths") or ([config["feature_cache_path"]] if config.get("feature_cache_path") else [])
     for value in caches:
         root = Path(value)
         manifest = root / "feature-cache.json"
+        if not manifest.is_file():
+            raise ValueError("Restore the published feature cache on the compute node before retrying: " + str(root))
         report = json.loads(manifest.read_text())
         verify_files(root, report["files"], hashlib.sha256(manifest.read_bytes()).hexdigest(), progress)
+    materialize(job, progress)
     source = config["workflow_dataset"]
     report = {**artifact_fields(source), "verified_node": job["node_name"], "input_preparation": True}
     progress.report("stopped" if progress.stop_reason else "completed", **report)

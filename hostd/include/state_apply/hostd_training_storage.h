@@ -11,7 +11,26 @@
 #include <string>
 #include <thread>
 
+#include "naim/security/crypto_utils.h"
+
 namespace naim::hostd {
+
+// The runtime still checks every prepared file before model compute. The
+// transfer archive is needed only when the prepared version is absent.
+inline bool HasPreparedTrainingDataset(const std::filesystem::path &cache,
+                                      const std::string &manifest_sha256) {
+  const auto prepared = cache / "prepared";
+  const auto marker = prepared / "dataset-version.json";
+  if (!std::filesystem::exists(marker))
+    return false;
+  if (std::filesystem::is_symlink(prepared) ||
+      std::filesystem::is_symlink(marker) ||
+      !std::filesystem::is_regular_file(marker) ||
+      naim::ComputeFileSha256Hex(marker.string()) != manifest_sha256)
+    throw std::runtime_error(
+        "The prepared dataset manifest differs from the selected version.");
+  return true;
+}
 
 // Keep the same claimed attempt while external cleanup frees storage. This
 // runs before GPU activation; normal control polling keeps Stop effective.

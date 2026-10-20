@@ -53,6 +53,35 @@ int hostd_training_storage_tests() {
   fs::create_directories(root / "storage/data");
   fs::create_directories(root / "outside");
   try {
+    const auto cache = root / "dataset-cache";
+    const auto prepared = cache / "prepared";
+    const auto marker = prepared / "dataset-version.json";
+    const std::string contents = "{\"version\":\"one\"}";
+    const auto version = naim::ComputeSha256Hex(contents);
+    check(!naim::hostd::HasPreparedTrainingDataset(cache, version),
+          "an absent dataset suppressed its archive transfer");
+    fs::create_directories(prepared);
+    std::ofstream(marker) << contents;
+    check(naim::hostd::HasPreparedTrainingDataset(cache, version),
+          "a prepared version required a redundant archive transfer");
+    std::ofstream(marker) << "{}";
+    bool changed = false;
+    try {
+      naim::hostd::HasPreparedTrainingDataset(cache, version);
+    } catch (const std::runtime_error &) {
+      changed = true;
+    }
+    check(changed, "a changed prepared version bypassed its identity check");
+    fs::remove(marker);
+    std::ofstream(root / "outside/manifest.json") << contents;
+    fs::create_symlink(root / "outside/manifest.json", marker);
+    bool linked = false;
+    try {
+      naim::hostd::HasPreparedTrainingDataset(cache, version);
+    } catch (const std::runtime_error &) {
+      linked = true;
+    }
+    check(linked, "a linked prepared manifest bypassed its identity check");
     for (int index = 0; index < 205; ++index)
       std::ofstream(root / "storage/data" /
                     ("file-" + std::to_string(1000 + index) + ".jsonl"))

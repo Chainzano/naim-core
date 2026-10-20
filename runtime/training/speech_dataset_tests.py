@@ -5,12 +5,22 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from speech_dataset import check_splits, digest, extract, materialize, publish_archive, read_normalized_audio
 from speech_text import normalize
 
 
 class DatasetTests(unittest.TestCase):
+    def test_missing_feature_cache_stops_before_dataset_materialization(self):
+        from input_verification import prepare_inputs
+        with tempfile.TemporaryDirectory() as directory:
+            job = {"training_config": {"feature_cache_paths": [directory]}}
+            with patch("speech_dataset.materialize") as prepare:
+                with self.assertRaisesRegex(ValueError, "Restore the published feature cache"):
+                    prepare_inputs(job, None)
+                prepare.assert_not_called()
+
     def test_floating_wav_keeps_its_signal(self):
         try:
             import numpy as np
@@ -85,9 +95,15 @@ class DatasetTests(unittest.TestCase):
                         "training_config": {"dataset_root": str(cache), "dataset_artifact": progress.result["dataset_artifact"]}}
             materialize(job(1))
             materialize(job(1))  # The other distributed rank uses the same checked input.
+            # A retained, checked version does not need its transfer copy.
+            (cache / "dataset.tar").unlink()
+            materialize(job(2))
             (cache / "prepared/train.jsonl").write_text("bad!")
             with self.assertRaisesRegex(ValueError, "checksum mismatch"):
-                materialize(job(2))
+                materialize(job(3))
+            (cache / "prepared/dataset-version.json").write_text("{}")
+            with self.assertRaisesRegex(ValueError, "cached dataset version differs"):
+                materialize(job(4))
 
     def test_checksum_stop_does_not_publish_a_digest(self):
         class Stop:
