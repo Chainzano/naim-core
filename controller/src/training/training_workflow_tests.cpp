@@ -116,6 +116,131 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
             store.LoadHostAssignments().size() == 1,
         "a storage wait did not dispatch once capacity became available");
 }
+void CheckSavedResultSelection(const std::filesystem::path &root,
+                               const json &executor) {
+  const auto directory = root / "selected-results";
+  std::filesystem::create_directory(directory);
+  const auto path = (directory / "controller.sqlite").string();
+  naim::ControllerStore store(path);
+  store.Initialize();
+  store.CreateBootstrapAdmin("operator", "unused-test-password-hash");
+  naim::RegisteredHostRecord host;
+  host.node_name = "storage";
+  host.registration_state = "registered";
+  host.session_state = "connected";
+  host.storage_role_enabled = true;
+  host.capabilities_json =
+      R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
+  store.UpsertRegisteredHost(host);
+  store.UpsertControllerSetting("training.executors.v1",
+                                json::array({executor}).dump());
+  naim::controller::ControllerRequestSupport support;
+  naim::controller::TrainingService service(support);
+  const auto call = [&](const HttpRequest &request) {
+    const auto response =
+        service.HandleRequest(path, directory.string(), request);
+    Check(response.has_value(), "study result request was not routed");
+    return *response;
+  };
+  // Study selection must resolve an existing immutable output without a fake
+  // block.
+  for (const bool registered : {false, true}) {
+    for (const std::string failure : {"", "changed", "unfinished", "missing"}) {
+      json candidate = {
+          {"id", "candidate"},
+          {"type", "model"},
+          {"settings", {{"model_id", "base"}, {"model_path", "/models/base"}}}};
+      if (registered)
+        candidate = {
+            {"id", "candidate"},
+            {"type", "runtime.files.prepare"},
+            {"settings",
+             {{"node_name", "storage"}, {"parameters", {{"seed", 7}}}}}};
+      const std::string handle = registered ? "report" : "output";
+      const json selected_graph = {
+          {"nodes", json::array({candidate,
+                                 {{"id", "study"},
+                                  {"type", "condition"},
+                                  {"settings", json::object()}},
+                                 {{"id", "winner"},
+                                  {"type", "select_result"},
+                                  {"settings", json::object()}}})},
+          {"edges", json::array({{{"source", "candidate"},
+                                  {"sourceHandle", handle},
+                                  {"target", "study"},
+                                  {"targetHandle", "report"}},
+                                 {{"source", "study"},
+                                  {"target", "winner"},
+                                  {"targetHandle", "selection"}}})}};
+      const auto created =
+          call(Request("POST", "drafts",
+                       {{"output_name", "Immutable study result"},
+                        {"graph", selected_graph},
+                        {"storage_node", "storage"},
+                        {"gpu_budget_hours", 1}}));
+      Check(created.status_code == 201,
+            "study result draft failed: " + created.body);
+      const auto draft = json::parse(created.body).at("draft");
+      const auto started = call(Request(
+          "POST", "drafts/" + draft.at("id").get<std::string>() + "/start",
+          {{"revision", draft.at("revision")}}));
+      Check(started.status_code == 202,
+            "study result start failed: " + started.body);
+      const auto id = json::parse(started.body).at("run").at("id");
+      auto record = *store.LoadModelTrainingRun(id);
+      auto raw = json::parse(record.payload_json);
+      json output = {{"model_path", "/models/study-candidate"},
+                     {"marker", "measured"}};
+      if (registered)
+        output["kind"] = "report";
+      auto identity = output;
+      identity.update({{"kind", registered ? "report" : "model"},
+                       {"workflow_run_id", id},
+                       {"workflow_stage_id", "candidate"},
+                       {"workflow_output_key", handle}});
+      const auto checksum = naim::ComputeSha256Hex(identity.dump());
+      const json selection = {
+          {"kind", "report"},
+          {"complete", true},
+          {"passed", true},
+          {"source_stage_id", failure == "missing" ? "absent" : "candidate"},
+          {"source_handle", handle},
+          {"source_result_id",
+           failure == "changed" ? "different-result" : checksum}};
+      for (auto &stage : raw["stages"]) {
+        if (stage.at("key") == "candidate") {
+          stage["manual_status"] =
+              failure == "unfinished" ? "failed" : "completed";
+          stage["result"] =
+              registered ? json{{"outputs", {{"report", output}}}} : output;
+        } else if (stage.at("key") == "study") {
+          stage["manual_status"] = "completed";
+          stage["result"] = selection;
+        }
+      }
+      record.payload_json = raw.dump();
+      store.UpsertModelTrainingRun(record);
+      service.PumpWorkflows(path, directory.string());
+      const auto snapshot =
+          json::parse(call(Request("GET", "runs/" + id.get<std::string>() +
+                                              "/snapshot"))
+                          .body)
+              .at("run");
+      const auto &winner = *std::find_if(
+          snapshot.at("stages").begin(), snapshot.at("stages").end(),
+          [](const json &stage) { return stage.at("key") == "winner"; });
+      Check(winner.at("status") == (failure.empty() ? "completed" : "failed"),
+            "study selection resolved the wrong state: " + winner.dump());
+      if (failure.empty())
+        Check(winner.at("result").at("workflow_result_id") == checksum &&
+                  winner.at("result").at("marker") == "measured" &&
+                  winner.at("result")
+                          .at("trial_selection")
+                          .at("source_result_id") == checksum,
+              "study selection changed its measured output or identity");
+    }
+  }
+}
 void CheckStoppedFileReconciliation(const std::filesystem::path &root,
                                     const json &executor) {
   for (const std::string state : {"absent", "exited", "running"}) {
@@ -2157,9 +2282,13 @@ int training_workflow_tests() {
   Check(published.at("status") == "completed" && published.at("result").at("model_size_bytes") == 5400000000ULL &&
         published.at("result").at("quantization") == "none", "complete matching publication check or measured file metadata rejected");
   Check(publication_case(false, true).at("status") == "failed", "partial evaluation allowed publication");
-  Check(publication_case(true, false).at("status") == "failed", "a different model's evaluation allowed publication");
+  Check(publication_case(true, false).at("status") == "failed",
+        "a different model's evaluation allowed publication");
 
-  // A lower score cannot select an ineligible model, and comparisons must use dev data.
+  CheckSavedResultSelection(root, executor);
+
+  // A lower score cannot select an ineligible model, and comparisons must use
+  // dev data.
   const auto select_case = [&](double candidate_score, bool allowed, const std::string &split,
                                bool gated = false, const std::string &metric = "goal.actual") {
     auto select_graph = graph;

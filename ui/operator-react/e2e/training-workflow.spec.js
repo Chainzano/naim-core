@@ -270,7 +270,9 @@ test("stopped workflows continue pending actions through keyboard control", asyn
   const button = page.getByRole("button", {name:"Continue workflow",exact:true});
   await expect(button).toBeEnabled();
   await expect(button).toHaveAccessibleDescription("Continue with actions that have not started. Completed results stay saved.");
+  await expect(page.getByRole("region", {name:"Selected training run",exact:true})).toBeFocused();
   await button.focus();
+  await expect(button).toBeFocused();
   await screenshot(page,testInfo,"continue-pending-workflow");
   await page.keyboard.press("Enter");
   await expect(button).toHaveCount(0);

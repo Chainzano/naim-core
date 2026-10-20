@@ -289,6 +289,36 @@ std::string StorageRoot(ControllerStore &store, const std::string &name) {
 std::string NodeRoot(ControllerStore &store, const std::string &name) {
   return StorageRoot(store, name) + "/training/workflows";
 }
+Json WorkflowOutput(ControllerStore &store, const Json &run, const Json &stage,
+                    const std::string &handle) {
+  const auto result = stage.value("result", Json::object());
+  auto bound = result.contains("outputs")
+                   ? TrainingArtifactOutput(store, stage, handle)
+                   : result;
+  const auto source = std::find_if(
+      run.at("graph").at("nodes").begin(), run.at("graph").at("nodes").end(),
+      [&](const Json &node) { return node.at("id") == stage.at("key"); });
+  if (source == run.at("graph").at("nodes").end())
+    throw std::invalid_argument(
+        "The saved result has no source block in this run.");
+  if (source->at("type") == "artifact")
+    bound = TrainingArtifact(store, source->at("settings").at("artifact_id"));
+  if (!bound.contains("kind")) {
+    bound["kind"] =
+        Definition(source->at("type"), run.value("executors", Json::array()))
+            .at("output");
+  }
+  bound.erase("workflow_result_id");
+  bound["workflow_run_id"] = run.at("id");
+  bound["workflow_stage_id"] = stage.at("key");
+  bound["workflow_output_key"] = handle;
+  bound["workflow_result_id"] =
+      bound.value("artifact_contract_version", Json(0)) == 2 &&
+              bound.contains("path") && bound.contains("sha256")
+          ? bound.at("sha256")
+          : Json(naim::ComputeSha256Hex(bound.dump()));
+  return bound;
+}
 Json Inputs(ControllerStore &store, const Json &run, const Json &block) {
   Json out = Json::object();
   const auto ports =
@@ -299,33 +329,8 @@ Json Inputs(ControllerStore &store, const Json &run, const Json &block) {
     if (e.at("target") == block.at("id") && e.at("targetHandle") != "after") {
       for (const auto &stage : run.at("stages"))
         if (stage.at("key") == e.at("source")) {
-          const auto result = stage.value("result", Json::object());
-          const auto handle = e.value("sourceHandle", std::string("output"));
-          auto bound = result.contains("outputs")
-                           ? TrainingArtifactOutput(store, stage, handle)
-                           : result;
-          const auto source = std::find_if(
-              run.at("graph").at("nodes").begin(),
-              run.at("graph").at("nodes").end(),
-              [&](const Json &node) { return node.at("id") == stage.at("key"); });
-          if (source != run.at("graph").at("nodes").end() &&
-              source->at("type") == "artifact")
-            bound = TrainingArtifact(
-                store, source->at("settings").at("artifact_id"));
-          if (!bound.contains("kind")) {
-            bound["kind"] = Definition(source->at("type"),
-                                       run.value("executors", Json::array()))
-                                .at("output");
-          }
-          bound.erase("workflow_result_id");
-          bound["workflow_run_id"] = run.at("id");
-          bound["workflow_stage_id"] = stage.at("key");
-          bound["workflow_output_key"] = handle;
-          bound["workflow_result_id"] =
-              bound.value("artifact_contract_version", Json(0)) == 2 &&
-                      bound.contains("path") && bound.contains("sha256")
-                  ? bound.at("sha256")
-                  : Json(naim::ComputeSha256Hex(bound.dump()));
+          auto bound = WorkflowOutput(
+              store, run, stage, e.value("sourceHandle", std::string("output")));
           const auto key = e.at("targetHandle").get<std::string>();
           const auto port =
               std::find_if(ports.begin(), ports.end(), [&](const Json &value) {
@@ -2718,10 +2723,6 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           if (!selection.value("complete", false) || !selection.value("passed", false))
             throw std::invalid_argument("Connect a complete eligible trial selection.");
           const auto source = selection.at("source_stage_id").get<std::string>();
-          Json reference{{"id", "selected-result"}};
-          auto lookup = raw;
-          lookup["graph"]["edges"] = Json::array({{{"source", source}, {"target", "selected-result"},
-              {"sourceHandle", selection.value("source_handle", std::string("output"))}, {"targetHandle", "result"}}});
           const auto completed =
               std::find_if(raw.at("stages").begin(), raw.at("stages").end(),
                            [&](const Json &entry) {
@@ -2732,7 +2733,9 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           if (completed == raw.at("stages").end())
             throw std::invalid_argument(
                 "The selected candidate is not completed in this run.");
-          result = Inputs(store, lookup, reference).at("result");
+          result = WorkflowOutput(
+              store, raw, *completed,
+              selection.value("source_handle", std::string("output")));
           if (result.at("workflow_result_id") !=
               selection.at("source_result_id"))
             throw std::invalid_argument(
