@@ -266,6 +266,19 @@ void CheckSavedResultSelection(const std::filesystem::path &root,
                   selected.at("attempt") == 1 && selected.at("job_ids").empty(),
               "a recovered synchronous result remained queued or repeated "
               "compute");
+        auto completed = *store.LoadModelTrainingRun(id);
+        auto retained = json::parse(completed.payload_json);
+        for (auto &stage : retained["stages"])
+          if (stage.at("key") == "winner")
+            stage["recovery_pending"] = true;
+        completed.payload_json = retained.dump();
+        store.UpsertModelTrainingRun(completed);
+        Check(json::parse(call(Request("GET", "runs/" + id.get<std::string>() +
+                                                  "/snapshot"))
+                              .body)
+                      .at("run")
+                      .at("status") == "completed",
+              "a retained recovery flag overrode a completed action");
       }
     }
   }
