@@ -1042,6 +1042,22 @@ int training_workflow_tests() {
             unmeasured.at("package").at("quantization").is_null() &&
             !unmeasured.at("missing_measurements").empty(),
         "model report invented missing measurements");
+  auto saved_package = package;
+  saved_package["artifact_contract_version"] = 2;
+  saved_package["size_bytes"] = std::uint64_t{5} * 1024 * 1024 * 1024;
+  const auto saved_size = naim::controller::TrainingModelReport(
+      saved_package, json::array({measured_check}));
+  Check(saved_size.at("package").at("size_bytes") ==
+                saved_package.at("size_bytes") &&
+            saved_size.at("package").at("quantization").is_null(),
+        "model report dropped the checked package size without a file list");
+  saved_package.erase("artifact_contract_version");
+  Check(naim::controller::TrainingModelReport(saved_package,
+                                              json::array({measured_check}))
+            .at("package")
+            .at("size_bytes")
+            .is_null(),
+        "model report trusted an unchecked declared package size");
   for (const auto &change : json::array({json{{"candidate_id", "other-model"}},
                                          json{{"complete", false}},
                                          json{{"model_size_bytes", -1}}})) {

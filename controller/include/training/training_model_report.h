@@ -59,6 +59,14 @@ inline nlohmann::json TrainingModelReport(const nlohmann::json &model,
         row[key] = check.at(key);
     measurements.push_back(std::move(row));
   }
+  if (size.is_null() && model.value("artifact_contract_version", 0) == 2 &&
+      model.contains("size_bytes")) {
+    const auto &bytes = model.at("size_bytes");
+    if (!bytes.is_number_integer() || bytes.get<double>() <= 0)
+      throw std::invalid_argument(
+          "The checked package size must be positive bytes.");
+    size = bytes;
+  }
   if (size.is_null() && model.contains("files") &&
       model.at("files").is_array()) {
     std::uint64_t total = 0;
@@ -95,20 +103,20 @@ inline nlohmann::json TrainingModelReport(const nlohmann::json &model,
       missing.push_back("A connected check has no hardware measurements.");
       break;
     }
-  return {
-      {"schema_version", 1},
-      {"kind", "report"},
-      {"format", "naim-model-report-v1"},
-      {"complete", true},
-      {"model", identity},
-      {"package",
-       {{"size_bytes", size},
-        {"quantization",
-         quantization.empty() ? Json(nullptr) : Json(quantization)}}},
-      {"measurements", measurements},
-      {"missing_measurements", missing},
-      {"memory_scope", "Observed process RAM and Torch allocator peaks. These "
-                       "are not guaranteed minimum machine requirements."}};
+  return {{"schema_version", 1},
+          {"kind", "report"},
+          {"format", "naim-model-report-v1"},
+          {"complete", true},
+          {"model", identity},
+          {"package",
+           {{"size_bytes", size},
+            {"quantization",
+             quantization.empty() ? Json(nullptr) : Json(quantization)}}},
+          {"measurements", measurements},
+          {"missing_measurements", missing},
+          {"memory_scope",
+           "Observed process RAM and Torch allocator peaks. These "
+           "are not guaranteed minimum machine requirements."}};
 }
 
 } // namespace naim::controller
