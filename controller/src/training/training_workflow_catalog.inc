@@ -57,7 +57,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 10,
           "min": 0.01,
@@ -93,7 +93,8 @@ R"CATALOG({
           "key": "after",
           "type": "report",
           "required": false,
-          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action.",
+          "label": "Start after"
         }
       ],
       "output": "dataset",
@@ -142,7 +143,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -245,7 +246,8 @@ R"CATALOG({
           "key": "after",
           "type": "report",
           "required": false,
-          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action.",
+          "label": "Start after"
         }
       ],
       "output": "dataset",
@@ -294,7 +296,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -350,12 +352,16 @@ R"CATALOG({
         {
           "key": "dataset",
           "type": "dataset",
-          "required": true
+          "required": true,
+          "label": "Source dataset",
+          "description": "Select the checked dataset version from which this action takes samples."
         },
         {
           "key": "after",
           "type": "report",
-          "required": false
+          "required": false,
+          "label": "Start after",
+          "description": "Wait until this result is complete. A quality condition can skip this action when it selects another branch."
         }
       ],
       "output": "dataset",
@@ -384,7 +390,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -402,18 +408,23 @@ R"CATALOG({
         {
           "key": "source_a",
           "type": "dataset",
-          "required": true
+          "required": true,
+          "label": "First dataset",
+          "description": "Use this checked dataset version as the first source in the combined data."
         },
         {
           "key": "source_b",
           "type": "dataset",
-          "required": true
+          "required": true,
+          "label": "Second dataset",
+          "description": "Use this checked dataset version as the second source in the combined data."
         },
         {
           "key": "after",
           "type": "report",
           "required": false,
-          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action.",
+          "label": "Start after"
         }
       ],
       "output": "dataset",
@@ -450,7 +461,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -482,18 +493,23 @@ R"CATALOG({
         {
           "key": "dataset",
           "type": "dataset",
-          "required": true
+          "required": true,
+          "label": "Prepared dataset",
+          "description": "Select a checked dataset version. The action settings choose its training, development or test split."
         },
         {
           "key": "features",
           "type": "features",
-          "required": false
+          "required": false,
+          "label": "Cached audio features",
+          "description": "Verify the cached files before GPU allocation. Training then checks that they match its encoder and vocabulary."
         },
         {
           "key": "after",
           "type": "report",
           "required": false,
-          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action.",
+          "label": "Start after"
         }
       ],
       "output": "dataset",
@@ -507,7 +523,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -525,18 +541,23 @@ R"CATALOG({
         {
           "key": "model",
           "type": "model",
-          "required": true
+          "required": true,
+          "label": "Audio encoder",
+          "description": "Extract fixed audio features with this model. Training can reuse them while the encoder stays frozen."
         },
         {
           "key": "dataset",
           "type": "dataset",
-          "required": true
+          "required": true,
+          "label": "Prepared dataset",
+          "description": "Select a checked dataset version. The action settings choose its training, development or test split."
         },
         {
           "key": "after",
           "type": "report",
           "required": false,
-          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action.",
+          "label": "Start after"
         }
       ],
       "output": "features",
@@ -565,7 +586,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -625,29 +646,37 @@ R"CATALOG({
         {
           "key": "model",
           "type": "model",
-          "required": true
+          "required": true,
+          "label": "Starting model",
+          "description": "Use these weights as the starting point for training."
         },
         {
           "key": "dataset",
           "type": "dataset",
-          "required": true
+          "required": true,
+          "label": "Prepared dataset",
+          "description": "Use this data for training and development. Keep the final held-out check in a separate evaluation action."
         },
         {
           "key": "features",
           "type": "features",
-          "required": false
+          "required": false,
+          "label": "Cached audio features",
+          "description": "Reuse features from a compatible frozen audio encoder. Training checks the encoder, audio layer and vocabulary."
         },
         {
           "key": "parameters",
           "type": "parameters",
           "required": false,
-          "description": "Bounded search values for the declared numeric training fields."
+          "description": "Bounded search values for the declared numeric training fields.",
+          "label": "Suggested parameters"
         },
         {
           "key": "after",
           "type": "report",
           "required": false,
-          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action.",
+          "label": "Start after"
         }
       ],
       "output": "model",
@@ -693,7 +722,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -1051,18 +1080,23 @@ R"CATALOG({
         {
           "key": "model",
           "type": "model",
-          "required": true
+          "required": true,
+          "label": "Model to check",
+          "description": "Measure the quality and performance of this model on the selected dataset split."
         },
         {
           "key": "dataset",
           "type": "dataset",
-          "required": true
+          "required": true,
+          "label": "Prepared dataset",
+          "description": "Select a checked dataset version. The action settings choose its training, development or test split."
         },
         {
           "key": "after",
           "type": "report",
           "required": false,
-          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action.",
+          "label": "Start after"
         }
       ],
       "output": "report",
@@ -1100,7 +1134,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -1125,13 +1159,16 @@ R"CATALOG({
         {
           "key": "model",
           "type": "model",
-          "required": true
+          "required": true,
+          "label": "Stored model",
+          "description": "Copy this verified storage package to the selected execution node before another action uses it."
         },
         {
           "key": "after",
           "type": "report",
           "required": false,
-          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action.",
+          "label": "Start after"
         }
       ],
       "output": "model",
@@ -1145,7 +1182,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -1163,18 +1200,23 @@ R"CATALOG({
         {
           "key": "model",
           "type": "model",
-          "required": true
+          "required": true,
+          "label": "Model to check",
+          "description": "Select the speech model for the device test."
         },
         {
           "key": "dataset",
           "type": "dataset",
-          "required": true
+          "required": true,
+          "label": "Prepared dataset",
+          "description": "Select a checked dataset version. The action settings choose its training, development or test split."
         },
         {
           "key": "after",
           "type": "report",
           "required": false,
-          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action."
+          "description": "Wait for this report or quality condition before starting. An unselected condition branch skips this action.",
+          "label": "Start after"
         }
       ],
       "output": "report",
@@ -1212,7 +1254,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -1238,7 +1280,8 @@ R"CATALOG({
           "key": "model",
           "type": "model",
           "required": true,
-          "label": "Selected model"
+          "label": "Selected model",
+          "description": "Use the same selected model that the connected quality and performance checks measured."
         },
         {
           "key": "checks",
@@ -1268,12 +1311,16 @@ R"CATALOG({
         {
           "key": "candidate",
           "type": "report",
-          "required": true
+          "required": true,
+          "label": "Candidate result",
+          "description": "Compare this measured result with the reference using the selected metric."
         },
         {
           "key": "baseline",
           "type": "report",
-          "required": true
+          "required": true,
+          "label": "Reference result",
+          "description": "Use a measured result from the same dataset version and split as the candidate."
         }
       ],
       "output": "report",
@@ -1367,12 +1414,16 @@ R"CATALOG({
         {
           "key": "model",
           "type": "model",
-          "required": true
+          "required": true,
+          "label": "Selected model",
+          "description": "Save this selected model after its complete final checks."
         },
         {
           "key": "check",
           "type": "report",
-          "required": false
+          "required": false,
+          "label": "Final check",
+          "description": "Connect a complete check of the selected model before saving its version."
         },
         {
           "key": "additional_check",
@@ -1409,22 +1460,30 @@ R"CATALOG({
         {
           "key": "model",
           "type": "model",
-          "required": true
+          "required": true,
+          "label": "Reader to calibrate",
+          "description": "Use this reader's weights and vocabulary for decoder calibration."
         },
         {
           "key": "dataset",
           "type": "dataset",
-          "required": true
+          "required": true,
+          "label": "Development dataset",
+          "description": "Compare decoder settings on the development split. Held-out test rows do not select a setting."
         },
         {
           "key": "after",
           "type": "report",
-          "required": false
+          "required": false,
+          "label": "Start after",
+          "description": "Wait until this result is complete. A quality condition can skip this action when it selects another branch."
         },
         {
           "key": "baseline",
           "type": "model",
-          "required": false
+          "required": false,
+          "label": "Quality reference",
+          "description": "Use this reference model's development scores to limit quality loss on protected subsets."
         }
       ],
       "output": "model",
@@ -1445,7 +1504,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -1537,17 +1596,23 @@ R"CATALOG({
         {
           "key": "model",
           "type": "model",
-          "required": true
+          "required": true,
+          "label": "Reader to inspect",
+          "description": "Select the speech reader for the diagnostic checks."
         },
         {
           "key": "dataset",
           "type": "dataset",
-          "required": true
+          "required": true,
+          "label": "Prepared dataset",
+          "description": "Use this checked speech dataset for the selected reader diagnostics."
         },
         {
           "key": "after",
           "type": "report",
-          "required": false
+          "required": false,
+          "label": "Start after",
+          "description": "Wait until this result is complete. A quality condition can skip this action when it selects another branch."
         }
       ],
       "output": "report",
@@ -1568,7 +1633,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -1611,12 +1676,16 @@ R"CATALOG({
         {
           "key": "candidate",
           "type": "model",
-          "required": true
+          "required": true,
+          "label": "Candidate model",
+          "description": "Consider this calibrated reader if it passes the quality limits and improves development WER."
         },
         {
           "key": "baseline",
           "type": "model",
-          "required": true
+          "required": true,
+          "label": "Reference model",
+          "description": "Compare against this reader on the same development data. Keep it when the candidate does not pass the quality limits or improve WER."
         }
       ],
       "output": "model",
