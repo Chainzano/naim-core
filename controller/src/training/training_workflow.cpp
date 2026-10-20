@@ -973,6 +973,13 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     config.erase("gpu_budget_hours");
   }
   // Resource and storage bindings cannot be replaced by advanced settings.
+  if (s.contains("min_free_disk_gib")) {
+    const auto gib = config.at("min_free_disk_gib").get<double>();
+    config.erase("min_free_disk_gib");
+    if (gib > 0)
+      config["min_free_disk_bytes"] =
+          static_cast<std::uint64_t>(std::ceil(gib * 1024 * 1024 * 1024));
+  }
   config["max_runtime_seconds"] = s.at("max_minutes").get<double>() * 60;
   job["training_config"] = config;
   return job;

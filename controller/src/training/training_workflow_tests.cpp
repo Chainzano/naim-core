@@ -1583,6 +1583,7 @@ int training_workflow_tests() {
   dataset_block["settings"]["job_id"] = "verified-source";
   train["settings"]["node_name"] = "compute";
   train["settings"]["method"] = "ctc_head";
+  train["advanced"]["min_free_disk_bytes"] = 100ULL * 1024 * 1024 * 1024;
   json pipeline = {{"nodes", json::array({graph["nodes"][0], dataset_block,
                                           preparation, train})},
                    {"edges", json::array({{{"source", "data"},
@@ -2002,6 +2003,10 @@ int training_workflow_tests() {
          naim::HostAssignmentStatus::Failed);
   service.PumpWorkflows(path, (root / "artifacts").string());
   const auto original_config = store.LoadModelTrainingJob(budget_job)->training_config_json;
+  Check(json::parse(original_config).at("min_free_disk_bytes") ==
+            100ULL * 1024 * 1024 * 1024 &&
+            !json::parse(original_config).contains("min_free_disk_gib"),
+        "zero storage override did not retain the saved byte limit");
   Check(json::parse(original_config).at("workflow_limit_reason") == "gpu_budget",
         "a budget-clipped action was treated as a normal action time limit");
   const auto original_payload = store.LoadModelTrainingRun(recovery_id)->payload_json;
@@ -2009,6 +2014,8 @@ int training_workflow_tests() {
   for (const auto &invalid : json::array({
          {{"action", "new_attempt"}, {"settings", {{"unknown_parameter", 1}}}},
          {{"action", "new_attempt"}, {"settings", {{"max_minutes", -1}}}},
+         {{"action", "new_attempt"}, {"settings", {{"min_free_disk_gib", -1}}}},
+         {{"action", "new_attempt"}, {"settings", {{"min_free_disk_gib", 1048577}}}},
          {{"action", "new_attempt"}, {"gpu_budget_hours", .001}},
          {{"action", "retry_transfer"}, {"settings", {{"max_minutes", 3}}}}})) {
     Check(call(Request("POST", recover_path, invalid)).status_code == 422,
@@ -2020,7 +2027,7 @@ int training_workflow_tests() {
                      {{"action", "new_attempt"}, {"gpu_budget_hours", .25}})).status_code == 409,
         "recovery changed completed source work");
   const auto adjusted_response = call(Request("POST", recover_path,
-      {{"action", "new_attempt"}, {"settings", {{"max_minutes", 3}}},
+      {{"action", "new_attempt"}, {"settings", {{"max_minutes", 3}, {"min_free_disk_gib", 32.5}}},
        {"gpu_budget_hours", .25}}));
   Check(adjusted_response.status_code == 200, "failed action settings could not be adjusted");
   const auto adjusted = json::parse(adjusted_response.body).at("run");
@@ -2058,6 +2065,10 @@ int training_workflow_tests() {
   for (const auto &stage : after_adjustment.at("stages"))
     if (stage.at("key") == "train") next_budget_job = stage.at("job_ids").back();
   Check(next_budget_job != budget_job && !next_budget_job.empty(), "recovery repeated the original attempt ID");
+  Check(json::parse(store.LoadModelTrainingJob(next_budget_job)->training_config_json)
+                .at("min_free_disk_bytes") == 65ULL * 1024 * 1024 * 1024 / 2 &&
+            store.LoadModelTrainingJob(budget_job)->training_config_json == original_config,
+        "storage recovery did not apply GiB units only to the new attempt");
   const auto next_config = json::parse(store.LoadModelTrainingJob(next_budget_job)->training_config_json);
   Check(next_config.at("workflow_deadline_seconds") == 180 &&
         next_config.at("workflow_limit_reason") == "time_limit" &&

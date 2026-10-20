@@ -739,6 +739,16 @@ R"CATALOG({
           "max": 1
         },
         {
+          "key": "min_free_disk_gib",
+          "label": "Minimum free storage · GiB",
+          "type": "number",
+          "default": 0,
+          "min": 0,
+          "max": 1048576,
+          "advanced": true,
+          "help": "Minimum unused disk space before training starts. Use 0 to keep the selected reader's saved limit, or the worker default if none is saved. A positive value replaces that limit. This does not reserve space. Allow room for outputs and checkpoints."
+        },
+        {
           "key": "num_train_epochs",
           "label": "Epochs",
           "type": "number",
