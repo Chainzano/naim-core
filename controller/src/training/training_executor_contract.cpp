@@ -707,7 +707,7 @@ Json TrainingExecutorBlocks(const Json &executors) {
             {"help", "The registered node that runs this operation."}},
            {{"key", "max_minutes"},
             {"type", "number"},
-            {"label", "Maximum duration"},
+            {"label", "Time limit · minutes"},
             {"default", 30},
             {"min", 0.01},
             {"max", 10080},
