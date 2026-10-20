@@ -1210,7 +1210,9 @@ TrainingService::HandleRuns(const std::string &db_path,
         const bool summary = view != request.query_params.end() && view->second == "summary";
         json runs = json::array();
         std::set<std::string> members;
-        for (const auto &record : store.LoadModelTrainingRuns()) {
+        const auto records = summary ? store.LoadModelTrainingRunSummaries()
+                                     : store.LoadModelTrainingRuns();
+        for (const auto &record : records) {
           auto run = BuildRunPayload(store, record, summary);
           for (const auto &stage : run["stages"]) {
             if (!stage.value("reused", false))
@@ -2007,9 +2009,9 @@ HttpResponse TrainingService::ListJobs(
   }
 }
 
-HttpResponse TrainingService::GetJob(
-    const std::string& db_path,
-    const std::string& job_id) const {
+HttpResponse TrainingService::GetJob(const std::string &db_path,
+                                     const std::string &job_id,
+                                     bool include_progress) const {
   ControllerStore store(db_path);
   auto job = store.LoadModelTrainingJob(job_id);
   if (!job.has_value()) {
@@ -2039,17 +2041,20 @@ HttpResponse TrainingService::GetJob(
     if (progress.is_object() && progress.contains("report"))
       payload["result"] = progress.at("report");
   }
-  try {
-    TrainingProgressStore progress_store(job->progress_store_path);
-    progress_store.Open();
-    const auto latest = progress_store.Tail("metric", 1);
-    if (!latest.empty()) payload["latest_metrics"] = latest.back().payload;
-    if (const auto heartbeat = progress_store.LatestHeartbeat(); heartbeat.has_value()) {
-      payload["latest_heartbeat"] = *heartbeat;
+  if (include_progress || ActiveTrainingStatus(job->status))
+    try {
+      TrainingProgressStore progress_store(job->progress_store_path);
+      progress_store.Open();
+      const auto latest = progress_store.Tail("metric", 1);
+      if (!latest.empty())
+        payload["latest_metrics"] = latest.back().payload;
+      if (const auto heartbeat = progress_store.LatestHeartbeat();
+          heartbeat.has_value()) {
+        payload["latest_heartbeat"] = *heartbeat;
+      }
+    } catch (const std::exception &error) {
+      payload["progress_store_error"] = error.what();
     }
-  } catch (const std::exception& error) {
-    payload["progress_store_error"] = error.what();
-  }
   return BuildJson(200, json{{"status", "ok"}, {"job", std::move(payload)}});
 }
 

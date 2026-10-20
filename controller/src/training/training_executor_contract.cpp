@@ -115,6 +115,7 @@ Json TrainingPlans(const Json &executors) {
       plan["id"] = executor.at("id").get<std::string>() + "." +
                    plan.at("id").get<std::string>();
       plan["executor_version"] = executor.at("version");
+      plan["executor_label"] = executor.at("label");
       Json missing = Json::array();
       for (const auto &node : plan.at("graph").at("nodes")) {
         if (!node.value("type", Json(nullptr)).is_string())
@@ -276,8 +277,13 @@ Json GenerateTrainingPlan(const Json &executors, const std::string &id,
             for (const auto &key : rule.value("required_fields", Json::array()))
               valid &= found->contains(key.get<std::string>());
             const auto match = rule.value("match", Json::object());
-            for (auto item = match.begin(); item != match.end(); ++item)
-              valid &= found->value(item.key(), Json(nullptr)) == item.value();
+            for (auto item = match.begin(); item != match.end(); ++item) {
+              const auto actual = found->value(item.key(), Json(nullptr));
+              valid &= item.value().is_array()
+                           ? std::find(item.value().begin(), item.value().end(),
+                                       actual) != item.value().end()
+                           : actual == item.value();
+            }
             const auto match_parameters =
                 rule.value("match_parameter", Json::object());
             for (auto item = match_parameters.begin();

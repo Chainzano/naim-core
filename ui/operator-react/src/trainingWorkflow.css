@@ -208,3 +208,9 @@
 .wf-field:has(> input[type="checkbox"]) { position:relative; padding-inline-start:30px; min-block-size:44px; justify-content:center; }
 .wf-field:has(> input[type="checkbox"]) > input { position:absolute; inset-inline-start:0; inline-size:18px; block-size:18px; }
 .wf-field:has(> input[type="checkbox"]) .wf-field-title > label { display:flex; align-items:center; min-block-size:44px; cursor:pointer; }
+
+.training-model-report { min-width: 0; margin-block: 1rem; overflow-wrap: anywhere; }
+.training-model-report h4, .training-model-report h5, .training-model-report h6 { margin-block: 0 0.75rem; }
+.training-model-measurement { margin-block-start: 1.5rem; }
+.training-model-report .training-run-stats { grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
+.training-model-report .training-run-stats > div { min-width: 0; }

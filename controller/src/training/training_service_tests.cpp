@@ -460,6 +460,17 @@ int training_service_tests() {
   Expect(cycle_summary_response && cycle_summary_response->status_code == 200,
          "compact cycle history should load");
   const auto compact_run = Body(*cycle_summary_response).at("runs")[0];
+  const auto projected_records = store.LoadModelTrainingRunSummaries();
+  Expect(projected_records.size() == 1, "run summary projection lost a run");
+  const auto projected = json::parse(projected_records.front().payload_json);
+  Expect(
+      projected.at("stages").at(1).at("confirmation_required").is_boolean() &&
+          projected.at("stages").at(1).at("job_ids") ==
+              json::array({"reader-stage"}) &&
+          !projected.contains("graph") && !projected.contains("executors") &&
+          !projected.at("stages").at(0).contains("result"),
+      "History projection lost typed control fields or retained execution "
+      "payloads");
   Expect(compact_run.at("id") == "full-cycle" &&
              compact_run.at("completed_stages") == history[0].at("completed_stages") &&
              compact_run.at("total_stages") == history[0].at("total_stages") &&

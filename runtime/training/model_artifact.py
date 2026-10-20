@@ -12,3 +12,12 @@ def model_quantization(model):
     quantizer = getattr(model, 'hf_quantizer', None)
     if quantizer is None: return 'none'
     return str(getattr(getattr(quantizer, 'quantization_config', None), 'quant_method', 'unknown'))
+
+
+def model_precision(model):
+    """Count loaded parameter elements by dtype, without running the model."""
+    from collections import Counter
+    counts = Counter()
+    for parameter in model.parameters():
+        counts[str(parameter.dtype).removeprefix('torch.')] += parameter.numel()
+    return dict(counts)

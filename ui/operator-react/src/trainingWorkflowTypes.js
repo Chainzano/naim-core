@@ -25,7 +25,7 @@ const nativeKinds = {
   model: "model", checkpoint: "model", place_model: "model",
   dataset: "data", prepare: "data", prepare_text: "data", sample: "data", mix: "data",
   verify: "validate", cache: "features", train: "train", calibrate: "validate",
-  evaluate: "validate", device: "validate", compare: "validate", audit: "validate",
+  evaluate: "validate", device: "validate", compare: "validate", audit: "validate", model_report: "validate",
   condition: "control", select_model: "control", select_result: "control",
   artifact: "storage", publish: "storage", register_model: "storage", release_workspaces: "storage",
 };

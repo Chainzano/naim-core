@@ -8,6 +8,7 @@
 #include "training/training_credentials.h"
 #include "training/training_executor_contract.h"
 #include "training/training_model_acceptance.h"
+#include "training/training_model_report.h"
 #include "training/training_native_artifacts.h"
 #include "training/training_recovery.h"
 #include "training/training_service.h"
@@ -1963,7 +1964,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       const auto registered_executors = TrainingExecutors(store);
       for (auto &stage : run["stages"]) {
         if (stage.contains("job_id")) {
-          auto response = GetJob(db_path, stage.at("job_id"));
+          auto response = GetJob(db_path, stage.at("job_id"), false);
           auto job = Json::parse(response.body).value("job", Json::object());
           stage["job"] = job;
           stage["recovery_options"] = TrainingRecoveryOptions(store, stage, job);
@@ -2321,14 +2322,23 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
 
 void TrainingService::PumpWorkflows(const std::string &db_path,
                                     const std::string &artifacts_root) const {
-  std::lock_guard<std::recursive_mutex> lock(Mutex());
+  std::unique_lock<std::recursive_mutex> admission(Mutex());
   ControllerStore store(db_path);
   WorkflowDb db(db_path);
   if (!db.Acquire())
     return;
   TrainingBudgetLedger ledger(db_path);
   ledger.ExpireQueued();
-  for (const auto &record : store.LoadModelTrainingRuns()) {
+  const auto records = store.LoadModelTrainingRuns(true);
+  admission.unlock();
+  for (const auto &listed : records) {
+    // Let History and run controls proceed between independent runs. Reload
+    // under the same control lock so a stop, recovery or delete is respected.
+    std::lock_guard<std::recursive_mutex> control(Mutex());
+    const auto current_record = store.LoadModelTrainingRun(listed.id);
+    if (!current_record)
+      continue;
+    const auto &record = *current_record;
     auto raw = Json::parse(record.payload_json);
     if (!raw.contains("graph") || raw.value("hidden", false) ||
         raw.value("workflow_finished", false))
@@ -2347,7 +2357,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         } catch (const std::exception &error) { stage["error_message"] = error.what(); }
       }
       for (const auto &jid : stage["job_ids"]) {
-        const auto response = GetJob(db_path, jid);
+        const auto response = GetJob(db_path, jid, false);
         if (response.status_code != 200)
           continue;
         auto job = Json::parse(response.body).at("job");
@@ -2961,6 +2971,9 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               db.Event(raw, "goal:" + stage.at("key").get<std::string>(), "goal_not_met", "warning",
                        "The selected reader did not meet the desired development WER reduction.");
           }
+        } else if (type == "model_report") {
+          result = TrainingModelReport(input.at("model"), input.at("checks"));
+          result["model"]["name"] = raw.value("output_name", std::string{});
         } else if (type == "compare") {
           const auto a = input.at("candidate"), b = input.at("baseline");
           if (a.value("dataset_manifest_sha256", std::string{}) !=

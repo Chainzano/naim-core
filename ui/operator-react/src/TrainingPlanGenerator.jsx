@@ -26,6 +26,15 @@ export default function TrainingPlanGenerator({ fetchJson, path, nodes, resource
     return () => { active = false; };
   }, [fetchJson, path]);
   const plan = plans.find(plan => plan.id === selected);
+  const planGroups = useMemo(() => {
+    const groups = new Map();
+    for (const item of plans) {
+      const id = item.id.split(".")[0];
+      if (!groups.has(id)) groups.set(id, { id, label:item.executor_label || id, plans:[] });
+      groups.get(id).plans.push(item);
+    }
+    return [...groups.values()];
+  }, [plans]);
   useEffect(() => { if (plan && !budgetEdited) setHours(plan.budget_hint_hours ?? 2); }, [plan, budgetEdited]);
   const schema = useMemo(() => withResources(plan?.parameters, nodes, resources, values, observations), [plan, nodes, resources, values, observations]);
   async function generate(event) {
@@ -43,7 +52,7 @@ export default function TrainingPlanGenerator({ fetchJson, path, nodes, resource
     {error && <p role="alert">{error}</p>}
     {loading ? <p className="list-detail" role="status">Loading workflow templates…</p> : !plans.length ? (!error && <p className="list-detail">No plan templates are registered. An administrator can install an executor manifest with complete plans.</p>) :
       <form onSubmit={generate}>
-        <div className="wf-field"><label htmlFor={fieldId("wf-plan-method")}>Workflow template</label><select className="text-input" id={fieldId("wf-plan-method")} disabled={busy} value={selected} onChange={event => { const next = plans.find(plan => plan.id === event.target.value); setSelected(event.target.value); setValues(next ? parameterDefaults(next.parameters) : {}); }}>{plans.map(plan => <option key={plan.id} value={plan.id} disabled={plan.available === false}>{plan.label}{plan.available === false ? " · missing executor" : ""}</option>)}</select><p className="list-detail">{plan?.description}</p>{plan?.available === false && <p role="status">Install the required executor operations before creating this plan: {plan.missing_operations?.join(", ")}</p>}</div>
+        <div className="wf-field"><label htmlFor={fieldId("wf-plan-method")}>Workflow template</label><select className="text-input" id={fieldId("wf-plan-method")} disabled={busy} value={selected} onChange={event => { const next = plans.find(plan => plan.id === event.target.value); setSelected(event.target.value); setValues(next ? parameterDefaults(next.parameters) : {}); }}>{planGroups.map(group => <optgroup key={group.id} label={group.label}>{group.plans.map(plan => <option key={plan.id} value={plan.id} disabled={plan.available === false}>{plan.label}{plan.available === false ? " · missing executor" : ""}</option>)}</optgroup>)}</select><p className="list-detail">{plan?.description}</p>{plan?.available === false && <p role="status">Install the required executor operations before creating this plan: {plan.missing_operations?.join(", ")}</p>}</div>
         <div className="wf-settings-grid">
           <div className="wf-field"><div className="wf-field-title"><label htmlFor={fieldId("wf-plan-name")}>Experiment name</label><Help label="Experiment name">A name that helps you find this experiment and its final model.</Help></div><input className="text-input" id={fieldId("wf-plan-name")} required maxLength={200} disabled={busy} value={name} onChange={event => setName(event.target.value)} /></div>
           <div className="wf-field"><div className="wf-field-title"><label htmlFor={fieldId("wf-plan-budget")}>Run GPU-hours</label><Help label="Run GPU-hours">The allowance for this run, including all attempts and checks. Two GPUs for one hour use two GPU-hours. File-only plans use zero. The generated draft does not start computation.</Help></div><input className="text-input" id={fieldId("wf-plan-budget")} type="number" min="0" step="any" required disabled={busy} value={hours} onChange={event => { setHours(event.target.value); setBudgetEdited(true); }} /></div>

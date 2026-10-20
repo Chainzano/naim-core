@@ -75,9 +75,8 @@ class TrainingService final {
   HttpResponse ListJobs(
       const std::string& db_path,
       const HttpRequest& request) const;
-  HttpResponse GetJob(
-      const std::string& db_path,
-      const std::string& job_id) const;
+  HttpResponse GetJob(const std::string &db_path, const std::string &job_id,
+                      bool include_progress = true) const;
   HttpResponse UpdateJobStatus(
       const std::string& db_path,
       const std::string& job_id,

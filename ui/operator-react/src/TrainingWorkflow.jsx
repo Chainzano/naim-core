@@ -12,6 +12,7 @@ import { ModelAcceptance } from "./ModelAcceptance.jsx";
 import { TrainingBudgetSelector, TrainingBudgetSummary } from "./TrainingBudget.jsx";
 import TrainingEstimate from "./TrainingEstimate.jsx";
 import TrainingArtifactResults, { workflowOutputsWithResults } from "./TrainingArtifactResults.jsx";
+import TrainingModelReport from "./TrainingModelReport.jsx";
 import { Chart, MixtureSummary, RunActivity, RunProgress } from "./TrainingWorkspace.jsx";
 import { publicPath } from "./publicPath.js";
 import { workflowBlockKind, workflowBlockKinds, workflowConnectionType, workflowDataTypes, workflowOutputs, workflowPortType, workflowTypeColor } from "./trainingWorkflowTypes.js";
@@ -186,16 +187,16 @@ export function WorkflowResults({ run }) {
   </section>;
 }
 
-export default function TrainingWorkflow({ canManage = true, canRegister = false, fetchJson, path, nodes = [], models = [], jobs = [], observations = [], runId = "", onStarted }) {
+export default function TrainingWorkflow({ canManage = true, canRegister = false, fetchJson, path, nodes = [], models = [], jobs = [], observations = [], runId = "", initialRun = null, onStarted }) {
   const instanceId = useId().replaceAll(":", "");
   const fieldId = key => `${instanceId}-${key}`;
   const [showExecutors, setShowExecutors] = useState(false);
   const [resources, setResources] = useState({ datasets: [], models: [] });
-  const [definitions, setDefinitions] = useState([]); const [draft, setDraft] = useState(null); const [drafts, setDrafts] = useState([]);
+  const [definitions, setDefinitions] = useState(() => initialRun?.catalogue?.blocks || []); const [draft, setDraft] = useState(() => initialRun ? { graph: initialRun.graph, output_name: initialRun.output_name } : null); const [drafts, setDrafts] = useState([]);
   const [followActive, setFollowActive] = useState(true);
   const [updatePendingRuntime, setUpdatePendingRuntime] = useState(false);
   const [updatePendingExecutor, setUpdatePendingExecutor] = useState(false);
-  const [selected, setSelected] = useState(""); const [mode, setMode] = useState(() => window.matchMedia("(max-width: 800px)").matches ? "list" : "graph");
+  const [selected, setSelected] = useState(() => initialRun?.stages?.find(stage => ["queued", "running", "stopping"].includes(stage.status) && (stage.job_id || stage.job?.id))?.key || initialRun?.stages?.[0]?.key || ""); const [mode, setMode] = useState(() => window.matchMedia("(max-width: 800px)").matches ? "list" : "graph");
   const [catalog, setCatalog] = useState(false); const [search, setSearch] = useState(""); const [error, setError] = useState("");
   const [saveState, setSaveState] = useState("Saved"); const [validation, setValidation] = useState(null); const [busy, setBusy] = useState(false);
   const [recoverySettings, setRecoverySettings] = useState({});
@@ -205,7 +206,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   const [budgetBusy, setBudgetBusy] = useState(false);
   const [estimate, setEstimate] = useState(null);
   useEffect(() => { setRecoverySettings({}); setRecoverySources({}); setRecoveryExecutors({}); setRecoveryBudget(null); }, [runId]);
-  const [run, setRun] = useState(null); const [expanded, setExpanded] = useState(false); const [past, setPast] = useState([]); const [future, setFuture] = useState([]);
+  const [run, setRun] = useState(initialRun); const [expanded, setExpanded] = useState(false); const [past, setPast] = useState([]); const [future, setFuture] = useState([]);
   const nodeMeasurements = useRef(new Map());
   const [, refreshMeasurements] = useState(0);
   const measurementFrame = useRef(0);
@@ -255,7 +256,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   if (completeState) resolvedSettings.parameters = recoverySource.parameters;
   if (currentStage?.recovery_pending && currentStage.recovery_input?.mode === "full_state") resolvedSettings.parameters = currentStage.recovery_input.parameters;
   const current = savedCurrent && { ...savedCurrent, settings: { ...savedCurrent.settings, ...(readOnly ? resolvedSettings : {}), ...(canRecover ? recoverySettings[selected] : {}) } };
-  const usesLegacyRuntime = current && !current.type.startsWith("runtime.") && current.type !== "release_workspaces";
+  const usesLegacyRuntime = current && !current.type.startsWith("runtime.") && !["release_workspaces", "model_report"].includes(current.type);
   const executorDigest = recoveryExecutors[selected] || "";
   const executorUpdate = currentStage?.executor_versions?.find(option => option.compatible && !option.original && option.sha256 === recoveryExecutors[selected]);
   const recordedExecutor = currentStage?.executor_versions?.find(option => option.original);
@@ -264,11 +265,25 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   function accept(value) { invalidFields.current.clear(); parameterDrafts.current.clear(); latest.current = value; revision.current = value.revision; savedEdit.current = edits.current; setDraft(value); nodeMeasurements.current.clear(); setSaveState("Saved"); setEstimate(null); setSelected(value.graph.nodes[0]?.id || ""); setPast([]); setFuture([]); }
   useEffect(() => {
     alive.current = true; let active = true;
-    Promise.all([fetchJson(path("blocks")), fetchJson(path("drafts")), fetchJson(path("resources"))]).then(([catalogue, result, available]) => {
-      if (!active) return; setDefinitions(catalogue.blocks); setDrafts(result.drafts || []); setResources({ datasets:[], models:[], artifacts:[], ...available });
-    }).catch((e) => { if (active) setError(e.message); });
-    return () => { active = false; alive.current = false; clearTimeout(timer.current); if (latest.current && savedEdit.current !== edits.current) void flush().catch(() => {}); };
+    const controller = new AbortController();
+    const load = (endpoint, apply) => fetchJson(path(endpoint), { signal: controller.signal })
+      .then(value => { if (active) apply(value); }).catch(e => { if (active) setError(e.message); });
+    if (!runId || !initialRun?.catalogue?.blocks) void load("blocks", value => setDefinitions(value.blocks));
+    if (!runId) {
+      void load("drafts", value => setDrafts(value.drafts || []));
+      void load("resources", value => setResources({ datasets: [], models: [], artifacts: [], ...value }));
+    }
+    return () => { active = false; controller.abort(); alive.current = false; clearTimeout(timer.current); if (latest.current && savedEdit.current !== edits.current) void flush().catch(() => {}); };
   }, [fetchJson, path, runId]);
+  useEffect(() => {
+    if (!runId || !canRecover) return;
+    let active = true;
+    const controller = new AbortController();
+    fetchJson(path("resources"), { signal: controller.signal }).then(value => {
+      if (active) setResources({ datasets: [], models: [], artifacts: [], ...value });
+    }).catch(e => { if (active) setError(e.message); });
+    return () => { active = false; controller.abort(); };
+  }, [runId, canRecover, fetchJson, path]);
   useEffect(() => {
     if (!runId) return;
     let active = true;
@@ -290,7 +305,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
         pending = false;
       }
     };
-    poll();
+    if (!initialRun) void poll();
     const interval = setInterval(poll, 5000);
     return () => { active = false; clearInterval(interval); controller.abort(); };
   }, [runId, fetchJson, path, followActive]);
@@ -508,7 +523,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
               selected={completeState && recoverySource?.executor ? recoverySource.executor.sha256 : executorDigest} disabled={busy || !canManage || completeState}
               onChange={digest => { setUpdatePendingExecutor(false); setRecoveryExecutors(previous => ({...previous,[selected]:digest})); setRecoverySettings(previous => { const values={...(previous[selected] || {})}; delete values.parameters; return {...previous,[selected]:values}; }); parameterDrafts.current.clear(); invalidFields.current.clear(); }} Help={FieldHelp} />}{canManage && <div className="wf-field"><div className="wf-field-title"><label htmlFor={fieldId("wf-recovery-budget")}>Run budget for the next attempt · GPU-hours</label><FieldHelp label="Recovery run budget">The total run allowance includes every earlier attempt and all remaining actions. Increase it only when you want to allow more GPU time. The new limit applies when you start the next attempt.</FieldHelp></div><input id={fieldId("wf-recovery-budget")} className="text-input" type="number" step="any" min={run.budget?.limit_hours} disabled={busy || !canManage} value={recoveryBudget ?? run.budget?.limit_hours ?? ""} onChange={event => setRecoveryBudget(event.target.value)} /></div>}{canRetryPublication && <button className="primary-button" type="button" disabled={busy || !canManage} onClick={() => act(() => recovery("retry_transfer"))}>Retry file transfer</button>}{executorUpdate && !completeState && <div className="wf-field-title"><label className="wf-email-choice"><input type="checkbox" checked={updatePendingExecutor} disabled={busy || !canManage} onChange={event => setUpdatePendingExecutor(event.target.checked)} />Update connected pending actions</label><FieldHelp label="Connected executor updates">Use this executor version for connected downstream actions that have not started and still use the same recorded executor. NAIM checks their ports, CUDA requirements and parameter values before it saves any changes. Earlier attempts, other branches and separately selected versions keep their recorded executors.</FieldHelp></div>}{usesLegacyRuntime && <><div className="wf-field-title"><label className="wf-email-choice"><input type="checkbox" checked={updatePendingRuntime} disabled={busy || !canManage} onChange={event => setUpdatePendingRuntime(event.target.checked)} />Use this runtime for remaining actions</label><FieldHelp label="Runtime for remaining actions">Apply the configured runtime to actions that have not started. Each earlier attempt keeps its recorded version and results.</FieldHelp></div></>}<button className="ghost-button" type="button" disabled={busy || !canManage || Boolean(executorDigest && !executorUpdate)} onClick={() => act(() => recovery("new_attempt"))}>{completeState ? "Continue training" : recoverySource?.mode === "weights_only" ? "Start from model weights" : "Start a new attempt"}</button><p className="list-detail">This attempt uses the run's remaining GPU allowance.</p></div>}
             {currentStage?.controller_check && <section className="wf-result"><h5>Target check</h5><dl><dt>State</dt><dd>{currentStage.controller_check.state.replaceAll("_", " ")}</dd><dt>Node</dt><dd>{currentStage.controller_check.node_name}</dd>{currentStage.controller_check.assignment_id && <><dt>Worker assignment</dt><dd>{currentStage.controller_check.assignment_id}</dd></>}</dl><p className="list-detail">Input copying uses no GPU allocation. The target's measured GPU use belongs to this run's shared budget.</p></section>}
-            {report && <section className="wf-result"><h5>Action result</h5>{report.requires_calibration && <p>Development calibration is required before publication.</p>}{report.goal && <p>{report.goal.passed ? "Goal met" : "Goal not met"}: {report.goal.actual} / {report.goal.target}</p>}{report.storage_publication && <p>Storage: {report.storage_publication.node_name} · {report.storage_publication.status}</p>}{report.model_path && <p className="wf-path">Model: {report.model_path}</p>}{Number.isFinite(report.evaluation?.hard_wer) && <p>Mean development WER: <strong>{(report.evaluation.hard_wer * 100).toFixed(2)}%</strong></p>}{report.calibration && <p>Blank bias: {report.calibration.bias} · {report.calibration.eligible ? "Quality limits met" : "Quality limits not met"}</p>}{report.selection && <p>Selected reader gain over reference: {(100 * report.selection.relative_improvement).toFixed(2)}%</p>}{report.comparison && <dl><dt>Candidate</dt><dd>{report.comparison.candidate}</dd><dt>Baseline</dt><dd>{report.comparison.baseline}</dd></dl>}<details><summary>Technical details</summary><pre>{JSON.stringify(report, null, 2)}</pre></details></section>}
+            {report && <section className="wf-result">{report.format === "naim-model-report-v1" ? <TrainingModelReport report={report} /> : <h5>Action result</h5>}{report.requires_calibration && <p>Development calibration is required before publication.</p>}{report.goal && <p>{report.goal.passed ? "Goal met" : "Goal not met"}: {report.goal.actual} / {report.goal.target}</p>}{report.storage_publication && <p>Storage: {report.storage_publication.node_name} · {report.storage_publication.status}</p>}{report.model_path && <p className="wf-path">Model: {report.model_path}</p>}{Number.isFinite(report.evaluation?.hard_wer) && <p>Mean development WER: <strong>{(report.evaluation.hard_wer * 100).toFixed(2)}%</strong></p>}{report.calibration && <p>Blank bias: {report.calibration.bias} · {report.calibration.eligible ? "Quality limits met" : "Quality limits not met"}</p>}{report.selection && <p>Selected reader gain over reference: {(100 * report.selection.relative_improvement).toFixed(2)}%</p>}{report.comparison && <dl><dt>Candidate</dt><dd>{report.comparison.candidate}</dd><dt>Baseline</dt><dd>{report.comparison.baseline}</dd></dl>}<details><summary>Technical details</summary><pre>{JSON.stringify(report, null, 2)}</pre></details></section>}
           </>}
         </aside>
       </div>

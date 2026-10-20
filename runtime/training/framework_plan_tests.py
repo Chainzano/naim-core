@@ -108,6 +108,11 @@ class FrameworkPlanTests(unittest.TestCase):
                     self.assertEqual(len(ordered), len(set(ordered)))
                     self.assertTrue(set(ordered).issubset(fields))
                     nodes = {node["id"]: node for node in graph["nodes"]}
+                    self.assertEqual(nodes["model-report"]["type"], "model_report")
+                    self.assertTrue(any(edge["source"] == "save" and edge["target"] == "model-report" and
+                                        edge["targetHandle"] == "after" for edge in graph["edges"]))
+                    if plan["id"].endswith("_saved_model"):
+                        self.assertEqual(fields["model_artifact"]["x-naim-resource"]["match"]["family"], manifest["families"])
                     self.assertEqual(fields["node"]["format"], "naim:cuda-node")
                     if "data-ready" in nodes:
                         self.assertIn("dataset", nodes["data-ready"]["label"])

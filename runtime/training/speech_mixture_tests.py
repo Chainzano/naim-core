@@ -159,13 +159,27 @@ class SamplingTests(unittest.TestCase):
             progress = Mock()
             progress.should_stop.return_value = False
             # This is a transport and report test. No real model runs on CPU.
-            with patch("asr_server.SpeechEngine") as engine, patch("torch.cuda.reset_peak_memory_stats"), patch("torch.cuda.max_memory_allocated", return_value=0), patch("torch.cuda.max_memory_reserved", return_value=0):
+            with (patch("asr_server.SpeechEngine") as engine,
+                  patch("torch.cuda.synchronize"), patch("torch.cuda.current_device", return_value=0),
+                  patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(name="CUDA transport fixture", total_memory=8589934592)),
+                  patch("torch.cuda.reset_peak_memory_stats"), patch("torch.cuda.max_memory_allocated", return_value=0),
+                  patch("torch.cuda.max_memory_reserved", return_value=0)):
+                engine.return_value.model = SimpleNamespace(
+                    encoder=SimpleNamespace(is_loaded_in_4bit=False, is_loaded_in_8bit=False, hf_quantizer=None),
+                    parameters=lambda: [SimpleNamespace(dtype="torch.bfloat16", numel=lambda: 123)])
                 engine.return_value.transcribe.return_value = {"text": "hello"}
                 run_job(job, progress)
                 engine.assert_called_once_with(str(root), "cuda")
             report = progress.report.call_args.kwargs
             self.assertEqual(report["evaluation"]["languages"]["en"]["wer"], 0)
             self.assertEqual(report["evaluation"]["languages"]["en"]["clips"], 1)
+            self.assertEqual(report["hardware"]["gpu_name"], "CUDA transport fixture")
+            self.assertEqual(report["hardware"]["gpu_total_memory_bytes"], 8589934592)
+            self.assertEqual(report["precision"], {"bfloat16": 123})
+            self.assertEqual(report["quantization"], "none")
+            self.assertGreater(report["process_peak_rss_bytes"], 0)
+            self.assertGreaterEqual(report["load_and_warmup_seconds"], 0)
+            self.assertTrue(report["load_verified"])
 
     def test_multiple_caches_require_same_encoder_and_dictionary(self):
         import torch

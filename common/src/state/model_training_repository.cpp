@@ -1,4 +1,5 @@
 #include "naim/state/model_training_repository.h"
+#include <initializer_list>
 
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
@@ -36,15 +37,56 @@ ModelTrainingRepository::LoadModelTrainingRun(const std::string &id) const {
 }
 
 std::vector<ModelTrainingRunRecord>
-ModelTrainingRepository::LoadModelTrainingRuns() const {
-  Statement statement(
-      db_,
-      "SELECT id, payload_json FROM model_training_runs ORDER BY id DESC;");
+ModelTrainingRepository::LoadModelTrainingRuns(
+    bool pending_workflows_only) const {
+  std::string sql = "SELECT id, payload_json FROM model_training_runs";
+  if (pending_workflows_only)
+    sql += " WHERE json_type(payload_json, '$.graph') = 'object'"
+           " AND COALESCE(json_extract(payload_json, '$.hidden'), 0) = 0"
+           " AND COALESCE(json_extract(payload_json, '$.workflow_finished'), "
+           "0) = 0";
+  sql += " ORDER BY id DESC;";
+  Statement statement(db_, sql);
   std::vector<ModelTrainingRunRecord> runs;
   while (statement.StepRow()) {
     runs.push_back(
         {ToColumnText(statement.raw(), 0), ToColumnText(statement.raw(), 1)});
   }
+  return runs;
+}
+
+std::vector<ModelTrainingRunRecord>
+ModelTrainingRepository::LoadModelTrainingRunSummaries() const {
+  // Project before transport and JSON decoding. Saved executor manifests and
+  // action results can be large and are not needed to derive History status.
+  const auto object = [](const std::string &document,
+                         std::initializer_list<const char *> keys) {
+    std::string sql = "json_patch('{}',json_object(";
+    for (const auto *key : keys) {
+      if (!sql.ends_with("("))
+        sql += ",";
+      sql += "'" + std::string(key) + "',json(" + document + " -> '$." + key +
+             "')";
+    }
+    return sql + "))";
+  };
+  const auto stage =
+      object("value", {"key", "label", "job_ids", "manual_status", "confirmed",
+                       "confirmation_required", "budget_wait",
+                       "recovery_pending", "resource_wait", "release_progress",
+                       "controller_check", "reused"});
+  auto run =
+      object("payload_json", {"id", "output_name", "created_at", "updated_at",
+                              "control", "error_message", "hidden"});
+  Statement statement(
+      db_, "SELECT id,json_set(" + run +
+               ",'$.stages',json((SELECT json_group_array(json(" + stage +
+               ")) FROM json_each(payload_json,'$.stages')))) FROM "
+               "model_training_runs ORDER BY id DESC;");
+  std::vector<ModelTrainingRunRecord> runs;
+  while (statement.StepRow())
+    runs.push_back(
+        {ToColumnText(statement.raw(), 0), ToColumnText(statement.raw(), 1)});
   return runs;
 }
 

@@ -1121,7 +1121,7 @@ test("a named package import keeps its zero GPU budget", async ({ page }, testIn
   const requested=page.waitForRequest("**/api/v1/training/runs/previous-import/snapshot");
   await page.goto("/?page=models&tab=training&run=previous-import");
   await requested;
-  await expect(page.getByRole("status").filter({hasText:"Loading run workflow…"})).toBeVisible();
+  await expect(page.getByRole("status").filter({hasText:"Loading selected run…"})).toBeVisible();
   await screenshot(page,testInfo,"saved-run-loading");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await expect(page.getByLabel("Run GPU-hours",{exact:true})).toHaveValue("0");
@@ -1737,4 +1737,31 @@ test("native recovery shows the next attempt as queued without old failure activ
   await sources.scrollIntoViewIfNeeded();
   await screenshot(page,testInfo,"native-recovery-queued",{fullPage:false});
   expect(state.recoveries).toEqual([]);
+});
+
+
+test("model report keeps measured resources and missing values readable", async ({ page }, testInfo) => {
+  const state = await fixture(page, "training_operator");
+  const report = { format:"naim-model-report-v1", kind:"report", complete:true,
+    model:{name:"Saved reader · measurement fixture"}, package:{size_bytes:1677076694,quantization:"none"},
+    measurements:[{node_name:"buildhost",split:"test",hardware:{gpu_name:"NVIDIA RTX PRO 6000 Blackwell",architecture:"x86_64"},
+      precision:{bfloat16:100,float32:20},process_peak_rss_bytes:4294967296,load_and_warmup_seconds:8.2,
+      evaluation:{peak_allocated_mib:2300,peak_reserved_mib:5200,languages:{en:{clips:20691,wer:.14,cer:.08,real_time_factor:.004,latency_p95_seconds:.020}}}},
+      {node_name:"buildhost",split:"accented-test",hardware:{},evaluation:{invalid_source_audio:13}}],
+    missing_measurements:["A connected check has no hardware measurements."],
+    memory_scope:"Observed process RAM and Torch allocator peaks. These are not guaranteed minimum machine requirements."};
+  state.runs.push({id:"measured-report",kind:"run",output_name:"Measured model report",status:"completed",completed_stages:1,total_stages:1,
+    graph:{nodes:[{id:"report",type:"model_report",settings:{},position:{x:0,y:0}}],edges:[]},
+    catalogue,budget:{limit_hours:11,used_hours:1,reserved_hours:0,remaining_hours:10},
+    stages:[{key:"report",label:"Model report",status:"completed",result:report}]});
+  await page.goto("/?page=models&tab=training&run=measured-report");
+  const card=page.getByRole("region",{name:"Model report",exact:true}).first();
+  await expect(card).toContainText("1.56 GiB");
+  await expect(card).toContainText("Not quantized");
+  await expect(card).toContainText("250× real time");
+  await expect(card).toContainText("Not reported");
+  await expect(card).toContainText("Invalid audio included in scoring: 13");
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(()=>document.documentElement.clientWidth));
+  await screenshot(page,testInfo,"measured-model-report");
+  expect(state.errors).toEqual([]);
 });

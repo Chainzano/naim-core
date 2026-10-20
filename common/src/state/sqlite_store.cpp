@@ -1575,8 +1575,14 @@ ControllerStore::LoadModelTrainingRun(const std::string &id) const {
 }
 
 std::vector<ModelTrainingRunRecord>
-ControllerStore::LoadModelTrainingRuns() const {
-  return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingRuns();
+ControllerStore::LoadModelTrainingRuns(bool pending_workflows_only) const {
+  return ModelTrainingRepository(AsSqlite(db_))
+      .LoadModelTrainingRuns(pending_workflows_only);
+}
+
+std::vector<ModelTrainingRunRecord>
+ControllerStore::LoadModelTrainingRunSummaries() const {
+  return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingRunSummaries();
 }
 
 void ControllerStore::UpsertModelTrainingJob(

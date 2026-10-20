@@ -49,13 +49,19 @@ def measure(rows, transcribe, progress=None):
 
 
 def run_job(job, progress):
+    import os
+    import platform
+    import resource
     import torch
     from asr_server import SpeechEngine
     rows = load_manifest(job["dataset_source"], job["training_config"].get("dataset_root"),
                          job["training_config"].get("dataset_sources"), allow_empty_audio=True)
+    loading_started = time.perf_counter()
     engine = SpeechEngine(job["base_model_path"], "cuda")
     warmup = next(row for row in rows if row["duration_seconds"] > 0)
     engine.transcribe(read_audio(warmup["audio_path"]), warmup["language"])
+    torch.cuda.synchronize()
+    load_seconds = time.perf_counter() - loading_started
     torch.cuda.reset_peak_memory_stats()
     result = measure(rows, engine.transcribe, progress)
     if job["training_config"].get("selection_subsets") and result["complete"]:
@@ -63,11 +69,23 @@ def run_job(job, progress):
         result["hard_wer"] = hard_wer({name + "_wer": value["wer"] for name, value in result["subsets"].items()}, job["training_config"]["selection_subsets"])
     result["peak_allocated_mib"] = torch.cuda.max_memory_allocated() / 2 ** 20
     result["peak_reserved_mib"] = torch.cuda.max_memory_reserved() / 2 ** 20
+    properties = torch.cuda.get_device_properties(torch.cuda.current_device())
+    hardware = {"gpu_name": properties.name, "gpu_total_memory_bytes": properties.total_memory,
+                "architecture": platform.machine(), "torch_version": str(torch.__version__),
+                "cuda_version": torch.version.cuda, "visible_cuda_devices": os.environ.get("CUDA_VISIBLE_DEVICES", ""),
+                "logical_cuda_device": torch.cuda.current_device()}
+    result["hardware"] = hardware
+    result["load_and_warmup_seconds"] = load_seconds
+    peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    result["process_peak_rss_bytes"] = peak_rss if platform.system() == "Darwin" else peak_rss * 1024
     atomic_json(Path(job["output_root"]) / "evaluation.json", result)
     progress.emit("metrics", step=1, **{f"eval_{key}_wer": value["wer"] for key, value in result["subsets"].items()})
-    from model_artifact import model_quantization
+    from model_artifact import model_precision, model_quantization
     progress.report("stopped" if progress.stop_reason else "completed", artifact_type="speech_evaluation",
                     quantization=model_quantization(engine.model.encoder),
+                    precision=model_precision(engine.model), hardware=hardware,
+                    process_peak_rss_bytes=result["process_peak_rss_bytes"],
+                    load_and_warmup_seconds=load_seconds, load_verified=result["complete"],
                     model_size_bytes=sum(path.stat().st_size for path in Path(job["base_model_path"]).rglob("*") if path.is_file()),
                     evaluation={key: value for key, value in result.items() if key != "records"})
 

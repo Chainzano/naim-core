@@ -1229,6 +1229,37 @@ R"CATALOG({
       ]
     },
     {
+      "type": "model_report",
+      "version": 1,
+      "label": "Model report",
+      "description": "Combine complete checks for one model. Show its package size, quantization, observed memory, speed and measurement hardware. This report does not grant model acceptance.",
+      "inputs": [
+        {
+          "key": "model",
+          "type": "model",
+          "required": true,
+          "label": "Selected model"
+        },
+        {
+          "key": "checks",
+          "type": "report",
+          "multiple": true,
+          "required": true,
+          "label": "Complete measurements",
+          "description": "Connect quality and performance checks for these exact weights. Measurements from different devices remain separate."
+        },
+        {
+          "key": "after",
+          "type": "artifact",
+          "required": false,
+          "label": "After saving",
+          "description": "Optionally wait until the model has been saved."
+        }
+      ],
+      "output": "report",
+      "fields": []
+    },
+    {
       "type": "compare",
       "version": 1,
       "label": "Compare results",

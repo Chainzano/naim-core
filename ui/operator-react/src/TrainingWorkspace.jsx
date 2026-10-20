@@ -186,7 +186,7 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
     const controller = new AbortController();
     async function poll() {
       try {
-        const detail = await fetchJson(path(`runs/${encodeURIComponent(selected)}`), { signal: controller.signal });
+        const detail = await fetchJson(path(`runs/${encodeURIComponent(selected)}/snapshot`), { signal: controller.signal });
         if (!live) return;
         setRunDetails(detail.run);
         // Graph runs have their own snapshot stream. Legacy cycles still poll.
@@ -306,7 +306,8 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
           <span className={`tag ${job.status === "failed" ? "is-critical" : ""}`}>{job.status}</span><span className="list-detail">{job.kind === "run" ? `${job.completed_stages} / ${job.total_stages} stages` : `${job.method} · ${job.node_name || "No node"}`}</span></button>
         {<label className="training-compare"><input type="checkbox" checked={compare.includes(job.id)} onChange={(event) => setCompare(event.target.checked ? [...compare, job.id] : compare.filter((id) => id !== job.id))} />Compare</label>}
       </article>)}</div>
-      {view === "history" && runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow key={runDetails.id} canManage={canManage} canRegister={canRegister} runId={runDetails.id} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
+      {view === "history" && selectedKind === "run" && selected && !runDetails && <p role="status">Loading selected run…</p>}
+      {view === "history" && runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow key={runDetails.id} canManage={canManage} canRegister={canRegister} runId={runDetails.id} initialRun={runDetails} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
       {runDetails && !runDetails.graph && <section className="training-cycle" aria-label="Training cycle">
         <div className="card-row"><h4>{runDetails.output_name}</h4><span className="tag">{runDetails.status}</span></div>
         <p className="list-detail">{runDetails.completed_stages} of {runDetails.total_stages} stages completed. Stages have different durations.</p>

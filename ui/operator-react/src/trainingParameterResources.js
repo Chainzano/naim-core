@@ -13,7 +13,7 @@ export function withResources(schema, nodes, resources, values = {}, observation
   const resource = schema["x-naim-resource"];
   if (resource) options = (resources[resource.collection] || []).filter(item => {
     if (!(resource.required_fields || []).every(key => item[key] !== undefined)) return false;
-    if (!Object.entries(resource.match || {}).every(([key,value]) => item[key] === value)) return false;
+    if (!Object.entries(resource.match || {}).every(([key,value]) => Array.isArray(value) ? value.includes(item[key]) : item[key] === value)) return false;
     if (!Object.entries(resource.match_parameter || {}).every(([key,parameter]) => !values[parameter] || item[key] === values[parameter])) return false;
     return Object.entries(resource.match_resource || {}).every(([key,rule]) => {
       if (!values[rule.input]) return true;

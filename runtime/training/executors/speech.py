@@ -150,7 +150,10 @@ def main():
         rows = measured.pop("records")
         measured["wer"] = jiwer.wer([row["reference"] for row in rows], [row["hypothesis"] for row in rows])
         measured["rows"] = len(rows)
-        result({"report": evaluation(value, source, data, value["parameters"].get("split", "test"), measured, passed=True, load_verified=True)})
+        metadata = {key: report[key] for key in ["quantization", "model_size_bytes", "precision", "hardware",
+                    "process_peak_rss_bytes", "load_and_warmup_seconds"] if key in report}
+        result({"report": evaluation(value, source, data, value["parameters"].get("split", "test"), measured,
+                                     passed=True, load_verified=True, **metadata)})
     else:
         metadata = {key: report[key] for key in ["calibration", "evaluation", "original_evaluation", "checkpoint_comparison", "quantization"] if key in report}
         output = model_output(value, report["artifact_path"], "stt", "gemma-audio-reader-v1", complete=True,

@@ -1,8 +1,11 @@
 import React from "react";
 import { ModelAcceptance } from "./ModelAcceptance.jsx";
+import TrainingModelReport from "./TrainingModelReport.jsx";
 
 export function workflowOutputsWithResults(run) {
   return (run.stages || []).flatMap(stage => {
+    if (stage.result?.format === "naim-model-report-v1")
+      return [{ id:`${stage.key}:report`, stage, value:stage.result, label:stage.label || "Model report" }];
     const type = run.graph?.nodes?.find(node => node.id === stage.key)?.type;
     const operation = (run.executors || []).flatMap(executor => executor.operations.map(operation => ({ ...operation, type:`runtime.${executor.id}.${operation.id}` }))).find(operation => operation.type === type);
     return Object.entries(stage.result?.outputs || {}).map(([key, value]) => ({
@@ -19,6 +22,7 @@ export default function TrainingArtifactResults({ outputs }) {
     metric:output.operation?.metrics?.find(metric => metric.key === key),
   })));
   return <>
+    {outputs.filter(({ value }) => value.format === "naim-model-report-v1").map(({ id, value }) => <TrainingModelReport key={id} report={value} />)}
     {artifacts.length > 0 && <section aria-label="Saved outputs"><h5>Saved outputs</h5>{artifacts.map(({ id, stage, value, label }) => <article className="list-card" key={id}>
       <strong>{stage.label || stage.key} · {label}</strong>
       <p className="list-detail">{value.kind} · {value.format || "Unspecified format"}</p>

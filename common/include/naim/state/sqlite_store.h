@@ -696,7 +696,9 @@ public:
   void UpsertModelTrainingRun(const ModelTrainingRunRecord &run);
   std::optional<ModelTrainingRunRecord>
   LoadModelTrainingRun(const std::string &id) const;
-  std::vector<ModelTrainingRunRecord> LoadModelTrainingRuns() const;
+  std::vector<ModelTrainingRunRecord>
+  LoadModelTrainingRuns(bool pending_workflows_only = false) const;
+  std::vector<ModelTrainingRunRecord> LoadModelTrainingRunSummaries() const;
   void UpsertModelTrainingJob(const ModelTrainingJobRecord &job);
   std::optional<ModelTrainingJobRecord>
   LoadModelTrainingJob(const std::string &job_id) const;

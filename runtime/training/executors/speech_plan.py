@@ -66,6 +66,9 @@ def build(catalogue, trials=2):
         node('winner','select_result')])
     edges.extend([{'source':previous,'sourceHandle':'study','target':'study-selection','targetHandle':'study'},edge('reader','study-selection','baseline'),
         {'source':'study-selection','sourceHandle':'selection','target':'winner','targetHandle':'selection'},edge('winner','selection','candidate')])
+    nodes.append(node('model-report','model_report'))
+    edges.extend([edge('selection','model-report','model'),edge('ordinary','model-report','checks'),
+        edge('accented','model-report','checks'),edge('save','model-report','after')])
     # Positions are editable. The browser can also arrange these by dependency.
     for index,item in enumerate(nodes): item['position'] = {'x':index*330,'y':0}
     reader = lambda title, description:field(title,description,**{'x-naim-resource':{'collection':'models','required_fields':['job_id','reader_path','training_config','calibration_config'],'match':{'calibrated':True},'match_parameter':{'node_name':'node'},'match_resource':{'dataset_id':{'collection':'datasets','input':'dataset','pointer':'/artifact/manifest_sha256'}}}})
@@ -75,7 +78,7 @@ def build(catalogue, trials=2):
         'dataset':field('Prepared speech dataset','Choose a checked storage dataset with train, validation, test and accented-test partitions.',**{'x-naim-resource':{'collection':'datasets'}}),
         'node':field('Compute node','Use the node with the selected reader and matching verified feature caches.',format='naim:cuda-node'),
         'gpus':field('CUDA GPUs','Explicit device indices or GPU UUIDs. Only these devices are exposed to the run.','array',items={'type':'string','minLength':1},minItems=1,maxItems=1,uniqueItems=True,default=['0']),
-        'training_minutes':field('Training time limit','Maximum time for reader training. Final calibration and test actions have separate limits.','number',minimum=1,maximum=10080,default=30),
+        'training_minutes':field('Training time limit · minutes','Maximum time for each reader trial. Loading and validation count toward this limit. Calibration and final tests have separate limits.','number',minimum=1,maximum=10080,default=30),
         'training_steps':field('Maximum optimizer steps','A second training limit. Training stops when either its step or time limit is reached.','integer',minimum=1,default=1000),
         'checkpoint_interval':field('Reader snapshot interval','Save a small reader snapshot at this many optimizer steps. Native resume checkpoints remain bounded. Up to 31 reader snapshots can be compared after calibration.','integer',minimum=1,default=250),
         'calibration_minutes':field('Checkpoint comparison time limit','Calibrate every saved reader on development audio before choosing the best eligible result. Partial comparisons cannot pass.','number',minimum=1,maximum=10080,default=60),

@@ -54,7 +54,7 @@ def input_references(value):
             yield from input_references(child)
 
 
-def saved_model(plan):
+def saved_model(plan, families=None):
     """Select every model role from checked versions, with no repeated fetch."""
     plan = copy.deepcopy(plan)
     plan["id"] += "_saved_model"
@@ -77,8 +77,11 @@ def saved_model(plan):
         description = "Select a compatible checked model version for this role. NAIM transfers its exact weights before computation."
         if source_field.get("description"):
             description += " " + source_field["description"]
+        match = {"kind": "model"}
+        if role == "model" and families:
+            match["family"] = families
         fields[parameter] = field(title, description,
-            **{"x-naim-resource": {"collection": "artifacts", "match": {"kind": "model"}}})
+            **{"x-naim-resource": {"collection": "artifacts", "match": match}})
         selections.append(parameter)
         removed.update(input_references(source["settings"]))
         replaced[source["id"]] = node_id
@@ -103,7 +106,7 @@ def saved_model(plan):
 def with_saved_model_plans(manifest):
     plans = manifest.get("plans", [])
     manifest["plans"] = [variant for plan in plans for variant in
-                         ([plan, saved_model(plan)] if "model_source" in plan["parameters"]["properties"] else [plan])]
+                         ([plan, saved_model(plan, manifest["families"])] if "model_source" in plan["parameters"]["properties"] else [plan])]
     return manifest
 
 
@@ -120,7 +123,7 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
         "node": field("Compute node", "Prepare verified local inputs and run this framework on this node.", format="naim:cuda-node"),
         "gpus": field("CUDA GPU IDs", "Explicit GPUs for model work. File preparation does not allocate a GPU.", "array", items={"type": "string", "minLength": 1}, minItems=1, maxItems=1, uniqueItems=True, default=["0"]),
         "training": {**copy.deepcopy(training), "title": "Training settings", "description": "Framework method, update limits and checkpoint settings."},
-        "training_minutes": field("Training time limit", "The maximum training action time. The step limit can finish training earlier.", "number", minimum=.1, maximum=10080, default=30),
+        "training_minutes": field("Training time limit · minutes", "The maximum training action time. The step limit can finish training earlier.", "number", minimum=.1, maximum=10080, default=30),
         "release_workspaces": field("Release completed local workspaces", "After checks and model saving, verify canonical storage files again, retain logs and remove completed working copies. Failed attempts remain available for recovery.", "boolean", default=False),
         "test_minutes": field("Final test time limit", "Allow enough time for the complete independent test. Partial tests cannot accept a model.", "number", minimum=.1, maximum=10080, default=10),
         "quality_metric": field("Quality metric path", "The numeric field to check, such as evaluation.eval_loss or evaluation.accuracy. Use the framework report's exact path.", minLength=1),
@@ -206,6 +209,10 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
             "if": {"properties": {"training": {"properties": {"task": {"const": "regression"}}, "required": ["task"]}}, "required": ["training"]},
             "then": {"properties": {"quality_metric": {"const": "evaluation.rmse"}}},
             "else": {"properties": {"quality_metric": {"const": "evaluation.accuracy"}}}})
+    nodes.append(node("model-report", "model_report", {}))
+    edges.extend([edge("train", "model", "model-report", "model"),
+                  edge("test", "report", "model-report", "checks"),
+                  edge("save", "output", "model-report", "after")])
     nodes.append(node("release-workspaces", "release_workspaces", {
         "enabled": binding("release_workspaces"), "options": {"source_run": "", "max_minutes": 60}}))
     edges.append(edge("save", "output", "release-workspaces", "after"))

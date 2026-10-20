@@ -108,5 +108,6 @@ def build(image, catalogue):
     lora["parameters"]["properties"].pop("feature_minutes")
     lora["parameters"]["x-naim-order"] = [name for name in lora["parameters"]["x-naim-order"] if name != "feature_minutes"]
     from executors.framework_plans import saved_dataset
-    manifest["plans"] = [generated, saved_dataset(generated, "naim-speech-dataset-v1"), lora, saved_dataset(lora, "naim-speech-dataset-v1")]
+    formats = ["naim-speech-dataset-v1", "naim-speech-mixture-v1"]
+    manifest["plans"] = [generated, saved_dataset(generated, formats), lora, saved_dataset(lora, formats)]
     return manifest

@@ -2,6 +2,7 @@
 #include "training/training_budget.h"
 #include "training/training_executor_contract.h"
 #include "training/training_model_acceptance.h"
+#include "training/training_model_report.h"
 #include "training/training_recovery.h"
 #include "training/training_service.h"
 #include "training/training_workflow_catalog.h"
@@ -1022,6 +1023,46 @@ int training_workflow_tests() {
                                {"passed", true},
                                {"candidate_id", "model-files"},
                                {"load_verified", true}};
+  auto size_check = measured_check;
+  size_check["model_size_bytes"] = std::uint64_t{5} * 1024 * 1024 * 1024;
+  size_check["quantization"] = "none";
+  size_check["node_name"] = "training-node";
+  size_check["hardware"] = {{"gpu_name", "Measured CUDA device"}};
+  const auto report =
+      naim::controller::TrainingModelReport(package, json::array({size_check}));
+  Check(report.at("package").at("size_bytes") ==
+                size_check.at("model_size_bytes") &&
+            report.at("package").at("quantization") == "none" &&
+            report.at("measurements")[0].at("node_name") == "training-node" &&
+            !report.contains("passed"),
+        "model report lost large measured sizes or granted acceptance");
+  const auto unmeasured = naim::controller::TrainingModelReport(
+      package, json::array({measured_check}));
+  Check(unmeasured.at("package").at("size_bytes").is_null() &&
+            unmeasured.at("package").at("quantization").is_null() &&
+            !unmeasured.at("missing_measurements").empty(),
+        "model report invented missing measurements");
+  for (const auto &change : json::array({json{{"candidate_id", "other-model"}},
+                                         json{{"complete", false}},
+                                         json{{"model_size_bytes", -1}}})) {
+    auto bad = size_check;
+    bad.update(change);
+    bool rejected = false;
+    try {
+      naim::controller::TrainingModelReport(package, json::array({bad}));
+    } catch (const std::invalid_argument &) {
+      rejected = true;
+    }
+    Check(rejected, "model report accepted mismatched or incomplete evidence");
+  }
+  auto native_check = size_check;
+  native_check.erase("candidate_id");
+  native_check["evaluated_model_result_id"] = "result-one";
+  Check(naim::controller::TrainingModelReport(package,
+                                              json::array({native_check}))
+                .at("measurements")
+                .size() == 1,
+        "model report rejected exact native measurements");
   Check(naim::controller::TrainingModelAcceptance(package,
                                                   json::array({measured_check}))
                 .at("status") == "accepted",
@@ -1196,7 +1237,11 @@ int training_workflow_tests() {
   resource_plan["graph"] = {{"nodes", json::array({{{"id", "model"}, {"type", "model"}, {"settings", {{"$merge", json::array({
       {{"model_id", {{"$input", "model"}}}}, {{"model_path", {{"$resource", {{"collection", "models"}, {"input", "model"}, {"pointer", "/path"}}}}}}})}}},
       {"label", {{"$context", "/experiment/output_name"}}}}})}, {"edges", json::array()}};
-  const json plan_resources = {{"models", json::array({{{"id", "base"}, {"path", "/models/registered-base"}}})}, {"experiment", {{"output_name", "Registered experiment"}}}};
+  const json plan_resources = {
+      {"models", json::array({{{"id", "base"},
+                               {"path", "/models/registered-base"},
+                               {"family", "stt"}}})},
+      {"experiment", {{"output_name", "Registered experiment"}}}};
   const auto bound = naim::controller::GenerateTrainingPlan(json::array({resource_executor}), "files.data", {{"model", "base"}}, plan_resources);
   Check(bound.at("graph").at("nodes").at(0).at("settings").at("model_path") == "/models/registered-base", "registered model path was not resolved");
   Check(bound.at("graph").at("nodes").at(0).at("label") == "Registered experiment", "experiment context was not resolved");
@@ -1204,6 +1249,26 @@ int training_workflow_tests() {
   try { naim::controller::GenerateTrainingPlan(json::array({resource_executor}), "files.data", {{"model", "missing"}}, plan_resources); }
   catch (const std::exception &) { missing_resource = true; }
   Check(missing_resource, "an unavailable model resource was accepted");
+  auto &model_field = resource_plan["parameters"]["properties"]["model"];
+  model_field["x-naim-resource"] = {
+      {"collection", "models"},
+      {"match", {{"family", json::array({"stt", "audio"})}}}};
+  Check(naim::controller::GenerateTrainingPlan(
+            json::array({resource_executor}), "files.data", {{"model", "base"}},
+            plan_resources)
+            .contains("graph"),
+        "compatible model family alternatives were refused");
+  model_field["x-naim-resource"]["match"]["family"] = json::array({"vision"});
+  bool incompatible = false;
+  try {
+    naim::controller::GenerateTrainingPlan(json::array({resource_executor}),
+                                           "files.data", {{"model", "base"}},
+                                           plan_resources);
+  } catch (const std::exception &) {
+    incompatible = true;
+  }
+  Check(incompatible, "an incompatible model family was accepted");
+  model_field.erase("x-naim-resource");
   resource_plan["parameters"]["properties"]["training"] = {
       {"type", "object"},
       {"title", "Training"},
@@ -1269,6 +1334,8 @@ int training_workflow_tests() {
     for (const auto &framework : installed) {
       if (framework.at("id") == "naim-files")
         continue;
+      framework_resources["artifacts"][2]["family"] =
+          framework.at("families")[0];
       for (const auto &plan : framework.value("plans", json::array())) {
         json values = {{"storage", "store01"},
                        {"node", "buildhost"},
