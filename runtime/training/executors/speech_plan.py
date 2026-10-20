@@ -19,9 +19,12 @@ def build(catalogue, trials=2):
     def edge(source, target, port):
         return {'source':source,'sourceHandle':'output','target':target,'targetHandle':port}
     compute = {'node_name':bind('node'), 'gpu_ids':bind('gpus')}
-    model = lambda key, source:node(key,'model',{'model_id':bind(source),'model_path':resource(source,'/path'),'source_job_id':resource(source,'/job_id')})
+    def model(key, source, label):
+        value = node(key,'model',{'model_id':bind(source),'model_path':resource(source,'/path'),'source_job_id':resource(source,'/job_id')})
+        value['label'] = label
+        return value
     advanced = resource('reader','/training_config',exclude=protected+training_keys)
-    nodes = [model('reader','reader'), model('reference','reference'), node('data','dataset',{'job_id':bind('dataset')}),
+    nodes = [model('reader','reader','Starting reader'), model('reference','reference','Quality reference'), node('data','dataset',{'job_id':bind('dataset')}),
         node('inputs','verify',{'node_name':bind('node'),'max_minutes':60},resource('reader','/training_config',pick=['feature_cache_paths','feature_cache_path'])),
         node('training','train',{'$merge':[resource('reader','/training_config',pick=training_keys),
             {**compute, 'method':'ctc_head','max_minutes':bind('training_minutes'),'max_steps':bind('training_steps'),
