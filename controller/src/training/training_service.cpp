@@ -1114,6 +1114,7 @@ json TrainingService::BuildRunPayload(
       phase = "Waiting for shared GPU budget";
     }
     if (stage.value("recovery_pending", false) &&
+        stage.value("manual_status", "pending") == "pending" &&
         run.value("control", "running") == "running")
       status = "queued";
     if (stage.value("manual_status", "pending") == "pending" &&

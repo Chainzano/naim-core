@@ -238,6 +238,35 @@ void CheckSavedResultSelection(const std::filesystem::path &root,
                           .at("trial_selection")
                           .at("source_result_id") == checksum,
               "study selection changed its measured output or identity");
+      if (failure == "changed") {
+        auto saved = *store.LoadModelTrainingRun(id);
+        auto corrected = json::parse(saved.payload_json);
+        for (auto &stage : corrected["stages"])
+          if (stage.at("key") == "study")
+            stage["result"]["source_result_id"] = checksum;
+        saved.payload_json = corrected.dump();
+        store.UpsertModelTrainingRun(saved);
+        const auto recovered = call(Request(
+            "POST", "runs/" + id.get<std::string>() + "/blocks/winner/recover",
+            {{"action", "new_attempt"}}));
+        Check(recovered.status_code == 200,
+              "saved-result recovery failed: " + recovered.body);
+        service.PumpWorkflows(path, directory.string());
+        const auto final =
+            json::parse(call(Request("GET", "runs/" + id.get<std::string>() +
+                                                "/snapshot"))
+                            .body)
+                .at("run");
+        const auto &selected = *std::find_if(
+            final.at("stages").begin(), final.at("stages").end(),
+            [](const json &stage) { return stage.at("key") == "winner"; });
+        Check(final.at("status") == "completed" &&
+                  selected.at("status") == "completed" &&
+                  !selected.contains("recovery_pending") &&
+                  selected.at("attempt") == 1 && selected.at("job_ids").empty(),
+              "a recovered synchronous result remained queued or repeated "
+              "compute");
+      }
     }
   }
 }
