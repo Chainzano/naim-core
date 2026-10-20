@@ -638,10 +638,10 @@ test("workflow drafts, graph, touch editing and field explanations", async ({ pa
   await page.locator(".wf-step").filter({ hasText: "Train model" }).click();
   await page.getByLabel("Execution node", { exact: true }).selectOption("buildhost");
   await page.getByRole("checkbox", { name: /GPU 0/ }).check();
-  await page.getByLabel("Maximum duration", { exact: true }).fill("45");
-  const explain = page.getByRole("button", { name: "Explain Maximum duration", exact: true });
+  await page.getByLabel("Time limit · minutes", { exact: true }).fill("45");
+  const explain = page.getByRole("button", { name: "Explain Time limit · minutes", exact: true });
   await explain.click();
-  await expect(page.getByRole("dialog", { name: "Maximum duration explanation" })).toContainText("GPU-hours");
+  await expect(page.getByRole("dialog", { name: "Time limit · minutes explanation" })).toContainText("GPU-hours");
   await screenshot(page, testInfo, "workflow-help");
   await page.keyboard.press("Escape"); await expect(explain).toBeFocused();
   await page.getByRole("button", { name: "Save draft", exact: true }).click();
@@ -651,7 +651,7 @@ test("workflow drafts, graph, touch editing and field explanations", async ({ pa
   await page.getByLabel("Open a saved draft", { exact: true }).selectOption(drafts[0].id);
   await page.getByRole("button", { name: "Steps", exact: true }).click();
   await page.locator(".wf-step").filter({ hasText: "Train model" }).click();
-  await expect(page.getByLabel("Maximum duration", { exact: true })).toHaveValue("45");
+  await expect(page.getByLabel("Time limit · minutes", { exact: true })).toHaveValue("45");
   await page.getByRole("button", { name: "Check plan", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Select a verified dataset version");
   await screenshot(page, testInfo, "workflow-validation");
@@ -727,7 +727,7 @@ test("active progress, recovery and complete results stay in the same workflow",
   await screenshot(page, testInfo, "workflow-recovery");
   await page.getByRole("button", { name: "Retry file transfer", exact: true }).click(); expect(state.recoveries.at(-1)).toEqual({ action: "retry_transfer" });
   const inspector = page.getByRole("complementary", { name: "Selected action" });
-  await inspector.getByLabel("Maximum duration", { exact: true }).fill("15");
+  await inspector.getByLabel("Time limit · minutes", { exact: true }).fill("15");
   await page.getByLabel("Run budget for the next attempt", { exact: false }).fill("3");
   expect(graph.nodes.find(node => node.id === "training").settings.max_minutes).toBe(60);
   expect(job.training_config.max_runtime_seconds).toBe(3600);
@@ -842,9 +842,9 @@ test("operator selects storage versions and continues a reader without entering 
   expect(drafts[0].graph.nodes.find(node => node.id === "evaluation").settings.split).toBe("accented-test");
   await page.locator(".wf-inspector").getByRole("button", { name: "Duplicate action", exact: true }).click();
   await page.getByLabel("Action name", { exact: true }).fill("Additional held-out test");
-  await page.getByLabel("after · optional", { exact: true }).selectOption("evaluation");
+  await page.getByLabel("Start after · optional", { exact: true }).selectOption("evaluation");
   await page.locator(".wf-step").filter({ hasText: "Save model" }).click();
-  const checkOutput = page.getByLabel("check · optional", { exact: true });
+  const checkOutput = page.getByLabel("Final check · optional", { exact: true });
   const additionalOutput = await checkOutput.locator("option").filter({hasText:"Additional held-out test ·"}).getAttribute("value");
   await checkOutput.selectOption(additionalOutput);
   const steps = await page.locator(".wf-step strong").allTextContents();
@@ -873,7 +873,7 @@ test("diagnostic parameters and dependencies remain valid across action selectio
   await page.getByRole("button", { name: "Create speech workflow" }).click();
   await page.getByRole("button", { name: "Steps", exact: true }).click();
   await page.locator(".wf-step").filter({ hasText: "Train model" }).click();
-  await page.getByLabel("after · optional", { exact: true }).selectOption("model");
+  await page.getByLabel("Start after · optional", { exact: true }).selectOption("model");
   await page.getByLabel("Training source shares", { exact: true }).fill("libri=.5, ami=");
   await page.getByLabel("Action name", { exact: true }).click();
   await expect(page.getByLabel("Training source shares", { exact: true })).toHaveAttribute("aria-invalid", "true");
