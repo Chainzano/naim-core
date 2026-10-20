@@ -3234,6 +3234,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         }
         stage["result"] = result;
         stage["manual_status"] = "completed";
+        stage.erase("recovery_pending");
       } catch (const TrainingControllerUnavailable &e) {
         stage["resource_wait"] = {{"message", e.what()}, {"type", "controller_connection"}};
       } catch (const TrainingBudgetConflict &e) {
