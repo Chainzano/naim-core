@@ -57,7 +57,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 10,
           "min": 0.01,
@@ -143,7 +143,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -296,7 +296,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -390,7 +390,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -461,7 +461,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -523,7 +523,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -586,7 +586,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -722,7 +722,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -1134,7 +1134,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -1182,7 +1182,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -1254,7 +1254,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -1504,7 +1504,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
@@ -1633,7 +1633,7 @@ R"CATALOG({
         },
         {
           "key": "max_minutes",
-          "label": "Maximum duration",
+          "label": "Time limit · minutes",
           "type": "number",
           "default": 60,
           "help": "Maximum wall time in minutes after compute starts. Work can finish earlier. Two GPUs for 60 minutes use 2 GPU-hours.",
