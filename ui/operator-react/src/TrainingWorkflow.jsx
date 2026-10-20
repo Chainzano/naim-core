@@ -187,7 +187,7 @@ export function WorkflowResults({ run }) {
   </section>;
 }
 
-export default function TrainingWorkflow({ canManage = true, canRegister = false, fetchJson, path, nodes = [], models = [], jobs = [], observations = [], runId = "", initialRun = null, onStarted }) {
+export default function TrainingWorkflow({ canManage = true, canRegister = false, fetchJson, path, nodes = [], models = [], jobs = [], observations = [], runId = "", initialRun = null, onReady, onStarted }) {
   const instanceId = useId().replaceAll(":", "");
   const fieldId = key => `${instanceId}-${key}`;
   const [showExecutors, setShowExecutors] = useState(false);
@@ -207,6 +207,11 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   const [estimate, setEstimate] = useState(null);
   useEffect(() => { setRecoverySettings({}); setRecoverySources({}); setRecoveryExecutors({}); setRecoveryBudget(null); }, [runId]);
   const [run, setRun] = useState(initialRun); const [expanded, setExpanded] = useState(false); const [past, setPast] = useState([]); const [future, setFuture] = useState([]);
+  useEffect(() => {
+    if (!run?.id || !onReady) return;
+    const frame = requestAnimationFrame(onReady);
+    return () => cancelAnimationFrame(frame);
+  }, [run?.id, onReady]);
   const nodeMeasurements = useRef(new Map());
   const [, refreshMeasurements] = useState(0);
   const measurementFrame = useRef(0);

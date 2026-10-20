@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 const TrainingWorkflow = React.lazy(() => import("./TrainingWorkflow.jsx"));
 
@@ -125,6 +125,16 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
   const [runs, setRuns] = useState([]);
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [runDetails, setRunDetails] = useState(null);
+  const runPanel = useRef(null);
+  const revealRun = useCallback(() => {
+    runPanel.current?.focus({ preventScroll: true });
+    runPanel.current?.scrollIntoView({ block: "start" });
+  }, []);
+  useEffect(() => {
+    if (view !== "history" || !runDetails || runDetails.graph) return;
+    const frame = requestAnimationFrame(revealRun);
+    return () => cancelAnimationFrame(frame);
+  }, [view, runDetails?.id, revealRun]);
   const [selectedStage, setSelectedStage] = useState(null);
   const [selectedAttempt, setSelectedAttempt] = useState("");
   const [runSearch, setRunSearch] = useState("");
@@ -307,7 +317,8 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
         {<label className="training-compare"><input type="checkbox" checked={compare.includes(job.id)} onChange={(event) => setCompare(event.target.checked ? [...compare, job.id] : compare.filter((id) => id !== job.id))} />Compare</label>}
       </article>)}</div>
       {view === "history" && selectedKind === "run" && selected && !runDetails && <p role="status">Loading selected run…</p>}
-      {view === "history" && runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow key={runDetails.id} canManage={canManage} canRegister={canRegister} runId={runDetails.id} initialRun={runDetails} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
+      {runDetails && <section ref={runPanel} className="training-selected-run" aria-label="Selected training run" tabIndex={-1}>
+      {view === "history" && runDetails?.graph && <React.Suspense fallback={<p role="status">Loading run workflow…</p>}><TrainingWorkflow key={runDetails.id} canManage={canManage} canRegister={canRegister} runId={runDetails.id} initialRun={runDetails} onReady={revealRun} fetchJson={fetchJson} path={path} nodes={nodes} jobs={jobs} models={models} observations={observations} /></React.Suspense>}
       {runDetails && !runDetails.graph && <section className="training-cycle" aria-label="Training cycle">
         <div className="card-row"><h4>{runDetails.output_name}</h4><span className="tag">{runDetails.status}</span></div>
         <p className="list-detail">{runDetails.completed_stages} of {runDetails.total_stages} stages completed. Stages have different durations.</p>
@@ -337,6 +348,7 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
             </>}
           </div>
         </li>)}</ol>
+      </section>}
       </section>}
       {selectedKind !== "run" && details && renderJobDetails()}
     </section>

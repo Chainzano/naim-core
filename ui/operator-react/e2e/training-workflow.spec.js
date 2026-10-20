@@ -1765,3 +1765,19 @@ test("model report keeps measured resources and missing values readable", async 
   await screenshot(page,testInfo,"measured-model-report");
   expect(state.errors).toEqual([]);
 });
+
+
+test("opening a run reveals its details below a long History list", async ({ page }) => {
+  const state = await fixture(page, "training_operator");
+  state.runs.push({id:"focus-target",kind:"run",output_name:"Focus target",status:"completed",completed_stages:1,total_stages:1,
+    graph:{nodes:[{id:"model",type:"model",settings:{model_path:"/models/checked"},position:{x:0,y:0}}],edges:[]},catalogue,
+    budget:{limit_hours:0},stages:[{key:"model",status:"completed",result:{complete:true}}]});
+  for (let i=0;i<100;i++) state.runs.push({id:`older-${i}`,kind:"job",output_name:`Older run ${i}`,status:"completed",method:"dataset_prepare"});
+  await page.goto("/?page=models&tab=training");
+  await page.locator(".training-run-list").getByRole("button").filter({hasText:"Focus target"}).click();
+  const panel=page.getByRole("region",{name:"Selected training run",exact:true});
+  await expect(panel).toBeFocused();
+  await expect.poll(async()=>Math.round((await panel.boundingBox()).y)).toBeLessThan(100);
+  await page.getByRole("button",{name:"Steps",exact:true}).waitFor();
+  expect(state.errors).toEqual([]);
+});
