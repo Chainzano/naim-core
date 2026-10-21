@@ -26,7 +26,7 @@ namespace naim::launcher {
 class HostdPeerService final {
  public:
   explicit HostdPeerService(HostdRunOptions options);
-  ~HostdPeerService();
+  ~HostdPeerService() noexcept;
 
   HostdPeerService(const HostdPeerService&) = delete;
   HostdPeerService& operator=(const HostdPeerService&) = delete;
