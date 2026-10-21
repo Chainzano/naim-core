@@ -102,12 +102,10 @@ def build(job, progress):
     if world > 1:
         torch.distributed.init_process_group("nccl")
     root = Path(job["output_root"])
-    rows = load_manifest(job["dataset_source"], config.get("dataset_root"), config.get("dataset_sources"))
-    validation = load_manifest(config["validation_source"], config.get("dataset_root"), config.get("dataset_sources"))
     selected_sources = set(config.get("feature_sources", []))
+    rows = load_manifest(job["dataset_source"], config.get("dataset_root"), config.get("dataset_sources"), source_names=selected_sources)
+    validation = load_manifest(config["validation_source"], config.get("dataset_root"), config.get("dataset_sources"), source_names=selected_sources)
     if selected_sources:
-        rows = [row for row in rows if row.get("dataset_source_name") in selected_sources]
-        validation = [row for row in validation if row.get("dataset_source_name") in selected_sources]
         if not rows or not validation or {row.get("dataset_source_name") for row in rows} != selected_sources:
             raise ValueError("feature source selection is incomplete")
     vocabulary_file = "words.json" if config.get("decoder") == "word_embeddings" else "tokens.model"

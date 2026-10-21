@@ -59,6 +59,48 @@ class ArtifactIdentityTests(unittest.TestCase):
         (Path(child["path"]) / "data").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "checksum mismatch"): verify(parent)
 
+    def test_shared_dependency_is_checked_once_and_later_calls_detect_changes(self):
+        from input_verification import verify_files
+        child = self.make("shared")
+        parents = [self.make(name, dependencies=[self.reference(child)]) for name in ["left", "right"]]
+        for parent in parents:
+            parent["dependency_bindings"] = {"source": child}
+        root = self.make("root", dependencies=[self.reference(parent, str(n)) for n, parent in enumerate(parents)])
+        root["dependency_bindings"] = {str(n): parent for n, parent in enumerate(parents)}
+        with patch("input_verification.verify_files", wraps=verify_files) as measured:
+            verify(root)
+        self.assertEqual(measured.call_count, 4)
+        (Path(child["path"]) / "data").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            verify(root)
+
+    def test_repeated_payload_still_checks_each_binding_and_each_location(self):
+        child = self.make("shared")
+        parent = self.make("parent", dependencies=[self.reference(child)])
+        parent["dependency_bindings"] = {"source": child}
+        other = copy.deepcopy(parent)
+        other["dependency_bindings"] = {"source": self.make("wrong", b"another")}
+        root = self.make("root", dependencies=[self.reference(parent, "a"), self.reference(parent, "b")])
+        root["dependency_bindings"] = {"a": parent, "b": other}
+        with self.assertRaisesRegex(ValueError, "binding differs"):
+            verify(root)
+        relocated = self.make("relocated")
+        self.assertEqual(child["sha256"], relocated["sha256"])
+        root = self.make("locations", dependencies=[self.reference(child, "a"), self.reference(relocated, "b")])
+        root["dependency_bindings"] = {"a": child, "b": relocated}
+        (Path(relocated["path"]) / "data").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            verify(root)
+
+    def test_dependency_depth_remains_bounded(self):
+        value = self.make("leaf")
+        for number in range(32):
+            parent = self.make(str(number), dependencies=[self.reference(value)])
+            parent["dependency_bindings"] = {"source": value}
+            value = parent
+        with self.assertRaisesRegex(ValueError, "32 levels"):
+            verify(value)
+
     def test_compact_manifest_protects_dependency_references(self):
         child = self.make("child")
         operation = self.root / "operation"; operation.mkdir()

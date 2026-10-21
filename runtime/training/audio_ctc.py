@@ -17,7 +17,7 @@ from progress import Progress, ValidationStopped, atomic_json, trainer_callback,
 from speech_text import normalize
 
 
-def load_manifest(path, dataset_root=None, dataset_sources=None, allow_empty_audio=False):
+def load_manifest(path, dataset_root=None, dataset_sources=None, allow_empty_audio=False, *, source_names=None):
     import soundfile as sf
     path = Path(path).resolve()
     root = Path(dataset_root or path.parent).resolve()
@@ -36,6 +36,8 @@ def load_manifest(path, dataset_root=None, dataset_sources=None, allow_empty_aud
                 if row["dataset_source_name"] not in sources:
                     raise ValueError("speech row refers to an unknown dataset source")
                 source_root = sources[row["dataset_source_name"]]
+            if source_names and row.get("dataset_source_name") not in source_names:
+                continue
             audio = (source_root / row["audio_path"]).resolve()
             if not audio.is_relative_to(source_root):
                 raise ValueError(f"audio path leaves dataset root at line {number}")

@@ -130,6 +130,27 @@ class SplitTests(unittest.TestCase):
 
 
 class SamplingTests(unittest.TestCase):
+    def test_feature_source_selection_does_not_open_unselected_recordings(self):
+        import numpy as np
+        import soundfile as sf
+        from audio_ctc import load_manifest
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            for number in [1, 2]:
+                sf.write(root / f"{number}.wav", np.full(160, number / 10, dtype=np.float32), 16000, subtype="FLOAT")
+            rows = [{"audio_path": "unavailable.wav", "text": "existing cached audio", "language": "en", "dataset_source_name": "retained"}]
+            rows.extend({"audio_path": f"{number}.wav", "text": "new audio", "language": "ru", "dataset_source_name": "new"} for number in [1, 2])
+            manifest = root / "train.jsonl"
+            manifest.write_text("\n".join(json.dumps(row) for row in rows))
+            original = manifest.read_bytes()
+            sources = [{"name": name, "dataset_root": str(root)} for name in ["retained", "new"]]
+            with patch("soundfile.info", wraps=sf.info) as reads:
+                selected = load_manifest(manifest, dataset_sources=sources, source_names={"new"})
+            self.assertEqual(reads.call_count, 2)
+            self.assertEqual(len(selected), 2)
+            self.assertEqual({row["dataset_source_name"] for row in selected}, {"new"})
+            self.assertEqual(manifest.read_bytes(), original)
+
     def test_weighted_distributed_stream_and_resume(self):
         import torch
         from accelerate.data_loader import BatchSamplerShard
