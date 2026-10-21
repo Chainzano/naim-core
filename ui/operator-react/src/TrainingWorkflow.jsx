@@ -198,6 +198,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   const [updatePendingExecutor, setUpdatePendingExecutor] = useState(false);
   const [selected, setSelected] = useState(() => initialRun?.stages?.find(stage => ["queued", "running", "stopping"].includes(stage.status) && (stage.job_id || stage.job?.id))?.key || initialRun?.stages?.[0]?.key || ""); const [mode, setMode] = useState(() => window.matchMedia("(max-width: 800px)").matches ? "list" : "graph");
   const [catalog, setCatalog] = useState(false); const [search, setSearch] = useState(""); const [error, setError] = useState("");
+  const [snapshotError, setSnapshotError] = useState("");
   const [saveState, setSaveState] = useState("Saved"); const [validation, setValidation] = useState(null); const [busy, setBusy] = useState(false);
   const [recoverySettings, setRecoverySettings] = useState({});
   const [recoverySources, setRecoverySources] = useState({});
@@ -301,11 +302,12 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
         const response = await fetchJson(path(`runs/${encodeURIComponent(runId)}/snapshot`), { signal: controller.signal });
         if (!active) return;
         setRun(response.run);
+        setSnapshotError("");
         if (response.run.catalogue?.blocks) setDefinitions(response.run.catalogue.blocks);
         setDraft({ graph: response.run.graph, output_name: response.run.output_name });
         setSelected((current) => (followActive && response.run.stages.find(stage => ["queued", "running", "stopping"].includes(stage.status) && (stage.job_id || stage.job?.id))?.key) || current || response.run.stages[0]?.key || "");
       } catch (e) {
-        if (active) setError(e.message);
+        if (active) setSnapshotError(e.message);
       } finally {
         pending = false;
       }
@@ -473,6 +475,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
   const content = <section className={`wf-workspace ${expanded ? "wf-expanded" : ""}`} aria-label="Training workflow">
     <header className="wf-header"><div><span className="section-label">Training plan</span><h3>{run ? run.output_name : runId ? "Training workflow" : "Build a training workflow"}</h3><p className="list-detail">{runId ? "Follow actions, results and recovery in this experiment." : "Connect actions. Set limits. Follow the complete experiment."}</p></div><div className="toolbar">{!runId && <button type="button" className="ghost-button" aria-expanded={showExecutors} onClick={() => setShowExecutors(value => !value)}>Manage executors</button>}<button ref={expandButton} type="button" className="ghost-button" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Exit expanded view" : "Expand editor"}</button><a className="ghost-button" href={`${publicPath("/")}?page=settings#email-heading`} onClick={(event) => { if (!readOnly) { event.preventDefault(); act(async () => { await flush(); window.location.href = `${publicPath("/")}?page=settings#email-heading`; }); } }}>Email settings</a></div></header>
     {showExecutors && <React.Suspense fallback={<p role="status">Loading executors…</p>}><TrainingExecutors fetchJson={fetchJson} path={path} canRegister={canRegister} Help={FieldHelp} onRegistered={async () => { setDefinitions((await fetchJson(path("blocks"))).blocks); setResources({ datasets:[], models:[], artifacts:[], ...await fetchJson(path("resources")) }); }} /></React.Suspense>}
+    {snapshotError && <div className="error-banner" role="alert">Run status: {snapshotError}. The next read will retry.</div>}
     {error && <div className="error-banner" role="alert">{error}<button type="button" className="ghost-button" onClick={() => setError("")}>Dismiss</button></div>}
     {runId && !run && <p role="status">Loading run workflow…</p>}
     {!draft && !runId && drafts.length > 0 && <div className="wf-field"><label htmlFor={fieldId("wf-open-draft")}>Open a saved draft</label><select id={fieldId("wf-open-draft")} className="text-input" defaultValue="" onChange={event => act(async () => accept((await fetchJson(path(`drafts/${event.target.value}`))).draft))}><option value="">Choose a draft</option>{drafts.map(item => <option key={item.id} value={item.id}>{item.output_name || item.id}</option>)}</select></div>}

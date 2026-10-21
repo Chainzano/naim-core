@@ -120,6 +120,7 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
   useEffect(() => { onViewChange?.(view); return () => onViewChange?.("history"); }, [view, onViewChange]);
   const [controlBusy, setControlBusy] = useState(false);
   const [error, setError] = useState("");
+  const [readErrors, setReadErrors] = useState({});
   const [selected, setSelected] = useState(() => new URLSearchParams(window.location.search).get("run") || "");
   const [selectedKind, setSelectedKind] = useState(() => new URLSearchParams(window.location.search).has("run") ? "run" : "job");
   const [runs, setRuns] = useState([]);
@@ -181,8 +182,8 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
       polling = true;
       try {
         const history = await fetchJson(path("runs?view=summary"), { signal: controller.signal });
-        if (live) { setRuns(history.runs || []); setHistoryLoaded(true); }
-      } catch (failure) { if (live) setError(failure.message); }
+        if (live) { setRuns(history.runs || []); setHistoryLoaded(true); setReadErrors(current => ({ ...current, history: "" })); }
+      } catch (failure) { if (live) setReadErrors(current => ({ ...current, history: failure.message })); }
       finally { polling = false; }
     }
     poll(); const timer = setInterval(poll, 5000);
@@ -199,10 +200,16 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
         const detail = await fetchJson(path(`runs/${encodeURIComponent(selected)}/snapshot`), { signal: controller.signal });
         if (!live) return;
         setRunDetails(detail.run);
+        setReadErrors(current => ({ ...current, run: "" }));
         // Graph runs have their own snapshot stream. Legacy cycles still poll.
         if (!detail.run.graph) timer = setTimeout(poll, 5000);
-      } catch (failure) { if (live) setError(failure.message); }
+      } catch (failure) {
+        if (!live) return;
+        setReadErrors(current => ({ ...current, run: failure.message }));
+        if (!failure.status || failure.status >= 500) timer = setTimeout(poll, 5000);
+      }
     }
+    setReadErrors(current => ({ ...current, run: "" }));
     poll();
     return () => { live = false; clearTimeout(timer); controller.abort(); };
   }, [view, selected, selectedKind, fetchJson, path]);
@@ -216,7 +223,7 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
 
   useEffect(() => {
     if (view !== "history") return;
-    if (!selectedJob) { setDetails(null); return; }
+    if (!selectedJob) { setDetails(null); setReadErrors(current => ({ ...current, activity: "" })); return; }
     let live = true;
     let polling = false;
     const controller = new AbortController();
@@ -232,12 +239,13 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
           fetchJson(path(`${root}/logs?limit=200&${cursors.current.logs ? `after=${cursors.current.logs}` : "mode=tail"}`), { signal: controller.signal }), fetchJson(path(`${root}/events?limit=200&${cursors.current.events ? `after=${cursors.current.events}` : "mode=tail"}`), { signal: controller.signal })]);
         if (!live) return;
         setDetails(job.job);
+        setReadErrors(current => ({ ...current, activity: "" }));
         for (const [stream, response, setter] of [["metrics", measured, setMetrics], ["logs", recorded, setLogs], ["events", activity, setEvents]]) {
           const items = response.events || [];
           if (items.length) cursors.current[stream] = items.at(-1).sequence;
           setter((current) => [...current, ...items.map((item) => ({ ...item.payload, sequence: item.sequence }))].slice(-2000));
         }
-      } catch (failure) { if (live) setError(failure.message); }
+      } catch (failure) { if (live) setReadErrors(current => ({ ...current, activity: failure.message })); }
       finally { polling = false; }
     }
     poll(); const timer = setInterval(poll, 5000);
@@ -285,6 +293,8 @@ export default function TrainingWorkspace({ canManage = true, canRegister = fals
 
   return <div className="training-workspace">
     {error && <div role="alert" className="training-error">{error}</div>}
+    {Object.entries(readErrors).filter(([, message]) => message).map(([scope, message]) =>
+      <div key={scope} role="alert" className="training-error">{scope === "history" ? "Training history" : scope === "run" ? "Run details" : "Run activity"}: {message}</div>)}
     <nav className="training-view-nav" aria-label="Training workspace">
       <button type="button" className={`ghost-button ${view === "history" ? "is-current" : ""}`}
         aria-pressed={view === "history"} onClick={() => setView("history")}>History</button>

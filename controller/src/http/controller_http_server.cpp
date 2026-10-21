@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <iostream>
 #include <stdexcept>
+#include <syncstream>
 #include <thread>
 #include <utility>
 
@@ -748,8 +749,13 @@ int ControllerHttpServer::Serve(const Config& config) {
       }
       try {
         const HttpResponse response = deps.handle_request(request);
+        if (response.status_code >= 500)
+          std::osyncstream(std::clog)
+              << "controller_http_failure method=" << request.method
+              << " path=" << request.path << " status=" << response.status_code
+              << '\n';
         ControllerNetworkManager::SendHttpResponse(client_fd, response);
-      } catch (const std::exception&) {
+      } catch (const std::exception &) {
         SendJsonErrorAndClose(client_fd, 500, "internal server error");
         return;
       }
