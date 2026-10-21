@@ -283,6 +283,75 @@ void CheckSavedResultSelection(const std::filesystem::path &root,
     }
   }
 }
+void CheckResourceSourceNames(const std::filesystem::path &root) {
+  const auto directory = root / "resource-source-names";
+  std::filesystem::create_directory(directory);
+  const auto path = (directory / "controller.sqlite").string();
+  naim::ControllerStore store(path);
+  store.Initialize();
+  for (const std::string suffix : {"one", "two", "standalone"}) {
+    naim::ModelTrainingJobRecord job;
+    job.id = "reader-" + suffix;
+    job.status = "completed";
+    job.method = "ctc_head";
+    job.node_name = "compute";
+    job.base_model_path = "/models/encoder";
+    job.output_root = "/compute/" + job.id;
+    job.output_name = "Train reader";
+    job.training_config_json = "{}";
+    store.UpsertModelTrainingJob(job);
+    naim::HostAssignment assignment;
+    assignment.node_name = job.node_name;
+    assignment.plane_name = "training:" + job.id;
+    assignment.assignment_type = "model-training-run";
+    assignment.desired_generation = 1;
+    assignment.status = naim::HostAssignmentStatus::Applied;
+    assignment.progress_json =
+        json{{"report",
+              {{"artifact_type", "asr"},
+               {"artifact_path", job.output_root + "/asr"}}}}
+            .dump();
+    store.EnsureHostAssignment(assignment);
+    if (suffix != "standalone") {
+      const json run = {
+          {"id", "run-" + suffix},
+          {"output_name", "Experiment " + suffix},
+          {"stages", json::array({{{"key", "train"}, {"job_ids", {job.id}}}})}};
+      store.UpsertModelTrainingRun({"run-" + suffix, run.dump()});
+    }
+  }
+  const json reused = {{"id", "reused-run"},
+                       {"output_name", "Reuse work"},
+                       {"stages", json::array({{{"key", "reuse"},
+                                                {"job_ids", {"reader-one"}},
+                                                {"reused", true}}})}};
+  store.UpsertModelTrainingRun({"reused-run", reused.dump()});
+  naim::controller::ControllerRequestSupport support;
+  naim::controller::TrainingService service(support);
+  const auto response = service.HandleRequest(path, directory.string(),
+                                              Request("GET", "resources"));
+  Check(response && response->status_code == 200,
+        "source resource request failed");
+  const auto models = json::parse(response->body).at("models");
+  for (const std::string suffix : {"one", "two", "standalone"}) {
+    const auto found =
+        std::find_if(models.begin(), models.end(), [&](const json &model) {
+          return model.at("id") == "reader:reader-" + suffix;
+        });
+    Check(found != models.end(), "qualified reader is missing");
+    if (suffix == "standalone") {
+      Check(!found->contains("source_run_id") &&
+                found->at("name") == "Train reader · selected reader",
+            "a standalone model received a false source run");
+    } else {
+      Check(found->at("source_run_id") == "run-" + suffix &&
+                found->at("source_run_name") == "Experiment " + suffix &&
+                found->at("name") == "Experiment " + suffix +
+                                         " · Train reader · selected reader",
+            "reader choices lost their owning run or used a reuse run");
+    }
+  }
+}
 void CheckStoppedFileReconciliation(const std::filesystem::path &root,
                                     const json &executor) {
   for (const std::string state : {"absent", "exited", "running"}) {
@@ -2328,6 +2397,7 @@ int training_workflow_tests() {
         "a different model's evaluation allowed publication");
 
   CheckSavedResultSelection(root, executor);
+  CheckResourceSourceNames(root);
 
   // A lower score cannot select an ineligible model, and comparisons must use
   // dev data.

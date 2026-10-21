@@ -1516,14 +1516,44 @@ Json TrainingService::WorkflowResources(ControllerStore &store) const {
           {{"node_name", host.node_name},
            {"connected", host.session_state == "connected"}});
   Json completed_runs = Json::array();
+  std::map<std::string, Json> source_runs;
   for (const auto &record : store.LoadModelTrainingRuns()) {
     const auto run = Json::parse(record.payload_json);
+    // These documents are already needed for completed-run choices. Reuse them
+    // instead of loading a complete run separately for each saved resource.
+    auto name = run.value("output_name", std::string{});
+    if (name.empty())
+      name = record.id;
+    for (const auto &stage : run.value("stages", Json::array())) {
+      if (stage.value("reused", false))
+        continue;
+      for (const auto &job : stage.value("job_ids", Json::array()))
+        source_runs.emplace(
+            job.get<std::string>(),
+            Json{{"source_run_id", record.id}, {"source_run_name", name}});
+    }
     if (!run.contains("graph") || run.value("hidden", false))
       continue;
     if (FinishedReleaseSource(BuildRunPayload(store, record, true)))
       completed_runs.push_back(
           {{"id", record.id}, {"name", run.value("output_name", record.id)}});
   }
+  const auto qualify = [&](Json &resources) {
+    for (auto &resource : resources) {
+      const auto job =
+          resource.value("job_id", resource.value("id", std::string{}));
+      const auto source = source_runs.find(job);
+      if (source == source_runs.end())
+        continue;
+      resource.update(source->second);
+      resource["name"] =
+          source->second.at("source_run_name").get<std::string>() + " · " +
+          resource.value("name", job);
+    }
+  };
+  qualify(models);
+  qualify(datasets);
+  qualify(checkpoint_jobs);
   return {{"datasets", datasets},
           {"models", models},
           {"packages", packages},
