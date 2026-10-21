@@ -179,6 +179,8 @@ def build_vocabulary(base, rows, artifact, config, device, progress=None, existi
             torch.cuda.empty_cache()
     else:
         raise ValueError("decoder must be subword or word_embeddings")
+    from speech_checkpoint import remove_incompatible_punctuation
+    remove_incompatible_punctuation(artifact, progress)
     return Vocabulary(artifact, decoder)
 
 
