@@ -46,6 +46,14 @@ int mcp_access_tests() {
     check(request.headers.find("authorization") == request.headers.end() &&
               request.headers.find("cookie") == request.headers.end(),
           "caller credentials reached the domain handler");
+    if (request.path == "/api/v1/training/runs") {
+      check(request.query_params.contains("view") &&
+                request.query_params.at("view") == "summary",
+            "history fetched full graphs before compacting its result");
+      return HttpResponse{200, "application/json",
+          Json{{"runs", Json::array({{{"id", "fixture-run"}, {"status", "completed"}},
+                                    {{"id", "foreign-run"}, {"status", "completed"}}})}}.dump(), {}};
+    }
     if (request.path == "/api/v1/training/drafts" && request.method == "POST")
       return HttpResponse{
           201,
@@ -211,6 +219,15 @@ int mcp_access_tests() {
                            {"operator", {{"user_id", owner.id}}},
                            {"stages", Json::array()}}
                           .dump()});
+  store.UpsertModelTrainingRun(
+      {"foreign-run", Json{{"operator", {{"user_id", owner.id + 1}}},
+                            {"stages", Json::array()}}.dump()});
+  response = call({{"tool", "naim_read"}, {"operation", "training.runs"}},
+                  training_key.at("secret"));
+  const auto history = Json::parse(response.body).at("data").at("runs");
+  check(response.status_code == 200 && history.size() == 1 &&
+            history[0].at("id") == "fixture-run",
+        "summary history changed owner isolation");
   response = call({{"tool", "naim_read"},
                    {"operation", "training.run.read"},
                    {"arguments", {{"id", "fixture-run"}}}},
