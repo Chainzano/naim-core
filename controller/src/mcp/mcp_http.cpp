@@ -466,6 +466,34 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
       Json output = McpCompactResult(result, options);
       output["status_code"] = response.status_code;
       output["operation"] = name;
+      if (manage && output.dump().size() > 65536) {
+        Json receipt{
+            {"receipt_only", true},
+            {"request_id", request_id},
+            {"message", "The change has a recorded receipt. Read the returned "
+                        "object IDs with a bounded selection."}};
+        for (const auto *field :
+             {"draft", "run", "job", "plan", "block", "skill"})
+          if (result.contains(field) && result.at(field).is_object() &&
+              result.at(field).contains("id")) {
+            const auto id = result.at(field).at("id");
+            if (id.is_string() && id.get<std::string>().size() <= 200)
+              receipt[std::string(field) + "_id"] = id;
+          }
+        for (const auto *field :
+             {"id", "run_id", "job_id", "plan_id", "model_id", "revision"})
+          if (result.contains(field) &&
+              (result.at(field).is_number() ||
+               (result.at(field).is_string() &&
+                result.at(field).get<std::string>().size() <= 200)))
+            receipt[field] = result.at(field);
+        if (args.contains("id"))
+          receipt["target_id"] = args.at("id");
+        output = {{"operation", name},
+                  {"status_code", response.status_code},
+                  {"data", receipt},
+                  {"pages", Json::array()}};
+      }
       keys.Audit(key.at("id"), name, args.value("id", std::string{}),
                  response.status_code);
       if (manage)

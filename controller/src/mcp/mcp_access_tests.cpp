@@ -45,6 +45,15 @@ int mcp_access_tests() {
     check(request.headers.find("authorization") == request.headers.end() &&
               request.headers.find("cookie") == request.headers.end(),
           "caller credentials reached the domain handler");
+    if (request.path == "/api/v1/training/drafts" && request.method == "POST")
+      return HttpResponse{
+          201,
+          "application/json",
+          Json{{"draft",
+                {{"id", "oversized-draft"},
+                 {"graph", {{"large", std::string(80000, 'x')}}}}}}
+              .dump(),
+          {}};
     if (request.path == "/api/v1/training/runs/fixture-run")
       return HttpResponse{
           200,
@@ -186,5 +195,23 @@ int mcp_access_tests() {
                     .at("data")
                     .at("/run/stages/0/settings/public_parameter") == 7,
         "a selected stage detail was not available");
+  const auto write_key = keys.Issue(
+      owner.id,
+      {{"name", "Receipt check"},
+       {"model", "Fixture"},
+       {"permissions", {{"training", {{"read", true}, {"manage", true}}}}}});
+  const Json create{{"tool", "naim_apply"},
+                    {"operation", "training.draft.create"},
+                    {"request_id", "large-draft-1"},
+                    {"arguments", {{"body", Json::object()}}}};
+  const auto first_receipt = call(create, write_key.at("secret"));
+  const auto before_repeat = dispatches;
+  const auto repeated_receipt = call(create, write_key.at("secret"));
+  check(first_receipt.status_code == 200 && first_receipt.body.size() < 8000 &&
+            Json::parse(first_receipt.body).at("data").at("draft_id") ==
+                "oversized-draft" &&
+            repeated_receipt.body == first_receipt.body &&
+            dispatches == before_repeat,
+        "oversized mutation lost its bounded receipt or executed twice");
   return 0;
 }
