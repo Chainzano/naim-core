@@ -104,6 +104,30 @@ class SplitTests(unittest.TestCase):
                              ["<unk>", "alpha", "beta", "train", "validation", "test", "новый", "чай"])
             self.assertNotIn("beta validation", json.loads((extended / "words.json").read_text()))
 
+    def test_source_rejects_reused_audio_paths_and_overwritten_row_checksums(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "clip.wav").write_bytes(b"last recording")
+            checksum = digest(root / "clip.wav")
+            row = {"audio_path": "clip.wav", "sha256": checksum}
+            auxiliary = root / "punctuation.jsonl"
+            auxiliary.write_text(json.dumps({"text": "Punctuation training text."}))
+            for first, error in [(row, "duplicate audio reference"), ({**row, "sha256": "0" * 64}, "audio row checksum")]:
+                with self.subTest(error=error):
+                    write = root / "train.jsonl"
+                    write.write_text("\n".join(json.dumps(value) for value in [first, row]))
+                    files = [{"path": p.name, "sha256": digest(p), "size_bytes": p.stat().st_size} for p in [write, root / "clip.wav", auxiliary]]
+                    marker = root / "dataset-version.json"
+                    atomic_json(marker, {"format": "naim-speech-dataset-v1", "version": "bad", "quality": {"valid": True}, "files": files})
+                    with self.assertRaisesRegex(ValueError, error):
+                        verify_source({"name": "source", "dataset_root": str(root), "dataset_artifact": {
+                            "version": "bad", "manifest_sha256": digest(marker)}})
+            write.write_text(json.dumps(row))
+            files[0].update(sha256=digest(write), size_bytes=write.stat().st_size)
+            atomic_json(marker, {"format": "naim-speech-dataset-v1", "version": "good", "quality": {"valid": True}, "files": files})
+            verify_source({"name": "source", "dataset_root": str(root), "dataset_artifact": {
+                "version": "good", "manifest_sha256": digest(marker)}})
+
 
 class SamplingTests(unittest.TestCase):
     def test_weighted_distributed_stream_and_resume(self):
