@@ -480,6 +480,7 @@ void TestObservationPersistsTrainingProtocols() {
                           {"training_budget", 1},
                           {"training_artifact_files", 1},
                           {"training_workspace_release", 1},
+                          {"training_artifact_cleanup", 1},
                           {"reader_checkpoint_comparison", 1},
                           {"training_credentials", 1},
                           {"training_storage_browser", 1},
@@ -496,7 +497,7 @@ void TestObservationPersistsTrainingProtocols() {
   for (const auto *key : {"training_executor", "reader_checkpoint_comparison",
                           "training_credentials", "training_storage_browser",
                           "training_upload", "training_budget", "training_artifact_files",
-                          "training_workspace_release"}) {
+                          "training_workspace_release", "training_artifact_cleanup"}) {
     for (const auto &invalid : json::array({-1, 2, 0.5, true, "1", nullptr})) {
       auto malformed = supported;
       malformed[key] = invalid;
