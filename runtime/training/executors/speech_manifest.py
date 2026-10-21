@@ -62,7 +62,7 @@ def build(image, catalogue):
     for item in [train, cache, calibration, check]: item["resources"].update(min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=32768)
     check["check_action"] = "evaluate"
     check["metrics"] = [{"key": "wer", "label": "Word error rate · fraction", "direction": "minimize", "unit": ""}]
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "4", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "12", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration]}
     from executors.framework_plans import build as plan
@@ -112,4 +112,6 @@ def build(image, catalogue):
     from executors.framework_plans import saved_dataset
     formats = ["naim-speech-dataset-v1", "naim-speech-mixture-v1"]
     manifest["plans"] = [generated, saved_dataset(generated, formats), lora, saved_dataset(lora, formats)]
+    from executors.punctuation_manifest import operations
+    manifest["operations"].extend(operations())
     return manifest
