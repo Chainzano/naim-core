@@ -187,10 +187,14 @@ int mcp_access_tests() {
   const auto recovery_request =
       McpOperationRequest(recover, {{"id", "run-one"},
                                     {"action_id", "cleanup"},
-                                    {"body", {{"action", "new_attempt"}}}});
+                                    {"body", {{"action", "new_attempt"}}},
+                                    {"query", {{"cursor", "latest"}, {"limit", "2"}}}});
   check(recovery_request.path ==
             "/api/v1/training/runs/run-one/blocks/cleanup/recover",
         "recovery did not address the recorded graph block");
+  check(recovery_request.query_params.at("cursor") == "latest" &&
+            recovery_request.query_params.at("limit") == "2",
+        "operation query values were not retained");
   bool rejected = false;
   try {
     McpOperationRequest(draft, {{"id", "../../auth/ssh-keys"}});

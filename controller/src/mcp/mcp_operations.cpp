@@ -367,8 +367,8 @@ HttpRequest McpOperationRequest(const Json &operation, const Json &arguments) {
   }
   if (arguments.contains("body"))
     request.body = arguments.at("body").dump();
-  for (const auto &[key, value] :
-       arguments.value("query", Json::object()).items()) {
+  const auto query = arguments.value("query", Json::object());
+  for (const auto &[key, value] : query.items()) {
     if (Sensitive(key))
       throw std::invalid_argument(
           "Credentials are not MCP operation parameters.");
