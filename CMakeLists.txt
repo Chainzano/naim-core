@@ -31,40 +31,7 @@ option(NAIM_ENABLE_VOICE_MODULE
 set(NAIM_CEF_DOWNLOAD_SHA256 "" CACHE STRING "SHA256 of the pinned CEF archive")
 set(NAIM_CEF_ROOT "" CACHE PATH "Path to an unpacked CEF binary distribution")
 set(NAIM_CEF_DOWNLOAD_URL "" CACHE STRING "Optional URL to a CEF binary distribution archive")
-set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
-    ""
-    CACHE STRING "Optional PyTorch packages used by the CUDA Voice Maker image when not supplied by the base image")
-set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
-    "--index-url https://download.pytorch.org/whl/cu130"
-    CACHE STRING "PyTorch package index arguments used by the CUDA Voice Maker image")
-set(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE
-    ""
-    CACHE STRING "Optional override for the CUDA Voice Maker dependency base image")
-set(NAIM_VOICE_MAKER_CUDA_AMD64_DEPS_BASE_IMAGE
-    ""
-    CACHE STRING "Optional prebuilt CUDA Voice Maker dependency base image used for x86_64 builds")
-if(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE STREQUAL "pytorch/pytorch:2.9.0-cuda12.8-cudnn9-runtime")
-  set(NAIM_VOICE_MAKER_CUDA_DEPS_BASE_IMAGE
-      ""
-      CACHE STRING "Optional override for the CUDA Voice Maker dependency base image" FORCE)
-endif()
-if(NAIM_VOICE_MAKER_CUDA_AMD64_DEPS_BASE_IMAGE STREQUAL "registry.example.org/naim/voice-maker@sha256:09076093b6d5b1dc3a90bcf962c4d67921050ba8db76aa7698303e80b76f35a4")
-  set(NAIM_VOICE_MAKER_CUDA_AMD64_DEPS_BASE_IMAGE
-      ""
-      CACHE STRING "Optional prebuilt CUDA Voice Maker dependency base image used for x86_64 builds" FORCE)
-endif()
-set(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES
-    "torch==2.10.0+rocm7.1 torchaudio==2.10.0+rocm7.1"
-    CACHE STRING "PyTorch packages used by the ROCm Voice Maker image")
-set(NAIM_VOICE_MAKER_ROCM_TORCH_INDEX_ARGS
-    "--index-url https://download.pytorch.org/whl/rocm7.1"
-    CACHE STRING "PyTorch package index arguments used by the ROCm Voice Maker image")
-set(NAIM_VOICE_MAKER_VULKAN_TORCH_PACKAGES
-    ""
-    CACHE STRING "Explicit Vulkan-capable PyTorch or engine packages for Voice Maker")
-set(NAIM_VOICE_MAKER_VULKAN_TORCH_INDEX_ARGS
-    ""
-    CACHE STRING "Package index arguments for the explicit Vulkan Voice Maker packages")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/voice-maker-options.cmake")
 
 function(naim_is_amd64 output_var)
   string(TOLOWER "${CMAKE_SYSTEM_PROCESSOR}" _naim_system_processor)
@@ -75,31 +42,6 @@ function(naim_is_amd64 output_var)
   endif()
 endfunction()
 
-if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES STREQUAL "torch==2.10.0+cu128 torchaudio==2.10.0+cu128")
-  set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
-      ""
-      CACHE STRING "Optional PyTorch packages used by the CUDA Voice Maker image when not supplied by the base image" FORCE)
-endif()
-if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES STREQUAL "torch==2.9.0+cu128 torchaudio==2.9.0+cu128")
-  set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
-      ""
-      CACHE STRING "Optional PyTorch packages used by the CUDA Voice Maker image when not supplied by the base image" FORCE)
-endif()
-if(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES STREQUAL "torch==2.11.0+cu128 torchaudio==2.11.0+cu128 torchvision==0.26.0+cu128")
-  set(NAIM_VOICE_MAKER_CUDA_TORCH_PACKAGES
-      ""
-      CACHE STRING "Optional PyTorch packages used by the CUDA Voice Maker image when not supplied by the base image" FORCE)
-endif()
-if(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS MATCHES "cu128")
-  set(NAIM_VOICE_MAKER_CUDA_TORCH_INDEX_ARGS
-      "--index-url https://download.pytorch.org/whl/cu130"
-      CACHE STRING "PyTorch package index arguments used by the CUDA Voice Maker image" FORCE)
-endif()
-if(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES STREQUAL "torch==2.10.0 torchaudio==2.10.0")
-  set(NAIM_VOICE_MAKER_ROCM_TORCH_PACKAGES
-      "torch==2.10.0+rocm7.1 torchaudio==2.10.0+rocm7.1"
-      CACHE STRING "PyTorch packages used by the ROCm Voice Maker image" FORCE)
-endif()
 
 if (CCACHE_ENABLED)
     include(cmake/ccache.cmake)

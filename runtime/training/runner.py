@@ -120,7 +120,6 @@ def normalize_chat_dataset_if_needed(dataset, job: dict, config: dict, tokenizer
 
 def run_dry_job(job: dict) -> None:
     output_root = job_output_root(job)
-    adapter_root = Path(job.get("adapter_artifact_path") or output_root / "adapter")
     metrics_path = output_root / "metrics.jsonl"
     logs_path = output_root / "logs.jsonl"
     progress = Progress(job)
@@ -281,7 +280,7 @@ def main() -> int:
     args = parser.parse_args()
 
     job = load_job(Path(args.job_file))
-    output_root = job_output_root(job)
+    job_output_root(job)
     progress = Progress(job)
     progress.emit("logs", level="info", message="training runner started")
     try:
