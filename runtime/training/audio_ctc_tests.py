@@ -83,6 +83,12 @@ def main():
         save_file({"prototypes": vectors}, str(original / "prototypes.safetensors"))
         dictionary = root / "extended-words.json"; atomic_json(dictionary, ["<unk>", "tea", "чай"])
         target = root / "extended"
+        (original / "punctuation").mkdir()
+        from speech_dataset import digest
+        atomic_json(original / "punctuation/config.json", {"vocabulary_sha256":digest(original / "words.json")})
+        (original / "punctuation/head.safetensors").write_bytes(b"old punctuation")
+        import shutil
+        shutil.copytree(original, target)
         tokenizer = Mock(return_value=SimpleNamespace())
         class Tokens(dict):
             attention_mask = torch.ones(1, 2)
@@ -94,6 +100,9 @@ def main():
             built = build_vocabulary("unused", [], target, {"decoder":"word_embeddings", "word_vocabulary_source":str(dictionary)}, torch.device("cpu"), existing_root=original)
             assert built.encode("tea чай") == [2, 3]
             assert torch.equal(load_file(str(target / "prototypes.safetensors"))["prototypes"][:2], vectors)
+            assert not (target / "punctuation").exists()
+            assert (original / "punctuation/head.safetensors").read_bytes() == b"old punctuation"
+            assert json.loads((target / "provenance/punctuation-invalidation.json").read_text())["requires_training"]
             tokenizer.assert_called_once_with(["чай"], padding=True, return_tensors="pt")
             atomic_json(dictionary, ["<unk>", "чай", "tea"])
             try:

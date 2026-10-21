@@ -66,8 +66,11 @@ def run_job(job, progress):
         if not isinstance(name, str) or isinstance(maximum, bool) or not isinstance(maximum, (int, float)) or not math.isfinite(maximum) or maximum < 0:
             raise ValueError("retention limits require subset names and finite nonnegative WER values")
     rows = load_manifest(job["dataset_source"], config.get("dataset_root"), config.get("dataset_sources"), allow_empty_audio=True)
-    engine = SpeechEngine(job["base_model_path"], "cuda")
     root = Path(job["output_root"]); scores_root = root / "scores"; scores_root.mkdir(exist_ok=True)
+    artifact = root / "asr"
+    from speech_checkpoint import copy_model_files
+    copy_model_files(Path(job["base_model_path"]), artifact, progress, config.get("link_frozen_encoder", False))
+    engine = SpeechEngine(artifact, "cuda")
     records = {value: [] for value in biases}
     for index, row in enumerate(rows):
         if progress.should_stop():
@@ -98,9 +101,6 @@ def run_job(job, progress):
         evaluation = summarize(records[bias], subsets)
         candidates.append({"bias": bias, "evaluation": evaluation, "eligible": eligible(evaluation, effective)})
     selected = select_calibration(candidates)
-    artifact = root / "asr"
-    from speech_checkpoint import copy_model_files
-    copy_model_files(Path(job["base_model_path"]), artifact, progress, config.get("link_frozen_encoder", False))
     settings = json.loads((artifact / "asr-config.json").read_text())
     from model_artifact import model_quantization
     settings["encoder_quantization"] = model_quantization(engine.model.encoder)

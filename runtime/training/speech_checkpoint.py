@@ -7,6 +7,28 @@ from pathlib import Path
 from progress import atomic_json
 
 
+def remove_incompatible_punctuation(root, progress=None):
+    """Invalidate a vocabulary-bound auxiliary head in a derived package."""
+    from speech_dataset import digest
+    root = Path(root)
+    config_path = root / "punctuation/config.json"
+    if not config_path.is_file():
+        return
+    config = json.loads(config_path.read_text())
+    current = digest(root / "words.json", progress=progress)
+    previous = config["vocabulary_sha256"]
+    if current == previous:
+        return
+    head = digest(root / "punctuation/head.safetensors", progress=progress)
+    record = {"reason": "reader_vocabulary_changed", "requires_training": True,
+              "source_vocabulary_sha256": previous, "reader_vocabulary_sha256": current,
+              "source_head_sha256": head}
+    atomic_json(root / "provenance/punctuation-invalidation.json", record)
+    shutil.rmtree(root / "punctuation")
+    if progress:
+        progress.emit("events", phase="punctuation-invalidated", **record)
+
+
 def copy_model_files(source, target, progress, link_frozen_encoder=False):
     source, target = Path(source), Path(target)
     def copy_file(original, destination):
@@ -21,6 +43,7 @@ def copy_model_files(source, target, progress, link_frozen_encoder=False):
                 pass
         return shutil.copy2(original, destination)
     shutil.copytree(source, target, dirs_exist_ok=True, copy_function=copy_file)
+    remove_incompatible_punctuation(target, progress)
 
 
 def restore(job, progress):

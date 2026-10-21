@@ -19,10 +19,78 @@ class Progress:
     rank = 0
     def should_stop(self): return False
     def emit(self, *args, **values): pass
+    def verification_progress(self, *args): pass
     def report(self, status, **values): self.reported = {"status":status, **values}
 
 
 class CandidateCalibrationTests(unittest.TestCase):
+    def test_copy_preserves_matching_punctuation_and_invalidates_only_the_derived_mismatch(self):
+        from speech_dataset import digest
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); source = root / "source"; source.mkdir()
+            (source / "words.json").write_text('["<unk>", "hello"]')
+            (source / "reader.safetensors").write_bytes(b"trained reader")
+            (source / "punctuation").mkdir()
+            (source / "punctuation/head.safetensors").write_bytes(b"punctuation weights")
+            original = digest(source / "words.json")
+            (source / "punctuation/config.json").write_text(json.dumps({"vocabulary_sha256":original}))
+            copy_model_files(source, root / "matching", Progress())
+            self.assertEqual((root / "matching/punctuation/head.safetensors").read_bytes(), b"punctuation weights")
+            self.assertFalse((root / "matching/provenance/punctuation-invalidation.json").exists())
+            (source / "words.json").write_text('["<unk>", "hello", "чай"]')
+            # Serving an incompatible original must still reject it.
+            from speech_punctuation import Punctuator
+            with self.assertRaisesRegex(ValueError, "punctuation vocabulary"):
+                Punctuator(source / "punctuation", types.SimpleNamespace(root=source), None, "cpu")
+            copy_model_files(source, root / "derived", Progress())
+            self.assertFalse((root / "derived/punctuation").exists())
+            self.assertEqual((root / "derived/reader.safetensors").read_bytes(), b"trained reader")
+            self.assertEqual((source / "punctuation/head.safetensors").read_bytes(), b"punctuation weights")
+            record = json.loads((root / "derived/provenance/punctuation-invalidation.json").read_text())
+            self.assertTrue(record["requires_training"])
+            self.assertEqual(record["source_vocabulary_sha256"], original)
+            self.assertEqual(record["reader_vocabulary_sha256"], digest(source / "words.json"))
+            self.assertEqual(record["source_head_sha256"], digest(source / "punctuation/head.safetensors"))
+
+    def test_calibration_loads_and_exports_the_repaired_copy_without_changing_the_source(self):
+        import torch
+        from speech_calibration import run_job as calibrate
+        from speech_dataset import digest
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); source = root / "source"; source.mkdir()
+            (source / "words.json").write_text('["<unk>", "hello", "чай"]')
+            (source / "reader.safetensors").write_bytes(b"trained reader")
+            (source / "audio_encoder").mkdir()
+            (source / "audio_encoder/model.safetensors").write_bytes(b"frozen encoder")
+            (source / "asr-config.json").write_text('{"ctc_blank_logit_bias":0}')
+            (source / "punctuation").mkdir()
+            (source / "punctuation/config.json").write_text(json.dumps({"vocabulary_sha256":"a" * 64}))
+            (source / "punctuation/head.safetensors").write_bytes(b"incompatible head")
+            before = {str(p.relative_to(source)):digest(p) for p in source.rglob('*') if p.is_file()}
+            manifest = root / "validation.jsonl"; manifest.write_text('{}\n')
+            output = root / "output"; output.mkdir()
+            def engine(artifact, device):
+                self.assertEqual(artifact, output / "asr")
+                self.assertFalse((artifact / "punctuation").exists())
+                return types.SimpleNamespace(config={"ctc_blank_logit_bias":0}, device="cpu",
+                    model=types.SimpleNamespace(encoder=object()),
+                    vocabulary=types.SimpleNamespace(decode=lambda _:"hello"),
+                    transcribe=lambda *args, **kwargs:{"text":"hello", "_ctc_scores":{
+                        "blank":torch.tensor([0.]), "spoken":torch.tensor([1.]), "tokens":torch.tensor([1])}})
+            progress = Progress()
+            job = {"base_model_path":str(source), "dataset_source":str(manifest), "output_root":str(output),
+                   "training_config":{"selection_subsets":["dev"], "blank_bias_candidates":[0]}}
+            with (patch("asr_server.SpeechEngine", side_effect=engine),
+                  patch("audio_ctc.load_manifest", return_value=[{"audio_path":"speech.wav", "text":"hello", "language":"en", "subset":"dev"}]),
+                  patch("audio_ctc.read_audio", return_value=[.1]),
+                  patch("model_artifact.model_quantization", return_value="none")):
+                calibrate(job, progress)
+            self.assertEqual(progress.reported["status"], "completed")
+            self.assertEqual(progress.reported["evaluation"]["hard_wer"], 0)
+            self.assertFalse((output / "asr/punctuation").exists())
+            self.assertEqual((output / "asr/reader.safetensors").read_bytes(), b"trained reader")
+            self.assertEqual(before, {str(p.relative_to(source)):digest(p) for p in source.rglob('*') if p.is_file()})
+
     def test_complete_candidate_is_reused_after_an_interrupted_comparison(self):
         from calibration_resume import identity, load
         with tempfile.TemporaryDirectory() as temp:
