@@ -71,6 +71,27 @@ def prepare_mixture(job, progress):
     splits["train"], exclusions = protect_training(splits["train"], held)
     words = json.loads((Path(vocabulary_source["dataset_root"]) / "words.json").read_text())
     vocabulary = set(words)
+    policy = recipe.get("vocabulary_policy", "preserve")
+    if policy not in {"preserve", "extend"}:
+        raise ValueError("unknown mixture vocabulary policy")
+    if policy == "extend":
+        training_words = Counter(word for row in splits["train"] for word in normalize(row["text"]).split())
+        additions = [word for word, _ in training_words.most_common()]
+        from wordfreq import iter_wordlist
+        from speech_dataset import retain_wordfreq_licences
+        for language in recipe.get("vocabulary_languages", []):
+            additions.extend(iter_wordlist(language, wordlist="large"))
+        limit = int(recipe.get("vocabulary_max_additions", 100000))
+        if limit < 1:
+            raise ValueError("vocabulary extension needs a positive word limit")
+        added = 0
+        for candidate in additions:
+            word = normalize(candidate)
+            if word and " " not in word and word not in vocabulary:
+                words.append(word); vocabulary.add(word); added += 1
+                if added == limit: break
+        if recipe.get("vocabulary_languages"):
+            retain_wordfreq_licences(root)
     summary = {}
     for split, rows in splits.items():
         write_rows(root / (split + ".jsonl"), rows)
@@ -82,13 +103,13 @@ def prepare_mixture(job, progress):
                 "speakers": len({row["speaker_id"] for row in selected}) if selected and all(row.get("speaker_id") for row in selected) else None,
                 "oov_rate": sum(count for word, count in tokens.items() if word not in vocabulary) / max(1, tokens.total())}
     quality = {"valid": True, "splits": summary, "training_exclusions": exclusions,
-               "official_evaluation_sets_preserved": True, "word_count": len(words)}
+               "official_evaluation_sets_preserved": True, "word_count": len(words), "vocabulary_policy": policy}
     atomic_json(root / "quality.json", quality)
     atomic_json(root / "sources.json", {"sources": source_info, "sampling_unit": "example", "recipe": recipe.get("training", {})})
     atomic_json(root / "words.json", words)
     files = [{"path": str(path.relative_to(root)), "size_bytes": path.stat().st_size, "sha256": digest(path)}
-             for path in sorted(root.glob("*.json*")) if path.name in
-             {"words.json", "sources.json", "quality.json", *(split + ".jsonl" for split in splits)}]
+             for path in sorted(root.rglob("*")) if path.is_file() and (path.relative_to(root).parts[0] == "licenses" or path.name in
+             {"words.json", "sources.json", "quality.json", *(split + ".jsonl" for split in splits)})]
     atomic_json(root / "dataset-version.json", {"format": "naim-speech-mixture-v1", "storage_node_name": job["node_name"],
                 "version": recipe["version"], "sources": source_info, "files": files, "quality": quality})
     publish_archive(job, progress)

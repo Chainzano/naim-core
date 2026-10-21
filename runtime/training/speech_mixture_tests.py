@@ -85,6 +85,24 @@ class SplitTests(unittest.TestCase):
                     self.assertEqual(hashlib.sha256(archive.extractfile(item["path"]).read()).hexdigest(), item["sha256"])
             self.assertEqual(len(manifest["sources"]), 2)
             self.assertFalse((output / "audio").exists())
+            # Only retained training words may extend the fixed dictionary.
+            training = Path(sources[1]["dataset_root"]) / "train.jsonl"
+            row = json.loads(training.read_text()); row["text"] = "новый чай"
+            training.write_text(json.dumps(row) + "\n")
+            marker = training.parent / "dataset-version.json"
+            saved = json.loads(marker.read_text())
+            for entry in saved["files"]:
+                if entry["path"] == "train.jsonl":
+                    entry.update(size_bytes=training.stat().st_size, sha256=digest(training))
+            atomic_json(marker, saved)
+            sources[1]["dataset_artifact"]["manifest_sha256"] = digest(marker)
+            extended = root / "extended"; extended.mkdir()
+            job.update(output_root=str(extended))
+            job["training_config"]["dataset_recipe"]["vocabulary_policy"] = "extend"
+            prepare_mixture(job, Progress(job))
+            self.assertEqual(json.loads((extended / "words.json").read_text()),
+                             ["<unk>", "alpha", "beta", "train", "validation", "test", "новый", "чай"])
+            self.assertNotIn("beta validation", json.loads((extended / "words.json").read_text()))
 
 
 class SamplingTests(unittest.TestCase):
@@ -181,7 +199,7 @@ class SamplingTests(unittest.TestCase):
             self.assertGreaterEqual(report["load_and_warmup_seconds"], 0)
             self.assertTrue(report["load_verified"])
 
-    def test_multiple_caches_require_same_encoder_and_dictionary(self):
+    def test_multiple_caches_require_same_encoder_and_relabel_with_current_dictionary(self):
         import torch
         from safetensors.torch import save_file
         from speech_cache import CachedSpeechDataset
@@ -200,6 +218,11 @@ class SamplingTests(unittest.TestCase):
             dataset = CachedSpeechDataset(caches, [{"sha256": str(index), "text": "hello"} for index in range(2)], vocab)
             self.assertEqual(len(dataset), 2)
             self.assertEqual(dataset[1]["cached_features"].shape, (3, 8))
+            atomic_json(root / "words.json", ["<unk>", "hello", "чай"])
+            vocab.encode = lambda _: [3]
+            extended = CachedSpeechDataset(caches, [{"sha256": "1", "text": "чай"}], vocab)
+            self.assertEqual(extended[0]["labels"], [3])
+            self.assertTrue(torch.equal(extended[0]["cached_features"], dataset[1]["cached_features"]))
             report = Path(caches[1]) / "feature-cache.json"
             value = json.loads(report.read_text()); value["encoder_sha256"] = "changed"; atomic_json(report, value)
             with self.assertRaisesRegex(ValueError, "incompatible"):

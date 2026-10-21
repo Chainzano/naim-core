@@ -74,6 +74,34 @@ def main():
         assert arguments.ddp_broadcast_buffers is False and arguments.use_cpu
         for decoder in ["subword", "word_embeddings"]:
             check_reader(decoder, root)
+        from unittest.mock import Mock, patch
+        from audio_ctc import build_vocabulary
+        from safetensors.torch import load_file
+        original = root / "original"; original.mkdir()
+        atomic_json(original / "words.json", ["<unk>", "tea"])
+        vectors = torch.nn.functional.normalize(torch.randn(2, 8), dim=-1).to(torch.bfloat16)
+        save_file({"prototypes": vectors}, str(original / "prototypes.safetensors"))
+        dictionary = root / "extended-words.json"; atomic_json(dictionary, ["<unk>", "tea", "чай"])
+        target = root / "extended"
+        tokenizer = Mock(return_value=SimpleNamespace())
+        class Tokens(dict):
+            attention_mask = torch.ones(1, 2)
+            def to(self, device): return self
+        tokenizer.return_value = Tokens(input_ids=torch.ones(1, 2, dtype=torch.long))
+        text_model = Mock(); text_model.to.return_value = text_model; text_model.eval.return_value = text_model
+        text_model.return_value = SimpleNamespace(last_hidden_state=torch.ones(1, 2, 8))
+        with patch("transformers.AutoConfig.from_pretrained", return_value=SimpleNamespace()), patch("transformers.AutoModel.from_pretrained", return_value=text_model), patch("transformers.AutoTokenizer.from_pretrained", return_value=tokenizer):
+            built = build_vocabulary("unused", [], target, {"decoder":"word_embeddings", "word_vocabulary_source":str(dictionary)}, torch.device("cpu"), existing_root=original)
+            assert built.encode("tea чай") == [2, 3]
+            assert torch.equal(load_file(str(target / "prototypes.safetensors"))["prototypes"][:2], vectors)
+            tokenizer.assert_called_once_with(["чай"], padding=True, return_tensors="pt")
+            atomic_json(dictionary, ["<unk>", "чай", "tea"])
+            try:
+                build_vocabulary("unused", [], target, {"decoder":"word_embeddings", "word_vocabulary_source":str(dictionary)}, torch.device("cpu"), existing_root=original)
+            except ValueError as error:
+                assert "word ID" in str(error)
+            else:
+                raise AssertionError("dictionary extension must refuse reordered words")
         reader = TemporalReader(8, {"reader_hidden_size": 16, "reader_layers": 2,
                                   "reader_attention_heads": 4, "reader_dropout": 0}).eval()
         hidden = torch.randn(1, 8, 8)

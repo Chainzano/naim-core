@@ -38,6 +38,8 @@ def build(image, catalogue):
         [model, dataset, features], [port("model", "model", "Reader", "The full reader package.", formats=["gemma-audio-reader-v1"]),
                                    port("checkpoints", "checkpoint", "Reader snapshots", "Exact saved reader tensors for calibrated comparison.", formats=["speech-reader-snapshots-v1"])], props,
         category="train", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
+    train["inputs"].append(port("vocabulary_model", "model", "Word-vector encoder",
+        "The full base text encoder. Connect it when extending a saved reader dictionary. New vectors run on CUDA; existing vectors and word IDs stay fixed.", required=False))
     from speech_training_checkpoint import FORMAT
     train["inputs"].append(port("checkpoint", "checkpoint", "Resume speech training",
         "Continue from the last saved step. Keep the same model, data and settings. The checkpoint retains the optimizer, vocabulary, selection rules and saved readers used for comparison.",

@@ -74,7 +74,7 @@ def native_job(value, data, model):
                 raise ValueError(f"saved reader uses {key}={saved[key]}; use matching settings or a base encoder")
         config["initial_reader_path"] = model["path"]
         config["vocabulary_root"] = model["path"]
-        if (Path(model["path"]) / "words.json").exists():
+        if config.get("vocabulary_policy", "preserve") != "extend" and (Path(model["path"]) / "words.json").exists():
             config["word_vocabulary_source"] = str(Path(model["path"]) / "words.json")
     for key, items in value["inputs"].items():
         if key.startswith("features"):
@@ -96,6 +96,10 @@ def main():
     value = request(); cuda(value)
     data = checked_input(value, "dataset"); source = checked_input(value, "model")
     job = native_job(value, data, source)
+    if value["operation"] == "train" and value["parameters"].get("vocabulary_policy") == "extend":
+        if "vocabulary_model" not in value["inputs"]:
+            raise ValueError("connect the full base text encoder to extend the saved word dictionary")
+        job["training_config"]["prototype_model_path"] = checked_input(value, "vocabulary_model")["path"]
     Path(job["output_root"]).mkdir(parents=True)
     progress = FrameworkProgress(value)
     operation = value["operation"]

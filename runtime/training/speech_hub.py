@@ -57,7 +57,13 @@ def prepare_hub(job, progress):
             raise ValueError("no Parquet files for " + part["prefix"])
         partitions.extend((part, name) for name in sorted(matched))
     held_speakers, held_ids, held_text = set(), set(), set()
-    metadata_columns = list(dict.fromkeys(columns[key] for key in ["id", "speaker", "text"]))
+    metadata_columns = list(dict.fromkeys(columns[key] for key in ["id", "speaker", "text"] if columns.get(key)))
+    def record_id(row, filename, index):
+        return str(row[columns["id"]]) if columns.get("id") else f"{filename}:{index}"
+
+    def speaker_id(row):
+        value = row.get(columns.get("speaker"))
+        return str(value) if value is not None and str(value).strip() else None
     # Range reads fetch only metadata. Both English configurations share a speaker namespace.
     for part, filename in partitions:
         if part["split"] == "train":
@@ -65,10 +71,10 @@ def prepare_hub(job, progress):
         check_stop()
         progress.emit("events", phase="source-metadata", source=recipe["name"], file=filename)
         with fs.open(f"datasets/{repository}@{revision}/{filename}", "rb", block_size=1024 ** 2) as stream:
-            for row in pq.read_table(stream, columns=metadata_columns).to_pylist():
-                if row.get(columns["speaker"]):
-                    held_speakers.add(str(row[columns["speaker"]]))
-                held_ids.add(str(row[columns["id"]]))
+            for index, row in enumerate(pq.read_table(stream, columns=metadata_columns).to_pylist()):
+                if speaker_id(row):
+                    held_speakers.add(speaker_id(row))
+                held_ids.add(record_id(row, filename, index))
                 held_text.add(normalize(row[columns["text"]]))
     maximum_hours = float(recipe.get("max_train_hours", 0))
     selected_ids = None
@@ -85,8 +91,8 @@ def prepare_hub(job, progress):
             check_stop()
             with fs.open(f"datasets/{repository}@{revision}/{filename}", "rb", block_size=1024 ** 2) as stream:
                 values = pq.read_table(stream, columns=list(dict.fromkeys(metadata_columns + [start_column, end_column]))).to_pylist()
-            for row in values:
-                identity = str(row[columns["id"]]); speaker = str(row[columns["speaker"]]) if row.get(columns["speaker"]) else None
+            for index, row in enumerate(values):
+                identity = record_id(row, filename, index); speaker = speaker_id(row)
                 text = normalize(row[columns["text"]]); duration = float(row[end_column]) - float(row[start_column])
                 if speaker in held_speakers or identity in held_ids or text in held_text or not text or not np.isfinite(duration) or duration <= 0:
                     continue
@@ -112,13 +118,15 @@ def prepare_hub(job, progress):
         source_files.append({"path": filename, "sha256": digest(path), "size_bytes": path.stat().st_size})
         progress.emit("events", phase="preparing", source=recipe["name"], file=filename,
                       source_file_index=file_index, source_file_count=len(partitions))
+        file_row_index = 0
         for batch in pq.ParquetFile(path).iter_batches(batch_size=16):
             for row in batch.to_pylist():
                 if progress.should_stop():
                     raise InterruptedError("speech source preparation stopped")
                 processed_rows += 1
-                text, identity = normalize(row[columns["text"]]), str(row[columns["id"]])
-                speaker = str(row[columns["speaker"]]) if row.get(columns["speaker"]) else None
+                text, identity = normalize(row[columns["text"]]), record_id(row, filename, file_row_index)
+                file_row_index += 1
+                speaker = speaker_id(row)
                 reason = None
                 if part["split"] == "train":
                     if selected_ids is not None and (filename, identity) not in selected_ids:
@@ -188,6 +196,8 @@ def prepare_hub(job, progress):
         raise ValueError("speech source needs nonempty train and development sets")
     quality = {"valid": True, "splits": summary, "training_exclusions": dict(rejected),
                "duplicate_channel_recordings": collapsed_channels,
+               "speaker_overlap_checked": bool(columns.get("speaker")),
+               "recording_id_policy": "source_column" if columns.get("id") else "pinned_file_row",
                "held_out_speakers": len(held_speakers), "invalid_source_audio": invalid_audio, "official_evaluation_sets_preserved": True}
     atomic_json(root / "quality.json", quality)
     atomic_json(root / "sources.json", {"dataset": repository, "revision": revision,
