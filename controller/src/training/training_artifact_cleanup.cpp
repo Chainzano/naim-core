@@ -198,7 +198,8 @@ Json TrainingArtifactCleanup::Plan(const Json &run,
        run.value("graph", Json::object()).value("nodes", Json::array())) {
     const auto type = node.value("type", std::string{});
     if (type != "register_model" && type != "save_model" &&
-        type != "select_result" && type != "select_best")
+        type != "select_result" && type != "select_best" && type != "publish" &&
+        type != "select_model")
       continue;
     for (const auto &stage : run.at("stages"))
       if (stage.at("key") == node.at("id"))

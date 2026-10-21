@@ -140,6 +140,10 @@ int hostd_training_artifact_cleanup_tests() {
     Require(fs::exists(test.root),
             "interrupted cleanup removed the root early");
     test.io.inspect_containers = [] { return Json::array(); };
+    Write(test.root / "payload/new-file.bin", "new consumer data");
+    Refuse([&] { test.Run(); }, "resumed cleanup removed a new unlisted file");
+    fs::remove(test.root / "payload/new-file.bin");
+    fs::remove(test.root / "payload/weights.bin");
     Require(test.Run().at("complete") && !fs::exists(test.root),
             "checked cleanup did not resume");
   }

@@ -1376,14 +1376,20 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors,
   if (visited != nodes.size())
     error("", "Remove the dependency cycle before starting.");
   if (visited == nodes.size())
+    for (const auto &[id, block] : nodes)
+      if (block.at("type") == "cleanup_artifacts" && !next[id].empty())
+        error(id, "Put artifact cleanup at the end of its graph.");
+  if (visited == nodes.size())
     for (const auto &[id, block] : nodes) {
       if (block.at("type") != "release_workspaces")
         continue;
       const auto settings = Settings(block, scope(id));
       if (!settings.value("enabled", true))
         continue;
-      if (!next[id].empty())
-        error(id, "Put workspace release at the end of its graph.");
+      if (std::any_of(next[id].begin(), next[id].end(), [&](const std::string &target) {
+            return nodes.at(target).at("type") != "cleanup_artifacts";
+          }))
+        error(id, "Only checked artifact cleanup can follow workspace release.");
       if (!settings.at("options").value("source_run", std::string{}).empty())
         continue;
       std::size_t actions = 0;

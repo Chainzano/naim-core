@@ -393,9 +393,10 @@ Json CleanupTrainingArtifactFiles(const Json &payload,
     }
     guard();
     Json receipt;
-    if (saved.is_null() || saved.at("state") != "deleting") {
-      if (!fs::is_directory(root) || fs::is_symlink(manifest) ||
-          !fs::is_regular_file(manifest) ||
+    const bool resuming = !saved.is_null() && saved.at("state") == "deleting";
+    {
+      if ((!fs::is_directory(root) && !(resuming && !fs::exists(root))) ||
+          fs::is_symlink(manifest) || !fs::is_regular_file(manifest) ||
           fs::file_size(manifest) > 512ULL * 1024 * 1024)
         throw std::runtime_error(
             "Keep the checked artifact and manifest before cleanup.");
@@ -421,27 +422,31 @@ Json CleanupTrainingArtifactFiles(const Json &payload,
             relative.lexically_normal() != relative ||
             !Within(file, root / "payload") ||
             fs::weakly_canonical(file) != file || fs::is_symlink(file) ||
-            !fs::is_regular_file(file) || !Digest(entry.at("sha256")) ||
-            fs::file_size(file) !=
-                entry.at("size_bytes").get<std::uintmax_t>() ||
-            !files.insert(file).second)
+            !Digest(entry.at("sha256")) || !files.insert(file).second)
           throw std::runtime_error(
               "A cleanup file is outside its checked manifest.");
+        const auto expected_size = entry.at("size_bytes").get<std::uintmax_t>();
+        total += expected_size;
+        if (resuming && !fs::exists(file))
+          continue;
+        if (!fs::is_regular_file(file) || fs::file_size(file) != expected_size)
+          throw std::runtime_error(
+              "An artifact file changed. Files were retained.");
         if (naim::ComputeFileSha256Hex(file.string(), [&](std::uintmax_t) {
               if (io.verify_outputs)
                 io.verify_outputs();
             }) != entry.at("sha256").get<std::string>())
           throw std::runtime_error(
               "An artifact file changed. Files were retained.");
-        total += fs::file_size(file);
       }
-      for (const auto &entry : fs::recursive_directory_iterator(root)) {
-        if (entry.is_symlink() ||
-            (!entry.is_directory() &&
-             (!entry.is_regular_file() || !files.contains(entry.path()))))
-          throw std::runtime_error(
-              "The artifact contains an unlisted file. Files were retained.");
-      }
+      if (fs::exists(root))
+        for (const auto &entry : fs::recursive_directory_iterator(root)) {
+          if (entry.is_symlink() ||
+              (!entry.is_directory() &&
+               (!entry.is_regular_file() || !files.contains(entry.path()))))
+            throw std::runtime_error(
+                "The artifact contains an unlisted file. Files were retained.");
+        }
       if (total != target.at("size_bytes").get<std::uintmax_t>())
         throw std::runtime_error(
             "The artifact size differs from the cleanup preview.");
@@ -450,10 +455,11 @@ Json CleanupTrainingArtifactFiles(const Json &payload,
                  {"logical_bytes", total},
                  {"free_bytes_before", fs::space(storage).available},
                  {"root_relative_path", target.at("root_relative_path")}};
-      journal.Save(
-          {{"plan", target}, {"state", "deleting"}, {"receipt", receipt}});
-    } else {
-      receipt = saved.at("receipt");
+      if (resuming)
+        receipt = saved.at("receipt");
+      else
+        journal.Save(
+            {{"plan", target}, {"state", "deleting"}, {"receipt", receipt}});
     }
     guard();
     fs::remove_all(root);
