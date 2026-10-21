@@ -512,7 +512,10 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
           item["result"] = std::move(summary);
         }
       }
-      Json output = McpCompactResult(result, options);
+      auto result_options = options;
+      if (response.status_code >= 400)
+        result_options.erase("select");
+      Json output = McpCompactResult(result, result_options);
       output["status_code"] = response.status_code;
       output["operation"] = name;
       if (manage && output.dump().size() > 65536) {

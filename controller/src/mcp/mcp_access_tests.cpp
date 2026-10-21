@@ -54,6 +54,10 @@ int mcp_access_tests() {
                  {"graph", {{"large", std::string(80000, 'x')}}}}}}
               .dump(),
           {}};
+    if (request.path ==
+        "/api/v1/training/runs/fixture-run/blocks/missing/recover")
+      return HttpResponse{
+          404, "application/json", R"({"message":"Block not found."})", {}};
     if (request.path == "/api/v1/training/runs/fixture-run/results")
       return HttpResponse{
           200,
@@ -268,6 +272,19 @@ int mcp_access_tests() {
                     {"operation", "training.draft.create"},
                     {"request_id", "large-draft-1"},
                     {"arguments", {{"body", Json::object()}}}};
+  response = call({{"tool", "naim_apply"},
+                   {"operation", "training.recover"},
+                   {"request_id", "missing-recovery"},
+                   {"arguments",
+                    {{"id", "fixture-run"},
+                     {"action_id", "missing"},
+                     {"body", {{"action", "new_attempt"}}}}},
+                   {"options", {{"select", Json::array({"/run/status"})}}}},
+                  write_key.at("secret"));
+  check(Json::parse(response.body).at("status_code") == 404 &&
+            Json::parse(response.body).at("data").at("message") ==
+                "Block not found.",
+        "selected success fields hid the failure reason");
   const auto first_receipt = call(create, write_key.at("secret"));
   const auto before_repeat = dispatches;
   const auto repeated_receipt = call(create, write_key.at("secret"));

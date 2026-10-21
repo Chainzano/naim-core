@@ -1615,7 +1615,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
     ControllerStore store(db_path);
     WorkflowDb db(db_path);
     auto body = [&] { return request_support_.ParseJsonRequestBody(request); };
-    if (suffix.starts_with("runs/") && suffix.find("/cleanup/") != std::string::npos) {
+    if (suffix.starts_with("runs/") &&
+        suffix.find("/cleanup/") == suffix.find('/', 5) &&
+        suffix.find("/cleanup/") != std::string::npos) {
       const auto split = suffix.find("/cleanup/");
       const auto run_id = suffix.substr(5, split - 5);
       const auto action = suffix.substr(split + 9);
