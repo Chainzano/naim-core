@@ -122,7 +122,8 @@ Json Op(const char *id, const char *module, const char *method,
     }
     if (name == "training.plan.create") {
       field("parameters", "object",
-            "Values from the selected plan's input_schema. Read training.plans "
+            "Values from the selected plan's parameters declaration. Read "
+            "training.plans "
             "with options.type=plan id and detail=true.");
       schema["properties"]["body"]["required"] =
           Json::array({"output_name", "gpu_budget_hours", "parameters"});
