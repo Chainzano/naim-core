@@ -346,6 +346,35 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
         result = std::move(storage);
       }
 
+      if (!input.value("options", Json::object()).value("detail", false)) {
+        const auto summarize = [&](const char *collection,
+                                   std::initializer_list<const char *> fields) {
+          if (!result.contains(collection) || !result.at(collection).is_array())
+            return;
+          for (auto &item : result[collection]) {
+            Json summary = Json::object();
+            for (const auto *field : fields)
+              if (item.contains(field))
+                summary[field] = item.at(field);
+            item = std::move(summary);
+          }
+        };
+        if (name == "models.list")
+          summarize("items", {"id", "name", "kind", "format", "quantization",
+                              "size_bytes", "node_name", "path", "sha256",
+                              "source_run_id", "model_status", "copy_available",
+                              "automatic_selection_eligible", "deletable",
+                              "metadata", "metadata_revision"});
+        if (name == "models.list" || name == "models.jobs")
+          summarize("jobs",
+                    {"id", "model_id", "job_kind", "node_name", "status",
+                     "phase", "bytes_done", "bytes_total", "error_message",
+                     "can_stop", "can_resume", "can_delete", "can_hide"});
+        if (name == "skills.list")
+          summarize("skills", {"id", "name", "group_path", "description",
+                               "internal", "plane_count"});
+      }
+
       if ((name == "training.resources" || name == "storage.resources") &&
           !input.value("options", Json::object()).value("detail", false)) {
         for (const auto *collection :
@@ -435,6 +464,7 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
       if (!options.value("detail", false) && result.contains("run")) {
         result["run"].erase("graph");
         result["run"].erase("executors");
+        result["run"].erase("catalogue");
         if (result["run"].contains("stages"))
           for (auto &stage : result["run"]["stages"]) {
             Json summary;
@@ -467,11 +497,11 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
       output["status_code"] = response.status_code;
       output["operation"] = name;
       if (manage && output.dump().size() > 65536) {
-        Json receipt{
-            {"receipt_only", true},
-            {"request_id", request_id},
-            {"message", "The change has a recorded receipt. Read the returned "
-                        "object IDs with a bounded selection."}};
+        Json receipt{{"receipt_only", true},
+                     {"request_id", request_id},
+                     {"message",
+                      "The change has a recorded receipt. Read the returned "
+                      "object IDs with a bounded selection."}};
         for (const auto *field :
              {"draft", "run", "job", "plan", "block", "skill"})
           if (result.contains(field) && result.at(field).is_object() &&

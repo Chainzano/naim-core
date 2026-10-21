@@ -30,9 +30,9 @@ std::string Sha(std::string value) {
   return value;
 }
 void Collect(const Json &value, std::set<std::string> &hashes,
-             std::size_t &visits) {
-  if (++visits > 1000000)
-    throw std::invalid_argument("The artifact reference set is too large.");
+             std::size_t depth = 0) {
+  if (depth > 256)
+    throw std::invalid_argument("Artifact references are nested too deeply.");
   if (value.is_string()) {
     const auto text = value.get<std::string>();
     if (Digest(text))
@@ -41,7 +41,7 @@ void Collect(const Json &value, std::set<std::string> &hashes,
       hashes.insert(text.substr(9));
   } else if (value.is_structured())
     for (const auto &item : value)
-      Collect(item, hashes, visits);
+      Collect(item, hashes, depth + 1);
 }
 bool ReferencesPath(const Json &value, const std::filesystem::path &root) {
   if (value.is_string()) {
@@ -191,7 +191,6 @@ Json TrainingArtifactCleanup::Plan(const Json &run,
           "The selected model is not a saved result of this run.");
     candidates = {purge_sha};
   }
-  std::size_t visits = 0;
   // A caller can retain additional models, but cannot unpin the recorded
   // winner.
   for (const auto &node :
@@ -203,8 +202,7 @@ Json TrainingArtifactCleanup::Plan(const Json &run,
       continue;
     for (const auto &stage : run.at("stages"))
       if (stage.at("key") == node.at("id"))
-        Collect(stage.value("result", Json::object()), protected_hashes,
-                visits);
+        Collect(stage.value("result", Json::object()), protected_hashes);
   }
 
   if (purge)
@@ -213,11 +211,11 @@ Json TrainingArtifactCleanup::Plan(const Json &run,
   for (const auto &record : store_.LoadModelTrainingRuns()) {
     if (record.id == run.at("id").get<std::string>())
       continue;
-    Collect(Json::parse(record.payload_json), protected_hashes, visits);
+    Collect(Json::parse(record.payload_json), protected_hashes);
   }
   for (const auto &job : store_.LoadModelTrainingJobs())
     if (Live(job.status))
-      Collect(Json::parse(job.training_config_json), protected_hashes, visits);
+      Collect(Json::parse(job.training_config_json), protected_hashes);
   // Artifacts outside this cleanup retain their functional dependency trees.
   for (const auto &[hash, version] : metadata)
     if (!candidates.contains(hash) && version.at("kind") != "report")

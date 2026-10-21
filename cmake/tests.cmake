@@ -375,6 +375,7 @@ if (NAIM_ENABLE_TESTS)
 target_include_directories(
   naim-tests
   PRIVATE
+  "${CMAKE_CURRENT_BINARY_DIR}/generated"
   common/include
   controller/include
   runtime/knowledge/include

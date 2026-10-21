@@ -78,7 +78,8 @@ Json Op(const char *id, const char *module, const char *method,
             "Cleanup plan id returned by preview or deletion.");
     if (name == "models.deletion.status")
       field("run_id", "string", "Source run id returned by deletion.");
-    if (name == "training.draft.create" || name == "training.draft.update") {
+    if (name == "training.draft.create" || name == "training.draft.update" ||
+        name == "training.plan.create") {
       field("output_name", "string",
             "Name shown in History and the saved model.", false);
       field("graph", "object",
@@ -91,7 +92,19 @@ Json Op(const char *id, const char *module, const char *method,
             "Total GPU hours for the graph, including retries and checks.",
             false);
     }
+    if (name == "training.plan.create") {
+      field("parameters", "object",
+            "Values from the selected plan's input_schema. Read training.plans "
+            "with options.type=plan id and detail=true.");
+      schema["properties"]["body"]["required"] =
+          Json::array({"output_name", "gpu_budget_hours", "parameters"});
+    }
   }
+  if (std::string(id) == "training.metrics" ||
+      std::string(id) == "training.logs" ||
+      std::string(id) == "training.events")
+    schema["properties"]["id"]["description"] =
+        "Worker job id from run.stages[].job_ids, not the run id.";
   return {{"id", id},
           {"module", module},
           {"manage", manage},

@@ -152,6 +152,17 @@ int training_artifact_cleanup_tests() {
   reject(
       [&] { cleanup.ReadOwned(plan.at("id"), "cleanup-run", owner.id, other); },
       "plan identity crossed keys");
+  // A long local history must not disable checked cleanup or hide a late pin.
+  const Json large_history = {
+      {"id", "large-history"},
+      {"measurements", Json(std::vector<int>(1000001, 0))},
+      {"late_reference", loser}};
+  store.UpsertModelTrainingRun({"large-history", large_history.dump()});
+  const auto protected_plan =
+      cleanup.Plan(run, winner, owner.id, key).at("plan");
+  check(protected_plan.at("targets").empty(),
+        "large history lost its final protected model reference");
+  store.UpsertModelTrainingRun({"large-history", R"({"id":"large-history"})"});
   Json shared{{"id", "consumer"}, {"input", loser}};
   store.UpsertModelTrainingRun({"consumer", shared.dump()});
   reject([&] { cleanup.Enqueue(plan.at("id"), owner.id, key); },

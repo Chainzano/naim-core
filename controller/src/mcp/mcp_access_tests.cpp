@@ -61,6 +61,7 @@ int mcp_access_tests() {
           Json{{"run",
                 {{"id", "fixture-run"},
                  {"graph", {{"large", std::string(80000, 'x')}}},
+                 {"catalogue", {{"large", std::string(80000, 'x')}}},
                  {"stages",
                   Json::array(
                       {{{"key", "fit"},
@@ -75,8 +76,13 @@ int mcp_access_tests() {
         200,
         "application/json",
         Json{{"items",
-              Json::array({{{"id", "model-one"}, {"name", "Model one"}},
-                           {{"id", "model-two"}, {"name", "Model two"}}})},
+              Json::array(
+                  {{{"id", "model-one"},
+                    {"name", "Model one"},
+                    {"size_bytes", 99},
+                    {"quantization", "FP16"},
+                    {"acceptance", {{"evidence", std::string(80000, 'x')}}}},
+                   {{"id", "model-two"}, {"name", "Model two"}}})},
              {"access_token", "fixture-secret"}}
             .dump(),
         {}};
@@ -99,6 +105,10 @@ int mcp_access_tests() {
   check(value.at("data").at("items").size() == 1 &&
             value.at("pages").at(0).at("next_offset") == 1,
         "bounded read lost its continuation");
+  check(value.at("data").at("items")[0].at("size_bytes") == 99 &&
+            value.at("data").at("items")[0].at("quantization") == "FP16" &&
+            response.body.size() < 8000,
+        "model summary lost size or precision or retained the full report");
   check(response.body.find("fixture-secret") == std::string::npos,
         "read response leaked a secret");
   response = call({{"tool", "naim_read"}, {"operation", "knowledge.status"}});

@@ -9,6 +9,11 @@ Use the configured NAIM MCP connection. Its API key determines the permitted
 modules and actions. Get the key from the user's client secret configuration;
 never include it in prompts, documents, graphs or logs.
 
+NAIM includes this skill in Skills Factory by default. A model can use it to
+manage its own plane or other models within the user's assigned permissions.
+The calling runtime must supply the MCP connection and key. Finding or attaching
+this skill does not install tools, issue a key or grant access.
+
 ## Find the operation
 
 - Use `naim_discover` with a module or short query. Load only the operations that

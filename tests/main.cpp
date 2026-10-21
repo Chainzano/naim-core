@@ -219,6 +219,7 @@ int main(int argc, char** argv) {
         {"hostd_desired_state_apply_support_tests",
          hostd_desired_state_apply_support_tests},
         {"plane_registry_service_tests", plane_registry_service_tests},
+        {"skills_factory_service_tests", skills_factory_service_tests},
         {"hostd_disk_runtime_support_tests", hostd_disk_runtime_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"hostd_training_gpu_lease_tests", hostd_training_gpu_lease_tests},

@@ -691,6 +691,19 @@ set(
 )
 
 
+# The built-in catalog and downloadable archive share the same maintained text.
+set(NAIM_MCP_SKILL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/runtime/mcp/skills/naim-mcp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${NAIM_MCP_SKILL_ROOT}/SKILL.md"
+  "${NAIM_MCP_SKILL_ROOT}/references/training.md")
+file(READ "${NAIM_MCP_SKILL_ROOT}/SKILL.md" NAIM_MCP_SKILL_CONTENT)
+file(READ "${NAIM_MCP_SKILL_ROOT}/references/training.md" NAIM_MCP_TRAINING_CONTENT)
+# Skills Factory stores one content field, so resolve the archive reference here.
+string(REPLACE "[training.md](references/training.md)" "the Training graphs section below"
+  NAIM_MCP_SKILL_CONTENT "${NAIM_MCP_SKILL_CONTENT}")
+configure_file(controller/include/skills/mcp_common_skill.h.in
+  "${CMAKE_CURRENT_BINARY_DIR}/generated/skills/mcp_common_skill.h" @ONLY)
+
 add_executable(
   naim-controller
   controller/src/auth/auth_http_service.cpp
@@ -851,7 +864,7 @@ add_executable(
   controller/src/app/controller_composition_root.cpp
   controller/src/main.cpp
 )
-target_include_directories(naim-controller PRIVATE controller/include)
+target_include_directories(naim-controller PRIVATE controller/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(naim-controller PRIVATE naim-common CURL::libcurl OpenSSL::Crypto RocksDB::rocksdb Boost::json nlohmann_json_schema_validator::validator)
 if(TARGET zstd::libzstd_shared)
   target_link_libraries(naim-controller PRIVATE zstd::libzstd_shared)

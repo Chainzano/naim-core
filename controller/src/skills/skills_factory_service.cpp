@@ -11,6 +11,7 @@
 #include "naim/state/state_json.h"
 #include "skills/code_agent_common_skills.h"
 #include "skills/knowledge_vault_common_skills.h"
+#include "skills/mcp_common_skill.h"
 
 namespace naim::controller {
 
@@ -58,6 +59,7 @@ std::vector<naim::SkillsFactorySkillRecord> BuiltInSkillRecords() {
   for (const auto& definition : KnowledgeVaultCommonSkillDefinitions()) {
     append(definition, "");
   }
+  records.push_back(McpCommonSkillRecord());
   return records;
 }
 
@@ -352,6 +354,7 @@ nlohmann::json SkillsFactoryService::BuildSkillPayload(
   store.Initialize();
   EnsureCodeAgentCommonSkillRecords(store);
   EnsureKnowledgeVaultCommonSkillRecords(store);
+  EnsureMcpCommonSkillRecord(store);
   const auto skill = store.LoadSkillsFactorySkill(skill_id);
   if (!skill.has_value()) {
     throw std::runtime_error("skill '" + skill_id + "' not found");
