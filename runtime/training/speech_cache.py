@@ -39,9 +39,9 @@ class CachedSpeechDataset(torch.utils.data.Dataset):
             if progress:
                 progress.emit("events", phase="verifying-feature-cache", file=root.name)
             report = json.loads((root / "feature-cache.json").read_text())
-            signature = tuple(report[key] for key in ["encoder_sha256", "base_config_sha256", "audio_feature_layer", "vocabulary_sha256"])
+            signature = tuple(report[key] for key in ["encoder_sha256", "base_config_sha256", "audio_feature_layer"])
             if compatibility is not None and signature != compatibility:
-                raise ValueError("feature caches have incompatible encoders, layers or vocabularies")
+                raise ValueError("feature caches have incompatible encoders or layers")
             compatibility = signature
             cache_key = (str(root), digest(root / "feature-cache.json"))
             if cache_key not in _verified_caches:
@@ -57,10 +57,9 @@ class CachedSpeechDataset(torch.utils.data.Dataset):
                     self.entries.setdefault(entry["id"], (root, entry))
         if compatibility is None:
             raise ValueError("no feature caches selected")
-        self.encoder_sha256, self.base_config_sha256, self.layer, vocabulary_sha = compatibility
-        vocabulary_file = "words.json" if vocabulary.decoder == "word_embeddings" else "tokens.model"
-        if digest(vocabulary.root / vocabulary_file) != vocabulary_sha:
-            raise ValueError("cached vocabulary differs from the reader dictionary")
+        # These shards contain only acoustic features. Labels use the current
+        # reader vocabulary in __getitem__; no cached token IDs are reused.
+        self.encoder_sha256, self.base_config_sha256, self.layer = compatibility
         missing = [row for row in rows if identity(row) not in self.entries]
         if missing:
             raise ValueError(f"feature cache is incomplete for {len(missing)} requested recordings")
@@ -137,9 +136,6 @@ def build(job, progress):
                 "validation_manifest_sha256": digest(config["validation_source"]),
                 "vocabulary_sha256": digest(root / "vocabulary" / vocabulary_file),
                 "runtime_image": os.environ.get("NAIM_TRAINING_RUNTIME_IMAGE", config.get("training_image", "unrecorded"))}
-    if config.get("word_vocabulary_source") and config.get("decoder") == "word_embeddings":
-        if json.loads(Path(config["word_vocabulary_source"]).read_text()) != json.loads((root / "vocabulary" / "words.json").read_text()):
-            raise ValueError("cached word vocabulary differs from the selected dataset vocabulary")
     if (root / "cache-source.json").exists() and json.loads((root / "cache-source.json").read_text()) != metadata:
         raise ValueError("existing feature cache belongs to another model, dataset or rank layout")
     if rank == 0:

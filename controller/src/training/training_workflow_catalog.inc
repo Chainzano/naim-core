@@ -183,14 +183,14 @@ R"CATALOG({
           "label": "Recording ID column",
           "type": "string",
           "default": "id",
-          "help": "Column with a stable identifier for each recording."
+          "help": "Column with a stable recording ID. Leave blank to use the pinned source filename and row number. Audio and transcript overlap checks still apply."
         },
         {
           "key": "speaker_column",
           "label": "Speaker column",
           "type": "string",
           "default": "speaker_id",
-          "help": "Column with speaker identity. It is used to keep speakers separate across splits."
+          "help": "Column with the real speaker ID. Leave blank if the source has no speaker IDs. The report then states that speaker overlap could not be checked."
         },
         {
           "key": "max_train_hours",
@@ -233,6 +233,13 @@ R"CATALOG({
           "default": "",
           "help": "Pinned revision for the dataset card when Parquet files use a separate revision. Leave blank to use the data revision.",
           "advanced": true
+        },
+        {
+          "key": "subset_prefix",
+          "label": "Evaluation group prefix",
+          "type": "string",
+          "default": "",
+          "help": "Add a distinct prefix to train, validation and test group names. This keeps source measurements separate when datasets are combined."
         }
       ]
     },
@@ -481,6 +488,39 @@ R"CATALOG({
           "type": "string",
           "default": "source_b",
           "help": "A stable name for a single source. Existing mixtures keep their original source names."
+        },
+        {
+          "key": "vocabulary_policy",
+          "label": "Word dictionary",
+          "type": "select",
+          "default": "preserve",
+          "options": [
+            [
+              "preserve",
+              "Keep first source dictionary"
+            ],
+            [
+              "extend",
+              "Add training words and language vocabulary"
+            ]
+          ],
+          "help": "Keep all existing word IDs. Extension adds words from training data and the selected independent word lists. Development and test transcripts do not create dictionary entries."
+        },
+        {
+          "key": "vocabulary_languages",
+          "label": "Independent vocabulary languages",
+          "type": "string_list",
+          "default": [],
+          "help": "Language codes for wordfreq word lists, for example ru. Used only when extending the dictionary."
+        },
+        {
+          "key": "vocabulary_max_additions",
+          "label": "Maximum new words",
+          "type": "number",
+          "default": 100000,
+          "min": 1,
+          "max": 500000,
+          "help": "Maximum added entries. Training words come first. A larger dictionary increases reader memory and decoding work."
         }
       ]
     },
@@ -1077,6 +1117,29 @@ R"CATALOG({
           "help": "Upper bound on each mask width in cached audio frames.",
           "min": 1,
           "max": 64,
+          "advanced": true
+        },
+        {
+          "key": "vocabulary_policy",
+          "label": "Reader word dictionary",
+          "type": "select",
+          "default": "preserve",
+          "options": [
+            [
+              "preserve",
+              "Keep saved reader dictionary"
+            ],
+            [
+              "extend",
+              "Extend from prepared dataset"
+            ]
+          ],
+          "help": "Extension keeps existing word IDs, vectors and trained weights. New word vectors use the base text encoder on CUDA. Use a dataset with an extended dictionary.",
+          "when": {
+            "method": [
+              "ctc_head"
+            ]
+          },
           "advanced": true
         }
       ]

@@ -121,7 +121,7 @@ class Vocabulary:
         return " ".join(self.words[value - 1] for value in ids)
 
 
-def build_vocabulary(base, rows, artifact, config, device, progress=None):
+def build_vocabulary(base, rows, artifact, config, device, progress=None, existing_root=None):
     artifact.mkdir(parents=True, exist_ok=True)
     decoder = config.get("decoder", "subword")
     if decoder == "subword":
@@ -143,15 +143,25 @@ def build_vocabulary(base, rows, artifact, config, device, progress=None):
         else:
             words = ["<unk>"] + [word for word, _ in Counter(
                 word for row in rows for word in row["text"].split()).most_common(int(config.get("word_vocab_size", 50000)))]
+        vectors, start = [], 0
+        if existing_root:
+            from safetensors.torch import load_file
+            previous = json.loads((Path(existing_root) / "words.json").read_text())
+            if words[:len(previous)] != previous:
+                raise ValueError("extended vocabulary must preserve every existing word ID")
+            preserved = load_file(str(Path(existing_root) / "prototypes.safetensors"))["prototypes"]
+            if preserved.ndim != 2 or len(preserved) != len(previous):
+                raise ValueError("saved vocabulary vectors do not match its words")
+            vectors.append(preserved)
+            start = len(previous)
         atomic_json(artifact / "words.json", words)
         model_config = AutoConfig.from_pretrained(base)
         model_config.audio_config = model_config.vision_config = None
         model = AutoModel.from_pretrained(base, config=model_config, dtype=torch.bfloat16).to(device).eval()
         tokenizer = AutoTokenizer.from_pretrained(base)
-        vectors = []
         batch_size = int(config.get("prototype_batch_size", 256))
         with torch.inference_mode():
-            for offset in range(0, len(words), batch_size):
+            for offset in range(start, len(words), batch_size):
                 if progress and progress.should_stop():
                     raise InterruptedError("word-vector preparation stopped before completion")
                 tokens = tokenizer(words[offset:offset + batch_size], padding=True, return_tensors="pt").to(device)
@@ -414,6 +424,11 @@ def train(job, progress=None, recovery=None):
         initial_reader = config.get("initial_reader_path") or config.get("vocabulary_root")
         if initial_reader:
             shutil.copytree(initial_reader, artifact, dirs_exist_ok=True)
+            if config.get("vocabulary_policy", "preserve") == "extend":
+                if config.get("decoder") != "word_embeddings":
+                    raise ValueError("vocabulary extension requires the word-embedding reader")
+                build_vocabulary(config.get("prototype_model_path", base), rows, artifact, config, device, progress,
+                                 existing_root=initial_reader)
         else:
             build_vocabulary(base, rows, artifact, config, device, progress)
     if torch.distributed.is_initialized():
@@ -433,7 +448,13 @@ def train(job, progress=None, recovery=None):
     model = CTCReader(encoder, vocabulary, config)
     if config.get("initial_reader_path"):
         from safetensors.torch import load_file
-        missing, unexpected = model.load_state_dict(load_file(str(artifact / "reader.safetensors")), strict=False)
+        state = load_file(str(artifact / "reader.safetensors"))
+        if config.get("vocabulary_policy", "preserve") == "extend":
+            previous = state.get("prototypes")
+            if previous is None or not torch.equal(previous, model.prototypes[:len(previous)].cpu()):
+                raise ValueError("vocabulary extension changed the saved word vectors")
+            state["prototypes"] = model.prototypes.detach().cpu()
+        missing, unexpected = model.load_state_dict(state, strict=False)
         if unexpected or any(not name.startswith("encoder.") for name in missing):
             raise ValueError("initial CTC reader does not match the training configuration")
     extractor = AutoFeatureExtractor.from_pretrained(base)

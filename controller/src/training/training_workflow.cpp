@@ -717,7 +717,7 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
       Json partitions = Json::array();
       for (const auto *split : {"train", "validation", "test"})
         partitions.push_back({{"split", split},
-                              {"subset", split},
+                              {"subset", s.at("subset_prefix").get<std::string>() + split},
                               {"prefix", s.at(std::string(split) + "_split")}});
       config["dataset_recipe"] = {
           {"type", "hub_speech"},
@@ -775,6 +775,9 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
       }
       config["dataset_recipe"] = {{"type", "mixture"},
                                   {"version", s.at("version")},
+                                  {"vocabulary_policy", s.at("vocabulary_policy")},
+                                  {"vocabulary_languages", s.at("vocabulary_languages")},
+                                  {"vocabulary_max_additions", s.at("vocabulary_max_additions")},
                                   {"sources", sources}};
     }
   } else {

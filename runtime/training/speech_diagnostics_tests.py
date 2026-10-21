@@ -17,6 +17,46 @@ class DiagnosticTests(unittest.TestCase):
             with self.assertRaisesRegex(InterruptedError, "preparation stopped"):
                 prepare_hub({}, Stopped())
 
+    def test_pinned_rows_without_speaker_or_recording_columns(self):
+        import io
+        import json
+        import tempfile
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch, Mock
+        import numpy as np
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        import soundfile as sf
+        from progress import Progress
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source"; source.mkdir()
+            output = Path(directory) / "output"; output.mkdir()
+            (source / "README.md").write_text("Synthetic source")
+            files = []
+            for number, split in enumerate(["train", "validation", "test"]):
+                stream = io.BytesIO()
+                sf.write(stream, np.full(100, (number + 1) / 10, dtype=np.float32), 16000, format="WAV", subtype="FLOAT")
+                rows = [{"audio":{"bytes":stream.getvalue(), "path":split + ".wav"}, "text":split}]
+                if split == "train": rows.append({**rows[0], "text":"validation"})
+                filename = split + ".parquet"; files.append(filename)
+                pq.write_table(pa.Table.from_pylist(rows), source / filename)
+            job = {"job_id":"source", "node_name":"storage", "output_root":str(output), "training_config":{"dataset_recipe":{
+                "repo_id":"synthetic/source", "revision":"a" * 40, "name":"synthetic", "version":"v1", "language":"ru", "license":"fixture",
+                "speaker_namespace":"synthetic", "columns":{"audio":"audio", "text":"text", "id":"", "speaker":""},
+                "partitions":[{"prefix":split, "split":split, "subset":split} for split in ["train", "validation", "test"]]}}}
+            api = Mock(); api.dataset_info.return_value = SimpleNamespace(sha="a" * 40, siblings=[SimpleNamespace(rfilename=f) for f in files])
+            fs = Mock(); fs.open.side_effect = lambda path, *args, **kwargs: (source / Path(path).name).open("rb")
+            with patch("speech_hub.HfApi", return_value=api), patch("speech_hub.HfFileSystem", return_value=fs), patch("speech_hub.hf_hub_download", side_effect=lambda repo, filename, **kwargs:str(source / filename)):
+                prepare_hub(job, Progress(job))
+            rows = [json.loads(line) for line in (output / "train.jsonl").read_text().splitlines()]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["source_id"], "train.parquet:0")
+            self.assertIsNone(rows[0]["speaker_id"])
+            quality = json.loads((output / "quality.json").read_text())
+            self.assertFalse(quality["speaker_overlap_checked"])
+            self.assertEqual(quality["training_exclusions"], {"held_out_text":1})
+
     def test_duplicate_channels_keep_exact_samples(self):
         import numpy as np
         mono = np.array([[0], [.125], [-.25], [.5]], dtype=np.float32)
