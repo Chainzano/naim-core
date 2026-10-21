@@ -512,6 +512,7 @@ Json TrainingArtifactCleanup::ReadOwned(const std::string &id,
   if (!q.StepRow())
     throw std::out_of_range("Cleanup plan not found.");
   const auto plan = Json::parse(ToColumnText(q.raw(), 0));
+  sqlite3_reset(q.raw());
   if (plan.at("actor_user_id") != actor ||
       (!key.empty() && plan.at("key_id") != key))
     throw std::out_of_range("Cleanup plan not found for this owner and key.");
@@ -573,6 +574,8 @@ Json TrainingArtifactCleanup::Inspect(const std::string &id) {
   const auto plan = Json::parse(ToColumnText(q.raw(), 0));
   auto state = ToColumnText(q.raw(), 1);
   const auto assignments = Json::parse(ToColumnText(q.raw(), 2));
+  sqlite3_reset(q.raw());
+  const bool finalized = state == "completed";
   Json receipts = Json::array();
   bool complete = state == "queued" || state == "completed", failed = false;
   for (const auto &value : assignments) {
@@ -621,6 +624,8 @@ Json TrainingArtifactCleanup::Inspect(const std::string &id) {
     }
     receipts.push_back(receipt);
     for (const auto &target : work.at("targets")) {
+      if (finalized)
+        break;
       Statement released(
           db_.get(),
           "UPDATE training_artifact_replicas SET state='released' WHERE "
@@ -631,7 +636,7 @@ Json TrainingArtifactCleanup::Inspect(const std::string &id) {
       released.StepDone();
     }
   }
-  if (complete || failed) {
+  if ((complete || failed) && !finalized) {
     state = complete ? "completed" : state == "stopped" ? "stopped" : "failed";
     if (complete) {
       Statement tombstones(

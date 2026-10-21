@@ -264,7 +264,8 @@ Json McpOperationCatalog() {
           "Run status, graph and stage summaries."),
        Op("training.results", "training", "GET",
           "/api/v1/training/runs/{id}/results",
-          "Measured results and model report."),
+          "Result summaries with detail_fields. Use detail=true and select for "
+          "specific measurements or the full Model report."),
        Op("training.stop", "training", "POST",
           "/api/v1/training/runs/{id}/stop",
           "Stop a run and retain available results.", true),

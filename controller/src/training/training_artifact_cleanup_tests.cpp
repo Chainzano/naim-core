@@ -209,6 +209,17 @@ int training_artifact_cleanup_tests() {
                                    naim::HostAssignmentStatus::Applied);
   check(cleanup.Inspect(plan.at("id")).at("complete"),
         "checked receipt did not finish cleanup");
+  // Completed status is a read: another connection can retain a write lease.
+  naim::sqlite_store_support::Exec(raw, "BEGIN IMMEDIATE");
+  try {
+    check(cleanup.ReadOwned(plan.at("id"), "cleanup-run", owner.id, key)
+              .at("complete"),
+          "completed receipt could not be read during another write lease");
+    naim::sqlite_store_support::Exec(raw, "COMMIT");
+  } catch (...) {
+    sqlite3_exec(raw, "ROLLBACK", nullptr, nullptr, nullptr);
+    throw;
+  }
   const auto versions = TrainingArtifacts(store).List();
   const auto deleted =
       std::find_if(versions.begin(), versions.end(),
