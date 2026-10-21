@@ -61,11 +61,15 @@ class TextDataset(torch.utils.data.Dataset):
     def __init__(self, rows, words, window=96):
         ids = {word: index for index, word in enumerate(words)}
         self.rows = []
+        self.languages = []
+        self.sources = []
         for row in rows:
             labelled = labelled_words(row["text_original"])
             for offset in range(0, len(labelled), window):
                 batch = labelled[offset:offset + window]
                 if batch:
+                    self.languages.append(row.get("language", "unknown"))
+                    self.sources.append(row.get("source", "source"))
                     self.rows.append({"word_ids": [ids.get(word, 0) for word, _, _ in batch],
                                       "punct_labels": [punct for _, punct, _ in batch],
                                       "case_labels": [case for _, _, case in batch]})
@@ -165,24 +169,29 @@ class Punctuator:
             raise ValueError("punctuation package is incomplete")
 
     @torch.inference_mode()
-    def __call__(self, text):
-        words = text.split()
+    def predict(self, words):
         result = []
         window, context = int(self.config["window_words"]), 12
         core = window - 2 * context
+        if core <= 0:
+            raise ValueError("punctuation window must exceed its overlap")
         for start in range(0, len(words), core):
             end = min(start + core, len(words))
             left, right = max(0, start - context), min(len(words), end + context)
             ids = torch.tensor([[self.ids.get(normalize(word), 0) for word in words[left:right]]], device=self.device)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=str(self.device).startswith("cuda")):
                 output = self.model(ids, torch.ones_like(ids, dtype=torch.bool))
             punctuation = output["punct_logits"][0].argmax(-1).cpu().tolist()
             cases = output["case_logits"][0].argmax(-1).cpu().tolist()
             for index in range(start, end):
-                word = words[index]
-                case = cases[index - left]
-                formatted = word.upper() if case == 2 else word.capitalize() if case == 1 else word.lower()
-                result.append(formatted + PUNCTUATION[punctuation[index - left]])
+                result.append((punctuation[index - left], cases[index - left]))
+        return result
+
+    def __call__(self, text):
+        result = []
+        for word, (punctuation, case) in zip(text.split(), self.predict(text.split())):
+            formatted = word.upper() if case == 2 else word.capitalize() if case == 1 else word.lower()
+            result.append(formatted + PUNCTUATION[punctuation])
         formatted = " ".join(result)
         if normalize(formatted) != normalize(text):
             raise ValueError("punctuation changed word content")
