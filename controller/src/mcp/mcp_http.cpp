@@ -5,6 +5,7 @@
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
+#include "training/training_artifact_cleanup.h"
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -38,6 +39,7 @@ bool PersonalWrite(const HttpRequest &request, AuthSupportService &auth) {
 }
 void StopKeyRuns(ControllerStore &store, const std::string &id, int owner,
                  const McpDispatch &dispatch) {
+  TrainingArtifactCleanup(store).ReconcileKeyAccess();
   for (const auto &record : store.LoadModelTrainingRuns(true)) {
     const auto run = Json::parse(record.payload_json);
     if (run.value("mcp_key_id", std::string{}) != id ||
@@ -216,6 +218,7 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
         body.erase("owner_user_id");
         native.body = body.dump();
       }
+      Json deleting_model;
       if (name == "models.delete") {
         HttpRequest list;
         list.path = "/api/v1/model-library";
@@ -230,6 +233,7 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
                          [&](const Json &item) { return item.at("id") == id; });
         if (model == models.end())
           throw std::out_of_range("Model not found.");
+        deleting_model = *model;
         native.body = Json{{"path", model->at("path")}}.dump();
       }
       const std::string request_id =
@@ -292,7 +296,35 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
                         {"message", "Read the target state before retrying. Do "
                                     "not issue a new change ID blindly."}});
       }
-      auto response = dispatch(native);
+      auto response = [&]() {
+        TrainingArtifactCleanup cleanup(store);
+        if (name == "models.deletion.status") {
+          const auto &body = args.at("body");
+          return Reply(
+              200, cleanup.ReadOwned(body.at("plan_id"), body.at("run_id"),
+                                     key.at("owner_user_id"), key.at("id")));
+        }
+        if (name == "models.delete" &&
+            deleting_model.contains("source_run_id") &&
+            !deleting_model.value("sha256", std::string{}).empty()) {
+          const auto run =
+              store.LoadModelTrainingRun(deleting_model.at("source_run_id"));
+          if (!run)
+            throw std::out_of_range("The source training run is unavailable.");
+          const auto plan = cleanup.Plan(Json::parse(run->payload_json), "",
+                                         key.at("owner_user_id"), key.at("id"),
+                                         true, "", deleting_model.at("sha256"));
+          if (plan.at("plan").at("targets").empty())
+            return Reply(409,
+                         {{"code", "model_has_protected_or_unreleased_copies"},
+                          {"preview", plan}});
+          auto result = cleanup.Enqueue(plan.at("plan").at("id"),
+                                        key.at("owner_user_id"), key.at("id"));
+          result["run_id"] = run->id;
+          return Reply(202, result);
+        }
+        return dispatch(native);
+      }();
       auto result = Json::parse(response.body, nullptr, false);
       if (result.is_discarded())
         result = {{"message", "The module did not return JSON."}};
@@ -312,6 +344,29 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
               storage[field].push_back(item);
         }
         result = std::move(storage);
+      }
+
+      if (name == "training.blocks" && result.contains("blocks")) {
+        const auto options = input.value("options", Json::object());
+        const auto type = options.value("type", std::string{});
+        auto &blocks = result["blocks"];
+        if (!type.empty()) {
+          blocks.erase(std::remove_if(
+                           blocks.begin(), blocks.end(),
+                           [&](const Json &block) {
+                             return block.value("type", std::string{}) != type;
+                           }),
+                       blocks.end());
+        }
+        if (!options.value("detail", false))
+          for (auto &block : blocks) {
+            Json summary;
+            for (const auto *field : {"type", "title", "description",
+                                      "category", "inputs", "outputs"})
+              if (block.contains(field))
+                summary[field] = block.at(field);
+            block = std::move(summary);
+          }
       }
 
       // Full graphs and executor manifests are opt-in. Progress reads remain
@@ -384,6 +439,18 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
       const auto key = keys.Read(id);
       if (key.at("owner_user_id") != owner && !admin)
         return Reply(404, {{"code", "key_not_found"}});
+      if (action == "impact" && request.method == "GET") {
+        Json active = Json::array();
+        for (const auto &record : store.LoadModelTrainingRuns(true)) {
+          const auto run = Json::parse(record.payload_json);
+          if (run.value("mcp_key_id", std::string{}) == id &&
+              !run.value("workflow_finished", false))
+            active.push_back({{"id", record.id},
+                              {"name", run.value("output_name", record.id)},
+                              {"status", run.value("status", std::string{})}});
+        }
+        return Reply(200, {{"active_runs", active}});
+      }
       if (action == "audit" && request.method == "GET")
         return Reply(200, {{"items", keys.AuditList(id)}});
       if (action.empty() && request.method == "GET")

@@ -180,7 +180,7 @@ std::string TrainingSupervisorContainerId(std::istream &mountinfo) {
 }
 
 Json ReleaseTrainingWorkspace(const Json &payload,
-                              const TrainingWorkspaceReleaseIO &io) {
+                              const TrainingFileReleaseIO &io) {
   if (!io.supervisor_container_id.empty() &&
       !Digest(io.supervisor_container_id))
     throw std::runtime_error("The worker container identity is invalid.");
@@ -326,5 +326,146 @@ Json ReleaseTrainingWorkspace(const Json &payload,
   fs::remove_all(root);
   journal.Save({{"plan", plan}, {"state", "released"}, {"receipt", receipt}});
   return receipt;
+}
+Json CleanupTrainingArtifactFiles(const Json &payload,
+                                  const TrainingFileReleaseIO &io) {
+  const auto plan = payload.at("plan");
+  const auto context = payload.at("_training_path_context");
+  const TrainingPaths paths(context);
+  const auto key = plan.at("cleanup_key").get<std::string>();
+  auto unsigned_plan = plan;
+  unsigned_plan.erase("cleanup_key");
+  if (!Digest(key) || !Digest(plan.at("cleanup_id")) ||
+      naim::ComputeSha256Hex(unsigned_plan.dump()) != key ||
+      !plan.at("targets").is_array() || plan.at("targets").size() > 4096)
+    throw std::runtime_error("Use a bounded Controller cleanup plan.");
+  const auto storage =
+      fs::weakly_canonical(context.at("storage_root").get<std::string>());
+  const auto state =
+      fs::weakly_canonical(context.at("state_root").get<std::string>());
+  Json results = Json::array();
+  std::set<std::string> checked;
+  for (const auto &target : plan.at("targets")) {
+    const auto sha = target.at("sha256").get<std::string>();
+    const auto manifest_sha = target.at("manifest_sha256").get<std::string>();
+    if (!Digest(sha) || !Digest(manifest_sha) || !checked.insert(sha).second ||
+        target.at("node_name") != plan.at("node_name") ||
+        target.at("root_relative_path") != "training/artifacts/v2/" + sha)
+      throw std::runtime_error(
+          "The cleanup target has an invalid content identity.");
+    const auto root = storage / "training/artifacts/v2" / sha;
+    const auto manifest =
+        storage / "training/artifacts/manifests" / (manifest_sha + ".json");
+    if (target.at("manifest_path") != manifest.string())
+      throw std::runtime_error(
+          "The cleanup manifest is outside managed storage.");
+    paths.ValidateOutput(root);
+    paths.ValidateOutput(manifest);
+    const auto guard = [&] {
+      if (io.verify_outputs)
+        io.verify_outputs();
+      for (auto parent = root; parent != storage;
+           parent = parent.parent_path()) {
+        if (fs::is_symlink(parent))
+          throw std::runtime_error("A cleanup path is a symbolic link.");
+      }
+      for (const auto &container : io.inspect_containers()) {
+        if (container.at("id") == io.supervisor_container_id)
+          continue;
+        for (const auto &mount : container.at("mounts")) {
+          const fs::path source(mount.value("Source", std::string{}));
+          if (source.is_absolute() &&
+              (Within(fs::weakly_canonical(source), root) ||
+               Within(root, fs::weakly_canonical(source))))
+            throw std::runtime_error(
+                "A container still uses this artifact. Files were retained.");
+        }
+      }
+    };
+    Journal journal(state, naim::ComputeSha256Hex(key + "\n" + sha));
+    auto saved = journal.Read();
+    if (!saved.is_null() && saved.at("plan") != target)
+      throw std::runtime_error(
+          "The cleanup journal belongs to another target.");
+    if (!saved.is_null() && saved.at("state") == "released") {
+      results.push_back(saved.at("receipt"));
+      continue;
+    }
+    guard();
+    Json receipt;
+    if (saved.is_null() || saved.at("state") != "deleting") {
+      if (!fs::is_directory(root) || fs::is_symlink(manifest) ||
+          !fs::is_regular_file(manifest) ||
+          fs::file_size(manifest) > 512ULL * 1024 * 1024)
+        throw std::runtime_error(
+            "Keep the checked artifact and manifest before cleanup.");
+      std::ifstream input(manifest, std::ios::binary);
+      std::ostringstream buffer;
+      buffer << input.rdbuf();
+      if (!input || naim::ComputeSha256Hex(buffer.str()) != manifest_sha)
+        throw std::runtime_error("The cleanup manifest changed.");
+      const auto document = Json::parse(buffer.str());
+      if (document.at("sha256") != sha ||
+          (document.at("kind") != "model" &&
+           document.at("kind") != "checkpoint") ||
+          !document.at("files").is_array() || document.at("files").empty() ||
+          document.at("files").size() > 1000000)
+        throw std::runtime_error(
+            "Only checked model and checkpoint versions can be cleaned.");
+      std::set<fs::path> files;
+      std::uintmax_t total = 0;
+      for (const auto &entry : document.at("files")) {
+        const fs::path relative(entry.at("path").get<std::string>());
+        const auto file = root / "payload" / relative;
+        if (relative.empty() || relative.is_absolute() ||
+            relative.lexically_normal() != relative ||
+            !Within(file, root / "payload") ||
+            fs::weakly_canonical(file) != file || fs::is_symlink(file) ||
+            !fs::is_regular_file(file) || !Digest(entry.at("sha256")) ||
+            fs::file_size(file) !=
+                entry.at("size_bytes").get<std::uintmax_t>() ||
+            !files.insert(file).second)
+          throw std::runtime_error(
+              "A cleanup file is outside its checked manifest.");
+        if (naim::ComputeFileSha256Hex(file.string(), [&](std::uintmax_t) {
+              if (io.verify_outputs)
+                io.verify_outputs();
+            }) != entry.at("sha256").get<std::string>())
+          throw std::runtime_error(
+              "An artifact file changed. Files were retained.");
+        total += fs::file_size(file);
+      }
+      for (const auto &entry : fs::recursive_directory_iterator(root)) {
+        if (entry.is_symlink() ||
+            (!entry.is_directory() &&
+             (!entry.is_regular_file() || !files.contains(entry.path()))))
+          throw std::runtime_error(
+              "The artifact contains an unlisted file. Files were retained.");
+      }
+      if (total != target.at("size_bytes").get<std::uintmax_t>())
+        throw std::runtime_error(
+            "The artifact size differs from the cleanup preview.");
+      receipt = {{"sha256", sha},
+                 {"manifest_sha256", manifest_sha},
+                 {"logical_bytes", total},
+                 {"free_bytes_before", fs::space(storage).available},
+                 {"root_relative_path", target.at("root_relative_path")}};
+      journal.Save(
+          {{"plan", target}, {"state", "deleting"}, {"receipt", receipt}});
+    } else {
+      receipt = saved.at("receipt");
+    }
+    guard();
+    fs::remove_all(root);
+    receipt["free_bytes_after"] = fs::space(storage).available;
+    receipt["state"] = "released";
+    journal.Save(
+        {{"plan", target}, {"state", "released"}, {"receipt", receipt}});
+    results.push_back(receipt);
+  }
+  return {{"cleanup_id", plan.at("cleanup_id")},
+          {"cleanup_key", key},
+          {"complete", true},
+          {"targets", results}};
 }
 } // namespace naim::hostd

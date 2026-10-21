@@ -24,6 +24,7 @@ async function fixture(page, role = "admin") {
     if (path.includes("/mcp/keys/")) {
       const [id, action] = path.split("/mcp/keys/")[1].split("/");
       const key = keys.find((item) => item.id === id);
+      if (action === "impact") return json({ active_runs: [{ id: "run-one", name: "Speech quality check", status: "running" }] });
       if (action === "audit") return json({ items: [{ id: 1, operation: "training.start", status: 202, at_unix: 1792560000 }] });
       const body = route.request().postDataJSON(); changes.push({ action: action || "update", id, body });
       if (action === "revoke") { key.revoked = true; key.enabled = false; }
@@ -59,6 +60,7 @@ test("MCP key creation, permissions and stop confirmation", async ({ page }, tes
   await form.getByRole("button", { name: "Save permissions", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: "Stop access and unfinished runs?" })).toBeVisible();
+  await expect(dialog.getByText("Speech quality check · running")).toBeVisible();
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   expect(state.changes.filter((item) => item.action === "update")).toHaveLength(0);
   await form.getByRole("button", { name: "Save permissions", exact: true }).click();

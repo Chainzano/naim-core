@@ -353,8 +353,10 @@ void HostdAssignmentService::ApplyNextAssignment(
 
     if (assignment->assignment_type == "model-training-run" ||
         assignment->assignment_type == "controller-check-inputs" ||
-        assignment->assignment_type == "model-training-workspace-release") {
-      if (assignment->assignment_type == "model-training-workspace-release")
+        assignment->assignment_type == "model-training-workspace-release" ||
+        assignment->assignment_type == "model-training-artifact-cleanup") {
+      if (assignment->assignment_type == "model-training-workspace-release" ||
+          assignment->assignment_type == "model-training-artifact-cleanup")
         slot = release_slot;
       if (slot == task_count)
         throw std::runtime_error(
@@ -565,16 +567,17 @@ void HostdAssignmentService::ApplyClaimedAssignment(
         throw std::runtime_error("The checked input copy receipt was refused.");
       return;
     }
-    if (assignment->assignment_type == "model-training-workspace-release") {
+    if (assignment->assignment_type == "model-training-workspace-release" ||
+        assignment->assignment_type == "model-training-artifact-cleanup") {
       auto payload = nlohmann::json::parse(assignment->desired_state_json);
       payload["_training_path_context"] = {
           {"storage_root", storage_root},
           {"state_root", state_root},
           {"private_key_path", host_private_key_path.value_or("")}};
-      const auto receipt = support_.ReleaseModelTrainingWorkspace(
+      const auto receipt = support_.ReleaseModelTrainingFiles(
           payload, node_name, backend.get(), assignment->id);
       if (!backend->UpdateHostAssignmentProgress(
-              assignment->id, {{"workspace_release", receipt}}) ||
+              assignment->id, {{assignment->assignment_type == "model-training-artifact-cleanup" ? "artifact_cleanup" : "workspace_release", receipt}}) ||
           !backend->TransitionClaimedHostAssignment(
               assignment->id, naim::HostAssignmentStatus::Applied,
               "Completed workspace released; records retained on storage"))

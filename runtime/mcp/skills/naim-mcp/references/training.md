@@ -56,3 +56,21 @@ Timing scope and training hardware must be stated when reporting speed.
 Inspect the cleanup plan before execution. Use artifact references from NAIM;
 never infer deletion targets from similar names or directories. Preserve the
 selected model, datasets and objects used by another run or plane.
+
+## Checked cleanup
+
+Connect `release_workspaces` after saved results and required reports. This
+removes completed working copies after checked canonical publication. Then
+connect `cleanup_artifacts`, with the selected model on its `keep` port and the
+release report on `after`. Start with `execute=false` to inspect the targets.
+Set `execute=true` only for the intended extra candidates.
+
+Outside a graph, use `training.cleanup.plan`, inspect its targets and retained
+reasons, then call `training.cleanup.execute` and poll `training.cleanup.status`.
+A reference change requires a new preview. A stopped cleanup retains its plan
+for reconciliation; do not make a second plan to bypass it.
+
+General `models.delete` needs Model Library management and general deletion.
+For a saved model it returns a checked deletion plan and source run id. Read
+`models.deletion.status` until all workers confirm removal. A protected or
+unreleased copy prevents deletion. Reports and immutable history remain.

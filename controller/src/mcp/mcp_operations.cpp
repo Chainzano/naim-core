@@ -43,19 +43,74 @@ Json Schema(const std::string &path, bool body, bool revision) {
 Json Op(const char *id, const char *module, const char *method,
         const char *path, const char *description, bool manage = false,
         bool body = false, bool revision = false) {
+  auto schema = Schema(path, body, revision);
+  if (body) {
+    auto &fields = schema["properties"]["body"]["properties"];
+    if (!fields.is_object())
+      fields = Json::object();
+    const std::string name(id);
+    const auto field = [&](const char *key, const char *type, const char *help,
+                           bool required = true) {
+      fields[key] = {{"type", type}, {"description", help}};
+      if (required) {
+        auto &list = schema["properties"]["body"]["required"];
+        if (!list.is_array())
+          list = Json::array();
+        list.push_back(key);
+      }
+    };
+    if (name == "models.update" || name == "models.delete")
+      field("model_id", "string", "Stable id from models.list.");
+    if (name == "models.update") {
+      field("metadata", "object",
+            "Editable name, description and tags. Weights are immutable.");
+      fields["metadata"]["properties"] = {
+          {"name", {{"type", "string"}}},
+          {"description", {{"type", "string"}}},
+          {"tags", {{"type", "array"}, {"items", {{"type", "string"}}}}}};
+      fields["metadata"]["additionalProperties"] = false;
+    }
+    if (name == "training.cleanup.plan")
+      field("keep_artifact_id", "string", "Checked winning model artifact id.");
+    if (name == "training.cleanup.execute" ||
+        name == "training.cleanup.status" || name == "models.deletion.status")
+      field("plan_id", "string",
+            "Cleanup plan id returned by preview or deletion.");
+    if (name == "models.deletion.status")
+      field("run_id", "string", "Source run id returned by deletion.");
+    if (name == "training.draft.create" || name == "training.draft.update") {
+      field("output_name", "string",
+            "Name shown in History and the saved model.", false);
+      field("graph", "object",
+            "Nodes and typed edges. Read training.blocks with detail=true for "
+            "required block fields.",
+            false);
+      field("storage_node", "string",
+            "Registered storage node from training.resources.", false);
+      field("gpu_budget_hours", "number",
+            "Total GPU hours for the graph, including retries and checks.",
+            false);
+    }
+  }
   return {{"id", id},
           {"module", module},
           {"manage", manage},
           {"method", method},
           {"path", path},
           {"description", description},
-          {"input_schema", Schema(path, body, revision)}};
+          {"input_schema", schema}};
 }
 bool Sensitive(std::string name) {
   std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) {
     return static_cast<char>(std::tolower(c));
   });
-  return name.find("token") != std::string::npos ||
+  const bool public_token_field =
+      name == "tokenizer" || name == "tokenizer_path" || name == "max_tokens" ||
+      name == "max_new_tokens" || name == "input_tokens" ||
+      name == "output_tokens" || name == "total_tokens" ||
+      name == "tokens_per_second" || name == "token_count" ||
+      name == "num_tokens";
+  return (!public_token_field && name.find("token") != std::string::npos) ||
          name.find("secret") != std::string::npos ||
          name.find("password") != std::string::npos ||
          name.find("private_key") != std::string::npos ||
@@ -117,6 +172,10 @@ Json McpOperationCatalog() {
        Op("models.delete", "models", "DELETE", "/api/v1/model-library",
           "Delete an unused model by model_id. Requires general deletion.",
           true, true),
+       Op("models.deletion.status", "models", "POST",
+          "/api/v1/model-library/deletion-status",
+          "Read a checked model deletion receipt by run_id and plan_id.", false,
+          true),
        Op("training.blocks", "training", "GET", "/api/v1/training/blocks",
           "Find graph block types. Filter by type before reading full "
           "schemas."),
@@ -163,6 +222,17 @@ Json McpOperationCatalog() {
        Op("training.recover", "training", "POST",
           "/api/v1/training/runs/{id}/recover",
           "Recover an interrupted graph action.", true, true),
+       Op("training.cleanup.plan", "training", "POST",
+          "/api/v1/training/runs/{id}/cleanup/plan",
+          "Preview extra model and checkpoint files after selecting "
+          "keep_artifact_id.",
+          true, true),
+       Op("training.cleanup.execute", "training", "POST",
+          "/api/v1/training/runs/{id}/cleanup/execute",
+          "Execute or reconcile a checked cleanup plan_id.", true, true),
+       Op("training.cleanup.status", "training", "POST",
+          "/api/v1/training/runs/{id}/cleanup/status",
+          "Read the checked cleanup receipt for plan_id.", false, true),
        Op("training.metrics", "training", "GET",
           "/api/v1/training/jobs/{id}/metrics", "Measured training progress."),
        Op("training.logs", "training", "GET", "/api/v1/training/jobs/{id}/logs",
@@ -219,6 +289,9 @@ bool McpOperationAllowed(const Json &key, const Json &operation) {
   const std::string role = key.value("owner_role", std::string{});
   if (manage && role != "admin" &&
       !(module == "training" && role == "training_operator"))
+    return false;
+  if (operation.at("id").get<std::string>().starts_with("training.cleanup.") &&
+      key.value("model_delete", std::string("none")) == "none")
     return false;
   if (operation.at("id") == "models.delete" &&
       key.value("model_delete", std::string("none")) != "all")

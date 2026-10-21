@@ -32,7 +32,7 @@ void Write(const fs::path &path, const std::string &bytes) {
 struct Fixture {
   fs::path directory, storage, state, root, canonical;
   Json plan, payload;
-  naim::hostd::TrainingWorkspaceReleaseIO io;
+  naim::hostd::TrainingFileReleaseIO io;
   int verifications = 0, publications = 0, removed = 0;
   Fixture() {
     directory =

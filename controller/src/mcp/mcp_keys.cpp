@@ -66,6 +66,9 @@ void Validate(Json &value, const std::string &role) {
       if ((right != "read" && right != "manage") || !allowed.is_boolean())
         throw std::invalid_argument(
             "Use read and manage switches for each module.");
+      if (allowed == true && right == "manage" &&
+          (module == "system" || module == "storage" || module == "events"))
+        throw std::invalid_argument("This module has read operations only.");
       if (allowed == true && right == "manage" && role != "admin" &&
           !(module == "training" && role == "training_operator"))
         throw std::invalid_argument(

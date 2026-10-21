@@ -807,6 +807,7 @@ add_executable(
   controller/src/training/training_controller_http.cpp
   controller/src/training/training_controller_transport.cpp
   controller/src/training/training_artifacts.cpp
+    controller/src/training/training_artifact_cleanup.cpp
   controller/src/training/training_recovery.cpp
   controller/src/training/training_native_artifacts.cpp
   controller/src/training/training_budget_service.cpp

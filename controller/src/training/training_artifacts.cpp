@@ -36,6 +36,23 @@ void Digest(const Json &value) {
     throw std::invalid_argument(
         "The artifact needs a lowercase SHA-256 identity.");
 }
+bool ReviveRemovedArtifact(sqlite3 *db, const std::string &sha,
+                           int verified_assignment_id) {
+  Statement deleted(db, "SELECT state,cutoff_assignment_id FROM "
+                        "training_artifact_tombstones WHERE sha256=?1");
+  deleted.BindText(1, sha);
+  if (!deleted.StepRow())
+    return false;
+  if (ToColumnText(deleted.raw(), 0) != "released" ||
+      verified_assignment_id <= sqlite3_column_int(deleted.raw(), 1))
+    throw std::invalid_argument("This version needs a new checked publication "
+                                "after its cleanup finishes.");
+  Statement clear(db, "DELETE FROM training_artifact_tombstones "
+                      "WHERE sha256=?1 AND state='released'");
+  clear.BindText(1, sha);
+  clear.StepDone();
+  return true;
+}
 std::string Relative(const std::string &text) {
   const std::filesystem::path path(text);
   if (text.empty() || path.is_absolute() ||
@@ -162,18 +179,24 @@ TrainingArtifacts::TrainingArtifacts(ControllerStore &store) : store_(store) {
   }
   db_.reset(raw);
   sqlite3_busy_timeout(raw, 5000);
-  Exec(raw, "CREATE TABLE IF NOT EXISTS training_artifact_versions("
-            "sha256 TEXT PRIMARY KEY,name TEXT NOT NULL,metadata_json TEXT NOT "
-            "NULL,created_at_ms INTEGER NOT NULL);"
-            "CREATE TABLE IF NOT EXISTS training_artifact_replicas("
-            "id TEXT PRIMARY KEY,sha256 TEXT NOT NULL,node_name TEXT NOT NULL,"
-            "replica_json TEXT NOT NULL,verified_at_ms INTEGER NOT NULL,state "
-            "TEXT NOT NULL);"
-            "CREATE INDEX IF NOT EXISTS training_artifact_replicas_version ON "
-            "training_artifact_replicas(sha256,node_name,state);"
-            "CREATE TABLE IF NOT EXISTS training_workspace_releases("
-            "job_id TEXT PRIMARY KEY,plan_json TEXT NOT NULL,receipt_json TEXT,"
-            "state TEXT NOT NULL,updated_at_ms INTEGER NOT NULL);");
+  Exec(raw,
+       "CREATE TABLE IF NOT EXISTS training_artifact_versions("
+       "sha256 TEXT PRIMARY KEY,name TEXT NOT NULL,metadata_json TEXT NOT "
+       "NULL,created_at_ms INTEGER NOT NULL);"
+       "CREATE TABLE IF NOT EXISTS training_artifact_replicas("
+       "id TEXT PRIMARY KEY,sha256 TEXT NOT NULL,node_name TEXT NOT NULL,"
+       "replica_json TEXT NOT NULL,verified_at_ms INTEGER NOT NULL,state "
+       "TEXT NOT NULL);"
+       "CREATE INDEX IF NOT EXISTS training_artifact_replicas_version ON "
+       "training_artifact_replicas(sha256,node_name,state);"
+       "CREATE TABLE IF NOT EXISTS training_artifact_tombstones("
+       "sha256 TEXT PRIMARY KEY,cleanup_id TEXT NOT NULL,state TEXT NOT "
+       "NULL,cutoff_assignment_id INTEGER NOT NULL DEFAULT 0);"
+       "CREATE TABLE IF NOT EXISTS training_artifact_outputs("
+       "job_id TEXT NOT NULL,sha256 TEXT NOT NULL,PRIMARY KEY(job_id,sha256));"
+       "CREATE TABLE IF NOT EXISTS training_workspace_releases("
+       "job_id TEXT PRIMARY KEY,plan_json TEXT NOT NULL,receipt_json TEXT,"
+       "state TEXT NOT NULL,updated_at_ms INTEGER NOT NULL);");
 }
 
 Json TrainingArtifacts::CanonicalReplica(const std::string &sha,
@@ -498,6 +521,8 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
           ++item;
           continue;
         }
+        const bool revived =
+            ReviveRemovedArtifact(db_.get(), item->first, latest->id);
         const auto now = Now();
         Statement version(db_.get(),
                           "INSERT OR IGNORE INTO training_artifact_versions "
@@ -512,24 +537,32 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
               "The artifact version has conflicting immutable metadata.");
         for (const auto &location : item->second.replicas) {
           bool retired = false;
-          Statement released(db_.get(), "SELECT plan_json FROM training_workspace_releases");
+          Statement released(
+              db_.get(), "SELECT plan_json FROM training_workspace_releases");
           while (released.StepRow()) {
             const auto plan = Json::parse(ToColumnText(released.raw(), 0));
-            retired |= plan.at("node_name") == location.at("node_name") &&
-                PathReferences(location.at("path"), plan.at("output_root").get<std::string>());
+            retired |=
+                plan.at("node_name") == location.at("node_name") &&
+                PathReferences(location.at("path"),
+                               plan.at("output_root").get<std::string>());
           }
-          if (retired) continue;
+          if (retired)
+            continue;
           const auto replica = location.dump();
           const auto replica_id =
               naim::ComputeSha256Hex(item->first + "\n" + replica);
-          Statement copy(db_.get(),
-                         "INSERT OR IGNORE INTO training_artifact_replicas "
-                         "VALUES(?1,?2,?3,?4,?5,'ready')");
+          Statement copy(
+              db_.get(),
+              "INSERT OR IGNORE INTO training_artifact_replicas "
+              "VALUES(?1,?2,?3,?4,?5,'ready') ON CONFLICT(id) DO UPDATE SET "
+              "state='ready',verified_at_ms=excluded.verified_at_ms "
+              "WHERE training_artifact_replicas.state='released' AND ?6=1");
           copy.BindText(1, replica_id);
           copy.BindText(2, item->first);
           copy.BindText(3, location.at("node_name"));
           copy.BindText(4, replica);
           copy.BindInt64(5, now);
+          copy.BindInt(6, revived ? 1 : 0);
           copy.StepDone();
         }
         item = pending.erase(item);
@@ -539,6 +572,18 @@ void TrainingArtifacts::RegisterJob(const std::string &job_id,
         throw std::invalid_argument(
             "Import all artifact dependencies first. Unknown or cyclic "
             "references cannot register.");
+    }
+    for (const auto &[name, output] : outputs.items()) {
+      (void)name;
+      if (output.value("artifact_contract_version", 0) != 2 ||
+          !output.contains("sha256"))
+        continue;
+      Statement producer(
+          db_.get(), "INSERT OR IGNORE INTO "
+                     "training_artifact_outputs(job_id,sha256) VALUES(?1,?2)");
+      producer.BindText(1, job_id);
+      producer.BindText(2, output.at("sha256"));
+      producer.StepDone();
     }
     for (const auto &sha : roots)
       Resolve(sha, job->node_name, false);
@@ -873,6 +918,7 @@ void TrainingArtifacts::RegisterControllerInputs(int assignment_id) {
           copy.at("manifest_sha256") != descriptor.at("manifest_sha256"))
         throw std::invalid_argument(
             "The worker input copy differs from its selected content.");
+      const bool revived = ReviveRemovedArtifact(db_.get(), sha, assignment_id);
       const auto metadata = Metadata(descriptor);
       References(metadata.at("dependencies"));
       Statement version(db_.get(),
@@ -891,14 +937,18 @@ void TrainingArtifacts::RegisterControllerInputs(int assignment_id) {
       location["source_controller"] = payload.at("source_controller");
       location["copy_role"] = "prepared";
       const auto bytes = location.dump();
-      Statement replica(db_.get(),
-                        "INSERT OR IGNORE INTO training_artifact_replicas "
-                        "VALUES(?1,?2,?3,?4,?5,'ready')");
+      Statement replica(
+          db_.get(),
+          "INSERT OR IGNORE INTO training_artifact_replicas "
+          "VALUES(?1,?2,?3,?4,?5,'ready') ON CONFLICT(id) DO UPDATE "
+          "SET state='ready',verified_at_ms=excluded.verified_at_ms "
+          "WHERE training_artifact_replicas.state='released' AND ?6=1");
       replica.BindText(1, naim::ComputeSha256Hex(sha + "\n" + bytes));
       replica.BindText(2, sha);
       replica.BindText(3, assignment->node_name);
       replica.BindText(4, bytes);
       replica.BindInt64(5, Now());
+      replica.BindInt(6, revived ? 1 : 0);
       replica.StepDone();
     }
     Exec(db_.get(), "COMMIT");
@@ -922,6 +972,13 @@ Json TrainingArtifacts::ResolveTree(const std::string &sha,
   if (ancestors.size() >= 32 || ++count > 4096 || !ancestors.insert(sha).second)
     throw std::invalid_argument(
         "The artifact dependency graph is cyclic or too large.");
+  Statement tombstone(
+      db_.get(), "SELECT 1 FROM training_artifact_tombstones WHERE sha256=?1");
+  tombstone.BindText(1, sha);
+  if (tombstone.StepRow())
+    throw std::invalid_argument(
+        "This artifact version is being removed or was removed. Publish a new "
+        "checked copy before reuse.");
   auto value = Version(sha);
   Statement q(
       db_.get(),
@@ -979,6 +1036,20 @@ Json TrainingArtifacts::List() {
       value["node_name"] = value["replicas"][0].at("node_name");
       value["storage_node"] =
           value["replicas"][0].at("storage_publication").at("node_name");
+    }
+    Statement tombstone(
+        db_.get(),
+        "SELECT state FROM training_artifact_tombstones WHERE sha256=?1");
+    tombstone.BindText(1, sha);
+    value["lifecycle"] = "available";
+    value["available"] = std::any_of(
+        value["replicas"].begin(), value["replicas"].end(),
+        [](const Json &copy) { return copy.at("state") == "ready"; });
+    if (tombstone.StepRow()) {
+      value["lifecycle"] = ToColumnText(tombstone.raw(), 0) == "released"
+                               ? "deleted"
+                               : "deleting";
+      value["available"] = false;
     }
     items.push_back(std::move(value));
   }

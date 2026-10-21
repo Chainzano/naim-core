@@ -557,6 +557,18 @@ Json TrainingControlBlocks() {
                        {"label", "Model name"},
                        {"default", ""},
                        {"help", "The name shown in Model Library."}}})}}});
+  blocks.push_back({
+    {"type", "cleanup_artifacts"}, {"version", 1}, {"label", "Clean extra model versions"},
+    {"description", "Retain the selected model and its dependencies. Preview or remove unused canonical model and checkpoint files from this run. Release local workspace copies separately."},
+    {"inputs", Json::array({
+      {{"key", "keep"}, {"type", "model"}, {"required", true}, {"description", "The checked model selected for retention."}},
+      {{"key", "after"}, {"type", "artifact"}, {"required", false}, {"multiple", true}, {"description", "Wait for candidate evaluation, model saving and workspace release."}}})},
+    {"output", "report"},
+    {"fields", Json::array({
+      {{"key", "enabled"}, {"type", "boolean"}, {"label", "Enable cleanup"}, {"default", true}, {"help", "Disabled cleanup does not remove files."}},
+      {{"key", "execute"}, {"type", "boolean"}, {"label", "Remove previewed files"}, {"default", false}, {"help", "Off produces a preview. On verifies each checked file, stops if another consumer uses it, then removes unused canonical files. Keep models, datasets, shared dependencies, reports and manifests."}}
+    })}
+  });
   blocks.push_back(
       {{"type", "release_workspaces"},
        {"version", 1},

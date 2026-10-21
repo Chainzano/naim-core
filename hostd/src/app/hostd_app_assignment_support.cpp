@@ -739,7 +739,7 @@ nlohmann::json HostdAppAssignmentSupport::PrepareControllerCheckInputs(
           {"spec_sha256", payload.at("spec_sha256")}, {"copies", copies}};
 }
 
-nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingWorkspace(
+nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingFiles(
     const nlohmann::json &payload, const std::string &node_name,
     HostdBackend *backend, int assignment_id) const {
   using Json = nlohmann::json;
@@ -767,16 +767,8 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingWorkspace(
       throw std::runtime_error("The release was stopped or its time limit "
                                "expired. Files were retained.");
   };
-  const auto output =
-      std::filesystem::path(plan.at("output_root").get<std::string>());
-  const auto records =
-      std::filesystem::path(payload.at("_training_path_context")
-                                .at("storage_root")
-                                .get<std::string>()) /
-      plan.at("records_relative_root").get<std::string>();
-  const auto target = plan.at("storage_node_name").get<std::string>();
   const auto docker = command_support_.ResolvedDockerCommand();
-  TrainingWorkspaceReleaseIO io;
+  TrainingFileReleaseIO io;
   std::ifstream mountinfo("/proc/self/mountinfo");
   io.supervisor_container_id = TrainingSupervisorContainerId(mountinfo);
   io.inspect_containers = [&] {
@@ -821,6 +813,18 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingWorkspace(
           "Docker inspection did not cover every container.");
     return result;
   };
+  if (plan.contains("cleanup_id")) {
+    io.verify_outputs = check;
+    return CleanupTrainingArtifactFiles(payload, io);
+  }
+  const auto output =
+      std::filesystem::path(plan.at("output_root").get<std::string>());
+  const auto records =
+      std::filesystem::path(payload.at("_training_path_context")
+                                .at("storage_root")
+                                .get<std::string>()) /
+      plan.at("records_relative_root").get<std::string>();
+  const auto target = plan.at("storage_node_name").get<std::string>();
   io.remove_container = [&](const std::string &id) {
     check();
     if (!command_support_.RunCommandOk(

@@ -12,6 +12,7 @@
 #include "training/training_native_artifacts.h"
 #include "training/training_recovery.h"
 #include "training/training_service.h"
+#include "training/training_artifact_cleanup.h"
 #include "mcp/mcp_keys.h"
 #include "training/training_workflow_catalog.h"
 #include <algorithm>
@@ -1599,6 +1600,7 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       !suffix.starts_with("executors/") && suffix != "blocks" &&
       suffix != "runtime" && suffix != "resources" && suffix != "drafts" &&
       !suffix.starts_with("drafts/") && suffix != "runs/compare" &&
+      !(suffix.starts_with("runs/") && suffix.find("/cleanup/") != std::string::npos) &&
       !(suffix.starts_with("runs/") &&
         (suffix.ends_with("/snapshot") || suffix.ends_with("/results") ||
          suffix.ends_with("/notifications") || suffix.ends_with("/recover"))))
@@ -1607,6 +1609,31 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
     ControllerStore store(db_path);
     WorkflowDb db(db_path);
     auto body = [&] { return request_support_.ParseJsonRequestBody(request); };
+    if (suffix.starts_with("runs/") && suffix.find("/cleanup/") != std::string::npos) {
+      const auto split = suffix.find("/cleanup/");
+      const auto run_id = suffix.substr(5, split - 5);
+      const auto action = suffix.substr(split + 9);
+      const auto record = store.LoadModelTrainingRun(run_id);
+      const auto principal = AuthSupportService().AuthenticateControllerUserSession(store, request);
+      if (!record || !principal) return BuildJson(404, {{"message", "Training run not found."}});
+      const auto run = Json::parse(record->payload_json);
+      if (principal->first.role != "admin" && run.value("operator", Json::object()).value("user_id", 0) != principal->first.id)
+        return BuildJson(404, {{"message", "Training run not found."}});
+      const auto key = request.mcp_identity ? request.mcp_identity->key_id : std::string{};
+      TrainingArtifactCleanup cleanup(store);
+      if (action == "plan" && request.method == "POST")
+        return BuildJson(200, cleanup.Plan(run, body().at("keep_artifact_id"), principal->first.id, key));
+      if (action == "execute" && request.method == "POST") {
+        const auto id = body().at("plan_id").get<std::string>();
+        cleanup.ReadOwned(id, run_id, principal->first.id, key);
+        return BuildJson(202, cleanup.Enqueue(id, principal->first.id, key));
+      }
+      if (action == "status" && request.method == "POST") {
+        const auto value = cleanup.ReadOwned(body().at("plan_id"), run_id, principal->first.id, key);
+        return BuildJson(200, value);
+      }
+      return BuildJson(405, {{"message", "Use cleanup plan, execute or status."}});
+    }
     if (suffix == "runtime") {
       if (request.method == "PUT") {
         const auto profile = body();
@@ -2400,6 +2427,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                                     const std::string &artifacts_root) const {
   std::unique_lock<std::recursive_mutex> admission(Mutex());
   ControllerStore store(db_path);
+  TrainingArtifactCleanup(store).ReconcileKeyAccess();
   WorkflowDb db(db_path);
   if (!db.Acquire())
     return;
@@ -2432,6 +2460,18 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
     auto projected = BuildRunPayload(store, record);
     auto &budget = raw["budget"];
     for (auto &stage : raw["stages"]) {
+      if (stage.contains("cleanup_plan_id") && stage.value("manual_status", std::string{}) == "running") {
+        auto progress = TrainingArtifactCleanup(store).Inspect(stage.at("cleanup_plan_id"));
+        stage["cleanup_progress"] = progress;
+        if (progress.at("complete") == true) {
+          stage["manual_status"] = "completed";
+          stage["result"] = progress;
+          stage["result"]["kind"] = "report";
+        } else if (progress.at("state") == "failed") {
+          stage["manual_status"] = "failed";
+          stage["error_message"] = "Artifact cleanup failed. Inspect its worker receipt before retrying.";
+        }
+      }
       if (stage.contains("controller_check_spec") && raw.value("control", std::string{}) != "running" &&
           stage.value("manual_status", std::string{}) == "pending") {
         try {
@@ -2814,6 +2854,33 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             throw std::invalid_argument(
                 "The selected candidate changed after its measured trial.");
           result["trial_selection"] = selection;
+        } else if (type == "cleanup_artifacts") {
+          if (!settings.value("enabled", true)) {
+            stage["manual_status"] = "skipped";
+            stage["result"] = {{"kind", "report"}, {"complete", true}, {"skipped", true}};
+            continue;
+          }
+          TrainingArtifactCleanup cleanup(store);
+          const auto keep = input.at("keep").at("sha256").get<std::string>();
+          if (settings.value("execute", false) && stage.contains("cleanup_plan_id")) {
+            stage["cleanup_progress"] = cleanup.Enqueue(stage.at("cleanup_plan_id"), raw.value("operator", Json::object()).value("user_id", 0), raw.value("mcp_key_id", std::string{}));
+            stage["manual_status"] = "running";
+            continue;
+          }
+          const auto preview = cleanup.Plan(raw, keep, raw.value("operator", Json::object()).value("user_id", 0), raw.value("mcp_key_id", std::string{}));
+          if (!settings.value("execute", false)) {
+            result = preview; result["kind"] = "report";
+          } else {
+            stage["cleanup_plan_id"] = preview.at("plan").at("id");
+            auto current = store.LoadModelTrainingRun(raw.at("id"));
+            if (!current || current->payload_json != expected_payload) break;
+            db.Renew();
+            if (!db.SaveRun(*current, raw)) break;
+            expected_payload = raw.dump();
+            stage["cleanup_progress"] = cleanup.Enqueue(stage.at("cleanup_plan_id"), raw.value("operator", Json::object()).value("user_id", 0), raw.value("mcp_key_id", std::string{}));
+            stage["manual_status"] = "running";
+            continue;
+          }
         } else if (type == "release_workspaces") {
           if (!settings.value("enabled", true)) {
             stage["manual_status"] = "skipped";

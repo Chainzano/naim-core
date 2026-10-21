@@ -6,7 +6,7 @@
 
 namespace naim::hostd {
 
-struct TrainingWorkspaceReleaseIO {
+struct TrainingFileReleaseIO {
   std::string supervisor_container_id;
   std::function<nlohmann::json()> inspect_containers;
   std::function<void(const std::string &)> remove_container;
@@ -19,7 +19,10 @@ std::string TrainingSupervisorContainerId(std::istream &mountinfo);
 
 // The assignment service supplies the private path context. The controller
 // supplies a recorded retirement plan, never a browser-selected host path.
+nlohmann::json CleanupTrainingArtifactFiles(const nlohmann::json &payload,
+                                            const TrainingFileReleaseIO &io);
+
 nlohmann::json ReleaseTrainingWorkspace(const nlohmann::json &payload,
-                                        const TrainingWorkspaceReleaseIO &io);
+                                        const TrainingFileReleaseIO &io);
 
 } // namespace naim::hostd

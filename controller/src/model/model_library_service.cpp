@@ -478,6 +478,10 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
         {"skills_factory_worker", worker_path.has_value() && *worker_path == entry.path},
     });
   }
+  std::set<std::string> deleted_artifacts;
+  for (const auto &artifact : naim::controller::TrainingArtifacts(store).List())
+    if (artifact.value("lifecycle", std::string{}) == "deleted")
+      deleted_artifacts.insert(artifact.at("sha256"));
   // Training owns these artifacts and their retention. Library exposes the
   // selected model location and the verified storage archive without scanning
   // logs, checkpoints or dataset files as models.
@@ -486,6 +490,7 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
     if (!run.contains("graph") || run.value("hidden", false)) continue;
     for (const auto& stage : run.at("stages")) {
       auto result = stage.value("result", json::object());
+      if (deleted_artifacts.contains(result.value("sha256", std::string{}))) continue;
       if (!result.contains("library_run_id") || !result.contains("model_path")) continue;
       bool copy_available = true;
       if (result.value("artifact_contract_version", 0) == 2 &&

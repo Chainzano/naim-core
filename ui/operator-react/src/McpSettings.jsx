@@ -58,10 +58,19 @@ export default function McpSettings({ fetchJson }) {
   async function mutation(path, method, body) {
     return fetchJson(path, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   }
+  async function askConfirmation(action, key) {
+    if (action === "rotate") { setConfirm({ action, key }); return; }
+    setBusy(true); setError("");
+    try {
+      const impact = await fetchJson(`${root}/keys/${key.id}/impact`);
+      setConfirm({ action, key, activeRuns: impact.active_runs });
+    } catch { setError("Could not check affected runs. Try again before stopping access."); }
+    finally { setBusy(false); }
+  }
   async function save(event) {
     event?.preventDefault();
     if (selected && (selected.enabled && !form.enabled || selected.permissions.training?.manage && !form.permissions.training?.manage)) {
-      setConfirm({ action: "save", key: selected }); return;
+      await askConfirmation("save", selected); return;
     }
     await persist();
   }
@@ -145,16 +154,16 @@ export default function McpSettings({ fetchJson }) {
             <div className="mcp-permission-labels" aria-hidden="true"><span>Module</span><span>Read</span><span>Manage</span></div>
             {Object.entries(catalog.modules).map(([module, label]) => <div className="mcp-permission-row" key={module}><strong>{label}</strong>
               {["read", "manage"].map((right) => <label className="mcp-choice" key={right}><input type="checkbox" aria-label={`${label}: ${right}`} checked={Boolean(form.permissions[module]?.[right])}
-                disabled={right === "manage" && !(admin || module === "training" && trainingOperator)}
+                disabled={right === "manage" && (["system", "storage", "events"].includes(module) || !(admin || module === "training" && trainingOperator))}
                 onChange={(event) => permission(module, right, event.target.checked)} /><span className="mcp-mobile-label">{right === "read" ? "Read" : "Manage"}</span></label>)}</div>)}
           </fieldset>
           <div className="mcp-delete-field"><label htmlFor="mcp-model-delete">Model deletion</label><select id="mcp-model-delete" className="text-input" value={form.model_delete} onChange={(event) => change("model_delete", event.target.value)}>
-            <option value="none">No deletion</option><option value="training" disabled={!trainingOperator}>Only extra artifacts from this key's training runs</option><option value="all" disabled={!admin}>General deletion of unused models</option>
+            <option value="none">No deletion</option><option value="training" disabled={!trainingOperator}>This key’s extra training artifacts</option><option value="all" disabled={!admin}>Unused models</option>
           </select></div><p className="subpanel-meta">Training cleanup protects the selected model, its dependencies, datasets and objects used by other work.</p>
           <div className="toolbar mcp-editor-actions"><button className="primary-button" type="submit" disabled={busy}>{busy ? "Saving…" : selected ? "Save permissions" : "Create key"}</button>
-            {selected && <button className="ghost-button" type="button" onClick={() => setConfirm({ action: "rotate", key: selected })}>Rotate key</button>}</div>
+            {selected && <button className="ghost-button" type="button" onClick={() => askConfirmation("rotate", selected)}>Rotate key</button>}</div>
         </fieldset>
-        {selected && <div className="mcp-danger-actions"><button className="ghost-button" type="button" disabled={busy || selected.revoked} onClick={() => setConfirm({ action: "revoke", key: selected })}>Revoke key</button>
+        {selected && <div className="mcp-danger-actions"><button className="ghost-button" type="button" disabled={busy || selected.revoked} onClick={() => askConfirmation("revoke", selected)}>Revoke key</button>
           <button className="ghost-button" type="button" onClick={() => fetchJson(`${root}/keys/${selected.id}/audit`).then((result) => setAudit(result.items)).catch(() => setError("Could not load activity."))}>Show activity</button></div>}
         {audit.length > 0 && <div><h4>Recent activity</h4><ul className="mcp-audit">{audit.map((item) => <li key={item.id}><time>{timestamp(item.at_unix)}</time><strong>{item.operation}</strong><span>HTTP {item.status}</span></li>)}</ul></div>}
       </form>}
@@ -162,6 +171,9 @@ export default function McpSettings({ fetchJson }) {
     <dialog ref={dialog} className="mcp-confirm" onCancel={() => setConfirm(null)} onClose={() => setConfirm(null)} aria-labelledby="mcp-confirm-title">
       <h3 id="mcp-confirm-title">{confirm?.action === "rotate" ? "Rotate this key?" : "Stop access and unfinished runs?"}</h3>
       <p>{confirm?.action === "rotate" ? "The previous secret will stop working. The key's identity, permissions and used GPU time stay the same." : `Unfinished runs created by ${confirm?.key.name || "this key"} will stop. Available results are retained.`}</p>
+      {confirm?.action !== "rotate" && <div><h4>Affected runs</h4>{confirm?.activeRuns?.length
+        ? <ul>{confirm.activeRuns.map((run) => <li key={run.id}>{run.name || run.id} · {run.status}</li>)}</ul>
+        : <p>No unfinished runs.</p>}</div>}
       <div className="toolbar"><button type="button" className="ghost-button" onClick={() => dialog.current?.close()}>Cancel</button><button type="button" className="primary-button" onClick={confirmed}>Confirm</button></div>
     </dialog>
   </section>;
