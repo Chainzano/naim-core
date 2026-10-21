@@ -260,6 +260,7 @@ void HttpHostdBackend::UpsertHostObservation(
   payload["runtime_capabilities"]["training_budget"] = 1;
   payload["runtime_capabilities"]["training_artifact_files"] = 1;
   payload["runtime_capabilities"]["training_workspace_release"] = 1;
+  payload["runtime_capabilities"]["training_artifact_cleanup"] = 1;
 #endif
   SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/observations", payload, "observations/upsert");

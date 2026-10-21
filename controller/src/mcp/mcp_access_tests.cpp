@@ -1,0 +1,298 @@
+#include "mcp/mcp_http.h"
+#include "mcp/mcp_keys.h"
+#include "mcp/mcp_operations.h"
+#include "naim/security/crypto_utils.h"
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <stdexcept>
+
+int mcp_access_tests() {
+  using namespace naim::controller;
+  using Json = nlohmann::json;
+  const auto path =
+      std::filesystem::temp_directory_path() /
+      ("naim-mcp-access-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::create_directories(path);
+  struct Cleanup {
+    std::filesystem::path path;
+    ~Cleanup() { std::filesystem::remove_all(path); }
+  } cleanup{path};
+  const auto database = (path / "controller.sqlite").string();
+  naim::ControllerStore store(database);
+  store.Initialize();
+  const auto owner =
+      store.CreateBootstrapAdmin("fixture-owner", "unused-test-password-hash");
+  AuthSupportService auth;
+  McpKeys keys(database);
+  auto issued =
+      keys.Issue(owner.id, {{"name", "Read check"},
+                            {"model", "Fixture external model"},
+                            {"permissions", {{"models", {{"read", true}}}}}});
+  const std::string secret = issued.at("secret");
+  const auto check = [](bool condition, const char *message) {
+    if (!condition)
+      throw std::runtime_error(message);
+  };
+  int dispatches = 0;
+  auto callback = [&](const HttpRequest &request) {
+    ++dispatches;
+    check(request.mcp_identity &&
+              request.mcp_identity->owner_user_id == owner.id,
+          "MCP did not pass its verified principal");
+    check(request.headers.find("authorization") == request.headers.end() &&
+              request.headers.find("cookie") == request.headers.end(),
+          "caller credentials reached the domain handler");
+    if (request.path == "/api/v1/training/drafts" && request.method == "POST")
+      return HttpResponse{
+          201,
+          "application/json",
+          Json{{"draft",
+                {{"id", "oversized-draft"},
+                 {"graph", {{"large", std::string(80000, 'x')}}}}}}
+              .dump(),
+          {}};
+    if (request.path ==
+        "/api/v1/training/runs/fixture-run/blocks/missing/recover")
+      return HttpResponse{
+          404, "application/json", R"({"message":"Block not found."})", {}};
+    if (request.path == "/api/v1/training/runs/fixture-run/results")
+      return HttpResponse{
+          200,
+          "application/json",
+          Json{{"results", Json::array({{{"block_id", "save"},
+                                         {"result",
+                                          {{"sha256", std::string(64, 'a')},
+                                           {"large", std::string(80000, 'x')},
+                                           {"measured_score", 0.9}}}}})}}
+              .dump(),
+          {}};
+    if (request.path == "/api/v1/training/runs/fixture-run")
+      return HttpResponse{
+          200,
+          "application/json",
+          Json{{"run",
+                {{"id", "fixture-run"},
+                 {"graph", {{"large", std::string(80000, 'x')}}},
+                 {"catalogue", {{"large", std::string(80000, 'x')}}},
+                 {"stages",
+                  Json::array(
+                      {{{"key", "fit"},
+                        {"status", "running"},
+                        {"settings",
+                         {{"public_parameter", 7},
+                          {"large", std::string(80000, 'x')}}},
+                        {"result", {{"sha256", std::string(64, 'a')}}}}})}}}}
+              .dump(),
+          {}};
+    return HttpResponse{
+        200,
+        "application/json",
+        Json{{"items",
+              Json::array(
+                  {{{"id", "model-one"},
+                    {"name", "Model one"},
+                    {"size_bytes", 99},
+                    {"quantization", "FP16"},
+                    {"acceptance", {{"evidence", std::string(80000, 'x')}}}},
+                   {{"id", "model-two"}, {"name", "Model two"}}})},
+             {"access_token", "fixture-secret"}}
+            .dump(),
+        {}};
+  };
+  const auto call = [&](Json body, const std::string &token = "") {
+    HttpRequest request;
+    request.method = "POST";
+    request.path = "/api/v1/mcp/invoke";
+    request.headers["authorization"] =
+        "Bearer " + (token.empty() ? secret : token);
+    request.body = body.dump();
+    return *HandleMcpRequest(database, auth, request, callback);
+  };
+  auto response = call({{"tool", "naim_read"},
+                        {"operation", "models.list"},
+                        {"options", {{"limit", 1}}}});
+  check(response.status_code == 200 && dispatches == 1,
+        "permitted read failed");
+  const auto value = Json::parse(response.body);
+  check(value.at("data").at("items").size() == 1 &&
+            value.at("pages").at(0).at("next_offset") == 1,
+        "bounded read lost its continuation");
+  check(value.at("data").at("items")[0].at("size_bytes") == 99 &&
+            value.at("data").at("items")[0].at("quantization") == "FP16" &&
+            response.body.size() < 8000,
+        "model summary lost size or precision or retained the full report");
+  check(response.body.find("fixture-secret") == std::string::npos,
+        "read response leaked a secret");
+  response = call({{"tool", "naim_read"}, {"operation", "knowledge.status"}});
+  check(response.status_code == 403 && dispatches == 1,
+        "one module opened another module");
+  response = call({{"tool", "naim_apply"},
+                   {"operation", "models.delete"},
+                   {"request_id", "delete-1"},
+                   {"arguments", {{"body", {{"model_id", "model-one"}}}}}});
+  check(response.status_code == 403 && dispatches == 1,
+        "read key deleted a model");
+  response =
+      call({{"tool", "naim_describe"}, {"operation", "knowledge.search"}});
+  check(response.status_code == 404 && dispatches == 1,
+        "schema lookup leaked an inaccessible operation");
+  response = call({{"tool", "naim_discover"}});
+  check(response.status_code == 200 &&
+            response.body.find("knowledge.search") == std::string::npos,
+        "discovery ignored permissions");
+  response = call({{"tool", "naim_read"}, {"operation", "models.list"}},
+                  "invalid-key");
+  check(response.status_code == 401 && dispatches == 1,
+        "invalid key reached a domain handler");
+  // A genuine local browser session is needed to manage keys; an API key cannot
+  // issue keys.
+  HttpRequest management;
+  management.method = "POST";
+  management.path = "/api/v1/mcp/keys";
+  management.headers["authorization"] = "Bearer " + secret;
+  management.headers["content-type"] = "application/json";
+  management.body = "{}";
+  check(HandleMcpRequest(database, auth, management, callback)->status_code ==
+            401,
+        "MCP key issued another key");
+  management.headers.erase("authorization");
+  management.headers["cookie"] =
+      "naim.sid=" + auth.CreateControllerSession(store, owner.id, "web");
+  management.headers["origin"] = "https://untrusted.invalid";
+  check(HandleMcpRequest(database, auth, management, callback)->status_code ==
+            403,
+        "key management ignored Origin");
+  const auto redacted = McpCompactResult(
+      {{"max_tokens", 10},
+       {"capabilities_json",
+        R"({"access_token":"private-fixture","gpu_count":2})"}},
+      Json::object());
+  check(redacted.at("data").at("max_tokens") == 10 &&
+            redacted.at("data").at("capabilities_json").at("gpu_count") == 2 &&
+            redacted.dump().find("private-fixture") == std::string::npos,
+        "serialized JSON leaked credentials or removed public token settings");
+  const auto catalog = McpOperationCatalog();
+  const auto draft =
+      *std::find_if(catalog.begin(), catalog.end(), [](const Json &item) {
+        return item.at("id") == "training.draft.read";
+      });
+  const auto recover =
+      *std::find_if(catalog.begin(), catalog.end(), [](const Json &item) {
+        return item.at("id") == "training.recover";
+      });
+  const auto recovery_request =
+      McpOperationRequest(recover, {{"id", "run-one"},
+                                    {"action_id", "cleanup"},
+                                    {"body", {{"action", "new_attempt"}}}});
+  check(recovery_request.path ==
+            "/api/v1/training/runs/run-one/blocks/cleanup/recover",
+        "recovery did not address the recorded graph block");
+  bool rejected = false;
+  try {
+    McpOperationRequest(draft, {{"id", "../../auth/ssh-keys"}});
+  } catch (const std::exception &) {
+    rejected = true;
+  }
+  check(rejected, "operation parameters escaped the registered route");
+  auto training_key =
+      keys.Issue(owner.id, {{"name", "Progress read"},
+                            {"model", "Fixture"},
+                            {"permissions", {{"training", {{"read", true}}}}}});
+  store.UpsertModelTrainingRun(
+      {"fixture-run", Json{{"graph", Json::object()},
+                           {"operator", {{"user_id", owner.id}}},
+                           {"stages", Json::array()}}
+                          .dump()});
+  response = call({{"tool", "naim_read"},
+                   {"operation", "training.run.read"},
+                   {"arguments", {{"id", "fixture-run"}}}},
+                  training_key.at("secret"));
+  check(response.status_code == 200 && response.body.size() < 8000 &&
+            Json::parse(response.body)
+                    .at("data")
+                    .at("run")
+                    .at("stages")[0]
+                    .at("status") == "running",
+        "progress default included full settings or lost stage status");
+  response =
+      call({{"tool", "naim_read"},
+            {"operation", "training.run.read"},
+            {"arguments", {{"id", "fixture-run"}}},
+            {"options",
+             {{"detail", true},
+              {"select",
+               Json::array({"/run/stages/0/settings/public_parameter"})}}}},
+           training_key.at("secret"));
+  check(response.status_code == 200 &&
+            Json::parse(response.body)
+                    .at("data")
+                    .at("/run/stages/0/settings/public_parameter") == 7,
+        "a selected stage detail was not available");
+  response = call({{"tool", "naim_read"},
+                   {"operation", "training.results"},
+                   {"arguments", {{"id", "fixture-run"}}}},
+                  training_key.at("secret"));
+  check(response.status_code == 200 && response.body.size() < 8000 &&
+            Json::parse(response.body)
+                    .at("data")
+                    .at("results")[0]
+                    .at("result")
+                    .at("detail_fields")
+                    .size() == 3,
+        "results did not summarize large reports with discoverable fields");
+  response =
+      call({{"tool", "naim_read"},
+            {"operation", "training.results"},
+            {"arguments", {{"id", "fixture-run"}}},
+            {"options",
+             {{"detail", true},
+              {"select", Json::array({"/results/0/result/measured_score"})}}}},
+           training_key.at("secret"));
+  check(response.status_code == 200 &&
+            Json::parse(response.body)
+                    .at("data")
+                    .at("/results/0/result/measured_score") == 0.9,
+        "selected measured result was not available");
+  const auto selected_page = McpCompactResult(
+      {{"run", {{"stages", Json::array({1, 2})}}}},
+      {{"select", Json::array({"/run/stages"})}, {"limit", 1}});
+  const auto page_pointer = Json::json_pointer(
+      selected_page.at("pages")[0].at("path").get<std::string>());
+  check(selected_page.at("data").at(page_pointer) == Json::array({1}),
+        "pagination pointer did not address the selected response data");
+  const auto write_key = keys.Issue(
+      owner.id,
+      {{"name", "Receipt check"},
+       {"model", "Fixture"},
+       {"permissions", {{"training", {{"read", true}, {"manage", true}}}}}});
+  const Json create{{"tool", "naim_apply"},
+                    {"operation", "training.draft.create"},
+                    {"request_id", "large-draft-1"},
+                    {"arguments", {{"body", Json::object()}}}};
+  response = call({{"tool", "naim_apply"},
+                   {"operation", "training.recover"},
+                   {"request_id", "missing-recovery"},
+                   {"arguments",
+                    {{"id", "fixture-run"},
+                     {"action_id", "missing"},
+                     {"body", {{"action", "new_attempt"}}}}},
+                   {"options", {{"select", Json::array({"/run/status"})}}}},
+                  write_key.at("secret"));
+  check(Json::parse(response.body).at("status_code") == 404 &&
+            Json::parse(response.body).at("data").at("message") ==
+                "Block not found.",
+        "selected success fields hid the failure reason");
+  const auto first_receipt = call(create, write_key.at("secret"));
+  const auto before_repeat = dispatches;
+  const auto repeated_receipt = call(create, write_key.at("secret"));
+  check(first_receipt.status_code == 200 && first_receipt.body.size() < 8000 &&
+            Json::parse(first_receipt.body).at("data").at("draft_id") ==
+                "oversized-draft" &&
+            repeated_receipt.body == first_receipt.body &&
+            dispatches == before_repeat,
+        "oversized mutation lost its bounded receipt or executed twice");
+  return 0;
+}

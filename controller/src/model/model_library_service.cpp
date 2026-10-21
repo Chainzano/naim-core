@@ -1,4 +1,5 @@
 #include "model/model_library_service.h"
+#include "model/model_library_metadata.h"
 #include "training/training_artifacts.h"
 
 #include <algorithm>
@@ -477,6 +478,10 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
         {"skills_factory_worker", worker_path.has_value() && *worker_path == entry.path},
     });
   }
+  std::set<std::string> deleted_artifacts;
+  for (const auto &artifact : naim::controller::TrainingArtifacts(store).List())
+    if (artifact.value("lifecycle", std::string{}) == "deleted")
+      deleted_artifacts.insert(artifact.at("sha256"));
   // Training owns these artifacts and their retention. Library exposes the
   // selected model location and the verified storage archive without scanning
   // logs, checkpoints or dataset files as models.
@@ -485,6 +490,7 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
     if (!run.contains("graph") || run.value("hidden", false)) continue;
     for (const auto& stage : run.at("stages")) {
       auto result = stage.value("result", json::object());
+      if (deleted_artifacts.contains(result.value("sha256", std::string{}))) continue;
       if (!result.contains("library_run_id") || !result.contains("model_path")) continue;
       bool copy_available = true;
       if (result.value("artifact_contract_version", 0) == 2 &&
@@ -507,6 +513,7 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
           });
       if (existing != items.end()) {
         (*existing)["source_run_id"] = run.at("id");
+        (*existing)["sha256"] = result.value("sha256", std::string{});
         (*existing)["acceptance"] = result.value("acceptance", json::object());
         (*existing)["model_status"] = (*existing)["acceptance"].value(
             "status", std::string("experimental"));
@@ -518,6 +525,7 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
       }
       items.push_back(json{
           {"path", model_path},
+          {"sha256", result.value("sha256", std::string{})},
           {"name", result.value("library_name",
                                 run.value("output_name", std::string{}))},
           {"kind", result.value("artifact_type", std::string{}) == "asr"
@@ -581,6 +589,7 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
          summary.has_storage_capacity ? json(summary.storage_free_bytes) : json(nullptr)},
     });
   }
+  naim::controller::ModelLibraryMetadata(db_path).Apply(items);
   return json{{"items", items}, {"roots", roots}, {"jobs", jobs}, {"nodes", nodes}};
 }
 
@@ -636,6 +645,21 @@ HttpResponse ModelLibraryService::SetSkillsFactoryWorker(
       {});
 }
 
+HttpResponse ModelLibraryService::UpdateMetadata(
+    const std::string &db_path, const HttpRequest &request) const {
+  try {
+    const auto body = support_.parse_json_request_body(request);
+    const auto id = body.at("model_id").get<std::string>();
+    const auto items = BuildPayload(db_path).at("items");
+    if (std::none_of(items.begin(), items.end(), [&](const json &item) { return item.at("id") == id; }))
+      return support_.build_json_response(404, {{"message", "Model not found."}}, {});
+    return support_.build_json_response(200,
+      naim::controller::ModelLibraryMetadata(db_path).Update(id, body.at("revision"), body.at("metadata")), {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(422, {{"message", error.what()}}, {});
+  }
+}
+
 HttpResponse ModelLibraryService::DeleteEntryByPath(
     const std::string& db_path,
     const HttpRequest& request) const {
@@ -678,6 +702,27 @@ HttpResponse ModelLibraryService::DeleteEntryByPath(
              {"message", "model is referenced by one or more planes"},
              {"referenced_by", it->referenced_by}},
         {});
+  }
+
+  naim::ControllerStore store(db_path);
+  std::function<bool(const json &, int)> uses_model = [&](const json &value, int depth) {
+    if (depth > 32) return true;
+    if (value.is_string()) {
+      const std::filesystem::path input(value.get<std::string>());
+      if (!input.is_absolute()) return false;
+      for (const auto &file : it->paths) {
+        const auto relative = input.lexically_normal().lexically_relative(std::filesystem::path(file).lexically_normal());
+        if (!relative.empty() && !relative.is_absolute() && *relative.begin() != "..") return true;
+      }
+    } else if (value.is_structured())
+      for (const auto &child : value) if (uses_model(child, depth + 1)) return true;
+    return false;
+  };
+  for (const auto &job : store.LoadModelTrainingJobs()) {
+    if (job.status != "queued" && job.status != "running" && job.status != "stopping") continue;
+    if (uses_model(job.base_model_path, 0) || uses_model(json::parse(job.training_config_json), 0))
+      return support_.build_json_response(409,
+          {{"status", "conflict"}, {"message", "This model is used by unfinished training."}, {"job_id", job.id}}, {});
   }
 
   std::vector<std::string> deleted_paths;

@@ -13,6 +13,7 @@
 #include "plane/plane_mutation_service.h"
 #include "skills/code_agent_common_skills.h"
 #include "skills/knowledge_vault_common_skills.h"
+#include "skills/mcp_common_skill.h"
 #include "skills/plane_skill_catalog_service.h"
 #include "skills/skills_factory_service.h"
 
@@ -138,11 +139,36 @@ int skills_factory_service_tests() {
         MakeMutationService(),
         [](const std::string &, const std::string &,
            const std::string &fallback) { return fallback; });
+    const auto first =
+        factory_service.BuildSkillPayload(db_path.string(), "naim-mcp");
+    Expect(first.at("id") == "naim-mcp" && !first.at("internal").get<bool>(),
+           "direct lookup must seed the public MCP skill before list access");
+    const auto content = first.at("content").get<std::string>();
+    Expect(content == naim::controller::McpCommonSkillRecord().content &&
+               content.find("# Training graphs") != std::string::npos &&
+               content.find("references/training.md") == std::string::npos,
+           "catalog content must contain the complete resolved archive text");
+    naim::ControllerStore reopened(db_path.string());
+    reopened.Initialize();
+    Expect(reopened.LoadSkillsFactorySkill("naim-mcp")->content == content,
+           "MCP skill must survive reopening canonical storage");
+    const auto attached = BuildDesiredState("mcp-plane", {"naim-mcp"});
+    SeedDesiredState(store, attached);
+    naim::controller::PlaneSkillCatalogService plane_catalog(
+        MakeMutationService(),
+        [](const std::string &, const std::string &,
+           const std::string &fallback) { return fallback; });
+    const auto plane_skill = plane_catalog.BuildSkillPayload(
+        db_path.string(), "mcp-plane", "naim-mcp");
+    Expect(
+        plane_skill.at("content") == content &&
+            plane_skill.at("allowed_tools").empty(),
+        "attachment must expose the skill without granting tool permissions");
     const auto payload = factory_service.BuildListPayload(db_path.string());
     Expect(payload.at("storage_backend") == "rocksdb",
            "factory catalog should identify canonical RocksDB storage");
     const auto expected_seeded_skill_count =
-        1 + naim::controller::CodeAgentCommonSkillIds().size() +
+        2 + naim::controller::CodeAgentCommonSkillIds().size() +
         naim::controller::KnowledgeVaultCommonSkillIds().size();
     Expect(payload.at("skills").size() == expected_seeded_skill_count,
            "factory list should contain seeded built-in skills");

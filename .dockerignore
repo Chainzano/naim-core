@@ -10,3 +10,5 @@ vcpkg_installed
 .tools
 *.sqlite
 *.log
+
+**/node_modules

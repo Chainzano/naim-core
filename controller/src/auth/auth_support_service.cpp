@@ -286,6 +286,15 @@ std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticateControllerUserSession(
     naim::ControllerStore &store, const HttpRequest &request,
     const std::optional<std::string> &session_kind) const {
+  if (request.mcp_identity) {
+    const auto user = store.LoadUserById(request.mcp_identity->owner_user_id);
+    if (!user) return std::nullopt;
+    naim::AuthSessionRecord principal;
+    principal.user_id = user->id;
+    principal.session_kind = "mcp";
+    principal.principal_id = request.mcp_identity->key_id;
+    return std::make_pair(*user, principal);
+  }
   const auto token = FindControllerSessionToken(request);
   if (!token.has_value()) {
     return std::nullopt;

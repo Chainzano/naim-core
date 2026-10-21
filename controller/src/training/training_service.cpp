@@ -1,3 +1,4 @@
+#include "training/training_artifact_cleanup.h"
 #include "training/training_service.h"
 #include "training/training_controller_http.h"
 #include "training/training_artifacts.h"
@@ -1444,6 +1445,10 @@ TrainingService::HandleRuns(const std::string &db_path,
         run["updated_at"] = now;
         store.UpsertModelTrainingRun({id, run.dump()});
         for (auto &stage : run["stages"]) {
+          if (stage.contains("cleanup_plan_id") && action != "resume" && stage.value("manual_status", std::string{}) != "completed") {
+            stage["cleanup_progress"] = naim::controller::TrainingArtifactCleanup(store).Cancel(stage.at("cleanup_plan_id"));
+            stage["manual_status"] = "stopped";
+          }
           if (stage.contains("controller_check_spec") && action != "resume" &&
               stage.value("manual_status", std::string{}) != "completed") {
             const auto remote = naim::controller::TrainingControllerChecks(db_path, "")

@@ -60,9 +60,11 @@ int training_workflow_tests();
 int training_storage_tests();
 int training_upload_tests();
 int training_budget_tests();
+int mcp_access_tests();
 int training_controller_link_tests();
 int training_controller_checks_tests();
 int training_controller_http_tests();
+int training_artifact_cleanup_tests();
 int training_artifacts_tests();
 int training_workspace_lifecycle_tests();
 int training_budget_service_tests();
@@ -88,6 +90,7 @@ int hostd_training_runtime_command_support_tests();
 int hostd_training_gpu_lease_tests();
 int hostd_training_artifact_publication_tests();
 int hostd_training_workspace_release_tests();
+int hostd_training_artifact_cleanup_tests();
 int hostd_self_update_support_tests();
 int http_hostd_backend_tests();
 int hostd_cli_request_resolution_support_tests();
@@ -198,9 +201,11 @@ int main(int argc, char** argv) {
         {"training_storage_tests", training_storage_tests},
         {"training_upload_tests", training_upload_tests},
         {"training_budget_tests", training_budget_tests},
+        {"mcp_access_tests", mcp_access_tests},
         {"training_controller_link_tests", training_controller_link_tests},
         {"training_controller_checks_tests", training_controller_checks_tests},
         {"training_controller_http_tests", training_controller_http_tests},
+        {"training_artifact_cleanup_tests", training_artifact_cleanup_tests},
         {"training_artifacts_tests", training_artifacts_tests},
         {"training_workspace_lifecycle_tests", training_workspace_lifecycle_tests},
         {"training_budget_service_tests", training_budget_service_tests},
@@ -214,11 +219,13 @@ int main(int argc, char** argv) {
         {"hostd_desired_state_apply_support_tests",
          hostd_desired_state_apply_support_tests},
         {"plane_registry_service_tests", plane_registry_service_tests},
+        {"skills_factory_service_tests", skills_factory_service_tests},
         {"hostd_disk_runtime_support_tests", hostd_disk_runtime_support_tests},
         {"hostd_peer_service_tests", hostd_peer_service_tests},
         {"hostd_training_gpu_lease_tests", hostd_training_gpu_lease_tests},
         {"hostd_training_artifact_publication_tests", hostd_training_artifact_publication_tests},
         {"hostd_training_workspace_release_tests", hostd_training_workspace_release_tests},
+        {"hostd_training_artifact_cleanup_tests", hostd_training_artifact_cleanup_tests},
         {"hostd_assignment_service_tests", hostd_assignment_service_tests},
         {"hostd_training_runtime_command_support_tests",
          hostd_training_runtime_command_support_tests},
@@ -307,9 +314,11 @@ int main(int argc, char** argv) {
     training_storage_tests();
     training_upload_tests();
     training_budget_tests();
+    mcp_access_tests();
     training_controller_link_tests();
     training_controller_checks_tests();
     training_controller_http_tests();
+    training_artifact_cleanup_tests();
     training_artifacts_tests();
     training_workspace_lifecycle_tests();
     training_budget_service_tests();
@@ -335,6 +344,7 @@ int main(int argc, char** argv) {
     hostd_training_gpu_lease_tests();
     hostd_training_artifact_publication_tests();
     hostd_training_workspace_release_tests();
+    hostd_training_artifact_cleanup_tests();
     hostd_self_update_support_tests();
     http_hostd_backend_tests();
     hostd_cli_request_resolution_support_tests();

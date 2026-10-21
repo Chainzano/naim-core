@@ -1,5 +1,6 @@
 import OperatorNavigation from "./OperatorNavigation.jsx";
 import EmailNotifications from "./EmailNotifications.jsx";
+import McpSettings from "./McpSettings.jsx";
 import TrainingWorkspace from "./TrainingWorkspace.jsx";
 import { ModelAcceptance } from "./ModelAcceptance.jsx";
 import React, { useEffect, useRef, useState, startTransition } from "react";
@@ -2141,6 +2142,7 @@ function App() {
   const appPathname = stripPublicBasePath(window.location.pathname);
   const initialPlane = new URLSearchParams(window.location.search).get("plane") || "";
   const initialPage = new URLSearchParams(window.location.search).get("page") || "dashboard";
+  const [settingsSection, setSettingsSection] = useState(new URLSearchParams(window.location.search).get("section") === "mcp" ? "mcp" : "general");
   const initialInviteToken = appPathname.startsWith("/register/")
     ? decodeURIComponent(appPathname.slice("/register/".length))
     : "";
@@ -8360,7 +8362,15 @@ function App() {
     );
   }
 
+  function renderSettingsSections() {
+    return <nav className="settings-sections" aria-label="Settings sections">{[["general", "General"], ["mcp", "MCP access"]].map(([id, title]) =>
+      <button type="button" className="ghost-button" key={id} aria-current={settingsSection === id ? "page" : undefined} onClick={() => {
+        setSettingsSection(id);
+        const url = new URL(window.location.href); url.searchParams.set("section", id); window.history.replaceState({}, "", url);
+      }}>{title}</button>)}</nav>;
+  }
   function renderSettingsPage() {
+    if (settingsSection === "mcp") return <section className="panel page-panel">{renderSettingsSections()}<McpSettings fetchJson={fetchJson} /></section>;
     return (
       <section className="panel page-panel">
         <div className="panel-header">
@@ -8369,6 +8379,7 @@ function App() {
             <h2>Settings</h2>
           </div>
         </div>
+        {renderSettingsSections()}
         <EmailNotifications fetchJson={fetchJson} />
         <h3>Hugging Face</h3>
         <div className="page-copy">
@@ -8723,7 +8734,7 @@ function App() {
             { key: "protocols", label: "Protocols", meta: "Network registry and plane transport", badge: <span>{protocolRegistry.summary?.total ?? protocolRegistry.items?.length ?? 0} items</span> },
             { key: "skills-factory", label: "Skills Factory", meta: `${skillsFactory.items.length} canonical skill${skillsFactory.items.length === 1 ? "" : "s"}`, badgeClass: skillsFactory.items.length > 0 ? "is-healthy" : "is-booting", badge: <>{statusDot(skillsFactory.items.length > 0 ? "is-healthy" : "is-booting")}<span>{skillsFactory.items.length} items</span></> },
             { key: "access", label: "Access", meta: "Invites, SSH keys, and logout", badge: <span>{authState.user?.role || "user"}</span> },
-            { key: "settings", label: "Settings", meta: "Email notifications and model access" },
+            { key: "settings", label: "Settings", meta: "Email, model and MCP access" },
             { key: "user-storage", label: "User Storage", meta: "Secured Connection identities", badge: <span>{Array.isArray(userStorage.items) ? userStorage.items.length : 0} users</span> },
           ]} />
 

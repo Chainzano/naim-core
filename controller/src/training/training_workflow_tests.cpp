@@ -1906,6 +1906,15 @@ int training_workflow_tests() {
             .at("ok")
             .get<bool>(),
         "a terminal workspace release rejected fully ordered actions");
+  auto cleanup_graph = release_graph;
+  cleanup_graph["nodes"].push_back({{"id", "cleanup"}, {"type", "cleanup_artifacts"},
+                                    {"settings", {{"enabled", true}, {"execute", false}}}});
+  cleanup_graph["edges"].push_back({{"source", "release"}, {"target", "cleanup"},
+                                    {"sourceHandle", "report"}, {"targetHandle", "after"}});
+  cleanup_graph["edges"].push_back({{"source", "train"}, {"target", "cleanup"},
+                                    {"sourceHandle", "model"}, {"targetHandle", "keep"}});
+  Check(naim::controller::ValidateTrainingWorkflow(cleanup_graph).at("ok").get<bool>(),
+        "checked canonical cleanup could not follow workspace release");
   auto early_release = release_graph;
   early_release["edges"].erase(early_release["edges"].end() - 1);
   Check(!naim::controller::ValidateTrainingWorkflow(early_release)
@@ -2585,5 +2594,21 @@ int training_workflow_tests() {
           json::parse(call(Request("GET", "runtime")).body).at("image") ==
               runtime_image,
       "native runtime could not be managed through its API");
+  // A graph block named cleanup must not be routed as a run cleanup API.
+  const json cleanup_recovery{
+      {"id", "cleanup-recovery"}, {"control", "stopped"},
+      {"graph", {{"nodes", json::array({{{"id", "cleanup"},
+                                          {"type", "cleanup_artifacts"}}})}}},
+      {"stages", json::array({{{"key", "cleanup"}, {"label", "Cleanup"},
+                                 {"manual_status", "failed"},
+                                 {"job_ids", json::array()}}})}};
+  store.UpsertModelTrainingRun({"cleanup-recovery", cleanup_recovery.dump()});
+  const auto cleanup_retry = call(Request(
+      "POST", "runs/cleanup-recovery/blocks/cleanup/recover",
+      {{"action", "new_attempt"}}));
+  Check(cleanup_retry.status_code == 200 &&
+            json::parse(cleanup_retry.body).at("run").at("stages")[0]
+                .at("recovery_pending") == true,
+        "block cleanup collided with the run cleanup route");
   return 0;
 }

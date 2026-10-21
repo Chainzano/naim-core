@@ -7,6 +7,16 @@ endif()
 
 if (NAIM_ENABLE_TESTS)
   enable_testing()
+  add_executable(naim-mcp-keys-tests
+    tests/mcp_keys_tests.cpp
+    controller/src/mcp/mcp_keys.cpp
+    controller/src/model/model_library_metadata.cpp
+    controller/src/training/training_budget.cpp)
+  target_include_directories(naim-mcp-keys-tests PRIVATE controller/include)
+  target_link_libraries(naim-mcp-keys-tests PRIVATE naim-common Threads::Threads)
+  naim_enable_strict_warnings(naim-mcp-keys-tests)
+  add_test(NAME private-mcp-keys COMMAND naim-mcp-keys-tests)
+  set_tests_properties(private-mcp-keys PROPERTIES TIMEOUT 60)
   add_executable(naim-email-notifications-tests
     tests/email_notifications_tests.cpp
     controller/src/notifications/email_service.cpp
@@ -92,6 +102,7 @@ if (NAIM_ENABLE_TESTS)
     controller/src/model/model_conversion_service.cpp
     controller/src/model/model_library_node_placement.cpp
     controller/src/model/model_library_service.cpp
+    controller/src/model/model_library_metadata.cpp
     controller/src/model/model_library_service_tests.cpp
     controller/src/model/model_library_support.cpp
     controller/src/training/training_progress_store.cpp
@@ -100,14 +111,20 @@ if (NAIM_ENABLE_TESTS)
     controller/src/training/training_upload_service.cpp
     controller/src/training/training_uploads.cpp
     controller/src/training/training_credentials.cpp
+    controller/src/mcp/mcp_keys.cpp
+    controller/src/mcp/mcp_operations.cpp
+    controller/src/mcp/mcp_http.cpp
+    controller/src/mcp/mcp_access_tests.cpp
     controller/src/training/training_budget.cpp
     controller/src/training/training_controller_link.cpp
     controller/src/training/training_controller_checks.cpp
     controller/src/training/training_controller_http.cpp
     controller/src/training/training_controller_transport.cpp
     controller/src/training/training_artifacts.cpp
+    controller/src/training/training_artifact_cleanup.cpp
     controller/src/training/training_recovery.cpp
     controller/src/training/training_native_artifacts.cpp
+    controller/src/training/training_artifact_cleanup_tests.cpp
     controller/src/training/training_artifacts_tests.cpp
     controller/src/training/training_workspace_lifecycle_tests.cpp
     controller/src/training/training_budget_service.cpp
@@ -304,6 +321,7 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/app/hostd_training_artifact_publication_tests.cpp
     hostd/src/app/hostd_training_workspace_release.cpp
     hostd/src/app/hostd_training_workspace_release_tests.cpp
+    hostd/src/app/hostd_training_artifact_cleanup_tests.cpp
     hostd/src/app/hostd_training_gpu_lease_tests.cpp
     hostd/src/app/hostd_training_runtime_command_support_tests.cpp
     hostd/src/app/hostd_training_storage_tests.cpp
@@ -357,6 +375,7 @@ if (NAIM_ENABLE_TESTS)
 target_include_directories(
   naim-tests
   PRIVATE
+  "${CMAKE_CURRENT_BINARY_DIR}/generated"
   common/include
   controller/include
   runtime/knowledge/include

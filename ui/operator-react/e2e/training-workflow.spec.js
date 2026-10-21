@@ -311,6 +311,33 @@ test("graph dimensions settle through repeated layout changes", async ({page},te
   expect(state.errors).toEqual([]);
 });
 
+test("run reads recover after temporary allocation errors without stale alerts", async ({ page }, testInfo) => {
+  const state = await fixture(page);
+  const run = { id: "retry-run", output_name: "Recovered experiment", status: "running", budget: { limit_hours: 2 }, graph: { nodes: [], edges: [] }, stages: [] };
+  state.runs.push(run);
+  let requests = 0;
+  await page.route("**/api/v1/training/runs/retry-run/snapshot", async route => {
+    requests++;
+    if (requests === 1 || requests === 3)
+      return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { message: "std::bad_alloc" } }) });
+    return route.fulfill({ contentType: "application/json", body: JSON.stringify({ run }) });
+  });
+  await page.clock.install();
+  await page.goto("/?page=models&tab=training&run=retry-run");
+  await expect(page.getByRole("alert").filter({ hasText: "std::bad_alloc" })).toBeVisible();
+  await screenshot(page, testInfo, "training-read-temporary-error");
+  await page.clock.runFor(5000);
+  await expect(page.getByLabel("Run name", { exact: true })).toHaveValue(run.output_name);
+  await expect(page.getByRole("alert").filter({ hasText: "std::bad_alloc" })).toHaveCount(0);
+  await page.clock.runFor(5000);
+  await expect(page.getByRole("alert").filter({ hasText: "std::bad_alloc" })).toBeVisible();
+  await page.clock.runFor(5000);
+  await expect(page.getByRole("alert").filter({ hasText: "std::bad_alloc" })).toHaveCount(0);
+  expect(requests).toBe(4);
+  expect(state.errors).toEqual([]);
+  await screenshot(page, testInfo, "training-read-recovered");
+});
+
 test("slow run snapshots do not overlap and polling continues after a response", async ({ page }) => {
   const state = await fixture(page);
   const run = { id: "slow-run", output_name: "Slow response experiment", status: "running", budget: { limit_hours: 2 }, graph: { nodes: [], edges: [] }, stages: [] };

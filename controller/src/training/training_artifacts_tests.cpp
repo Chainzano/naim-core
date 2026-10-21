@@ -1,4 +1,5 @@
 #include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_statement.h"
 #include "training/training_artifacts.h"
 #include "training/training_executor_contract.h"
 #include "training/training_native_artifacts.h"
@@ -483,22 +484,39 @@ int training_artifacts_tests() {
                         {"required", false},
                         {"formats", Json::array({"fixture-v2"})}}})}}})}}}};
     auto &native_manifest = recovery_config["executor_manifest"];
-    native_manifest.update({{"schema_version", 1}, {"id", "native-fixture"},
-        {"version", "1"}, {"label", "Native fixture"},
-        {"description", "Native state contract checks."}});
+    native_manifest.update({{"schema_version", 1},
+                            {"id", "native-fixture"},
+                            {"version", "1"},
+                            {"label", "Native fixture"},
+                            {"description", "Native state contract checks."}});
     auto &native_operation = native_manifest["operations"][0];
-    native_operation.update({{"label", "Train fixture"},
-        {"description", "Exercise recovery without model computation."},
-        {"entrypoint", Json::array({"python3", "/runtime/train.py"})},
-        {"outputs", Json::array({{{"key", "model"}, {"type", "model"},
-            {"label", "Model"}, {"description", "Saved weights."}}})},
-        {"parameters", {{"type", "object"}, {"additionalProperties", false},
-            {"properties", {{"max_steps", {{"type", "integer"}, {"minimum", 1},
-                {"title", "Steps"}, {"description", "Optimizer step limit."}}},
-                {"learning_rate", {{"type", "number"}, {"exclusiveMinimum", 0},
-                {"title", "Learning rate"}, {"description", "Parameter update size."}}}}}}},
-        {"resources", {{"gpu", true}, {"min_gpu_memory_mb", 0},
-            {"min_host_memory_mb", 1}, {"min_disk_mb", 1}}}});
+    native_operation.update(
+        {{"label", "Train fixture"},
+         {"description", "Exercise recovery without model computation."},
+         {"entrypoint", Json::array({"python3", "/runtime/train.py"})},
+         {"outputs", Json::array({{{"key", "model"},
+                                   {"type", "model"},
+                                   {"label", "Model"},
+                                   {"description", "Saved weights."}}})},
+         {"parameters",
+          {{"type", "object"},
+           {"additionalProperties", false},
+           {"properties",
+            {{"max_steps",
+              {{"type", "integer"},
+               {"minimum", 1},
+               {"title", "Steps"},
+               {"description", "Optimizer step limit."}}},
+             {"learning_rate",
+              {{"type", "number"},
+               {"exclusiveMinimum", 0},
+               {"title", "Learning rate"},
+               {"description", "Parameter update size."}}}}}}},
+         {"resources",
+          {{"gpu", true},
+           {"min_gpu_memory_mb", 0},
+           {"min_host_memory_mb", 1},
+           {"min_disk_mb", 1}}}});
     for (auto &port : native_operation["inputs"]) {
       port["label"] = port.at("key");
       port["description"] = "Checked recovery input.";
@@ -631,6 +649,37 @@ int training_artifacts_tests() {
           [&] { artifacts.RegisterJob(name, "Invalid failed output"); },
           "a failed attempt registered incomplete or unconfirmed model state");
     }
+
+    // Historical receipts cannot restore deleted content. A new checked worker
+    // publication after the cleanup cutoff can restore the same immutable
+    // version.
+    sqlite3 *raw = nullptr;
+    check(sqlite3_open(store.db_path().c_str(), &raw) == SQLITE_OK,
+          "open retirement fixture");
+    std::unique_ptr<sqlite3, decltype(&sqlite3_close)> fixture_db(
+        raw, sqlite3_close);
+    {
+      naim::SqliteStatement retired(
+          raw, "INSERT INTO training_artifact_tombstones "
+               "VALUES(?1,'fixture-cleanup','released',?2)");
+      retired.BindText(1, file_output.at("sha256"));
+      int cutoff = 0;
+      for (const auto &assignment : store.LoadHostAssignments("compute"))
+        cutoff = std::max(cutoff, assignment.id);
+      retired.BindInt(2, cutoff);
+      retired.StepDone();
+    }
+    rejects([&] { artifacts.RegisterJob("file-publication", "Old receipt"); },
+            "an old receipt restored deleted weights");
+    rejects(
+        [&] { artifacts.Resolve(file_output.at("sha256"), "compute", false); },
+        "removed weights remained resolvable");
+    job("file-publication", "compute", {{"model", file_output}}, true,
+        Json::array(), true);
+    artifacts.RegisterJob("file-publication", "Fresh checked publication");
+    check(artifacts.Resolve(file_output.at("sha256"), "compute", false)
+                  .at("sha256") == file_output.at("sha256"),
+          "a new checked publication could not restore an immutable version");
 
   } catch (...) {
     std::filesystem::remove_all(root);

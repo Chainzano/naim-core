@@ -1,0 +1,56 @@
+.mcp-settings { min-inline-size: 0; }
+.mcp-heading, .mcp-list-heading, .mcp-connection { display: flex; align-items: start; justify-content: space-between; gap: 1.5rem; flex-wrap: wrap; }
+.mcp-heading { margin-block-end: 1.5rem; }
+.mcp-heading h2, .mcp-list-heading h3, .mcp-connection h3 { margin-block: .25rem .65rem; }
+.mcp-heading p { max-inline-size: 65ch; color: var(--text-muted); }
+.mcp-connection { padding: 1.5rem; }
+.mcp-connection details { flex-basis: 100%; min-inline-size: 0; }
+.mcp-connection summary { cursor: pointer; padding-block: .5rem; }
+.mcp-connection pre { overflow-x: auto; max-inline-size: 100%; padding: 1rem; background: var(--bg-2); }
+.mcp-endpoint { display: block; overflow-wrap: anywhere; font-size: 1rem; }
+.mcp-feedback { margin-block: 1rem; }
+.mcp-feedback > p:empty { margin: 0; }
+.mcp-list-heading { align-items: center; margin-block-end: 1rem; }
+.mcp-key-list { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1rem; padding: 0; margin-block: 0 1.5rem; }
+.mcp-key { padding: 0; min-inline-size: 0; }
+.mcp-key-open { display: grid; gap: .5rem; inline-size: 100%; min-block-size: 11rem; padding: 1.25rem; text-align: start; font: inherit; color: inherit; border: 0; background: transparent; cursor: pointer; overflow-wrap: anywhere; }
+.mcp-key-open strong { font-size: 1.1rem; }
+.mcp-key.is-selected { border-color: var(--blue); box-shadow: inset 3px 0 var(--blue); }
+.mcp-key-state { font-weight: 650; }
+.mcp-key-usage { font-variant-numeric: tabular-nums; }
+.mcp-key-editor { padding: 1.5rem; }
+.mcp-fields { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+.mcp-fields > legend { margin-block-end: 1rem; font-weight: 650; }
+.mcp-fields-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; }
+.mcp-fields label:not(.mcp-choice) { display: grid; gap: .5rem; min-inline-size: 0; }
+.mcp-choice { display: inline-flex; align-items: center; gap: .6rem; min-block-size: 2.75rem; cursor: pointer; }
+.mcp-choice input { inline-size: 1.2rem; block-size: 1.2rem; accent-color: var(--blue); flex: 0 0 auto; }
+.mcp-permissions { border: 1px solid var(--border); padding: 1rem; margin-block: 1.5rem; min-inline-size: 0; }
+.mcp-permissions legend { padding-inline: .5rem; }
+.mcp-permission-row, .mcp-permission-labels { display: grid; grid-template-columns: minmax(0, 1fr) 5rem 5rem; align-items: center; gap: 1rem; }
+.mcp-permission-row { padding-block: .4rem; }
+.mcp-permission-row strong { font-weight: 500; }
+.mcp-mobile-label { display: none; }
+.mcp-editor-actions, .mcp-danger-actions { margin-block-start: 1.5rem; display: flex; flex-wrap: wrap; gap: .75rem; }
+.mcp-secret { display: grid; gap: 1rem; padding: 1.25rem; border: 1px solid var(--blue); margin-block-end: 1.5rem; }
+.mcp-secret code { overflow-wrap: anywhere; user-select: all; }
+.mcp-audit { padding: 0; list-style: none; }
+.mcp-audit li { display: flex; flex-wrap: wrap; gap: 1rem; padding-block: .75rem; }
+.mcp-confirm { max-inline-size: min(34rem, calc(100vw - 2rem)); box-sizing: border-box; padding: 1.75rem; color: var(--text); background: var(--panel-strong); border: 1px solid var(--border); border-radius: 3px; box-shadow: 0 20px 60px #0008; }
+.mcp-confirm::backdrop { background: #0009; }
+.mcp-confirm .toolbar { margin-block-start: 1.5rem; justify-content: end; }
+.mcp-settings button:focus-visible, .mcp-settings a:focus-visible, .mcp-settings input:focus-visible, .mcp-settings summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+.settings-sections { display: flex; flex-wrap: wrap; gap: .75rem; margin-block-end: 1.5rem; }
+.settings-sections [aria-current="page"] { border-color: var(--blue); }
+@media (max-width: 600px) {
+  .mcp-fields-grid { grid-template-columns: 1fr; }
+  .mcp-key-editor, .mcp-connection { padding: 1rem; }
+  .mcp-permission-row { grid-template-columns: minmax(0, 1fr) auto auto; gap: .75rem; }
+  .mcp-permission-labels { grid-template-columns: minmax(0, 1fr) 2.75rem 3.5rem; gap: .75rem; }
+  .mcp-permission-labels span { font-size: .85rem; }
+  .mcp-permissions { padding: .75rem; }
+  .mcp-fields .text-input { font-size: 1rem; min-inline-size: 0; inline-size: 100%; box-sizing: border-box; }
+}
+@media (forced-colors: active) { .mcp-key.is-selected { outline: 2px solid Highlight; } }
+
+.mcp-delete-field { display: grid; gap: .5rem; min-inline-size: 0; }

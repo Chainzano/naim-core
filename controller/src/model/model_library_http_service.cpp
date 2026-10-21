@@ -25,6 +25,7 @@ std::optional<HttpResponse> ModelLibraryHttpService::HandleRequest(
             {});
       }
     }
+    if (request.method == "PATCH") return support_.model_library_service().UpdateMetadata(db_path, request);
     if (request.method == "DELETE") {
       try {
         return support_.model_library_service().DeleteEntryByPath(db_path, request);

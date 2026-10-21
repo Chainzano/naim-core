@@ -150,6 +150,7 @@ voice_maker_deps_tag="${16:-naim/voice-maker-python-deps:dev}"
 training_tag="${17:-naim/training-runtime:dev}"
 training_deps_tag="${18:-naim/training-python-deps:dev}"
 gpu_base_tag="${19:-naim/gpu-base-runtime:dev}"
+mcp_tag="${20:-naim/mcp:dev}"
 
 "${script_dir}/build-target.sh" "${runtime_target_os}" "${runtime_target_arch}" "${runtime_build_type}"
 
@@ -806,7 +807,11 @@ if [[ "${skip_web_ui}" != "yes" ]]; then
   build_web_ui_image
 fi
 
+echo "building ${mcp_tag}"
+build_runtime_image -f "${image_context}/runtime/mcp/Dockerfile" -t "${mcp_tag}" "${image_context}"
+
 echo "runtime images ready"
+echo "  mcp=${mcp_tag}"
 echo "  base=${base_tag}"
 echo "  gpu_base=${gpu_base_tag}"
 echo "  turboquant_build=${turboquant_build_dir}"

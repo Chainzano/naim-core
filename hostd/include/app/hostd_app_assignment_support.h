@@ -104,7 +104,7 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
   nlohmann::json PrepareControllerCheckInputs(
       const nlohmann::json &payload, const std::string &node_name,
       HostdBackend *backend, int assignment_id) const override;
-  nlohmann::json ReleaseModelTrainingWorkspace(
+  nlohmann::json ReleaseModelTrainingFiles(
       const nlohmann::json &payload, const std::string &node_name,
       HostdBackend *backend, int assignment_id) const override;
   void RunModelTrainingJob(

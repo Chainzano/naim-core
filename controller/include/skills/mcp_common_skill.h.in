@@ -1,0 +1,26 @@
+#pragma once
+
+#include "naim/state/sqlite_store.h"
+
+namespace naim::controller {
+
+inline naim::SkillsFactorySkillRecord McpCommonSkillRecord() {
+  naim::SkillsFactorySkillRecord skill;
+  skill.id = "naim-mcp";
+  skill.name = "NAIM MCP";
+  skill.description =
+      "Inspect and manage NAIM models, planes, storage and training through an "
+      "authorized MCP connection.";
+  skill.content = R"NAIM_MCP(@NAIM_MCP_SKILL_CONTENT@
+
+@NAIM_MCP_TRAINING_CONTENT@)NAIM_MCP";
+  skill.match_terms = {"NAIM MCP", "manage models", "training graph",
+                       "управление моделями", "граф обучения"};
+  return skill;
+}
+
+inline void EnsureMcpCommonSkillRecord(naim::ControllerStore& store) {
+  store.UpsertAndLoadSkillsFactorySkills({McpCommonSkillRecord()});
+}
+
+}  // namespace naim::controller

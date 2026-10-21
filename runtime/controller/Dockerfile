@@ -23,6 +23,9 @@ RUN sh /tmp/install-huggingface-client.sh /opt/naim/huggingface "${NAIM_HUGGING_
 ENV NAIM_HF_CLI_PATH=/opt/naim/huggingface/bin/hf
 ENV HF_HOME=/naim/state/huggingface
 
+COPY runtime/mcp/skills/ /runtime/mcp/skills/
+RUN python3 -c "import pathlib,zipfile; root=pathlib.Path('/runtime/mcp/skills'); z=zipfile.ZipFile('/runtime/mcp/naim-mcp.zip','w',zipfile.ZIP_DEFLATED); [z.write(p,p.relative_to(root)) for p in sorted(root.rglob('*')) if p.is_file()]; z.close()"
+
 COPY runtime/common/hugging_face_auth.py /runtime/common/hugging_face_auth.py
 
 COPY build/${NAIM_ARTIFACT_OS}/${NAIM_ARTIFACT_ARCH}/naim-controller /runtime/bin/naim-controller

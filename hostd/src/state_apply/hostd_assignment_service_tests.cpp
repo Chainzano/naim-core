@@ -128,7 +128,7 @@ public:
     changed.notify_all();
     return {{"state", "absent"}};
   }
-  nlohmann::json ReleaseModelTrainingWorkspace(const nlohmann::json &payload,
+  nlohmann::json ReleaseModelTrainingFiles(const nlohmann::json &payload,
                                                const std::string &,
                                                HostdBackend *,
                                                int) const override {
