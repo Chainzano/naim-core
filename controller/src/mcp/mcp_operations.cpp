@@ -248,7 +248,7 @@ Json McpOperationCatalog() {
        Op("training.plan.create", "training", "POST",
           "/api/v1/training/plans/{type}",
           "Create a graph from a registered plan generator.", true, true),
-       Op("training.draft.update", "training", "PUT",
+       Op("training.draft.update", "training", "PATCH",
           "/api/v1/training/drafts/{id}",
           "Save a graph draft at its current revision.", true, true, true),
        Op("training.validate", "training", "POST",

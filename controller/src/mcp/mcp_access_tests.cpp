@@ -1,6 +1,7 @@
 #include "mcp/mcp_http.h"
 #include "mcp/mcp_keys.h"
 #include "mcp/mcp_operations.h"
+#include "training/training_service.h"
 #include "naim/security/crypto_utils.h"
 #include <algorithm>
 #include <chrono>
@@ -294,5 +295,49 @@ int mcp_access_tests() {
             repeated_receipt.body == first_receipt.body &&
             dispatches == before_repeat,
         "oversized mutation lost its bounded receipt or executed twice");
+  // Exercise the real Training route, including revision and receipt handling.
+  ControllerRequestSupport training_support;
+  TrainingService training(training_support);
+  const auto real_call = [&](const Json &body) {
+    HttpRequest request;
+    request.method = "POST";
+    request.path = "/api/v1/mcp/invoke";
+    request.headers["authorization"] =
+        "Bearer " + write_key.at("secret").get<std::string>();
+    request.body = body.dump();
+    return *HandleMcpRequest(database, auth, request,
+        [&](const HttpRequest &domain) {
+          const auto routed = training.HandleRequest(database, path.string(), domain);
+          check(routed.has_value(), "MCP Training request was not routed");
+          return *routed;
+        });
+  };
+  const auto created = Json::parse(real_call({
+      {"tool", "naim_apply"}, {"operation", "training.draft.create"},
+      {"request_id", "real-draft-create"},
+      {"arguments", {{"body", {{"output_name", "Original"},
+                               {"gpu_budget_hours", 0},
+                               {"graph", {{"nodes", Json::array()},
+                                          {"edges", Json::array()}}}}}}}}).body);
+  check(created.at("status_code") == 201, "real MCP draft creation failed");
+  const auto draft_id = created.at("data").at("draft").at("id");
+  const Json edit = {{"tool", "naim_apply"},
+                    {"operation", "training.draft.update"},
+                    {"request_id", "real-draft-edit"},
+                    {"arguments", {{"id", draft_id},
+                                   {"body", {{"revision", 1},
+                                             {"output_name", "Revised"}}}}}};
+  const auto edited = real_call(edit);
+  const auto saved = Json::parse(edited.body);
+  check(saved.at("status_code") == 200 &&
+            saved.at("data").at("draft").at("revision") == 2 &&
+            saved.at("data").at("draft").at("output_name") == "Revised",
+        "MCP could not update a real saved draft");
+  check(real_call(edit).body == edited.body,
+        "a repeated MCP draft edit did not reuse its receipt");
+  auto stale = edit;
+  stale["request_id"] = "real-draft-stale-revision";
+  check(Json::parse(real_call(stale).body).at("status_code") == 409,
+        "MCP draft edit ignored a stale saved revision");
   return 0;
 }
