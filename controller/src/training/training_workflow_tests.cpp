@@ -1906,6 +1906,15 @@ int training_workflow_tests() {
             .at("ok")
             .get<bool>(),
         "a terminal workspace release rejected fully ordered actions");
+  auto cleanup_graph = release_graph;
+  cleanup_graph["nodes"].push_back({{"id", "cleanup"}, {"type", "cleanup_artifacts"},
+                                    {"settings", {{"enabled", true}, {"execute", false}}}});
+  cleanup_graph["edges"].push_back({{"source", "release"}, {"target", "cleanup"},
+                                    {"sourceHandle", "report"}, {"targetHandle", "after"}});
+  cleanup_graph["edges"].push_back({{"source", "train"}, {"target", "cleanup"},
+                                    {"sourceHandle", "model"}, {"targetHandle", "keep"}});
+  Check(naim::controller::ValidateTrainingWorkflow(cleanup_graph).at("ok").get<bool>(),
+        "checked canonical cleanup could not follow workspace release");
   auto early_release = release_graph;
   early_release["edges"].erase(early_release["edges"].end() - 1);
   Check(!naim::controller::ValidateTrainingWorkflow(early_release)

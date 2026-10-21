@@ -207,6 +207,9 @@ int main() {
            "stale model update accepted");
     Reject([&] { metadata.Update(model_id, 1, {{"weights", "replacement"}}); },
            "metadata changed immutable weights");
+    naim::sqlite_store_support::Exec(raw, "DELETE FROM mcp_api_keys");
+    Check(!keys.CanTrainRun("run-one"),
+          "missing key kept its training permission");
     std::cout << "MCP key, role, rotation, idempotency, quota and model "
                  "metadata checks passed\n";
     return 0;

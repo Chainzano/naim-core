@@ -408,12 +408,18 @@ bool McpKeys::OwnsDraft(const std::string &id, int owner) {
   return q.StepRow();
 }
 bool McpKeys::CanTrainRun(const std::string &id) {
-  Statement q(db_.get(), "SELECT key_id FROM mcp_run_origins WHERE run_id=?1");
+  Statement q(db_.get(),
+              "SELECT o.key_id,k.id,u.role FROM mcp_run_origins o "
+              "LEFT JOIN mcp_api_keys k ON k.id=o.key_id "
+              "LEFT JOIN users u ON u.id=o.owner_user_id WHERE o.run_id=?1");
   q.BindText(1, id);
   if (!q.StepRow())
     return true;
+  if (sqlite3_column_type(q.raw(), 1) == SQLITE_NULL ||
+      sqlite3_column_type(q.raw(), 2) == SQLITE_NULL)
+    return false;
   const auto key = Read(ToColumnText(q.raw(), 0));
-  const auto role = OwnerRole(db_.get(), key.at("owner_user_id"));
+  const auto role = ToColumnText(q.raw(), 2);
   return Allows(key, "training", true) &&
          (role == "admin" || role == "training_operator");
 }

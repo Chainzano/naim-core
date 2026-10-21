@@ -73,7 +73,7 @@ void CheckObjectOwner(ControllerStore &store, McpKeys &keys, const Json &key,
                      operation == "training.logs" ||
                      operation == "training.events";
     bool found = false;
-    for (const auto &record : store.LoadModelTrainingRuns(true)) {
+    for (const auto &record : store.LoadModelTrainingRuns()) {
       const auto run = Json::parse(record.payload_json);
       if (run.value("operator", Json::object()).value("user_id", 0) != owner)
         continue;

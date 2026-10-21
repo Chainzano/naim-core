@@ -129,6 +129,17 @@ int training_artifact_cleanup_tests() {
              {"result",
               {{"sha256", winner}, {"library_run_id", "cleanup-run"}}}}})}};
   store.UpsertModelTrainingRun({"cleanup-run", run.dump()});
+  reject([&] { cleanup.Plan(run, "", owner.id, key, true, "", winner); },
+         "training-only deletion unpinned a saved model");
+  auto general_policy = policy;
+  general_policy["model_delete"] = "all";
+  const auto general = keys.Issue(owner.id, general_policy).at("key");
+  const auto purge =
+      cleanup.Plan(run, "", owner.id, general.at("id"), true, "", winner)
+          .at("plan");
+  check(purge.at("targets").size() == 1 &&
+            purge.at("targets")[0].at("sha256") == winner,
+        "general deletion did not select only its explicit saved model");
   auto plan = cleanup.Plan(run, winner, owner.id, key).at("plan");
   check(plan.at("targets").size() == 1 &&
             plan.at("targets")[0].at("sha256") == loser,
@@ -159,9 +170,14 @@ int training_artifact_cleanup_tests() {
       "store01", std::nullopt,
       "training-cleanup:" + plan.at("id").get<std::string>());
   check(work.size() == 1, "cleanup duplicated the node assignment");
-  cleanup.Cancel(plan.at("id"));
+  auto disabled = keys.Update(
+      key, {{"revision", first.at("revision")}, {"enabled", false}});
+  cleanup.ReconcileKeyAccess();
   check(cleanup.Inspect(plan.at("id")).at("state") == "stopped",
         "stop was reported as failure");
+  reject([&] { cleanup.Enqueue(plan.at("id"), owner.id, key); },
+         "disabled key resumed cleanup");
+  keys.Update(key, {{"revision", disabled.at("revision")}, {"enabled", true}});
   cleanup.Enqueue(plan.at("id"), owner.id, key);
   const auto payload = Json::parse(work[0].desired_state_json).at("plan");
   Json receipt{

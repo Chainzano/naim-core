@@ -210,7 +210,7 @@ Json TrainingArtifactCleanup::Plan(const Json &run,
   if (purge)
     protected_hashes.erase(purge_sha);
 
-  for (const auto &record : store_.LoadModelTrainingRuns(true)) {
+  for (const auto &record : store_.LoadModelTrainingRuns()) {
     if (record.id == run.at("id").get<std::string>())
       continue;
     Collect(Json::parse(record.payload_json), protected_hashes, visits);
@@ -369,12 +369,14 @@ Json TrainingArtifactCleanup::Enqueue(const std::string &id, int actor,
   if (plan.at("actor_user_id") != actor || plan.at("key_id") != key)
     throw std::invalid_argument(
         "Use the key and owner that created the cleanup plan.");
-  const auto run = store_.LoadModelTrainingRun(ToColumnText(read.raw(), 0));
+  const auto run_id = ToColumnText(read.raw(), 0);
+  const auto previous_state = ToColumnText(read.raw(), 2);
+  sqlite3_reset(read.raw());
+  const auto run = store_.LoadModelTrainingRun(run_id);
   if (!run)
     throw std::out_of_range("Cleanup source run not found.");
   Authorize(Json::parse(run->payload_json), actor, key,
             !plan.value("purge_sha256", std::string{}).empty());
-  const auto previous_state = ToColumnText(read.raw(), 2);
   if (previous_state == "completed" || previous_state == "queued")
     return Inspect(id);
   // Rebuild before issuing deletion. A new reference must invalidate the
@@ -401,7 +403,10 @@ Json TrainingArtifactCleanup::Enqueue(const std::string &id, int actor,
         "SELECT assignments_json FROM training_artifact_cleanups WHERE id=?1");
     previous.BindText(1, id);
     previous.StepRow();
-    for (const auto &value : Json::parse(ToColumnText(previous.raw(), 0))) {
+    const auto previous_assignments =
+        Json::parse(ToColumnText(previous.raw(), 0));
+    sqlite3_reset(previous.raw());
+    for (const auto &value : previous_assignments) {
       const auto assignment = store_.LoadHostAssignment(value.get<int>());
       if (assignment && assignment->status == HostAssignmentStatus::Failed)
         store_.RetryFailedHostAssignment(
@@ -521,7 +526,9 @@ Json TrainingArtifactCleanup::Cancel(const std::string &id) {
   q.BindText(1, id);
   if (!q.StepRow())
     throw std::out_of_range("Cleanup plan not found.");
-  for (const auto &value : Json::parse(ToColumnText(q.raw(), 0))) {
+  const auto assignments = Json::parse(ToColumnText(q.raw(), 0));
+  sqlite3_reset(q.raw());
+  for (const auto &value : assignments) {
     const auto assignment = store_.LoadHostAssignment(value.get<int>());
     if (assignment && assignment->status != HostAssignmentStatus::Applied &&
         assignment->status != HostAssignmentStatus::Failed)
