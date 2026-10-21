@@ -1,0 +1,295 @@
+#include "mcp/mcp_operations.h"
+#include "mcp/mcp_keys.h"
+#include <algorithm>
+#include <cctype>
+#include <nlohmann/json-schema.hpp>
+#include <stdexcept>
+
+namespace naim::controller {
+namespace {
+using Json = nlohmann::json;
+Json Schema(const std::string &path, bool body, bool revision) {
+  Json properties = Json::object(), required = Json::array();
+  for (const auto *field : {"id", "action_id", "type"}) {
+    if (path.find("{" + std::string(field) + "}") == std::string::npos)
+      continue;
+    properties[field] = {{"type", "string"},
+                         {"minLength", 1},
+                         {"maxLength", 200},
+                         {"pattern", "^[A-Za-z0-9_.:-]+$"}};
+    required.push_back(field);
+  }
+  if (body) {
+    properties["body"] = {{"type", "object"}};
+    required.push_back("body");
+  }
+  properties["query"] = {
+      {"type", "object"},
+      {"maxProperties", 20},
+      {"additionalProperties", {{"type", "string"}, {"maxLength", 500}}}};
+  if (revision) {
+    properties["body"]["properties"] = {
+        {"revision",
+         {{"type", "integer"},
+          {"minimum",
+           path.find("model-library") != std::string::npos ? 0 : 1}}}};
+    properties["body"]["required"] = Json::array({"revision"});
+  }
+  return {{"type", "object"},
+          {"properties", properties},
+          {"required", required},
+          {"additionalProperties", false}};
+}
+Json Op(const char *id, const char *module, const char *method,
+        const char *path, const char *description, bool manage = false,
+        bool body = false, bool revision = false) {
+  return {{"id", id},
+          {"module", module},
+          {"manage", manage},
+          {"method", method},
+          {"path", path},
+          {"description", description},
+          {"input_schema", Schema(path, body, revision)}};
+}
+bool Sensitive(std::string name) {
+  std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  return name.find("token") != std::string::npos ||
+         name.find("secret") != std::string::npos ||
+         name.find("password") != std::string::npos ||
+         name.find("private_key") != std::string::npos ||
+         name.find("credential") != std::string::npos ||
+         name == "environment" || name == "env" || name == "env_file" ||
+         name == "headers" || name == "authorization";
+}
+Json Redact(const Json &value, int depth = 0) {
+  if (depth > 32)
+    return {{"omitted", "Depth limit. Read a specific object."}};
+  if (value.is_object()) {
+    Json result = Json::object();
+    for (const auto &[name, item] : value.items()) {
+      if (Sensitive(name))
+        continue;
+      result[name] = Redact(item, depth + 1);
+    }
+    return result;
+  }
+  if (value.is_array()) {
+    Json result = Json::array();
+    for (const auto &item : value)
+      result.push_back(Redact(item, depth + 1));
+    return result;
+  }
+  return value;
+}
+} // namespace
+Json McpOperationCatalog() {
+  return Json::array(
+      {Op("system.status", "system", "GET", "/api/v1/health",
+          "Controller health and component status."),
+       Op("system.nodes", "system", "GET", "/api/v1/hostd/hosts",
+          "Registered nodes and observed resources."),
+       Op("system.dashboard", "system", "GET", "/api/v1/dashboard",
+          "System summary."),
+       Op("planes.list", "planes", "GET", "/api/v1/planes", "List planes."),
+       Op("planes.read", "planes", "GET", "/api/v1/planes/{id}/dashboard",
+          "Plane state and resources."),
+       Op("planes.create", "planes", "POST", "/api/v1/planes",
+          "Create a plane from a desired state.", true, true),
+       Op("planes.start", "planes", "POST", "/api/v1/planes/{id}/start",
+          "Start a plane.", true),
+       Op("planes.stop", "planes", "POST", "/api/v1/planes/{id}/stop",
+          "Stop a plane.", true),
+       Op("planes.delete", "planes", "DELETE", "/api/v1/planes/{id}",
+          "Delete an unused plane.", true),
+       Op("models.list", "models", "GET", "/api/v1/model-library",
+          "Models, sizes, quantization and storage references."),
+       Op("models.jobs", "models", "GET", "/api/v1/model-library/jobs",
+          "Model import and quantization jobs."),
+       Op("models.download", "models", "POST", "/api/v1/model-library/download",
+          "Import model files to managed storage.", true, true),
+       Op("models.quantize", "models", "POST", "/api/v1/model-library/quantize",
+          "Create a quantized model version.", true, true),
+       Op("models.update", "models", "PATCH", "/api/v1/model-library",
+          "Update model name, description and tags by model_id.", true, true,
+          true),
+       Op("models.delete", "models", "DELETE", "/api/v1/model-library",
+          "Delete an unused model by model_id. Requires general deletion.",
+          true, true),
+       Op("training.blocks", "training", "GET", "/api/v1/training/blocks",
+          "Find graph block types. Filter by type before reading full "
+          "schemas."),
+       Op("training.plans", "training", "GET", "/api/v1/training/plans",
+          "Reusable training plan generators."),
+       Op("training.resources", "training", "GET", "/api/v1/training/resources",
+          "Available models, datasets, artifacts, nodes and storage."),
+       Op("training.artifacts", "training", "GET", "/api/v1/training/artifacts",
+          "Immutable training artifact versions and checked replicas."),
+       Op("training.drafts", "training", "GET", "/api/v1/training/drafts",
+          "Your MCP graph drafts."),
+       Op("training.draft.read", "training", "GET",
+          "/api/v1/training/drafts/{id}", "Read one graph draft."),
+       Op("training.draft.create", "training", "POST",
+          "/api/v1/training/drafts",
+          "Create a graph draft with a GPU budget and storage node.", true,
+          true),
+       Op("training.plan.create", "training", "POST",
+          "/api/v1/training/plans/{type}",
+          "Create a graph from a registered plan generator.", true, true),
+       Op("training.draft.update", "training", "PUT",
+          "/api/v1/training/drafts/{id}",
+          "Save a graph draft at its current revision.", true, true, true),
+       Op("training.validate", "training", "POST",
+          "/api/v1/training/drafts/{id}/validate",
+          "Check ports, parameters, storage and execution limits.", true, true,
+          true),
+       Op("training.start", "training", "POST",
+          "/api/v1/training/drafts/{id}/start",
+          "Start a checked graph at the saved revision.", true, true, true),
+       Op("training.runs", "training", "GET", "/api/v1/training/runs",
+          "Your training runs and current status."),
+       Op("training.run.read", "training", "GET", "/api/v1/training/runs/{id}",
+          "Run status, graph and stage summaries."),
+       Op("training.results", "training", "GET",
+          "/api/v1/training/runs/{id}/results",
+          "Measured results and model report."),
+       Op("training.stop", "training", "POST",
+          "/api/v1/training/runs/{id}/stop",
+          "Stop a run and retain available results.", true),
+       Op("training.resume", "training", "POST",
+          "/api/v1/training/runs/{id}/resume",
+          "Resume eligible work within the original key allowance.", true),
+       Op("training.recover", "training", "POST",
+          "/api/v1/training/runs/{id}/recover",
+          "Recover an interrupted graph action.", true, true),
+       Op("training.metrics", "training", "GET",
+          "/api/v1/training/jobs/{id}/metrics", "Measured training progress."),
+       Op("training.logs", "training", "GET", "/api/v1/training/jobs/{id}/logs",
+          "A bounded page of job logs; use the returned cursor."),
+       Op("training.events", "training", "GET",
+          "/api/v1/training/jobs/{id}/events", "Job events after a cursor."),
+       Op("storage.resources", "storage", "GET", "/api/v1/training/resources",
+          "Datasets and storage nodes; no local path is required."),
+       Op("storage.browse", "storage", "POST",
+          "/api/v1/training/storage/browse",
+          "Request a managed storage directory listing.", false, true),
+       Op("storage.listing", "storage", "GET",
+          "/api/v1/training/storage/browse/{id}",
+          "Read a requested storage listing."),
+       Op("knowledge.status", "knowledge", "GET",
+          "/api/v1/knowledge-vault/status", "Knowledge Vault availability."),
+       Op("knowledge.search", "knowledge", "POST",
+          "/api/v1/knowledge-vault/search", "Search scoped knowledge.", false,
+          true),
+       Op("knowledge.context", "knowledge", "POST",
+          "/api/v1/knowledge-vault/context",
+          "Retrieve a bounded knowledge context.", false, true),
+       Op("knowledge.blocks", "knowledge", "GET",
+          "/api/v1/knowledge-vault/blocks", "List knowledge blocks."),
+       Op("knowledge.block.read", "knowledge", "GET",
+          "/api/v1/knowledge-vault/blocks/{id}", "Read a knowledge block."),
+       Op("knowledge.block.create", "knowledge", "POST",
+          "/api/v1/knowledge-vault/blocks", "Create a knowledge block.", true,
+          true),
+       Op("knowledge.block.update", "knowledge", "PUT",
+          "/api/v1/knowledge-vault/blocks/{id}", "Update a knowledge block.",
+          true, true),
+       Op("knowledge.block.delete", "knowledge", "DELETE",
+          "/api/v1/knowledge-vault/blocks/{id}", "Delete a knowledge block.",
+          true),
+       Op("skills.list", "skills", "GET", "/api/v1/skills-factory",
+          "List available skills."),
+       Op("skills.read", "skills", "GET", "/api/v1/skills-factory/{id}",
+          "Read one skill."),
+       Op("skills.create", "skills", "POST", "/api/v1/skills-factory",
+          "Create a skill.", true, true),
+       Op("skills.update", "skills", "PUT", "/api/v1/skills-factory/{id}",
+          "Update a skill.", true, true),
+       Op("skills.delete", "skills", "DELETE", "/api/v1/skills-factory/{id}",
+          "Delete a skill.", true),
+       Op("events.list", "events", "GET", "/api/v1/events",
+          "System events after a cursor.")});
+}
+bool McpOperationAllowed(const Json &key, const Json &operation) {
+  const bool manage = operation.at("manage");
+  const std::string module = operation.at("module");
+  if (!McpKeys::Allows(key, module, manage))
+    return false;
+  const std::string role = key.value("owner_role", std::string{});
+  if (manage && role != "admin" &&
+      !(module == "training" && role == "training_operator"))
+    return false;
+  if (operation.at("id") == "models.delete" &&
+      key.value("model_delete", std::string("none")) != "all")
+    return false;
+  return true;
+}
+HttpRequest McpOperationRequest(const Json &operation, const Json &arguments) {
+  nlohmann::json_schema::json_validator validator;
+  validator.set_root_schema(operation.at("input_schema"));
+  validator.validate(arguments);
+  HttpRequest request;
+  request.method = operation.at("method");
+  request.path = operation.at("path");
+  for (const auto *field : {"id", "action_id", "type"}) {
+    const auto token = "{" + std::string(field) + "}";
+    const auto position = request.path.find(token);
+    if (position != std::string::npos)
+      request.path.replace(position, token.size(),
+                           arguments.at(field).get<std::string>());
+  }
+  if (arguments.contains("body"))
+    request.body = arguments.at("body").dump();
+  for (const auto &[key, value] :
+       arguments.value("query", Json::object()).items()) {
+    if (Sensitive(key))
+      throw std::invalid_argument(
+          "Credentials are not MCP operation parameters.");
+    request.query_params[key] = value.get<std::string>();
+  }
+  request.headers["content-type"] = "application/json";
+  return request;
+}
+Json McpCompactResult(const Json &value, const Json &options) {
+  Json result = Redact(value);
+  if (options.contains("select")) {
+    Json selected = Json::object();
+    const auto fields = options.at("select");
+    if (!fields.is_array() || fields.size() > 20)
+      throw std::invalid_argument("Select up to 20 JSON pointer fields.");
+    for (const auto &field : fields) {
+      const auto path = field.get<std::string>();
+      const Json::json_pointer pointer(path);
+      if (result.contains(pointer))
+        selected[path] = result.at(pointer);
+    }
+    result = std::move(selected);
+  }
+  const int limit = std::clamp(options.value("limit", 20), 1, 100);
+  const int offset = options.value("offset", 0);
+  if (offset < 0)
+    throw std::invalid_argument("Use a nonnegative offset.");
+  Json pages = Json::array();
+  const auto page = [&](Json &array, const std::string &path) {
+    const auto count = static_cast<int>(array.size());
+    Json items = Json::array();
+    for (int i = offset; i < count && i < offset + limit; ++i)
+      items.push_back(array[i]);
+    array = std::move(items);
+    pages.push_back(
+        {{"path", path},
+         {"total", count},
+         {"next_offset",
+          offset + limit < count ? Json(offset + limit) : Json(nullptr)}});
+  };
+  if (result.is_array())
+    page(result, "");
+  else if (result.is_object()) {
+    for (auto &[key, item] : result.items())
+      if (item.is_array())
+        page(item, "/" + key);
+  }
+  return {{"data", result}, {"pages", pages}};
+}
+} // namespace naim::controller

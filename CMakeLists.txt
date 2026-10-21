@@ -728,6 +728,9 @@ add_executable(
   controller/src/notifications/mail.cpp
   controller/src/notifications/email_service.cpp
   controller/src/notifications/email_http.cpp
+  controller/src/mcp/mcp_keys.cpp
+  controller/src/mcp/mcp_operations.cpp
+  controller/src/mcp/mcp_http.cpp
   controller/src/infra/controller_event_service.cpp
   controller/src/infra/controller_health_service.cpp
   controller/src/infra/controller_print_service.cpp
@@ -791,6 +794,7 @@ add_executable(
   controller/src/model/model_conversion_service.cpp
   controller/src/model/model_library_node_placement.cpp
   controller/src/model/model_library_service.cpp
+    controller/src/model/model_library_metadata.cpp
   controller/src/model/model_library_support.cpp
   controller/src/training/training_progress_store.cpp
   controller/src/training/training_service.cpp

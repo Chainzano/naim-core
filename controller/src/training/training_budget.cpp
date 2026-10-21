@@ -1,4 +1,5 @@
 #include "training/training_budget.h"
+#include "mcp/mcp_keys.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
@@ -74,6 +75,7 @@ TrainingBudgetLedger::TrainingBudgetLedger(const std::string &path, Clock clock)
     throw std::runtime_error("Training budget storage is unavailable.");
   }
   db_.reset(raw);
+  EnsureMcpSchema(raw);
   sqlite3_busy_timeout(raw, 5000);
   Exec(
       raw,
@@ -327,6 +329,7 @@ Json TrainingBudgetLedger::Reserve(const std::string &budget,
     transaction.Commit();
     return previous;
   }
+  CheckMcpGpuReservation(db_.get(), run, maximum);
   if (Read(budget).at("remaining_gpu_ms").get<std::int64_t>() < maximum)
     throw TrainingBudgetConflict(
         "The shared experiment GPU budget has insufficient unreserved time.");
@@ -424,6 +427,7 @@ Json TrainingBudgetLedger::Activate(const std::string &id, int assignment,
         "Claim the worker assignment before GPU allocation.");
   Transaction transaction(db_.get());
   const auto value = Lease(id);
+  CheckMcpGpuReservation(db_.get(), value.at("run_id"), 0);
   const auto now = clock_();
   if (value.at("node_name") != node)
     throw TrainingBudgetConflict("The GPU lease belongs to another node.");

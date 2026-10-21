@@ -12,6 +12,7 @@
 #include "training/training_native_artifacts.h"
 #include "training/training_recovery.h"
 #include "training/training_service.h"
+#include "mcp/mcp_keys.h"
 #include "training/training_workflow_catalog.h"
 #include <algorithm>
 #include <cctype>
@@ -1951,6 +1952,15 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
             throw std::invalid_argument(
                 "Select an experiment budget that you own or created.");
         }
+        if (request.mcp_identity) {
+          EnsureMcpSchema(db.db.get());
+          run["mcp_key_id"] = request.mcp_identity->key_id;
+          Statement origin(db.db.get(), "INSERT OR IGNORE INTO mcp_run_origins(run_id,key_id,owner_user_id) VALUES(?1,?2,?3)");
+          origin.BindText(1, run_id);
+          origin.BindText(2, request.mcp_identity->key_id);
+          origin.BindInt(3, request.mcp_identity->owner_user_id);
+          origin.StepDone();
+        }
         run["experiment_budget_id"] = group_id;
         run["execution_contract_version"] = 2;
         if (const auto image =
@@ -2409,6 +2419,15 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
     if (!raw.contains("graph") || raw.value("hidden", false) ||
         raw.value("workflow_finished", false))
       continue;
+    if (raw.contains("mcp_key_id") && raw.value("control", std::string{}) == "running" &&
+        !McpKeys(db_path).CanTrainRun(record.id)) {
+      HttpRequest stop;
+      stop.method = "POST";
+      stop.path = "/api/v1/training/runs/" + record.id + "/stop";
+      stop.body = "{}";
+      HandleRuns(db_path, stop);
+      continue;
+    }
     db.Renew();
     auto projected = BuildRunPayload(store, record);
     auto &budget = raw["budget"];

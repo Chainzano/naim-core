@@ -1,5 +1,6 @@
 #include "http/controller_http_router.h"
 #include "notifications/email_http.h"
+#include "mcp/mcp_http.h"
 
 #include "app/controller_listener_policy.h"
 
@@ -1003,6 +1004,9 @@ HttpResponse ControllerHttpRouter::HandlePlaneInteractionRequest(
 HttpResponse
 ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
   auth_support_.CleanupExpiredPendingAuthFlows();
+  if (const auto mcp = HandleMcpRequest(db_path_, auth_support_, request,
+          [this](const HttpRequest &operation) { return HandleRequest(operation); }))
+    return *mcp;
   if (request.path == "/health" || request.path == "/api/v1/health") {
     if (request.method != "GET") {
       return deps_.build_json_response(
@@ -1245,6 +1249,7 @@ ControllerHttpRouter::HandleRequest(const HttpRequest &request) const {
         }
         if (request.method != "GET" && request.method != "HEAD" &&
             authenticated_user.has_value() &&
+            !(request.mcp_identity && request.mcp_identity->read_only) &&
             authenticated_user->first.role != "admin" &&
             !(authenticated_user->first.role == "training_operator" &&
               request.path.starts_with("/api/v1/training/") &&

@@ -16,6 +16,9 @@
       header_up X-Forwarded-Host {host}
     }
 
+    @mcp path /mcp
+    reverse_proxy @mcp {$NAIM_MCP_UPSTREAM:naim-mcp:18085}
+
     @api path /api/*
     reverse_proxy @api {$NAIM_CONTROLLER_UPSTREAM} {
       header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}

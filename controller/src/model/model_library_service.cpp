@@ -1,4 +1,5 @@
 #include "model/model_library_service.h"
+#include "model/model_library_metadata.h"
 #include "training/training_artifacts.h"
 
 #include <algorithm>
@@ -507,6 +508,7 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
           });
       if (existing != items.end()) {
         (*existing)["source_run_id"] = run.at("id");
+        (*existing)["sha256"] = result.value("sha256", std::string{});
         (*existing)["acceptance"] = result.value("acceptance", json::object());
         (*existing)["model_status"] = (*existing)["acceptance"].value(
             "status", std::string("experimental"));
@@ -518,6 +520,7 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
       }
       items.push_back(json{
           {"path", model_path},
+          {"sha256", result.value("sha256", std::string{})},
           {"name", result.value("library_name",
                                 run.value("output_name", std::string{}))},
           {"kind", result.value("artifact_type", std::string{}) == "asr"
@@ -581,6 +584,7 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
          summary.has_storage_capacity ? json(summary.storage_free_bytes) : json(nullptr)},
     });
   }
+  naim::controller::ModelLibraryMetadata(db_path).Apply(items);
   return json{{"items", items}, {"roots", roots}, {"jobs", jobs}, {"nodes", nodes}};
 }
 
@@ -634,6 +638,21 @@ HttpResponse ModelLibraryService::SetSkillsFactoryWorker(
       200,
       json{{"status", "updated"}, {"path", normalized_path}},
       {});
+}
+
+HttpResponse ModelLibraryService::UpdateMetadata(
+    const std::string &db_path, const HttpRequest &request) const {
+  try {
+    const auto body = support_.parse_json_request_body(request);
+    const auto id = body.at("model_id").get<std::string>();
+    const auto items = BuildPayload(db_path).at("items");
+    if (std::none_of(items.begin(), items.end(), [&](const json &item) { return item.at("id") == id; }))
+      return support_.build_json_response(404, {{"message", "Model not found."}}, {});
+    return support_.build_json_response(200,
+      naim::controller::ModelLibraryMetadata(db_path).Update(id, body.at("revision"), body.at("metadata")), {});
+  } catch (const std::exception &error) {
+    return support_.build_json_response(422, {{"message", error.what()}}, {});
+  }
 }
 
 HttpResponse ModelLibraryService::DeleteEntryByPath(
