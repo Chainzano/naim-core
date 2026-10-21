@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "naim/state/state_json_settings_codecs.h"
+#include "naim/state/state_json_runtime_codecs.h"
 
 namespace naim {
 
@@ -60,10 +61,6 @@ std::string DesiredStateSqliteCodec::SerializeInferenceSettings(
       {"flashinfer_sampler", settings.flashinfer_sampler},
       {"flashinfer_autotune", settings.flashinfer_autotune},
       {"trust_remote_code", settings.trust_remote_code},
-      {"reasoning_parser", settings.reasoning_parser},
-      {"tool_call_parser", settings.tool_call_parser},
-      {"enable_auto_tool_choice", settings.enable_auto_tool_choice},
-      {"language_model_only", settings.language_model_only},
       {"gguf_cache_dir", settings.gguf_cache_dir},
       {"infer_log_dir", settings.infer_log_dir},
       {"llama_port", settings.llama_port},
@@ -455,21 +452,7 @@ std::string DesiredStateSqliteCodec::SerializeRuntimeGpuNodes(
     const std::vector<RuntimeGpuNode>& gpu_nodes) {
   json value = json::array();
   for (const auto& gpu_node : gpu_nodes) {
-    json gpu_node_json = {
-        {"name", gpu_node.name},
-        {"node_name", gpu_node.node_name},
-        {"gpu_device", gpu_node.gpu_device},
-        {"placement_mode", ToString(gpu_node.placement_mode)},
-        {"share_mode", ToString(gpu_node.share_mode)},
-        {"gpu_fraction", gpu_node.gpu_fraction},
-        {"priority", gpu_node.priority},
-        {"preemptible", gpu_node.preemptible},
-        {"enabled", gpu_node.enabled},
-    };
-    if (gpu_node.memory_cap_mb.has_value()) {
-      gpu_node_json["memory_cap_mb"] = *gpu_node.memory_cap_mb;
-    }
-    value.push_back(std::move(gpu_node_json));
+    value.push_back(StateJsonRuntimeCodecs::ToJson(gpu_node));
   }
   return value.dump();
 }
@@ -516,68 +499,11 @@ GatewaySettings DesiredStateSqliteCodec::DeserializeGatewaySettings(const std::s
 }
 
 DiskKind DesiredStateSqliteCodec::ParseDiskKind(const std::string& value) {
-  if (value == "plane-shared") {
-    return DiskKind::PlaneShared;
-  }
-  if (value == "infer-private") {
-    return DiskKind::InferPrivate;
-  }
-  if (value == "worker-private") {
-    return DiskKind::WorkerPrivate;
-  }
-  if (value == "app-private") {
-    return DiskKind::AppPrivate;
-  }
-  if (value == "skills-private") {
-    return DiskKind::SkillsPrivate;
-  }
-  if (value == "browsing-private") {
-    return DiskKind::BrowsingPrivate;
-  }
-  if (value == "webgateway-private") {
-    return DiskKind::BrowsingPrivate;
-  }
-  if (value == "interaction-private") {
-    return DiskKind::InteractionPrivate;
-  }
-  if (value == "voice-module-private") {
-    return DiskKind::VoiceModulePrivate;
-  }
-  if (value == "voice-maker-private") {
-    return DiskKind::VoiceMakerPrivate;
-  }
-  throw std::runtime_error("unknown disk kind '" + value + "'");
+  return StateJsonRuntimeCodecs::ParseDiskKind(value);
 }
 
 InstanceRole DesiredStateSqliteCodec::ParseInstanceRole(const std::string& value) {
-  if (value == "infer") {
-    return InstanceRole::Infer;
-  }
-  if (value == "worker") {
-    return InstanceRole::Worker;
-  }
-  if (value == "app") {
-    return InstanceRole::App;
-  }
-  if (value == "skills") {
-    return InstanceRole::Skills;
-  }
-  if (value == "browsing") {
-    return InstanceRole::Browsing;
-  }
-  if (value == "webgateway") {
-    return InstanceRole::Browsing;
-  }
-  if (value == "interaction") {
-    return InstanceRole::Interaction;
-  }
-  if (value == "voice-module") {
-    return InstanceRole::VoiceModule;
-  }
-  if (value == "voice-maker") {
-    return InstanceRole::VoiceMaker;
-  }
-  throw std::runtime_error("unknown instance role '" + value + "'");
+  return StateJsonRuntimeCodecs::ParseInstanceRole(value);
 }
 
 }  // namespace naim

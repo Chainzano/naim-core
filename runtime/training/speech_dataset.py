@@ -113,6 +113,34 @@ def write_rows(path, rows):
     temporary.replace(path)
 
 
+def verify_speech_records(root, manifest, progress=None):
+    """Bind recording rows to checked files without decoding their audio again."""
+    if manifest.get("format") != "naim-speech-dataset-v1":
+        return
+    root = Path(root)
+    files = {entry["path"]: entry for entry in manifest["files"]}
+    for name in files:
+        if not name.endswith(".jsonl"):
+            continue
+        seen = set()
+        with (root / name).open(encoding="utf-8") as stream:
+            for number, line in enumerate(stream, 1):
+                if progress and number % 1000 == 1 and progress.should_stop():
+                    raise InterruptedError("speech source verification stopped")
+                row = json.loads(line)
+                # Speech packages also contain text-only punctuation records.
+                if "audio_path" not in row:
+                    continue
+                audio = row["audio_path"]
+                location = f"{name}:{number}"
+                if audio in seen:
+                    raise ValueError("duplicate audio reference: " + location)
+                seen.add(audio)
+                entry = files.get(audio)
+                if entry is None or row.get("sha256") != entry["sha256"]:
+                    raise ValueError("audio row checksum differs from its file: " + location)
+
+
 def scan_librispeech(root, subset, progress=None):
     import soundfile as sf
     rows, rejected = [], []
@@ -271,6 +299,7 @@ def publish_archive(job, progress):
     manifest = json.loads((root / "dataset-version.json").read_text())
     if not manifest["quality"]["valid"] or manifest["version"] != job["training_config"]["dataset_recipe"]["version"]:
         raise ValueError("the published dataset version does not match this preparation job")
+    verify_speech_records(root, manifest, progress)
     if (root / "dataset-artifact.json").exists():
         reference = json.loads((root / "dataset-artifact.json").read_text())
         if digest(reference["archive_path"]) != reference["archive_sha256"]:
@@ -470,6 +499,7 @@ def _materialize(job, progress=None):
     if manifest["version"] != reference["version"] or not manifest["quality"]["valid"]:
         raise ValueError("dataset version is invalid or does not match")
     verify_files(target, manifest["files"], reference["manifest_sha256"], progress)
+    verify_speech_records(target, manifest, progress)
     atomic_json(stamp, attempt)
     # Runtime paths are derived from the verified version, never from a storage host's path.
     source_name = Path(job["dataset_source"]).name

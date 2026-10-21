@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 
 from progress import atomic_json
-from speech_dataset import digest, publish_archive, write_rows
+from speech_dataset import digest, publish_archive, verify_speech_records, write_rows
 from speech_text import normalize
 
 
@@ -20,28 +20,7 @@ def verify_source(source, progress=None):
         raise ValueError("invalid source version: " + source["name"])
     from input_verification import verify_files
     verify_files(root, manifest["files"], reference["manifest_sha256"], progress)
-    if manifest.get("format") == "naim-speech-dataset-v1":
-        # File checksums alone cannot detect rows that point at an overwritten WAV.
-        files = {entry["path"]: entry for entry in manifest["files"]}
-        for name in files:
-            if not name.endswith(".jsonl"):
-                continue
-            seen = set()
-            for number, line in enumerate((root / name).read_text().splitlines(), 1):
-                if progress and number % 1000 == 1 and progress.should_stop():
-                    raise InterruptedError("speech source verification stopped")
-                row = json.loads(line)
-                # Speech packages can also contain text-only punctuation data.
-                if "audio_path" not in row:
-                    continue
-                audio = row["audio_path"]
-                location = f"{source['name']}/{name}:{number}"
-                if audio in seen:
-                    raise ValueError("duplicate audio reference: " + location)
-                seen.add(audio)
-                entry = files.get(audio)
-                if entry is None or row.get("sha256") != entry["sha256"]:
-                    raise ValueError("audio row checksum differs from its file: " + location)
+    verify_speech_records(root, manifest, progress)
     return root
 
 

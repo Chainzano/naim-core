@@ -18,6 +18,7 @@ class NativeArtifactTests(unittest.TestCase):
             (root / "clip.wav").write_bytes(b"audio")
         for split in ["train", "validation", "test"]:
             rows = [{"audio_path": "clip.wav", "text": "words", "language": "en",
+                     **({"sha256": checksum(root / "clip.wav")} if not sources else {}),
                      **({"dataset_source_name": name} if name else {})} for name in ([item["name"] for item in sources] or [""])]
             (root / (split + ".jsonl")).write_text("".join(json.dumps(row) + "\n" for row in rows))
         if sources: (root / "sources.json").write_text(json.dumps({"sources": list(sources)}))
@@ -62,6 +63,24 @@ class NativeArtifactTests(unittest.TestCase):
                 "marker": marker.name, "manifest_sha256": checksum(marker)}, [mixture])
             self.assertEqual(cache["dataset_id"], mixture["sha256"])
             self.assertEqual(cache["dependencies"][0]["sha256"], mixture["sha256"])
+
+    def test_native_adoption_rejects_consistently_hashed_duplicate_audio_rows(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp).resolve() / "adopt"
+            selected = self.write(output / "native-source", "naim-speech-dataset-v1")
+            root = Path(selected["path"])
+            rows = root / "train.jsonl"
+            rows.write_text(rows.read_text() * 2)
+            marker = root / selected["marker"]
+            document = json.loads(marker.read_text())
+            document["quality"]["splits"]["train"]["rows"] = 2
+            for entry in document["files"]:
+                if entry["path"] == rows.name:
+                    entry.update(size_bytes=rows.stat().st_size, sha256=checksum(rows))
+            marker.write_text(json.dumps(document))
+            selected["manifest_sha256"] = checksum(marker)
+            with self.assertRaisesRegex(ValueError, "duplicate audio reference"):
+                self.run_adopt(output, selected)
 
 
 if __name__ == "__main__": unittest.main()
