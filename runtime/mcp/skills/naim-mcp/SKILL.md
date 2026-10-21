@@ -54,3 +54,8 @@ Model weights are immutable versions. Model metadata can be edited. Cleanup
 uses checked artifact identities and dependency protection. Under training-only
 deletion, clean only extra artifacts from this key's runs after selecting the
 retained model. General deletion requires its separate permission.
+
+For resource discovery, use `options.query` to match IDs, names, kinds or formats
+before paging. `training.blocks` uses `options.type` for one block type.
+`training.plans` and `training.executors` use it for one id. Set `detail=true`
+only when the full schema or manifest is needed.

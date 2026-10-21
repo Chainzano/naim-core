@@ -126,6 +126,13 @@ Json Redact(const Json &value, int depth = 0) {
     for (const auto &[name, item] : value.items()) {
       if (Sensitive(name))
         continue;
+      if (name.ends_with("_json") && item.is_string()) {
+        const auto parsed =
+            Json::parse(item.get<std::string>(), nullptr, false);
+        if (!parsed.is_discarded())
+          result[name] = Redact(parsed, depth + 1);
+        continue;
+      }
       result[name] = Redact(item, depth + 1);
     }
     return result;
@@ -181,6 +188,9 @@ Json McpOperationCatalog() {
           "schemas."),
        Op("training.plans", "training", "GET", "/api/v1/training/plans",
           "Reusable training plan generators."),
+       Op("training.executors", "training", "GET", "/api/v1/training/executors",
+          "Executor summaries. Use options.type=id and detail=true for one "
+          "full manifest."),
        Op("training.resources", "training", "GET", "/api/v1/training/resources",
           "Available models, datasets, artifacts, nodes and storage."),
        Op("training.artifacts", "training", "GET", "/api/v1/training/artifacts",
@@ -326,6 +336,40 @@ HttpRequest McpOperationRequest(const Json &operation, const Json &arguments) {
 }
 Json McpCompactResult(const Json &value, const Json &options) {
   Json result = Redact(value);
+  const auto query = options.value("query", std::string{});
+  if (!query.empty()) {
+    auto lower = [](std::string text) {
+      std::transform(
+          text.begin(), text.end(), text.begin(),
+          [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      return text;
+    };
+    const auto needle = lower(query);
+    const auto filter = [&](Json &array) {
+      array.erase(
+          std::remove_if(
+              array.begin(), array.end(),
+              [&](const Json &item) {
+                if (!item.is_object())
+                  return true;
+                for (const auto *field : {"id", "name", "label", "type",
+                                          "format", "kind", "description"})
+                  if (item.contains(field) && item.at(field).is_string() &&
+                      lower(item.at(field).get<std::string>()).find(needle) !=
+                          std::string::npos)
+                    return false;
+                return true;
+              }),
+          array.end());
+    };
+    if (result.is_array())
+      filter(result);
+    else if (result.is_object())
+      for (auto &[name, item] : result.items())
+        if (item.is_array())
+          filter(item);
+  }
+
   if (options.contains("select")) {
     Json selected = Json::object();
     const auto fields = options.at("select");

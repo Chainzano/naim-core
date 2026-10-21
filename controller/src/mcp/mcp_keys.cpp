@@ -408,8 +408,7 @@ bool McpKeys::OwnsDraft(const std::string &id, int owner) {
   return q.StepRow();
 }
 bool McpKeys::CanTrainRun(const std::string &id) {
-  Statement q(db_.get(), "SELECT k.id FROM mcp_run_origins o JOIN mcp_api_keys "
-                         "k ON k.id=o.key_id WHERE o.run_id=?1");
+  Statement q(db_.get(), "SELECT key_id FROM mcp_run_origins WHERE run_id=?1");
   q.BindText(1, id);
   if (!q.StepRow())
     return true;

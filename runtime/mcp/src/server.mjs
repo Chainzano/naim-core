@@ -11,6 +11,7 @@ const options = z.object({
   offset: z.number().int().min(0).optional(),
   detail: z.boolean().optional(),
   type: z.string().max(100).optional(),
+  query: z.string().max(200).optional(),
 }).strict().optional();
 const tools = {
   naim_discover: {

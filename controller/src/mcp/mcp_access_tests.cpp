@@ -114,6 +114,15 @@ int mcp_access_tests() {
   check(HandleMcpRequest(database, auth, management, callback)->status_code ==
             403,
         "key management ignored Origin");
+  const auto redacted = McpCompactResult(
+      {{"max_tokens", 10},
+       {"capabilities_json",
+        R"({"access_token":"private-fixture","gpu_count":2})"}},
+      Json::object());
+  check(redacted.at("data").at("max_tokens") == 10 &&
+            redacted.at("data").at("capabilities_json").at("gpu_count") == 2 &&
+            redacted.dump().find("private-fixture") == std::string::npos,
+        "serialized JSON leaked credentials or removed public token settings");
   const auto catalog = McpOperationCatalog();
   const auto draft =
       *std::find_if(catalog.begin(), catalog.end(), [](const Json &item) {

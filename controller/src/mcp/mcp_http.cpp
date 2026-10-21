@@ -346,6 +346,34 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
         result = std::move(storage);
       }
 
+      if ((name == "training.plans" && result.contains("plans")) ||
+          (name == "training.executors" && result.contains("executors"))) {
+        const auto options = input.value("options", Json::object());
+        const auto type = options.value("type", std::string{});
+        auto &items = result[name == "training.plans" ? "plans" : "executors"];
+        if (!type.empty())
+          items.erase(std::remove_if(items.begin(), items.end(),
+                                     [&](const Json &item) {
+                                       return item.value("id", std::string{}) !=
+                                              type;
+                                     }),
+                      items.end());
+        if (!options.value("detail", false))
+          for (auto &item : items) {
+            Json summary;
+            for (const auto *field :
+                 {"id", "label", "description", "available",
+                  "budget_hint_hours", "version", "families", "image"})
+              if (item.contains(field))
+                summary[field] = item.at(field);
+            if (item.contains("operations")) {
+              summary["operations"] = Json::array();
+              for (const auto &operation : item.at("operations"))
+                summary["operations"].push_back(operation.at("id"));
+            }
+            item = std::move(summary);
+          }
+      }
       if (name == "training.blocks" && result.contains("blocks")) {
         const auto options = input.value("options", Json::object());
         const auto type = options.value("type", std::string{});

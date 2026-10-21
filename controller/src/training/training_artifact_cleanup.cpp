@@ -137,6 +137,9 @@ Json TrainingArtifactCleanup::Plan(const Json &run,
       metadata.at(selected).at("kind") != "model")
     throw std::invalid_argument(
         "Retain a checked model before cleaning candidates.");
+  if (!purge && !metadata.at(keep).value("available", false))
+    throw std::invalid_argument(
+        "The retained model needs a checked available copy.");
   std::set<std::string> candidates, protected_hashes;
   if (!purge)
     protected_hashes.insert(keep);
