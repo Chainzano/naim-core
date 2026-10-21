@@ -88,6 +88,23 @@ int main() {
                         .find(secret) == std::string::npos,
             "plaintext key persisted");
     }
+    naim::sqlite_store_support::Exec(raw, "PRAGMA journal_mode=WAL");
+    std::atomic<int> authentication_failures{0};
+    std::vector<std::thread> authentication_threads;
+    for (int worker = 0; worker < 4; ++worker)
+      authentication_threads.emplace_back([&] {
+        try {
+          McpKeys concurrent(path);
+          for (int request = 0; request < 30; ++request)
+            concurrent.Authenticate(secret);
+        } catch (const std::exception &) {
+          ++authentication_failures;
+        }
+      });
+    for (auto &thread : authentication_threads)
+      thread.join();
+    Check(authentication_failures == 0,
+          "concurrent valid keys failed authentication in WAL storage");
     const auto rotated = keys.Rotate(id);
     Reject([&] { keys.Authenticate(secret); }, "old secret survived rotation");
     Check(keys.Authenticate(rotated.at("secret")).at("id") == id,

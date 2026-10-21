@@ -172,7 +172,7 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
       Json key;
       try {
         key = keys.Authenticate(authorization->second.substr(7));
-      } catch (const std::exception &) {
+      } catch (const McpKeyAuthenticationError &) {
         return Reply(401, {{"code", "mcp_key_invalid"}});
       }
       if (suffix == "/authorize")
@@ -346,6 +346,38 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
         result = std::move(storage);
       }
 
+      if ((name == "training.resources" || name == "storage.resources") &&
+          !input.value("options", Json::object()).value("detail", false)) {
+        for (const auto *collection :
+             {"models", "datasets", "artifacts", "checkpoint_jobs",
+              "native_sources", "packages", "completed_runs"}) {
+          if (!result.contains(collection) || !result.at(collection).is_array())
+            continue;
+          for (auto &item : result[collection]) {
+            Json summary;
+            for (const auto *field :
+                 {"id", "name", "kind", "format", "sha256", "size_bytes",
+                  "file_count", "node_name", "storage_node", "source_run_id",
+                  "source_run_name", "job_id", "connected", "available",
+                  "lifecycle", "calibrated", "dataset_id", "dataset_version"})
+              if (item.contains(field))
+                summary[field] = item.at(field);
+            if (item.contains("artifact"))
+              for (const auto *field :
+                   {"kind", "format", "sha256", "size_bytes"})
+                if (item.at("artifact").contains(field))
+                  summary[field] = item.at("artifact").at(field);
+            if (item.contains("replicas")) {
+              summary["locations"] = Json::array();
+              for (const auto &copy : item.at("replicas"))
+                summary["locations"].push_back(
+                    {{"node_name", copy.at("node_name")},
+                     {"state", copy.at("state")}});
+            }
+            item = std::move(summary);
+          }
+        }
+      }
       if ((name == "training.plans" && result.contains("plans")) ||
           (name == "training.executors" && result.contains("executors"))) {
         const auto options = input.value("options", Json::object());

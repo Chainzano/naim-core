@@ -305,17 +305,23 @@ Json McpKeys::Rotate(const std::string &id) {
 }
 Json McpKeys::Authenticate(const std::string &secret) {
   if (!secret.starts_with("naim_mcp_") || secret.size() > 256)
-    throw std::runtime_error("A valid MCP API key is required.");
+    throw McpKeyAuthenticationError("A valid MCP API key is required.");
   Statement q(db_.get(), std::string(SelectKey) + "WHERE secret_hash=?1");
   q.BindText(1, naim::ComputeSha256Hex(secret));
   if (!q.StepRow())
-    throw std::runtime_error("A valid MCP API key is required.");
+    throw McpKeyAuthenticationError("A valid MCP API key is required.");
   auto key = Key(q.raw());
+  sqlite3_reset(q.raw());
   const auto expiry = key.value("expires_at_unix", std::int64_t{});
   if (!key.at("enabled").get<bool>() || key.at("revoked").get<bool>() ||
       (expiry && expiry <= Now()))
-    throw std::runtime_error("This MCP key is disabled, expired or revoked.");
-  key["owner_role"] = OwnerRole(db_.get(), key.at("owner_user_id"));
+    throw McpKeyAuthenticationError(
+        "This MCP key is disabled, expired or revoked.");
+  try {
+    key["owner_role"] = OwnerRole(db_.get(), key.at("owner_user_id"));
+  } catch (const std::invalid_argument &) {
+    throw McpKeyAuthenticationError("The MCP key owner is unavailable.");
+  }
   Statement touch(db_.get(),
                   "UPDATE mcp_api_keys SET last_used_at_unix=?2 WHERE id=?1");
   touch.BindText(1, key.at("id"));

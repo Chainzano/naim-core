@@ -14,7 +14,7 @@ function close(server) {
   return new Promise((resolve) => server.close(resolve));
 }
 test('official clients remain isolated, permissions refresh, and errors are tool errors', async () => {
-  const disabled = new Set(); const calls = [];
+  const disabled = new Set(); const calls = []; let unavailable = false;
   const controller = createServer(async (req, res) => {
     let text = ''; for await (const chunk of req) text += chunk;
     const body = JSON.parse(text); const key = req.headers.authorization;
@@ -23,6 +23,7 @@ test('official clients remain isolated, permissions refresh, and errors are tool
     if (!['Bearer naim_mcp_alpha', 'Bearer naim_mcp_beta'].includes(key) || disabled.has(key)) {
       res.writeHead(401); res.end(JSON.stringify({ code: 'mcp_key_invalid' })); return;
     }
+    if (req.url.endsWith('/authorize') && unavailable) { res.writeHead(503); res.end(JSON.stringify({ code: 'mcp_operation_unavailable' })); return; }
     if (req.url.endsWith('/authorize')) { res.end(JSON.stringify({ principal: { key_id: key } })); return; }
     if (body.operation === 'forbidden') {
       res.writeHead(403); res.end(JSON.stringify({ code: 'operation_forbidden' })); return;
@@ -57,6 +58,11 @@ test('official clients remain isolated, permissions refresh, and errors are tool
     const sent = calls.find((item) => item.body.request_id === 'change-1');
     assert.equal(sent.key, 'Bearer naim_mcp_beta');
     assert.equal(sent.body.tool, 'naim_apply');
+    unavailable = true;
+    const temporaryFailure = await fetch(`${base}/mcp`, { method: 'POST', headers: { authorization: 'Bearer naim_mcp_alpha' } });
+    assert.equal(temporaryFailure.status, 503);
+    assert.equal((await temporaryFailure.json()).code, 'mcp_authorization_unavailable');
+    unavailable = false;
     disabled.add('Bearer naim_mcp_alpha');
     await assert.rejects(() => clients[0].listTools());
     assert.equal((await clients[1].listTools()).tools.length, 4);

@@ -4,9 +4,14 @@
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <sqlite3.h>
+#include <stdexcept>
 #include <string>
 
 namespace naim::controller {
+class McpKeyAuthenticationError : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
 // The Controller is the authority for MCP identity, policy and GPU allowance.
 void EnsureMcpSchema(sqlite3 *db);
 void CheckMcpGpuReservation(sqlite3 *db, const std::string &run_id,

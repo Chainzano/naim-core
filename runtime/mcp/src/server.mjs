@@ -76,7 +76,7 @@ export function createNaimMcpServer({ controller, allowedOrigins = [], allowedHo
     let server, transport;
     try {
       const authenticated = await backend('authorize', authorization, {}, 10_000);
-      if (authenticated.status !== 200) return reply(response, authenticated.status, { code: 'mcp_key_invalid' });
+      if (authenticated.status !== 200) return reply(response, authenticated.status, { code: authenticated.status === 401 ? 'mcp_key_invalid' : 'mcp_authorization_unavailable' });
       if (!['POST', 'GET', 'DELETE'].includes(request.method)) return reply(response, 405, { code: 'method_not_allowed' });
       let body;
       if (request.method === 'POST') {
