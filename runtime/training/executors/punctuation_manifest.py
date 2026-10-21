@@ -10,13 +10,14 @@ def operations():
         "revision": field("Pinned dataset revision", "Full immutable commit for record files.", pattern="^[0-9a-f]{40}$"),
         "source_card_revision": field("Dataset card revision", "Revision containing the source card, if separate from Parquet files.", pattern="^[0-9a-f]{40}$"),
         "text_column": field("Original text column", "Text with original punctuation and case. Normalized ASR text is not valid gold data."),
-        "language": field("Fixed language", "Language when the source has no language column."),
-        "language_column": field("Language column", "Optional source language field."),
+        "language": field("Fixed language", "Language when the source has no language column.", minLength=1),
+        "language_column": field("Language column", "Optional source language field.", minLength=1),
         "group_column": field("Conversation or speaker group", "Keep related records in one split. Empty uses the pinned file and row identity."),
         "equals": field("Source row filters", "Exact source field values required for each retained record.", "object", additionalProperties={"type": ["string", "boolean", "number"]}, default={}),
         "validation_fraction": field("Development share of training groups", "Reserve this share of original training groups for selection. Official held-out records stay separate.", "number", minimum=0, maximum=.5, default=0),
         "partitions": field("Source files and output splits", "Match Parquet path prefixes to train, validation or test.", "array", minItems=1, items={"type": "object", "required": ["prefix", "split"], "additionalProperties": False, "properties": {
-            "prefix": {"type": "string", "minLength": 1}, "split": {"type": "string", "enum": ["train", "validation", "test"]}}})}}
+            "prefix": {"type": "string", "minLength": 1}, "split": {"type": "string", "enum": ["train", "validation", "test"]}}})},
+        "anyOf": [{"required": ["language"]}, {"required": ["language_column"]}]}
     entry = ["python3", "-m", "executors.punctuation"]
     model = port("model", "model", "Punctuation model", "Fixed vectors and a vocabulary-bound punctuation head.", formats=[FORMAT])
     dataset = port("dataset", "dataset", "Punctuation text", "Checked original text with disjoint train, validation and test splits.", formats=[DATA_FORMAT], splits=["train", "validation", "test"])

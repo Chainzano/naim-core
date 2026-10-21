@@ -46,6 +46,8 @@ def prepare_data(parameters, root, progress):
     rows = {name: [] for name in ["train", "validation", "test"]}
     exclusions, sources = Counter(), []
     fs = HfFileSystem()
+    if len({source["name"] for source in parameters["sources"]}) != len(parameters["sources"]):
+        raise ValueError("punctuation source names must be distinct")
     for source in parameters["sources"]:
         revision = source["revision"]
         if not re.fullmatch(r"[0-9a-f]{40}", revision):
