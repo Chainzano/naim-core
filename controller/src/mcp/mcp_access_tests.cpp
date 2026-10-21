@@ -54,6 +54,17 @@ int mcp_access_tests() {
                  {"graph", {{"large", std::string(80000, 'x')}}}}}}
               .dump(),
           {}};
+    if (request.path == "/api/v1/training/runs/fixture-run/results")
+      return HttpResponse{
+          200,
+          "application/json",
+          Json{{"results", Json::array({{{"block_id", "save"},
+                                         {"result",
+                                          {{"sha256", std::string(64, 'a')},
+                                           {"large", std::string(80000, 'x')},
+                                           {"measured_score", 0.9}}}}})}}
+              .dump(),
+          {}};
     if (request.path == "/api/v1/training/runs/fixture-run")
       return HttpResponse{
           200,
@@ -216,6 +227,38 @@ int mcp_access_tests() {
                     .at("data")
                     .at("/run/stages/0/settings/public_parameter") == 7,
         "a selected stage detail was not available");
+  response = call({{"tool", "naim_read"},
+                   {"operation", "training.results"},
+                   {"arguments", {{"id", "fixture-run"}}}},
+                  training_key.at("secret"));
+  check(response.status_code == 200 && response.body.size() < 8000 &&
+            Json::parse(response.body)
+                    .at("data")
+                    .at("results")[0]
+                    .at("result")
+                    .at("detail_fields")
+                    .size() == 3,
+        "results did not summarize large reports with discoverable fields");
+  response =
+      call({{"tool", "naim_read"},
+            {"operation", "training.results"},
+            {"arguments", {{"id", "fixture-run"}}},
+            {"options",
+             {{"detail", true},
+              {"select", Json::array({"/results/0/result/measured_score"})}}}},
+           training_key.at("secret"));
+  check(response.status_code == 200 &&
+            Json::parse(response.body)
+                    .at("data")
+                    .at("/results/0/result/measured_score") == 0.9,
+        "selected measured result was not available");
+  const auto selected_page = McpCompactResult(
+      {{"run", {{"stages", Json::array({1, 2})}}}},
+      {{"select", Json::array({"/run/stages"})}, {"limit", 1}});
+  const auto page_pointer = Json::json_pointer(
+      selected_page.at("pages")[0].at("path").get<std::string>());
+  check(selected_page.at("data").at(page_pointer) == Json::array({1}),
+        "pagination pointer did not address the selected response data");
   const auto write_key = keys.Issue(
       owner.id,
       {{"name", "Receipt check"},

@@ -64,3 +64,19 @@ For resource discovery, use `options.query` to match IDs, names, kinds or format
 before paging. `training.blocks` uses `options.type` for one block type.
 `training.plans` and `training.executors` use it for one id. Set `detail=true`
 only when the full schema or manifest is needed.
+
+## Read the response
+
+Results contain `data` and `pages`. Without `select`, `data` keeps the operation's
+normal object shape. With `select`, `data` maps the requested JSON pointers to
+their values, for example `data["/run/status"]`. Page paths are JSON pointers
+relative to `data`; use each page's `next_offset` to continue.
+
+For progress, select `/run/id`, `/run/status`, `/run/phase`, `/run/budget` and
+`/run/stages`. Metrics, logs and events use a stage's worker `job_ids`, not the
+run ID. Result summaries include `detail_fields`; request only the required
+field with `detail=true` and a `select` path under `/results`.
+
+Use the Controller run or key budget for total GPU cost. Executor reports can
+contain cumulative values; do not add them across actions without checking
+their scope. Missing measurements in a Model report remain unknown.

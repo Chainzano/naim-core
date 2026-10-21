@@ -446,7 +446,7 @@ Json McpCompactResult(const Json &value, const Json &options) {
   else if (result.is_object()) {
     for (auto &[key, item] : result.items())
       if (item.is_array())
-        page(item, "/" + key);
+        page(item, (Json::json_pointer{} / key).to_string());
   }
   return {{"data", result}, {"pages", pages}};
 }

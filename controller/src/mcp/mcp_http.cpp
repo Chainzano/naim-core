@@ -493,6 +493,25 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
             stage = std::move(summary);
           }
       }
+      if (name == "training.results" && !options.value("detail", false) &&
+          result.contains("results")) {
+        for (auto &item : result["results"]) {
+          if (!item.contains("result") || !item.at("result").is_object())
+            continue;
+          const auto full = item.at("result");
+          Json summary = Json::object();
+          for (const auto *field :
+               {"sha256", "kind", "format", "complete", "library_run_id",
+                "library_name", "workflow_result_id", "selection", "goal",
+                "model_status", "missing_measurements"})
+            if (full.contains(field))
+              summary[field] = full.at(field);
+          summary["detail_fields"] = Json::array();
+          for (const auto &[field, value] : full.items())
+            summary["detail_fields"].push_back(field);
+          item["result"] = std::move(summary);
+        }
+      }
       Json output = McpCompactResult(result, options);
       output["status_code"] = response.status_code;
       output["operation"] = name;
