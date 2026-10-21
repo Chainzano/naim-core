@@ -17,37 +17,40 @@ from progress import Progress, ValidationStopped, atomic_json, trainer_callback,
 from speech_text import normalize
 
 
-def load_manifest(path, dataset_root=None, dataset_sources=None, allow_empty_audio=False):
+def load_manifest(path, dataset_root=None, dataset_sources=None, allow_empty_audio=False, *, source_names=None):
     import soundfile as sf
     path = Path(path).resolve()
     root = Path(dataset_root or path.parent).resolve()
     rows, seen = [], set()
     sources = {source["name"]: Path(source["dataset_root"]).resolve() for source in dataset_sources or []}
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        if not line.strip():
-            continue
-        row = json.loads(line)
-        if not isinstance(row, dict) or any(not isinstance(row.get(key), str) or not row[key].strip()
-                                           for key in ["audio_path", "text", "language"]):
-            raise ValueError(f"speech row {number} requires audio_path, text and language strings")
-        source_root = root
-        if row.get("dataset_source_name"):
-            if row["dataset_source_name"] not in sources:
-                raise ValueError("speech row refers to an unknown dataset source")
-            source_root = sources[row["dataset_source_name"]]
-        audio = (source_root / row["audio_path"]).resolve()
-        if not audio.is_relative_to(source_root):
-            raise ValueError(f"audio path leaves dataset root at line {number}")
-        info = sf.info(audio)
-        text = normalize(row["text"])
-        if not text or (info.frames == 0 and not allow_empty_audio) or info.samplerate <= 0:
-            raise ValueError(f"empty audio or transcript at line {number}")
-        identity = str(audio)
-        if identity in seen:
-            raise ValueError(f"duplicate audio at line {number}")
-        seen.add(identity)
-        rows.append({**row, "audio_path": str(audio), "text": text,
-                     "duration_seconds": info.duration, "sample_rate": info.samplerate})
+    with path.open(encoding="utf-8") as stream:
+        for number, line in enumerate(stream, 1):
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            if not isinstance(row, dict) or any(not isinstance(row.get(key), str) or not row[key].strip()
+                                               for key in ["audio_path", "text", "language"]):
+                raise ValueError(f"speech row {number} requires audio_path, text and language strings")
+            source_root = root
+            if row.get("dataset_source_name"):
+                if row["dataset_source_name"] not in sources:
+                    raise ValueError("speech row refers to an unknown dataset source")
+                source_root = sources[row["dataset_source_name"]]
+            if source_names and row.get("dataset_source_name") not in source_names:
+                continue
+            audio = (source_root / row["audio_path"]).resolve()
+            if not audio.is_relative_to(source_root):
+                raise ValueError(f"audio path leaves dataset root at line {number}")
+            info = sf.info(audio)
+            text = normalize(row["text"])
+            if not text or (info.frames == 0 and not allow_empty_audio) or info.samplerate <= 0:
+                raise ValueError(f"empty audio or transcript at line {number}")
+            identity = str(audio)
+            if identity in seen:
+                raise ValueError(f"duplicate audio at line {number}")
+            seen.add(identity)
+            rows.append({**row, "audio_path": str(audio), "text": text,
+                         "duration_seconds": info.duration, "sample_rate": info.samplerate})
     if not rows:
         raise ValueError("speech dataset is empty")
     return rows

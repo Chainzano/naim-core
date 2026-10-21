@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "naim/state/state_json_settings_codecs.h"
+#include "naim/state/state_json_runtime_codecs.h"
 
 namespace naim {
 
@@ -60,10 +61,6 @@ std::string DesiredStateSqliteCodec::SerializeInferenceSettings(
       {"flashinfer_sampler", settings.flashinfer_sampler},
       {"flashinfer_autotune", settings.flashinfer_autotune},
       {"trust_remote_code", settings.trust_remote_code},
-      {"reasoning_parser", settings.reasoning_parser},
-      {"tool_call_parser", settings.tool_call_parser},
-      {"enable_auto_tool_choice", settings.enable_auto_tool_choice},
-      {"language_model_only", settings.language_model_only},
       {"gguf_cache_dir", settings.gguf_cache_dir},
       {"infer_log_dir", settings.infer_log_dir},
       {"llama_port", settings.llama_port},
@@ -162,157 +159,7 @@ std::optional<InteractionSettings> DesiredStateSqliteCodec::DeserializeInteracti
   if (!value.is_object()) {
     return std::nullopt;
   }
-  InteractionSettings interaction;
-  interaction.max_prompt_tokens = value.value("max_prompt_tokens", 0);
-  if (value.contains("knowledge_context_token_budget"))
-    interaction.knowledge_context_token_budget =
-        StateJsonSettingsCodecs::InteractionSettingsFromJson(
-            {{"knowledge_context_token_budget",
-              value.at("knowledge_context_token_budget")}})
-            .knowledge_context_token_budget;
-  if (value.contains("profiles")) {
-    for (const auto& [name, profile] : value.at("profiles").items())
-      interaction.profiles.emplace(
-          name, StateJsonSettingsCodecs::InteractionSettingsFromJson(profile));
-  }
-  if (value.contains("image") && !value.at("image").is_null()) {
-    interaction.image = value.at("image").get<std::string>();
-  }
-  if (value.contains("system_prompt") && !value.at("system_prompt").is_null()) {
-    interaction.system_prompt = value.at("system_prompt").get<std::string>();
-  }
-  if (value.contains("analysis_system_prompt") &&
-      !value.at("analysis_system_prompt").is_null()) {
-    interaction.analysis_system_prompt =
-        value.at("analysis_system_prompt").get<std::string>();
-  }
-  interaction.response_protocol = value.value("response_protocol", std::string("default"));
-  interaction.response_skill_id = value.value("response_skill_id", std::string{});
-  interaction.thinking_enabled =
-      value.value("thinking_enabled", interaction.thinking_enabled);
-  interaction.response_streaming_enabled = value.value("response_streaming_enabled", true);
-  interaction.action_explanations_enabled = value.value("action_explanations_enabled", false);
-  interaction.reasoning_summaries_enabled = value.value("reasoning_summaries_enabled", false);
-  interaction.intermediate_output_enabled = value.value(
-      "intermediate_output_enabled", interaction.intermediate_output_enabled);
-  if (value.contains("default_temperature") &&
-      !value.at("default_temperature").is_null()) {
-    interaction.default_temperature = value.at("default_temperature").get<double>();
-  }
-  if (value.contains("default_top_p") && !value.at("default_top_p").is_null()) {
-    interaction.default_top_p = value.at("default_top_p").get<double>();
-  }
-  interaction.default_response_language =
-      value.value("default_response_language", interaction.default_response_language);
-  interaction.supported_response_languages =
-      value.value("supported_response_languages", std::vector<std::string>{});
-  interaction.follow_user_language =
-      value.value("follow_user_language", interaction.follow_user_language);
-  if (value.contains("completion_policy") && value.at("completion_policy").is_object()) {
-    InteractionSettings::CompletionPolicy completion_policy;
-    const auto& policy_value = value.at("completion_policy");
-    completion_policy.response_mode =
-        policy_value.value("response_mode", completion_policy.response_mode);
-    completion_policy.max_tokens =
-        policy_value.value("max_tokens", completion_policy.max_tokens);
-    if (policy_value.contains("target_completion_tokens") &&
-        !policy_value.at("target_completion_tokens").is_null()) {
-      completion_policy.target_completion_tokens =
-          policy_value.at("target_completion_tokens").get<int>();
-    }
-    completion_policy.max_continuations =
-        policy_value.value("max_continuations", completion_policy.max_continuations);
-    completion_policy.max_total_completion_tokens = policy_value.value(
-        "max_total_completion_tokens",
-        completion_policy.max_total_completion_tokens);
-    completion_policy.max_elapsed_time_ms =
-        policy_value.value("max_elapsed_time_ms", completion_policy.max_elapsed_time_ms);
-    if (policy_value.contains("semantic_goal") &&
-        !policy_value.at("semantic_goal").is_null()) {
-      completion_policy.semantic_goal = policy_value.at("semantic_goal").get<std::string>();
-    }
-    interaction.completion_policy = std::move(completion_policy);
-  }
-  if (value.contains("long_completion_policy") && value.at("long_completion_policy").is_object()) {
-    InteractionSettings::CompletionPolicy completion_policy;
-    const auto& policy_value = value.at("long_completion_policy");
-    completion_policy.response_mode =
-        policy_value.value("response_mode", completion_policy.response_mode);
-    completion_policy.max_tokens =
-        policy_value.value("max_tokens", completion_policy.max_tokens);
-    if (policy_value.contains("target_completion_tokens") &&
-        !policy_value.at("target_completion_tokens").is_null()) {
-      completion_policy.target_completion_tokens =
-          policy_value.at("target_completion_tokens").get<int>();
-    }
-    completion_policy.max_continuations =
-        policy_value.value("max_continuations", completion_policy.max_continuations);
-    completion_policy.max_total_completion_tokens = policy_value.value(
-        "max_total_completion_tokens",
-        completion_policy.max_total_completion_tokens);
-    completion_policy.max_elapsed_time_ms =
-        policy_value.value("max_elapsed_time_ms", completion_policy.max_elapsed_time_ms);
-    if (policy_value.contains("semantic_goal") &&
-        !policy_value.at("semantic_goal").is_null()) {
-      completion_policy.semantic_goal = policy_value.at("semantic_goal").get<std::string>();
-    }
-    interaction.long_completion_policy = std::move(completion_policy);
-  }
-  if (value.contains("analysis_completion_policy") &&
-      value.at("analysis_completion_policy").is_object()) {
-    InteractionSettings::CompletionPolicy completion_policy;
-    const auto& policy_value = value.at("analysis_completion_policy");
-    completion_policy.response_mode =
-        policy_value.value("response_mode", completion_policy.response_mode);
-    completion_policy.max_tokens =
-        policy_value.value("max_tokens", completion_policy.max_tokens);
-    if (policy_value.contains("target_completion_tokens") &&
-        !policy_value.at("target_completion_tokens").is_null()) {
-      completion_policy.target_completion_tokens =
-          policy_value.at("target_completion_tokens").get<int>();
-    }
-    completion_policy.max_continuations =
-        policy_value.value("max_continuations", completion_policy.max_continuations);
-    completion_policy.max_total_completion_tokens = policy_value.value(
-        "max_total_completion_tokens",
-        completion_policy.max_total_completion_tokens);
-    completion_policy.max_elapsed_time_ms =
-        policy_value.value("max_elapsed_time_ms", completion_policy.max_elapsed_time_ms);
-    if (policy_value.contains("semantic_goal") &&
-        !policy_value.at("semantic_goal").is_null()) {
-      completion_policy.semantic_goal =
-          policy_value.at("semantic_goal").get<std::string>();
-    }
-    interaction.analysis_completion_policy = std::move(completion_policy);
-  }
-  if (value.contains("analysis_long_completion_policy") &&
-      value.at("analysis_long_completion_policy").is_object()) {
-    InteractionSettings::CompletionPolicy completion_policy;
-    const auto& policy_value = value.at("analysis_long_completion_policy");
-    completion_policy.response_mode =
-        policy_value.value("response_mode", completion_policy.response_mode);
-    completion_policy.max_tokens =
-        policy_value.value("max_tokens", completion_policy.max_tokens);
-    if (policy_value.contains("target_completion_tokens") &&
-        !policy_value.at("target_completion_tokens").is_null()) {
-      completion_policy.target_completion_tokens =
-          policy_value.at("target_completion_tokens").get<int>();
-    }
-    completion_policy.max_continuations =
-        policy_value.value("max_continuations", completion_policy.max_continuations);
-    completion_policy.max_total_completion_tokens = policy_value.value(
-        "max_total_completion_tokens",
-        completion_policy.max_total_completion_tokens);
-    completion_policy.max_elapsed_time_ms =
-        policy_value.value("max_elapsed_time_ms", completion_policy.max_elapsed_time_ms);
-    if (policy_value.contains("semantic_goal") &&
-        !policy_value.at("semantic_goal").is_null()) {
-      completion_policy.semantic_goal =
-          policy_value.at("semantic_goal").get<std::string>();
-    }
-    interaction.analysis_long_completion_policy = std::move(completion_policy);
-  }
-  return interaction;
+  return StateJsonSettingsCodecs::InteractionSettingsFromJson(value);
 }
 
 InferenceRuntimeSettings DesiredStateSqliteCodec::DeserializeInferenceSettings(
@@ -455,21 +302,7 @@ std::string DesiredStateSqliteCodec::SerializeRuntimeGpuNodes(
     const std::vector<RuntimeGpuNode>& gpu_nodes) {
   json value = json::array();
   for (const auto& gpu_node : gpu_nodes) {
-    json gpu_node_json = {
-        {"name", gpu_node.name},
-        {"node_name", gpu_node.node_name},
-        {"gpu_device", gpu_node.gpu_device},
-        {"placement_mode", ToString(gpu_node.placement_mode)},
-        {"share_mode", ToString(gpu_node.share_mode)},
-        {"gpu_fraction", gpu_node.gpu_fraction},
-        {"priority", gpu_node.priority},
-        {"preemptible", gpu_node.preemptible},
-        {"enabled", gpu_node.enabled},
-    };
-    if (gpu_node.memory_cap_mb.has_value()) {
-      gpu_node_json["memory_cap_mb"] = *gpu_node.memory_cap_mb;
-    }
-    value.push_back(std::move(gpu_node_json));
+    value.push_back(StateJsonRuntimeCodecs::ToJson(gpu_node));
   }
   return value.dump();
 }
@@ -516,68 +349,11 @@ GatewaySettings DesiredStateSqliteCodec::DeserializeGatewaySettings(const std::s
 }
 
 DiskKind DesiredStateSqliteCodec::ParseDiskKind(const std::string& value) {
-  if (value == "plane-shared") {
-    return DiskKind::PlaneShared;
-  }
-  if (value == "infer-private") {
-    return DiskKind::InferPrivate;
-  }
-  if (value == "worker-private") {
-    return DiskKind::WorkerPrivate;
-  }
-  if (value == "app-private") {
-    return DiskKind::AppPrivate;
-  }
-  if (value == "skills-private") {
-    return DiskKind::SkillsPrivate;
-  }
-  if (value == "browsing-private") {
-    return DiskKind::BrowsingPrivate;
-  }
-  if (value == "webgateway-private") {
-    return DiskKind::BrowsingPrivate;
-  }
-  if (value == "interaction-private") {
-    return DiskKind::InteractionPrivate;
-  }
-  if (value == "voice-module-private") {
-    return DiskKind::VoiceModulePrivate;
-  }
-  if (value == "voice-maker-private") {
-    return DiskKind::VoiceMakerPrivate;
-  }
-  throw std::runtime_error("unknown disk kind '" + value + "'");
+  return StateJsonRuntimeCodecs::ParseDiskKind(value);
 }
 
 InstanceRole DesiredStateSqliteCodec::ParseInstanceRole(const std::string& value) {
-  if (value == "infer") {
-    return InstanceRole::Infer;
-  }
-  if (value == "worker") {
-    return InstanceRole::Worker;
-  }
-  if (value == "app") {
-    return InstanceRole::App;
-  }
-  if (value == "skills") {
-    return InstanceRole::Skills;
-  }
-  if (value == "browsing") {
-    return InstanceRole::Browsing;
-  }
-  if (value == "webgateway") {
-    return InstanceRole::Browsing;
-  }
-  if (value == "interaction") {
-    return InstanceRole::Interaction;
-  }
-  if (value == "voice-module") {
-    return InstanceRole::VoiceModule;
-  }
-  if (value == "voice-maker") {
-    return InstanceRole::VoiceMaker;
-  }
-  throw std::runtime_error("unknown instance role '" + value + "'");
+  return StateJsonRuntimeCodecs::ParseInstanceRole(value);
 }
 
 }  // namespace naim

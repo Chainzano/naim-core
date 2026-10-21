@@ -41,6 +41,30 @@ function reply(response, status, value) {
   response.end(JSON.stringify(value));
 }
 
+async function controllerJson(response) {
+  const limit = 128 * 1024;
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('Controller returned no JSON body.');
+  try {
+    if (Number(response.headers.get('content-length')) > limit) {
+      throw new Error('Controller result exceeded the response limit.');
+    }
+    const chunks = [];
+    let bytes = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > limit) throw new Error('Controller result exceeded the response limit.');
+      chunks.push(value);
+    }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, bytes)));
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
 export function createNaimMcpServer({ controller, allowedOrigins = [], allowedHosts = ['127.0.0.1', 'localhost'], fetchImpl = fetch }) {
   const base = new URL(controller);
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) {
@@ -52,9 +76,7 @@ export function createNaimMcpServer({ controller, allowedOrigins = [], allowedHo
       method: 'POST', headers: { authorization, 'content-type': 'application/json' },
       body: JSON.stringify(payload), redirect: 'error', signal: AbortSignal.timeout(timeout),
     });
-    const text = await response.text();
-    if (text.length > 128 * 1024) throw new Error('Controller result exceeded the response limit.');
-    return { status: response.status, data: JSON.parse(text) };
+    return { status: response.status, data: await controllerJson(response) };
   }
   return createHttpServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');

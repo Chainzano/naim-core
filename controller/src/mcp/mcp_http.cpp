@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -72,18 +73,23 @@ void CheckObjectOwner(ControllerStore &store, McpKeys &keys, const Json &key,
     const bool job = operation == "training.metrics" ||
                      operation == "training.logs" ||
                      operation == "training.events";
+    if (!job) {
+      const auto record = store.LoadModelTrainingRun(id);
+      if (!record || Json::parse(record->payload_json)
+                         .value("operator", Json::object()).value("user_id", 0) != owner)
+        throw std::out_of_range("Training object not found for this owner.");
+      return;
+    }
     bool found = false;
-    for (const auto &record : store.LoadModelTrainingRuns()) {
+    for (const auto &record : store.LoadModelTrainingRunSummaries()) {
       const auto run = Json::parse(record.payload_json);
       if (run.value("operator", Json::object()).value("user_id", 0) != owner)
         continue;
-      if (!job && record.id == id)
-        found = true;
-      if (job)
-        for (const auto &stage : run.at("stages"))
-          for (const auto &job_id : stage.at("job_ids"))
-            if (job_id == id)
-              found = true;
+      for (const auto &stage : run.at("stages"))
+        for (const auto &job_id : stage.at("job_ids"))
+          if (job_id == id)
+            found = true;
+      if (found) break;
     }
     if (!found)
       throw std::out_of_range("Training object not found for this owner.");
@@ -101,16 +107,15 @@ void FilterOwned(Json &result, ControllerStore &store, McpKeys &keys,
                 items.end());
   }
   if (operation == "training.runs" && result.contains("runs")) {
+    std::set<std::string> owned;
+    for (const auto &record : store.LoadModelTrainingRunSummaries())
+      if (Json::parse(record.payload_json).value("operator", Json::object())
+              .value("user_id", 0) == owner)
+        owned.insert(record.id);
     auto &items = result["runs"];
     items.erase(std::remove_if(items.begin(), items.end(),
                                [&](const Json &item) {
-                                 const auto record =
-                                     store.LoadModelTrainingRun(item.at("id"));
-                                 return !record ||
-                                        Json::parse(record->payload_json)
-                                                .value("operator",
-                                                       Json::object())
-                                                .value("user_id", 0) != owner;
+                                 return !owned.contains(item.at("id").get<std::string>());
                                }),
                 items.end());
   }
@@ -204,6 +209,9 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
                      {{"code", "use_read_or_apply_for_the_operation_kind"}});
       auto args = input.value("arguments", Json::object());
       auto native = McpOperationRequest(*found, args);
+      if (name == "training.runs" &&
+          !input.value("options", Json::object()).value("detail", false))
+        native.query_params["view"] = "summary";
       CheckObjectOwner(store, keys, key, name, args);
       native.mcp_identity =
           McpRequestIdentity{key.at("owner_user_id"), key.at("id"), !manage};

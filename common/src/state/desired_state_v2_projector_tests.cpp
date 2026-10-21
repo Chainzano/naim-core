@@ -8,6 +8,7 @@
 #include "naim/state/desired_state_v2_projector.h"
 #include "naim/state/desired_state_v2_renderer.h"
 #include "naim/state/desired_state_v2_validator.h"
+#include "naim/state/desired_state_sqlite_codec.h"
 
 namespace {
 
@@ -352,6 +353,32 @@ void ExpectExecutionNodeProjection(const json& source, const std::string& name) 
 }  // namespace
 
 int desired_state_v2_projector_tests() {
+    const auto restored = naim::DesiredStateSqliteCodec::DeserializeInteractionSettings(
+        json{{"max_prompt_tokens", 4096}, {"knowledge_context_token_budget", 512},
+             {"thinking_enabled", false}, {"response_streaming_enabled", false},
+             {"completion_policy", {{"max_tokens", 31}}},
+             {"long_completion_policy", {{"max_tokens", 47}}},
+             {"analysis_completion_policy", {{"max_tokens", 59}}},
+             {"analysis_long_completion_policy", {{"max_tokens", 71}}}}.dump());
+    Expect(restored && restored->max_prompt_tokens == 4096 &&
+               restored->knowledge_context_token_budget == 512 &&
+               !restored->thinking_enabled && !restored->response_streaming_enabled &&
+               restored->completion_policy->max_tokens == 31 &&
+               restored->long_completion_policy->max_tokens == 47 &&
+               restored->analysis_completion_policy->max_tokens == 59 &&
+               restored->analysis_long_completion_policy->max_tokens == 71,
+           "persisted interaction settings lost fields or policies");
+    for (const auto& invalid : {json{{"max_prompt_tokens", -1}},
+                                json{{"response_protocol", "unknown"}},
+                                json{{"profiles", json::array()}}}) {
+      bool rejected = false;
+      try {
+        naim::DesiredStateSqliteCodec::DeserializeInteractionSettings(invalid.dump());
+      } catch (const std::invalid_argument&) {
+        rejected = true;
+      }
+      Expect(rejected, "persisted interaction settings bypassed canonical validation");
+    }
     ExpectRoundTrip(
         json{
             {"version", 2},

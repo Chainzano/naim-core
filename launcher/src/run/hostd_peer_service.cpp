@@ -397,8 +397,14 @@ HostdPeerService::HostdPeerService(HostdRunOptions options)
   }
 }
 
-HostdPeerService::~HostdPeerService() {
-  Stop();
+HostdPeerService::~HostdPeerService() noexcept {
+  try {
+    Stop();
+  } catch (const std::exception& error) {
+    std::fprintf(stderr, "hostd peer shutdown failed: %s\n", error.what());
+  } catch (...) {
+    std::fprintf(stderr, "hostd peer shutdown failed with an unknown error\n");
+  }
 }
 
 void HostdPeerService::Start() {

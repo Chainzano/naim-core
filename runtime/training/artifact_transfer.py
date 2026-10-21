@@ -15,33 +15,48 @@ def safe_relative(value):
     return path
 
 
-def verify(value, progress=None, _ancestors=(), _files_only=False):
-    value = artifact_manifest(value)
+def verify(value, progress=None, *, _files_only=False):
+    """Check each payload once per call and every dependency binding per edge."""
     from artifact_identity import validate_identity
     from input_verification import verify_files
-    validate_identity(value)
-    identity = value["sha256"]
-    if identity in _ancestors or len(_ancestors) >= 32:
-        raise ValueError("artifact dependencies contain a cycle or exceed 32 levels")
-    root = Path(value["path"])
-    if root.is_symlink(): raise ValueError("input artifact root must not be a link")
-    paths = [root] if root.is_file() else list(root.rglob("*"))
-    if any(path.is_symlink() for path in paths):
-        raise ValueError("input artifact must not contain links")
-    actual = {path.name if root.is_file() else path.relative_to(root).as_posix() for path in paths if path.is_file()}
-    if actual != {entry["path"] for entry in value["files"]}:
-        raise ValueError("input artifact file set changed")
-    verify_files(root.parent if root.is_file() else root, value["files"], identity, progress)
-    if _files_only:
-        return value
-    bindings = value.get("dependency_bindings", {})
-    if not isinstance(bindings, dict) or set(bindings) != {item["key"] for item in value.get("dependencies", [])}:
-        raise ValueError("prepare every artifact dependency on the execution node before use")
-    for reference in value.get("dependencies", []):
-        selected = bindings[reference["key"]]
-        if not isinstance(selected, dict) or any(selected.get(key, "") != reference[key] for key in ["kind", "format", "sha256"]):
-            raise ValueError("artifact dependency binding differs from its immutable reference")
-        verify(selected, progress, (*_ancestors, identity))
+    value = artifact_manifest(value)
+    pending, checked = [(value, ())], set()
+    while pending:
+        current, ancestors = pending.pop()
+        current = artifact_manifest(current)
+        validate_identity(current)
+        identity = current["sha256"]
+        if identity in ancestors or len(ancestors) >= 32:
+            raise ValueError("artifact dependencies contain a cycle or exceed 32 levels")
+        if progress and progress.should_stop():
+            raise InterruptedError("artifact verification stopped")
+        root = Path(current["path"])
+        if root.is_symlink():
+            raise ValueError("input artifact root must not be a link")
+        key = (str(root.resolve()), identity)
+        if key not in checked:
+            is_file = root.is_file()
+            paths = [root] if is_file else list(root.rglob("*"))
+            if any(path.is_symlink() for path in paths):
+                raise ValueError("input artifact must not contain links")
+            actual = {path.name if is_file else path.relative_to(root).as_posix() for path in paths if path.is_file()}
+            if actual != {entry["path"] for entry in current["files"]}:
+                raise ValueError("input artifact file set changed")
+            verify_files(root.parent if is_file else root, current["files"], identity, progress)
+            checked.add(key)
+        if _files_only:
+            continue
+        bindings = current.get("dependency_bindings", {})
+        references = current.get("dependencies", [])
+        if not isinstance(bindings, dict) or set(bindings) != {item["key"] for item in references}:
+            raise ValueError("prepare every artifact dependency on the execution node before use")
+        children = []
+        for reference in references:
+            selected = bindings[reference["key"]]
+            if not isinstance(selected, dict) or any(selected.get(key, "") != reference[key] for key in ["kind", "format", "sha256"]):
+                raise ValueError("artifact dependency binding differs from its immutable reference")
+            children.append((selected, (*ancestors, identity)))
+        pending.extend(reversed(children))
     return value
 
 

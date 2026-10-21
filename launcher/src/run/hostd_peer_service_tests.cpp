@@ -322,6 +322,26 @@ void TestPeerConfiguration() {
   }
 }
 
+void TestShutdownAfterStateWriteFailure() {
+  TemporaryDirectory temporary;
+  ScopedEnvironment discovery_port("NAIM_HOSTD_DISCOVERY_PORT",
+                                  std::to_string(ReservePort(SOCK_DGRAM)));
+  naim::launcher::HostdRunOptions options;
+  options.state_root = temporary.path() / "blocked-state";
+  std::ofstream(options.state_root) << "a file cannot contain peer state";
+  {
+    naim::launcher::HostdPeerService service(options);
+    bool rejected = false;
+    try {
+      service.RecordPeerForTesting("fixture-peer");
+    } catch (const std::exception&) {
+      rejected = true;
+    }
+    Expect(rejected, "state publication failure must be reported to its caller");
+    // The dirty state fails again during destruction. Cleanup must not terminate.
+  }
+}
+
 void TestScopedFileTransfers() {
   TemporaryDirectory temporary;
   const int port = ReservePort(SOCK_STREAM);
@@ -437,6 +457,7 @@ int hostd_peer_service_tests() {
 #if !defined(_WIN32)
   TestPeerResourceBounds();
   TestPeerConfiguration();
+  TestShutdownAfterStateWriteFailure();
   TestScopedFileTransfers();
   std::cout << "ok: hostd-peer-resource-bounds\n";
 #else

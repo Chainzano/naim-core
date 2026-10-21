@@ -13,6 +13,35 @@ function close(server) {
   server.closeAllConnections();
   return new Promise((resolve) => server.close(resolve));
 }
+
+test('oversized Controller streams are cancelled before the rest is received', async () => {
+  let reads = 0;
+  let cancelled = false;
+  const mcp = createNaimMcpServer({ controller: 'http://controller.invalid', fetchImpl: async () => new Response(
+    new ReadableStream({
+      pull(controller) { reads++; controller.enqueue(new Uint8Array(70 * 1024)); },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 }),
+  ) });
+  const base = await listen(mcp);
+  try {
+    const result = await fetch(`${base}/mcp`, { method: 'POST', headers: { authorization: 'Bearer naim_mcp_fixture' } });
+    assert.equal(result.status, 502);
+    assert.equal(reads, 2);
+    assert.equal(cancelled, true);
+  } finally { await close(mcp); }
+});
+
+test('Controller response size is bounded in bytes for multilingual text', async () => {
+  const mcp = createNaimMcpServer({ controller: 'http://controller.invalid', fetchImpl: async () =>
+    new Response(JSON.stringify({ text: 'я'.repeat(70 * 1024) })) });
+  const base = await listen(mcp);
+  try {
+    const result = await fetch(`${base}/mcp`, { method: 'POST', headers: { authorization: 'Bearer naim_mcp_fixture' } });
+    assert.equal(result.status, 502);
+  } finally { await close(mcp); }
+});
+
 test('official clients remain isolated, permissions refresh, and errors are tool errors', async () => {
   const disabled = new Set(); const calls = []; let unavailable = false;
   const controller = createServer(async (req, res) => {

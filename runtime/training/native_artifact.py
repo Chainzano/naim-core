@@ -95,6 +95,8 @@ def adopt(value):
     else:
         raise ValueError("this native source format has no registered importer")
     verify_files(root, document["files"], selected["manifest_sha256"], progress)
+    from speech_dataset import verify_speech_records
+    verify_speech_records(root, document, progress)
     result = artifact(selected["kind"], root, format=selected["format"], dependencies=references,
                       allow_stop=True, **metadata)
     if bindings: result["dependency_bindings"] = bindings

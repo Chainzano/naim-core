@@ -5,7 +5,7 @@ from collections import Counter
 from pathlib import Path
 
 from progress import atomic_json
-from speech_dataset import digest, publish_archive, write_rows
+from speech_dataset import digest, publish_archive, verify_speech_records, write_rows
 from speech_text import normalize
 
 
@@ -20,6 +20,7 @@ def verify_source(source, progress=None):
         raise ValueError("invalid source version: " + source["name"])
     from input_verification import verify_files
     verify_files(root, manifest["files"], reference["manifest_sha256"], progress)
+    verify_speech_records(root, manifest, progress)
     return root
 
 
@@ -62,9 +63,10 @@ def prepare_mixture(job, progress):
         progress.emit("events", phase="verifying-source", source=source["name"])
         source_root = verify_source(source, progress)
         for split in source.get("splits", ["train", "validation", "test"]):
-            for line in (source_root / (split + ".jsonl")).read_text().splitlines():
-                row = json.loads(line)
-                splits.setdefault(split, []).append({**row, "dataset_source_name": source["name"]})
+            with (source_root / (split + ".jsonl")).open(encoding="utf-8") as stream:
+                for line in stream:
+                    row = json.loads(line)
+                    splits.setdefault(split, []).append({**row, "dataset_source_name": source["name"]})
         source_info.append({**{key: value for key, value in source.items() if key != "dataset_root"},
                             "storage_dataset_root": str(source_root)})
     held = [row for split, rows in splits.items() if split != "train" for row in rows]

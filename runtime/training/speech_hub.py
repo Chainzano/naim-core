@@ -125,6 +125,7 @@ def prepare_hub(job, progress):
                     raise InterruptedError("speech source preparation stopped")
                 processed_rows += 1
                 text, identity = normalize(row[columns["text"]]), record_id(row, filename, file_row_index)
+                recording_id = f"{filename}:{file_row_index}"
                 file_row_index += 1
                 speaker = speaker_id(row)
                 reason = None
@@ -165,7 +166,8 @@ def prepare_hub(job, progress):
                     held_pcm.add(pcm_sha)
                 if part["split"] == "train":
                     retained_train_seconds += len(pcm) / rate
-                relative = Path("audio") / part["split"] / (hashlib.sha256((part["prefix"] + identity).encode()).hexdigest() + ".wav")
+                # Source IDs can identify a shared prompt rather than one recording.
+                relative = Path("audio") / part["split"] / (hashlib.sha256(recording_id.encode()).hexdigest() + ".wav")
                 target = root / relative
                 target.parent.mkdir(parents=True, exist_ok=True)
                 sf.write(target, pcm, rate, format="WAV", subtype="FLOAT")
@@ -175,6 +177,7 @@ def prepare_hub(job, progress):
                 splits[part["split"]].append({"audio_path": str(relative), "text": text,
                     "text_original": row.get(columns.get("original_text"), text), "language": recipe["language"],
                     "source": recipe["name"], "subset": part["subset"], "source_id": identity,
+                    "recording_id": recording_id,
                     "speaker_id": recipe["speaker_namespace"] + ":" + speaker if speaker else None,
                     "duration_seconds": len(pcm) / rate, "sample_rate": rate,
                     "source_channels": source_channels,
@@ -197,7 +200,8 @@ def prepare_hub(job, progress):
     quality = {"valid": True, "splits": summary, "training_exclusions": dict(rejected),
                "duplicate_channel_recordings": collapsed_channels,
                "speaker_overlap_checked": bool(columns.get("speaker")),
-               "recording_id_policy": "source_column" if columns.get("id") else "pinned_file_row",
+               "recording_id_policy": "pinned_file_row",
+               "source_id_policy": "source_column" if columns.get("id") else "pinned_file_row",
                "held_out_speakers": len(held_speakers), "invalid_source_audio": invalid_audio, "official_evaluation_sets_preserved": True}
     atomic_json(root / "quality.json", quality)
     atomic_json(root / "sources.json", {"dataset": repository, "revision": revision,

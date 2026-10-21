@@ -77,7 +77,7 @@ ModelTrainingRepository::LoadModelTrainingRunSummaries() const {
                        "controller_check", "reused"});
   auto run =
       object("payload_json", {"id", "output_name", "created_at", "updated_at",
-                              "control", "error_message", "hidden"});
+                              "control", "error_message", "hidden", "operator"});
   Statement statement(
       db_, "SELECT id,json_set(" + run +
                ",'$.stages',json((SELECT json_group_array(json(" + stage +

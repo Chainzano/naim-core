@@ -5,7 +5,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from speech_dataset import check_splits, digest, extract, materialize, publish_archive, read_normalized_audio
 from speech_text import normalize
@@ -73,6 +73,8 @@ class DatasetTests(unittest.TestCase):
 
     def test_published_cache_is_rechecked_for_each_assignment(self):
         class Progress:
+            def should_stop(self):
+                return False
             def emit(self, *args, **kwargs):
                 pass
             def report(self, *args, **kwargs):
@@ -82,9 +84,10 @@ class DatasetTests(unittest.TestCase):
             source, cache, output = root / "source", root / "cache", root / "run"
             for path in [source, cache, output]:
                 path.mkdir()
-            (source / "train.jsonl").write_text("data")
+            data = json.dumps({"text": "data"})
+            (source / "train.jsonl").write_text(data)
             manifest = {"format": "naim-speech-dataset-v1", "version": "one", "quality": {"valid": True}, "files": [
-                {"path": "train.jsonl", "size_bytes": 4, "sha256": digest(source / "train.jsonl")}]}
+                {"path": "train.jsonl", "size_bytes": len(data), "sha256": digest(source / "train.jsonl")}]}
             (source / "dataset-version.json").write_text(json.dumps(manifest))
             progress = Progress()
             publish_archive({"node_name": "storage", "output_root": str(source),
@@ -98,7 +101,7 @@ class DatasetTests(unittest.TestCase):
             # A retained, checked version does not need its transfer copy.
             (cache / "dataset.tar").unlink()
             materialize(job(2))
-            (cache / "prepared/train.jsonl").write_text("bad!")
+            (cache / "prepared/train.jsonl").write_text(data.replace("data", "bad!"))
             with self.assertRaisesRegex(ValueError, "checksum mismatch"):
                 materialize(job(3))
             (cache / "prepared/dataset-version.json").write_text("{}")
@@ -121,6 +124,37 @@ class DatasetTests(unittest.TestCase):
             with self.assertRaisesRegex(InterruptedError, "stop requested"):
                 digest(path, progress=progress)
             self.assertEqual(progress.bytes, [0, 8 * 1024 * 1024])
+
+    def test_publication_and_materialization_reject_corrupt_recording_references(self):
+        for failure in ["duplicate audio reference", "audio row checksum"]:
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source, cache, output = (root / name for name in ["source", "cache", "output"])
+                for path in [source, cache, output]:
+                    path.mkdir()
+                (source / "clip.wav").write_bytes(b"last waveform")
+                row = {"audio_path": "clip.wav", "text": "source", "language": "ru", "sha256": digest(source / "clip.wav")}
+                rows = [row, row] if failure == "duplicate audio reference" else [{**row, "sha256": "0" * 64}]
+                (source / "train.jsonl").write_text("\n".join(json.dumps(value) for value in rows))
+                manifest = {"format": "naim-speech-dataset-v1", "version": "bad", "quality": {"valid": True}, "files": [
+                    {"path": p.name, "size_bytes": p.stat().st_size, "sha256": digest(p)} for p in source.iterdir()]}
+                (source / "dataset-version.json").write_text(json.dumps(manifest))
+                progress = Mock(); progress.should_stop.return_value = False
+                with self.assertRaisesRegex(ValueError, failure):
+                    publish_archive({"node_name": "storage", "output_root": str(source),
+                        "training_config": {"dataset_recipe": {"version": "bad"}}}, progress)
+                self.assertFalse((source / "dataset-artifact.json").exists())
+                # Simulate a former, consistently hashed but invalid published archive.
+                with tarfile.open(cache / "dataset.tar", "w") as writer:
+                    for path in source.iterdir():
+                        writer.add(path, arcname=path.name)
+                reference = {"version": "bad", "manifest_sha256": digest(source / "dataset-version.json"),
+                             "archive_sha256": digest(cache / "dataset.tar")}
+                job = {"job_id": "consume", "assignment_id": 1, "output_root": str(output), "dataset_source": "train.jsonl",
+                       "training_config": {"dataset_root": str(cache), "dataset_artifact": reference}}
+                with self.assertRaisesRegex(ValueError, failure):
+                    materialize(job)
+                self.assertFalse((output / "verified-input.json").exists())
 
     def test_verification_reports_real_bytes_and_honors_budget(self):
         from progress import Progress
