@@ -432,8 +432,7 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
       // Full graphs and executor manifests are opt-in. Progress reads remain
       // small.
       const auto options = input.value("options", Json::object());
-      if (!options.value("detail", false) && name == "training.run.read" &&
-          result.contains("run")) {
+      if (!options.value("detail", false) && result.contains("run")) {
         result["run"].erase("graph");
         result["run"].erase("executors");
       }
