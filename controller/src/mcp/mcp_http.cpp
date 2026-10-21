@@ -272,9 +272,9 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
                                   .value("source_run", std::string{});
           if (!source.empty() && fresh_key.at("model_delete") != "all") {
             const auto record = store.LoadModelTrainingRun(source);
-            if (!record ||
-                Json::parse(record->payload_json)
-                        .value("mcp_key_id", std::string{}) != key.at("id"))
+            if (!record || Json::parse(record->payload_json)
+                                   .value("mcp_key_id", std::string{}) !=
+                               key.at("id").get<std::string>())
               return Reply(
                   403,
                   {{"code", "cleanup_requires_a_run_created_by_this_key"}});
