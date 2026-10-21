@@ -1184,6 +1184,30 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors,
       if (b.at("type") == "calibrate" &&
           settings.value("selection_subsets", Json::array()).empty())
         error(id, "Select development scoring subsets for calibration.");
+      if (b.at("type") == "calibrate") {
+        const auto biases = settings.at("blank_bias_candidates");
+        bool valid =
+            biases.is_array() && !biases.empty() && biases.size() <= 21;
+        bool zero = false;
+        std::set<double> distinct;
+        if (biases.is_array())
+          for (const auto &bias : biases) {
+            if (!bias.is_number() || !std::isfinite(bias.get<double>()) ||
+                std::abs(bias.get<double>()) > 10) {
+              valid = false;
+              continue;
+            }
+            const auto value = bias.get<double>();
+            valid &= distinct.insert(value).second;
+            zero |= value == 0;
+          }
+        if (!valid)
+          error(id, "Blank bias candidates: use 1 to 21 distinct numbers from "
+                    "-10 to 10.");
+        else if (!zero)
+          error(id, "Blank bias candidates: include 0 to check the original "
+                    "decoder.");
+      }
       if (b.at("type") == "audit" &&
           settings.value("audit_sources", Json::array()).empty())
         error(id, "Select training sources for the label audit.");

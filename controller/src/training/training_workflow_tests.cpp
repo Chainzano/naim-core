@@ -1656,6 +1656,51 @@ int training_workflow_tests() {
                 {"edges", json::array()}};
   Check(naim::controller::ValidateTrainingWorkflow(graph).at("ok"),
         "valid source graph rejected");
+  auto calibration_grid = graph;
+  calibration_grid["nodes"].push_back(
+      {{"id", "grid-data"},
+       {"type", "dataset"},
+       {"settings", {{"job_id", "checked-data"}}}});
+  calibration_grid["nodes"].push_back(
+      {{"id", "grid-calibration"},
+       {"type", "calibrate"},
+       {"settings",
+        {{"node_name", "compute"},
+         {"gpu_ids", {"0"}},
+         {"selection_subsets", {"validation"}}}}});
+  calibration_grid["edges"] = json::array({{{"source", "model"},
+                                            {"target", "grid-calibration"},
+                                            {"targetHandle", "model"}},
+                                           {{"source", "grid-data"},
+                                            {"target", "grid-calibration"},
+                                            {"targetHandle", "dataset"}}});
+  Check(naim::controller::ValidateTrainingWorkflow(calibration_grid).at("ok"),
+        "the default zero-control calibration grid was rejected");
+  for (const auto &biases : json::array(
+           {json::array(), json::array({-.75, -.5}), json::array({0, 0.0}),
+            json::array({0, 10.1}), json::array({0, true})})) {
+    calibration_grid["nodes"].back()["settings"]["blank_bias_candidates"] =
+        biases;
+    Check(!naim::controller::ValidateTrainingWorkflow(calibration_grid)
+               .at("ok")
+               .get<bool>(),
+          "an invalid calibration grid passed preflight");
+  }
+  json maximum_grid = json::array();
+  for (int i = -10; i <= 10; ++i)
+    maximum_grid.push_back(i / 10.0);
+  calibration_grid["nodes"].back()["settings"]["blank_bias_candidates"] =
+      maximum_grid;
+  Check(naim::controller::ValidateTrainingWorkflow(calibration_grid).at("ok"),
+        "a valid 21-point zero-control grid was rejected");
+  calibration_grid["nodes"]
+      .back()["settings"]["blank_bias_candidates"]
+      .push_back(2);
+  Check(!naim::controller::ValidateTrainingWorkflow(calibration_grid)
+             .at("ok")
+             .get<bool>(),
+        "a 22-point calibration grid passed preflight");
+
   auto bad = graph;
   bad["nodes"].push_back(bad["nodes"][0]);
   Check(!naim::controller::ValidateTrainingWorkflow(bad).at("ok").get<bool>(),

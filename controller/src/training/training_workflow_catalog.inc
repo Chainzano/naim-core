@@ -1553,7 +1553,7 @@ R"CATALOG({
             0.5,
             1
           ],
-          "help": "Comma-separated blank logit offsets. Zero preserves the original decoder. A negative value can reduce word deletions."
+          "help": "Offsets adjust how often the decoder emits no text. Negative values can reduce missing words. Include 0 to check the decoder without an offset. Use 1 to 21 distinct numbers from -10 to 10."
         },
         {
           "key": "retention_subsets",
