@@ -92,6 +92,34 @@ Json Op(const char *id, const char *module, const char *method,
             "Total GPU hours for the graph, including retries and checks.",
             false);
     }
+    if (name == "training.recover") {
+      field("action", "string",
+            "Reconcile the previous execution before a new attempt. "
+            "retry_transfer publishes retained output without training again.");
+      fields["action"]["enum"] =
+          Json::array({"reconcile", "new_attempt", "retry_transfer"});
+      field("settings", "object",
+            "Changed fields from the affected block schema for new_attempt.",
+            false);
+      field("recovery_input", "object",
+            "Optional checked recovery source: mode and version from the "
+            "action's recovery options.",
+            false);
+    }
+    if (name == "storage.browse") {
+      field("node_name", "string",
+            "Registered storage node from storage.resources.");
+      field("relative_path", "string",
+            "Directory relative to the managed storage root.", false);
+    }
+    if (name == "skills.create" || name == "skills.update") {
+      field("name", "string", "Skill name.");
+      field("description", "string", "When the model should use this skill.");
+      field("content", "string", "Markdown instructions.");
+      field("match_terms", "array", "Terms used by normal skill discovery.",
+            false);
+      fields["match_terms"]["items"] = {{"type", "string"}};
+    }
     if (name == "training.plan.create") {
       field("parameters", "object",
             "Values from the selected plan's input_schema. Read training.plans "
@@ -243,7 +271,7 @@ Json McpOperationCatalog() {
           "/api/v1/training/runs/{id}/resume",
           "Resume eligible work within the original key allowance.", true),
        Op("training.recover", "training", "POST",
-          "/api/v1/training/runs/{id}/recover",
+          "/api/v1/training/runs/{id}/blocks/{action_id}/recover",
           "Recover an interrupted graph action.", true, true),
        Op("training.cleanup.plan", "training", "POST",
           "/api/v1/training/runs/{id}/cleanup/plan",

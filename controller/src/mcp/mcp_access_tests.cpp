@@ -164,6 +164,17 @@ int mcp_access_tests() {
       *std::find_if(catalog.begin(), catalog.end(), [](const Json &item) {
         return item.at("id") == "training.draft.read";
       });
+  const auto recover =
+      *std::find_if(catalog.begin(), catalog.end(), [](const Json &item) {
+        return item.at("id") == "training.recover";
+      });
+  const auto recovery_request =
+      McpOperationRequest(recover, {{"id", "run-one"},
+                                    {"action_id", "cleanup"},
+                                    {"body", {{"action", "new_attempt"}}}});
+  check(recovery_request.path ==
+            "/api/v1/training/runs/run-one/blocks/cleanup/recover",
+        "recovery did not address the recorded graph block");
   bool rejected = false;
   try {
     McpOperationRequest(draft, {{"id", "../../auth/ssh-keys"}});
