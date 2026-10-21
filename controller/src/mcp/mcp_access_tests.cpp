@@ -45,6 +45,23 @@ int mcp_access_tests() {
     check(request.headers.find("authorization") == request.headers.end() &&
               request.headers.find("cookie") == request.headers.end(),
           "caller credentials reached the domain handler");
+    if (request.path == "/api/v1/training/runs/fixture-run")
+      return HttpResponse{
+          200,
+          "application/json",
+          Json{{"run",
+                {{"id", "fixture-run"},
+                 {"graph", {{"large", std::string(80000, 'x')}}},
+                 {"stages",
+                  Json::array(
+                      {{{"key", "fit"},
+                        {"status", "running"},
+                        {"settings",
+                         {{"public_parameter", 7},
+                          {"large", std::string(80000, 'x')}}},
+                        {"result", {{"sha256", std::string(64, 'a')}}}}})}}}}
+              .dump(),
+          {}};
     return HttpResponse{
         200,
         "application/json",
@@ -135,5 +152,39 @@ int mcp_access_tests() {
     rejected = true;
   }
   check(rejected, "operation parameters escaped the registered route");
+  auto training_key =
+      keys.Issue(owner.id, {{"name", "Progress read"},
+                            {"model", "Fixture"},
+                            {"permissions", {{"training", {{"read", true}}}}}});
+  store.UpsertModelTrainingRun(
+      {"fixture-run", Json{{"graph", Json::object()},
+                           {"operator", {{"user_id", owner.id}}},
+                           {"stages", Json::array()}}
+                          .dump()});
+  response = call({{"tool", "naim_read"},
+                   {"operation", "training.run.read"},
+                   {"arguments", {{"id", "fixture-run"}}}},
+                  training_key.at("secret"));
+  check(response.status_code == 200 && response.body.size() < 8000 &&
+            Json::parse(response.body)
+                    .at("data")
+                    .at("run")
+                    .at("stages")[0]
+                    .at("status") == "running",
+        "progress default included full settings or lost stage status");
+  response =
+      call({{"tool", "naim_read"},
+            {"operation", "training.run.read"},
+            {"arguments", {{"id", "fixture-run"}}},
+            {"options",
+             {{"detail", true},
+              {"select",
+               Json::array({"/run/stages/0/settings/public_parameter"})}}}},
+           training_key.at("secret"));
+  check(response.status_code == 200 &&
+            Json::parse(response.body)
+                    .at("data")
+                    .at("/run/stages/0/settings/public_parameter") == 7,
+        "a selected stage detail was not available");
   return 0;
 }

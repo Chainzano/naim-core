@@ -704,6 +704,27 @@ HttpResponse ModelLibraryService::DeleteEntryByPath(
         {});
   }
 
+  naim::ControllerStore store(db_path);
+  std::function<bool(const json &, int)> uses_model = [&](const json &value, int depth) {
+    if (depth > 32) return true;
+    if (value.is_string()) {
+      const std::filesystem::path input(value.get<std::string>());
+      if (!input.is_absolute()) return false;
+      for (const auto &file : it->paths) {
+        const auto relative = input.lexically_normal().lexically_relative(std::filesystem::path(file).lexically_normal());
+        if (!relative.empty() && !relative.is_absolute() && *relative.begin() != "..") return true;
+      }
+    } else if (value.is_structured())
+      for (const auto &child : value) if (uses_model(child, depth + 1)) return true;
+    return false;
+  };
+  for (const auto &job : store.LoadModelTrainingJobs()) {
+    if (job.status != "queued" && job.status != "running" && job.status != "stopping") continue;
+    if (uses_model(job.base_model_path, 0) || uses_model(json::parse(job.training_config_json), 0))
+      return support_.build_json_response(409,
+          {{"status", "conflict"}, {"message", "This model is used by unfinished training."}, {"job_id", job.id}}, {});
+  }
+
   std::vector<std::string> deleted_paths;
   std::error_code error;
   if (it->kind == "directory") {

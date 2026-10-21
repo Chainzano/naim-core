@@ -1634,6 +1634,27 @@ int model_library_service_tests() {
            "storage Hostd key must open the queued token");
     unsetenv("HF_HOME");
 
+    const auto protected_model = dst_root / "protected-delete.gguf";
+    { std::ofstream output(protected_model); output << "GGUF-cleanup-fixture"; }
+    setenv("NAIM_NODE_MODEL_LIBRARY_ROOTS", dst_root.string().c_str(), 1);
+    naim::ModelTrainingJobRecord active_model_user;
+    active_model_user.id = "active-library-consumer";
+    active_model_user.status = "running";
+    active_model_user.base_model_path = protected_model.string();
+    store.UpsertModelTrainingJob(active_model_user);
+    const auto delete_input = JsonRequest("DELETE", "/api/v1/model-library", {{"path", protected_model.string()}});
+    Expect(service.DeleteEntryByPath(db_path.string(), delete_input).status_code == 409 && fs::exists(protected_model),
+           "general deletion removed an active training model");
+    active_model_user.base_model_path.clear();
+    active_model_user.training_config_json = nlohmann::json{{"executor_inputs", {{"model", {{"path", protected_model.string()}}}}}}.dump();
+    store.UpsertModelTrainingJob(active_model_user);
+    Expect(service.DeleteEntryByPath(db_path.string(), delete_input).status_code == 409 && fs::exists(protected_model),
+           "general deletion ignored a nested executor input");
+    active_model_user.status = "completed"; store.UpsertModelTrainingJob(active_model_user);
+    Expect(service.DeleteEntryByPath(db_path.string(), delete_input).status_code == 200 && !fs::exists(protected_model),
+           "an unused ordinary model could not be deleted");
+    unsetenv("NAIM_NODE_MODEL_LIBRARY_ROOTS");
+
     unsetenv("NAIM_MODEL_LIBRARY_PYTHON");
     unsetenv("NAIM_MODEL_LIBRARY_CONVERT_SCRIPT");
     unsetenv("NAIM_MODEL_LIBRARY_QUANTIZE_BIN");

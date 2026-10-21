@@ -435,6 +435,33 @@ std::optional<HttpResponse> HandleMcpRequest(const std::string &database,
       if (!options.value("detail", false) && result.contains("run")) {
         result["run"].erase("graph");
         result["run"].erase("executors");
+        if (result["run"].contains("stages"))
+          for (auto &stage : result["run"]["stages"]) {
+            Json summary;
+            for (const auto *field :
+                 {"key", "label", "type", "status", "phase", "job_id",
+                  "job_ids", "attempt", "reused", "manual_status",
+                  "progress_percent", "latest_metrics", "error_message",
+                  "budget_wait", "resource_wait", "cleanup_plan_id"})
+              if (stage.contains(field))
+                summary[field] = stage.at(field);
+            if (stage.contains("result")) {
+              summary["result"] = Json::object();
+              for (const auto *field :
+                   {"sha256", "kind", "format", "complete", "library_run_id",
+                    "library_name", "workflow_result_id", "selection", "goal"})
+                if (stage.at("result").contains(field))
+                  summary["result"][field] = stage.at("result").at(field);
+            }
+            if (stage.contains("cleanup_progress")) {
+              summary["cleanup_progress"] = Json::object();
+              for (const auto *field : {"plan_id", "state", "complete"})
+                if (stage.at("cleanup_progress").contains(field))
+                  summary["cleanup_progress"][field] =
+                      stage.at("cleanup_progress").at(field);
+            }
+            stage = std::move(summary);
+          }
       }
       Json output = McpCompactResult(result, options);
       output["status_code"] = response.status_code;
