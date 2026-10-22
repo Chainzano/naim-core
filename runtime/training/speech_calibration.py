@@ -76,7 +76,6 @@ def compare_biases(records, subsets, config):
 
 def run_job(job, progress):
     import torch
-    from safetensors.torch import save_file
     from audio_ctc import load_manifest, read_audio
     from asr_server import SpeechEngine
     from speech_dataset import digest
@@ -98,7 +97,7 @@ def run_job(job, progress):
         if not isinstance(name, str) or isinstance(maximum, bool) or not isinstance(maximum, (int, float)) or not math.isfinite(maximum) or maximum < 0:
             raise ValueError("retention limits require subset names and finite nonnegative WER values")
     rows = load_manifest(job["dataset_source"], config.get("dataset_root"), config.get("dataset_sources"), allow_empty_audio=True)
-    root = Path(job["output_root"]); scores_root = root / "scores"; scores_root.mkdir(exist_ok=True)
+    root = Path(job["output_root"])
     artifact = root / "asr"
     from speech_checkpoint import copy_model_files
     copy_model_files(Path(job["base_model_path"]), artifact, progress, config.get("link_frozen_encoder", False))
@@ -106,26 +105,37 @@ def run_job(job, progress):
     if engine.config.get("ctc_search", "greedy") != "greedy":
         raise ValueError("calibrate blank offsets with greedy decoding before comparing beam search")
     records = {value: [] for value in biases}
-    for index, row in enumerate(rows):
-        if progress.should_stop():
-            progress.report("stopped", artifact_type="speech_calibration", complete=False)
-            return
-        audio = read_audio(row["audio_path"])
-        original_output = engine.transcribe(audio, row["language"], capture_scores=True) if len(audio) else {
-            "text": "", "_ctc_scores": {"blank": torch.empty(0), "spoken": torch.empty(0), "tokens": torch.empty(0, dtype=torch.long)}}
-        scores = original_output["_ctc_scores"]
-        name = hashlib.sha256(row["audio_path"].encode()).hexdigest()
-        save_file({key: value.contiguous() for key, value in scores.items()}, str(scores_root / (name + ".safetensors")))
-        gpu = {key: value.to(engine.device) for key, value in scores.items()}
-        for bias in biases:
-            ids = torch.where(gpu["blank"] + bias >= gpu["spoken"], 0, gpu["tokens"])
-            hypothesis = normalize(engine.vocabulary.decode(ids.cpu().tolist()))
-            if bias == 0 and blank_bias(engine.config, row["language"]) == 0 and hypothesis != normalize(original_output["text"]):
-                raise ValueError("compact CTC scores do not reproduce the original decoder")
-            records[bias].append({"reference": row["text"], "hypothesis": hypothesis,
-                                  "subset": row.get("subset", "unspecified"), "language": row["language"], "score_id": name})
-        if index % 100 == 0:
-            progress.emit("metrics", phase="calibrating", processed_rows=index + 1, total_rows=len(rows))
+    from calibration_records import CalibrationRecords
+    from calibration_resume import identity
+    with CalibrationRecords(root, identity(job), config.get("calibration_resume_root")) as journal:
+        for index, row in enumerate(rows):
+            if progress.should_stop():
+                progress.report("stopped", artifact_type="speech_calibration", complete=False)
+                return
+            cached = journal.read(index, row, len(biases))
+            if cached is not None:
+                for bias, record in zip(biases, cached):
+                    records[bias].append(record)
+                journal.write(index, cached)
+                if index % 100 == 0:
+                    progress.emit("metrics", phase="calibration-resuming", processed_rows=index + 1, total_rows=len(rows))
+                continue
+            audio = read_audio(row["audio_path"])
+            original_output = engine.transcribe(audio, row["language"], capture_scores=True) if len(audio) else {
+                "text": "", "_ctc_scores": {"blank": torch.empty(0), "spoken": torch.empty(0), "tokens": torch.empty(0, dtype=torch.long)}}
+            scores = original_output["_ctc_scores"]
+            name = hashlib.sha256(row["audio_path"].encode()).hexdigest()
+            gpu = {key: value.to(engine.device) for key, value in scores.items()}
+            for bias in biases:
+                ids = torch.where(gpu["blank"] + bias >= gpu["spoken"], 0, gpu["tokens"])
+                hypothesis = normalize(engine.vocabulary.decode(ids.cpu().tolist()))
+                if bias == 0 and blank_bias(engine.config, row["language"]) == 0 and hypothesis != normalize(original_output["text"]):
+                    raise ValueError("compact CTC scores do not reproduce the original decoder")
+                records[bias].append({"reference": row["text"], "hypothesis": hypothesis,
+                                      "subset": row.get("subset", "unspecified"), "language": row["language"], "score_id": name})
+            journal.write(index, [records[bias][-1] for bias in biases])
+            if index % 100 == 0:
+                progress.emit("metrics", phase="calibrating", processed_rows=index + 1, total_rows=len(rows))
     if 0 not in records:
         raise ValueError("calibration must include the original zero-bias decoder")
     original = summarize(records[0], subsets)

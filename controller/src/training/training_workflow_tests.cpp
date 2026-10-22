@@ -916,13 +916,24 @@ void CheckNativePackageResources(const std::filesystem::path &root,
         "native recovery changed its fixed graph or reused its attempt identity");
   const auto next_native = *store.LoadModelTrainingJob(native_stage.at("job_ids").back());
   const auto continued_config = json::parse(next_native.training_config_json);
-  Check(next_native.id != interrupted.id && continued_config.at("gpu_lease_id") != original_config.at("gpu_lease_id") &&
-            continued_config.at("executor_inputs").at("checkpoint").at("sha256") == state_output.at("sha256") &&
-            continued_config.at("executor_inputs").at("dataset").at("sha256") == prepared_output.at("sha256") &&
-            continued_config.at("executor_parameters") == original_config.at("executor_parameters") &&
-            native_ledger.Read(original_config.at("experiment_budget_id")).at("used_gpu_ms") == 1000 &&
-            store.LoadHostAssignment(original_assignment.id)->status == naim::HostAssignmentStatus::Failed,
-        "native recovery lost its original state, input versions, failed receipt or GPU cost");
+  Check(continued_config.at("previous_output_root") == interrupted.output_root,
+        "registered recovery lost the previous local output directory");
+  Check(next_native.id != interrupted.id &&
+            continued_config.at("gpu_lease_id") !=
+                original_config.at("gpu_lease_id") &&
+            continued_config.at("executor_inputs")
+                    .at("checkpoint")
+                    .at("sha256") == state_output.at("sha256") &&
+            continued_config.at("executor_inputs").at("dataset").at("sha256") ==
+                prepared_output.at("sha256") &&
+            continued_config.at("executor_parameters") ==
+                original_config.at("executor_parameters") &&
+            native_ledger.Read(original_config.at("experiment_budget_id"))
+                    .at("used_gpu_ms") == 1000 &&
+            store.LoadHostAssignment(original_assignment.id)->status ==
+                naim::HostAssignmentStatus::Failed,
+        "native recovery lost its original state, input versions, failed "
+        "receipt or GPU cost");
   Check(call(Request("POST", route, {{"action", "new_attempt"}, {"recovery_input", selection}})).status_code == 409,
         "an active native recovery could allocate a duplicate attempt");
   const auto continued_assignment = store.LoadHostAssignments("buildhost", std::nullopt,

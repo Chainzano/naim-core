@@ -66,6 +66,8 @@ def native_job(value, data, model):
                 if split == "validation": subsets.add(row.get("subset", "validation"))
                 writer.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
     config = dict(value["parameters"])
+    if value.get("previous_output_root") and value["operation"] == "calibrate":
+        config["calibration_resume_root"] = str(Path(value["previous_output_root"]) / "native")
     config.update({"dataset_root": str(source_root), "dataset_version": data["sha256"],
                    "validation_source": str(views / "validation.jsonl"),
                    "word_vocabulary_source": str(source_root / "words.json"),
@@ -171,6 +173,8 @@ def main():
         raise ValueError("unsupported speech operation")
     report = progress.reported
     if not report or report["status"] not in {"completed", "stopped"}: raise InterruptedError("speech operation did not complete")
+    if operation == "calibrate" and not report.get("complete"):
+        raise InterruptedError("Speech calibration stopped before all candidates completed; resume its saved checks.")
     root = Path(value["output_root"])
     if operation == "features":
         if not report.get("complete"): raise ValueError("speech features are incomplete")

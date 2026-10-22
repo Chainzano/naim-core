@@ -260,6 +260,7 @@ result({"data": artifact("dataset", root)})
             job = {"job_id": "files", "assignment_id": 1, "output_root": str(root / "attempt"),
                    "training_config": {"executor_manifest": executor, "executor_operation": "prepare",
                                        "executor_parameters": {}, "executor_inputs": {}, "gpu_ids": [],
+                                       "previous_output_root": str(root / "previous-attempt"),
                                        "recovery_input": {"mode": "weights_only", "version": "a" * 64}}}
             progress = Progress(job)
             with patch.dict(os.environ, {"PYTHONPATH": str(Path(__file__).parent.resolve())}):
@@ -271,6 +272,7 @@ result({"data": artifact("dataset", root)})
             self.assertEqual(report["executor_image"], executor["image"])
             request = json.loads((progress.root / "executor-request.json").read_text())
             self.assertEqual(request["recovery_input"], job["training_config"]["recovery_input"])
+            self.assertEqual(request["previous_output_root"], job["training_config"]["previous_output_root"])
             self.assertTrue(report["outputs"]["data"]["sha256"])
             with self.assertRaisesRegex(ValueError, "already exists"):
                 run(job, progress)

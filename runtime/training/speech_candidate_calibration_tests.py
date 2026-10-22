@@ -24,6 +24,84 @@ class Progress:
 
 
 class CandidateCalibrationTests(unittest.TestCase):
+    def test_saved_recordings_reject_changed_runtime_and_corrupt_content(self):
+        from calibration_records import CalibrationRecords
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ["first", "changed", "corrupt", "partial"]: (root / name).mkdir()
+            row = {"text": "hello", "language": "en", "audio_path": "speech.wav"}
+            record = {"reference": "hello", "hypothesis": "hello", "language": "en", "subset": "unspecified",
+                      "score_id": hashlib.sha256(b"speech.wav").hexdigest()}
+            with CalibrationRecords(root / "first", "runtime-and-inputs") as journal:
+                journal.write(0, [record])
+            with CalibrationRecords(root / "changed", "different-runtime", root / "first") as journal:
+                self.assertIsNone(journal.read(0, row, 1))
+            path = root / "first/calibration-records.jsonl"
+            original = path.read_text()
+            path.write_bytes(original.encode() + b'{"interrupted":"\xd0')
+            with CalibrationRecords(root / "partial", "runtime-and-inputs", root / "first") as journal:
+                self.assertEqual(journal.read(0, row, 1), [record])
+                self.assertIsNone(journal.read(1, row, 1))
+            path.write_text(original.replace('"hypothesis": "hello"', '"hypothesis": "changed"'))
+            with CalibrationRecords(root / "corrupt", "runtime-and-inputs", root / "first") as journal:
+                with self.assertRaisesRegex(ValueError, "checksum"):
+                    journal.read(0, row, 1)
+
+    def test_stopped_registered_calibration_does_not_export_an_incomplete_model(self):
+        from executors.speech import main
+        with tempfile.TemporaryDirectory() as temp:
+            value = {"operation": "calibrate", "inputs": {}, "output_root": temp}
+            job = {"output_root": str(Path(temp) / "native"), "training_config": {}}
+            with (patch("executors.speech.request", return_value=value),
+                  patch("executors.speech.cuda"), patch("executors.speech.checked_input", return_value={}),
+                  patch("executors.speech.native_job", return_value=job),
+                  patch("executors.speech.FrameworkProgress", return_value=Progress()),
+                  patch("speech_candidate_calibration.run_job", side_effect=lambda job, progress: progress.report("stopped", complete=False)),
+                  patch("executors.speech.model_output") as export):
+                with self.assertRaisesRegex(InterruptedError, "resume its saved checks"):
+                    main()
+                export.assert_not_called()
+
+    def test_partial_candidate_resumes_only_unchecked_recordings(self):
+        import torch
+        from speech_calibration import run_job as calibrate
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); source = root / "source"; source.mkdir()
+            (source / "reader.safetensors").write_bytes(b"reader")
+            (source / "audio_encoder").mkdir()
+            (source / "audio_encoder/model.safetensors").write_bytes(b"encoder")
+            (source / "asr-config.json").write_text('{"ctc_blank_logit_bias":0}')
+            manifest = root / "validation.jsonl"; manifest.write_text("fixed development data")
+            rows = [{"audio_path": str(index) + ".wav", "language": "en", "text": "hello", "subset": "dev"} for index in range(3)]
+            calls = []
+            progress = Progress(); progress.stop = False
+            progress.should_stop = lambda: progress.stop
+            def transcribe(audio, *args, **kwargs):
+                calls.append(audio)
+                if len(calls) == 2: progress.stop = True
+                return {"text": "hello", "_ctc_scores": {"blank": torch.tensor([0.]),
+                    "spoken": torch.tensor([1.]), "tokens": torch.tensor([1])}}
+            engine = types.SimpleNamespace(config={"ctc_blank_logit_bias": 0}, device="cpu",
+                model=types.SimpleNamespace(encoder=object()), vocabulary=types.SimpleNamespace(decode=lambda _: "hello"),
+                transcribe=transcribe)
+            job = {"base_model_path": str(source), "dataset_source": str(manifest), "output_root": str(root / "first"),
+                   "training_config": {"selection_subsets": ["dev"], "blank_bias_candidates": [0]}}
+            Path(job["output_root"]).mkdir()
+            with (patch("asr_server.SpeechEngine", return_value=engine),
+                  patch("audio_ctc.load_manifest", return_value=rows), patch("audio_ctc.read_audio", side_effect=lambda path: [path]),
+                  patch("model_artifact.model_quantization", return_value="none")):
+                calibrate(job, progress)
+                self.assertEqual(progress.reported["status"], "stopped")
+                resumed = {**job, "output_root": str(root / "second"), "training_config": {
+                    **job["training_config"], "calibration_resume_root": job["output_root"]}}
+                Path(resumed["output_root"]).mkdir()
+                finished = Progress()
+                calibrate(resumed, finished)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(finished.reported["status"], "completed")
+            self.assertEqual(finished.reported["evaluation"]["subsets"]["dev"]["clips"], 3)
+            self.assertFalse((root / "second/scores").exists())
+
     def test_copy_preserves_matching_punctuation_and_invalidates_only_the_derived_mismatch(self):
         from speech_dataset import digest
         with tempfile.TemporaryDirectory() as temp:

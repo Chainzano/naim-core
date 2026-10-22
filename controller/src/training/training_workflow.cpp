@@ -3350,13 +3350,16 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           }
           stage.erase("resource_wait");
           auto &config = job["training_config"];
-          if (type == "calibrate" && !stage["job_ids"].empty()) {
+          if (!stage["job_ids"].empty()) {
             const auto prior =
                 store.LoadModelTrainingJob(stage["job_ids"].back());
             if (prior && prior->id != jid &&
                 prior->node_name == job.at("node_name").get<std::string>() &&
-                !Active(prior->status))
-              config["calibration_resume_root"] = prior->output_root;
+                !Active(prior->status)) {
+              config["previous_output_root"] = prior->output_root;
+              if (type == "calibrate")
+                config["calibration_resume_root"] = prior->output_root;
+            }
           }
           if (stage.contains("training_image"))
             config["training_image"] = stage.at("training_image");
