@@ -182,8 +182,13 @@ def main():
         measured["rows"] = len(rows)
         metadata = {key: report[key] for key in ["quantization", "model_size_bytes", "precision", "hardware",
                     "process_peak_rss_bytes", "load_and_warmup_seconds"] if key in report}
-        result({"report": evaluation(value, source, data, value["parameters"].get("split", "test"), measured,
-                                     passed=True, load_verified=True, **metadata)})
+        output = evaluation(value, source, data, value["parameters"].get("split", "test"), measured,
+                            passed=True, load_verified=True, **metadata)
+        outputs = {"report": output}
+        if "baseline" in value["inputs"]:
+            from speech_quality import compare
+            outputs["comparison"] = compare(value["inputs"]["baseline"], output)
+        result(outputs)
     else:
         import torch
         metadata = {key: report[key] for key in ["calibration", "evaluation", "original_evaluation", "checkpoint_comparison", "quantization"] if key in report}

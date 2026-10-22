@@ -61,7 +61,10 @@ def build(image, catalogue):
         [port("model", "model", "Calibrated reader", "The exact selected calibrated model.", formats=["gemma-audio-reader-v1"])], parameters(catalogue, "calibrate"),
         category="calibrate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     check = operation("evaluate", "Check speech reader", "Load the reader on CUDA and evaluate every selected held-out recording.",
-        [{**model, "formats": ["gemma-audio-reader-v1"]}, dataset], [port("report", "report", "Speech checks", "Complete WER, CER, loading and timing measurements.")], parameters(catalogue, "evaluate"),
+        [{**model, "formats": ["gemma-audio-reader-v1"]}, dataset,
+         port("baseline", "report", "Reference speech check", "Optional complete reference on the same recordings and scoring rules. Also produce the checked quality comparison.", required=False)],
+        [port("report", "report", "Speech checks", "Complete WER, CER, loading and timing measurements."),
+         port("comparison", "report", "Quality comparison", "Per-language WER change against the connected reference. Produced only when a reference is connected.", required=False)], parameters(catalogue, "evaluate"),
         category="evaluate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     for item in [train, cache, calibration, check]: item["resources"].update(min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=32768)
     check["check_action"] = "evaluate"
