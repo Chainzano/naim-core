@@ -76,7 +76,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "14", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "15", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -174,6 +174,9 @@ def build(image, catalogue):
             "Verify full recording coverage and encoder compatibility before binding old and new caches to a prepared dataset. Feature payloads are not copied.",
             [dataset, port("caches", "cache", "Acoustic caches", "Complete checked caches with identical audio encoder, configuration and feature layer.", multiple=True, formats=["gemma-audio-features-v1"])],
             [port("features", "cache", "Checked feature set", "Dependencies retain the exact source caches and target dataset.", formats=["gemma-audio-feature-set-v1"])],
+            {"source_config_documents": field("Source configuration proofs",
+                "Advanced: add the exact source configuration JSON for caches made before and after encoder export. Checksums must match the caches, and audio settings must agree. New caches record this identity automatically.",
+                "array", items={"type": "string", "maxLength": 65536}, maxItems=32, default=[])},
             entrypoint=["python3", "-m", "executors.speech_inputs"])
     ])
     return manifest

@@ -30,7 +30,9 @@ def identity(row):
 
 
 class CachedSpeechDataset(torch.utils.data.Dataset):
-    def __init__(self, cache, rows, vocabulary, progress=None):
+    def __init__(self, cache, rows, vocabulary, progress=None, *, source_config_documents=()):
+        from acoustic_identity import cache_identity, configuration_proofs
+        proofs = configuration_proofs(source_config_documents)
         self.rows, self.vocabulary = rows, vocabulary
         self.entries = {}
         compatibility = None
@@ -39,7 +41,7 @@ class CachedSpeechDataset(torch.utils.data.Dataset):
             if progress:
                 progress.emit("events", phase="verifying-feature-cache", file=root.name)
             report = json.loads((root / "feature-cache.json").read_text())
-            signature = tuple(report[key] for key in ["encoder_sha256", "base_config_sha256", "audio_feature_layer"])
+            signature = cache_identity(root, report, proofs)
             if compatibility is not None and signature != compatibility:
                 raise ValueError("feature caches have incompatible encoders or layers")
             compatibility = signature
@@ -59,7 +61,11 @@ class CachedSpeechDataset(torch.utils.data.Dataset):
             raise ValueError("no feature caches selected")
         # These shards contain only acoustic features. Labels use the current
         # reader vocabulary in __getitem__; no cached token IDs are reused.
-        self.encoder_sha256, self.base_config_sha256, self.layer = compatibility
+        self.encoder_sha256 = compatibility["encoder_sha256"]
+        self.base_config_sha256 = compatibility["base_config_sha256"]
+        self.configuration_kind = compatibility["configuration_kind"]
+        self.frontend_sha256 = compatibility["frontend_sha256"]
+        self.layer = compatibility["audio_feature_layer"]
         missing = [row for row in rows if identity(row) not in self.entries]
         if missing:
             raise ValueError(f"feature cache is incomplete for {len(missing)} requested recordings")
@@ -90,6 +96,7 @@ def cached_collator(rows):
 
 
 def build(job, progress):
+    from acoustic_identity import configuration_path, encoder_configuration
     from transformers import AutoFeatureExtractor
     from audio_ctc import audio_features, build_vocabulary, encoder_source_config_sha256, load_encoder, load_manifest, read_audio
     from speech_frontend import GpuAudioFrontend
@@ -131,6 +138,7 @@ def build(job, progress):
     pre_projection = config.get("audio_feature_layer") == "last_audio_layer"
     metadata = {"encoder_sha256": encoder_sha, "audio_feature_layer": config.get("audio_feature_layer", "projected"),
                 "base_config_sha256": encoder_source_config_sha256(job["base_model_path"]),
+                "encoder_config_sha256": encoder_configuration(configuration_path(job["base_model_path"]).read_text()),
                 "world_size": world, "feature_sources": sorted(selected_sources), "training_manifest_sha256": digest(job["dataset_source"]),
                 "validation_manifest_sha256": digest(config["validation_source"]),
                 "vocabulary_sha256": digest(root / "vocabulary" / vocabulary_file),

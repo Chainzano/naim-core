@@ -255,9 +255,11 @@ class SamplingTests(unittest.TestCase):
             caches = []
             for index in range(2):
                 cache = root / str(index); cache.mkdir(); caches.append(str(cache))
+                (cache / "vocabulary").mkdir()
+                atomic_json(cache / "vocabulary/preprocessor_config.json", {"sampling_rate": 16000})
                 save_file({"features": torch.ones(3, 8, dtype=torch.bfloat16)}, str(cache / "shard.safetensors"))
                 atomic_json(cache / "index-rank-0.json", [{"id": str(index), "shard": "shard.safetensors", "offset": 0, "frames": 3}])
-                atomic_json(cache / "feature-cache.json", {"encoder_sha256": "same", "base_config_sha256": "config",
+                atomic_json(cache / "feature-cache.json", {"complete": True, "encoder_sha256": "same", "base_config_sha256": "config",
                     "audio_feature_layer": "last", "vocabulary_sha256": digest(root / "words.json"),
                     "files": [{"path": name, "sha256": digest(cache / name)} for name in ["shard.safetensors", "index-rank-0.json"]]})
             dataset = CachedSpeechDataset(caches, [{"sha256": str(index), "text": "hello"} for index in range(2)], vocab)

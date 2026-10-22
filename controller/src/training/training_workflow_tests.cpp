@@ -2545,7 +2545,18 @@ int training_workflow_tests() {
     const auto checksum = naim::ComputeSha256Hex(identity.dump());
     for (auto &stage : raw["stages"]) if (stage.at("key") != "save") {
       stage["manual_status"] = "completed";
-      stage["result"] = stage.at("key") == "source" ? model : json{{"evaluation", {{"complete", complete}}}, {"model_size_bytes", 5400000000ULL}, {"quantization", "none"}, {"evaluated_model_result_id", matching ? checksum : "other-reader"}};
+      stage["result"] =
+          stage.at("key") == "source"
+              ? model
+              : json{{"evaluation", {{"complete", complete}}},
+                     {"model_size_bytes", 5400000000ULL},
+                     {"quantization", "none"},
+                     {"candidate_id", matching ? checksum : "other-reader"},
+                     {"model_source",
+                      {{"source_stage_id", nullptr},
+                       {"source_result_id", nullptr}}},
+                     {"evaluated_model_result_id",
+                      matching ? checksum : "other-reader"}};
     }
     record.payload_json = raw.dump(); store.UpsertModelTrainingRun(record);
     service.PumpWorkflows(path, (root / "artifacts").string());

@@ -133,10 +133,21 @@ int training_artifacts_tests() {
           "registry");
     auto inputs = Json{{"features", selected}};
     inputs["features"]["path"] = "/private/injected";
+    inputs["features"].update({{"workflow_run_id", "checked-run"},
+                               {"workflow_stage_id", "selected-cache"},
+                               {"workflow_output_key", "features"},
+                               {"workflow_result_id", selected.at("sha256")}});
     Json configuration;
     naim::controller::PrepareTrainingExecutorInputs(
         store, "new-node", "/storage/preparation", inputs, configuration,
         false);
+    check(
+        inputs.at("features").at("workflow_run_id") == "checked-run" &&
+            inputs.at("features").at("workflow_stage_id") == "selected-cache" &&
+            inputs.at("features").at("workflow_output_key") == "features" &&
+            inputs.at("features").at("workflow_result_id") ==
+                selected.at("sha256"),
+        "resolving a replica lost the graph edge's immutable source identity");
     check(configuration.at("executor_archives").size() == 2 &&
               inputs.at("features").contains("transfer") &&
               inputs.at("features")

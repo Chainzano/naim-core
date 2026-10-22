@@ -105,6 +105,8 @@ def native_job(value, data, model):
                         raise ValueError("audio feature set target binding changed")
                     config.setdefault("feature_cache_paths", []).extend(
                         child["path"] for name, child in sorted(bindings.items()) if name.startswith("cache-"))
+                    feature_set = json.loads((Path(item["path"]) / "feature-set.json").read_text())
+                    config.setdefault("source_config_documents", []).extend(feature_set.get("source_config_documents", []))
                     continue
                 meta = json.loads((Path(item["path"]) / "feature-cache.json").read_text())
                 if not meta.get("complete"): raise ValueError("audio feature cache is incomplete")

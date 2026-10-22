@@ -8,6 +8,19 @@
 
 namespace naim::controller {
 
+// Storage resolution changes a replica, not the graph edge that selected it.
+inline nlohmann::json
+WithTrainingWorkflowOrigin(nlohmann::json selected,
+                           const nlohmann::json &binding) {
+  for (const auto *key : {"workflow_run_id", "workflow_stage_id",
+                          "workflow_output_key", "workflow_result_id"})
+    if (binding.contains(key))
+      selected[key] = binding.at(key);
+    else
+      selected.erase(key);
+  return selected;
+}
+
 // Versions retain content identity. Replicas retain checked physical locations.
 // Registration reads completed worker receipts, never browser-supplied paths.
 class TrainingArtifacts {

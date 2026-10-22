@@ -339,6 +339,34 @@ Json WorkflowOutput(ControllerStore &store, const Json &run, const Json &stage,
         Definition(source->at("type"), run.value("executors", Json::array()))
             .at("output");
   }
+  // Bind measurements to their checked model edge. This also recovers origin
+  // context from retained reports whose worker input lost transient metadata.
+  if (bound.value("kind", std::string{}) == "report" &&
+      bound.contains("candidate_id")) {
+    for (const auto &edge : run.at("graph").at("edges")) {
+      if (edge.at("target") != stage.at("key") ||
+          edge.at("targetHandle") != "model")
+        continue;
+      const auto model_stage =
+          std::find_if(run.at("stages").begin(), run.at("stages").end(),
+                       [&](const Json &item) {
+                         return item.at("key") == edge.at("source");
+                       });
+      if (model_stage == run.at("stages").end())
+        throw std::invalid_argument("The measured model has no source stage.");
+      const auto model =
+          WorkflowOutput(store, run, *model_stage,
+                         edge.value("sourceHandle", std::string("output")));
+      if (model.value("kind", std::string{}) != "model" ||
+          bound.at("candidate_id") != model.at("workflow_result_id"))
+        throw std::invalid_argument(
+            "The report does not identify its connected model.");
+      bound["model_source"] = {
+          {"source_stage_id", model.at("workflow_stage_id")},
+          {"source_result_id", model.at("workflow_result_id")},
+          {"source_handle", model.at("workflow_output_key")}};
+    }
+  }
   bound.erase("workflow_result_id");
   bound["workflow_run_id"] = run.at("id");
   bound["workflow_stage_id"] = stage.at("key");
