@@ -448,10 +448,12 @@ Json FileBatchStore::Prepare(const Json &manifest, const Json &sources) {
     const auto &file = manifest["files"][i];
     const auto relative = file.at("relative_path").get<std::string>();
     const auto target = Under(root_, relative);
-    if (fs::exists(target))
+    bool checked = false;
+    if (fs::exists(target)) {
       Require(Matches(target, file),
               "The stored file conflicts with this content version.");
-    else {
+      checked = true;
+    } else {
       const auto hint = index.Find(file);
       if (!hint.empty()) {
         fs::path candidate;
@@ -472,12 +474,15 @@ Json FileBatchStore::Prepare(const Json &manifest, const Json &sources) {
                                        candidate, target, error);
           if (error == std::errc::cross_device_link)
             fs::copy_file(candidate, target, fs::copy_options::skip_existing);
+          checked =
+              !error; // The new hard link is the freshly checked source inode.
         } else
           index.Remove(file, hint);
       }
     }
     if (fs::exists(target)) {
-      Require(Matches(target, file), "A reused storage file changed.");
+      if (!checked)
+        Require(Matches(target, file), "A reused storage file changed.");
       index.Add(file, relative);
       ++reused;
       reused_bytes += file.at("size_bytes").get<std::uintmax_t>();
