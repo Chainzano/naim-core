@@ -1591,7 +1591,8 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
         }
         const auto report_relative =
             publication.at("relative_root").get<std::string>() + "/" + job_id +
-            "/assignment-" + std::to_string(assignment_id) + "/report.json";
+            "/assignment-" + std::to_string(assignment_id) + "/reports/" +
+            report_sha + ".json";
         publish(snapshot, report_relative, report_sha,
                 std::filesystem::file_size(snapshot));
         report["storage_publication"]["report_relative_path"] = report_relative;
