@@ -83,7 +83,8 @@ void PublishTrainingFileLocally(
 void PublishTrainingArtifactFiles(const Json &job, const std::string &target,
                                   Json &report,
                                   const TrainingFilePublisher &publish,
-                                  const TrainingStorageVerifier &verify) {
+                                  const TrainingStorageVerifier &verify,
+                                  const TrainingBatchPublisher &batch) {
   const TrainingPaths paths(job.at("_training_path_context"));
   const auto output = std::filesystem::weakly_canonical(
       job.at("output_root").get<std::string>());
@@ -108,12 +109,15 @@ void PublishTrainingArtifactFiles(const Json &job, const std::string &target,
   }
   std::set<std::pair<std::string, std::string>> published;
   std::vector<TrainingStorageFile> pending;
+  std::vector<naim::storage::BatchFile> batch_files;
   const auto send = [&](const std::filesystem::path &source,
                         const std::string &relative, const std::string &sha,
                         std::uintmax_t size) {
     if (published.insert({relative, sha}).second) {
       if (verify)
         pending.push_back({relative, sha, size});
+      else if (batch)
+        batch_files.push_back({source, relative, sha, size});
       else
         publish(source, relative, sha, size);
     }
@@ -214,12 +218,15 @@ void PublishTrainingArtifactFiles(const Json &job, const std::string &target,
         {"size_bytes", total},
         {"file_count", files.size()}};
   }
+  if (batch && !batch_files.empty())
+    batch(batch_files);
   report["storage_publication"] = {
       {"type", "files-v2"}, {"status", "verified"}, {"node_name", target}};
 }
 
 void MaterializeTrainingArtifactFiles(Json &job, const std::string &node,
-                                      const TrainingFileAcquirer &acquire) {
+                                      const TrainingFileAcquirer &acquire,
+                                      const TrainingBatchAcquirer &batch) {
   auto &config = job.at("training_config");
   const auto references = config.value("executor_files", Json::array());
   if (!references.is_array() || references.size() > 4096)
@@ -280,6 +287,7 @@ void MaterializeTrainingArtifactFiles(Json &job, const std::string &node,
       throw std::runtime_error("The canonical payload source is invalid.");
     const auto payload = target / "payload";
     std::set<std::string> names;
+    std::vector<naim::storage::BatchFile> batch_files;
     for (const auto &file : files) {
       const auto relative = Relative(file.at("path"));
       Digest(file.at("sha256"));
@@ -304,6 +312,12 @@ void MaterializeTrainingArtifactFiles(Json &job, const std::string &node,
         if (!std::filesystem::exists(destination)) {
           std::ofstream empty(destination);
         }
+      } else if (batch) {
+        batch_files.push_back(
+            {destination,
+             (kind == "file" ? source : source / relative).string(),
+             file.at("sha256"), file.at("size_bytes")});
+        continue;
       } else {
         acquire(source_node, kind == "file" ? source : source / relative,
                 destination, file.at("sha256"));
@@ -314,6 +328,15 @@ void MaterializeTrainingArtifactFiles(Json &job, const std::string &node,
               file.at("size_bytes").get<std::uintmax_t>())
         throw std::runtime_error(
             "An acquired input file has an invalid size or type.");
+    }
+    if (!batch_files.empty()) {
+      batch(source_node, batch_files);
+      for (const auto &file : batch_files)
+        if (std::filesystem::is_symlink(file.source) ||
+            !std::filesystem::is_regular_file(file.source) ||
+            std::filesystem::file_size(file.source) != file.size_bytes)
+          throw std::runtime_error(
+              "An acquired input batch has an invalid file size or type.");
     }
     prepared.emplace(
         id,

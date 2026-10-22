@@ -578,6 +578,8 @@ void InitializeSchema(
       "created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,"
       "last_validated_at TEXT NOT NULL DEFAULT ''"
       ");");
+  EnsureColumn(db, "file_upload_tickets", "purpose",
+               "purpose TEXT NOT NULL DEFAULT 'file'");
   Exec(
       db,
       "CREATE TABLE IF NOT EXISTS interaction_sessions("

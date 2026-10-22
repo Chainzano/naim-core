@@ -1,9 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <optional>
-#include <string>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -16,6 +17,9 @@ namespace naim::hostd {
 class HostdBackend {
  public:
   virtual ~HostdBackend() = default;
+  virtual std::unique_ptr<HostdBackend> NewPublicationSession() const {
+    return {};
+  }
 
   virtual std::optional<naim::HostAssignment>
   ClaimNextHostAssignment(const std::string &node_name,
@@ -66,6 +70,19 @@ class HostdBackend {
   virtual nlohmann::json ValidateFileUploadTicket(
       const std::string& target_node_name,
       const std::string& ticket_id) = 0;
+  virtual std::string RegisteredStorageRoot() const { return {}; }
+  virtual nlohmann::json
+  RequestFileBatchDownloadTicket(const std::string &node,
+                                 const std::string &source,
+                                 const std::vector<std::string> &paths) {
+    return RequestFileTransferTicket(node, source, paths);
+  }
+  virtual nlohmann::json RequestFileBatchTicket(const std::string &,
+                                                const std::string &,
+                                                const nlohmann::json &) {
+    throw std::runtime_error(
+        "Batch publication requires a controller session.");
+  }
   virtual nlohmann::json ExchangeTrainingUpload(
       const std::string&, const nlohmann::json&) {
     throw std::runtime_error("Browser uploads require an outgoing controller session.");

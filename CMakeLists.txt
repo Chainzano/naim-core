@@ -513,12 +513,14 @@ endif()
 find_package(RocksDB CONFIG REQUIRED)
 find_package(unofficial-sodium CONFIG REQUIRED)
 find_package(zstd CONFIG REQUIRED)
+find_package(LibArchive REQUIRED)
 naim_configure_cef_support()
 
 add_library(
   naim-common
   common/src/planning/compose_renderer.cpp
   common/src/security/crypto_utils.cpp
+  common/src/storage/file_batch.cpp
   common/src/runtime/hugging_face_auth.cpp
   common/src/state/demo_state.cpp
   common/src/planning/execution_plan.cpp
@@ -826,6 +828,8 @@ if(WIN32)
   target_link_libraries(naim-controller PRIVATE ws2_32)
 endif()
 naim_enable_strict_warnings(naim-controller)
+
+target_link_libraries(naim-common PUBLIC LibArchive::LibArchive)
 
 add_executable(
   naim-hostd

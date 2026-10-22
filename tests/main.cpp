@@ -1,3 +1,4 @@
+int file_batch_tests();
 #include <chrono>
 #include <cstdlib>
 #include <exception>
@@ -268,6 +269,7 @@ int main(int argc, char** argv) {
     bundle_cli_service_tests();
     host_registry_service_tests();
     hostd_http_service_tests();
+    file_batch_tests();
     hostd_peer_service_tests();
     interaction_completion_policy_support_tests();
     interaction_context_compression_service_tests();

@@ -231,6 +231,7 @@ struct FileTransferTicketRecord {
 };
 
 struct FileUploadTicketRecord {
+  std::string purpose = "file";
   std::string ticket_id;
   std::string target_node_name;
   std::string uploader_node_name;

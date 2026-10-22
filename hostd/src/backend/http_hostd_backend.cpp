@@ -41,6 +41,13 @@ HttpHostdBackend::HttpHostdBackend(
       client_id_(
           naim::ComputeSha256Hex(naim::RandomTokenBase64(24)).substr(0, 32)) {}
 
+std::unique_ptr<HostdBackend> HttpHostdBackend::NewPublicationSession() const {
+  return std::make_unique<HttpHostdBackend>(
+      controller_url_, private_key_base64_, trusted_controller_fingerprint_,
+      onboarding_key_, onboarding_key_file_, configured_node_name_,
+      storage_root_, support_);
+}
+
 std::optional<naim::HostAssignment>
 HttpHostdBackend::ClaimNextHostAssignment(const std::string &node_name,
                                           bool control_only,
@@ -218,6 +225,37 @@ HttpHostdBackend::ValidateFileUploadTicket(const std::string &target_node_name,
   return SendEncryptedControllerJsonRequest(
       "/api/v1/hostd/file-upload-tickets/validate",
       nlohmann::json{{"ticket_id", ticket_id}}, "file-upload-tickets/validate");
+}
+
+nlohmann::json HttpHostdBackend::RequestFileBatchDownloadTicket(
+    const std::string &node, const std::string &source,
+    const std::vector<std::string> &paths) {
+  EnsureSession(node, "requesting LAN input batch ticket");
+  return SendEncryptedControllerJsonRequest(
+      "/api/v1/hostd/file-transfer-tickets",
+      {{"requester_node_name", node},
+       {"source_node_name", source},
+       {"source_paths", paths},
+       {"batch", true}},
+      "file-transfer-tickets/create");
+}
+
+nlohmann::json
+HttpHostdBackend::RequestFileBatchTicket(const std::string &uploader,
+                                         const std::string &target,
+                                         const nlohmann::json &manifest) {
+  EnsureSession(uploader, "requesting LAN batch upload ticket");
+  const auto bytes = manifest.dump();
+  return SendEncryptedControllerJsonRequest(
+      "/api/v1/hostd/file-upload-tickets",
+      {{"uploader_node_name", uploader},
+       {"target_node_name", target},
+       {"target_relative_path", "training/artifacts"},
+       {"purpose", "batch-v1"},
+       {"sha256", naim::ComputeSha256Hex(bytes)},
+       {"size_bytes", bytes.size()},
+       {"if_missing", true}},
+      "file-upload-tickets/create");
 }
 
 nlohmann::json HttpHostdBackend::ExchangeTrainingUpload(

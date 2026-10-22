@@ -29,8 +29,10 @@
 #include "naim/state/sqlite_store.h"
 #include "training/training_budget.h"
 #include "training/training_controller_checks.h"
+#include "training/training_native_artifacts.h"
 #include "training/training_progress_store.h"
 #include "training/training_uploads.h"
+#include <mutex>
 
 using nlohmann::json;
 
@@ -1150,10 +1152,14 @@ HttpResponse HostdHttpService::HandleFileTransferTickets(
     ticket.max_chunk_bytes = kMaxPeerTransferChunkBytes;
     context.store().InsertFileTransferTicket(ticket);
     return context.EncryptedResponse(
-        &host,
-        "file-transfer-tickets/create",
+        &host, "file-transfer-tickets/create",
         json{{"service", "naim-controller"},
              {"status", "issued"},
+             {"reuse_manifests",
+              body.value("batch", false)
+                  ? naim::controller::TrainingStorageReuseHints(
+                        context.store(), db_path, host.node_name)
+                  : json::array()},
              {"ticket_id", ticket.ticket_id},
              {"source_node_name", ticket.source_node_name},
              {"requester_node_name", ticket.requester_node_name},
@@ -1272,8 +1278,13 @@ HttpResponse HostdHttpService::HandleFileUploadTickets(
     const std::uintmax_t size_bytes =
         valid_size ? declared_size.get<std::uintmax_t>() : 0;
     const bool if_missing = body.value("if_missing", true);
+    const auto purpose = body.value("purpose", std::string("file"));
     if (uploader_node_name != host.node_name || target_node_name.empty() ||
         !IsSafeRelativePath(target_relative_path) || !valid_size ||
+        (purpose != "file" && purpose != "batch-v1") ||
+        (purpose == "batch-v1" &&
+         (target_relative_path != "training/artifacts" ||
+          size_bytes > 8 * 1024 * 1024)) ||
         sha256.size() != 64 ||
         !std::all_of(sha256.begin(), sha256.end(),
                      [](unsigned char c) { return std::isxdigit(c); })) {
@@ -1302,6 +1313,7 @@ HttpResponse HostdHttpService::HandleFileUploadTickets(
                {"message", "target node is not directly reachable over LAN"}});
     }
     naim::FileUploadTicketRecord ticket;
+    ticket.purpose = purpose;
     ticket.ticket_id = naim::RandomTokenBase64(32);
     ticket.target_node_name = target_node_name;
     ticket.uploader_node_name = uploader_node_name;
@@ -1313,8 +1325,7 @@ HttpResponse HostdHttpService::HandleFileUploadTickets(
     ticket.max_chunk_bytes = kMaxPeerTransferChunkBytes;
     context.store().InsertFileUploadTicket(ticket);
     return context.EncryptedResponse(
-        &host,
-        "file-upload-tickets/create",
+        &host, "file-upload-tickets/create",
         json{{"service", "naim-controller"},
              {"status", "issued"},
              {"ticket_id", ticket.ticket_id},
@@ -1323,6 +1334,7 @@ HttpResponse HostdHttpService::HandleFileUploadTickets(
              {"target_relative_path", ticket.target_relative_path},
              {"target_endpoint", forward->peer_endpoint},
              {"sha256", ticket.sha256},
+             {"purpose", ticket.purpose},
              {"size_bytes", ticket.size_bytes},
              {"if_missing", ticket.if_missing},
              {"expires_at", ticket.expires_at},
@@ -1377,16 +1389,21 @@ HttpResponse HostdHttpService::HandleFileUploadTicketValidate(
     context.store().MarkFileUploadTicketValidated(
         ticket->ticket_id,
         support_.utc_now_sql_timestamp());
+    const auto reuse = ticket->purpose == "batch-v1"
+                           ? naim::controller::TrainingStorageReuseHints(
+                                 context.store(), db_path, host.node_name)
+                           : json::array();
     return context.EncryptedResponse(
-        &host,
-        "file-upload-tickets/validate",
+        &host, "file-upload-tickets/validate",
         json{{"service", "naim-controller"},
              {"status", "valid"},
+             {"reuse_manifests", reuse},
              {"ticket_id", ticket->ticket_id},
              {"target_node_name", ticket->target_node_name},
              {"uploader_node_name", ticket->uploader_node_name},
              {"target_relative_path", ticket->target_relative_path},
              {"sha256", ticket->sha256},
+             {"purpose", ticket->purpose},
              {"size_bytes", ticket->size_bytes},
              {"if_missing", ticket->if_missing},
              {"expires_at", ticket->expires_at},

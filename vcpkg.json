@@ -3,6 +3,7 @@
   "version-string": "0.1.0",
   "dependencies": [
     "libsodium",
+    { "name": "libarchive", "default-features": false },
     "nlohmann-json",
     {
       "name": "rocksdb",

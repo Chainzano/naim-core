@@ -56,6 +56,19 @@ class HostdBootstrapModelSupport final {
       HostdBackend* backend, const std::optional<int>& assignment_id,
       const StorageUploadOptions& options = {},
       std::string* failure_reason = nullptr) const;
+  void UploadStorageArtifactFiles(
+      const std::vector<naim::storage::BatchFile> &files,
+      const std::string &target, const std::string &node, HostdBackend *backend,
+      const std::optional<int> &assignment,
+      const std::filesystem::path &temporary,
+      const std::function<bool()> &may_continue,
+      const std::function<void(const nlohmann::json &)> &progress) const;
+  void AcquireStorageArtifactFiles(
+      const std::vector<naim::storage::BatchFile> &files,
+      const std::string &source, const std::string &node, HostdBackend *backend,
+      const std::optional<int> &assignment,
+      const std::function<bool()> &may_continue,
+      const StorageDownloadGrant *grant = nullptr) const;
   void VerifyStorageArtifactFiles(
       const std::vector<TrainingStorageFile> &files,
       const std::string &source_node, const std::string &node_name,
