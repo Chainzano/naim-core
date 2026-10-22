@@ -18,7 +18,7 @@ public:
   static std::string BuildDockerRunCommand(
       const HostdCommandSupport &command_support, const nlohmann::json &payload,
       const std::filesystem::path &job_file, const std::string &image,
-      bool checkpoint_harvest = false);
+      bool checkpoint_harvest = false, bool result_finalization = false);
 };
 
 } // namespace naim::hostd

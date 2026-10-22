@@ -2093,9 +2093,11 @@ bool ControllerStore::CompactCompletedProxyAssignmentPayload(
 }
 
 bool ControllerStore::RetryFailedHostAssignment(
-    int assignment_id, const std::string &status_message) {
+    int assignment_id, const std::string &status_message,
+    const std::optional<std::string> &desired_state_json) {
   return AssignmentRepository(AsSqlite(db_))
-      .RetryFailedHostAssignment(assignment_id, status_message);
+      .RetryFailedHostAssignment(assignment_id, status_message,
+                                 desired_state_json);
 }
 
 void ControllerStore::UpdateHostAssignmentStatus(

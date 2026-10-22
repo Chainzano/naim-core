@@ -180,6 +180,8 @@ class HostdAppAssignmentSupport final : public IHostdAssignmentSupport {
  private:
   void ReconcileModelTrainingJobsImpl(const std::string &node_name,
                                       HostdBackend *backend, bool finalize) const;
+  nlohmann::json VerifyModelTrainingResult(nlohmann::json job,
+                                           bool recover) const;
   void FinalizeModelTrainingJob(
       const nlohmann::json& job, const std::string& node_name, HostdBackend* backend,
       int assignment_id, nlohmann::json report, int exit_code,

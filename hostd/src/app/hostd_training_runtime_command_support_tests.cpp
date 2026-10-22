@@ -362,6 +362,40 @@ int hostd_training_runtime_command_support_tests() {
          Contains(restore_command, dataset_dir.string() + ":" + dataset_dir.string() + ":ro"),
          "checkpoint restoration must mount both immutable weight sources read-only");
   Expect(!Contains(restore_command, "--gpus"), "checkpoint restoration must allocate no GPU");
+  auto finalization = payload;
+  finalization["runner_profile"] = "naim-executor";
+  finalization["assignment_id"] = 77;
+  finalization["training_credentials_file"] = private_file.string();
+  finalization["training_config"]["gpu_ids"] = json::array({"GPU-test"});
+  finalization["training_config"]["gpu_lease_id"] = "expired-lease";
+  const std::string pinned =
+      "example.invalid/runtime@sha256:" + std::string(64, 'c');
+  finalization["training_config"]["executor_manifest"] = {{"image", pinned}};
+  const auto cpu_command =
+      HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+          command_support, finalization, output_root / "job.json", pinned,
+          false, true);
+  Expect(Contains(cpu_command, "executor_finalization.py") &&
+             Contains(cpu_command, "--network none") &&
+             Contains(cpu_command, "--runtime=runc") &&
+             !Contains(cpu_command, "--gpus") &&
+             !Contains(cpu_command, "lease_watchdog.py") &&
+             !Contains(cpu_command, "training-credentials") &&
+             Contains(cpu_command, "naim.training.assignment=77") &&
+             !Contains(cpu_command, "naim.training.node="),
+         "result finalization acquired GPU access, source credentials or a GPU "
+         "monitor identity");
+  bool wrong_finalizer = false;
+  try {
+    HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+        command_support, finalization, output_root / "job.json",
+        "example.invalid/runtime@sha256:" + std::string(64, 'd'), false, true);
+  } catch (const std::runtime_error &) {
+    wrong_finalizer = true;
+  }
+  Expect(wrong_finalizer,
+         "an unselected result verification image was accepted");
+
   auto verification = preparation;
   verification["training_config"]["input_preparation"] = true;
   verification["training_config"]["feature_cache_paths"] = json::array({model_dir.string()});

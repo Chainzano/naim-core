@@ -2174,9 +2174,10 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       if (recovery.contains("executor_update") &&
           !recovery.at("executor_update").is_string())
         throw std::invalid_argument("Select an available executor version.");
-      if (recovery.contains("executor_update") && requested != "new_attempt")
-        throw std::invalid_argument(
-            "Select an executor update for a new attempt only.");
+      if (recovery.contains("executor_update") && requested != "new_attempt" &&
+          requested != "finalize_result")
+        throw std::invalid_argument("Select an executor update for a new "
+                                    "attempt or CPU result verification.");
       const bool update_pending_executor = recovery.value("update_pending_executor", false);
       if (update_pending_executor && !recovery.contains("executor_update"))
         throw std::invalid_argument(
@@ -2262,6 +2263,11 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           throw Conflict("Reconcile the original execution before starting "
                          "another attempt.");
         auto report = detail.value("result", Json::object());
+        std::optional<Json> finalization_executor;
+        if (requested == "finalize_result" &&
+            !recovery.contains("executor_update"))
+          throw std::invalid_argument(
+              "Select a registered executor for CPU result verification.");
         if (recovery.contains("executor_update")) {
           if (recovery_input.is_object() &&
               recovery_input.value("mode", std::string{}) == "full_state")
@@ -2275,7 +2281,10 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           const auto selected = ResolveTrainingExecutorUpdate(
               store, original,
               recovery.at("executor_update").get<std::string>());
-          (*it)["executor_manifest"] = selected;
+          if (requested == "finalize_result")
+            finalization_executor = selected;
+          else
+            (*it)["executor_manifest"] = selected;
           const auto actor =
               AuthSupportService().AuthenticateControllerUserSession(store,
                                                                      request);
@@ -2285,7 +2294,11 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                 actor ? actor->first.id : 0);
           raw["executor_revisions"].push_back(
               {{"block_id", key},
-               {"attempt", it->value("attempt", 0) + 1},
+               {"attempt",
+                it->value("attempt", 0) + (requested == "new_attempt" ? 1 : 0)},
+               {"purpose", requested == "finalize_result"
+                               ? "cpu_result_verification"
+                               : "computation"},
                {"actor_user_id", actor ? actor->first.id : 0},
                {"before", original.at("executor_manifest")},
                {"after", selected},
@@ -2347,8 +2360,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                 {"after", it->value("recovery_input", Json(nullptr))},
                 {"updated_at", ControllerTimeSupport::UtcNowSqlTimestamp()}});
         }
-        if (requested == "retry_transfer") {
-          if (report.value("compute_status", std::string{}) != "completed" &&
+        if (requested == "retry_transfer" || requested == "finalize_result") {
+          if (requested == "retry_transfer" &&
+              report.value("compute_status", std::string{}) != "completed" &&
               report.value("storage_publication", Json::object())
                       .value("status", std::string{}) != "failed")
             throw Conflict("There is no retained completed output to publish.");
@@ -2360,13 +2374,31 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                            [&](const HostAssignment &v) {
                              return v.id == report.value("assignment_id", 0);
                            });
-          if (a == assignments.end() ||
-              !store.RetryFailedHostAssignment(
-                  a->id, "retry retained training output publication"))
-            throw Conflict("The original assignment cannot retry publication.");
+          if (a == assignments.end())
+            throw Conflict("The original assignment is unavailable.");
+          std::optional<std::string> payload;
+          if (requested == "finalize_result") {
+            if (detail.at("status") != "failed" ||
+                detail.value("runner_profile", "") != "naim-executor")
+              throw Conflict("Only a failed registered executor can recover an "
+                             "exported result.");
+            auto saved = Json::parse(a->desired_state_json);
+            saved["result_finalization_image"] =
+                finalization_executor->at("image");
+            payload = saved.dump();
+          }
+          if (!store.RetryFailedHostAssignment(
+                  a->id,
+                  requested == "finalize_result"
+                      ? "verify exported training output on CPU"
+                      : "retry retained training output publication",
+                  payload))
+            throw Conflict("The original assignment cannot retry result "
+                           "verification or publication.");
           auto job = *store.LoadModelTrainingJob(job_id);
           job.status = "queued";
-          job.phase = "publishing";
+          job.phase =
+              requested == "finalize_result" ? "finalizing" : "publishing";
           job.error_message.clear();
           store.UpsertModelTrainingJob(job);
           (*it)["manual_status"] = "pending";

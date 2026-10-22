@@ -1054,6 +1054,55 @@ void CheckNativePackageResources(const std::filesystem::path &root,
   Check(pending_run.at("executor_revisions").size() == 2 &&
             pending_run.at("executors") == unchanged_pending.at("executors"),
         "pending executor updates lost their separate revision history");
+  // A CPU-only retry retains the computing executor, original attempt and GPU
+  // cost.
+  auto timeout_report = stopped_report;
+  timeout_report["status"] = "failed";
+  timeout_report["compute_status"] = "failed";
+  store.UpdateHostAssignmentStatus(continued_assignment.id,
+                                   naim::HostAssignmentStatus::Claimed);
+  store.UpdateHostAssignmentProgress(continued_assignment.id,
+                                     json{{"report", timeout_report}}.dump());
+  store.UpdateHostAssignmentStatus(continued_assignment.id,
+                                   naim::HostAssignmentStatus::Failed);
+  stopped_job.status = "failed";
+  store.UpsertModelTrainingJob(stopped_job);
+  const auto cost_before_finalization =
+      native_ledger.Read(original_config.at("experiment_budget_id"));
+  const auto finalized = call(Request(
+      "POST", route,
+      {{"action", "finalize_result"}, {"executor_update", update_digest}}));
+  Check(finalized.status_code == 200,
+        "CPU result recovery could not queue: " + finalized.body);
+  const auto cpu_retry = store.LoadHostAssignment(continued_assignment.id);
+  const auto cpu_state =
+      json::parse(store.LoadModelTrainingRun(native_id)->payload_json);
+  Check(cpu_retry->status == naim::HostAssignmentStatus::Pending &&
+            json::parse(cpu_retry->desired_state_json)
+                    .at("result_finalization_image") ==
+                updated_executor.at("image") &&
+            stage_for(cpu_state).at("job_ids").size() == 2 &&
+            stage_for(cpu_state).value("executor_manifest", native_executor) ==
+                native_executor &&
+            json::parse(store.LoadModelTrainingJob(next_native.id)
+                            ->training_config_json) == continued_config &&
+            native_ledger.Read(original_config.at("experiment_budget_id")) ==
+                cost_before_finalization,
+        "CPU result recovery changed computing provenance, inputs, attempts or "
+        "GPU cost");
+  Check(call(Request("POST", route,
+                     {{"action", "finalize_result"},
+                      {"executor_update", update_digest}}))
+                .status_code == 409,
+        "active CPU result verification was queued twice");
+  store.UpdateHostAssignmentStatus(continued_assignment.id,
+                                   naim::HostAssignmentStatus::Claimed);
+  store.UpdateHostAssignmentProgress(continued_assignment.id,
+                                     json{{"report", stopped_report}}.dump());
+  store.UpdateHostAssignmentStatus(continued_assignment.id,
+                                   naim::HostAssignmentStatus::Applied);
+  stopped_job.status = "stopped";
+  store.UpsertModelTrainingJob(stopped_job);
   const auto prior_revision =
       store.LoadModelTrainingRun(native_id)->payload_json;
   Check(call(Request("POST", route,

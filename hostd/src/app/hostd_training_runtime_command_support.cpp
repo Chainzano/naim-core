@@ -132,7 +132,8 @@ std::string HostdTrainingRuntimeCommandSupport::ResolveTrainingImage(
 std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
     const HostdCommandSupport &command_support, const nlohmann::json &payload,
     const std::filesystem::path &job_file, const std::string &image,
-    bool checkpoint_harvest) {
+    bool checkpoint_harvest, bool result_finalization) {
+  const bool cpu_only = checkpoint_harvest || result_finalization;
   ValidatePayload(payload);
   const std::string job_id = payload.value("job_id", std::string{});
   const std::string base_model_path =
@@ -145,18 +146,20 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
 
   const auto config =
       payload.value("training_config", nlohmann::json::object());
-  if (checkpoint_harvest &&
+  if (cpu_only &&
       (payload.value("runner_profile", "") != "naim-executor" ||
        image.find("@sha256:") == std::string::npos ||
        config.value("executor_manifest", nlohmann::json::object())
-               .value("image", std::string{}) != image))
+                   .value("image", std::string{}) != image &&
+           (!result_finalization || payload.value("result_finalization_image",
+                                                  std::string{}) != image)))
     throw std::runtime_error(
         "Checkpoint recovery requires the pinned executor image.");
-  const auto devices = checkpoint_harvest
+  const auto devices = cpu_only
                            ? nlohmann::json::array()
                            : config.value("gpu_ids", nlohmann::json::array());
   const auto assignment_id = payload.value("assignment_id", 0);
-  if (!checkpoint_harvest && config.contains("gpu_lease_id") &&
+  if (!cpu_only && config.contains("gpu_lease_id") &&
       (!payload.contains("gpu_lease_deadline_monotonic_ms") ||
        !payload.at("gpu_lease_deadline_monotonic_ms").is_number_integer() ||
        payload.at("gpu_lease_deadline_monotonic_ms").get<std::int64_t>() <= 0 ||
@@ -170,18 +173,24 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   };
   std::string command =
       command_support.ResolvedDockerCommand() +
-      (checkpoint_harvest
+      (cpu_only
            ? " run --rm --runtime=runc --network none --cpus=2 --memory=4g "
              "-e NVIDIA_VISIBLE_DEVICES=void -e CUDA_VISIBLE_DEVICES= "
              "--shm-size=1g"
            : " run --detach --shm-size=1g");
-  if (!checkpoint_harvest && (devices.empty() || config.value("dry_run", false)))
+  if (!cpu_only && (devices.empty() || config.value("dry_run", false)))
     command += " --runtime=runc -e NVIDIA_VISIBLE_DEVICES=void "
                "-e CUDA_VISIBLE_DEVICES=";
-  command += " --name " + command_support.ShellQuote(
-                              ContainerName(payload) +
-                              (checkpoint_harvest ? "-checkpoint" : ""));
-  if (!checkpoint_harvest)
+  command += " --name " +
+             command_support.ShellQuote(ContainerName(payload) +
+                                        (result_finalization  ? "-finalize"
+                                         : checkpoint_harvest ? "-checkpoint"
+                                                              : ""));
+  if (result_finalization)
+    command +=
+        " --label " + command_support.ShellQuote("naim.training.assignment=" +
+                                                 std::to_string(assignment_id));
+  if (!cpu_only)
     for (const auto &label :
          {std::string("naim.training.node=") +
               payload.value("node_name", std::string{}),
@@ -212,9 +221,8 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
         " --gpus " + command_support.ShellQuote("\"device=" + list + "\"");
   }
   const auto credentials =
-      checkpoint_harvest
-          ? std::string{}
-          : payload.value("training_credentials_file", std::string{});
+      cpu_only ? std::string{}
+               : payload.value("training_credentials_file", std::string{});
   if (!credentials.empty()) {
     const std::filesystem::path file(credentials);
     if (!file.is_absolute() || !std::filesystem::is_regular_file(file) ||
@@ -373,10 +381,12 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
   command += " -v " + command_support.ShellQuote(output_path.string() + ":" +
                                                  output_path.string() + ":rw");
   command += " " + command_support.ShellQuote(image);
-  if (checkpoint_harvest) {
-    command += " timeout --signal=TERM --kill-after=5s 1800s python3 "
-               "/runtime/training/checkpoint_harvest.py --job-file " +
-               command_support.ShellQuote(job_file.string());
+  if (cpu_only) {
+    command += " timeout --signal=TERM --kill-after=5s 1800s python3 " +
+               std::string(result_finalization
+                               ? "/runtime/training/executor_finalization.py"
+                               : "/runtime/training/checkpoint_harvest.py") +
+               " --job-file " + command_support.ShellQuote(job_file.string());
     return command;
   }
   if (payload.contains("gpu_lease_deadline_monotonic_ms")) {

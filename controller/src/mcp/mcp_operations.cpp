@@ -95,16 +95,18 @@ Json Op(const char *id, const char *module, const char *method,
     if (name == "training.recover") {
       field("action", "string",
             "Reconcile the previous execution before a new attempt. "
-            "retry_transfer publishes retained output without training again.");
-      fields["action"]["enum"] =
-          Json::array({"reconcile", "new_attempt", "retry_transfer"});
+            "retry_transfer publishes retained output without training again. "
+            "finalize_result verifies a timed-out export on CPU with "
+            "executor_update.");
+      fields["action"]["enum"] = Json::array(
+          {"reconcile", "new_attempt", "retry_transfer", "finalize_result"});
       field("settings", "object",
             "Changed fields from the affected block schema for new_attempt.",
             false);
       field(
           "executor_update", "string",
           "Checked executor version SHA from this action's executor_versions. "
-          "Use with new_attempt.",
+          "Use with new_attempt or finalize_result.",
           false);
       field(
           "update_pending_executor", "boolean",

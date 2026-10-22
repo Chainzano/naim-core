@@ -4,24 +4,14 @@ import json
 from pathlib import Path
 
 from checkpoint_catalog import checked_catalog
-from executor_runtime import operation_for, validate_manifest, validate_result
+from executor_runtime import checked_request, validate_result
 from progress import atomic_json
 from training_checkpoint import MARKER, capture_checkpoint
 
 
 def harvest(job):
     root = Path(job["output_root"]).resolve(strict=True)
-    config = job["training_config"]
-    manifest = validate_manifest(config["executor_manifest"])
-    operation = operation_for(manifest, config["executor_operation"])
-    request = json.loads((root / "executor-request.json").read_text())
-    expected = {"schema_version": 1, "job_id": job["job_id"],
-                "assignment_id": job["assignment_id"], "output_root": job["output_root"],
-                "operation": operation["id"], "parameters": config["executor_parameters"],
-                "inputs": config.get("executor_inputs", {}),
-                "resources": {"image": manifest["image"], "gpu_ids": config.get("gpu_ids", [])}}
-    if any(request.get(key) != item for key, item in expected.items()):
-        raise ValueError("checkpoint recovery request differs from its assigned work")
+    request, manifest, operation = checked_request(job)
     record = checked_catalog(request)
     if record is None:
         return None

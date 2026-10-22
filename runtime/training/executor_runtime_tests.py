@@ -134,6 +134,21 @@ while True: time.sleep(.01)
             with self.assertRaises(ValueError): validate_port(invalid, port)
         with self.assertRaises(ValueError): validate_port(values, {**port, "multiple": False})
 
+    def test_shared_verification_does_not_skip_invalid_dependency_edges(self):
+        from artifact_transfer import verify
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "payload").write_bytes(b"payload")
+            value = artifact("dataset", root)
+            checked = set()
+            with patch("input_verification.verify_files", wraps=__import__("input_verification").verify_files) as files:
+                verify(value, checked=checked)
+                verify(value, checked=checked)
+                self.assertEqual(files.call_count, 1)
+                bad = {**value, "dependency_bindings": {"unexpected": value}}
+                with self.assertRaisesRegex(ValueError, "every artifact dependency"):
+                    verify(bad, checked=checked)
+
     def test_identical_files_on_distinct_ports_keep_distinct_checked_manifests(self):
         from executor_sdk import artifact_manifest
         with tempfile.TemporaryDirectory() as temp:
