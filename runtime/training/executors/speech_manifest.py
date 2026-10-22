@@ -37,6 +37,8 @@ def build(image, catalogue):
     props["decoder"]["default"] = "word_embeddings"
     props["decoder"]["oneOf"].append({"const": "saved", "title": "Keep selected reader decoder"})
     props["decoder"]["description"] += " Keep selected reader decoder continues a checked word or subword reader without a separate branch. It requires full reader initialization."
+    props["vocab_size"] = field("New subword vocabulary size", "Maximum SentencePiece tokens when creating a subword head from training text. Byte fallback is included. Full reader continuation keeps its saved vocabulary.",
+                               "integer", minimum=512, maximum=65536, default=2048)
     train = operation("train", "Train Gemma audio reader", "Reuse the native CUDA reader trainer through the shared executor protocol.",
         [model, {**dataset, "splits": ["train", "validation"]}, features], [port("model", "model", "Reader", "The full reader package.", formats=["gemma-audio-reader-v1"]),
                                    port("checkpoints", "checkpoint", "Reader snapshots", "Exact saved reader tensors for calibrated comparison.", formats=["speech-reader-snapshots-v1"])], props,
