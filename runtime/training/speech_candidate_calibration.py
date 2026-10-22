@@ -1,10 +1,24 @@
 """Compare saved reader checkpoints after the same development calibration."""
 import copy
+import hashlib
 import json
 from pathlib import Path
 import shutil
 
 from progress import Progress, atomic_json
+
+
+def computation_identity(source):
+    """Bind every inference file, excluding provenance and offsets being fitted."""
+    from executor_sdk import artifact
+    package = artifact("model", source)
+    files = [item for item in package["files"]
+             if not item["path"].startswith("provenance/") and item["path"] != "asr-config.json"]
+    path = Path(source) / "asr-config.json"
+    config = json.loads(path.read_text()) if path.exists() else {}
+    for key in ["ctc_blank_logit_bias", "ctc_blank_logit_bias_by_language", "base_model_path", "dataset_sha256"]:
+        config.pop(key, None)
+    return hashlib.sha256(json.dumps({"files": files, "config": config}, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
 class CandidateProgress(Progress):
@@ -79,18 +93,27 @@ def run_job(job, progress):
         local = {**job, "output_root":str(candidate_root / "calibrated"), "base_model_path":source,
                  "training_config":{**config, "link_frozen_encoder":True}}
         Path(local["output_root"]).mkdir(parents=True, exist_ok=True)
-        measured = CandidateProgress(progress, label)
-        calibrate(local, measured)
-        report = measured.reported
+        computation = computation_identity(source)
+        duplicate = next((row for row in results if row.get("computation_identity") == computation), None)
+        if duplicate:
+            target = Path(local["output_root"]) / "asr"
+            copy_model_files(Path(duplicate["artifact_path"]), target, progress)
+            report = {**copy.deepcopy(duplicate["report"]), "artifact_path": str(target)}
+            progress.emit("events", phase="candidate-duplicate-reused", candidate=label, reused_candidate=duplicate["label"])
+        else:
+            measured = CandidateProgress(progress, label)
+            calibrate(local, measured)
+            report = measured.reported
         if not report or report["status"] != "completed" or not report.get("complete"):
             progress.report("stopped", complete=False, candidate_results=results)
             return
         results.append({"label":label, "step":candidate.get("step"), "source_sha256":digest(Path(source) / "reader.safetensors"),
+            "computation_identity": computation, "reused_candidate": duplicate["label"] if duplicate else None,
             "eligible":report["calibration"]["eligible"], "hard_wer":report["evaluation"]["hard_wer"],
             "artifact_path":report["artifact_path"], "report":report})
         # Keep per-checkpoint readers and scores. Store one frozen encoder in
         # the final package; no hard-link entries enter the publication archive.
-        shutil.rmtree(Path(report["artifact_path"]) / "audio_encoder")
+        shutil.rmtree(Path(report["artifact_path"]) / "audio_encoder", ignore_errors=bool(duplicate))
         if (candidate_root / "restored").exists(): shutil.rmtree(candidate_root / "restored")
         save(root, resume_identity, results)
         atomic_json(root / "checkpoint-candidates.json", {"complete":False, "candidates":results})

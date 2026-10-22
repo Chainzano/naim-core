@@ -39,13 +39,19 @@ def native_job(value, data, model):
         name = source["name"]
         selected = bindings.get(source.get("dependency_key", name))
         reference = source["dataset_artifact"]
-        if not selected or selected.get("native_manifest_sha256") != reference["manifest_sha256"]:
+        marker = selected.get("native_manifest_sha256") if selected else None
+        if selected and marker is None:
+            marker = checksum(Path(selected["path"]) / "dataset-version.json")
+        if not selected or marker != reference["manifest_sha256"]:
             raise ValueError("prepare the checked native source dependency: " + name)
         source_specs[name] = {**{key: source[key] for key in ["name", "dataset_artifact", "sampling_weight", "vocabulary", "splits"] if key in source},
                               "dataset_root": selected["path"]}
     groups, training_groups, subsets = set(), Counter(), set()
     names = list(dict.fromkeys(["train", "validation", "test", *data.get("splits", {})]))
     for split in names:
+        from artifact_transfer import safe_relative
+        if len(safe_relative(split + ".jsonl").parts) != 1:
+            raise ValueError("speech split names must stay inside the dataset")
         path = source_root / (split + ".jsonl")
         if not path.exists(): continue
         with path.open(encoding="utf-8") as reader, (views / (split + ".jsonl")).open("w", encoding="utf-8") as writer:
@@ -69,17 +75,30 @@ def native_job(value, data, model):
     if not config.get("selection_subsets"): config["selection_subsets"] = sorted(subsets)
     if (Path(model["path"]) / "asr-config.json").is_file():
         saved = json.loads((Path(model["path"]) / "asr-config.json").read_text())
+        body_only = config.get("reader_initialization", "full") == "body"
         for key in ["decoder", "reader_hidden_size", "reader_layers", "reader_attention_heads", "reader_intermediate_size", "reader_position_kernel", "audio_feature_layer"]:
+            if key == "decoder" and body_only and config.get("decoder") == "subword":
+                continue
             if key in config and key in saved and config[key] != saved[key]:
                 raise ValueError(f"saved reader uses {key}={saved[key]}; use matching settings or a base encoder")
         config["initial_reader_path"] = model["path"]
-        config["vocabulary_root"] = model["path"]
-        if config.get("vocabulary_policy", "preserve") != "extend" and (Path(model["path"]) / "words.json").exists():
+        if not body_only:
+            config["vocabulary_root"] = model["path"]
+        if not body_only and config.get("vocabulary_policy", "preserve") != "extend" and (Path(model["path"]) / "words.json").exists():
             config["word_vocabulary_source"] = str(Path(model["path"]) / "words.json")
     for key, items in value["inputs"].items():
         if key.startswith("features"):
             checked_input(value, key)
             for item in items if isinstance(items, list) else [items]:
+                if item.get("format") == "gemma-audio-feature-set-v1":
+                    if item.get("dataset_id") != data["sha256"]:
+                        raise ValueError("audio feature set belongs to different data")
+                    bindings = item["dependency_bindings"]
+                    if bindings["dataset"]["sha256"] != data["sha256"]:
+                        raise ValueError("audio feature set target binding changed")
+                    config.setdefault("feature_cache_paths", []).extend(
+                        child["path"] for name, child in sorted(bindings.items()) if name.startswith("cache-"))
+                    continue
                 meta = json.loads((Path(item["path"]) / "feature-cache.json").read_text())
                 if not meta.get("complete"): raise ValueError("audio feature cache is incomplete")
                 if item.get("dataset_id") != data["sha256"]: raise ValueError("audio cache belongs to different data")
@@ -159,13 +178,15 @@ def main():
         result({"report": evaluation(value, source, data, value["parameters"].get("split", "test"), measured,
                                      passed=True, load_verified=True, **metadata)})
     else:
+        import torch
         metadata = {key: report[key] for key in ["calibration", "evaluation", "original_evaluation", "checkpoint_comparison", "quantization"] if key in report}
+        metadata["device_memory_bytes"] = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
         output = model_output(value, report["artifact_path"], "stt", "gemma-audio-reader-v1", complete=True,
                               requires_calibration=report.get("requires_calibration", False),
                               dataset_manifest_sha256=data["sha256"], split="validation", **metadata)
         if operation == "train":
             outputs = {"model": output, "checkpoints": export_reader_snapshots(
-                root, report.get("reader_candidates", []), output["sha256"], value["job_id"])}
+                root, report.get("reader_candidates", []) if job["method"] == "ctc_head" else [], output["sha256"], value["job_id"])}
             if report.get("training_checkpoint"): outputs["checkpoint"] = report["training_checkpoint"]
             result(outputs)
         else:

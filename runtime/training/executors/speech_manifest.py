@@ -25,17 +25,18 @@ def parameters(catalogue, kind):
 
 
 def build(image, catalogue):
-    dataset = port("dataset", "dataset", "Speech data", "A complete checked 16 kHz speech dataset or a mixture with checked source dependencies.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"], splits=["train", "validation", "test"])
+    dataset = port("dataset", "dataset", "Speech data", "A complete checked 16 kHz speech dataset or a mixture with checked source dependencies.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])
     model = port("model", "model", "Audio model or reader", "A compatible Gemma audio model or a saved reader package.")
-    features = port("features", "cache", "Audio features", "One or more complete caches. Together they must cover the requested recordings and use the same encoder, layer and vocabulary.", formats=["gemma-audio-features-v1"], required=False, multiple=True)
+    features = port("features", "cache", "Audio features", "Complete caches or a checked feature set. Together they must cover all requested recordings with the same encoder and layer.", formats=["gemma-audio-features-v1", "gemma-audio-feature-set-v1"], required=False, multiple=True)
     props = parameters(catalogue, "train")
     props["method"] = field("Training method", "Train the reader with a frozen encoder, or train audio LoRA parameters.", oneOf=[{"const": "ctc_head", "title": "Frozen encoder and reader"}, {"const": "ctc_lora", "title": "Audio encoder LoRA"}], default="ctc_head")
     props["profile_only"] = field("Resource profile only", "A short resource check cannot accept the model for automatic use.", "boolean", default=False)
+    props["reader_initialization"] = field("Reader initialization", "Keep the full saved reader, or retain only its audio-to-reader body and train a new subword head and training-only vocabulary.", enum=["full", "body"], default="full")
     props["max_steps"] = field("Optimizer step limit", "Maximum updates. The action time limit can stop training earlier.", "integer", default=100, minimum=1)
     props["checkpoint_selection"]["default"] = "post_calibration"
     props["decoder"]["default"] = "word_embeddings"
     train = operation("train", "Train Gemma audio reader", "Reuse the native CUDA reader trainer through the shared executor protocol.",
-        [model, dataset, features], [port("model", "model", "Reader", "The full reader package.", formats=["gemma-audio-reader-v1"]),
+        [model, {**dataset, "splits": ["train", "validation"]}, features], [port("model", "model", "Reader", "The full reader package.", formats=["gemma-audio-reader-v1"]),
                                    port("checkpoints", "checkpoint", "Reader snapshots", "Exact saved reader tensors for calibrated comparison.", formats=["speech-reader-snapshots-v1"])], props,
         category="train", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     train["inputs"].append(port("vocabulary_model", "model", "Word-vector encoder",
@@ -48,11 +49,12 @@ def build(image, catalogue):
         "Native training state and portable speech selection state. Reader snapshots are separate and contain weights only.",
         formats=[FORMAT], required=False))
     cache_props = parameters(catalogue, "cache"); cache_props["decoder"]["default"] = "word_embeddings"
+    cache_props["feature_split"] = field("Feature partitions", "Extract training and development features, or only development features for an independent check dataset.", enum=["train_and_validation", "validation"], default="train_and_validation")
     cache = operation("features", "Extract Gemma audio features", "Compute reusable encoder features on CUDA before reader training.",
         [model, dataset], [port("features", "cache", "Audio features", "Complete indexed feature shards.", formats=["gemma-audio-features-v1"])], cache_props,
         category="prepare", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     calibration = operation("calibrate", "Compare calibrated readers", "Compare every saved snapshot on complete development data. Final test data does not select weights.",
-        [model, dataset, port("checkpoints", "checkpoint", "Reader snapshots", "Saved frozen-reader candidates.", formats=["speech-reader-snapshots-v1"], required=False),
+        [model, {**dataset, "splits": ["validation"]}, port("checkpoints", "checkpoint", "Reader snapshots", "Saved frozen-reader candidates.", formats=["speech-reader-snapshots-v1"], required=False),
          port("baseline", "model", "Development reference", "A reference checked on the same development dataset.", required=False)],
         [port("model", "model", "Calibrated reader", "The exact selected calibrated model.", formats=["gemma-audio-reader-v1"])], parameters(catalogue, "calibrate"),
         category="calibrate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
@@ -62,9 +64,14 @@ def build(image, catalogue):
     for item in [train, cache, calibration, check]: item["resources"].update(min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=32768)
     check["check_action"] = "evaluate"
     check["metrics"] = [{"key": "wer", "label": "Word error rate · fraction", "direction": "minimize", "unit": ""}]
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "12", "label": "Gemma audio readers",
+    comparison = operation("compare", "Compare speech quality", "Compare complete language WER on the same recordings and normalizer. Final tests must not select weights.",
+        [port("baseline", "report", "Reference check", "Complete speech evaluation of the starting model."),
+         port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
+        [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
+        category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "13", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
-                "image": image, "families": ["stt"], "operations": [train, check, cache, calibration]}
+                "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
     generated = plan(manifest, feature_stage="features")
     speech_data = next(item for item in files(image)["operations"] if item["id"] == "speech_dataset")
@@ -114,4 +121,52 @@ def build(image, catalogue):
     manifest["plans"] = [generated, saved_dataset(generated, formats), lora, saved_dataset(lora, formats)]
     from executors.punctuation_manifest import operations
     manifest["operations"].extend(operations())
+    manifest["operations"].append(operation("common_voice", "Prepare Common Voice checks",
+        "Read pinned official dev/test transcripts and audio archives on storage. No remote dataset code runs. Test speakers and PCM duplicates are excluded from development data.",
+        [port("source", "dataset", "Pinned source files", "Connect repository files with transcript/<language>/{dev,test}.tsv and audio/<language>/{dev,test}/*.tar.")],
+        [port("dataset", "dataset", "Independent speech checks", "Official development and test partitions, without training rows.", formats=["naim-speech-dataset-v1"])],
+        {"languages": field("Languages", "Language directory names to prepare from the pinned source.", "array", minItems=1, maxItems=16,
+                            uniqueItems=True, items={"type": "string", "pattern": "^[a-zA-Z][a-zA-Z_-]{1,15}$"})}, ["languages"],
+        entrypoint=["python3", "-m", "executors.speech_corpus"]))
+    manifest["operations"][-1]["resources"].update(min_disk_mb=32768, min_host_memory_mb=4096)
+    manifest["operations"].append(operation("decoder", "Configure speech decoder",
+        "Create a new immutable package for a bounded decoder comparison. Language blank offsets stay attached to the model. Configure after greedy calibration.",
+        [{**model, "formats": ["gemma-audio-reader-v1"]}],
+        [port("model", "model", "Configured reader", "Reader weights with explicit decoder settings.", formats=["gemma-audio-reader-v1"])], {
+            "ctc_search": field("CTC search", "Greedy uses one path. Flashlight combines bounded CTC paths without an external language model.", enum=["greedy", "flashlight"], default="greedy"),
+            "ctc_beam_size": field("Beam width", "Maximum paths retained at each frame.", "integer", minimum=1, maximum=128, default=16),
+            "ctc_beam_tokens": field("Tokens per frame", "Maximum nonblank tokens retained per frame before the CPU beam decoder.", "integer", minimum=1, maximum=128, default=32),
+            "ctc_beam_threshold": field("Beam score threshold", "Discard paths farther than this score from the best path.", "number", minimum=0, maximum=100, default=20)},
+        category="calibrate", entrypoint=["python3", "-m", "speech_decoder"]))
+    manifest["operations"].append(operation("benchmark", "Compare speech speed",
+        "Run alternating warmed baseline/candidate pairs on one GPU. Time the full PCM path without cached features. This report can be connected to model acceptance.",
+        [{**model, "formats": ["gemma-audio-reader-v1"]},
+         port("baseline", "model", "Starting reader", "The immutable model used for the speed reference.", formats=["gemma-audio-reader-v1"]), {**dataset, "splits": ["validation"]}],
+        [port("report", "report", "Paired speed check", "Median RTF ratio and median pair p95-latency ratio; candidate divided by baseline.")], {
+            "split": field("Timing split", "Use development audio for all candidate speed decisions. Final test data stays closed.", enum=["validation"], default="validation"),
+            "sample_count": field("Maximum recordings", "A deterministic balanced sample across available languages.", "integer", minimum=2, maximum=1000, default=200),
+            "repeats": field("Paired repetitions", "Alternate execution order to reduce warmup and order effects.", "integer", minimum=3, maximum=9, default=5)},
+        category="evaluate", gpu=True, entrypoint=["python3", "-m", "speech_performance"]))
+    manifest["operations"][-1]["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192, min_gpu_memory_mb=8192)
+    manifest["operations"].extend([
+        operation("diagnose", "Inspect speech vocabulary errors",
+            "Measure unknown reference words and their share of word errors on development data. A graph condition can use the declared thresholds to enable a subword trial.",
+            [port("report", "report", "Development speech check", "A complete word-reader evaluation with per-source error counts.")],
+            [port("report", "report", "Vocabulary diagnosis", "The trigger ratio reaches one when either declared threshold is met.")], {
+                "language": field("Language", "Language code to inspect.", minLength=2, maxLength=16),
+                "oov_word_threshold": field("Unknown word fraction", "Enable the alternative head when this share of reference words is outside the dictionary.", "number", exclusiveMinimum=0, maximum=1, default=.05),
+                "oov_error_threshold": field("Unknown word error share", "Enable the alternative head when this share of word errors concerns unknown reference words.", "number", exclusiveMinimum=0, maximum=1, default=.3)}, ["language"],
+            category="evaluate", entrypoint=["python3", "-m", "speech_quality"]),
+        operation("compose", "Combine speech training and checks",
+            "Keep the training vocabulary, add independent development audio and reserve the new test set. Exclude training overlap; keep the former test as regression-test.",
+            [port("training", "dataset", "Training source", "Checked speech data, including a mixture.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"]),
+             port("checks", "dataset", "Independent checks", "New validation and test data. Its training rows are not used.", formats=["naim-speech-dataset-v1"])],
+            [port("dataset", "dataset", "Protected speech mixture", "Typed source dependencies, unchanged vocabulary and independent final test.", formats=["naim-speech-mixture-v1"])],
+            entrypoint=["python3", "-m", "executors.speech_inputs"]),
+        operation("bind_features", "Bind reusable speech features",
+            "Verify full recording coverage and encoder compatibility before binding old and new caches to a prepared dataset. Feature payloads are not copied.",
+            [dataset, port("caches", "cache", "Acoustic caches", "Complete checked caches with identical audio encoder, configuration and feature layer.", multiple=True, formats=["gemma-audio-features-v1"])],
+            [port("features", "cache", "Checked feature set", "Dependencies retain the exact source caches and target dataset.", formats=["gemma-audio-feature-set-v1"])],
+            entrypoint=["python3", "-m", "executors.speech_inputs"])
+    ])
     return manifest

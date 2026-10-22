@@ -103,7 +103,8 @@ def build(job, progress):
         torch.distributed.init_process_group("nccl")
     root = Path(job["output_root"])
     selected_sources = set(config.get("feature_sources", []))
-    rows = load_manifest(job["dataset_source"], config.get("dataset_root"), config.get("dataset_sources"), source_names=selected_sources)
+    rows = ([] if config.get("feature_split") == "validation" else
+            load_manifest(job["dataset_source"], config.get("dataset_root"), config.get("dataset_sources"), source_names=selected_sources))
     validation = load_manifest(config["validation_source"], config.get("dataset_root"), config.get("dataset_sources"), source_names=selected_sources)
     if selected_sources:
         if not rows or not validation or {row.get("dataset_source_name") for row in rows} != selected_sources:

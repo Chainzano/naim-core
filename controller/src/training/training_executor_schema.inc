@@ -412,6 +412,9 @@ R"SCHEMA({
             "minLength": 1,
             "maxLength": 120
           }
+        },
+        "allow_skipped": {
+          "type": "boolean"
         }
       }
     },

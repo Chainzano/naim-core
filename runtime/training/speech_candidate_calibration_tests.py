@@ -100,7 +100,7 @@ class CandidateCalibrationTests(unittest.TestCase):
             (source / 'audio_encoder/model.safetensors').write_bytes(b'frozen')
             checkpoint = root / 'checkpoint.safetensors'; checkpoint.write_bytes(b'other')
             job = {'job_id':'comparison', 'assignment_id':1, 'base_model_path':str(source), 'output_root':str(root / 'first'),
-                   'training_config':{'training_image':'runtime@sha256:' + 'a'*64,
+                   'training_config':{'gpu_lease_id':'old-lease', 'training_image':'runtime@sha256:' + 'a'*64,
                        'calibration_checkpoints':[{'label':'step-100', 'step':100, 'job_id':'train', 'path':str(checkpoint)}]}}
             Path(job['output_root']).mkdir()
             calls = []
@@ -121,7 +121,7 @@ class CandidateCalibrationTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'interrupted next'):
                     run_job(job, RuntimeProgress(job))
                 second = {**job, 'output_root':str(root / 'second'), 'training_config':{
-                    **job['training_config'], 'calibration_resume_root':job['output_root']}}
+                    **job['training_config'], 'gpu_lease_id':'new-lease', 'calibration_resume_root':job['output_root']}}
                 Path(second['output_root']).mkdir()
                 resumed = RuntimeProgress(second)
                 run_job(second, resumed)

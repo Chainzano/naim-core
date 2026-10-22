@@ -45,6 +45,10 @@ def model_output(value, path, family, model_format, **metadata):
         profiled = profiled or value.get("inputs", {}).get("model", {}).get("profile_only", False)
     observations = {"torch_peak_allocated_bytes": torch.cuda.max_memory_allocated(),
                     "memory_measurement": "torch_allocator_only"}
+    total = metadata.pop("device_memory_bytes", None)
+    if total:
+        observations.update(gpu_total_memory_bytes=total,
+                            peak_allocated_fraction=observations["torch_peak_allocated_bytes"] / total)
     if "training_process_memory_measured" in metadata:
         observations["training_process_memory_measured"] = metadata.pop("training_process_memory_measured")
     return artifact("model", path, format=model_format, family=family,
@@ -55,6 +59,9 @@ def model_output(value, path, family, model_format, **metadata):
 
 def evaluation(value, model, dataset, split, metrics, **metadata):
     return {"kind": "report", "complete": True, "candidate_id": model["sha256"],
+            "model_source": {"source_stage_id": model.get("workflow_stage_id"),
+                             "source_result_id": model.get("workflow_result_id"),
+                             "source_handle": model.get("workflow_output_key", "output")},
             "acceptance_eligible": not model.get("profile_only", False),
             "dataset_manifest_sha256": dataset.get("sha256"), "split": split,
             "evaluation": metrics, **metadata}

@@ -1097,6 +1097,19 @@ json TrainingService::BuildRunPayload(
         if (!summary) stage["job"] = BuildJobPayload(*job);
         finished_at = std::max(finished_at, job->updated_at);
         status = job->status;
+        if (ActiveTrainingStatus(status)) {
+          const auto host = store.LoadRegisteredHost(job->node_name);
+          const auto age = host ? ControllerTimeSupport::HeartbeatAgeSeconds(host->last_heartbeat_at) : std::nullopt;
+          const bool reachable = host && host->session_state == "connected" && age && *age >= -30 && *age <= 120;
+          stage["connection"] = {{"state", reachable ? "connected" : "unreachable"},
+                                  {"last_heartbeat_at", host ? host->last_heartbeat_at : ""},
+                                  {"execution_confirmed", reachable}};
+          if (!reachable)
+            stage["resource_wait"] = {{"type", "worker_connection"},
+                {"message", "Worker " + job->node_name + " is unreachable. Execution state is unconfirmed; restore its connection before retrying."}};
+          else if (stage.contains("resource_wait") && stage["resource_wait"].value("type", "") == "worker_connection")
+            stage.erase("resource_wait");
+        }
         if (stage.value("confirmed", false) &&
             (status == "completed" || status == "stopped"))
           status = "completed";

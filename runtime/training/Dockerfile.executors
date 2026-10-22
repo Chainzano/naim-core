@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-FROM registry.example.org/naim/training-contract-tests@sha256:07e713a52e524c084b52b6a85938146aa31474717e4923a6d2096c46d3d6527a
+FROM registry.example.org/naim/training-contract-tests@sha256:7c66c5c15455cd10bad627a38594d2f930cf380001a8854f907694441d0de93d
 ARG SOURCE_REVISION
 LABEL org.opencontainers.image.revision=${SOURCE_REVISION}
 COPY runtime/training /runtime/training

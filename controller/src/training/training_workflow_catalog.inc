@@ -1439,7 +1439,7 @@ R"CATALOG({
           "label": "Comparison",
           "type": "select",
           "default": "lte",
-          "help": "At most accepts values below or equal to the target. At least accepts values above or equal to it.",
+          "help": "Compare a numeric limit or check an explicit boolean result.",
           "options": [
             [
               "lte",
@@ -1448,6 +1448,14 @@ R"CATALOG({
             [
               "gte",
               "At least"
+            ],
+            [
+              "is_true",
+              "True"
+            ],
+            [
+              "is_false",
+              "False"
             ]
           ]
         },
@@ -1457,7 +1465,13 @@ R"CATALOG({
           "type": "number",
           "default": 0.1,
           "help": "The quality target for this experiment. A word error rate of 0.1 means 10%.",
-          "min": 0
+          "min": 0,
+          "when": {
+            "operator": [
+              "lte",
+              "gte"
+            ]
+          }
         },
         {
           "key": "continue_when",
@@ -1475,6 +1489,23 @@ R"CATALOG({
               "Goal not met"
             ]
           ]
+        },
+        {
+          "key": "purpose",
+          "type": "select",
+          "label": "Condition purpose",
+          "default": "quality",
+          "options": [
+            [
+              "quality",
+              "Quality goal"
+            ],
+            [
+              "branch",
+              "Branch decision"
+            ]
+          ],
+          "help": "A missed quality goal sends a warning. An unselected branch is a normal decision and does not send a goal failure warning."
         }
       ]
     },
@@ -1617,6 +1648,13 @@ R"CATALOG({
             1
           ],
           "help": "Offsets adjust how often the decoder emits no text. Negative values can reduce missing words. Include 0 to check the decoder without an offset. Use 1 to 21 distinct numbers from -10 to 10."
+        },
+        {
+          "key": "calibrate_by_language",
+          "label": "Calibrate each language",
+          "type": "boolean",
+          "default": true,
+          "help": "Compare language-specific blank offsets on development data. Explicit language hints use the selected offset; automatic and mixed language requests use the joint offset."
         },
         {
           "key": "retention_subsets",

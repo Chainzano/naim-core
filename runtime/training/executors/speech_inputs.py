@@ -1,0 +1,134 @@
+"""Compose speech views and bind existing acoustic caches through checked inputs."""
+from collections import Counter
+import json
+import os
+from pathlib import Path
+
+from executor_sdk import artifact, checksum, request, result, stopped
+from executors.framework_support import checked_input
+from progress import atomic_json
+
+
+def dependency(key, value):
+    return {"key": key, **{name: value[name] for name in ["kind", "format", "sha256"]}}
+
+
+def read_rows(source, split):
+    path = Path(source["path"]) / (split + ".jsonl")
+    if not path.is_file():
+        return []
+    rows = []
+    with path.open(encoding="utf-8") as stream:
+        for line in stream:
+            if stopped():
+                raise InterruptedError("speech input preparation stopped")
+            if line.strip():
+                rows.append(json.loads(line))
+    return rows
+
+
+def compose(value):
+    from speech_dataset import write_rows
+    from speech_mixture import protect_training
+    base, checks = [checked_input(value, key) for key in ["training", "checks"]]
+    target = Path(value["output_root"]) / "speech"
+    target.mkdir()
+    if base["format"] == "naim-speech-mixture-v1":
+        specs = json.loads((Path(base["path"]) / "sources.json").read_text())["sources"]
+        bindings = {source["name"]: base["dependency_bindings"][source.get("dependency_key", source["name"])] for source in specs}
+        weights = {source["name"]: source["sampling_weight"] for source in specs}
+    else:
+        bindings = {"training": base}
+        weights = {"training": 1}
+    check_name = "checks-" + checks["sha256"][:8]
+    if check_name in bindings:
+        raise ValueError("independent check source conflicts with a training source")
+    bindings[check_name] = checks
+    sources = []
+    for name, source in bindings.items():
+        marker = checksum(Path(source["path"]) / "dataset-version.json")
+        version = json.loads((Path(source["path"]) / "dataset-version.json").read_text())["version"]
+        if source.get("native_manifest_sha256", marker) != marker:
+            raise ValueError("speech source native marker changed")
+        sources.append({"name": name, "dependency_key": name,
+                        "dataset_artifact": {"manifest_sha256": marker, "version": version},
+                        "sampling_weight": weights.get(name, 1)})
+    def base_rows(split):
+        return [{**row, "dataset_source_name": row.get("dataset_source_name", "training")} for row in read_rows(base, split)]
+    fresh = {split: [{**row, "dataset_source_name": check_name} for row in read_rows(checks, split)]
+             for split in ["validation", "test"]}
+    if not all(fresh.values()):
+        raise ValueError("independent speech checks require validation and test rows")
+    # New official test rows take priority over older development data.
+    validation, dev_exclusions = protect_training(base_rows("validation") + fresh["validation"], fresh["test"])
+    splits = {"validation": validation, "test": fresh["test"]}
+    for split in base.get("splits", {}):
+        if split not in {"train", "validation", "test"}:
+            splits[split] = base_rows(split)
+    if read_rows(base, "test"):
+        splits["regression-test"] = base_rows("test")
+    splits["train"], exclusions = protect_training(base_rows("train"), [row for group in splits.values() for row in group])
+    if not splits["train"] or not validation:
+        raise ValueError("speech composition left an empty training or development partition")
+    for split, rows in splits.items():
+        write_rows(target / (split + ".jsonl"), rows)
+    import shutil
+    shutil.copyfile(Path(base["path"]) / "words.json", target / "words.json")
+    atomic_json(target / "sources.json", {"sources": sources})
+    quality = {"valid": True, "splits": {key: len(rows) for key, rows in splits.items()},
+               "training_exclusions": exclusions, "development_exclusions": dev_exclusions,
+               "vocabulary_policy": "preserve", "final_test_source": checks["sha256"],
+               "training_sources": dict(Counter(row["dataset_source_name"] for row in splits["train"]))}
+    atomic_json(target / "quality.json", quality)
+    atomic_json(target / "dataset-version.json", {"format": "naim-speech-mixture-v1", "version": "speech-" + checks["sha256"][:16],
+        "storage_node_name": value["node_name"], "quality": quality, "sources": sources, "files": artifact("dataset", target)["files"]})
+    output = artifact("dataset", target, format="naim-speech-mixture-v1", splits=quality["splits"],
+                      dependencies=[dependency(key, source) for key, source in bindings.items()],
+                      native_manifest_sha256=checksum(target / "dataset-version.json"))
+    output["dependency_bindings"] = bindings
+    return output
+
+
+def bind_features(value):
+    data = checked_input(value, "dataset")
+    caches = checked_input(value, "caches")
+    if not caches:
+        raise ValueError("connect at least one acoustic cache")
+    available, compatibility = set(), None
+    for cache in caches:
+        root = Path(cache["path"])
+        meta = json.loads((root / "feature-cache.json").read_text())
+        current = {key: meta[key] for key in ["encoder_sha256", "base_config_sha256", "audio_feature_layer"]}
+        if not meta.get("complete") or (compatibility is not None and current != compatibility):
+            raise ValueError("acoustic caches are incomplete or use different encoders or layers")
+        compatibility = current
+        for path in root.glob("index-rank-*.json"):
+            available.update(entry["id"] for entry in json.loads(path.read_text()))
+    expected = {row["sha256"] for split in ["train", "validation"] for row in read_rows(data, split)}
+    missing = expected - available
+    if missing:
+        raise ValueError(f"audio caches do not cover {len(missing)} requested recordings")
+    target = Path(value["output_root"]) / "features"
+    target.mkdir()
+    atomic_json(target / "feature-set.json", {"complete": True, "dataset_id": data["sha256"],
+                "recordings": len(expected), "compatibility": compatibility, "cache_ids": [cache["sha256"] for cache in caches]})
+    bindings = {"dataset": data, **{"cache-" + str(index): cache for index, cache in enumerate(caches)}}
+    output = artifact("cache", target, format="gemma-audio-feature-set-v1", dataset_id=data["sha256"],
+                      dependencies=[dependency(key, source) for key, source in bindings.items()])
+    output["dependency_bindings"] = bindings
+    return output
+
+
+def main():
+    value = request()
+    value["node_name"] = os.environ["NAIM_EXECUTOR_NODE"]
+    if value["operation"] == "compose":
+        result({"dataset": compose(value)})
+    elif value["operation"] == "bind_features":
+        result({"features": bind_features(value)})
+    else:
+        raise ValueError("unsupported speech input operation")
+
+
+if __name__ == "__main__":
+    main()
