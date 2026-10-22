@@ -44,6 +44,6 @@ def build(image):
         {**{key: parameters[key] for key in ['metric', 'direction', 'constraints']},
          'tie_breaker': field('Tie breaker', 'Optional numeric path. Prefer the smaller value when development quality is equal.', default='')},
         category='evaluate', entrypoint=['python3', '-m', 'executors.selection']))
-    return {'schema_version':1,'id':'naim-search','version':'2','label':'Bounded parameter search',
+    return {'schema_version':1,'id':'naim-search','version':'4','label':'Bounded parameter search',
         'description':'Optuna suggestions and immutable study versions. Held-out tests cannot select a winner.',
         'image':image,'families':['any'],'operations':ops}
