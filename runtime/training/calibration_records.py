@@ -17,7 +17,7 @@ class CalibrationRecords:
 
     def __enter__(self):
         if self.previous_path and self.previous_path.is_file():
-            self.previous = self.previous_path.open(encoding="utf-8")
+            self.previous = self.previous_path.open("rb")
             if json.loads(self.previous.readline()) != self.header:
                 self.previous.close()
                 self.previous = None
@@ -36,7 +36,7 @@ class CalibrationRecords:
             return None
         line = self.previous.readline()
         # An interrupted append cannot count as a completed recording.
-        if not line or not line.endswith("\n"):
+        if not line or not line.endswith(b"\n"):
             self.previous.close()
             self.previous = None
             return None

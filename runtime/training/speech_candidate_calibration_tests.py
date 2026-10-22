@@ -38,7 +38,7 @@ class CandidateCalibrationTests(unittest.TestCase):
                 self.assertIsNone(journal.read(0, row, 1))
             path = root / "first/calibration-records.jsonl"
             original = path.read_text()
-            path.write_text(original + '{"interrupted":')
+            path.write_bytes(original.encode() + b'{"interrupted":"\xd0')
             with CalibrationRecords(root / "partial", "runtime-and-inputs", root / "first") as journal:
                 self.assertEqual(journal.read(0, row, 1), [record])
                 self.assertIsNone(journal.read(1, row, 1))
