@@ -440,21 +440,22 @@ bool AssignmentRepository::CompactCompletedProxyAssignmentPayload(int assignment
 }
 
 bool AssignmentRepository::RetryFailedHostAssignment(
-    int assignment_id,
-    const std::string& status_message) {
+    int assignment_id, const std::string &status_message,
+    const std::optional<std::string> &desired_state_json) {
   Statement statement(
-      db_,
-      "UPDATE host_assignments "
-      "SET status = 'pending', "
-      "status_message = ?2, "
-      "max_attempts = CASE "
-      "  WHEN max_attempts < attempt_count + 1 THEN attempt_count + 1 "
-      "  ELSE max_attempts "
-      "END, "
-      "updated_at = CURRENT_TIMESTAMP "
-      "WHERE id = ?1 AND status = 'failed';");
+      db_, "UPDATE host_assignments "
+           "SET status = 'pending', "
+           "status_message = ?2, "
+           "desired_state_json = COALESCE(?3, desired_state_json), "
+           "max_attempts = CASE "
+           "  WHEN max_attempts < attempt_count + 1 THEN attempt_count + 1 "
+           "  ELSE max_attempts "
+           "END, "
+           "updated_at = CURRENT_TIMESTAMP "
+           "WHERE id = ?1 AND status = 'failed';");
   statement.BindInt(1, assignment_id);
   statement.BindText(2, status_message);
+  statement.BindOptionalText(3, desired_state_json);
   statement.StepDone();
   return sqlite3_changes(db_) > 0;
 }

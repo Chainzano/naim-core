@@ -99,7 +99,7 @@ def operation_for(manifest, name):
     return next(operation for operation in manifest["operations"] if operation["id"] == name)
 
 
-def validate_result(value, operation, output_root, inputs, *, checkpoint_only=False):
+def validate_result(value, operation, output_root, inputs, *, checkpoint_only=False, progress=None):
     from executor_sdk import artifact, checksum
     from artifact_contract import manifest_document, validate_descriptor_metadata, validate_port
     if value.get("schema_version") != 1 or not isinstance(value.get("outputs"), dict):
@@ -167,7 +167,7 @@ def validate_result(value, operation, output_root, inputs, *, checkpoint_only=Fa
     for item in value["outputs"].values(): remember(item, False)
     from artifact_transfer import verify
     output_paths = {Path(item["path"]).resolve() for item in value["outputs"].values() if "path" in item}
-    copies, visits = {}, 0
+    copies, visits, checked = {}, 0, set()
 
     def bind(reference, candidate=None, ancestors=()):
         nonlocal visits
@@ -203,7 +203,7 @@ def validate_result(value, operation, output_root, inputs, *, checkpoint_only=Fa
             raise ValueError("prepare every artifact dependency on the execution node before use")
         bound["dependency_bindings"] = {item["key"]: bind(item, provided[item["key"]], (*ancestors, key))
                                         for item in bound.get("dependencies", [])}
-        verify(bound)
+        verify(bound, progress, checked=checked)
         if path not in output_paths and path != root and path.is_relative_to(root):
             manifest = Path(bound["manifest_path"]).resolve(strict=True)
             if not manifest.is_relative_to(root):
@@ -227,7 +227,7 @@ def validate_result(value, operation, output_root, inputs, *, checkpoint_only=Fa
             output["dependency_bindings"] = bindings
         else:
             output.pop("dependency_bindings", None)
-        verify(output)
+        verify(output, progress, checked=checked)
     # Host preparation can place checked inputs in this assignment before the
     # executor starts. Record those copies even for report-only operations.
     def record_owned(item):
@@ -239,6 +239,21 @@ def validate_result(value, operation, output_root, inputs, *, checkpoint_only=Fa
     if copies:
         value["materialized_replicas"] = list(copies.values())
     return value
+
+
+def checked_request(job):
+    config = job["training_config"]
+    manifest = validate_manifest(config["executor_manifest"])
+    operation = operation_for(manifest, config["executor_operation"])
+    request = json.loads((Path(job["output_root"]) / "executor-request.json").read_text())
+    expected = {"schema_version": 1, "job_id": job["job_id"],
+                "assignment_id": job["assignment_id"], "output_root": job["output_root"],
+                "operation": operation["id"], "parameters": config["executor_parameters"],
+                "inputs": config.get("executor_inputs", {}),
+                "resources": {"image": manifest["image"], "gpu_ids": config.get("gpu_ids", [])}}
+    if any(request.get(key) != item for key, item in expected.items()):
+        raise ValueError("result verification request differs from its assigned work")
+    return request, manifest, operation
 
 
 def run(job, progress):
@@ -333,6 +348,14 @@ def run(job, progress):
         return
     if process.returncode and not progress.stop_reason:
         raise RuntimeError(f"executor {manifest['id']}/{operation['id']} exited with code {process.returncode}; inspect executor-console.log")
+    if operation["resources"]["gpu"] and config.get("gpu_lease_id"):
+        # The GPU process has exported its files. Release its lease before CPU
+        # hashing, dependency checks and storage publication. This is not yet
+        # a usable result and carries no unverified output descriptors.
+        progress.report("finalizing", executor_id=manifest["id"],
+                        executor_version=manifest["version"], executor_image=manifest["image"],
+                        executor_exit_code=process.returncode)
+        return
     value = validate_result(json.loads(result_file.read_text()), operation, root, inputs)
     progress.report("stopped" if progress.stop_reason else "completed",
                     **{key: item for key, item in value.items() if key not in {"status", "elapsed_seconds", "gpu_count", "job_id", "assignment_id", "stop_reason", "executor_id", "executor_version", "executor_image", "world_size", "gpu_budget_used_hours", "dry_run", "compute_status", "storage_publication"}},

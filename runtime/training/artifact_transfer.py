@@ -15,12 +15,13 @@ def safe_relative(value):
     return path
 
 
-def verify(value, progress=None, *, _files_only=False):
+def verify(value, progress=None, *, _files_only=False, checked=None):
     """Check each payload once per call and every dependency binding per edge."""
     from artifact_identity import validate_identity
     from input_verification import verify_files
     value = artifact_manifest(value)
-    pending, checked = [(value, ())], set()
+    pending = [(value, ())]
+    checked = set() if checked is None else checked
     while pending:
         current, ancestors = pending.pop()
         current = artifact_manifest(current)

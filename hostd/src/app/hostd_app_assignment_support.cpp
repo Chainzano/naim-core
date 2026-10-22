@@ -331,6 +331,24 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
   const std::filesystem::path output_path(
       job.at("output_root").get<std::string>());
   std::filesystem::create_directories(output_path);
+  if (job.contains("result_finalization_image")) {
+    // This path cannot start or reactivate a GPU container. The Controller
+    // retries the original failed assignment with a checked helper image.
+    const auto name = HostdTrainingRuntimeCommandSupport::ContainerName(job);
+    const auto state = nlohmann::json::parse(
+        command_support_.RunCommandCapture(
+            command_support_.ResolvedDockerCommand() +
+            " inspect --format '{{json .State}}' " +
+            command_support_.ShellQuote(name) + " 2>/dev/null"),
+        nullptr, false);
+    if (state.is_object() && state.value("Running", true))
+      throw std::runtime_error(
+          "Stop and reconcile the GPU execution before result verification.");
+    auto report = VerifyModelTrainingResult(job, true);
+    FinalizeModelTrainingJob(job, node_name, backend, *assignment_id,
+                             std::move(report), 0);
+    return;
+  }
   const auto computation_report = output_path / "reports" /
       ("assignment-" + std::to_string(*assignment_id) + ".json");
   if (std::filesystem::is_regular_file(computation_report)) {
@@ -954,9 +972,11 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingFiles(
 
 void HostdAppAssignmentSupport::RenewModelTrainingJobLeases(
     const std::string& node_name, HostdBackend* backend) const {
-  const auto command = command_support_.ResolvedDockerCommand() + " ps -a --filter " +
-      command_support_.ShellQuote("label=naim.training.node=" + node_name) +
-      " --format " + command_support_.ShellQuote("{{.Label \"naim.training.assignment\"}}");
+  const auto command =
+      command_support_.ResolvedDockerCommand() + " ps -a --filter " +
+      command_support_.ShellQuote("label=naim.training.assignment") +
+      " --format " +
+      command_support_.ShellQuote("{{.Label \"naim.training.assignment\"}}");
   std::istringstream assignments(command_support_.RunCommandCapture(command));
   std::string id;
   while (std::getline(assignments, id)) {
@@ -1189,6 +1209,62 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobsImpl(
     std::rethrow_exception(publication_error);
 }
 
+nlohmann::json
+HostdAppAssignmentSupport::VerifyModelTrainingResult(nlohmann::json job,
+                                                     bool recover) const {
+  const std::filesystem::path output(job.at("output_root").get<std::string>());
+  nlohmann::json original;
+  {
+    std::ifstream input(output /
+                        ("training-job-" +
+                         std::to_string(job.at("assignment_id").get<int>()) +
+                         ".json"));
+    input >> original;
+  }
+  for (const auto *key :
+       {"job_id", "assignment_id", "output_root", "node_name"})
+    if (original.at(key) != job.at(key))
+      throw std::runtime_error(
+          "The retained result belongs to different work.");
+  original["_training_path_context"] = job.at("_training_path_context");
+  const auto image =
+      job.value("result_finalization_image", original.at("training_config")
+                                                 .at("executor_manifest")
+                                                 .at("image")
+                                                 .get<std::string>());
+  original["result_finalization_image"] = image;
+  original["recover_exported_result"] = recover;
+  const auto path = output / "result-finalization-job.json";
+  {
+    std::ofstream file(path);
+    file << original.dump();
+    file.close();
+    if (!file)
+      throw std::runtime_error("Cannot save result verification inputs.");
+  }
+  const auto command =
+      HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
+          command_support_, original, path, image, false, true);
+  if (!command_support_.RunCommandOk(
+          command + " >" +
+          command_support_.ShellQuote(
+              (output / "result-finalization.log").string()) +
+          " 2>&1"))
+    throw std::runtime_error(
+        "CPU result verification failed. Inspect result-finalization.log.");
+  nlohmann::json report;
+  {
+    std::ifstream input(output / "training-report.json");
+    input >> report;
+  }
+  if (report.at("job_id") != job.at("job_id") ||
+      report.at("assignment_id") != job.at("assignment_id") ||
+      report.value("result_finalization", nlohmann::json::object())
+              .value("status", "") != "verified")
+    throw std::runtime_error("The result verification receipt is invalid.");
+  return report;
+}
+
 void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
     const nlohmann::json& job, const std::string& node_name, HostdBackend* backend,
     int assignment_id, nlohmann::json report, int exit_code,
@@ -1216,20 +1292,6 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
     return;
   const std::filesystem::path output(job.at("output_root").get<std::string>());
   const auto job_id = job.at("job_id").get<std::string>();
-  const bool valid_report = report.is_object() &&
-      report.value("assignment_id", -1) == assignment_id && report.value("job_id", "") == job_id;
-  const auto status = valid_report ? report.value("compute_status",
-      report.value("status", std::string("failed"))) : "failed";
-  const bool compute_success = valid_report &&
-      (status == "completed" || status == "stopped") && exit_code == 0;
-  const bool checkpoint_only = valid_report && status == "failed" &&
-      HasRecoveredTrainingCheckpoint(report) &&
-      job.at("training_config").value("storage_publication", nlohmann::json::object())
-          .value("format", std::string{}) == "files-v2";
-  bool success = compute_success || checkpoint_only;
-  if (checkpoint_only) report["status"] = "failed";
-  std::string error = valid_report ? report.value("error_message", std::string{})
-      : "training container exited without a valid result";
   const auto config = job.value("training_config", nlohmann::json::object());
   if (config.contains("gpu_lease_id")) {
     const auto receipt_path =
@@ -1254,6 +1316,45 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
       ReportTrainingGpuLease(job, state, node_name, *backend, assignment_id);
     }
   }
+  if (exit_code == 0 && report.value("status", "") == "finalizing") {
+    backend->UpdateHostAssignmentProgress(
+        assignment_id,
+        nlohmann::json{{"phase", "finalizing"},
+                       {"event_kind", "event"},
+                       {"job_id", job_id},
+                       {"title", "Checking exported results on CPU"}});
+    try {
+      report = VerifyModelTrainingResult(job, false);
+    } catch (const std::exception &error) {
+      report["status"] = "failed";
+      report["error_message"] = error.what();
+      report.erase("outputs");
+      report.erase("materialized_replicas");
+    }
+  }
+  const bool valid_report =
+      report.is_object() &&
+      report.value("assignment_id", -1) == assignment_id &&
+      report.value("job_id", "") == job_id;
+  const auto status =
+      valid_report ? report.value("compute_status",
+                                  report.value("status", std::string("failed")))
+                   : "failed";
+  const bool compute_success = valid_report &&
+                               (status == "completed" || status == "stopped") &&
+                               exit_code == 0;
+  const bool checkpoint_only =
+      valid_report && status == "failed" &&
+      HasRecoveredTrainingCheckpoint(report) &&
+      job.at("training_config")
+              .value("storage_publication", nlohmann::json::object())
+              .value("format", std::string{}) == "files-v2";
+  bool success = compute_success || checkpoint_only;
+  if (checkpoint_only)
+    report["status"] = "failed";
+  std::string error = valid_report
+                          ? report.value("error_message", std::string{})
+                          : "training container exited without a valid result";
   report["compute_status"] = status;
   if (status == "failed" && !report.contains("compute_error_message"))
     report["compute_error_message"] = error;

@@ -867,8 +867,9 @@ public:
                                        HostAssignmentStatus status,
                                        const std::string &status_message = "");
   bool CompactCompletedProxyAssignmentPayload(int assignment_id);
-  bool RetryFailedHostAssignment(int assignment_id,
-                                 const std::string &status_message = "");
+  bool RetryFailedHostAssignment(
+      int assignment_id, const std::string &status_message = "",
+      const std::optional<std::string> &desired_state_json = std::nullopt);
   void UpdateHostAssignmentStatus(int assignment_id,
                                   HostAssignmentStatus status,
                                   const std::string &status_message = "");
