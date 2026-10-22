@@ -1084,6 +1084,7 @@ json TrainingService::BuildRunPayload(
   bool active = false, failed = false, interrupted = false;
   bool continuation_blocked = false;
   std::string phase = "Waiting for the next stage";
+  int phase_priority = 0;
   auto finished_at = run.value("updated_at", std::string{});
   for (auto &stage : run["stages"]) {
     std::string status = stage.value("manual_status", "pending");
@@ -1125,7 +1126,8 @@ json TrainingService::BuildRunPayload(
     if (stage.value("manual_status", "pending") == "pending" &&
         stage.contains("budget_wait")) {
       status = "awaiting_budget";
-      phase = "Waiting for shared GPU budget";
+      if (phase_priority == 0)
+        phase = "Waiting for shared GPU budget";
     }
     if (stage.value("recovery_pending", false) &&
         stage.value("manual_status", "pending") == "pending" &&
@@ -1156,9 +1158,13 @@ json TrainingService::BuildRunPayload(
       ++complete;
     if (ActiveTrainingStatus(status)) {
       active = true;
-      phase = stage.contains("resource_wait")
-                  ? stage.at("resource_wait").at("message").get<std::string>()
-                  : stage.at("label").get<std::string>();
+      const int priority = status == "queued" ? 1 : 2;
+      if (priority > phase_priority) {
+        phase = stage.contains("resource_wait")
+                    ? stage.at("resource_wait").at("message").get<std::string>()
+                    : stage.at("label").get<std::string>();
+        phase_priority = priority;
+      }
     }
     failed = failed || status == "failed";
     interrupted = interrupted || status == "stopped";

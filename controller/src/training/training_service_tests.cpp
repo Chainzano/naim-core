@@ -571,6 +571,30 @@ int training_service_tests() {
   Expect(store.LoadModelTrainingJob("prepared-source").has_value(),
          "hiding must retain all artifacts and execution records");
 
+  json phase_run = {{"id", "phase-order"}, {"control", "running"},
+                    {"updated_at", "2026-10-23 00:00:00"},
+                    {"stages", json::array({
+                         {{"key", "current"}, {"label", "Current calibration"},
+                          {"job_ids", json::array()}, {"manual_status", "running"}},
+                         {{"key", "next"}, {"label", "Next calibration"},
+                          {"job_ids", json::array()}, {"manual_status", "pending"},
+                          {"recovery_pending", true}},
+                         {{"key", "later"}, {"label", "Later calibration"},
+                          {"job_ids", json::array()}, {"manual_status", "pending"},
+                          {"recovery_pending", true}},
+                         {{"key", "budget"}, {"label", "Budget wait"},
+                          {"job_ids", json::array()}, {"manual_status", "pending"},
+                          {"budget_wait", json::object()}}})}};
+  store.UpsertModelTrainingRun({"phase-order", phase_run.dump()});
+  Expect(Body(invoke("GET", "runs/phase-order")).at("run").at("phase") ==
+             "Current calibration",
+         "future queued work or budget waits must not replace the active phase");
+  phase_run["stages"][0]["manual_status"] = "completed";
+  store.UpsertModelTrainingRun({"phase-order", phase_run.dump()});
+  Expect(Body(invoke("GET", "runs/phase-order")).at("run").at("phase") ==
+             "Next calibration",
+         "the first queued stage should describe work when no stage runs");
+
   fs::remove_all(root);
   std::cout << "ok: training-service\n";
   return 0;
