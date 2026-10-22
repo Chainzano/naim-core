@@ -13,6 +13,28 @@ from executors.framework_plans import with_saved_model_plans
 
 
 class FrameworkPlanTests(unittest.TestCase):
+    def test_continuation_uses_the_selected_reader_decoder(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = root / "data"; data.mkdir()
+            model = root / "model"; model.mkdir()
+            for decoder in ["word_embeddings", "subword"]:
+                (model / "asr-config.json").write_text(json.dumps({"decoder": decoder}))
+                value = {"parameters": {"decoder": "saved"}, "operation": "train",
+                    "output_root": str(root / decoder), "job_id": "continuation", "assignment_id": 1,
+                    "resources": {"gpu_ids": ["0"], "image": "pinned"}, "inputs": {}}
+                dataset = {"path": str(data), "sha256": "data", "format": "naim-speech-dataset-v1"}
+                job = native_job(value, dataset, {"path": str(model)})
+                self.assertEqual(job["training_config"]["decoder"], decoder)
+                self.assertEqual(job["training_config"]["vocabulary_root"], str(model))
+                value["parameters"]["reader_initialization"] = "body"
+                with self.assertRaisesRegex(ValueError, "full reader initialization"):
+                    native_job(value, dataset, {"path": str(model)})
+            (model / "asr-config.json").unlink()
+            value["parameters"] = {"decoder": "saved"}
+            with self.assertRaisesRegex(ValueError, "complete speech reader"):
+                native_job(value, dataset, {"path": str(model)})
+
     def test_simulation_plan_has_no_unused_source_storage_selector(self):
         manifest = reinforcement("example.invalid/runtime@sha256:" + "a" * 64)
         for plan in manifest["plans"]:

@@ -35,6 +35,10 @@ def build(image, catalogue):
     props["max_steps"] = field("Optimizer step limit", "Maximum updates. The action time limit can stop training earlier.", "integer", default=100, minimum=1)
     props["checkpoint_selection"]["default"] = "post_calibration"
     props["decoder"]["default"] = "word_embeddings"
+    props["decoder"]["oneOf"].append({"const": "saved", "title": "Keep selected reader decoder"})
+    props["decoder"]["description"] += " Keep selected reader decoder continues a checked word or subword reader without a separate branch. It requires full reader initialization."
+    props["vocab_size"] = field("New subword vocabulary size", "Maximum SentencePiece tokens when creating a subword head from training text. Byte fallback is included. Full reader continuation keeps its saved vocabulary.",
+                               "integer", minimum=512, maximum=65536, default=2048)
     train = operation("train", "Train Gemma audio reader", "Reuse the native CUDA reader trainer through the shared executor protocol.",
         [model, {**dataset, "splits": ["train", "validation"]}, features], [port("model", "model", "Reader", "The full reader package.", formats=["gemma-audio-reader-v1"]),
                                    port("checkpoints", "checkpoint", "Reader snapshots", "Exact saved reader tensors for calibrated comparison.", formats=["speech-reader-snapshots-v1"])], props,
@@ -59,7 +63,10 @@ def build(image, catalogue):
         [port("model", "model", "Calibrated reader", "The exact selected calibrated model.", formats=["gemma-audio-reader-v1"])], parameters(catalogue, "calibrate"),
         category="calibrate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     check = operation("evaluate", "Check speech reader", "Load the reader on CUDA and evaluate every selected held-out recording.",
-        [{**model, "formats": ["gemma-audio-reader-v1"]}, dataset], [port("report", "report", "Speech checks", "Complete WER, CER, loading and timing measurements.")], parameters(catalogue, "evaluate"),
+        [{**model, "formats": ["gemma-audio-reader-v1"]}, dataset,
+         port("baseline", "report", "Reference speech check", "Optional complete reference on the same recordings and scoring rules. Also produce the checked quality comparison.", required=False)],
+        [port("report", "report", "Speech checks", "Complete WER, CER, loading and timing measurements."),
+         port("comparison", "report", "Quality comparison", "Per-language WER change against the connected reference. Produced only when a reference is connected.", required=False)], parameters(catalogue, "evaluate"),
         category="evaluate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     for item in [train, cache, calibration, check]: item["resources"].update(min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=32768)
     check["check_action"] = "evaluate"
@@ -69,7 +76,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "13", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "14", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
