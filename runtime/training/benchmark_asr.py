@@ -1,5 +1,6 @@
 """Measure ASR packages or a Voice Listener endpoint on a held-out manifest."""
 import argparse
+import hashlib
 import json
 import time
 import urllib.request
@@ -22,6 +23,7 @@ def measure(rows, transcribe, progress=None):
         started = time.perf_counter()
         result = transcribe(audio, row["language"] if row["language"] in {"en", "ru"} else "auto") if len(audio) else {"text": ""}
         records.append({"audio_path": row["audio_path"], "language": row["language"],
+                        "pcm_sha256": hashlib.sha256(audio.tobytes()).hexdigest(), "speaker_id": row.get("speaker_id"),
                         "reference": row["text"], "hypothesis": normalize(result.get("text", result.get("transcript", ""))),
                         "subset": row.get("subset", "unspecified"), "source_audio_valid": bool(len(audio)),
                         "audio_seconds": len(audio) / 16000, "elapsed_seconds": time.perf_counter() - started})
@@ -43,7 +45,12 @@ def measure(rows, transcribe, progress=None):
         selected = [row for row in records if row["subset"] == subset]
         subsets[subset] = {"clips": len(selected), "wer": jiwer.wer([row["reference"] for row in selected], [row["hypothesis"] for row in selected]),
                            "cer": jiwer.cer([row["reference"] for row in selected], [row["hypothesis"] for row in selected])}
-    return {"invalid_source_audio": sum(not row["source_audio_valid"] for row in records),
+    identities = [{key: row.get(key) for key in ["pcm_sha256", "language", "reference", "subset", "speaker_id"]} for row in records]
+    from speech_dataset import digest
+    scoring_identity = hashlib.sha256(json.dumps({"rows": identities, "normalizer_sha256": digest(Path(__file__).with_name("speech_text.py"))}, sort_keys=True).encode()).hexdigest()
+    from speech_quality import error_summary
+    return {"scoring_identity": scoring_identity, "errors": error_summary(records),
+            "invalid_source_audio": sum(not row["source_audio_valid"] for row in records),
             "empty_audio_scoring": "empty hypothesis, reference retained", "languages": summaries, "subsets": subsets, "complete": len(records) == len(rows),
             "silence_text": silent.get("text", silent.get("transcript", "")), "records": records}
 
@@ -64,6 +71,9 @@ def run_job(job, progress):
     load_seconds = time.perf_counter() - loading_started
     torch.cuda.reset_peak_memory_stats()
     result = measure(rows, engine.transcribe, progress)
+    from speech_quality import error_summary
+    result["errors"] = error_summary(result["records"], set(engine.vocabulary.words) if hasattr(engine.vocabulary, "words") else None)
+    result["word_vocabulary"] = int(hasattr(engine.vocabulary, "words"))
     if job["training_config"].get("selection_subsets") and result["complete"]:
         from speech_diagnostics import hard_wer
         result["hard_wer"] = hard_wer({name + "_wer": value["wer"] for name, value in result["subsets"].items()}, job["training_config"]["selection_subsets"])

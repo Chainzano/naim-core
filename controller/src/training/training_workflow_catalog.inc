@@ -1619,6 +1619,13 @@ R"CATALOG({
           "help": "Offsets adjust how often the decoder emits no text. Negative values can reduce missing words. Include 0 to check the decoder without an offset. Use 1 to 21 distinct numbers from -10 to 10."
         },
         {
+          "key": "calibrate_by_language",
+          "label": "Calibrate each language",
+          "type": "boolean",
+          "default": true,
+          "help": "Compare language-specific blank offsets on development data. Explicit language hints use the selected offset; automatic and mixed language requests use the joint offset."
+        },
+        {
           "key": "retention_subsets",
           "label": "Subsets with no regression",
           "type": "string_list",

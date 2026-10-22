@@ -45,6 +45,8 @@ class SpeechEngine:
         from transformers import AutoFeatureExtractor
         self.artifact = Path(artifact)
         self.config = json.loads((self.artifact / "asr-config.json").read_text(encoding="utf-8"))
+        from speech_diagnostics import validate_options
+        validate_options(self.config)
         self.device = torch.device(device)
         if self.device.type != "cuda" or not torch.cuda.is_available():
             raise ValueError("ASR requires a CUDA GPU; CPU fallback is disabled")
@@ -104,7 +106,11 @@ class SpeechEngine:
                         values, tokens = selected_logits[:, 1:].max(-1)
                         captured.append({"blank": selected_logits[:, 0].float().cpu(), "spoken": values.float().cpu(),
                                          "tokens": (tokens + 1).cpu()})
-                    ids, probabilities = frame_predictions(selected_logits, float(self.config.get("ctc_blank_logit_bias", 0)))
+                    from speech_diagnostics import blank_bias
+                    ids, probabilities = frame_predictions(selected_logits, blank_bias(self.config, language))
+                    if self.config.get("ctc_search", "greedy") == "flashlight":
+                        from speech_decoder import beam_path
+                        ids = beam_path(selected_logits, blank_bias(self.config, language), self.config)
                     paths.append(ids.cpu())
                     posteriors.append(probabilities.cpu())
                 path = torch.cat(paths).tolist()

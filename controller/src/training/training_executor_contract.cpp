@@ -732,6 +732,10 @@ Json TrainingExecutorBlocks(const Json &executors) {
                           {"default", Json::array()},
                           {"help", "Only these GPUs are exposed. Model "
                                    "computation requires CUDA."}});
+      fields.push_back({{"key", "workspace_disk_gib"}, {"type", "number"},
+                        {"label", "Peak workspace space · GiB"}, {"default", 0},
+                        {"min", 0}, {"max", 1048576},
+                        {"help", "Reserve enough free space for inputs, caches, checkpoints and export copies. Zero uses the executor minimum. Active Training reservations also count."}});
       fields.push_back({{"key", "parameters"},
                         {"type", "schema"},
                         {"label", "Operation settings"},

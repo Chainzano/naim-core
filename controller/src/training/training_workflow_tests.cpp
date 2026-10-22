@@ -109,12 +109,94 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
       "storage admission reserved GPU allowance before capacity was available");
   auto disks = json::parse(observation.disk_telemetry_json);
   disks["items"][0]["free_bytes"] = 2ULL * 1024 * 1024;
+  observation.disk_telemetry_json = "{}";
+  store.UpsertHostObservation(observation);
+  service.PumpWorkflows(path, directory.string());
+  const auto unknown = json::parse(call(Request("GET", "runs/" + run_id)).body).at("run");
+  Check(unknown.at("stages")[0].at("resource_wait").at("type") == "storage_telemetry" &&
+            store.LoadModelTrainingJobs().empty(),
+        "missing disk telemetry admitted compute work");
   observation.disk_telemetry_json = disks.dump();
   store.UpsertHostObservation(observation);
   service.PumpWorkflows(path, directory.string());
   Check(store.LoadModelTrainingJobs().size() == 1 &&
             store.LoadHostAssignments().size() == 1,
         "a storage wait did not dispatch once capacity became available");
+}
+void CheckSkippedBranchInputs(const std::filesystem::path &root, json executor) {
+  for (const bool allow_skipped : {false, true}) {
+    const auto directory = root / (allow_skipped ? "join-skipped" : "propagate-skipped");
+    std::filesystem::create_directory(directory);
+    const auto path = (directory / "controller.sqlite").string();
+    naim::ControllerStore store(path);
+    store.Initialize();
+    store.CreateBootstrapAdmin("operator", "unused-test-password-hash");
+    naim::RegisteredHostRecord host;
+    host.node_name = "compute";
+    host.registration_state = "registered";
+    host.session_state = "connected";
+    host.storage_role_enabled = true;
+    host.capabilities_json = R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
+    store.UpsertRegisteredHost(host);
+    naim::HostObservation observation;
+    observation.node_name = "compute";
+    observation.disk_telemetry_json = R"({"items":[{"disk_name":"storage-root","mount_point":"/storage","free_bytes":4294967296}]})";
+    store.UpsertHostObservation(observation);
+    auto join = executor.at("operations")[0];
+    join["id"] = "join";
+    join["inputs"] = json::array({{{"key", "reports"}, {"type", "report"},
+        {"accepts", json::array({"model", "report"})}, {"multiple", true},
+        {"allow_skipped", allow_skipped}, {"label", "Completed results"},
+        {"description", "Wait for completed or explicitly skipped branches."}}});
+    executor["operations"].push_back(join);
+    store.UpsertControllerSetting("training.executors.v1", json::array({executor}).dump());
+    naim::controller::ControllerRequestSupport support;
+    naim::controller::TrainingService service(support);
+    const auto call = [&](const HttpRequest &request) {
+      return *service.HandleRequest(path, directory.string(), request);
+    };
+    const json graph = {{"nodes", json::array({
+        {{"id", "base"}, {"type", "model"}, {"settings", {{"model_path", "/models/base"}}}},
+        {{"id", "gate"}, {"type", "condition"}},
+        {{"id", "branch"}, {"type", "runtime.files.prepare"}, {"settings", {{"node_name", "compute"}}}},
+        {{"id", "join"}, {"type", "runtime.files.join"}, {"settings", {{"node_name", "compute"}}}}
+    })}, {"edges", json::array({
+        {{"source", "base"}, {"target", "gate"}, {"targetHandle", "report"}},
+        {{"source", "gate"}, {"target", "branch"}, {"targetHandle", "after"}},
+        {{"source", "base"}, {"target", "join"}, {"targetHandle", "reports"}},
+        {{"source", "branch"}, {"sourceHandle", "report"}, {"target", "join"}, {"targetHandle", "reports"}}
+    })}};
+    const auto created = call(Request("POST", "drafts", {{"output_name", "Conditional join"},
+        {"storage_node", "compute"}, {"gpu_budget_hours", 1}, {"graph", graph}}));
+    Check(created.status_code == 201, "conditional join draft failed: " + created.body);
+    const auto draft = json::parse(created.body).at("draft");
+    const auto started = call(Request("POST", "drafts/" + draft.at("id").get<std::string>() + "/start", {{"revision", draft.at("revision")}}));
+    Check(started.status_code == 202, "conditional join start failed: " + started.body);
+    const auto id = json::parse(started.body).at("run").at("id").get<std::string>();
+    auto record = *store.LoadModelTrainingRun(id);
+    auto raw = json::parse(record.payload_json);
+    for (auto &stage : raw["stages"]) {
+      if (stage.at("key") == "base") {
+        stage["manual_status"] = "completed";
+        stage["result"] = {{"model_path", "/models/base"}};
+      } else if (stage.at("key") == "gate") {
+        stage["manual_status"] = "completed";
+        stage["branch_skipped"] = true;
+      }
+    }
+    record.payload_json = raw.dump();
+    store.UpsertModelTrainingRun(record);
+    service.PumpWorkflows(path, directory.string());
+    const auto jobs = store.LoadModelTrainingJobs();
+    if (allow_skipped) {
+      Check(jobs.size() == 1, "join did not run after an explicitly skipped branch");
+      const auto inputs = json::parse(jobs[0].training_config_json).at("executor_inputs");
+      Check(inputs.at("reports").size() == 1 && inputs.at("reports")[0].at("kind") == "model",
+            "join received the skipped branch or lost its completed reference");
+    } else {
+      Check(jobs.empty(), "ordinary dependencies ignored a skipped branch");
+    }
+  }
 }
 void CheckSavedResultSelection(const std::filesystem::path &root,
                                const json &executor) {
@@ -1390,6 +1472,7 @@ int training_workflow_tests() {
   Check(naim::controller::ValidateTrainingExecutor(executor) == executor,
         "valid executor manifest rejected");
   CheckStorageCapacityAdmission(root, executor);
+  CheckSkippedBranchInputs(root, executor);
   CheckStoppedFileReconciliation(root, executor);
   CheckNativePackageResources(root, executor);
   CheckArtifactProvenance(root);

@@ -1,9 +1,38 @@
 """Shared development scoring and deterministic training-only feature masking."""
 import hashlib
 import math
+import re
+
+
+def blank_bias(config, language="auto"):
+    """Use a language setting only for an explicit, supported language hint."""
+    value = str(language or "").strip().lower().replace("_", "-").split("-")[0]
+    return float(config.get("ctc_blank_logit_bias_by_language", {}).get(
+        value, config.get("ctc_blank_logit_bias", 0)))
 
 
 def validate_options(config):
+    if config.get("reader_initialization", "full") not in {"full", "body"}:
+        raise ValueError("unsupported reader initialization")
+    if config.get("reader_initialization") == "body" and config.get("decoder") != "subword":
+        raise ValueError("reader-body initialization requires a new subword head")
+    if config.get("ctc_search", "greedy") not in {"greedy", "flashlight"}:
+        raise ValueError("unsupported CTC search strategy")
+    for key, default, maximum in [("ctc_beam_size", 16, 128), ("ctc_beam_tokens", 32, 128)]:
+        value = config.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
+            raise ValueError(key + " must be a positive bounded integer")
+    threshold = config.get("ctc_beam_threshold", 20)
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not math.isfinite(threshold) or not 0 <= threshold <= 100:
+        raise ValueError("CTC beam threshold must be finite and bounded")
+    values = config.get("ctc_blank_logit_bias_by_language", {})
+    if not isinstance(values, dict) or any(
+            not isinstance(key, str) or not re.fullmatch(r"[a-z]{2,3}", key) or key in {"auto", "mul"}
+            or isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or not -10 <= value <= 10 for key, value in values.items()):
+        raise ValueError("language blank biases need explicit language codes and bounded finite numbers")
+    if not isinstance(config.get("calibrate_by_language", True), bool):
+        raise ValueError("calibrate_by_language must be boolean")
     policy = config.get("checkpoint_selection", "strict")
     if not isinstance(policy, str) or policy not in {"strict", "post_calibration"}:
         raise ValueError("unknown checkpoint selection policy")

@@ -84,6 +84,7 @@ def restore(job, progress):
         raise ValueError("checkpoint changed during restoration")
     settings = json.loads((artifact / "asr-config.json").read_text())
     settings["ctc_blank_logit_bias"] = 0
+    settings.pop("ctc_blank_logit_bias_by_language", None)
     atomic_json(artifact / "asr-config.json", settings)
     origin = {"job_id": config["checkpoint_source_job_id"], "step": config["checkpoint_step"],
               "checkpoint_sha256": checksum, "requires_calibration": True}

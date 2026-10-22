@@ -11,10 +11,12 @@ from progress import atomic_json
 def identity(job):
     config = dict(job["training_config"])
     for key in ["calibration_resume_root", "gpu_budget_path", "gpu_budget_hours", "max_runtime_seconds",
-                "workflow_deadline_seconds", "workflow_reserved_hours", "gpu_budget_shutdown_seconds"]:
+                "workflow_deadline_seconds", "workflow_reserved_hours", "gpu_budget_shutdown_seconds",
+                "gpu_lease_id", "storage_publication"]:
         config.pop(key, None)
     model = artifact("model", job["base_model_path"])
-    candidates = [{**item, "measured_sha256": checksum(item["path"])} for item in config.get("calibration_checkpoints", [])]
+    candidates = [{"label": item["label"], "step": item.get("step"), "measured_sha256": checksum(item["path"])}
+                  for item in config.pop("calibration_checkpoints", [])]
     source = Path(job.get("dataset_source", ""))
     value = {"schema_version": 1, "runtime": config.get("training_image"), "config": config,
              "model_sha256": model["sha256"], "candidates": candidates,

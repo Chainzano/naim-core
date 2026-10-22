@@ -354,6 +354,26 @@ def initialize_selection(trainer, config, selection, constraints, progress):
         atomic_json(progress.root / "model-selection.json", selection)
 
 
+def initialize_reader(model, path, config):
+    from safetensors.torch import load_file
+    state = load_file(str(path))
+    body_only = config.get("reader_initialization", "full") == "body"
+    if body_only:
+        if config.get("decoder") != "subword" or config.get("vocabulary_policy", "preserve") != "preserve":
+            raise ValueError("reader-body initialization requires a new subword head")
+        state = {name: value for name, value in state.items() if name.startswith("reader.")}
+        if not state or set(state) != {name for name in model.state_dict() if name.startswith("reader.")}:
+            raise ValueError("initial reader body is incomplete or incompatible")
+    elif config.get("vocabulary_policy", "preserve") == "extend":
+        previous = state.get("prototypes")
+        if previous is None or not torch.equal(previous, model.prototypes[:len(previous)].cpu()):
+            raise ValueError("vocabulary extension changed the saved word vectors")
+        state["prototypes"] = model.prototypes.detach().cpu()
+    missing, unexpected = model.load_state_dict(state, strict=False)
+    if unexpected or any(not name.startswith("encoder.") and not (body_only and name.startswith("head.")) for name in missing):
+        raise ValueError("initial CTC reader does not match the training configuration")
+
+
 def train_reader(trainer, config, progress, on_interrupted_checkpoint=None, on_native_save=None):
     """Retain completed optimizer work when a stop interrupts validation."""
     try:
@@ -428,7 +448,14 @@ def train(job, progress=None, recovery=None):
     if progress.rank == 0 and not resume:
         initial_reader = config.get("initial_reader_path") or config.get("vocabulary_root")
         if initial_reader:
-            shutil.copytree(initial_reader, artifact, dirs_exist_ok=True)
+            body_only = config.get("reader_initialization", "full") == "body"
+            def omitted(directory, names):
+                return set(names) & {"reader.safetensors", "words.json", "prototypes.safetensors", "tokens.model", "tokens.vocab", "punctuation", "provenance", "adapter"} if body_only and Path(directory) == Path(initial_reader) else set()
+            shutil.copytree(initial_reader, artifact, dirs_exist_ok=True, ignore=omitted)
+            if body_only:
+                if config.get("decoder") != "subword":
+                    raise ValueError("reader-body initialization requires a new subword head")
+                build_vocabulary(base, rows, artifact, config, device, progress)
             if config.get("vocabulary_policy", "preserve") == "extend":
                 if config.get("decoder") != "word_embeddings":
                     raise ValueError("vocabulary extension requires the word-embedding reader")
@@ -452,16 +479,8 @@ def train(job, progress=None, recovery=None):
                                                    lora_alpha=int(config.get("lora_alpha", 32)), target_modules=targets))
     model = CTCReader(encoder, vocabulary, config)
     if config.get("initial_reader_path"):
-        from safetensors.torch import load_file
-        state = load_file(str(artifact / "reader.safetensors"))
-        if config.get("vocabulary_policy", "preserve") == "extend":
-            previous = state.get("prototypes")
-            if previous is None or not torch.equal(previous, model.prototypes[:len(previous)].cpu()):
-                raise ValueError("vocabulary extension changed the saved word vectors")
-            state["prototypes"] = model.prototypes.detach().cpu()
-        missing, unexpected = model.load_state_dict(state, strict=False)
-        if unexpected or any(not name.startswith("encoder.") for name in missing):
-            raise ValueError("initial CTC reader does not match the training configuration")
+        initial = Path(config["initial_reader_path"]) if config.get("reader_initialization") == "body" else artifact
+        initialize_reader(model, initial / "reader.safetensors", config)
     extractor = AutoFeatureExtractor.from_pretrained(base)
 
     evaluation_references = [row["text"] for row in periodic_rows]
@@ -632,6 +651,7 @@ def train(job, progress=None, recovery=None):
         atomic_json(provenance / "training.json", {"job_id": job["job_id"], "assignment_id": job.get("assignment_id"),
             "encoder_sha256": frozen_after, "base_model_revision": config.get("base_model_revision"),
             "initial_reader_path": config.get("initial_reader_path"),
+            "reader_initialization": config.get("reader_initialization", "full"),
             "initial_reader_sha256": digest(Path(config["initial_reader_path"]) / "reader.safetensors") if config.get("initial_reader_path") else None,
             "runtime_image": os.environ.get("NAIM_TRAINING_RUNTIME_IMAGE"),
             "dataset_version": config.get("dataset_version"),

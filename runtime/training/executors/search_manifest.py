@@ -36,6 +36,14 @@ def build(image):
         [port('study','study','Completed study','A study with no pending trial.'), port('baseline','artifact','Initial candidate','A complete development result to keep when trials do not improve it.',required=False)],
         [port('selection','report','Selected result','The exact saved graph result selected by the development metric.')],entrypoint=command)]
     ops[1]['metrics'] = [{'key':'objective','label':'Development objective','unit':'','direction':'informational'},{'key':'trial','label':'Trial index','unit':'','direction':'informational'}]
-    return {'schema_version':1,'id':'naim-search','version':'1','label':'Bounded parameter search',
+    ops.append(operation('rank', 'Compare measured candidates',
+        'Wait for all declared branches, omit explicitly skipped candidates, and choose the best eligible saved model from complete development evidence.',
+        [port('candidates', 'report', 'Development comparisons', 'At least one completed reference is required. Unselected conditional branches are omitted.', multiple=True, allow_skipped=True),
+         port('devices', 'report', 'Device checks', 'One complete device check per candidate when device constraints are declared.', multiple=True, required=False, allow_skipped=True)],
+        [port('selection', 'report', 'Selected saved model', 'Exact model stage and result identity, with all checked constraints.')],
+        {**{key: parameters[key] for key in ['metric', 'direction', 'constraints']},
+         'tie_breaker': field('Tie breaker', 'Optional numeric path. Prefer the smaller value when development quality is equal.', default='')},
+        category='evaluate', entrypoint=['python3', '-m', 'executors.selection']))
+    return {'schema_version':1,'id':'naim-search','version':'2','label':'Bounded parameter search',
         'description':'Optuna suggestions and immutable study versions. Held-out tests cannot select a winner.',
         'image':image,'families':['any'],'operations':ops}

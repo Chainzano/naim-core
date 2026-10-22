@@ -60,16 +60,32 @@ Json StorageCapacityWait(ControllerStore &store, const Json &job) {
   const auto node = job.at("node_name").get<std::string>();
   const auto host = store.LoadRegisteredHost(node);
   const auto observation = store.LoadHostObservation(node);
+  const auto unknown = [&]() {
+    return Json{{"node_name", node}, {"required_bytes", required},
+                {"type", "storage_telemetry"},
+                {"message", "Waiting for storage telemetry on " + node +
+                                ": a current free-space measurement is required."}};
+  };
   // The worker still checks its actual output filesystem.
   if (!host || !observation)
-    return Json::object();
+    return unknown();
+  const auto age = ControllerTimeSupport::HeartbeatAgeSeconds(observation->heartbeat_at);
+  if (!age || *age > 120 || *age < -30 || host->session_state != "connected")
+    return unknown();
   const auto capabilities = Json::parse(host->capabilities_json);
   const auto root = capabilities.value("storage_root", std::string{});
   const auto disks =
       Json::parse(observation->disk_telemetry_json, nullptr, false);
   if (root.empty() || !disks.is_object() || !disks.contains("items") ||
       !disks.at("items").is_array())
-    return Json::object();
+    return unknown();
+  std::uint64_t reserved = 0;
+  for (const auto &active : store.LoadModelTrainingJobs()) {
+    if (active.id == job.at("id") || active.node_name != node || !Active(active.status))
+      continue;
+    const auto config = Json::parse(active.training_config_json);
+    reserved += config.value("min_free_disk_bytes", std::uint64_t{0});
+  }
   for (const auto &disk : disks.at("items")) {
     if (!disk.is_object() ||
         disk.value("disk_name", std::string{}) != "storage-root" ||
@@ -78,18 +94,20 @@ Json StorageCapacityWait(ControllerStore &store, const Json &job) {
         !disk.at("free_bytes").is_number_unsigned())
       continue;
     const auto available = disk.at("free_bytes").get<std::uint64_t>();
-    if (available >= required)
+    if (available >= reserved && available - reserved >= required)
       return Json::object();
     return {{"node_name", node},
             {"available_bytes", available},
             {"required_bytes", required},
+            {"reserved_bytes", reserved},
             {"message",
              "Waiting for storage on " + node + ": " +
                  std::to_string(available / (1024 * 1024)) +
                  " MiB available; " + std::to_string(required / (1024 * 1024)) +
-                 " MiB required. This action will continue automatically."}};
+                 " MiB required; " + std::to_string(reserved / (1024 * 1024)) +
+                 " MiB reserved for active Training work. This action will continue automatically."}};
   }
-  return Json::object();
+  return unknown();
 }
 bool FinishedReleaseSource(const Json &run) {
   const auto status = run.value("status", std::string{});
@@ -331,13 +349,16 @@ Json Inputs(ControllerStore &store, const Json &run, const Json &block) {
     if (e.at("target") == block.at("id") && e.at("targetHandle") != "after") {
       for (const auto &stage : run.at("stages"))
         if (stage.at("key") == e.at("source")) {
-          auto bound = WorkflowOutput(
-              store, run, stage, e.value("sourceHandle", std::string("output")));
           const auto key = e.at("targetHandle").get<std::string>();
           const auto port =
               std::find_if(ports.begin(), ports.end(), [&](const Json &value) {
                 return value.at("key") == key;
               });
+          if (port != ports.end() && port->value("allow_skipped", false) &&
+              (stage.value("manual_status", "pending") == "skipped" || stage.value("branch_skipped", false)))
+            continue;
+          auto bound = WorkflowOutput(
+              store, run, stage, e.value("sourceHandle", std::string("output")));
           if (port != ports.end() && port->value("multiple", false)) {
             if (!out.contains(key))
               out[key] = Json::array();
@@ -582,6 +603,9 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
               {"min_free_host_mib", operation.at("resources").at("min_host_memory_mb")},
               {"gpu_budget_hours", run.at("budget").at("limit_hours")},
               {"gpu_budget_path", root + "/" + run.at("id").get<std::string>() + "/accounting/gpu-budget.jsonl"}};
+    config["min_free_disk_bytes"] = std::max(
+        config.at("min_free_disk_bytes").get<std::uint64_t>(),
+        static_cast<std::uint64_t>(std::ceil(s.value("workspace_disk_gib", 0.0) * 1024 * 1024 * 1024)));
     if (!operation.at("resources").value("distributed", false) && config.at("gpu_ids").size() > 1)
       throw std::invalid_argument("This executor operation does not support distributed execution.");
     for (const auto &port : operation.at("inputs")) {
@@ -2733,6 +2757,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         }
       }
       bool ready = true, skip = false;
+      const auto input_ports = Definition(type, TrainingStageExecutors(raw, block.at("id"))).at("inputs");
       for (const auto &e : raw["graph"]["edges"])
         if (e.at("target") == block.at("id")) {
           const auto upstream = std::find_if(
@@ -2741,8 +2766,11 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           const auto state =
               upstream->value("manual_status", std::string("pending"));
           ready &= state == "completed" || state == "skipped";
-          skip |=
-              state == "skipped" || upstream->value("branch_skipped", false);
+          const auto port = std::find_if(input_ports.begin(), input_ports.end(), [&](const Json &value) {
+            return value.at("key") == e.at("targetHandle");
+          });
+          const bool accepts_skipped = port != input_ports.end() && port->value("allow_skipped", false);
+          skip |= !accepts_skipped && (state == "skipped" || upstream->value("branch_skipped", false));
         }
       if (!ready)
         continue;

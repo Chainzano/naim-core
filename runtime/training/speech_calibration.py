@@ -42,6 +42,38 @@ def select_calibration(candidates):
     return min(valid or candidates, key=lambda row: (row["evaluation"]["hard_wer"], abs(row["bias"]), row["bias"]))
 
 
+def compare_biases(records, subsets, config):
+    """Compare global offsets, then one composition of language-specific offsets."""
+    candidates = [{"bias": bias, "evaluation": summarize(rows, subsets)} for bias, rows in records.items()]
+    for candidate in candidates:
+        candidate["eligible"] = eligible(candidate["evaluation"], config)
+    global_choice = select_calibration(candidates)
+    if not config.get("calibrate_by_language", True):
+        return candidates, records[global_choice["bias"]]
+    language_biases = {}
+    languages = sorted({row.get("language") for row in records[0]} - {None, "", "auto", "mul"})
+    for language in languages:
+        names = {row["subset"] for row in records[0] if row.get("language") == language}
+        scoring = [name for name in subsets if name in names]
+        if not scoring:
+            continue
+        local_config = {**config,
+            "retention_limits": {key: value for key, value in config.get("retention_limits", {}).items() if key in names},
+            "retention_subsets": [name for name in config.get("retention_subsets", []) if name in names]}
+        choices = []
+        for bias, rows in records.items():
+            measured = summarize([row for row in rows if row.get("language") == language], scoring)
+            choices.append({"bias": bias, "evaluation": measured, "eligible": eligible(measured, local_config)})
+        language_biases[language] = select_calibration(choices)["bias"]
+    combined = [records[language_biases.get(row.get("language"), global_choice["bias"])][index]
+                for index, row in enumerate(records[0])]
+    measured = summarize(combined, subsets)
+    candidates.append({"bias": global_choice["bias"], "language_biases": language_biases,
+                       "evaluation": measured, "eligible": eligible(measured, config)})
+    selected = select_calibration(candidates)
+    return candidates, combined if "language_biases" in selected else records[selected["bias"]]
+
+
 def run_job(job, progress):
     import torch
     from safetensors.torch import save_file
@@ -71,6 +103,8 @@ def run_job(job, progress):
     from speech_checkpoint import copy_model_files
     copy_model_files(Path(job["base_model_path"]), artifact, progress, config.get("link_frozen_encoder", False))
     engine = SpeechEngine(artifact, "cuda")
+    if engine.config.get("ctc_search", "greedy") != "greedy":
+        raise ValueError("calibrate blank offsets with greedy decoding before comparing beam search")
     records = {value: [] for value in biases}
     for index, row in enumerate(rows):
         if progress.should_stop():
@@ -89,30 +123,29 @@ def run_job(job, progress):
             if bias == 0 and engine.config.get("ctc_blank_logit_bias", 0) == 0 and hypothesis != normalize(original_output["text"]):
                 raise ValueError("compact CTC scores do not reproduce the original decoder")
             records[bias].append({"reference": row["text"], "hypothesis": hypothesis,
-                                  "subset": row.get("subset", "unspecified"), "score_id": name})
+                                  "subset": row.get("subset", "unspecified"), "language": row["language"], "score_id": name})
         if index % 100 == 0:
             progress.emit("metrics", phase="calibrating", processed_rows=index + 1, total_rows=len(rows))
     if 0 not in records:
         raise ValueError("calibration must include the original zero-bias decoder")
     original = summarize(records[0], subsets)
     effective = {**config, "baseline_evaluation": config.get("baseline_evaluation") or original}
-    candidates = []
-    for bias in biases:
-        evaluation = summarize(records[bias], subsets)
-        candidates.append({"bias": bias, "evaluation": evaluation, "eligible": eligible(evaluation, effective)})
+    candidates, selected_records = compare_biases(records, subsets, effective)
     selected = select_calibration(candidates)
     settings = json.loads((artifact / "asr-config.json").read_text())
     from model_artifact import model_quantization
     settings["encoder_quantization"] = model_quantization(engine.model.encoder)
     settings["ctc_blank_logit_bias"] = selected["bias"]
+    settings["ctc_blank_logit_bias_by_language"] = selected.get("language_biases", {})
     atomic_json(artifact / "asr-config.json", settings)
     atomic_json(root / "calibration.json", {"complete": True, "candidates": candidates, "selected": selected,
         "dataset_sha256": digest(Path(job["dataset_source"])), "reader_sha256": digest(Path(job["base_model_path"]) / "reader.safetensors"),
         "encoder_file_sha256": digest(Path(job["base_model_path"]) / "audio_encoder" / "model.safetensors"),
         "normalizer_sha256": digest(Path(__file__).with_name("speech_text.py")), "inference_config": engine.config})
-    atomic_json(root / "evaluation.json", {**selected["evaluation"], "records": records[selected["bias"]], "complete": True})
+    atomic_json(root / "evaluation.json", {**selected["evaluation"], "records": selected_records, "complete": True})
     progress.emit("metrics", step=1, eval_hard_wer=selected["evaluation"]["hard_wer"], ctc_blank_logit_bias=selected["bias"])
     progress.report("completed", artifact_type="asr", artifact_path=str(artifact),
                     model_size_bytes=sum(path.stat().st_size for path in artifact.rglob("*") if path.is_file()),
                     quantization=settings.get("encoder_quantization", ""), evaluation=selected["evaluation"],
-                    original_evaluation=original, calibration={"eligible": selected["eligible"], "bias": selected["bias"], "candidates": len(candidates)}, complete=True)
+                    original_evaluation=original, calibration={"eligible": selected["eligible"], "bias": selected["bias"],
+                        "language_biases": selected.get("language_biases", {}), "candidates": len(candidates)}, complete=True)
