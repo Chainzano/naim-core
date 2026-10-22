@@ -2,6 +2,7 @@
 #include "app/hostd_training_artifact_publication.h"
 #include "app/hostd_training_gpu_lease.h"
 #include "app/hostd_training_progress_support.h"
+#include "app/hostd_training_work_support.h"
 #include "app/hostd_training_workspace_release.h"
 
 #include "naim/planning/compose_renderer.h"
@@ -323,6 +324,7 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
   if (backend == nullptr || !assignment_id.has_value()) {
     throw std::runtime_error("model-training-run requires a controller assignment");
   }
+  TrainingAssignmentActivity activity(*assignment_id);
   HostdTrainingRuntimeCommandSupport::ValidatePayload(payload);
   nlohmann::json job = payload;
   job["assignment_id"] = *assignment_id;
@@ -345,8 +347,9 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
       throw std::runtime_error(
           "Stop and reconcile the GPU execution before result verification.");
     auto report = VerifyModelTrainingResult(job, true);
-    FinalizeModelTrainingJob(job, node_name, backend, *assignment_id,
-                             std::move(report), 0);
+    auto session = backend->NewPublicationSession();
+    FinalizeModelTrainingJob(job, node_name, session ? session.get() : backend,
+                             *assignment_id, std::move(report), 0);
     return;
   }
   const auto computation_report = output_path / "reports" /
@@ -977,11 +980,18 @@ void HostdAppAssignmentSupport::RenewModelTrainingJobLeases(
       command_support_.ShellQuote("label=naim.training.assignment") +
       " --format " +
       command_support_.ShellQuote("{{.Label \"naim.training.assignment\"}}");
+  auto active = TrainingAssignmentActivity::Active();
   std::istringstream assignments(command_support_.RunCommandCapture(command));
   std::string id;
-  while (std::getline(assignments, id)) {
-    if (!id.empty()) backend->UpdateHostAssignmentProgress(std::stoi(id), nlohmann::json{{"lease_only", true}});
-  }
+  while (std::getline(assignments, id))
+    if (!id.empty())
+      active.insert(std::stoi(id));
+  // A long publication must not hold the same transport as its keepalive.
+  auto session = backend->NewPublicationSession();
+  auto *renewal = session ? session.get() : backend;
+  for (const auto assignment : active)
+    renewal->UpdateHostAssignmentProgress(assignment,
+                                          nlohmann::json{{"lease_only", true}});
 }
 
 void HostdAppAssignmentSupport::ReconcileModelTrainingJobs(
@@ -1234,6 +1244,31 @@ HostdAppAssignmentSupport::VerifyModelTrainingResult(nlohmann::json job,
                                                  .get<std::string>());
   original["result_finalization_image"] = image;
   original["recover_exported_result"] = recover;
+  const auto receipt_path =
+      output / "reports" /
+      ("assignment-" + std::to_string(job.at("assignment_id").get<int>()) +
+       ".json");
+  nlohmann::json retained;
+  {
+    std::ifstream input(receipt_path);
+    if (input)
+      input >> retained;
+  }
+  if (retained.is_object() &&
+      retained.value("job_id", "") == job.at("job_id") &&
+      retained.value("assignment_id", -1) == job.at("assignment_id") &&
+      (retained.value("status", "") == "completed" ||
+       retained.value("status", "") == "stopped") &&
+      retained.value("executor_image", "") ==
+          original.at("training_config").at("executor_manifest").at("image") &&
+      retained.value("result_finalization", nlohmann::json::object())
+              .value("status", "") == "verified" &&
+      retained.at("result_finalization").value("image", "") == image) {
+    // This is the same retained compute receipt used by publication retries.
+    // The storage receiver still checks every published payload against
+    // SHA-256.
+    return retained;
+  }
   const auto path = output / "result-finalization-job.json";
   {
     std::ofstream file(path);
@@ -1288,6 +1323,7 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
     }
   }
   const std::lock_guard publication_lock(*workspace_mutex);
+  TrainingAssignmentActivity activity(assignment_id);
   if (!backend->MayContinueTrainingPublication(assignment_id, true))
     return;
   const std::filesystem::path output(job.at("output_root").get<std::string>());

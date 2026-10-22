@@ -1,13 +1,14 @@
 #include "app/hostd_training_progress_support.h"
-#include <chrono>
+#include "app/hostd_training_work_support.h"
 #include <algorithm>
-#include <vector>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -47,6 +48,23 @@ bool Contains(const std::string& value, const std::string& fragment) {
 
 int hostd_training_runtime_command_support_tests() {
   using naim::hostd::HostdTrainingRuntimeCommandSupport;
+  using naim::hostd::TrainingAssignmentActivity;
+  Expect(TrainingAssignmentActivity::Active().empty(),
+         "stale CPU work survived task completion");
+  {
+    TrainingAssignmentActivity outer(41);
+    {
+      TrainingAssignmentActivity inner(41);
+      TrainingAssignmentActivity other(42);
+      Expect(TrainingAssignmentActivity::Active() == std::set<int>({41, 42}),
+             "CPU work did not remain renewable without a container");
+    }
+    Expect(TrainingAssignmentActivity::Active() == std::set<int>({41}),
+           "a nested finalizer released its active parent publication");
+  }
+  Expect(TrainingAssignmentActivity::Active().empty(),
+         "finished CPU work retained an assignment lease");
+
   for (const auto *query : {"GPU-a, [N/A], NVIDIA GB10", "GPU-a, N/A, NVIDIA GB10"})
     Expect(HostdTrainingRuntimeCommandSupport::UsesSharedGpuMemory(query),
            "a GB10 memory query did not select the system RAM safety check");
