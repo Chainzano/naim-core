@@ -192,11 +192,23 @@ int mcp_access_tests() {
       *std::find_if(catalog.begin(), catalog.end(), [](const Json &item) {
         return item.at("id") == "training.recover";
       });
-  const auto recovery_request =
-      McpOperationRequest(recover, {{"id", "run-one"},
-                                    {"action_id", "cleanup"},
-                                    {"body", {{"action", "new_attempt"}}},
-                                    {"query", {{"cursor", "latest"}, {"limit", "2"}}}});
+  const auto recovery_request = McpOperationRequest(
+      recover, {{"id", "run-one"},
+                {"action_id", "cleanup"},
+                {"body", {{"action", "new_attempt"}}},
+                {"query", {{"cursor", "latest"}, {"limit", "2"}}}});
+  check(recover.at("input_schema")
+                .at("properties")
+                .at("body")
+                .at("properties")
+                .contains("executor_update") &&
+            recover.at("input_schema")
+                    .at("properties")
+                    .at("body")
+                    .at("properties")
+                    .at("update_pending_executor")
+                    .at("type") == "boolean",
+        "MCP recovery hid compatible executor updates from callers");
   check(recovery_request.path ==
             "/api/v1/training/runs/run-one/blocks/cleanup/recover",
         "recovery did not address the recorded graph block");
