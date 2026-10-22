@@ -1,13 +1,14 @@
 #include "app/hostd_training_progress_support.h"
-#include <chrono>
+#include "app/hostd_training_work_support.h"
 #include <algorithm>
-#include <vector>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -47,6 +48,23 @@ bool Contains(const std::string& value, const std::string& fragment) {
 
 int hostd_training_runtime_command_support_tests() {
   using naim::hostd::HostdTrainingRuntimeCommandSupport;
+  using naim::hostd::TrainingAssignmentActivity;
+  Expect(TrainingAssignmentActivity::Active().empty(),
+         "stale CPU work survived task completion");
+  {
+    TrainingAssignmentActivity outer(41);
+    {
+      TrainingAssignmentActivity inner(41);
+      TrainingAssignmentActivity other(42);
+      Expect(TrainingAssignmentActivity::Active() == std::set<int>({41, 42}),
+             "CPU work did not remain renewable without a container");
+    }
+    Expect(TrainingAssignmentActivity::Active() == std::set<int>({41}),
+           "a nested finalizer released its active parent publication");
+  }
+  Expect(TrainingAssignmentActivity::Active().empty(),
+         "finished CPU work retained an assignment lease");
+
   for (const auto *query : {"GPU-a, [N/A], NVIDIA GB10", "GPU-a, N/A, NVIDIA GB10"})
     Expect(HostdTrainingRuntimeCommandSupport::UsesSharedGpuMemory(query),
            "a GB10 memory query did not select the system RAM safety check");
@@ -560,20 +578,64 @@ int hostd_training_runtime_command_support_tests() {
            "report-only publication created an archive, lost its storage "
            "report or changed GPU use");
 
+    // A recovered result must not overwrite the prior immutable report of
+    // this same assignment. Both publication versions remain verifiable.
+    auto revised_report = files_report;
+    revised_report["finalization_note"] = "checked recovered export";
+    {
+      std::ofstream saved(
+          output_root / "reports" /
+          ("assignment-" + std::to_string(files_publication) + ".json"));
+      saved << revised_report.dump();
+    }
+    store.UpdateHostAssignmentStatus(files_publication,
+                                     naim::HostAssignmentStatus::Failed);
+    Expect(store.RetryFailedHostAssignment(files_publication,
+                                           "retry checked export publication"),
+           "the original publication could not retry");
+    Expect(command_support.RunCommandOk(invoke),
+           "revised result publication failed");
+    json revised;
+    {
+      std::ifstream input(output_root / "training-report.json");
+      input >> revised;
+    }
+    const auto revised_publication = revised.at("storage_publication");
+    const auto revised_path =
+        root /
+        revised_publication.at("report_relative_path").get<std::string>();
+    Expect(
+        store.LoadHostAssignment(files_publication)->status ==
+                naim::HostAssignmentStatus::Applied &&
+            revised_path != canonical_report &&
+            fs::is_regular_file(revised_path) &&
+            naim::ComputeFileSha256Hex(canonical_report.string()) ==
+                receipt.at("report_sha256").get<std::string>() &&
+            naim::ComputeFileSha256Hex(revised_path.string()) ==
+                revised_publication.at("report_sha256").get<std::string>(),
+        "same-assignment recovery overwrote an immutable publication report");
+
     recovery["training_config"]["storage_publication"] = {
         {"node_name", "storage"}, {"relative_root", "training"}};
     const int publication = enqueue("training:publication-failure");
-    const auto archive = output_root / ("publication-" + std::to_string(publication) + ".tar");
+    const auto archive =
+        output_root / ("publication-" + std::to_string(publication) + ".tar");
     json retained = completed;
     retained["assignment_id"] = publication;
-    { std::ofstream saved(output_root / "reports" /
-          ("assignment-" + std::to_string(publication) + ".json")); saved << retained.dump(); }
-    Expect(command_support.RunCommandOk(invoke), "the publication recovery command should finish");
+    {
+      std::ofstream saved(
+          output_root / "reports" /
+          ("assignment-" + std::to_string(publication) + ".json"));
+      saved << retained.dump();
+    }
+    Expect(command_support.RunCommandOk(invoke),
+           "the publication recovery command should finish");
     std::ifstream failed_output(output_root / "training-report.json");
     json failed_publication;
     failed_output >> failed_publication;
     const auto publication_assignment = *store.LoadHostAssignment(publication);
-    const bool exhausted = publication_assignment.attempt_count >= publication_assignment.max_attempts;
+    const bool exhausted = publication_assignment.attempt_count >=
+                           publication_assignment.max_attempts;
     Expect(failed_publication.at("status") == (exhausted ? "failed" : "publishing") &&
                publication_assignment.status == (exhausted ? naim::HostAssignmentStatus::Failed : naim::HostAssignmentStatus::Pending) &&
                fs::exists(archive) && !fs::exists(archive.string() + ".partial"),
