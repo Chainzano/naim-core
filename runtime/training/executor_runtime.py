@@ -99,7 +99,7 @@ def operation_for(manifest, name):
     return next(operation for operation in manifest["operations"] if operation["id"] == name)
 
 
-def validate_result(value, operation, output_root, inputs, *, checkpoint_only=False):
+def validate_result(value, operation, output_root, inputs, *, checkpoint_only=False, progress=None):
     from executor_sdk import artifact, checksum
     from artifact_contract import manifest_document, validate_descriptor_metadata, validate_port
     if value.get("schema_version") != 1 or not isinstance(value.get("outputs"), dict):
@@ -203,7 +203,7 @@ def validate_result(value, operation, output_root, inputs, *, checkpoint_only=Fa
             raise ValueError("prepare every artifact dependency on the execution node before use")
         bound["dependency_bindings"] = {item["key"]: bind(item, provided[item["key"]], (*ancestors, key))
                                         for item in bound.get("dependencies", [])}
-        verify(bound, checked=checked)
+        verify(bound, progress, checked=checked)
         if path not in output_paths and path != root and path.is_relative_to(root):
             manifest = Path(bound["manifest_path"]).resolve(strict=True)
             if not manifest.is_relative_to(root):
@@ -227,7 +227,7 @@ def validate_result(value, operation, output_root, inputs, *, checkpoint_only=Fa
             output["dependency_bindings"] = bindings
         else:
             output.pop("dependency_bindings", None)
-        verify(output, checked=checked)
+        verify(output, progress, checked=checked)
     # Host preparation can place checked inputs in this assignment before the
     # executor starts. Record those copies even for report-only operations.
     def record_owned(item):

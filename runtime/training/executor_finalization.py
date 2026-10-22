@@ -6,7 +6,17 @@ import time
 from pathlib import Path
 
 from executor_runtime import checked_request, validate_result
-from progress import atomic_json
+from progress import Progress, atomic_json
+
+
+class FinalizationProgress(Progress):
+    def should_stop(self):
+        # The compute deadline is finished. A new operator stop still applies.
+        path = self.root / "control.json"
+        if not path.exists(): return False
+        control = json.loads(path.read_text())
+        return (control.get("assignment_id") == self.attempt and control.get("action") == "stop"
+                and control.get("reason", "operator_stop") == "operator_stop")
 
 
 def finalize(job):
@@ -19,7 +29,10 @@ def finalize(job):
         raise ValueError("the compute receipt belongs to different work")
     reason = receipt.get("stop_reason", "")
     recovering = job.get("recover_exported_result", False)
-    if receipt.get("status") != "finalizing":
+    checked_retry = (receipt.get("status") in {"completed", "stopped"}
+                     and receipt.get("result_finalization", {}).get("status") == "verified"
+                     and receipt.get("executor_image") == manifest["image"])
+    if receipt.get("status") != "finalizing" and not checked_retry:
         if not recovering or receipt.get("status") != "failed":
             raise ValueError("only exported or failed timed-out work can be finalized")
         control = json.loads((root / "control.json").read_text())
@@ -28,10 +41,12 @@ def finalize(job):
         reason = control.get("reason")
         if reason not in {"time_limit", "gpu_budget"}:
             raise ValueError("a failed computation cannot be accepted as a timed export")
-    elif receipt.get("executor_exit_code") and not reason:
+    elif not checked_retry and receipt.get("executor_exit_code") and not reason:
         raise ValueError("the executor did not finish its computation")
+    progress = FinalizationProgress({**job, "training_config": {}})
+    progress.emit("events", phase="finalizing", operation=operation["id"], gpu_count=0)
     value = validate_result(json.loads((root / "executor-result.json").read_text()),
-                            operation, root, request["inputs"])
+                            operation, root, request["inputs"], progress=progress)
     # Keep the original GPU duration. CPU verification must never charge a
     # second GPU interval or change the identity of the computing executor.
     report = {"job_id": job["job_id"], "assignment_id": job["assignment_id"],
@@ -47,7 +62,7 @@ def finalize(job):
         "image": os.environ.get("NAIM_TRAINING_RUNTIME_IMAGE", manifest["image"]),
         "elapsed_seconds": round(time.monotonic() - started, 3)}
     # Retain the original failure as evidence. A retry cannot erase its receipt.
-    if recovering:
+    if recovering and receipt.get("status") == "failed":
         original = receipt_path.with_suffix(".before-finalization.json")
         if not original.exists(): atomic_json(original, receipt)
     atomic_json(receipt_path, report)

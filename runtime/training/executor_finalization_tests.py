@@ -62,6 +62,9 @@ result({"data": artifact("dataset", p)})
             self.assertEqual(checked["elapsed_seconds"], pending["elapsed_seconds"])
             self.assertEqual(checked["gpu_count"], 1)
             self.assertEqual(checked["result_finalization"]["status"], "verified")
+            repeated = finalize(job)
+            self.assertEqual(repeated["elapsed_seconds"], checked["elapsed_seconds"])
+            self.assertEqual(repeated["outputs"], checked["outputs"])
 
     def test_timed_export_recovery_preserves_cost_stop_reason_and_original_receipt(self):
         with tempfile.TemporaryDirectory() as temp:
