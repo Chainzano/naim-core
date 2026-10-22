@@ -258,6 +258,15 @@ test("navigation rail preserves sections, keyboard focus and browser preference"
   const nav = page.getByRole("navigation", { name: "Operator sections" });
   const toggle = page.getByRole("button", { name: "Collapse navigation", exact: true });
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const expectTopAligned = async (button) => {
+    const panel = await page.getByRole("complementary", { name: "Navigation panel" }).boundingBox();
+    const control = await button.boundingBox();
+    expect(control.y - panel.y).toBeGreaterThanOrEqual(0);
+    expect(control.y - panel.y).toBeLessThanOrEqual(24);
+    const layout = await page.locator(".main-grid").boundingBox();
+    expect(Math.abs(panel.y - layout.y)).toBeLessThanOrEqual(1);
+  };
+  await expectTopAligned(toggle);
   const gallery = process.env.NAIM_NAVIGATION_GALLERY;
   const capture = async (name) => {
     if (!gallery) return;
@@ -271,6 +280,7 @@ test("navigation rail preserves sections, keyboard focus and browser preference"
   const expand = page.getByRole("button", { name: "Expand navigation", exact: true });
   await expect(expand).toBeFocused();
   await expect(expand).toHaveAttribute("aria-expanded", "false");
+  await expectTopAligned(expand);
   await expect(nav.getByRole("button")).toHaveCount(9);
   expect((await nav.boundingBox()).width).toBeLessThanOrEqual(56);
   await expect(nav.getByRole("button", { name: "Models", exact: true })).toHaveAttribute("title", /^Models · /);
