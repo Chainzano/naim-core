@@ -357,14 +357,7 @@ Json WorkflowOutput(ControllerStore &store, const Json &run, const Json &stage,
       const auto model =
           WorkflowOutput(store, run, *model_stage,
                          edge.value("sourceHandle", std::string("output")));
-      if (model.value("kind", std::string{}) != "model" ||
-          bound.at("candidate_id") != model.at("workflow_result_id"))
-        throw std::invalid_argument(
-            "The report does not identify its connected model.");
-      bound["model_source"] = {
-          {"source_stage_id", model.at("workflow_stage_id")},
-          {"source_result_id", model.at("workflow_result_id")},
-          {"source_handle", model.at("workflow_output_key")}};
+      bound = WithTrainingModelReportOrigin(std::move(bound), model);
     }
   }
   bound.erase("workflow_result_id");

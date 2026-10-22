@@ -5,6 +5,7 @@
 #include <nlohmann/json.hpp>
 #include <set>
 #include <sqlite3.h>
+#include <stdexcept>
 
 namespace naim::controller {
 
@@ -19,6 +20,20 @@ WithTrainingWorkflowOrigin(nlohmann::json selected,
     else
       selected.erase(key);
   return selected;
+}
+
+inline nlohmann::json
+WithTrainingModelReportOrigin(nlohmann::json report,
+                              const nlohmann::json &model) {
+  if (model.value("kind", std::string{}) != "model" ||
+      report.at("candidate_id") != model.at("workflow_result_id"))
+    throw std::invalid_argument(
+        "The report does not identify its connected model.");
+  report["model_source"] = {
+      {"source_stage_id", model.at("workflow_stage_id")},
+      {"source_result_id", model.at("workflow_result_id")},
+      {"source_handle", model.at("workflow_output_key")}};
+  return report;
 }
 
 // Versions retain content identity. Replicas retain checked physical locations.
