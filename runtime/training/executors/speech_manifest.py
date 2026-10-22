@@ -35,6 +35,8 @@ def build(image, catalogue):
     props["max_steps"] = field("Optimizer step limit", "Maximum updates. The action time limit can stop training earlier.", "integer", default=100, minimum=1)
     props["checkpoint_selection"]["default"] = "post_calibration"
     props["decoder"]["default"] = "word_embeddings"
+    props["decoder"]["oneOf"].append({"const": "saved", "title": "Keep selected reader decoder"})
+    props["decoder"]["description"] += " Keep selected reader decoder continues a checked word or subword reader without a separate branch. It requires full reader initialization."
     train = operation("train", "Train Gemma audio reader", "Reuse the native CUDA reader trainer through the shared executor protocol.",
         [model, {**dataset, "splits": ["train", "validation"]}, features], [port("model", "model", "Reader", "The full reader package.", formats=["gemma-audio-reader-v1"]),
                                    port("checkpoints", "checkpoint", "Reader snapshots", "Exact saved reader tensors for calibrated comparison.", formats=["speech-reader-snapshots-v1"])], props,
@@ -69,7 +71,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "13", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "14", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan

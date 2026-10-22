@@ -73,8 +73,15 @@ def native_job(value, data, model):
                    "dataset_sources": [source_specs.get(name, {"name": name, "dataset_root": str(source_root), "sampling_weight": 1}) for name in sorted(groups)],
                    "sampling_sources": [{"name": name, "sampling_weight": source_specs.get(name, {}).get("sampling_weight", 1)} for name in sorted(training_groups)]})
     if not config.get("selection_subsets"): config["selection_subsets"] = sorted(subsets)
-    if (Path(model["path"]) / "asr-config.json").is_file():
+    saved_path = Path(model["path"]) / "asr-config.json"
+    if config.get("decoder") == "saved" and not saved_path.is_file():
+        raise ValueError("saved decoder selection requires a complete speech reader")
+    if saved_path.is_file():
         saved = json.loads((Path(model["path"]) / "asr-config.json").read_text())
+        if config.get("decoder") == "saved":
+            if config.get("reader_initialization", "full") != "full":
+                raise ValueError("saved decoder selection requires full reader initialization")
+            config["decoder"] = saved["decoder"]
         body_only = config.get("reader_initialization", "full") == "body"
         for key in ["decoder", "reader_hidden_size", "reader_layers", "reader_attention_heads", "reader_intermediate_size", "reader_position_kernel", "audio_feature_layer"]:
             if key == "decoder" and body_only and config.get("decoder") == "subword":
