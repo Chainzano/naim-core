@@ -1160,7 +1160,8 @@ void CheckNativePackageResources(const std::filesystem::path &root,
           fresh_config.at("executor_parameters").at("marker") == "v3" &&
           fresh_config.at("executor_manifest") == updated_executor &&
           native_state.at("executors")[0] == native_executor &&
-          native_state.at("executor_revisions").size() == 1 &&
+          native_state.at("executor_revisions").size() == 2 &&
+          native_state.at("executor_revisions")[0].at("purpose") == "cpu_result_verification" &&
           naim::controller::TrainingStageExecutors(native_state, "data")[0] ==
               native_executor &&
           json::parse(
@@ -1234,7 +1235,7 @@ void CheckNativePackageResources(const std::filesystem::path &root,
               original_config.at("executor_parameters") &&
           restored_config.at("executor_inputs").at("checkpoint").at("sha256") ==
               state_output.at("sha256") &&
-          restored_state.at("executor_revisions").size() == 2 &&
+          restored_state.at("executor_revisions").size() == 3 &&
           native_ledger.Read(original_config.at("experiment_budget_id"))
                   .at("used_gpu_ms") == 3000,
       "restoring older state changed its image, parameters, source, audit or "
