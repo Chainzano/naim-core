@@ -34,6 +34,7 @@
 #include "backend/http_hostd_backend.h"
 #include "backend/http_hostd_backend_support.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/storage/file_batch.h"
 
 namespace naim::launcher {
 
@@ -47,6 +48,11 @@ constexpr std::size_t kMaxPeerTransferChunkBytes = 64U * 1024U * 1024U;
 constexpr std::size_t kMaxTicketSourcePaths = 256;
 constexpr std::size_t kMaxTicketSourcePathBytes = 64U * 1024U;
 constexpr std::chrono::seconds kPeerStateWriteInterval{1};
+std::array<std::mutex, 64> upload_locks;
+std::mutex &UploadLock(const std::filesystem::path &target) {
+  return upload_locks[std::hash<std::string>{}(target.string()) %
+                      upload_locks.size()];
+}
 
 std::filesystem::path UploadPartPath(const std::filesystem::path &target,
                                      const std::string &ticket) {
@@ -61,7 +67,8 @@ std::optional<json> ExistingUpload(const std::filesystem::path &target,
   auto expected = sha256;
   std::transform(expected.begin(), expected.end(), expected.begin(),
                  [](unsigned char c) { return std::tolower(c); });
-  if (!std::filesystem::is_regular_file(target) ||
+  if (std::filesystem::is_symlink(target) ||
+      !std::filesystem::is_regular_file(target) ||
       std::filesystem::file_size(target) != size ||
       naim::ComputeFileSha256Hex(target.string()) != expected) {
     *status = 409;
@@ -823,15 +830,17 @@ void HostdPeerService::AuthorizeDownloadForTesting(
 void HostdPeerService::AuthorizeUploadForTesting(const std::string &id,
                                                  const std::string &path,
                                                  const std::string &sha,
-                                                 std::uintmax_t size) {
+                                                 std::uintmax_t size,
+                                                 const std::string &purpose) {
   std::lock_guard lock(backend_mutex_);
   CachedUploadTicket ticket;
   ticket.relative_path = path;
+  ticket.purpose = purpose;
   ticket.sha256 = sha;
   ticket.size_bytes = size;
   ticket.if_missing = true;
   ticket.max_chunk_bytes = kMaxPeerTransferChunkBytes;
-  ticket.expires_at_epoch = std::time(nullptr) + 60;
+  ticket.expires_at_epoch = std::time(nullptr) + 3600;
   upload_ticket_cache_[id] = std::move(ticket);
 }
 #endif
@@ -999,13 +1008,24 @@ void HostdPeerService::HandleHttpClient(int client_fd) const {
           response_headers["X-Naim-Chunk-Sha256"] =
               naim::ComputeSha256Hex(response_body);
         }
-      } else if (request.method == "POST" && request.path == "/peer/v1/files/upload-start") {
+      } else if (request.method == "POST" &&
+                 request.path == "/peer/v1/files/batch-download") {
+        response_body =
+            HandlePeerBatchDownload(request.body, &status_code, &content_type);
+      } else if (request.method == "POST" &&
+                 request.path.starts_with("/peer/v1/files/batch-")) {
+        response_body =
+            HandlePeerBatchRequest(request, &status_code, &content_type);
+      } else if (request.method == "POST" &&
+                 request.path == "/peer/v1/files/upload-start") {
         response_body =
             HandlePeerUploadStartRequest(request.body, &status_code, &content_type);
-      } else if (request.method == "POST" && request.path == "/peer/v1/files/upload-chunk") {
+      } else if (request.method == "POST" &&
+                 request.path == "/peer/v1/files/upload-chunk") {
         response_body =
             HandlePeerUploadChunkRequest(request, &status_code, &content_type);
-      } else if (request.method == "POST" && request.path == "/peer/v1/files/upload-complete") {
+      } else if (request.method == "POST" &&
+                 request.path == "/peer/v1/files/upload-complete") {
         response_body =
             HandlePeerUploadCompleteRequest(request.body, &status_code, &content_type);
       } else {
@@ -1259,11 +1279,12 @@ std::string HostdPeerService::HandlePeerUploadStartRequest(
     return json{{"status", "forbidden"}}.dump();
   }
   const std::filesystem::path target = ResolveUploadTargetPath(relative_path);
+  std::lock_guard upload_lock(UploadLock(target));
   if (const auto existing =
           ExistingUpload(target, if_missing, size_bytes, sha256, status_code)) {
     if (existing->at("status") == "already_exists") {
       std::error_code ignored;
-      std::filesystem::remove(UploadPartPath(target, ticket_id), ignored);
+      std::filesystem::remove(UploadPartPath(target, sha256), ignored);
     }
     return existing->dump();
   }
@@ -1273,8 +1294,15 @@ std::string HostdPeerService::HandlePeerUploadStartRequest(
     *status_code = 500;
     return json{{"status", "internal_error"}, {"message", error.message()}}.dump();
   }
-  std::ofstream part(UploadPartPath(target, ticket_id),
-                     std::ios::binary | std::ios::trunc);
+  const auto partial = UploadPartPath(target, sha256);
+  if (std::filesystem::is_symlink(partial))
+    throw std::runtime_error("The partial upload is a symbolic link.");
+  const auto retained = std::filesystem::exists(partial)
+                            ? std::filesystem::file_size(partial)
+                            : 0;
+  if (retained > size_bytes)
+    throw std::runtime_error("The partial upload exceeds its content version.");
+  std::ofstream part(partial, std::ios::binary | std::ios::app);
   if (!part) {
     *status_code = 500;
     return json{{"status", "internal_error"},
@@ -1283,12 +1311,14 @@ std::string HostdPeerService::HandlePeerUploadStartRequest(
   }
   return json{
       {"status", "ready"},
+      {"next_offset", retained},
       {"target_path", target.string()},
       {"target_relative_path", relative_path},
       {"sha256", sha256},
       {"size_bytes", size_bytes},
       {"max_chunk_bytes", max_chunk_bytes},
-  }.dump();
+  }
+      .dump();
 }
 
 std::string HostdPeerService::HandlePeerUploadChunkRequest(
@@ -1334,24 +1364,35 @@ std::string HostdPeerService::HandlePeerUploadChunkRequest(
     return json{{"status", "bad_request"}, {"message", "chunk exceeds ticket size"}}.dump();
   }
   const std::filesystem::path target = ResolveUploadTargetPath(relative_path);
+  std::lock_guard upload_lock(UploadLock(target));
   if (if_missing && std::filesystem::exists(target)) {
     return json{{"status", "already_exists"}, {"next_offset", offset}}.dump();
   }
-  const std::filesystem::path part = UploadPartPath(target, ticket_it->second);
-  std::fstream output(
-      part,
-      std::ios::binary | std::ios::in | std::ios::out |
-          (offset == 0 ? std::ios::trunc : std::ios::openmode{}));
-  if (!output.is_open()) {
-    output.open(part, std::ios::binary | std::ios::out);
+  const std::filesystem::path part = UploadPartPath(target, sha256);
+  if (std::filesystem::is_symlink(part))
+    throw std::runtime_error("The partial upload is a symbolic link.");
+  const auto retained =
+      std::filesystem::exists(part) ? std::filesystem::file_size(part) : 0;
+  if (offset < retained && request.body.size() <= retained - offset) {
+    std::ifstream previous(part, std::ios::binary);
+    previous.seekg(offset);
+    std::string bytes(request.body.size(), '\0');
+    previous.read(bytes.data(), bytes.size());
+    if (bytes == request.body)
+      return json{{"status", "chunk_written"}, {"next_offset", retained}}
+          .dump();
   }
-  if (!output.is_open()) {
-    *status_code = 500;
-    return json{{"status", "internal_error"}, {"message", "failed to open upload part"}}.dump();
+  if (offset != retained) {
+    *status_code = 409;
+    return json{{"status", "offset_mismatch"}, {"next_offset", retained}}
+        .dump();
   }
-  output.seekp(static_cast<std::streamoff>(offset), std::ios::beg);
-  output.write(request.body.data(), static_cast<std::streamsize>(request.body.size()));
+  std::ofstream output(part, std::ios::binary | std::ios::app);
+  output.write(request.body.data(),
+               static_cast<std::streamsize>(request.body.size()));
   output.close();
+  if (!output)
+    throw std::runtime_error("The upload chunk could not be saved.");
   return json{
       {"status", "chunk_written"},
       {"next_offset", offset + request.body.size()},
@@ -1385,15 +1426,16 @@ std::string HostdPeerService::HandlePeerUploadCompleteRequest(
     return json{{"status", "forbidden"}}.dump();
   }
   const std::filesystem::path target = ResolveUploadTargetPath(relative_path);
+  std::lock_guard upload_lock(UploadLock(target));
   if (const auto existing =
           ExistingUpload(target, if_missing, size_bytes, sha256, status_code)) {
     if (existing->at("status") == "already_exists") {
       std::error_code ignored;
-      std::filesystem::remove(UploadPartPath(target, ticket_id), ignored);
+      std::filesystem::remove(UploadPartPath(target, sha256), ignored);
     }
     return existing->dump();
   }
-  const std::filesystem::path part = UploadPartPath(target, ticket_id);
+  const std::filesystem::path part = UploadPartPath(target, sha256);
   std::error_code error;
   const auto actual_size = std::filesystem::file_size(part, error);
   if (error || actual_size != size_bytes) {
@@ -1419,6 +1461,137 @@ std::string HostdPeerService::HandlePeerUploadCompleteRequest(
     return json{{"status", "internal_error"}, {"message", error.message()}}.dump();
   }
   return json{{"status", "completed"}, {"target_path", target.string()}}.dump();
+}
+
+std::string
+HostdPeerService::HandlePeerBatchRequest(const HttpPeerRequest &request,
+                                         int *status_code,
+                                         std::string *content_type) const {
+  *content_type = "application/json";
+  const bool chunk = request.path == "/peer/v1/files/batch-chunk";
+  const auto body = chunk ? json::object() : json::parse(request.body);
+  const auto header = request.headers.find("x-naim-ticket-id");
+  const auto ticket =
+      chunk ? (header == request.headers.end() ? "" : header->second)
+            : body.value("ticket_id", std::string{});
+  std::string prefix, digest, purpose, sources;
+  std::uintmax_t size = 0, max_chunk = 0;
+  bool if_missing = true;
+  if (!ValidateUploadTicket(ticket, &prefix, &digest, &size, &if_missing,
+                            &max_chunk, &purpose, &sources) ||
+      purpose != "batch-v1") {
+    *status_code = 403;
+    return json{{"status", "forbidden"}}.dump();
+  }
+  try {
+    naim::storage::FileBatchStore store(options_.storage_root);
+    if (request.path == "/peer/v1/files/batch-start") {
+      const auto &manifest = body.at("manifest");
+      const auto bytes = manifest.dump();
+      if (bytes.size() != size || naim::ComputeSha256Hex(bytes) != digest ||
+          prefix != "training/artifacts") {
+        *status_code = 403;
+        return json{{"status", "manifest_not_authorized"}}.dump();
+      }
+      naim::storage::ValidateBatchManifest(manifest);
+      for (const auto &file : manifest.at("files"))
+        if (!file.at("relative_path")
+                 .get<std::string>()
+                 .starts_with(prefix + "/")) {
+          *status_code = 403;
+          return json{{"status", "path_not_authorized"}}.dump();
+        }
+      auto hints = json::array();
+      const auto root = std::filesystem::canonical(options_.storage_root);
+      for (auto source : json::parse(sources)) {
+        const auto path =
+            std::filesystem::path(source.at("source_path").get<std::string>());
+        const auto relative = path.lexically_relative(root);
+        if (relative.empty() || relative == "." || relative.is_absolute() ||
+            std::any_of(relative.begin(), relative.end(),
+                        [](const auto &part) { return part == ".."; }))
+          continue;
+        source["relative_root"] = relative.generic_string();
+        hints.push_back(std::move(source));
+      }
+      return store.Prepare(manifest, hints).dump();
+    }
+    if (chunk) {
+      const auto offset_header = request.headers.find("x-naim-offset");
+      if (offset_header == request.headers.end())
+        throw std::runtime_error("The batch chunk has no offset.");
+      std::size_t end = 0;
+      const auto offset = std::stoull(offset_header->second, &end);
+      if (end != offset_header->second.size())
+        throw std::runtime_error("The batch offset is invalid.");
+      return store.Write(digest, offset, request.body).dump();
+    }
+    if (request.path == "/peer/v1/files/batch-complete")
+      return store.Complete(digest).dump();
+    if (request.path == "/peer/v1/files/batch-cancel") {
+      store.Cancel(digest);
+      return json{{"status", "cancelled"}}.dump();
+    }
+    *status_code = 404;
+    return json{{"status", "not_found"}}.dump();
+  } catch (const std::exception &error) {
+    *status_code = 409;
+    return json{{"status", "batch_not_committed"}, {"message", error.what()}}
+        .dump();
+  }
+}
+
+std::string
+HostdPeerService::HandlePeerBatchDownload(const std::string &body,
+                                          int *status_code,
+                                          std::string *content_type) const {
+  *content_type = "application/json";
+  const auto request = json::parse(body);
+  const auto &files = request.at("files");
+  if (!files.is_array() || files.empty() || files.size() > 256) {
+    *status_code = 400;
+    return json{{"status", "invalid_batch"}}.dump();
+  }
+  std::vector<naim::storage::BatchFile> selected;
+  std::uintmax_t bytes = 0;
+  for (const auto &file : files) {
+    const auto path = file.at("source_path").get<std::string>();
+    std::vector<std::string> allowed;
+    std::uintmax_t max_chunk = 0;
+    if (!ValidateTicketForPath(request.at("ticket_id"), path, &allowed,
+                               &max_chunk) ||
+        !IsPathAllowed(path, allowed)) {
+      *status_code = 403;
+      return json{{"status", "forbidden"}}.dump();
+    }
+    const auto size = file.at("size_bytes").get<std::uintmax_t>();
+    if (size > 32ULL * 1024 * 1024 - bytes) {
+      *status_code = 400;
+      return json{{"status", "batch_too_large"}}.dump();
+    }
+    bytes += size;
+    selected.push_back(
+        {path, std::to_string(selected.size()), file.at("sha256"), size});
+  }
+  // A unique request file is removed before returning the response. This
+  // bounded operation does not build a second copy of a dataset.
+  const auto directory = std::filesystem::path(options_.storage_root) /
+                         ".naim-transfers/downloads";
+  std::filesystem::create_directories(directory);
+  const auto archive =
+      directory /
+      (naim::ComputeSha256Hex(naim::RandomTokenBase64(24)) + ".tar");
+  struct Remove {
+    std::filesystem::path path;
+    ~Remove() {
+      std::error_code ignored;
+      std::filesystem::remove(path, ignored);
+    }
+  } cleanup{archive};
+  naim::storage::WriteBatchArchive(selected, archive);
+  std::ifstream input(archive, std::ios::binary);
+  *content_type = "application/x-tar";
+  return std::string((std::istreambuf_iterator<char>(input)), {});
 }
 
 std::string HostdPeerService::ReadPrivateKey() const {
@@ -1533,6 +1706,9 @@ bool HostdPeerService::ValidateTicketForPath(
 }
 
 void HostdPeerService::PruneTransferTicketsLocked(const std::time_t now) const {
+  if (now < next_ticket_prune_)
+    return;
+  next_ticket_prune_ = now + 1;
   for (auto ticket = upload_ticket_cache_.begin(); ticket != upload_ticket_cache_.end();) {
     if (ticket->second.expires_at_epoch <= now) ticket = upload_ticket_cache_.erase(ticket);
     else ++ticket;
@@ -1592,22 +1768,31 @@ bool HostdPeerService::IsPathUnderStorageRoot(const std::string& source_path) co
 }
 
 bool HostdPeerService::ValidateUploadTicket(
-    const std::string& ticket_id,
-    std::string* target_relative_path,
-    std::string* sha256,
-    std::uintmax_t* size_bytes,
-    bool* if_missing,
-    std::uintmax_t* max_chunk_bytes) const {
+    const std::string &ticket_id, std::string *target_relative_path,
+    std::string *sha256, std::uintmax_t *size_bytes, bool *if_missing,
+    std::uintmax_t *max_chunk_bytes, std::string *purpose,
+    std::string *reuse_manifests) const {
   if (ticket_id.empty() || options_.storage_root.empty()) return false;
   std::lock_guard<std::mutex> lock(backend_mutex_);
   const auto now = std::time(nullptr);
   PruneTransferTicketsLocked(now);
-  const auto assign = [&](const CachedUploadTicket& ticket) {
-    if (target_relative_path) *target_relative_path = ticket.relative_path;
-    if (sha256) *sha256 = ticket.sha256;
-    if (size_bytes) *size_bytes = ticket.size_bytes;
-    if (if_missing) *if_missing = ticket.if_missing;
-    if (max_chunk_bytes) *max_chunk_bytes = ticket.max_chunk_bytes;
+  const auto assign = [&](const CachedUploadTicket &ticket) {
+    if (!purpose && ticket.purpose != "file")
+      return false;
+    if (purpose)
+      *purpose = ticket.purpose;
+    if (reuse_manifests)
+      *reuse_manifests = ticket.reuse_manifests;
+    if (target_relative_path)
+      *target_relative_path = ticket.relative_path;
+    if (sha256)
+      *sha256 = ticket.sha256;
+    if (size_bytes)
+      *size_bytes = ticket.size_bytes;
+    if (if_missing)
+      *if_missing = ticket.if_missing;
+    if (max_chunk_bytes)
+      *max_chunk_bytes = ticket.max_chunk_bytes;
     return true;
   };
   if (const auto found = upload_ticket_cache_.find(ticket_id); found != upload_ticket_cache_.end())
@@ -1626,6 +1811,9 @@ bool HostdPeerService::ValidateUploadTicket(
   }
   if (response.value("status", std::string{}) != "valid") return false;
   CachedUploadTicket ticket;
+  ticket.purpose = response.value("purpose", std::string("file"));
+  ticket.reuse_manifests =
+      response.value("reuse_manifests", json::array()).dump();
   ticket.relative_path = std::filesystem::path(response.value("target_relative_path", std::string{}))
       .lexically_normal().generic_string();
   if (ticket.relative_path.empty() || ticket.relative_path == "." || ticket.relative_path.front() == '/' ||

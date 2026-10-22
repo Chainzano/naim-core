@@ -133,6 +133,7 @@ CREATE TABLE IF NOT EXISTS file_transfer_tickets (
 );
 
 CREATE TABLE IF NOT EXISTS file_upload_tickets (
+    purpose TEXT NOT NULL DEFAULT 'file',
     ticket_id TEXT PRIMARY KEY,
     target_node_name TEXT NOT NULL,
     uploader_node_name TEXT NOT NULL,
@@ -1159,11 +1160,12 @@ bool ControllerStore::MarkFileTransferTicketValidated(
 void ControllerStore::InsertFileUploadTicket(
     const FileUploadTicketRecord &ticket) {
   SqliteStatement statement(
-      AsSqlite(db_), "INSERT INTO file_upload_tickets("
-                     "ticket_id, target_node_name, uploader_node_name, "
-                     "target_relative_path, sha256,"
-                     "size_bytes, if_missing, expires_at, max_chunk_bytes"
-                     ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);");
+      AsSqlite(db_),
+      "INSERT INTO file_upload_tickets("
+      "ticket_id, target_node_name, uploader_node_name, "
+      "target_relative_path, sha256,"
+      "size_bytes, if_missing, expires_at, max_chunk_bytes, purpose"
+      ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10);");
   statement.BindText(1, ticket.ticket_id);
   statement.BindText(2, ticket.target_node_name);
   statement.BindText(3, ticket.uploader_node_name);
@@ -1173,6 +1175,7 @@ void ControllerStore::InsertFileUploadTicket(
   statement.BindInt(7, ticket.if_missing ? 1 : 0);
   statement.BindText(8, ticket.expires_at);
   statement.BindInt64(9, static_cast<sqlite3_int64>(ticket.max_chunk_bytes));
+  statement.BindText(10, ticket.purpose);
   statement.StepDone();
 }
 
@@ -1183,7 +1186,7 @@ ControllerStore::LoadFileUploadTicket(const std::string &ticket_id) const {
                             "uploader_node_name, target_relative_path,"
                             " sha256, size_bytes, if_missing, expires_at, "
                             "max_chunk_bytes, created_at,"
-                            " last_validated_at"
+                            " last_validated_at, purpose"
                             " FROM file_upload_tickets WHERE ticket_id = ?1;");
   statement.BindText(1, ticket_id);
   if (!statement.StepRow()) {
@@ -1203,6 +1206,7 @@ ControllerStore::LoadFileUploadTicket(const std::string &ticket_id) const {
       static_cast<std::uintmax_t>(sqlite3_column_int64(statement.raw(), 8));
   ticket.created_at = ToColumnText(statement.raw(), 9);
   ticket.last_validated_at = ToColumnText(statement.raw(), 10);
+  ticket.purpose = ToColumnText(statement.raw(), 11);
   return ticket;
 }
 

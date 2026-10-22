@@ -6,6 +6,16 @@ else()
 endif()
 
 if (NAIM_ENABLE_TESTS)
+  if(UNIX)
+    add_executable(naim-transfer-benchmark EXCLUDE_FROM_ALL
+      tests/file_transfer_benchmark.cpp
+      launcher/src/run/hostd_peer_service.cpp
+      hostd/src/backend/http_hostd_backend.cpp
+      hostd/src/app/hostd_controller_transport_support.cpp)
+    target_compile_definitions(naim-transfer-benchmark PRIVATE NAIM_HOSTD_PEER_SERVICE_TESTING)
+    target_include_directories(naim-transfer-benchmark PRIVATE launcher/include hostd/include)
+    target_link_libraries(naim-transfer-benchmark PRIVATE naim-common CURL::libcurl Threads::Threads)
+  endif()
   enable_testing()
   add_executable(naim-mcp-keys-tests
     tests/mcp_keys_tests.cpp
@@ -294,6 +304,7 @@ if (NAIM_ENABLE_TESTS)
     launcher/src/platform/process_runner_tests.cpp
     launcher/src/run/hostd_peer_service.cpp
     launcher/src/run/hostd_peer_service_tests.cpp
+    common/src/storage/file_batch_tests.cpp
     launcher/src/run/launcher_runtime_lock.cpp
     launcher/src/run/launcher_runtime_lock_tests.cpp
 

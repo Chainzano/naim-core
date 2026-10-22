@@ -41,8 +41,8 @@ class HostdPeerService final {
                                    const std::vector<std::string> &paths);
   void AuthorizeUploadForTesting(const std::string &ticket_id,
                                  const std::string &relative_path,
-                                 const std::string &sha256,
-                                 std::uintmax_t size);
+                                 const std::string &sha256, std::uintmax_t size,
+                                 const std::string &purpose = "file");
 #endif
 
  private:
@@ -73,6 +73,8 @@ class HostdPeerService final {
     std::time_t expires_at_epoch = 0;
   };
   struct CachedUploadTicket {
+    std::string purpose = "file";
+    std::string reuse_manifests = "[]";
     std::string relative_path;
     std::string sha256;
     std::uintmax_t size_bytes = 0;
@@ -121,6 +123,12 @@ class HostdPeerService final {
       int* status_code,
       std::string* content_type) const;
 
+  std::string HandlePeerBatchRequest(const HttpPeerRequest &request,
+                                     int *status_code,
+                                     std::string *content_type) const;
+  std::string HandlePeerBatchDownload(const std::string &body, int *status_code,
+                                      std::string *content_type) const;
+
   bool ValidateTicketForPath(
       const std::string& ticket_id,
       const std::string& source_path,
@@ -130,13 +138,12 @@ class HostdPeerService final {
       const std::string& source_path,
       const std::vector<std::string>& allowed_paths) const;
   bool IsPathUnderStorageRoot(const std::string& source_path) const;
-  bool ValidateUploadTicket(
-      const std::string& ticket_id,
-      std::string* target_relative_path,
-      std::string* sha256,
-      std::uintmax_t* size_bytes,
-      bool* if_missing,
-      std::uintmax_t* max_chunk_bytes) const;
+  bool ValidateUploadTicket(const std::string &ticket_id,
+                            std::string *target_relative_path,
+                            std::string *sha256, std::uintmax_t *size_bytes,
+                            bool *if_missing, std::uintmax_t *max_chunk_bytes,
+                            std::string *purpose = nullptr,
+                            std::string *reuse_manifests = nullptr) const;
   std::filesystem::path ResolveUploadTargetPath(const std::string& relative_path) const;
   std::string ReadPrivateKey() const;
 
@@ -165,6 +172,7 @@ class HostdPeerService final {
   bool peer_state_dirty_ = false;
   std::chrono::steady_clock::time_point last_peer_state_write_{};
   mutable std::mutex backend_mutex_;
+  mutable std::time_t next_ticket_prune_ = 0;
   mutable std::unique_ptr<naim::hostd::HttpHostdBackend> cached_backend_;
   mutable std::map<std::string, CachedTransferTicket> transfer_ticket_cache_;
   mutable std::map<std::string, CachedUploadTicket> upload_ticket_cache_;

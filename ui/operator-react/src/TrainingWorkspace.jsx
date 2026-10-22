@@ -36,9 +36,12 @@ export function RunProgress({ job, metrics, stage = false }) {
   const completed = job.status === "completed";
   const archive = activeStates.has(job.status) && job.assignment_progress?.phase === "verifying-input-archive" ? job.assignment_progress : null;
   const archivePercent = archive?.bytes_total > 0 ? 100 * archive.bytes_done / archive.bytes_total : null;
-  const hasProgress = completed || archivePercent !== null || recordingPercent !== null || Number.isFinite(latest?.progress_percent) || (Number.isFinite(elapsed) && limit > 0);
-  const percent = Math.min(100, Math.max(0, completed ? 100 : archivePercent ?? recordingPercent ?? Math.max(timePercent, stepPercent)));
-  const basis = completed ? (stage ? "Stage completed" : "Run completed") : archivePercent !== null ? "of input archive checked" : recordingPercent !== null ? "of reported recordings" : timePercent >= stepPercent && limit > 0 ? "of the time limit" : "of planned steps";
+  const publication = activeStates.has(job.status) && job.assignment_progress?.phase === "publishing" ? job.assignment_progress : null;
+  const publicationPercent = publication?.bytes_total > 0 ? 100 * publication.bytes_done / publication.bytes_total :
+    publication?.files_total > 0 ? 100 * publication.files_done / publication.files_total : null;
+  const hasProgress = completed || publicationPercent !== null || archivePercent !== null || recordingPercent !== null || Number.isFinite(latest?.progress_percent) || (Number.isFinite(elapsed) && limit > 0);
+  const percent = Math.min(100, Math.max(0, completed ? 100 : publicationPercent ?? archivePercent ?? recordingPercent ?? Math.max(timePercent, stepPercent)));
+  const basis = completed ? (stage ? "Stage completed" : "Run completed") : publicationPercent !== null ? "of output files saved and checked" : archivePercent !== null ? "of input archive checked" : recordingPercent !== null ? "of reported recordings" : timePercent >= stepPercent && limit > 0 ? "of the time limit" : "of planned steps";
   const duration = (seconds) => {
     if (!Number.isFinite(seconds)) return "—";
     const value = Math.max(0, Math.floor(seconds));
@@ -51,9 +54,14 @@ export function RunProgress({ job, metrics, stage = false }) {
       aria-label={stage ? "Training stage progress" : "Training run progress"} aria-valuetext={completed ? basis : `${percent.toFixed(1)}% ${basis}`} />
       : <progress className="model-job-progress-bar" aria-label={stage ? "Training stage activity" : "Training run activity"} />}
     <dl className="training-run-stats">
-      <div><dt>Elapsed</dt><dd>{duration(elapsed)}</dd></div>
-      <div><dt>Time limit</dt><dd>{limit > 0 ? duration(limit) : "None"}</dd></div>
-      <div><dt>Step</dt><dd>{Number.isFinite(step) ? step.toLocaleString() : "—"}</dd></div>
+      {publication ? <>
+        <div><dt>Publication time</dt><dd>{duration(publication.publication_elapsed_seconds)}</dd></div>
+        <div><dt>Compute time</dt><dd>{duration(job.result?.elapsed_seconds ?? elapsed)}</dd></div>
+      </> : <>
+        <div><dt>Elapsed</dt><dd>{duration(elapsed)}</dd></div>
+        <div><dt>Time limit</dt><dd>{limit > 0 ? duration(limit) : "None"}</dd></div>
+        <div><dt>Step</dt><dd>{Number.isFinite(step) ? step.toLocaleString() : "—"}</dd></div>
+      </>}
     </dl>
   </section>;
 }
@@ -61,6 +69,7 @@ export function RunProgress({ job, metrics, stage = false }) {
 export function RunActivity({ job, metrics, events, logs }) {
   const latest = activeStates.has(job.status) ? events.at(-1) : null;
   const preparation = activeStates.has(job.status) && job.assignment_progress?.phase === "verifying-input-archive" ? job.assignment_progress : null;
+  const publication = activeStates.has(job.status) && job.assignment_progress?.phase === "publishing" ? job.assignment_progress : null;
   const measured = Object.assign({}, ...metrics);
   const timeline = [...logs.map((item) => ({ ...item, stream: "log" })),
     ...events.map((item) => ({ ...item, stream: "event" })),
@@ -68,8 +77,15 @@ export function RunActivity({ job, metrics, events, logs }) {
     .sort((a, b) => (a.sequence || 0) - (b.sequence || 0)).slice(-2000);
   return <section className="training-live-activity" aria-label="Run activity">
     <h4>Current activity</h4>
-    <p className="list-detail">{preparation ? `${preparation.title} · ${preparation.detail}` : <>{latest?.phase || job.phase}{latest?.file ? ` · ${latest.file}` : ""}</>}</p>
+    <p className="list-detail">{preparation ? `${preparation.title} · ${preparation.detail}` : publication ? "Saving checked results to storage" : <>{latest?.phase || job.phase}{latest?.file ? ` · ${latest.file}` : ""}</>}</p>
     <dl className="training-run-stats">
+      {publication && <>
+        <div><dt>Files saved and checked</dt><dd>{Number(publication.files_done || 0).toLocaleString()} / {Number.isFinite(publication.files_total) ? publication.files_total.toLocaleString() : "—"}</dd></div>
+        <div><dt>Data saved and checked</dt><dd>{(Number(publication.bytes_done || 0) / 1024 ** 3).toFixed(2)} / {Number.isFinite(publication.bytes_total) ? (publication.bytes_total / 1024 ** 3).toFixed(2) : "—"} GiB</dd></div>
+        <div><dt>Reused files</dt><dd>{Number(publication.reused_payload_files || 0).toLocaleString()}</dd></div>
+        <div><dt>Transfer speed</dt><dd>{Number.isFinite(publication.transfer_bytes_per_second) ? `${(publication.transfer_bytes_per_second / 1024 ** 2).toFixed(1)} MiB/s` : "Measuring"}</dd></div>
+        <div><dt>Active batches</dt><dd>{Number(publication.active_batches || 0)}</dd></div>
+      </>}
       {preparation && Number.isFinite(preparation.bytes_done) && <div><dt>Archive verification</dt><dd>{(preparation.bytes_done / 1024 ** 3).toFixed(2)} / {(preparation.bytes_total / 1024 ** 3).toFixed(2)} GiB</dd></div>}
       {[["Prepared recordings", "prepared_recordings"], ["Cached recordings", "cached_recordings"],
         ["Cached audio hours", "cached_audio_hours"], ["Processed rows", "processed_rows"]]
@@ -79,7 +95,7 @@ export function RunActivity({ job, metrics, events, logs }) {
       {latest?.phase === "downloading" && Number.isFinite(measured.download_bytes) && <div><dt>File download</dt><dd>{(measured.download_bytes / 1024 ** 2).toFixed(1)}
         {measured.download_total_bytes > 0 ? ` / ${(measured.download_total_bytes / 1024 ** 2).toFixed(1)}` : ""} MiB</dd></div>}
       {Number.isFinite(measured.source_file_index) && <div><dt>Source file</dt><dd>{measured.source_file_index} / {measured.source_file_count}</dd></div>}
-      <div><dt>Last progress update</dt><dd>{timeline.at(-1)?.ts ? runTimeFormat.format(new Date(timeline.at(-1).ts * 1000)) : "Waiting"}</dd></div>
+      <div><dt>Last progress update</dt><dd>{(publication?.ts ?? timeline.at(-1)?.ts) ? runTimeFormat.format(new Date((publication?.ts ?? timeline.at(-1).ts) * 1000)) : "Waiting"}</dd></div>
     </dl>
     <details open><summary>Logs ({timeline.length})</summary><pre className="training-live-log" tabIndex={0} aria-label="Run log">{timeline.map((item) => {
       const { job_id, attempt, ts, sequence, source_offset, event_kind, kind, stream, ...values } = item;

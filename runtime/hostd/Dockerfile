@@ -13,6 +13,7 @@ RUN apt-get update \
       docker.io \
       e2fsprogs \
       iproute2 \
+      libarchive13t64 \
       python3-venv \
       tini \
       util-linux \

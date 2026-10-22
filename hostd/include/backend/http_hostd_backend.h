@@ -18,6 +18,7 @@ public:
                    std::string storage_root,
                    const IHttpHostdBackendSupport &support);
 
+  std::unique_ptr<HostdBackend> NewPublicationSession() const override;
   std::optional<naim::HostAssignment>
   ClaimNextHostAssignment(const std::string &node_name,
                           bool control_only = false,
@@ -60,6 +61,13 @@ public:
   nlohmann::json
   ValidateFileUploadTicket(const std::string &target_node_name,
                            const std::string &ticket_id) override;
+  std::string RegisteredStorageRoot() const override { return storage_root_; }
+  nlohmann::json RequestFileBatchDownloadTicket(
+      const std::string &node, const std::string &source,
+      const std::vector<std::string> &paths) override;
+  nlohmann::json
+  RequestFileBatchTicket(const std::string &uploader, const std::string &target,
+                         const nlohmann::json &manifest) override;
   nlohmann::json ExchangeTrainingUpload(
       const std::string& node, const nlohmann::json& input) override;
   nlohmann::json ExchangeControllerCheck(const std::string &node,

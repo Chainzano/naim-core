@@ -2,15 +2,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <optional>
+#include <semaphore>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -449,6 +453,12 @@ PeerHttpResponse SendPeerHttpRawRequest(
     if (read_count == 0) {
       break;
     }
+    constexpr std::size_t response_limit = 64U * 1024U * 1024U + 64U * 1024U;
+    if (static_cast<std::size_t>(read_count) >
+        response_limit - response_text.size()) {
+      naim::platform::CloseSocket(fd);
+      throw std::runtime_error("The peer response exceeded its size limit.");
+    }
     response_text.append(buffer.data(), static_cast<std::size_t>(read_count));
     if (!reserved_body) {
       const std::size_t headers_end = response_text.find("\r\n\r\n");
@@ -478,7 +488,8 @@ PeerHttpResponse SendPeerHttpRawRequest(
           try {
             const std::size_t content_length =
                 static_cast<std::size_t>(std::stoull(value));
-            response_text.reserve(headers_end + 4 + content_length);
+            if (content_length <= 64U * 1024U * 1024U)
+              response_text.reserve(headers_end + 4 + content_length);
           } catch (const std::exception&) {
           }
           break;
@@ -1752,6 +1763,416 @@ bool HostdBootstrapModelSupport::TryPrepareWorkerBootstrapModel(
   return true;
 }
 
+void HostdBootstrapModelSupport::UploadStorageArtifactFiles(
+    const std::vector<naim::storage::BatchFile> &files,
+    const std::string &target, const std::string &node, HostdBackend *backend,
+    const std::optional<int> &assignment, const fs::path &temporary,
+    const std::function<bool()> &may_continue,
+    const std::function<void(const nlohmann::json &)> &progress) const {
+  if (!backend || !may_continue)
+    throw std::runtime_error("Publication needs an authorized worker task.");
+  const auto limits = naim::storage::BatchLimits::FromEnvironment();
+  if (const auto root = backend->RegisteredStorageRoot(); !root.empty()) {
+    naim::storage::FileBatchStore local(root);
+    local.RememberSources(files);
+  }
+  static std::counting_semaphore<4> channels(
+      naim::storage::BatchLimits::FromEnvironment().channels);
+  std::mutex queue_mutex, control_mutex, progress_mutex;
+  std::atomic<bool> failed{false}, cancelled{false};
+  std::size_t cursor = 0, active = 0, completed_batches = 0;
+  std::uintmax_t total = 0, done = 0, transferred = 0, reused_bytes = 0;
+  std::size_t done_files = 0, reused_files = 0;
+  for (const auto &file : files)
+    total += file.size_bytes;
+  const auto started = std::chrono::steady_clock::now();
+  auto next_progress = started;
+  const auto check = [&] {
+    std::lock_guard lock(control_mutex);
+    if (!failed && !may_continue())
+      cancelled = true;
+    if (failed || cancelled)
+      throw std::runtime_error(
+          "Publication was stopped. Checked local results are retained.");
+  };
+  const auto report = [&](bool force = false) {
+    const auto now = std::chrono::steady_clock::now();
+    if (!progress || (!force && now < next_progress))
+      return;
+    next_progress = now + std::chrono::seconds(1);
+    const auto seconds =
+        std::max(0.001, std::chrono::duration<double>(now - started).count());
+    progress({{"phase", "publishing"},
+              {"title", "Saving checked results"},
+              {"files_done", done_files},
+              {"files_total", files.size()},
+              {"bytes_done", done},
+              {"bytes_total", total},
+              {"reused_payload_files", reused_files},
+              {"reused_bytes", reused_bytes},
+              {"transferred_bytes", transferred},
+              {"transfer_bytes_per_second", transferred / seconds},
+              {"publication_elapsed_seconds", seconds},
+              {"active_batches", active},
+              {"completed_batches", completed_batches}});
+  };
+  fs::create_directories(temporary);
+  const auto worker = [&] {
+    try {
+      for (;;) {
+        check();
+        std::vector<naim::storage::BatchFile> selected;
+        std::uintmax_t bytes = 0;
+        std::size_t manifest_bytes = 32;
+        {
+          std::lock_guard lock(queue_mutex);
+          if (cursor == files.size())
+            return;
+          do {
+            const auto &file = files[cursor];
+            const auto metadata_bytes = 160 + file.relative_path.size() * 6;
+            if (!selected.empty() &&
+                metadata_bytes > 8 * 1024 * 1024 - manifest_bytes)
+              break;
+            if (metadata_bytes > 8 * 1024 * 1024 - manifest_bytes)
+              throw std::runtime_error(
+                  "A single file exceeds the batch metadata limit.");
+            manifest_bytes += metadata_bytes;
+            if (!selected.empty() && (file.size_bytes > limits.bytes ||
+                                      bytes > limits.bytes - file.size_bytes))
+              break;
+            selected.push_back(file);
+            bytes += file.size_bytes;
+            ++cursor;
+          } while (cursor != files.size() && selected.size() < limits.files &&
+                   bytes < limits.bytes);
+        }
+        channels.acquire();
+        struct Release {
+          std::counting_semaphore<4> &slots;
+          ~Release() { slots.release(); }
+        } release{channels};
+        check();
+        {
+          std::lock_guard lock(progress_mutex);
+          ++active;
+          report();
+        }
+        const auto manifest = naim::storage::BatchManifest(selected);
+        const auto id = naim::ComputeSha256Hex(manifest.dump());
+        const auto ticket =
+            backend->RequestFileBatchTicket(node, target, manifest);
+        if (ticket.value("status", std::string{}) != "issued" ||
+            ticket.value("purpose", std::string{}) != "batch-v1" ||
+            ticket.at("sha256") != id)
+          throw std::runtime_error(
+              "The controller did not authorize this exact batch.");
+        const auto endpoint = ticket.at("target_endpoint").get<std::string>();
+        const auto ticket_id = ticket.at("ticket_id").get<std::string>();
+        struct CancelOnStop {
+          std::function<void()> cancel;
+          ~CancelOnStop() {
+            try {
+              cancel();
+            } catch (...) {
+            }
+          }
+        } cancellation{[&] {
+          if (cancelled)
+            SendPeerHttpRequest(endpoint, "/peer/v1/files/batch-cancel",
+                                {{"ticket_id", ticket_id}}, 5);
+        }};
+        const auto start = nlohmann::json::parse(
+            SendPeerHttpRequestWithRetries(
+                endpoint, "/peer/v1/files/batch-start",
+                {{"ticket_id", ticket_id}, {"manifest", manifest}},
+                "batch preparation", PeerFinalizeTimeoutSeconds())
+                .body);
+        if (start.at("batch_id") != id ||
+            (start.at("status") != "ready" &&
+             start.at("status") != "already_exists"))
+          throw std::runtime_error(
+              "The storage receiver changed the batch identity.");
+        const auto &missing = start.at("missing");
+        std::set<std::size_t> seen;
+        std::vector<naim::storage::BatchFile> payload;
+        std::uintmax_t missing_bytes = 0;
+        for (const auto &value : missing) {
+          if (!value.is_number_integer() || value < 0)
+            throw std::runtime_error(
+                "The storage receiver returned an invalid file index.");
+          const auto index = value.get<std::size_t>();
+          if (index >= selected.size() || !seen.insert(index).second)
+            throw std::runtime_error(
+                "The storage receiver changed its missing files.");
+          auto file = selected[index];
+          missing_bytes += file.size_bytes;
+          file.relative_path = std::to_string(payload.size());
+          payload.push_back(std::move(file));
+        }
+        if ((start.at("status") == "already_exists") != payload.empty())
+          throw std::runtime_error(
+              "The storage receiver returned an inconsistent batch state.");
+        const auto archive = temporary / (id + ".tar");
+        struct Remove {
+          fs::path path;
+          ~Remove() {
+            std::error_code ignored;
+            fs::remove(path, ignored);
+          }
+        } cleanup{archive};
+        if (payload.size() == 1 && payload.front().size_bytes > limits.bytes) {
+          StorageUploadOptions options;
+          options.expected_sha256 = payload.front().sha256;
+          options.may_continue = [&] {
+            check();
+            return true;
+          };
+          std::string error;
+          if (!UploadStorageArtifact(payload.front().source.string(), target,
+                                     selected.front().relative_path, node,
+                                     backend, assignment, options, &error))
+            throw std::runtime_error(error);
+          const auto checked = nlohmann::json::parse(
+              SendPeerHttpRequestWithRetries(
+                  endpoint, "/peer/v1/files/batch-start",
+                  {{"ticket_id", ticket_id}, {"manifest", manifest}},
+                  "large file checksum confirmation",
+                  PeerFinalizeTimeoutSeconds())
+                  .body);
+          if (checked.at("status") != "already_exists" ||
+              checked.at("batch_id") != id || !checked.at("missing").empty())
+            throw std::runtime_error(
+                "The large canonical file did not pass its pinned checksum.");
+          {
+            std::lock_guard lock(progress_mutex);
+            transferred += missing_bytes;
+            report();
+          }
+        } else if (!payload.empty()) {
+          naim::storage::WriteBatchArchive(payload, archive, check);
+          auto offset = start.at("next_offset").get<std::uintmax_t>();
+          const auto length = fs::file_size(archive);
+          if (offset > length)
+            throw std::runtime_error(
+                "The partial batch exceeds the checked source archive.");
+          std::ifstream input(archive, std::ios::binary);
+          input.seekg(offset);
+          std::vector<char> buffer(4 * 1024 * 1024);
+          while (offset < length) {
+            check();
+            input.read(buffer.data(), std::min<std::uintmax_t>(
+                                          buffer.size(), length - offset));
+            const auto count = input.gcount();
+            if (count <= 0)
+              throw std::runtime_error("The batch archive could not be read.");
+            const std::string body(buffer.data(), count);
+            const auto response = nlohmann::json::parse(
+                RetryPeerRequest("batch chunk", [&] {
+                  return SendPeerHttpRawRequest(
+                      endpoint, "/peer/v1/files/batch-chunk", body,
+                      "application/octet-stream",
+                      {{"X-Naim-Ticket-Id", ticket_id},
+                       {"X-Naim-Offset", std::to_string(offset)}});
+                }).body);
+            const auto next = response.at("next_offset").get<std::uintmax_t>();
+            if (response.at("status") != "chunk_written" ||
+                next != offset + static_cast<std::uintmax_t>(count))
+              throw std::runtime_error(
+                  "The batch acknowledgement changed its byte offset.");
+            offset = next;
+            {
+              std::lock_guard lock(progress_mutex);
+              transferred += count;
+              report();
+            }
+          }
+        }
+        check();
+        const auto complete = nlohmann::json::parse(
+            SendPeerHttpRequestWithRetries(
+                endpoint, "/peer/v1/files/batch-complete",
+                {{"ticket_id", ticket_id}}, "batch checksum verification",
+                PeerFinalizeTimeoutSeconds())
+                .body);
+        if (complete.at("status") != "completed" ||
+            complete.at("batch_id") != id ||
+            complete.at("files_done") != selected.size())
+          throw std::runtime_error(
+              "The storage receiver did not confirm the complete batch.");
+        {
+          std::lock_guard lock(progress_mutex);
+          --active;
+          ++completed_batches;
+          done_files += selected.size();
+          done += bytes;
+          reused_files += selected.size() - payload.size();
+          reused_bytes += bytes - missing_bytes;
+          report(true);
+        }
+      }
+    } catch (...) {
+      failed = true;
+      throw;
+    }
+  };
+  std::vector<std::future<void>> workers;
+  const auto per_job =
+      std::max<std::size_t>(1, limits.channels / limits.publications);
+  for (std::size_t i = 0; i < per_job; ++i)
+    workers.push_back(std::async(std::launch::async, worker));
+  std::exception_ptr failure;
+  for (auto &task : workers) {
+    try {
+      task.get();
+    } catch (...) {
+      if (!failure)
+        failure = std::current_exception();
+    }
+  }
+  if (failure)
+    std::rethrow_exception(failure);
+}
+
+void HostdBootstrapModelSupport::AcquireStorageArtifactFiles(
+    const std::vector<naim::storage::BatchFile> &files,
+    const std::string &source, const std::string &node, HostdBackend *backend,
+    const std::optional<int> &assignment,
+    const std::function<bool()> &may_continue,
+    const StorageDownloadGrant *grant) const {
+  std::vector<naim::storage::BatchFile> selected;
+  std::uintmax_t bytes = 0;
+  std::size_t path_bytes = 0;
+  const auto check = [&] {
+    if (!may_continue())
+      throw std::runtime_error("Input preparation was stopped.");
+  };
+  const auto flush = [&] {
+    if (selected.empty())
+      return;
+    check();
+    std::vector<std::string> paths;
+    nlohmann::json list = nlohmann::json::array();
+    for (const auto &file : selected) {
+      paths.push_back(file.relative_path);
+      list.push_back({{"source_path", file.relative_path},
+                      {"sha256", file.sha256},
+                      {"size_bytes", file.size_bytes}});
+    }
+    const auto ticket =
+        grant ? grant->ticket()
+              : backend->RequestFileBatchDownloadTicket(node, source, paths);
+    if (ticket.value("status", std::string{}) != "issued")
+      throw std::runtime_error("The input batch ticket is unavailable.");
+    std::unique_ptr<naim::storage::FileBatchStore> local_cache;
+    nlohmann::json local_manifest;
+    const auto storage = fs::path(backend->RegisteredStorageRoot());
+    if (!grant && !storage.empty() && storage.is_absolute()) {
+      std::vector<naim::storage::BatchFile> local_files = selected;
+      bool contained = true;
+      for (auto &file : local_files) {
+        const auto relative = file.source.lexically_relative(storage);
+        if (relative.empty() || relative == "." || relative.is_absolute() ||
+            std::any_of(relative.begin(), relative.end(),
+                        [](const auto &p) { return p == ".."; })) {
+          contained = false;
+          break;
+        }
+        file.relative_path = relative.generic_string();
+      }
+      if (contained) {
+        local_cache = std::make_unique<naim::storage::FileBatchStore>(storage);
+        local_manifest = naim::storage::BatchManifest(local_files);
+        const auto reuse = local_cache->Prepare(
+            local_manifest,
+            ticket.value("reuse_manifests", nlohmann::json::array()));
+        std::vector<naim::storage::BatchFile> missing;
+        list = nlohmann::json::array();
+        for (const auto &index : reuse.at("missing")) {
+          const auto &file = selected.at(index.get<std::size_t>());
+          missing.push_back(file);
+          list.push_back({{"source_path", file.relative_path},
+                          {"sha256", file.sha256},
+                          {"size_bytes", file.size_bytes}});
+        }
+        selected = std::move(missing);
+        if (selected.empty()) {
+          selected.clear();
+          bytes = 0;
+          path_bytes = 0;
+          return;
+        }
+      }
+    }
+    const auto response = SendPeerHttpRequestWithRetries(
+        ticket.at("source_endpoint"), "/peer/v1/files/batch-download",
+        {{"ticket_id", ticket.at("ticket_id")}, {"files", list}},
+        "input batch transfer", PeerFinalizeTimeoutSeconds());
+    if (response.body.size() > 34ULL * 1024 * 1024)
+      throw std::runtime_error("The received input batch is too large.");
+    const auto archive =
+        selected.front().source.parent_path() /
+        (".input-batch-" + naim::ComputeSha256Hex(list.dump()) + ".tar");
+    fs::create_directories(archive.parent_path());
+    struct Remove {
+      fs::path path;
+      ~Remove() {
+        std::error_code ignored;
+        fs::remove(path, ignored);
+      }
+    } cleanup{archive};
+    {
+      std::ofstream output(archive, std::ios::binary);
+      output.write(response.body.data(), response.body.size());
+      output.close();
+      if (!output)
+        throw std::runtime_error("The input batch could not be saved.");
+    }
+    auto unpack = selected;
+    for (std::size_t i = 0; i < unpack.size(); ++i)
+      unpack[i].relative_path = std::to_string(i);
+    naim::storage::ReadBatchArchive(archive, unpack, check);
+    if (local_cache) {
+      const auto indexed = local_cache->Prepare(local_manifest);
+      if (!indexed.at("missing").empty())
+        throw std::runtime_error("The local input cache is incomplete.");
+    }
+    PublishAssignmentProgress(backend, assignment, "preparing-inputs",
+                              "Preparing checked input files",
+                              "Received and checked " +
+                                  std::to_string(selected.size()) +
+                                  " files from " + source + ".",
+                              10, "training-artifact", node);
+    selected.clear();
+    bytes = 0;
+    path_bytes = 0;
+  };
+  for (const auto &file : files) {
+    check();
+    if (fs::is_regular_file(file.source) && !fs::is_symlink(file.source) &&
+        fs::file_size(file.source) == file.size_bytes &&
+        naim::ComputeFileSha256Hex(file.source.string()) == file.sha256)
+      continue;
+    if (file.size_bytes > 32ULL * 1024 * 1024) {
+      flush();
+      AcquireStorageArtifact(source, file.relative_path, file.source.string(),
+                             file.sha256, node, backend, assignment, grant);
+      continue;
+    }
+    if (selected.size() == 256 ||
+        file.size_bytes > 32ULL * 1024 * 1024 - bytes ||
+        file.relative_path.size() > 64U * 1024U - path_bytes)
+      flush();
+    if (file.relative_path.size() > 64U * 1024U)
+      throw std::runtime_error(
+          "An input source path exceeds its ticket limit.");
+    path_bytes += file.relative_path.size();
+    selected.push_back(file);
+    bytes += file.size_bytes;
+  }
+  flush();
+}
+
 void HostdBootstrapModelSupport::VerifyStorageArtifactFiles(
     const std::vector<TrainingStorageFile> &files,
     const std::string &source_node, const std::string &node_name,
@@ -1920,12 +2341,17 @@ bool HostdBootstrapModelSupport::UploadStorageArtifact(
         start_json.value("status", std::string{}) == "already_exists") {
       return true;
     }
+    const auto resumed = start_json.value("next_offset", std::uintmax_t{0});
+    if (resumed > *size)
+      throw std::runtime_error(
+          "The retained upload offset exceeds the source size.");
     std::ifstream input(source_path, std::ios::binary);
     if (!input.is_open()) {
       return false;
     }
     std::vector<char> buffer(4 * 1024 * 1024);
-    std::uintmax_t offset = 0;
+    std::uintmax_t offset = resumed;
+    input.seekg(static_cast<std::streamoff>(resumed));
     auto next_progress = std::chrono::steady_clock::now();
     while (input.good()) {
       if (std::chrono::steady_clock::now() >= next_progress)

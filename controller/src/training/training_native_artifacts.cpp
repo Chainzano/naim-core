@@ -1,8 +1,10 @@
 #include "training/training_native_artifacts.h"
 #include "naim/security/crypto_utils.h"
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 
@@ -37,7 +39,9 @@ Json Report(ControllerStore &store, const ModelTrainingJobRecord &job) {
 }
 } // namespace
 
-Json TrainingNativeArtifactSources(ControllerStore &store) {
+Json TrainingNativeArtifactSources(ControllerStore &store,
+                                   const std::string &node,
+                                   bool include_caches) {
   std::map<std::string, Json> sources;
   const auto add = [&](const std::string &node, const std::string &path,
                        const std::string &name, const std::string &kind,
@@ -84,7 +88,9 @@ Json TrainingNativeArtifactSources(ControllerStore &store) {
         "dataset-version.json", sha, Json::object(), prepared_cache);
   };
   for (const auto &job : store.LoadModelTrainingJobs()) {
-    if (job.hidden || job.runner_profile == "naim-executor" ||
+    if ((!node.empty() && job.node_name != node) ||
+        (!include_caches && job.method == "ctc_cache") || job.hidden ||
+        job.runner_profile == "naim-executor" ||
         (job.status != "completed" && job.status != "stopped"))
       continue;
     try {
@@ -138,6 +144,46 @@ Json TrainingNativeArtifactSources(ControllerStore &store) {
   for (const auto &[_, source] : sources)
     output.push_back(source);
   return output;
+}
+
+Json TrainingStorageReuseHints(ControllerStore &store,
+                               const std::string &db_path,
+                               const std::string &node) {
+  static std::mutex mutex;
+  static std::map<std::string,
+                  std::pair<std::chrono::steady_clock::time_point, Json>>
+      cache;
+  std::lock_guard lock(mutex);
+  const auto now = std::chrono::steady_clock::now();
+  std::erase_if(cache,
+                [&](const auto &item) { return item.second.first <= now; });
+  auto &entry = cache[db_path + "\n" + node];
+  if (entry.first <= now) {
+    entry.second = Json::array();
+    for (const auto &source :
+         TrainingNativeArtifactSources(store, node, false)) {
+      if (source.at("node_name") != node || entry.second.size() >= 512)
+        continue;
+      const auto &constraints = source.at("manifest_constraints");
+      const auto sha = source.value("manifest_sha256", std::string{});
+      if (sha.size() != 64 && constraints.empty())
+        continue;
+      Json hint{{"source_path", source.at("source_path")},
+                {"marker", source.at("marker")},
+                {"manifest_sha256", sha}};
+      if (!constraints.empty()) {
+        hint["constraint_sha256"] = naim::ComputeSha256Hex(constraints.dump());
+        hint["constraint_keys"] = Json::array();
+        for (const auto &[key, value] : constraints.items()) {
+          (void)value;
+          hint["constraint_keys"].push_back(key);
+        }
+      }
+      entry.second.push_back(std::move(hint));
+    }
+    entry.first = now + std::chrono::minutes(5);
+  }
+  return entry.second;
 }
 
 Json ResolveTrainingNativeArtifactSource(ControllerStore &store,

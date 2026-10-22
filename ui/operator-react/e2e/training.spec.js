@@ -54,6 +54,7 @@ function trainingRunFixture(plans = []) {
 test.use({ locale: "en-US", timezoneId: "Europe/Bratislava" });
 
 test("run status checkboxes and name search combine while progress updates in the open log", async ({ page }, testInfo) => {
+  test.setTimeout(60000);
   const jobs = ["queued", "running", "stopping", "stopped", "completed", "failed"].map((status) => ({
     id: `run-${status}`, output_name: `${status === "completed" ? "Reader" : "Source"} ${status} · UI fixture`,
     status, phase: status, method: "dataset_prepare", node_name: "storage-fixture",
@@ -114,8 +115,17 @@ test("run status checkboxes and name search combine while progress updates in th
   await expect(page.getByRole("region", { name: "Run progress", exact: true })).toContainText("50.0% of input archive checked");
   if (process.env.NAIM_TRAINING_GALLERY) await page.screenshot({ path: join(process.env.NAIM_TRAINING_GALLERY,
     `${testInfo.project.name}-archive-verification-fixture.png`), fullPage: true });
+  jobs[1].assignment_progress = { phase: "publishing", files_done: 7500, files_total: 10000,
+    bytes_done: 3 * 1024 ** 3, bytes_total: 4 * 1024 ** 3, reused_payload_files: 6000,
+    transfer_bytes_per_second: 25 * 1024 ** 2, active_batches: 2, publication_elapsed_seconds: 65, ts: now + 1 };
+  await expect(activity).toContainText("Saving checked results to storage", { timeout: 10000 });
+  await expect(activity).toContainText("7,500 / 10,000");
+  await expect(activity).toContainText("25.0 MiB/s");
+  await expect(page.getByRole("region", { name: "Run progress", exact: true })).toContainText("75.0% of output files saved and checked");
+  if (process.env.NAIM_TRAINING_GALLERY) await page.screenshot({ path: join(process.env.NAIM_TRAINING_GALLERY,
+    `${testInfo.project.name}-batch-publication-fixture.png`), fullPage: true });
   delete jobs[1].assignment_progress;
-  await expect(activity).toContainText("en/train-00001.parquet");
+  await expect(activity).toContainText("en/train-00001.parquet", { timeout: 10000 });
   await expect(activity.locator("pre")).toContainText('"prepared_recordings":1234');
   await expect(activity.locator("pre")).toContainText("12:42:38");
   await expect(page.locator(".training-details")).toContainText("Heartbeat: 12:42:38");

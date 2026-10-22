@@ -11,9 +11,11 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <semaphore>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -419,6 +421,31 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
               source_node, source.string(), target.string(), sha, node_name,
               backend, assignment_id);
         }
+      },
+      [&](const std::string &source_node,
+          const std::vector<naim::storage::BatchFile> &files) {
+        if (source_node != node_name) {
+          bootstrap_model_support_.AcquireStorageArtifactFiles(
+              files, source_node, node_name, backend, assignment_id,
+              preparation_may_continue);
+        } else
+          for (const auto &file : files) {
+            if (!preparation_may_continue())
+              throw std::runtime_error("Input preparation was stopped.");
+            (void)paths.StorageRelative(file.relative_path);
+            paths.ValidateOutput(file.source);
+            const std::filesystem::path source(file.relative_path);
+            if (std::filesystem::is_symlink(source) ||
+                !std::filesystem::is_regular_file(source))
+              throw std::runtime_error(
+                  "The canonical input is not a regular file.");
+            if (!std::filesystem::exists(file.source))
+              std::filesystem::create_hard_link(source, file.source);
+            if (std::filesystem::is_symlink(file.source) ||
+                std::filesystem::file_size(file.source) != file.size_bytes ||
+                naim::ComputeFileSha256Hex(file.source.string()) != file.sha256)
+              throw std::runtime_error("The canonical input checksum changed.");
+          }
       });
   PrepareNativeTrainingArtifactView(job, preparation_may_continue);
   const auto config = job.value("training_config", nlohmann::json::object());
@@ -700,18 +727,23 @@ nlohmann::json HostdAppAssignmentSupport::PrepareControllerCheckInputs(
   Json job = {{"output_root", payload.at("output_root")},
               {"_training_path_context", payload.at("_training_path_context")},
               {"training_config", {{"executor_inputs", inputs}, {"executor_files", references}}}};
-  MaterializeTrainingArtifactFiles(job, node_name,
-      [&](const auto &source_node, const auto &source, const auto &target, const auto &sha) {
-        if (!may_continue()) throw std::runtime_error("The source input copy was stopped.");
+  MaterializeTrainingArtifactFiles(
+      job, node_name,
+      [&](const auto &source_node, const auto &source, const auto &target,
+          const auto &sha) {
+        if (!may_continue())
+          throw std::runtime_error("The source input copy was stopped.");
         const Json *selected = nullptr;
         for (const auto &reference : references) {
           const auto root = std::filesystem::path(reference.at("target_root").get<std::string>());
           const auto relative = target.lexically_relative(root);
           if (!relative.empty() && !relative.is_absolute() && *relative.begin() != "..") {
-            selected = &reference; break;
+            selected = &reference;
+            break;
           }
         }
-        if (!selected) throw std::runtime_error("The requested file has no selected input.");
+        if (!selected)
+          throw std::runtime_error("The requested file has no selected input.");
         const auto id = selected->at("sha256").get<std::string>();
         StorageDownloadGrant download;
         download.may_continue = may_continue;
@@ -721,6 +753,33 @@ nlohmann::json HostdAppAssignmentSupport::PrepareControllerCheckInputs(
         };
         bootstrap_model_support_.AcquireStorageArtifact(source_node, source.string(),
             target.string(), sha, node_name, backend, assignment_id, &download);
+      },
+      [&](const std::string &source_node,
+          const std::vector<naim::storage::BatchFile> &files) {
+        const Json *selected = nullptr;
+        for (const auto &reference : references) {
+          const auto root = std::filesystem::path(
+              reference.at("target_root").get<std::string>());
+          const auto relative = files.front().source.lexically_relative(root);
+          if (!relative.empty() && !relative.is_absolute() &&
+              *relative.begin() != "..") {
+            selected = &reference;
+            break;
+          }
+        }
+        if (!selected)
+          throw std::runtime_error("The input batch has no selected source.");
+        StorageDownloadGrant download;
+        download.may_continue = may_continue;
+        download.ticket = [&] {
+          return backend->ExchangeControllerCheck(
+              node_name, {{"action", "file_ticket"},
+                          {"assignment_id", assignment_id},
+                          {"sha256", selected->at("sha256")}});
+        };
+        bootstrap_model_support_.AcquireStorageArtifactFiles(
+            files, source_node, node_name, backend, assignment_id, may_continue,
+            &download);
       });
   if (!may_continue()) throw std::runtime_error("The source input copy was stopped.");
   Json copies = Json::object();
@@ -923,6 +982,18 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobsImpl(
       docker + " ps -a --filter " +
       command_support_.ShellQuote("label=naim.training.node=" + node_name) +
       " --format '{{.Names}}'"));
+  const auto publication_limit =
+      naim::storage::BatchLimits::FromEnvironment().publications;
+  std::vector<std::future<void>> publications;
+  std::exception_ptr publication_error;
+  const auto collect = [&](std::future<void> &task) {
+    try {
+      task.get();
+    } catch (...) {
+      if (!publication_error)
+        publication_error = std::current_exception();
+    }
+  };
   std::string name;
   while (std::getline(names, name)) {
     if (name.empty())
@@ -1083,9 +1154,39 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobsImpl(
         }
       }
     }
-    FinalizeModelTrainingJob(job, node_name, backend, assignment_id, std::move(report),
-        container.at("state").value("ExitCode", -1), name);
+    if (auto session = backend->NewPublicationSession()) {
+      while (publications.size() >= publication_limit) {
+        auto ready = std::find_if(
+            publications.begin(), publications.end(), [](auto &task) {
+              return task.wait_for(std::chrono::milliseconds(0)) ==
+                     std::future_status::ready;
+            });
+        if (ready != publications.end()) {
+          collect(*ready);
+          publications.erase(ready);
+        } else
+          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      }
+      publications.push_back(std::async(
+          std::launch::async,
+          [this, job, node_name, session = std::move(session), assignment_id,
+           report = std::move(report),
+           exit_code = container.at("state").value("ExitCode", -1),
+           name]() mutable {
+            FinalizeModelTrainingJob(job, node_name, session.get(),
+                                     assignment_id, std::move(report),
+                                     exit_code, name);
+          }));
+    } else {
+      FinalizeModelTrainingJob(
+          job, node_name, backend, assignment_id, std::move(report),
+          container.at("state").value("ExitCode", -1), name);
+    }
   }
+  for (auto &task : publications)
+    collect(task);
+  if (publication_error)
+    std::rethrow_exception(publication_error);
 }
 
 void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
@@ -1159,7 +1260,22 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
   bool publication_retry = false;
   bool publication_stopped = false;
   bool local_publication = false;
+  static std::counting_semaphore<2> publication_slots(
+      naim::storage::BatchLimits::FromEnvironment().publications);
+  struct PublicationSlot {
+    std::counting_semaphore<2> *slots = nullptr;
+    ~PublicationSlot() {
+      if (slots)
+        slots->release();
+    }
+  } publication_slot;
   if (success && config.contains("storage_publication")) {
+    while (!publication_slots.try_acquire_for(std::chrono::seconds(1)))
+      if (!backend->MayContinueTrainingPublication(assignment_id, true))
+        return;
+    publication_slot.slots = &publication_slots;
+    if (!backend->MayContinueTrainingPublication(assignment_id, true))
+      return;
     const auto& publication = config.at("storage_publication");
     const auto archive = output / ("publication-" + std::to_string(assignment_id) + ".tar");
     const std::string target = publication.at("node_name").get<std::string>();
@@ -1260,8 +1376,62 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
           bytes_done += size;
           publication_progress(0);
         };
-        PublishTrainingArtifactFiles(job, target, report, publish);
+        nlohmann::json batch_stats = nlohmann::json::object();
+        TrainingBatchPublisher batch;
+        if (target != node_name) {
+          batch = [&](const std::vector<naim::storage::BatchFile> &files) {
+            std::vector<naim::storage::BatchFile> pending;
+            for (const auto &file : files) {
+              const auto marker = file.relative_path.find("/payload/");
+              if (marker != std::string::npos &&
+                  existing.contains(file.relative_path.substr(0, marker + 9))) {
+                ++reused_files;
+                ++files_done;
+                bytes_done += file.size_bytes;
+              } else
+                pending.push_back(file);
+            }
+            if (!pending.empty())
+              bootstrap_model_support_.UploadStorageArtifactFiles(
+                  pending, target, node_name, backend, assignment_id,
+                  output / "transfer-batches", may_continue,
+                  [&](const nlohmann::json &value) {
+                    auto progress = value;
+                    progress["files_done"] =
+                        files_done + value.at("files_done").get<std::size_t>();
+                    progress["files_total"] = files_done + pending.size();
+                    progress["bytes_done"] =
+                        bytes_done +
+                        value.at("bytes_done").get<std::uintmax_t>();
+                    progress["bytes_total"] =
+                        bytes_done +
+                        value.at("bytes_total").get<std::uintmax_t>();
+                    progress["reused_payload_files"] =
+                        reused_files +
+                        value.at("reused_payload_files").get<std::size_t>();
+                    progress["event_kind"] = "metrics";
+                    progress["job_id"] = job_id;
+                    progress["ts"] =
+                        std::chrono::duration_cast<std::chrono::seconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count();
+                    batch_stats = progress;
+                    if (!backend->UpdateHostAssignmentProgress(assignment_id,
+                                                               progress))
+                      throw std::runtime_error("The assignment no longer "
+                                               "accepts publication progress.");
+                  });
+          };
+        }
+        PublishTrainingArtifactFiles(job, target, report, publish, {}, batch);
         report["storage_publication"]["reused_payload_files"] = reused_files;
+        for (const auto *key :
+             {"files_done", "files_total", "bytes_done", "bytes_total",
+              "reused_payload_files", "reused_bytes", "transferred_bytes",
+              "transfer_bytes_per_second", "publication_elapsed_seconds",
+              "completed_batches"})
+          if (batch_stats.contains(key))
+            report["storage_publication"][key] = batch_stats.at(key);
         // Save report-only operations too. The report does not hash itself.
         const auto snapshot_bytes = report.dump(2) + "\n";
         const auto report_sha = naim::ComputeSha256Hex(snapshot_bytes);

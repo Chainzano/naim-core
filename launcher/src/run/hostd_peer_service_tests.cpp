@@ -446,6 +446,45 @@ void TestScopedFileTransfers() {
            std::filesystem::path(options.storage_root) / "model"))
     Expect(entry.path().extension() == ".bin",
            "a completed duplicate upload left a partial file");
+  // A batch ticket binds the complete manifest and cannot be used by the
+  // single-file endpoint or to write outside its authorized prefix.
+  const nlohmann::json batch{
+      {"version", 1},
+      {"files", nlohmann::json::array(
+                    {{{"relative_path", "training/artifacts/v2/test/empty"},
+                      {"sha256", naim::ComputeSha256Hex("")},
+                      {"size_bytes", 0}}})}};
+  service.AuthorizeUploadForTesting("batch", "training/artifacts",
+                                    naim::ComputeSha256Hex(batch.dump()),
+                                    batch.dump().size(), "batch-v1");
+  Expect(control("upload-start", "batch").find(" 403 ") != std::string::npos,
+         "A batch capability was accepted by the single-file endpoint.");
+  auto changed = batch;
+  changed["files"][0]["relative_path"] = "other/empty";
+  Expect(
+      exchange(
+          "batch-start",
+          nlohmann::json{{"ticket_id", "batch"}, {"manifest", changed}}.dump())
+              .find(" 403 ") != std::string::npos,
+      "A batch ticket authorized a different manifest.");
+  const auto start = exchange(
+      "batch-start",
+      nlohmann::json{{"ticket_id", "batch"}, {"manifest", batch}}.dump());
+  Expect(start.find(" 200 ") != std::string::npos &&
+             start.find("ready") != std::string::npos,
+         "The peer did not accept an exact authorized batch manifest.");
+  Expect(
+      exchange("batch-download",
+               nlohmann::json{
+                   {"ticket_id", "scoped"},
+                   {"files", nlohmann::json::array(
+                                 {{{"source_path",
+                                    (storage / "dataset/empty.jsonl").string()},
+                                   {"sha256", naim::ComputeSha256Hex("")},
+                                   {"size_bytes", 0}}})}}
+                   .dump())
+              .find(" 403 ") != std::string::npos,
+      "A download batch escaped its selected artifact grant.");
   service.Stop();
 }
 
