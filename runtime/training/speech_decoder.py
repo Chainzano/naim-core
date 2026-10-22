@@ -6,6 +6,8 @@ from pathlib import Path
 def beam_path(logits, bias, config):
     import numpy as np
     import torch
+    if not len(logits):
+        return torch.empty(0, dtype=torch.long)
     from flashlight.lib.text.decoder import CriterionType, LexiconFreeDecoder, LexiconFreeDecoderOptions, ZeroLM
     width = int(config.get("ctc_beam_size", 16))
     token_limit = min(int(config.get("ctc_beam_tokens", 32)), logits.shape[-1] - 1)

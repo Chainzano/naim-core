@@ -28,6 +28,22 @@ class FrameworkPlanTests(unittest.TestCase):
             self.assertEqual("feature_minutes" in plan["parameters"]["properties"], frozen)
             self.assertEqual(any(node["id"] == "features" for node in plan["graph"]["nodes"]), frozen)
 
+    def test_independent_speech_checks_do_not_require_training_rows(self):
+        from artifact_contract import validate_port
+        text = Path(__file__).resolve().parents[2].joinpath("controller/src/training/training_workflow_catalog.inc").read_text()
+        catalogue = json.loads(text[text.index("(") + 1:text.rindex(")CATALOG")])
+        manifest = speech("example.invalid/runtime@sha256:" + "a" * 64, catalogue)
+        data = {"kind": "dataset", "format": "naim-speech-dataset-v1", "splits": {"train": 0, "validation": 2, "test": 2}}
+        for operation in manifest["operations"]:
+            ports = [port for port in operation["inputs"] if port["key"] == "dataset"]
+            if not ports or "naim-speech-dataset-v1" not in ports[0].get("formats", []):
+                continue
+            if operation["id"] == "train":
+                with self.assertRaisesRegex(ValueError, "nonempty required split"):
+                    validate_port(data, ports[0])
+            else:
+                validate_port(data, ports[0])
+
 
     def test_native_mixture_retains_source_roots_weights_and_multiple_caches(self):
         with tempfile.TemporaryDirectory() as temp:

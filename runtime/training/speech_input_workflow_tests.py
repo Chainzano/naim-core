@@ -119,12 +119,14 @@ class InputWorkflowTests(unittest.TestCase):
         original = dataset("train", {"train": [row("kept", "train"), row("closed", "test")],
                                       "validation": [row("dev", "dev")], "test": [row("old", "old test")]})
         checks = dataset("checks", {"validation": [row("new-dev", "new dev")], "test": [row("closed", "test")]})
+        original_metadata = json.dumps(checks, sort_keys=True)
         result = compose({"job_id": "compose", "assignment_id": 1, "node_name": "store01",
                           "output_root": str(self.output), "inputs": {"training": original, "checks": checks}})
         root = Path(result["path"])
         self.assertEqual(result["splits"], {"validation": 2, "test": 1, "regression-test": 1, "train": 1})
         self.assertEqual((root / "words.json").read_bytes(), (Path(original["path"]) / "words.json").read_bytes())
         self.assertEqual(json.loads((root / "quality.json").read_text())["training_exclusions"], {"pcm_sha256": 1})
+        self.assertEqual(json.dumps(checks, sort_keys=True), original_metadata)
 
 
 if __name__ == "__main__":

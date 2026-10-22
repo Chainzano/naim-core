@@ -40,6 +40,7 @@ class QualityTests(unittest.TestCase):
         vocabulary = object.__new__(Vocabulary)
         vocabulary.decoder = "word_embeddings"; vocabulary.words = ["hello", "world"]
         self.assertEqual(vocabulary.decode(path.tolist()), "hello world")
+        self.assertEqual(beam_path(torch.empty(0, 3), 0, {}).numel(), 0)
 
     def test_performance_pairs_reject_partial_or_invalid_results(self):
         from speech_performance import summarize_pairs

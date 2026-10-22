@@ -50,7 +50,6 @@ def compose(value):
         version = json.loads((Path(source["path"]) / "dataset-version.json").read_text())["version"]
         if source.get("native_manifest_sha256", marker) != marker:
             raise ValueError("speech source native marker changed")
-        source["native_manifest_sha256"] = marker
         sources.append({"name": name, "dependency_key": name,
                         "dataset_artifact": {"manifest_sha256": marker, "version": version},
                         "sampling_weight": weights.get(name, 1)})

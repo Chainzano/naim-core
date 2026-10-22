@@ -5,6 +5,7 @@
 #include "training/training_model_report.h"
 #include "training/training_recovery.h"
 #include "training/training_service.h"
+#include "app/controller_time_support.h"
 #include "training/training_workflow_catalog.h"
 #include <algorithm>
 #include <chrono>
@@ -20,6 +21,21 @@ namespace {
 void Check(bool value, const std::string &message) {
   if (!value)
     throw std::runtime_error(message);
+}
+void RegisterObservedHost(naim::ControllerStore &store, naim::RegisteredHostRecord host) {
+  if (host.last_heartbeat_at.empty())
+    host.last_heartbeat_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
+  store.UpsertRegisteredHost(host);
+  const auto capabilities = json::parse(host.capabilities_json);
+  const auto root = capabilities.value("storage_root", std::string{});
+  if (root.empty())
+    return;
+  naim::HostObservation observation;
+  observation.node_name = host.node_name;
+  observation.disk_telemetry_json = json{{"items", json::array({{
+      {"disk_name", "storage-root"}, {"mount_point", root},
+      {"free_bytes", 1024ULL * 1024 * 1024 * 1024}}})}}.dump();
+  store.UpsertHostObservation(observation);
 }
 HttpRequest Request(const std::string &method, const std::string &path,
                     const json &body = json::object()) {
@@ -44,7 +60,7 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
   host.capabilities_json =
       R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
   host.storage_role_enabled = true;
-  store.UpsertRegisteredHost(host);
+  RegisterObservedHost(store, host);
   executor["operations"][0]["resources"]["gpu"] = true;
   store.UpsertControllerSetting("training.executors.v1",
                                 json::array({executor}).dump());
@@ -69,6 +85,7 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
                               {"type", "runtime.files.prepare"},
                               {"settings",
                                {{"node_name", "compute"}, {"max_minutes", 1},
+                                {"workspace_disk_gib", 2.0 / 1024},
                                 {"gpu_ids", json::array({"0"})},
                                 {"parameters", json::object()}}}}})},
       {"edges", json::array()}};
@@ -96,7 +113,7 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
       json::parse(call(Request("GET", "runs/" + run_id)).body).at("run");
   Check(waiting.at("stages")[0].at("status") == "queued" &&
             waiting.at("stages")[0].at("resource_wait").at("required_bytes") ==
-                1048576 &&
+                2097152 &&
             waiting.at("phase").get<std::string>().starts_with(
                 "Waiting for storage") &&
             store.LoadModelTrainingJobs().empty() &&
@@ -108,7 +125,7 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
           0,
       "storage admission reserved GPU allowance before capacity was available");
   auto disks = json::parse(observation.disk_telemetry_json);
-  disks["items"][0]["free_bytes"] = 2ULL * 1024 * 1024;
+  disks["items"][0]["free_bytes"] = 4ULL * 1024 * 1024;
   observation.disk_telemetry_json = "{}";
   store.UpsertHostObservation(observation);
   service.PumpWorkflows(path, directory.string());
@@ -116,10 +133,21 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
   Check(unknown.at("stages")[0].at("resource_wait").at("type") == "storage_telemetry" &&
             store.LoadModelTrainingJobs().empty(),
         "missing disk telemetry admitted compute work");
+  naim::ModelTrainingJobRecord other;
+  other.id = "other-workspace";
+  other.node_name = "compute";
+  other.status = "running";
+  other.training_config_json = json{{"min_free_disk_bytes", 3ULL * 1024 * 1024}}.dump();
+  store.UpsertModelTrainingJob(other);
   observation.disk_telemetry_json = disks.dump();
   store.UpsertHostObservation(observation);
   service.PumpWorkflows(path, directory.string());
-  Check(store.LoadModelTrainingJobs().size() == 1 &&
+  Check(store.LoadModelTrainingJobs().size() == 1 && store.LoadHostAssignments().empty(),
+        "active workspace reservations were ignored");
+  other.status = "completed";
+  store.UpsertModelTrainingJob(other);
+  service.PumpWorkflows(path, directory.string());
+  Check(store.LoadModelTrainingJobs().size() == 2 &&
             store.LoadHostAssignments().size() == 1,
         "a storage wait did not dispatch once capacity became available");
 }
@@ -137,7 +165,7 @@ void CheckSkippedBranchInputs(const std::filesystem::path &root, json executor) 
     host.session_state = "connected";
     host.storage_role_enabled = true;
     host.capabilities_json = R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
-    store.UpsertRegisteredHost(host);
+    RegisterObservedHost(store, host);
     naim::HostObservation observation;
     observation.node_name = "compute";
     observation.disk_telemetry_json = R"({"items":[{"disk_name":"storage-root","mount_point":"/storage","free_bytes":4294967296}]})";
@@ -148,8 +176,9 @@ void CheckSkippedBranchInputs(const std::filesystem::path &root, json executor) 
         {"accepts", json::array({"model", "report"})}, {"multiple", true},
         {"allow_skipped", allow_skipped}, {"label", "Completed results"},
         {"description", "Wait for completed or explicitly skipped branches."}}});
-    executor["operations"].push_back(join);
-    store.UpsertControllerSetting("training.executors.v1", json::array({executor}).dump());
+    auto trial_executor = executor;
+    trial_executor["operations"].push_back(join);
+    store.UpsertControllerSetting("training.executors.v1", json::array({trial_executor}).dump());
     naim::controller::ControllerRequestSupport support;
     naim::controller::TrainingService service(support);
     const auto call = [&](const HttpRequest &request) {
@@ -157,7 +186,7 @@ void CheckSkippedBranchInputs(const std::filesystem::path &root, json executor) 
     };
     const json graph = {{"nodes", json::array({
         {{"id", "base"}, {"type", "model"}, {"settings", {{"model_path", "/models/base"}}}},
-        {{"id", "gate"}, {"type", "condition"}},
+        {{"id", "gate"}, {"type", "condition"}, {"settings", {{"operator", "is_true"}, {"metric", "eligible"}, {"purpose", "branch"}}}},
         {{"id", "branch"}, {"type", "runtime.files.prepare"}, {"settings", {{"node_name", "compute"}}}},
         {{"id", "join"}, {"type", "runtime.files.join"}, {"settings", {{"node_name", "compute"}}}}
     })}, {"edges", json::array({
@@ -178,10 +207,7 @@ void CheckSkippedBranchInputs(const std::filesystem::path &root, json executor) 
     for (auto &stage : raw["stages"]) {
       if (stage.at("key") == "base") {
         stage["manual_status"] = "completed";
-        stage["result"] = {{"model_path", "/models/base"}};
-      } else if (stage.at("key") == "gate") {
-        stage["manual_status"] = "completed";
-        stage["branch_skipped"] = true;
+        stage["result"] = {{"model_path", "/models/base"}, {"eligible", false}};
       }
     }
     record.payload_json = raw.dump();
@@ -213,7 +239,7 @@ void CheckSavedResultSelection(const std::filesystem::path &root,
   host.storage_role_enabled = true;
   host.capabilities_json =
       R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
-  store.UpsertRegisteredHost(host);
+  RegisterObservedHost(store, host);
   store.UpsertControllerSetting("training.executors.v1",
                                 json::array({executor}).dump());
   naim::controller::ControllerRequestSupport support;
@@ -449,7 +475,7 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
     host.storage_role_enabled = true;
     host.capabilities_json =
         R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
-    store.UpsertRegisteredHost(host);
+    RegisterObservedHost(store, host);
     store.UpsertControllerSetting("training.executors.v1",
                                   json::array({executor}).dump());
     naim::controller::ControllerRequestSupport support;
@@ -551,13 +577,13 @@ void CheckNativePackageResources(const std::filesystem::path &root,
   host.storage_role_enabled = true;
   host.capabilities_json =
       R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
-  store.UpsertRegisteredHost(host);
+  RegisterObservedHost(store, host);
   auto compute = host;
   compute.node_name = "buildhost";
   compute.storage_role_enabled = false;
   compute.capabilities_json =
       R"({"storage_root":"/compute","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
-  store.UpsertRegisteredHost(compute);
+  RegisterObservedHost(store, compute);
   naim::controller::ControllerRequestSupport support;
   naim::controller::TrainingService service(support);
   const auto call = [&](const HttpRequest &request) {
@@ -1888,7 +1914,7 @@ int training_workflow_tests() {
       R"({"storage_root":"/compute","runtime_capabilities":{"training_budget":1}})";
   host.registration_state = "registered";
   host.session_state = "connected";
-  store.UpsertRegisteredHost(host);
+  RegisterObservedHost(store, host);
   naim::ModelTrainingJobRecord source;
   source.id = "verified-source";
   source.status = "completed";

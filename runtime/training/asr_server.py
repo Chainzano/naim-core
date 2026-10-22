@@ -47,6 +47,8 @@ class SpeechEngine:
         self.config = json.loads((self.artifact / "asr-config.json").read_text(encoding="utf-8"))
         from speech_diagnostics import validate_options
         validate_options(self.config)
+        if self.config.get("ctc_search", "greedy") == "flashlight":
+            from flashlight.lib.text.decoder import LexiconFreeDecoder
         self.device = torch.device(device)
         if self.device.type != "cuda" or not torch.cuda.is_available():
             raise ValueError("ASR requires a CUDA GPU; CPU fallback is disabled")

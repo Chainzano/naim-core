@@ -37,6 +37,8 @@ def prepare(value):
                 rows = list(csv.DictReader(stream, delimiter="\t"))
             if not rows or not {"client_id", "sentence", "path"}.issubset(rows[0]):
                 raise ValueError("speech corpus metadata needs speaker, transcript and recording fields")
+            if any(not all(row.get(key, "").strip() for key in ["client_id", "sentence", "path"]) for row in rows):
+                raise ValueError("speech corpus metadata has an empty speaker, transcript or recording identity")
             metadata[(language, split)] = rows
             if split == "test":
                 test_speakers.update(row["client_id"] for row in rows if row["client_id"])
@@ -127,7 +129,8 @@ def prepare(value):
     atomic_json(target / "dataset-version.json", {"format": "naim-speech-dataset-v1", "version": version,
                 "storage_node_name": value["node_name"], "quality": quality, "files": measured["files"]})
     return artifact("dataset", target, format="naim-speech-dataset-v1", splits=quality["splits"],
-                    inspection=quality, columns=["audio_path", "text", "language", "speaker_id"])
+                    inspection=quality, columns=["audio_path", "text", "language", "speaker_id"],
+                    native_manifest_sha256=checksum(target / "dataset-version.json"))
 
 
 def main():

@@ -39,13 +39,19 @@ def native_job(value, data, model):
         name = source["name"]
         selected = bindings.get(source.get("dependency_key", name))
         reference = source["dataset_artifact"]
-        if not selected or selected.get("native_manifest_sha256") != reference["manifest_sha256"]:
+        marker = selected.get("native_manifest_sha256") if selected else None
+        if selected and marker is None:
+            marker = checksum(Path(selected["path"]) / "dataset-version.json")
+        if not selected or marker != reference["manifest_sha256"]:
             raise ValueError("prepare the checked native source dependency: " + name)
         source_specs[name] = {**{key: source[key] for key in ["name", "dataset_artifact", "sampling_weight", "vocabulary", "splits"] if key in source},
                               "dataset_root": selected["path"]}
     groups, training_groups, subsets = set(), Counter(), set()
     names = list(dict.fromkeys(["train", "validation", "test", *data.get("splits", {})]))
     for split in names:
+        from artifact_transfer import safe_relative
+        if len(safe_relative(split + ".jsonl").parts) != 1:
+            raise ValueError("speech split names must stay inside the dataset")
         path = source_root / (split + ".jsonl")
         if not path.exists(): continue
         with path.open(encoding="utf-8") as reader, (views / (split + ".jsonl")).open("w", encoding="utf-8") as writer:

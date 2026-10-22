@@ -8,7 +8,7 @@ from pathlib import Path
 import jiwer
 
 from progress import atomic_json
-from speech_diagnostics import hard_wer, validate_options
+from speech_diagnostics import blank_bias, hard_wer, validate_options
 from speech_text import normalize
 
 
@@ -120,7 +120,7 @@ def run_job(job, progress):
         for bias in biases:
             ids = torch.where(gpu["blank"] + bias >= gpu["spoken"], 0, gpu["tokens"])
             hypothesis = normalize(engine.vocabulary.decode(ids.cpu().tolist()))
-            if bias == 0 and engine.config.get("ctc_blank_logit_bias", 0) == 0 and hypothesis != normalize(original_output["text"]):
+            if bias == 0 and blank_bias(engine.config, row["language"]) == 0 and hypothesis != normalize(original_output["text"]):
                 raise ValueError("compact CTC scores do not reproduce the original decoder")
             records[bias].append({"reference": row["text"], "hypothesis": hypothesis,
                                   "subset": row.get("subset", "unspecified"), "language": row["language"], "score_id": name})

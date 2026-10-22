@@ -25,7 +25,7 @@ def parameters(catalogue, kind):
 
 
 def build(image, catalogue):
-    dataset = port("dataset", "dataset", "Speech data", "A complete checked 16 kHz speech dataset or a mixture with checked source dependencies.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"], splits=["train", "validation", "test"])
+    dataset = port("dataset", "dataset", "Speech data", "A complete checked 16 kHz speech dataset or a mixture with checked source dependencies.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])
     model = port("model", "model", "Audio model or reader", "A compatible Gemma audio model or a saved reader package.")
     features = port("features", "cache", "Audio features", "Complete caches or a checked feature set. Together they must cover all requested recordings with the same encoder and layer.", formats=["gemma-audio-features-v1", "gemma-audio-feature-set-v1"], required=False, multiple=True)
     props = parameters(catalogue, "train")
@@ -36,7 +36,7 @@ def build(image, catalogue):
     props["checkpoint_selection"]["default"] = "post_calibration"
     props["decoder"]["default"] = "word_embeddings"
     train = operation("train", "Train Gemma audio reader", "Reuse the native CUDA reader trainer through the shared executor protocol.",
-        [model, dataset, features], [port("model", "model", "Reader", "The full reader package.", formats=["gemma-audio-reader-v1"]),
+        [model, {**dataset, "splits": ["train", "validation"]}, features], [port("model", "model", "Reader", "The full reader package.", formats=["gemma-audio-reader-v1"]),
                                    port("checkpoints", "checkpoint", "Reader snapshots", "Exact saved reader tensors for calibrated comparison.", formats=["speech-reader-snapshots-v1"])], props,
         category="train", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     train["inputs"].append(port("vocabulary_model", "model", "Word-vector encoder",
@@ -54,7 +54,7 @@ def build(image, catalogue):
         [model, dataset], [port("features", "cache", "Audio features", "Complete indexed feature shards.", formats=["gemma-audio-features-v1"])], cache_props,
         category="prepare", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     calibration = operation("calibrate", "Compare calibrated readers", "Compare every saved snapshot on complete development data. Final test data does not select weights.",
-        [model, dataset, port("checkpoints", "checkpoint", "Reader snapshots", "Saved frozen-reader candidates.", formats=["speech-reader-snapshots-v1"], required=False),
+        [model, {**dataset, "splits": ["validation"]}, port("checkpoints", "checkpoint", "Reader snapshots", "Saved frozen-reader candidates.", formats=["speech-reader-snapshots-v1"], required=False),
          port("baseline", "model", "Development reference", "A reference checked on the same development dataset.", required=False)],
         [port("model", "model", "Calibrated reader", "The exact selected calibrated model.", formats=["gemma-audio-reader-v1"])], parameters(catalogue, "calibrate"),
         category="calibrate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
@@ -141,7 +141,7 @@ def build(image, catalogue):
     manifest["operations"].append(operation("benchmark", "Compare speech speed",
         "Run alternating warmed baseline/candidate pairs on one GPU. Time the full PCM path without cached features. This report can be connected to model acceptance.",
         [{**model, "formats": ["gemma-audio-reader-v1"]},
-         port("baseline", "model", "Starting reader", "The immutable model used for the speed reference.", formats=["gemma-audio-reader-v1"]), dataset],
+         port("baseline", "model", "Starting reader", "The immutable model used for the speed reference.", formats=["gemma-audio-reader-v1"]), {**dataset, "splits": ["validation"]}],
         [port("report", "report", "Paired speed check", "Median RTF ratio and median pair p95-latency ratio; candidate divided by baseline.")], {
             "split": field("Timing split", "Use development audio for all candidate speed decisions. Final test data stays closed.", enum=["validation"], default="validation"),
             "sample_count": field("Maximum recordings", "A deterministic balanced sample across available languages.", "integer", minimum=2, maximum=1000, default=200),
