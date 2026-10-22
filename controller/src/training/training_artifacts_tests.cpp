@@ -133,10 +133,66 @@ int training_artifacts_tests() {
           "registry");
     auto inputs = Json{{"features", selected}};
     inputs["features"]["path"] = "/private/injected";
+    inputs["features"].update({{"workflow_run_id", "checked-run"},
+                               {"workflow_stage_id", "selected-cache"},
+                               {"workflow_output_key", "features"},
+                               {"workflow_result_id", selected.at("sha256")}});
     Json configuration;
     naim::controller::PrepareTrainingExecutorInputs(
         store, "new-node", "/storage/preparation", inputs, configuration,
         false);
+    check(
+        inputs.at("features").at("workflow_run_id") == "checked-run" &&
+            inputs.at("features").at("workflow_stage_id") == "selected-cache" &&
+            inputs.at("features").at("workflow_output_key") == "features" &&
+            inputs.at("features").at("workflow_result_id") ==
+                selected.at("sha256"),
+        "resolving a replica lost the graph edge's immutable source identity");
+    const Json measured_model = {{"kind", "model"},
+                                 {"workflow_stage_id", "saved-model"},
+                                 {"workflow_output_key", "output"},
+                                 {"workflow_result_id", std::string(64, 'c')}};
+    const Json retained_check = {
+        {"kind", "report"},
+        {"candidate_id", std::string(64, 'c')},
+        {"evaluation", {{"wer", 0.2}}},
+        {"model_source",
+         {{"source_stage_id", nullptr}, {"source_result_id", nullptr}}}};
+    const auto restored_check = naim::controller::WithTrainingModelReportOrigin(
+        retained_check, measured_model);
+    check(restored_check.at("model_source").at("source_stage_id") ==
+                  "saved-model" &&
+              restored_check.at("model_source").at("source_result_id") ==
+                  measured_model.at("workflow_result_id") &&
+              restored_check.at("evaluation") ==
+                  retained_check.at("evaluation"),
+          "retained measurements lost their exact model origin or changed "
+          "their values");
+    rejects(
+        [&] {
+          auto wrong_model = measured_model;
+          wrong_model["workflow_result_id"] = std::string(64, 'd');
+          naim::controller::WithTrainingModelReportOrigin(retained_check,
+                                                          wrong_model);
+        },
+        "retained measurements were rebound to a different model");
+    auto comparison = retained_check;
+    comparison["dataset_manifest_sha256"] = "development-data";
+    comparison["split"] = "validation";
+    auto checked_candidate = restored_check;
+    checked_candidate["dataset_manifest_sha256"] = "development-data";
+    checked_candidate["split"] = "validation";
+    check(naim::controller::WithTrainingModelReportOrigin(comparison,
+                                                          checked_candidate)
+                  .at("model_source") == restored_check.at("model_source"),
+          "a retained comparison lost its checked candidate model origin");
+    rejects(
+        [&] {
+          checked_candidate["dataset_manifest_sha256"] = "different-data";
+          naim::controller::WithTrainingModelReportOrigin(comparison,
+                                                          checked_candidate);
+        },
+        "a comparison inherited model evidence from different data");
     check(configuration.at("executor_archives").size() == 2 &&
               inputs.at("features").contains("transfer") &&
               inputs.at("features")

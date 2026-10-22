@@ -191,7 +191,7 @@ Json CanonicalInputs(ControllerStore &store, const Json &inputs) {
     if (value.is_object() && value.contains("artifact_contract_version")) {
       const auto sha = value.at("sha256").get<std::string>();
       if (artifacts.contains(sha))
-        return artifacts.at(sha);
+        return WithTrainingWorkflowOrigin(artifacts.at(sha), value);
       if (artifacts.size() >= 4096)
         throw std::invalid_argument(
             "The check needs too many artifact versions.");
@@ -208,7 +208,7 @@ Json CanonicalInputs(ControllerStore &store, const Json &inputs) {
       selected["dependency_bindings"] =
           bind(selected.at("dependency_bindings"), depth + 1);
       artifacts[sha] = selected;
-      return selected;
+      return WithTrainingWorkflowOrigin(std::move(selected), value);
     }
     auto result = value;
     if (value.is_object() || value.is_array())

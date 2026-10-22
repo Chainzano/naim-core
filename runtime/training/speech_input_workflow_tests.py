@@ -85,6 +85,8 @@ class InputWorkflowTests(unittest.TestCase):
         for index, identity in enumerate(["train-audio", "dev-audio"]):
             root = self.root / str(index)
             root.mkdir()
+            (root / "vocabulary").mkdir()
+            (root / "vocabulary/preprocessor_config.json").write_text('{"sampling_rate":16000}')
             (root / "feature-cache.json").write_text(json.dumps({"complete": True, "encoder_sha256": "encoder",
                 "base_config_sha256": "config", "audio_feature_layer": "layer"}))
             (root / "index-rank-0.json").write_text(json.dumps([{"id": identity}]))
@@ -104,6 +106,42 @@ class InputWorkflowTests(unittest.TestCase):
         caches[1] = artifact("cache", metadata.parent, format="gemma-audio-features-v1")
         with self.assertRaisesRegex(ValueError, "different encoders"):
             bind_features({**value, "output_root": str(second)})
+
+    def test_exported_encoder_configuration_needs_exact_source_proofs(self):
+        from acoustic_identity import encoder_configuration
+        import hashlib
+        audio = {"model_type": "gemma4_audio", "hidden_size": 1024, "hidden_act": "silu"}
+        original = json.dumps({"audio_config": audio, "text_config": {"hidden_size": 512}})
+        exported = json.dumps({**audio, "architectures": ["Gemma4AudioModel"], "transformers_version": "export"})
+        self.assertEqual(encoder_configuration(original), encoder_configuration(exported))
+        data_root = self.root / "proof-data"; data_root.mkdir()
+        for split, identity in [("train", "train"), ("validation", "dev")]:
+            (data_root / (split + ".jsonl")).write_text(json.dumps({"sha256": identity}) + "\n")
+        caches = []
+        for index, (identity, document) in enumerate([("train", original), ("dev", exported)]):
+            root = self.root / ("proof-cache-" + str(index)); root.mkdir()
+            (root / "vocabulary").mkdir()
+            (root / "vocabulary/preprocessor_config.json").write_text('{"sampling_rate":16000}')
+            (root / "feature-cache.json").write_text(json.dumps({"complete": True,
+                "encoder_sha256": "same", "base_config_sha256": hashlib.sha256(document.encode()).hexdigest(),
+                "audio_feature_layer": "last_audio_layer"}))
+            (root / "index-rank-0.json").write_text(json.dumps([{"id": identity}]))
+            caches.append(artifact("cache", root, format="gemma-audio-features-v1"))
+        value = {"job_id": "proof-binding", "assignment_id": 1, "output_root": str(self.output),
+                 "inputs": {"dataset": artifact("dataset", data_root, format="naim-speech-dataset-v1"), "caches": caches}}
+        with self.assertRaisesRegex(ValueError, "different encoders"):
+            bind_features(value)
+        with self.assertRaisesRegex(ValueError, "different encoders"):
+            bind_features({**value, "parameters": {"source_config_documents": [original, json.dumps(audio)]}})
+        result = bind_features({**value, "parameters": {"source_config_documents": [original, exported]}})
+        metadata = json.loads((Path(result["path"]) / "feature-set.json").read_text())
+        self.assertEqual(metadata["compatibility"]["configuration_kind"], "canonical")
+        self.assertEqual(metadata["source_config_documents"], [original, exported])
+        self.assertNotEqual(encoder_configuration(original), encoder_configuration(json.dumps({**audio, "hidden_act": "relu"})))
+        (self.root / "proof-cache-1/vocabulary/preprocessor_config.json").write_text('{"sampling_rate":8000}')
+        caches[1] = artifact("cache", self.root / "proof-cache-1", format="gemma-audio-features-v1")
+        with self.assertRaisesRegex(ValueError, "different encoders"):
+            bind_features({**value, "parameters": {"source_config_documents": [original, exported]}})
 
     def test_composition_removes_training_leakage_and_keeps_vocabulary(self):
         def dataset(name, rows):

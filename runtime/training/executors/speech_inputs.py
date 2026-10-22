@@ -90,17 +90,22 @@ def compose(value):
 
 
 def bind_features(value):
+    from acoustic_identity import cache_identity, configuration_proofs
     data = checked_input(value, "dataset")
     caches = checked_input(value, "caches")
     if not caches:
         raise ValueError("connect at least one acoustic cache")
+    documents = value.get("parameters", {}).get("source_config_documents", [])
+    proofs = configuration_proofs(documents)
     available, compatibility = set(), None
     for cache in caches:
         root = Path(cache["path"])
         meta = json.loads((root / "feature-cache.json").read_text())
-        current = {key: meta[key] for key in ["encoder_sha256", "base_config_sha256", "audio_feature_layer"]}
-        if not meta.get("complete") or (compatibility is not None and current != compatibility):
-            raise ValueError("acoustic caches are incomplete or use different encoders or layers")
+        current = cache_identity(root, meta, proofs)
+        if compatibility is not None and current != compatibility:
+            differences = ", ".join(key for key in current if current[key] != compatibility[key])
+            raise ValueError("acoustic caches use different encoders or audio settings: " + differences +
+                             ". For an exported encoder, attach the exact source configuration proofs.")
         compatibility = current
         for path in root.glob("index-rank-*.json"):
             available.update(entry["id"] for entry in json.loads(path.read_text()))
@@ -111,7 +116,8 @@ def bind_features(value):
     target = Path(value["output_root"]) / "features"
     target.mkdir()
     atomic_json(target / "feature-set.json", {"complete": True, "dataset_id": data["sha256"],
-                "recordings": len(expected), "compatibility": compatibility, "cache_ids": [cache["sha256"] for cache in caches]})
+                "recordings": len(expected), "compatibility": compatibility,
+                "source_config_documents": documents, "cache_ids": [cache["sha256"] for cache in caches]})
     bindings = {"dataset": data, **{"cache-" + str(index): cache for index, cache in enumerate(caches)}}
     output = artifact("cache", target, format="gemma-audio-feature-set-v1", dataset_id=data["sha256"],
                       dependencies=[dependency(key, source) for key, source in bindings.items()])

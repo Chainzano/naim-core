@@ -511,7 +511,7 @@ void PrepareTrainingExecutorInputs(ControllerStore &store,
         selected.at("format") != input.at("format"))
       throw std::invalid_argument(
           "The selected artifact differs from its checked kind or format.");
-    input = std::move(selected);
+    input = WithTrainingWorkflowOrigin(std::move(selected), input);
     prepare(input);
   };
   for (auto &input : inputs)

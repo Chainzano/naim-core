@@ -339,6 +339,28 @@ Json WorkflowOutput(ControllerStore &store, const Json &run, const Json &stage,
         Definition(source->at("type"), run.value("executors", Json::array()))
             .at("output");
   }
+  // Bind measurements to their checked model edge. This also recovers origin
+  // context from retained reports whose worker input lost transient metadata.
+  if (bound.value("kind", std::string{}) == "report" &&
+      bound.contains("candidate_id")) {
+    for (const auto &edge : run.at("graph").at("edges")) {
+      if (edge.at("target") != stage.at("key") ||
+          (edge.at("targetHandle") != "model" &&
+           edge.at("targetHandle") != "candidate"))
+        continue;
+      const auto model_stage =
+          std::find_if(run.at("stages").begin(), run.at("stages").end(),
+                       [&](const Json &item) {
+                         return item.at("key") == edge.at("source");
+                       });
+      if (model_stage == run.at("stages").end())
+        throw std::invalid_argument("The measured model has no source stage.");
+      const auto model =
+          WorkflowOutput(store, run, *model_stage,
+                         edge.value("sourceHandle", std::string("output")));
+      bound = WithTrainingModelReportOrigin(std::move(bound), model);
+    }
+  }
   bound.erase("workflow_result_id");
   bound["workflow_run_id"] = run.at("id");
   bound["workflow_stage_id"] = stage.at("key");

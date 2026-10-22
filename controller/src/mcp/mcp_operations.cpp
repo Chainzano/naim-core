@@ -101,6 +101,16 @@ Json Op(const char *id, const char *module, const char *method,
       field("settings", "object",
             "Changed fields from the affected block schema for new_attempt.",
             false);
+      field(
+          "executor_update", "string",
+          "Checked executor version SHA from this action's executor_versions. "
+          "Use with new_attempt.",
+          false);
+      field(
+          "update_pending_executor", "boolean",
+          "Apply this compatible executor update to pending dependent actions. "
+          "Requires executor_update.",
+          false);
       field("recovery_input", "object",
             "Optional checked recovery source: mode and version from the "
             "action's recovery options.",
