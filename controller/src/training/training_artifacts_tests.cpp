@@ -176,6 +176,23 @@ int training_artifacts_tests() {
                                                           wrong_model);
         },
         "retained measurements were rebound to a different model");
+    auto comparison = retained_check;
+    comparison["dataset_manifest_sha256"] = "development-data";
+    comparison["split"] = "validation";
+    auto checked_candidate = restored_check;
+    checked_candidate["dataset_manifest_sha256"] = "development-data";
+    checked_candidate["split"] = "validation";
+    check(naim::controller::WithTrainingModelReportOrigin(comparison,
+                                                          checked_candidate)
+                  .at("model_source") == restored_check.at("model_source"),
+          "a retained comparison lost its checked candidate model origin");
+    rejects(
+        [&] {
+          checked_candidate["dataset_manifest_sha256"] = "different-data";
+          naim::controller::WithTrainingModelReportOrigin(comparison,
+                                                          checked_candidate);
+        },
+        "a comparison inherited model evidence from different data");
     check(configuration.at("executor_archives").size() == 2 &&
               inputs.at("features").contains("transfer") &&
               inputs.at("features")

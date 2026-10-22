@@ -345,7 +345,8 @@ Json WorkflowOutput(ControllerStore &store, const Json &run, const Json &stage,
       bound.contains("candidate_id")) {
     for (const auto &edge : run.at("graph").at("edges")) {
       if (edge.at("target") != stage.at("key") ||
-          edge.at("targetHandle") != "model")
+          (edge.at("targetHandle") != "model" &&
+           edge.at("targetHandle") != "candidate"))
         continue;
       const auto model_stage =
           std::find_if(run.at("stages").begin(), run.at("stages").end(),
