@@ -35,6 +35,15 @@ class FrameworkPlanTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "complete speech reader"):
                 native_job(value, dataset, {"path": str(model)})
 
+    def test_registered_calibration_receives_previous_native_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); data = root / "data"; data.mkdir()
+            value = {"parameters": {}, "operation": "calibrate", "previous_output_root": str(root / "previous"),
+                     "output_root": str(root / "current"), "job_id": "calibration", "assignment_id": 2,
+                     "resources": {"gpu_ids": ["0"], "image": "pinned"}, "inputs": {}}
+            job = native_job(value, {"path": str(data), "sha256": "data"}, {"path": str(root / "model")})
+            self.assertEqual(job["training_config"]["calibration_resume_root"], str(root / "previous/native"))
+
     def test_simulation_plan_has_no_unused_source_storage_selector(self):
         manifest = reinforcement("example.invalid/runtime@sha256:" + "a" * 64)
         for plan in manifest["plans"]:

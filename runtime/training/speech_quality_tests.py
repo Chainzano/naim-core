@@ -80,6 +80,8 @@ class QualityTests(unittest.TestCase):
             key = identity(job)
             second = copy.deepcopy(job); second["job_id"] = "new-job"; second["output_root"] = "elsewhere"
             second["training_config"].update(gpu_lease_id="new", gpu_budget_hours=24, calibration_resume_root="old-root")
+            second["training_config"].update(validation_source="new/validation.jsonl", dataset_root="new/data",
+                                             initial_reader_path="new/model", vocabulary_root="new/model")
             second["training_config"]["calibration_checkpoints"][0]["job_id"] = "new-job"
             self.assertEqual(identity(second), key)
             second["training_config"]["blank_bias_candidates"].append(.5)

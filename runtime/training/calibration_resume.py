@@ -12,8 +12,11 @@ def identity(job):
     config = dict(job["training_config"])
     for key in ["calibration_resume_root", "gpu_budget_path", "gpu_budget_hours", "max_runtime_seconds",
                 "workflow_deadline_seconds", "workflow_reserved_hours", "gpu_budget_shutdown_seconds",
-                "gpu_lease_id", "storage_publication"]:
+                "gpu_lease_id", "storage_publication", "validation_source", "dataset_root",
+                "initial_reader_path", "vocabulary_root", "word_vocabulary_source"]:
         config.pop(key, None)
+    config["dataset_sources"] = [{key: value for key, value in source.items() if key != "dataset_root"}
+                                 for source in config.get("dataset_sources", [])]
     model = artifact("model", job["base_model_path"])
     candidates = [{"label": item["label"], "step": item.get("step"), "measured_sha256": checksum(item["path"])}
                   for item in config.pop("calibration_checkpoints", [])]

@@ -251,6 +251,7 @@ def checked_request(job):
                 "operation": operation["id"], "parameters": config["executor_parameters"],
                 "inputs": config.get("executor_inputs", {}),
                 "resources": {"image": manifest["image"], "gpu_ids": config.get("gpu_ids", [])}}
+    expected["previous_output_root"] = config.get("previous_output_root")
     if any(request.get(key) != item for key, item in expected.items()):
         raise ValueError("result verification request differs from its assigned work")
     return request, manifest, operation
@@ -287,6 +288,7 @@ def run(job, progress):
                               "parameters": parameters, "inputs": inputs,
                               "native_source": config.get("native_source"),
                               "recovery_input": config.get("recovery_input"),
+                              "previous_output_root": config.get("previous_output_root"),
                               "output_root": str(root), "job_id": job["job_id"],
                               "resources": {"gpu_ids": config.get("gpu_ids", []), "image": manifest["image"]},
                               "assignment_id": job["assignment_id"]})

@@ -92,6 +92,9 @@ def run_job(job, progress):
             source = restored.reported["artifact_path"]
         local = {**job, "output_root":str(candidate_root / "calibrated"), "base_model_path":source,
                  "training_config":{**config, "link_frozen_encoder":True}}
+        if config.get("calibration_resume_root"):
+            local["training_config"]["calibration_resume_root"] = str(
+                Path(config["calibration_resume_root"]) / "candidates" / str(index) / "calibrated")
         Path(local["output_root"]).mkdir(parents=True, exist_ok=True)
         computation = computation_identity(source)
         duplicate = next((row for row in results if row.get("computation_identity") == computation), None)
