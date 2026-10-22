@@ -986,6 +986,8 @@ void HostdAppAssignmentSupport::RenewModelTrainingJobLeases(
   while (std::getline(assignments, id))
     if (!id.empty())
       active.insert(std::stoi(id));
+  if (active.empty())
+    return;
   // A long publication must not hold the same transport as its keepalive.
   auto session = backend->NewPublicationSession();
   auto *renewal = session ? session.get() : backend;
@@ -1255,12 +1257,15 @@ HostdAppAssignmentSupport::VerifyModelTrainingResult(nlohmann::json job,
       input >> retained;
   }
   if (retained.is_object() &&
-      retained.value("job_id", "") == job.at("job_id") &&
-      retained.value("assignment_id", -1) == job.at("assignment_id") &&
+      retained.value("job_id", "") == job.at("job_id").get<std::string>() &&
+      retained.value("assignment_id", -1) ==
+          job.at("assignment_id").get<int>() &&
       (retained.value("status", "") == "completed" ||
        retained.value("status", "") == "stopped") &&
-      retained.value("executor_image", "") ==
-          original.at("training_config").at("executor_manifest").at("image") &&
+      retained.value("executor_image", "") == original.at("training_config")
+                                                  .at("executor_manifest")
+                                                  .at("image")
+                                                  .get<std::string>() &&
       retained.value("result_finalization", nlohmann::json::object())
               .value("status", "") == "verified" &&
       retained.at("result_finalization").value("image", "") == image) {
