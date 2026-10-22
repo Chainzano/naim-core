@@ -974,7 +974,7 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingFiles(
 }
 
 void HostdAppAssignmentSupport::RenewModelTrainingJobLeases(
-    const std::string& node_name, HostdBackend* backend) const {
+    const std::string&, HostdBackend* backend) const {
   const auto command =
       command_support_.ResolvedDockerCommand() + " ps -a --filter " +
       command_support_.ShellQuote("label=naim.training.assignment") +

@@ -610,9 +610,9 @@ int hostd_training_runtime_command_support_tests() {
             revised_path != canonical_report &&
             fs::is_regular_file(revised_path) &&
             naim::ComputeFileSha256Hex(canonical_report.string()) ==
-                receipt.at("report_sha256") &&
+                receipt.at("report_sha256").get<std::string>() &&
             naim::ComputeFileSha256Hex(revised_path.string()) ==
-                revised_publication.at("report_sha256"),
+                revised_publication.at("report_sha256").get<std::string>(),
         "same-assignment recovery overwrote an immutable publication report");
 
     recovery["training_config"]["storage_publication"] = {
