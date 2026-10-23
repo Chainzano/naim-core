@@ -381,7 +381,11 @@ Json TrainingStorageLifecycle::Preview(const Json &run, int owner,
       renew_();
     if (artifacts.WorkspaceReleaseState(job) == "released")
       continue;
-    auto reason = RetentionReason(store_, run, job);
+    std::string reason;
+    if (!artifacts.CanRetireWorkspace(job))
+      reason = "Keep unfinished work or work without checked recovery state.";
+    if (reason.empty())
+      reason = RetentionReason(store_, run, job);
     if (reason.empty()) {
       try {
         const auto release = artifacts.PreviewWorkspaceRelease(job);

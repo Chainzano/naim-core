@@ -100,10 +100,11 @@ ModelTrainingRepository::LoadModelTrainingRunSummaries() const {
       object("value", {"key", "label", "job_ids", "manual_status", "confirmed",
                        "confirmation_required", "budget_wait",
                        "recovery_pending", "resource_wait", "release_progress",
-                       "controller_check", "reused"});
+                       "controller_check", "reused", "branch_skipped"});
   auto run =
-      object("payload_json", {"id", "output_name", "created_at", "updated_at",
-                              "control", "error_message", "hidden", "operator"});
+      object("payload_json",
+             {"id", "output_name", "created_at", "updated_at", "control",
+              "error_message", "hidden", "operator", "workflow_finished"});
   Statement statement(
       db_, "SELECT id,json_set(" + run +
                ",'$.stages',json((SELECT json_group_array(json(" + stage +
