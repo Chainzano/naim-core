@@ -3572,26 +3572,20 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         stage["error_message"] = e.what();
       }
     }
-    auto latest = store.LoadModelTrainingRun(raw.at("id"));
-    if (latest && latest->payload_json == expected_payload &&
-        Json::parse(latest->payload_json).value("control", std::string{}) ==
+    const auto latest = store.LoadModelTrainingRun(raw.at("id"));
+    if (!latest || latest->payload_json != expected_payload ||
+        Json::parse(latest->payload_json).value("control", std::string{}) !=
             "running")
-      db.SaveRun(*latest, raw);
-    const auto final_record = store.LoadModelTrainingRun(raw.at("id"));
-    if (!final_record)
       continue;
-    auto final = BuildRunPayload(store, *final_record);
+    auto pending_record = *latest;
+    pending_record.payload_json = raw.dump();
+    const auto final = BuildRunPayload(store, pending_record);
     const auto status = final.value("status", std::string{});
     if (status == "completed") {
       db.Event(raw, "completed", "completed", "info",
                "All training stages completed. Open the run to review quality "
                "goals and results.");
-      auto saved = store.LoadModelTrainingRun(raw.at("id"));
-      if (saved) {
-        auto document = Json::parse(saved->payload_json);
-        document["workflow_finished"] = true;
-        db.SaveRun(*saved, document);
-      }
+      raw["workflow_finished"] = true;
     }
     if (status == "failed")
       db.Event(raw,
@@ -3600,7 +3594,6 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                "failed", "error",
                "Training needs recovery. Open the failed block for details.");
     if (status == "running") {
-      raw = Json::parse(final_record->payload_json);
       for (const auto &s : final["stages"])
         if (s.contains("job") &&
             s["job"].value("status", std::string{}) == "running") {
@@ -3619,7 +3612,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             auto value = metrics.back().payload;
             const auto ts = value.value("ts", 0.0);
             for (const auto *key :
-                 {"ts", "elapsed_seconds", "gpu_budget_used_hours"})
+                 {"ts", "elapsed_seconds", "gpu_budget_used_hours", "sequence",
+                  "source_offset"})
               value.erase(key);
             if (!value.empty() &&
                 value != work.value("metric", Json(nullptr))) {
@@ -3641,11 +3635,9 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                      "worker, transfer speed and logs. The action has not been "
                      "stopped.");
         }
-      const auto progress_record = store.LoadModelTrainingRun(raw.at("id"));
-      if (progress_record &&
-          progress_record->payload_json == final_record->payload_json)
-        db.SaveRun(*progress_record, raw);
-        }
+    }
+    // Persist stage state and measured-progress metadata in one update.
+    db.SaveRun(*latest, raw);
   }
 }
 } // namespace naim::controller
