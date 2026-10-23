@@ -460,6 +460,7 @@ int training_workspace_lifecycle_tests() {
       auto pending_source = source_run;
       pending_source["control"] = "running";
       pending_source["workflow_finished"] = false;
+      pending_source["graph"]["edges"][0]["targetHandle"] = "model";
       pending_source["stages"][1]["manual_status"] = "pending";
       pending_source["stages"][1]["job_ids"] = Json::array();
       pending_source["stages"][0]["job_ids"] = Json::array({unfinished.id});

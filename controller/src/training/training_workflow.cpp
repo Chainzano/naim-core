@@ -696,7 +696,7 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
         const auto bytes = value.at("size_bytes").get<std::uint64_t>();
         input_bytes += bytes;
         if (value.value("kind", std::string{}) == "model") model_bytes += bytes;
-        if (value.contains("transfer") && !cached_versions.contains(value.at("sha256"))) missing_bytes += bytes;
+        if (value.contains("transfer") && !value.at("transfer").value("local_source", false) && !cached_versions.contains(value.at("sha256"))) missing_bytes += bytes;
         for (const auto &child : value.value("dependency_bindings", Json::object())) measure(child);
         return;
       }

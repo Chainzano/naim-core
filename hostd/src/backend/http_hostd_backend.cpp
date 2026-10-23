@@ -297,6 +297,7 @@ void HttpHostdBackend::UpsertHostObservation(
 #if defined(__linux__)
   payload["runtime_capabilities"]["training_budget"] = 1;
   payload["runtime_capabilities"]["training_artifact_files"] = 1;
+  payload["runtime_capabilities"]["training_input_cache"] = 1;
   payload["runtime_capabilities"]["training_workspace_release"] = 1;
   payload["runtime_capabilities"]["training_artifact_cleanup"] = 1;
 #endif
