@@ -38,6 +38,26 @@ class ArtifactIdentityTests(unittest.TestCase):
         self.assertNotEqual(descriptor["sha256"], artifact("model", descriptor["path"], format="fixture-records", dependencies=descriptor["dependencies"])["sha256"])
         self.assertNotEqual(descriptor["sha256"], artifact("dataset", descriptor["path"], format="other-format", dependencies=descriptor["dependencies"])["sha256"])
 
+    def test_materialized_graph_context_is_not_immutable_manifest_metadata(self):
+        import json
+        source = self.make("saved")
+        selected = {**source, "workflow_run_id": "new-run",
+                    "workflow_stage_id": "saved-input", "workflow_output_key": "output",
+                    "workflow_result_id": source["sha256"]}
+        target = self.root / "new-run"
+        with patch.dict(os.environ, {"NAIM_EXECUTOR_OUTPUT": str(target),
+                "NAIM_TRAINING_JOB_ID": "copy", "NAIM_EXECUTOR_ASSIGNMENT": "1"}):
+            moved = materialize(selected, target / "materialized")
+            checked = validate_result({"schema_version": 1, "outputs": {"data": moved}},
+                {"outputs": [{"key": "data", "type": "dataset"}]}, target,
+                {"artifact": selected})["outputs"]["data"]
+        self.assertEqual(checked["sha256"], source["sha256"])
+        self.assertEqual(checked["workflow_stage_id"], "saved-input")
+        document = json.loads(Path(checked["manifest_path"]).read_text())
+        for key in ["workflow_run_id", "workflow_stage_id", "workflow_output_key", "workflow_result_id"]:
+            self.assertNotIn(key, document)
+        verify(checked)
+
     def test_dependency_order_is_canonical_and_duplicate_keys_are_rejected(self):
         a, b = self.make("a", b"a"), self.make("b", b"b")
         refs = [self.reference(a, "a"), self.reference(b, "b")]
