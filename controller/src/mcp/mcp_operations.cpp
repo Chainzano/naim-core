@@ -372,7 +372,8 @@ bool McpOperationAllowed(const Json &key, const Json &operation) {
   if (manage && role != "admin" &&
       !(module == "training" && role == "training_operator"))
     return false;
-  if (operation.at("id").get<std::string>().starts_with("training.cleanup.") &&
+  if ((operation.at("id").get<std::string>().starts_with("training.cleanup.") ||
+       operation.at("id") == "training.storage.plan" || operation.at("id") == "training.storage.execute") &&
       key.value("model_delete", std::string("none")) == "none")
     return false;
   if (operation.at("id") == "models.delete" &&

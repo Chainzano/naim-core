@@ -465,12 +465,12 @@ int training_workspace_lifecycle_tests() {
       pending_source["stages"][0]["job_ids"] = Json::array({unfinished.id});
       unfinished.status = "completed";
       store.UpsertModelTrainingJob(unfinished);
-      const auto preview = lifecycle.Preview(pending_source, 3, "fixture-key");
+      const auto preview = lifecycle.Preview(pending_source, 3, "");
       check(preview.at("items").empty() && std::any_of(preview.at("retained").begin(), preview.at("retained").end(), [&](const Json &item) {
         return item.at("job_id") == unfinished.id && item.at("reason") == "A graph consumer has not finished.";
       }), "an unresolved graph consumer did not pin its producer");
-      check(lifecycle.Preview(pending_source, 3, "fixture-key").at("id") == preview.at("id"), "unchanged local cleanup preview was not idempotent");
-      rejects([&] { lifecycle.Status("source-run", preview.at("id"), 4, "fixture-key"); }, "another owner read the local cleanup plan");
+      check(lifecycle.Preview(pending_source, 3, "").at("id") == preview.at("id"), "unchanged local cleanup preview was not idempotent");
+      rejects([&] { lifecycle.Status("source-run", preview.at("id"), 4, ""); }, "another owner read the local cleanup plan");
       rejects([&] { lifecycle.Execute("source-run", preview.at("id"), 3, "other-key"); }, "another key executed the local cleanup plan");
       naim::controller::ValidateTrainingStoragePolicy({{"reserve_gib", 32}, {"reserve_percent", 10}, {"automatic_cleanup", true}});
       rejects([&] { naim::controller::ValidateTrainingStoragePolicy({{"reserve_percent", -1}}); }, "a negative storage reserve was accepted");

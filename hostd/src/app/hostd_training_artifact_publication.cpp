@@ -344,11 +344,11 @@ void MaterializeTrainingArtifactFiles(Json &job, const std::string &node,
     const auto index = versions / (id + ".json");
     paths.ValidateOutput(index);
     {
-      std::ofstream saved(index.string() + "." + std::to_string(job.value("assignment_id", 0)) + ".tmp");
+      std::ofstream saved(index.string() + "." + naim::ComputeSha256Hex(output.string()) + ".tmp");
       saved << Json{{"sha256", id}, {"files", files}}.dump();
       saved.close();
       if (!saved) throw std::runtime_error("Cannot record the checked cache version.");
-      std::filesystem::rename(index.string() + "." + std::to_string(job.value("assignment_id", 0)) + ".tmp", index);
+      std::filesystem::rename(index.string() + "." + naim::ComputeSha256Hex(output.string()) + ".tmp", index);
     }
     prepared.emplace(
         id,

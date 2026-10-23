@@ -1840,11 +1840,15 @@ test("training storage previews local cleanup and keeps retention reasons visibl
   await panel.getByRole("button",{name:"Release previewed local copies",exact:true}).click();
   await expect(panel).toContainText("Local cleanup: completed");
   expect(executions).toBe(1);
-  await panel.getByText("Storage settings · buildhost",{exact:true}).click();
+  await panel.getByText("Storage settings · buildhost",{exact:true}).focus();
+  await page.keyboard.press("Enter");
   await panel.getByLabel("Minimum free reserve · GiB",{exact:true}).fill("48");
   await panel.getByRole("button",{name:"Save storage settings",exact:true}).click();
   await expect.poll(()=>saves).toBe(1);
   expect(nodes[0].policy.reserve_gib).toBe(48);
   await screenshot(page,testInfo,"training-storage-policy");
+  await page.addScriptTag({content:axe.source});
+  const accessibility = await page.evaluate(async () => window.axe.run(document.querySelector(".wf-storage-summary"), {runOnly:{type:"tag",values:["wcag2a","wcag2aa","wcag21aa"]}}));
+  expect(accessibility.violations).toEqual([]);
   expect(state.errors).toEqual([]);
 });

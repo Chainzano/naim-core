@@ -1,4 +1,8 @@
 #include "app/hostd_training_artifact_publication.h"
+#include "app/hostd_training_file_cache.h"
+#include <atomic>
+#include <thread>
+#include <exception>
 #include "naim/security/crypto_utils.h"
 #include <chrono>
 #include <fstream>
@@ -249,6 +253,33 @@ int hostd_training_artifact_publication_tests() {
     }); } catch (const std::exception &) { corruption_rejected = true; }
     check(corruption_rejected, "a changed pinned cache input was accepted");
     { std::ofstream restored(cache); restored << "model"; }
+    {
+      const auto source = root / "storage/parallel-source";
+      { std::ofstream saved(source); saved << "parallel"; }
+      std::atomic<int> transferred{0};
+      std::exception_ptr errors[2];
+      const auto sha = naim::ComputeSha256Hex("parallel");
+      const auto prepare = [&](int index) {
+        try {
+          auto parallel_job = job;
+          const auto directory = root / "storage" / ("parallel-" + std::to_string(index));
+          parallel_job["output_root"] = directory.string();
+          parallel_job["training_config"] = Json::object();
+          const std::vector<naim::storage::BatchFile> files{{directory / "inputs/payload", source.string(), sha, 8}};
+          naim::hostd::AcquireTrainingCachedFiles(parallel_job, "store01", files,
+            [&](const auto &, const auto &origin, const auto &target, const auto &) {
+              ++transferred;
+              std::this_thread::sleep_for(std::chrono::milliseconds(25));
+              std::filesystem::copy_file(origin, target, std::filesystem::copy_options::overwrite_existing);
+            }, {});
+        } catch (...) { errors[index] = std::current_exception(); }
+      };
+      std::thread first(prepare, 0), second(prepare, 1);
+      first.join(); second.join();
+      for (const auto &error : errors) if (error) std::rethrow_exception(error);
+      check(transferred == 1 && std::filesystem::equivalent(root / "storage/parallel-0/inputs/payload", root / "storage/parallel-1/inputs/payload"),
+            "concurrent consumers did not share one verified input download");
+    }
     auto outside_consumer = consumer;
     outside_consumer["training_config"]["executor_files"][0]["target_root"] =
         (root / "private" / "input").string();

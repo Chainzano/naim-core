@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -87,6 +88,14 @@ std::string RetentionReason(ControllerStore &store, const Json &source,
   }
   return {};
 }
+bool MayClean(ControllerStore &store, const Json &run, const std::string &id) {
+  if (id.empty())
+    return true;
+  const auto key = McpKeys(store.db_path()).Read(id);
+  const auto mode = key.value("model_delete", std::string("none"));
+  return McpKeys::Allows(key, "training", true) && mode != "none" &&
+         (mode == "all" || run.value("mcp_key_id", std::string{}) == id);
+}
 Json StopPlan(ControllerStore &store, Json plan, const std::string &message) {
   for (const auto &item : plan.at("items")) {
     if (!item.contains("release") ||
@@ -107,7 +116,8 @@ Json StopPlan(ControllerStore &store, Json plan, const std::string &message) {
   Save(store, plan);
   return plan;
 }
-Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease) {
+Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
+              const std::function<void()> &renew) {
   if (plan.at("state") != "queued" && plan.at("state") != "running")
     return plan;
   const auto key = plan.at("mcp_key_id").get<std::string>();
@@ -120,6 +130,9 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease) {
   if (!source)
     throw std::runtime_error("The cleanup source run is unavailable.");
   const auto run = Json::parse(source->payload_json);
+  if (!MayClean(store, run, key))
+    return StopPlan(store, plan,
+                    "Local cleanup permission is no longer available.");
   if (plan.value("automatic", false) &&
       plan.value("source_was_running", false) &&
       run.value("control", std::string{}) != "running")
@@ -128,6 +141,8 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease) {
   TrainingArtifacts artifacts(store);
   bool waiting = false;
   for (auto &item : plan["items"]) {
+    if (renew)
+      renew();
     if (item.value("state", std::string{}) == "released" ||
         item.value("state", std::string{}) == "retained")
       continue;
@@ -282,11 +297,16 @@ Json TrainingStorageNodes(ControllerStore &store) {
 
 Json TrainingStorageLifecycle::Preview(const Json &run, int owner,
                                        const std::string &key) {
+  if (!MayClean(store_, run, key))
+    throw std::invalid_argument(
+        "This MCP key cannot release these Training working copies.");
   Json plan = {{"run_id", run.at("id")},    {"owner_user_id", owner},
                {"mcp_key_id", key},         {"items", Json::array()},
                {"retained", Json::array()}, {"state", "preview"}};
   TrainingArtifacts artifacts(store_);
   for (const auto &job : Jobs(run)) {
+    if (renew_)
+      renew_();
     if (artifacts.WorkspaceReleaseState(job) == "released")
       continue;
     auto reason = RetentionReason(store_, run, job);
@@ -314,6 +334,10 @@ Json TrainingStorageLifecycle::Execute(const std::string &run,
                                        const std::string &id, int owner,
                                        const std::string &key) {
   auto plan = Status(run, id, owner, key);
+  const auto source = store_.LoadModelTrainingRun(run);
+  if (!source || !MayClean(store_, Json::parse(source->payload_json), key))
+    throw std::invalid_argument(
+        "This MCP key cannot release these Training working copies.");
   if (const auto active =
           store_.LoadControllerSetting("training.storage.active." + run)) {
     const auto prior = Read(store_, *active);
@@ -350,16 +374,20 @@ Json TrainingStorageLifecycle::Status(const std::string &run,
   Owned(plan, run, owner, key);
   return plan;
 }
-void TrainingStorageLifecycle::Pump(const std::string &lease) {
+void TrainingStorageLifecycle::Pump(const std::string &lease,
+                                    const std::function<void()> &renew) {
+  renew_ = renew;
   // Reconcile recorded plans before considering new releases. Only one bounded
   // batch per source run is queued; repeated pumps use the same worker plans.
   for (const auto &record : store_.LoadModelTrainingRunSummaries()) {
+    if (renew)
+      renew();
     const auto id = record.id;
     const auto setting =
         store_.LoadControllerSetting("training.storage.active." + id);
     if (setting) {
       try {
-        PumpPlan(store_, Read(store_, *setting), lease);
+        PumpPlan(store_, Read(store_, *setting), lease, renew);
       } catch (const std::exception &error) {
         auto plan = Read(store_, *setting);
         plan["state"] = "failed";
@@ -382,6 +410,8 @@ void TrainingStorageLifecycle::Pump(const std::string &lease) {
   // Release completed stages after their consumers finish, even before
   // pressure.
   for (const auto &record : store_.LoadModelTrainingRunSummaries()) {
+    if (renew)
+      renew();
     const auto summary = Json::parse(record.payload_json);
     if (!summary.contains("operator") || summary.value("hidden", false))
       continue;
@@ -409,10 +439,14 @@ void TrainingStorageLifecycle::Pump(const std::string &lease) {
       continue;
     const auto run = Json::parse(record_full->payload_json);
     const auto key = run.value("mcp_key_id", std::string{});
-    if (!key.empty() && !McpKeys(store_.db_path()).CanTrainRun(record.id))
+    if ((!key.empty() && !McpKeys(store_.db_path()).CanTrainRun(record.id)) ||
+        !MayClean(store_, run, key))
       continue;
     auto plan = Preview(run, run.at("operator").at("user_id"), key);
     if (plan.at("items").empty() || plan.at("state") != "preview")
+      continue;
+    const auto mode = std::getenv("NAIM_TRAINING_STORAGE_AUTOMATION");
+    if (mode && std::string(mode) == "preview")
       continue;
     plan["automatic"] = true;
     plan["source_was_running"] =

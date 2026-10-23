@@ -1,5 +1,6 @@
 #pragma once
 #include "naim/state/sqlite_store.h"
+#include <functional>
 #include <nlohmann/json.hpp>
 
 namespace naim::controller {
@@ -18,9 +19,10 @@ public:
                         int owner, const std::string &key);
   nlohmann::json Status(const std::string &run, const std::string &plan,
                         int owner, const std::string &key);
-  void Pump(const std::string &lease);
+  void Pump(const std::string &lease, const std::function<void()> &renew = {});
 
 private:
   ControllerStore &store_;
+  std::function<void()> renew_;
 };
 } // namespace naim::controller

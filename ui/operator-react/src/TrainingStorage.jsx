@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from "react";
+import React, { useEffect, useId, useRef, useState } from "react";
 
 const gib = value => Number.isFinite(value) ? `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value / 1024 ** 3)} GiB` : "Not measured";
 const send = body => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -29,6 +29,9 @@ function StoragePolicy({ node, fetchJson, path, onSaved }) {
 }
 
 export default function TrainingStorage({ runId, fetchJson, path, canManage, canConfigure, nodeNames = [] }) {
+  const previewButton = useRef(null);
+  const activeRun = useRef(runId);
+  activeRun.current = runId;
   const [nodes, setNodes] = useState([]);
   const [plan, setPlan] = useState(null);
   const [error, setError] = useState("");
@@ -45,7 +48,7 @@ export default function TrainingStorage({ runId, fetchJson, path, canManage, can
     read(); const timer = window.setInterval(read, 30000);
     return () => { active = false; window.clearInterval(timer); };
   }, [runId, fetchJson, path, reload]);
-  useEffect(() => { setPlan(null); setError(""); }, [runId]);
+  useEffect(() => { setPlan(null); setError(""); setBusy(false); }, [runId]);
   useEffect(() => {
     if (!plan || !["queued", "running"].includes(plan.state)) return;
     let active = true;
@@ -60,8 +63,10 @@ export default function TrainingStorage({ runId, fetchJson, path, canManage, can
   async function action(kind) {
     setBusy(true); setError("");
     try {
-      const response = await fetchJson(path(`runs/${encodeURIComponent(runId)}/storage/${kind}`), send(kind === "execute" ? { plan_id: plan.id } : {}));
+      const response = await fetchJson(path(`runs/${encodeURIComponent(runId)}/storage/${kind}`), send(kind === "execute" || kind === "cancel" ? { plan_id: plan.id } : {}));
+      if (activeRun.current !== runId) return;
       setPlan(response.plan); setReload(value => value + 1);
+      if (kind === "execute") previewButton.current?.focus();
     } catch (error) { setError(error.message); }
     finally { setBusy(false); }
   }
@@ -69,7 +74,7 @@ export default function TrainingStorage({ runId, fetchJson, path, canManage, can
   if (!nodes.length && !error) return null;
   return <section className="wf-storage-summary" aria-label="Training storage">
     <div className="wf-storage-heading"><div><h4>Training storage</h4><p className="list-detail">Working copies stay on compute nodes. Checked results and recovery data stay on storage.</p></div>
-      <div className="toolbar"><button type="button" className="ghost-button" disabled={busy} onClick={() => setReload(value => value + 1)}>Refresh storage</button>{canManage && <button type="button" className="ghost-button" disabled={working} onClick={() => action("plan")}>Preview local cleanup</button>}</div></div>
+      <div className="toolbar"><button type="button" className="ghost-button" disabled={busy} onClick={() => setReload(value => value + 1)}>Refresh storage</button>{canManage && <button ref={previewButton} type="button" className="ghost-button" disabled={working} onClick={() => action("plan")}>Preview local cleanup</button>}</div></div>
     {error && <p role="alert">{error}</p>}
     <div className="wf-storage-nodes">{nodes.filter(node => !nodeNames.length || nodeNames.includes(node.node_name)).map(node => <article key={node.node_name} className="wf-storage-node">
       <div className="wf-storage-heading"><h5>{node.node_name}</h5><span className="list-detail">{node.measurement_status === "current" ? node.pressure ? "Low free space" : "Space available" : "Waiting for current measurement"}</span></div>
@@ -79,6 +84,8 @@ export default function TrainingStorage({ runId, fetchJson, path, canManage, can
     </article>)}</div>
     {plan && <div className="wf-storage-plan"><p role="status">Local cleanup: {plan.state}. Workspaces selected: {plan.items?.length || 0}. Retained: {(plan.retained?.length || 0) + (plan.items || []).filter(item => item.state === "retained").length}.</p>
       {plan.message && <p role="alert">{plan.message}</p>}
+      {["queued", "running"].includes(plan.state) && <button type="button" className="ghost-button" disabled={busy} onClick={() => action("cancel")}>Stop local cleanup</button>}
+      {["failed", "stopped"].includes(plan.state) && <button type="button" className="ghost-button" disabled={busy} onClick={() => action("execute")}>Resume checked cleanup</button>}
       {plan.state === "preview" && <><p>Remove only these checked local working copies. Keep permanent files, logs and recovery data on storage.</p><button type="button" className="ghost-button" disabled={working || !plan.items?.length} onClick={() => action("execute")}>Release previewed local copies</button></>}
       <details><summary>Workspaces and retention reasons</summary><ul>{[...(plan.items || []), ...(plan.retained || [])].map(item => <li key={item.job_id}><span className="wf-path">{item.job_id}</span> — {item.reason || item.state}</li>)}</ul></details>
     </div>}

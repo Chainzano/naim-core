@@ -61,6 +61,9 @@ bool Checked(const fs::path &path, const std::string &sha,
 }
 void Evict(const fs::path &root, std::uintmax_t required,
            const std::set<std::string> &selected) {
+  FileLock maintenance(root / "maintenance.lock", false);
+  if (!maintenance.held())
+    return;
   std::vector<fs::directory_entry> candidates;
   for (const auto &entry : fs::directory_iterator(root))
     if (!entry.is_symlink() && entry.is_directory() &&
@@ -76,11 +79,16 @@ void Evict(const fs::path &root, std::uintmax_t required,
       break;
     FileLock lock(root / (entry.path().filename().string() + ".lock"), false);
     const auto file = entry.path() / "payload";
-    if (!lock.held() || fs::is_symlink(file) || !fs::is_regular_file(file) ||
-        fs::hard_link_count(file) != 1)
+    if (!lock.held())
       continue;
-    fs::remove(
-        file); // Other links pin active and recoverable assignment views.
+    if (fs::is_regular_file(file) && !fs::is_symlink(file) &&
+        fs::hard_link_count(file) == 1)
+      fs::remove(
+          file); // Other links pin active and recoverable assignment views.
+    const auto partial = entry.path() / "payload.partial";
+    if (fs::is_regular_file(partial) && !fs::is_symlink(partial) &&
+        fs::hard_link_count(partial) == 1)
+      fs::remove(partial); // No active transfer holds this digest lock.
     std::error_code error;
     fs::remove(entry.path(), error);
   }

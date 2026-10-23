@@ -718,7 +718,10 @@ Json TrainingArtifacts::BuildWorkspaceRelease(const std::string &job_id,
       if (PathReferences(run.value("graph", Json::object()), root))
         throw std::invalid_argument("An unfinished graph pins this workspace path.");
       for (const auto &stage : run.at("stages"))
-        if (stage.contains("recovery_input") && PathReferences(stage.at("recovery_input"), root))
+        if (stage.contains("recovery_input") &&
+            stage.value("manual_status", std::string{}) != "completed" &&
+            stage.value("manual_status", std::string{}) != "skipped" &&
+            PathReferences(stage.at("recovery_input"), root))
           throw std::invalid_argument("An unfinished recovery pins this workspace path.");
     }
     Json copies = Json::array();
