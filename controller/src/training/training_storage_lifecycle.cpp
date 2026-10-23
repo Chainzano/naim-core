@@ -216,6 +216,16 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
 }
 } // namespace
 
+std::uint64_t TrainingStorageReservation(const Json &config,
+                                         std::set<std::string> &present) {
+  auto bytes = config.value("min_free_disk_bytes", std::uint64_t{0});
+  if (!config.contains("storage_missing_inputs"))
+    return bytes + config.value("storage_input_bytes", std::uint64_t{0});
+  for (const auto &[sha, size] : config.at("storage_missing_inputs").items())
+    if (present.insert(sha).second)
+      bytes += size.get<std::uint64_t>();
+  return bytes;
+}
 void ValidateTrainingStoragePolicy(const Json &policy) {
   if (!policy.is_object() || policy.size() > 3)
     throw std::invalid_argument("Use a Training storage policy object.");
@@ -280,12 +290,21 @@ Json TrainingStorageNodes(ControllerStore &store) {
         }
     }
     std::uint64_t reserved = 0;
+    std::set<std::string> present;
+    if (const auto observed = store.LoadHostObservation(host.node_name)) {
+      const auto telemetry =
+          Json::parse(observed->disk_telemetry_json, nullptr, false);
+      if (telemetry.is_object())
+        for (const auto &sha : telemetry.value("training_cache", Json::object())
+                                   .value("available_versions", Json::array()))
+          if (sha.is_string())
+            present.insert(sha);
+    }
     for (const auto &state : {"queued", "running", "stopping"})
       for (const auto &job : store.LoadModelTrainingJobs(state))
         if (job.node_name == host.node_name) {
           const auto config = Json::parse(job.training_config_json);
-          reserved += config.value("min_free_disk_bytes", std::uint64_t{0}) +
-                      config.value("storage_input_bytes", std::uint64_t{0});
+          reserved += TrainingStorageReservation(config, present);
         }
     node["reserved_bytes"] = reserved;
     if (node.contains("cache") && node["cache"].is_object())

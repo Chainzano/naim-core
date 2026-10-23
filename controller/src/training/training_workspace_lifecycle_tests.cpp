@@ -473,6 +473,12 @@ int training_workspace_lifecycle_tests() {
       check(lifecycle.Preview(pending_source, 3, "").at("id") == preview.at("id"), "unchanged local cleanup preview was not idempotent");
       rejects([&] { lifecycle.Status("source-run", preview.at("id"), 4, ""); }, "another owner read the local cleanup plan");
       rejects([&] { lifecycle.Execute("source-run", preview.at("id"), 3, "other-key"); }, "another key executed the local cleanup plan");
+      std::set<std::string> present{"cached"};
+      check(naim::controller::TrainingStorageReservation({{"min_free_disk_bytes", 20},
+          {"storage_missing_inputs", {{"cached", 100}, {"shared", 200}}}}, present) == 220 &&
+          naim::controller::TrainingStorageReservation({{"min_free_disk_bytes", 5},
+          {"storage_missing_inputs", {{"shared", 200}}}}, present) == 5,
+          "parallel assignments reserved a shared or already cached input twice");
       naim::controller::ValidateTrainingStoragePolicy({{"reserve_gib", 32}, {"reserve_percent", 10}, {"automatic_cleanup", true}});
       rejects([&] { naim::controller::ValidateTrainingStoragePolicy({{"reserve_percent", -1}}); }, "a negative storage reserve was accepted");
       rejects([&] { naim::controller::ValidateTrainingStoragePolicy({{"delete_canonical", true}}); }, "a local storage policy accepted canonical deletion");

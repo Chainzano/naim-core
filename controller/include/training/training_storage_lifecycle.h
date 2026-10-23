@@ -2,8 +2,11 @@
 #include "naim/state/sqlite_store.h"
 #include <functional>
 #include <nlohmann/json.hpp>
+#include <set>
 
 namespace naim::controller {
+std::uint64_t TrainingStorageReservation(const nlohmann::json &config,
+                                         std::set<std::string> &present);
 nlohmann::json TrainingStorageNodes(ControllerStore &store);
 nlohmann::json TrainingStoragePolicy(ControllerStore &store,
                                      const std::string &node);

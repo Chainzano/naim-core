@@ -93,11 +93,14 @@ Json StorageCapacityWait(ControllerStore &store, const Json &job,
       !disks.at("items").is_array())
     return unknown();
   std::uint64_t reserved = 0;
+  std::set<std::string> present;
+  for (const auto &sha : disks.value("training_cache", Json::object()).value("available_versions", Json::array()))
+    if (sha.is_string()) present.insert(sha);
   for (const auto &active : active_jobs) {
     if (active.id == job.at("id").get<std::string>() || active.node_name != node || !Active(active.status))
       continue;
     const auto config = Json::parse(active.training_config_json);
-    reserved += config.value("min_free_disk_bytes", std::uint64_t{0});
+    reserved += TrainingStorageReservation(config, present);
   }
   for (const auto &disk : disks.at("items")) {
     if (!disk.is_object() ||
@@ -110,7 +113,7 @@ Json StorageCapacityWait(ControllerStore &store, const Json &job,
     const auto policy = TrainingStoragePolicy(store, node);
     const auto safety = std::max(static_cast<std::uint64_t>(policy.at("reserve_gib").get<double>() * 1024 * 1024 * 1024),
         static_cast<std::uint64_t>(disk.value("total_bytes", std::uint64_t{0}) * policy.at("reserve_percent").get<double>() / 100));
-    const auto needed = required + safety;
+    const auto needed = TrainingStorageReservation(job.at("training_config"), present) + safety;
     if (available >= reserved && available - reserved >= needed)
       return Json::object();
     return {{"node_name", node},
@@ -688,6 +691,7 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
           if (sha.is_string()) cached_versions.insert(sha);
     }
     std::set<std::string> input_versions;
+    Json missing_inputs = Json::object();
     std::uint64_t input_bytes = 0, model_bytes = 0, missing_bytes = 0;
     std::function<void(const Json &)> measure = [&](const Json &value) {
       if (!value.is_structured()) return;
@@ -696,7 +700,9 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
         const auto bytes = value.at("size_bytes").get<std::uint64_t>();
         input_bytes += bytes;
         if (value.value("kind", std::string{}) == "model") model_bytes += bytes;
-        if (value.contains("transfer") && !value.at("transfer").value("local_source", false) && !cached_versions.contains(value.at("sha256"))) missing_bytes += bytes;
+        if (value.contains("transfer") && !value.at("transfer").value("local_source", false) && !cached_versions.contains(value.at("sha256"))) {
+          missing_bytes += bytes; missing_inputs[value.at("sha256").get<std::string>()] = bytes;
+        }
         for (const auto &child : value.value("dependency_bindings", Json::object())) measure(child);
         return;
       }
@@ -709,6 +715,7 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
         static_cast<std::uint64_t>(model_bytes * (disk.value("model_multiplier", 0.0) + disk.value("checkpoint_copies", 0) * 4.0));
     config["min_free_disk_bytes"] = std::max(config.at("min_free_disk_bytes").get<std::uint64_t>(), writes);
     config["storage_input_bytes"] = missing_bytes;
+    config["storage_missing_inputs"] = missing_inputs;
     config["storage_estimate_complete"] = disk.value("complete", false);
     const auto storage_policy = TrainingStoragePolicy(store, node);
     config["storage_reserve_bytes"] = static_cast<std::uint64_t>(storage_policy.at("reserve_gib").get<double>() * 1024 * 1024 * 1024);
