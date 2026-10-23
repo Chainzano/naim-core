@@ -390,6 +390,15 @@ int training_artifacts_tests() {
     copied_receipt("prepared-existing", [](Json &) {});
     artifacts.RegisterJob("prepared-existing", "Prepared registered input");
     artifacts.RegisterJob("prepared-existing", "Idempotent prepared copy");
+    copied_receipt("prepared-graph-context", [](Json &copy) {
+      copy.update({{"workflow_run_id", "new-run"},
+                   {"workflow_stage_id", "saved-input"},
+                   {"workflow_output_key", "output"},
+                   {"workflow_result_id", std::string(64, 'd')}});
+    });
+    artifacts.RegisterJob("prepared-graph-context", "Same content in a new graph");
+    check(!artifacts.Resolve(std::string(64, 'd'), "", false).contains("workflow_run_id"),
+          "graph edge context changed immutable content metadata");
     bool prepared_registered = false;
     for (const auto &version : artifacts.List())
       if (version.at("sha256") == std::string(64, 'd'))

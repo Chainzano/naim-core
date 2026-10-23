@@ -1,10 +1,11 @@
 """Shared data requirements for executor ports and saved artifact descriptors."""
 
-# These fields describe a copy or its transport, not immutable content.
+# These fields describe a copy, graph selection or transport, not immutable content.
 LOCATION_FIELDS = frozenset({"path", "path_kind", "manifest_path", "manifest_sha256",
     "artifact_relative_path", "manifest_relative_path", "storage_publication",
     "node_name", "verified_node", "transfer", "dependency_bindings",
-    "producer_job_id", "assignment_id", "observations"})
+    "producer_job_id", "assignment_id", "observations", "workflow_run_id",
+    "workflow_stage_id", "workflow_output_key", "workflow_result_id"})
 
 
 def manifest_document(value):

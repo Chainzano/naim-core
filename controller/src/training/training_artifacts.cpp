@@ -108,7 +108,8 @@ Json Metadata(Json value) {
         "artifact_relative_path", "manifest_relative_path",
         "storage_publication", "node_name", "verified_node", "transfer",
         "dependency_bindings", "producer_job_id", "assignment_id",
-        "observations", "copy_role", "source_controller"})
+        "observations", "copy_role", "source_controller", "workflow_run_id",
+        "workflow_stage_id", "workflow_output_key", "workflow_result_id"})
     value.erase(key);
   auto &references = value.at("dependencies");
   std::sort(references.begin(), references.end(),
