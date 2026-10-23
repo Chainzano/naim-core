@@ -1,8 +1,8 @@
 #include "naim/security/crypto_utils.h"
 #include "training/training_artifacts.h"
-#include "training/training_storage_lifecycle.h"
 #include "training/training_executor_contract.h"
 #include "training/training_service.h"
+#include "training/training_storage_lifecycle.h"
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -223,6 +223,27 @@ int training_workspace_lifecycle_tests() {
     check(artifacts.Resolve(sha, "compute", false).at("node_name") ==
               "store01",
           "retirement lost its canonical storage location");
+    {
+      const auto original_capabilities = compute.capabilities_json;
+      auto capabilities = Json::parse(compute.capabilities_json);
+      capabilities["runtime_capabilities"]["training_input_cache"] = 1;
+      compute.capabilities_json = capabilities.dump();
+      store.UpsertRegisteredHost(compute);
+      Json restored_inputs = {{"model", model}}, restored_config;
+      naim::controller::PrepareTrainingExecutorInputs(
+          store, "compute",
+          "/compute/training/workflows/future-run/future-check",
+          restored_inputs, restored_config, true);
+      check(restored_inputs.at("model").at("sha256") == sha &&
+                restored_inputs.at("model").at("transfer").at("type") ==
+                    "files-v2" &&
+                restored_config.at("executor_files")[0].at(
+                    "storage_node_name") == "store01",
+            "a later CUDA action could not prepare the same checked version "
+            "after workspace retirement");
+      compute.capabilities_json = original_capabilities;
+      store.UpsertRegisteredHost(compute);
+    }
     consumer.id = "late-consumer";
     consumer.status = "queued";
     rejects([&] { artifacts.CommitJob(consumer); },
@@ -467,21 +488,53 @@ int training_workspace_lifecycle_tests() {
       unfinished.status = "completed";
       store.UpsertModelTrainingJob(unfinished);
       const auto preview = lifecycle.Preview(pending_source, 3, "");
-      check(preview.at("items").empty() && std::any_of(preview.at("retained").begin(), preview.at("retained").end(), [&](const Json &item) {
-        return item.at("job_id") == unfinished.id && item.at("reason") == "A graph consumer has not finished.";
-      }), "an unresolved graph consumer did not pin its producer");
-      check(lifecycle.Preview(pending_source, 3, "").at("id") == preview.at("id"), "unchanged local cleanup preview was not idempotent");
-      rejects([&] { lifecycle.Status("source-run", preview.at("id"), 4, ""); }, "another owner read the local cleanup plan");
-      rejects([&] { lifecycle.Execute("source-run", preview.at("id"), 3, "other-key"); }, "another key executed the local cleanup plan");
+      check(preview.at("items").empty() &&
+                std::any_of(preview.at("retained").begin(),
+                            preview.at("retained").end(),
+                            [&](const Json &item) {
+                              return item.at("job_id") == unfinished.id &&
+                                     item.at("reason") ==
+                                         "A graph consumer has not finished.";
+                            }),
+            "an unresolved graph consumer did not pin its producer");
+      check(lifecycle.Preview(pending_source, 3, "").at("id") ==
+                preview.at("id"),
+            "unchanged local cleanup preview was not idempotent");
+      rejects([&] { lifecycle.Status("source-run", preview.at("id"), 4, ""); },
+              "another owner read the local cleanup plan");
+      rejects(
+          [&] {
+            lifecycle.Execute("source-run", preview.at("id"), 3, "other-key");
+          },
+          "another key executed the local cleanup plan");
       std::set<std::string> present{"cached"};
-      check(naim::controller::TrainingStorageReservation({{"min_free_disk_bytes", 20},
-          {"storage_missing_inputs", {{"cached", 100}, {"shared", 200}}}}, present) == 220 &&
-          naim::controller::TrainingStorageReservation({{"min_free_disk_bytes", 5},
-          {"storage_missing_inputs", {{"shared", 200}}}}, present) == 5,
-          "parallel assignments reserved a shared or already cached input twice");
-      naim::controller::ValidateTrainingStoragePolicy({{"reserve_gib", 32}, {"reserve_percent", 10}, {"automatic_cleanup", true}});
-      rejects([&] { naim::controller::ValidateTrainingStoragePolicy({{"reserve_percent", -1}}); }, "a negative storage reserve was accepted");
-      rejects([&] { naim::controller::ValidateTrainingStoragePolicy({{"delete_canonical", true}}); }, "a local storage policy accepted canonical deletion");
+      check(
+          naim::controller::TrainingStorageReservation(
+              {{"min_free_disk_bytes", 20},
+               {"storage_missing_inputs", {{"cached", 100}, {"shared", 200}}}},
+              present) == 220 &&
+              naim::controller::TrainingStorageReservation(
+                  {{"min_free_disk_bytes", 5},
+                   {"storage_missing_inputs", {{"shared", 200}}}},
+                  present) == 5,
+          "parallel assignments reserved a shared or already cached input "
+          "twice");
+      naim::controller::ValidateTrainingStoragePolicy(
+          {{"reserve_gib", 32},
+           {"reserve_percent", 10},
+           {"automatic_cleanup", true}});
+      rejects(
+          [&] {
+            naim::controller::ValidateTrainingStoragePolicy(
+                {{"reserve_percent", -1}});
+          },
+          "a negative storage reserve was accepted");
+      rejects(
+          [&] {
+            naim::controller::ValidateTrainingStoragePolicy(
+                {{"delete_canonical", true}});
+          },
+          "a local storage policy accepted canonical deletion");
     }
     // An unchanged prepared input retains its original canonical publication.
     // Its own worker receipt has no new aggregate publication or report file.

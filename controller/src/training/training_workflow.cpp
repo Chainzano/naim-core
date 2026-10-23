@@ -5,7 +5,6 @@
 #include "naim/state/sqlite_statement.h"
 #include "training/training_artifact_cleanup.h"
 #include "training/training_artifacts.h"
-#include "training/training_storage_lifecycle.h"
 #include "training/training_budget.h"
 #include "training/training_controller_checks.h"
 #include "training/training_credentials.h"
@@ -15,6 +14,7 @@
 #include "training/training_native_artifacts.h"
 #include "training/training_recovery.h"
 #include "training/training_service.h"
+#include "training/training_storage_lifecycle.h"
 #include "training/training_workflow_catalog.h"
 #include <algorithm>
 #include <cctype>
@@ -94,8 +94,10 @@ Json StorageCapacityWait(ControllerStore &store, const Json &job,
     return unknown();
   std::uint64_t reserved = 0;
   std::set<std::string> present;
-  for (const auto &sha : disks.value("training_cache", Json::object()).value("available_versions", Json::array()))
-    if (sha.is_string()) present.insert(sha);
+  for (const auto &sha : disks.value("training_cache", Json::object())
+                             .value("available_versions", Json::array()))
+    if (sha.is_string())
+      present.insert(sha);
   for (const auto &active : active_jobs) {
     if (active.id == job.at("id").get<std::string>() || active.node_name != node || !Active(active.status))
       continue;
@@ -111,9 +113,14 @@ Json StorageCapacityWait(ControllerStore &store, const Json &job,
       continue;
     const auto available = disk.at("free_bytes").get<std::uint64_t>();
     const auto policy = TrainingStoragePolicy(store, node);
-    const auto safety = std::max(static_cast<std::uint64_t>(policy.at("reserve_gib").get<double>() * 1024 * 1024 * 1024),
-        static_cast<std::uint64_t>(disk.value("total_bytes", std::uint64_t{0}) * policy.at("reserve_percent").get<double>() / 100));
-    const auto needed = TrainingStorageReservation(job.at("training_config"), present) + safety;
+    const auto safety = std::max(
+        static_cast<std::uint64_t>(policy.at("reserve_gib").get<double>() *
+                                   1024 * 1024 * 1024),
+        static_cast<std::uint64_t>(disk.value("total_bytes", std::uint64_t{0}) *
+                                   policy.at("reserve_percent").get<double>() /
+                                   100));
+    const auto needed =
+        TrainingStorageReservation(job.at("training_config"), present) + safety;
     if (available >= reserved && available - reserved >= needed)
       return Json::object();
     return {{"node_name", node},
@@ -125,7 +132,8 @@ Json StorageCapacityWait(ControllerStore &store, const Json &job,
              "Waiting for storage on " + node + ": " +
                  std::to_string(available / (1024 * 1024)) +
                  " MiB available; " + std::to_string(needed / (1024 * 1024)) +
-                 " MiB required including safety reserve; " + std::to_string(reserved / (1024 * 1024)) +
+                 " MiB required including safety reserve; " +
+                 std::to_string(reserved / (1024 * 1024)) +
                  " MiB reserved for active Training work. This action will "
                  "continue automatically."}};
   }
@@ -685,40 +693,60 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     config["executor_inputs"] = resolved_inputs;
     std::set<std::string> cached_versions;
     if (const auto observed = store.LoadHostObservation(node)) {
-      const auto telemetry = Json::parse(observed->disk_telemetry_json, nullptr, false);
+      const auto telemetry =
+          Json::parse(observed->disk_telemetry_json, nullptr, false);
       if (telemetry.is_object())
-        for (const auto &sha : telemetry.value("training_cache", Json::object()).value("available_versions", Json::array()))
-          if (sha.is_string()) cached_versions.insert(sha);
+        for (const auto &sha : telemetry.value("training_cache", Json::object())
+                                   .value("available_versions", Json::array()))
+          if (sha.is_string())
+            cached_versions.insert(sha);
     }
     std::set<std::string> input_versions;
     Json missing_inputs = Json::object();
     std::uint64_t input_bytes = 0, model_bytes = 0, missing_bytes = 0;
     std::function<void(const Json &)> measure = [&](const Json &value) {
-      if (!value.is_structured()) return;
-      if (value.is_object() && value.contains("sha256") && value.contains("size_bytes")) {
-        if (!input_versions.insert(value.at("sha256")).second) return;
+      if (!value.is_structured())
+        return;
+      if (value.is_object() && value.contains("sha256") &&
+          value.contains("size_bytes")) {
+        if (!input_versions.insert(value.at("sha256")).second)
+          return;
         const auto bytes = value.at("size_bytes").get<std::uint64_t>();
         input_bytes += bytes;
-        if (value.value("kind", std::string{}) == "model") model_bytes += bytes;
-        if (value.contains("transfer") && !value.at("transfer").value("local_source", false) && !cached_versions.contains(value.at("sha256"))) {
-          missing_bytes += bytes; missing_inputs[value.at("sha256").get<std::string>()] = bytes;
+        if (value.value("kind", std::string{}) == "model")
+          model_bytes += bytes;
+        if (value.contains("transfer") &&
+            !value.at("transfer").value("local_source", false) &&
+            !cached_versions.contains(value.at("sha256"))) {
+          missing_bytes += bytes;
+          missing_inputs[value.at("sha256").get<std::string>()] = bytes;
         }
-        for (const auto &child : value.value("dependency_bindings", Json::object())) measure(child);
+        for (const auto &child :
+             value.value("dependency_bindings", Json::object()))
+          measure(child);
         return;
       }
-      for (const auto &child : value) measure(child);
+      for (const auto &child : value)
+        measure(child);
     };
     measure(resolved_inputs);
-    const auto disk = operation.at("resources").value("disk_usage", Json::object());
-    const auto writes = disk.value("temporary_bytes", std::uint64_t{0}) +
-        static_cast<std::uint64_t>(input_bytes * disk.value("input_multiplier", 0.0)) +
-        static_cast<std::uint64_t>(model_bytes * (disk.value("model_multiplier", 0.0) + disk.value("checkpoint_copies", 0) * 4.0));
-    config["min_free_disk_bytes"] = std::max(config.at("min_free_disk_bytes").get<std::uint64_t>(), writes);
+    const auto disk =
+        operation.at("resources").value("disk_usage", Json::object());
+    const auto writes =
+        disk.value("temporary_bytes", std::uint64_t{0}) +
+        static_cast<std::uint64_t>(input_bytes *
+                                   disk.value("input_multiplier", 0.0)) +
+        static_cast<std::uint64_t>(model_bytes *
+                                   (disk.value("model_multiplier", 0.0) +
+                                    disk.value("checkpoint_copies", 0) * 4.0));
+    config["min_free_disk_bytes"] =
+        std::max(config.at("min_free_disk_bytes").get<std::uint64_t>(), writes);
     config["storage_input_bytes"] = missing_bytes;
     config["storage_missing_inputs"] = missing_inputs;
     config["storage_estimate_complete"] = disk.value("complete", false);
     const auto storage_policy = TrainingStoragePolicy(store, node);
-    config["storage_reserve_bytes"] = static_cast<std::uint64_t>(storage_policy.at("reserve_gib").get<double>() * 1024 * 1024 * 1024);
+    config["storage_reserve_bytes"] = static_cast<std::uint64_t>(
+        storage_policy.at("reserve_gib").get<double>() * 1024 * 1024 * 1024);
     if (recovery_stage != run.at("stages").end() && recovery_stage->contains("recovery_input"))
       config["recovery_input"] = recovery_stage->at("recovery_input");
     const auto storage = s.value("storage_node", run.value("storage_node", std::string{}));
@@ -1156,12 +1184,19 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
   bool disk_complete = true;
   for (const auto &block : graph.at("nodes"))
     if (block.at("type") == "artifact" && store) {
-      const auto value = TrainingArtifact(*store, block.at("settings").at("artifact_id"));
+      const auto value =
+          TrainingArtifact(*store, block.at("settings").at("artifact_id"));
       std::function<void(const Json &)> add = [&](const Json &item) {
-        if (!item.contains("sha256") || !item.contains("size_bytes")) { disk_complete = false; return; }
+        if (!item.contains("sha256") || !item.contains("size_bytes")) {
+          disk_complete = false;
+          return;
+        }
         const std::string sha = item.at("sha256");
-        inputs[block.at("id")].insert(sha); artifacts[sha] = item;
-        for (const auto &child : item.value("dependency_bindings", Json::object())) add(child);
+        inputs[block.at("id")].insert(sha);
+        artifacts[sha] = item;
+        for (const auto &child :
+             item.value("dependency_bindings", Json::object()))
+          add(child);
       };
       add(value);
     }
@@ -1170,13 +1205,16 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
   for (std::size_t pass = 0; pass < graph.at("nodes").size(); ++pass) {
     bool changed = false;
     for (const auto &edge : graph.at("edges")) {
-      if (edge.value("targetHandle", std::string{}) == "after") continue;
+      if (edge.value("targetHandle", std::string{}) == "after")
+        continue;
       auto &target = inputs[edge.at("target")];
       const auto old = target.size();
       const auto &source = inputs[edge.at("source")];
-      target.insert(source.begin(), source.end()); changed |= old != target.size();
+      target.insert(source.begin(), source.end());
+      changed |= old != target.size();
     }
-    if (!changed) break;
+    if (!changed)
+      break;
   }
   std::map<std::string, std::set<std::string>> node_inputs;
   Json actions = Json::array();
@@ -1203,18 +1241,32 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
       const auto &value = artifacts.at(sha);
       const auto bytes = value.at("size_bytes").get<std::uint64_t>();
       known_inputs += bytes;
-      if (value.value("kind", std::string{}) == "model") known_models += bytes;
+      if (value.value("kind", std::string{}) == "model")
+        known_models += bytes;
       if (node_inputs[node_name].insert(sha).second)
-        storage[node_name]["known_input_bytes"] = storage[node_name].value("known_input_bytes", std::uint64_t{0}) + bytes;
+        storage[node_name]["known_input_bytes"] =
+            storage[node_name].value("known_input_bytes", std::uint64_t{0}) +
+            bytes;
     }
-    const auto minimum = std::max(resources.value("min_disk_mb", std::uint64_t{0}) * 1024 * 1024,
-        static_cast<std::uint64_t>(settings.value("workspace_disk_gib", 0.0) * 1024 * 1024 * 1024));
-    const auto writes = std::max(minimum, disk.value("temporary_bytes", std::uint64_t{0}) +
-        static_cast<std::uint64_t>(known_inputs * disk.value("input_multiplier", 0.0) +
-          known_models * (disk.value("model_multiplier", 0.0) + 4.0 * disk.value("checkpoint_copies", 0))));
+    const auto minimum = std::max(
+        resources.value("min_disk_mb", std::uint64_t{0}) * 1024 * 1024,
+        static_cast<std::uint64_t>(settings.value("workspace_disk_gib", 0.0) *
+                                   1024 * 1024 * 1024));
+    const auto writes = std::max(
+        minimum,
+        disk.value("temporary_bytes", std::uint64_t{0}) +
+            static_cast<std::uint64_t>(
+                known_inputs * disk.value("input_multiplier", 0.0) +
+                known_models * (disk.value("model_multiplier", 0.0) +
+                                4.0 * disk.value("checkpoint_copies", 0))));
     if (!node_name.empty()) {
-      storage[node_name]["write_upper_bound_bytes"] = storage[node_name].value("write_upper_bound_bytes", std::uint64_t{0}) + writes;
-      storage[node_name]["complete"] = storage[node_name].value("complete", true) && disk.value("complete", false);
+      storage[node_name]["write_upper_bound_bytes"] =
+          storage[node_name].value("write_upper_bound_bytes",
+                                   std::uint64_t{0}) +
+          writes;
+      storage[node_name]["complete"] =
+          storage[node_name].value("complete", true) &&
+          disk.value("complete", false);
       disk_complete &= disk.value("complete", false);
     }
     const auto steps = type.starts_with("runtime.")
@@ -1790,8 +1842,10 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       !suffix.starts_with("executors/") && suffix != "blocks" &&
       suffix != "runtime" && suffix != "resources" && suffix != "drafts" &&
       !suffix.starts_with("drafts/") && suffix != "runs/compare" &&
-      !(suffix.starts_with("runs/") && suffix.find("/cleanup/") != std::string::npos) &&
-      !(suffix.starts_with("runs/") && suffix.find("/storage/") != std::string::npos) &&
+      !(suffix.starts_with("runs/") &&
+        suffix.find("/cleanup/") != std::string::npos) &&
+      !(suffix.starts_with("runs/") &&
+        suffix.find("/storage/") != std::string::npos) &&
       !(suffix.starts_with("runs/") &&
         (suffix.ends_with("/snapshot") || suffix.ends_with("/results") ||
          suffix.ends_with("/notifications") || suffix.ends_with("/recover"))))
@@ -1800,29 +1854,44 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
     ControllerStore store(db_path);
     WorkflowDb db(db_path);
     auto body = [&] { return request_support_.ParseJsonRequestBody(request); };
-    if (suffix.starts_with("runs/") && suffix.find("/storage/") != std::string::npos) {
+    if (suffix.starts_with("runs/") &&
+        suffix.find("/storage/") != std::string::npos) {
       const auto split = suffix.find("/storage/");
       const auto run_id = suffix.substr(5, split - 5);
       const auto action = suffix.substr(split + 9);
       const auto record = store.LoadModelTrainingRun(run_id);
-      const auto principal = AuthSupportService().AuthenticateControllerUserSession(store, request);
-      if (!record || !principal) return BuildJson(404, {{"message", "Training run not found."}});
-      const auto run = Json::parse(record->payload_json);
-      if (principal->first.role != "admin" && run.value("operator", Json::object()).value("user_id", 0) != principal->first.id)
+      const auto principal =
+          AuthSupportService().AuthenticateControllerUserSession(store,
+                                                                 request);
+      if (!record || !principal)
         return BuildJson(404, {{"message", "Training run not found."}});
-      const auto key = request.mcp_identity ? request.mcp_identity->key_id : std::string{};
+      const auto run = Json::parse(record->payload_json);
+      if (principal->first.role != "admin" &&
+          run.value("operator", Json::object()).value("user_id", 0) !=
+              principal->first.id)
+        return BuildJson(404, {{"message", "Training run not found."}});
+      const auto key =
+          request.mcp_identity ? request.mcp_identity->key_id : std::string{};
       TrainingStorageLifecycle lifecycle(store);
       if (action == "status" && request.method == "GET")
         return BuildJson(200, {{"nodes", TrainingStorageNodes(store)}});
       if (action == "plan" && request.method == "POST")
-        return BuildJson(200, {{"plan", lifecycle.Preview(run, principal->first.id, key)}});
+        return BuildJson(
+            200, {{"plan", lifecycle.Preview(run, principal->first.id, key)}});
       if (action == "execute" && request.method == "POST")
-        return BuildJson(202, {{"plan", lifecycle.Execute(run_id, body().at("plan_id"), principal->first.id, key)}});
+        return BuildJson(
+            202, {{"plan", lifecycle.Execute(run_id, body().at("plan_id"),
+                                             principal->first.id, key)}});
       if (action == "cancel" && request.method == "POST")
-        return BuildJson(200, {{"plan", lifecycle.Cancel(run_id, body().at("plan_id"), principal->first.id, key)}});
+        return BuildJson(
+            200, {{"plan", lifecycle.Cancel(run_id, body().at("plan_id"),
+                                            principal->first.id, key)}});
       if (action == "status" && request.method == "POST")
-        return BuildJson(200, {{"plan", lifecycle.Status(run_id, body().at("plan_id"), principal->first.id, key)}});
-      return BuildJson(405, {{"message", "Use storage status, plan or execute."}});
+        return BuildJson(
+            200, {{"plan", lifecycle.Status(run_id, body().at("plan_id"),
+                                            principal->first.id, key)}});
+      return BuildJson(405,
+                       {{"message", "Use storage status, plan or execute."}});
     }
     if (suffix.starts_with("runs/") &&
         suffix.find("/cleanup/") == suffix.find('/', 5) &&
@@ -1944,11 +2013,11 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       if (action.empty() && request.method == "GET")
         return BuildJson(200, {{"draft", d}});
       if (action == "estimate" && request.method == "GET")
-        return BuildJson(200,
-                         {{"revision", d.at("revision")},
-                          {"estimate", TrainingWorkflowEstimate(
-                                           d.at("graph"), executors,
-                                           d.value("gpu_budget_hours", 0.0), &store)}});
+        return BuildJson(
+            200, {{"revision", d.at("revision")},
+                  {"estimate", TrainingWorkflowEstimate(
+                                   d.at("graph"), executors,
+                                   d.value("gpu_budget_hours", 0.0), &store)}});
       if (action.empty() && request.method == "PATCH") {
         auto v = body();
         if (!v.contains("revision") || v.at("revision") != d.at("revision"))
@@ -3234,7 +3303,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                 stage["workspace_releases"].push_back(
                     artifacts.RetireWorkspace(job_id, db.lease));
               } catch (const std::invalid_argument &error) {
-                retained.push_back({{"job_id", job_id}, {"status", job->status},
+                retained.push_back({{"job_id", job_id},
+                                    {"status", job->status},
                                     {"reason", error.what()}});
               }
             }

@@ -23,7 +23,8 @@ void Check(bool value, const std::string &message) {
     throw std::runtime_error(message);
 }
 void RegisterObservedHost(naim::ControllerStore &store, naim::RegisteredHostRecord host) {
-  store.UpsertControllerSetting("training.storage.policy." + host.node_name, R"({"reserve_gib":0,"reserve_percent":0})");
+  store.UpsertControllerSetting("training.storage.policy." + host.node_name,
+                                R"({"reserve_gib":0,"reserve_percent":0})");
   if (host.last_heartbeat_at.empty())
     host.last_heartbeat_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
   store.UpsertRegisteredHost(host);
@@ -97,7 +98,8 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
   naim::ControllerStore store(path);
   store.Initialize();
   store.CreateBootstrapAdmin("operator", "unused-test-password-hash");
-  store.UpsertControllerSetting("training.storage.policy.compute", R"({"reserve_gib":0,"reserve_percent":0})");
+  store.UpsertControllerSetting("training.storage.policy.compute",
+                                R"({"reserve_gib":0,"reserve_percent":0})");
   naim::RegisteredHostRecord host;
   host.node_name = "compute";
   host.registration_state = "registered";

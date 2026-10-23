@@ -131,7 +131,8 @@ naim::HostObservation HostdObservedStateSnapshotBuilder::BuildObservedStateSnaps
         managed_snapshot.items.begin(),
         managed_snapshot.items.end());
   }
-  auto disk_json = nlohmann::json::parse(naim::SerializeDiskTelemetryJson(disk_snapshot));
+  auto disk_json =
+      nlohmann::json::parse(naim::SerializeDiskTelemetryJson(disk_snapshot));
   disk_json["training_cache"] = TrainingFileCacheUsage(storage_root);
   observation.disk_telemetry_json = disk_json.dump();
   observation.network_telemetry_json = naim::SerializeNetworkTelemetryJson(

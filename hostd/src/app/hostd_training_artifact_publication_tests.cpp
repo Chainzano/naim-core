@@ -1,13 +1,13 @@
 #include "app/hostd_training_artifact_publication.h"
 #include "app/hostd_training_file_cache.h"
-#include <atomic>
-#include <thread>
-#include <exception>
 #include "naim/security/crypto_utils.h"
+#include <atomic>
 #include <chrono>
+#include <exception>
 #include <fstream>
 #include <map>
 #include <stdexcept>
+#include <thread>
 #include <vector>
 
 int hostd_training_artifact_publication_tests() {
@@ -232,52 +232,99 @@ int hostd_training_artifact_publication_tests() {
     auto repeated = consumer;
     const auto repeated_root = root / "storage/repeated-consumer";
     repeated["output_root"] = repeated_root.string();
-    repeated["training_config"]["executor_files"][0]["target_root"] = (repeated_root / "inputs" / id).string();
+    repeated["training_config"]["executor_files"][0]["target_root"] =
+        (repeated_root / "inputs" / id).string();
     repeated["training_config"]["executor_inputs"]["model"] = incoming;
-    repeated["training_config"]["executor_inputs"]["model"]["transfer"]["target_root"] = (repeated_root / "inputs" / id).string();
+    repeated["training_config"]["executor_inputs"]["model"]["transfer"]
+            ["target_root"] = (repeated_root / "inputs" / id).string();
     int repeated_payload_downloads = 0;
-    naim::hostd::MaterializeTrainingArtifactFiles(repeated, "compute", [&](const auto &, const auto &source, const auto &target, const auto &sha) {
-      if (source.filename() != std::filesystem::path(manifest_target).filename()) ++repeated_payload_downloads;
-      std::filesystem::copy_file(source, target, std::filesystem::copy_options::overwrite_existing);
-      check(naim::ComputeFileSha256Hex(target.string()) == sha, "cache manifest checksum changed");
-    });
-    check(repeated_payload_downloads == 0 && std::filesystem::equivalent(target_root / "payload/weights.bin", repeated_root / "inputs" / id / "payload/weights.bin"),
-          "two assignments downloaded or stored the same immutable input twice");
+    naim::hostd::MaterializeTrainingArtifactFiles(
+        repeated, "compute",
+        [&](const auto &, const auto &source, const auto &target,
+            const auto &sha) {
+          if (source.filename() !=
+              std::filesystem::path(manifest_target).filename())
+            ++repeated_payload_downloads;
+          std::filesystem::copy_file(
+              source, target,
+              std::filesystem::copy_options::overwrite_existing);
+          check(naim::ComputeFileSha256Hex(target.string()) == sha,
+                "cache manifest checksum changed");
+        });
+    check(
+        repeated_payload_downloads == 0 &&
+            std::filesystem::equivalent(target_root / "payload/weights.bin",
+                                        repeated_root / "inputs" / id /
+                                            "payload/weights.bin"),
+        "two assignments downloaded or stored the same immutable input twice");
     // A writable runtime output must be a separate copy; only its checked input
     // view shares the cache inode and is mounted read-only.
-    const auto cache = root / "storage/training/cache/files" / naim::ComputeSha256Hex("model") / "payload";
-    { std::ofstream changed(cache); changed << "wrong"; }
+    const auto cache = root / "storage/training/cache/files" /
+                       naim::ComputeSha256Hex("model") / "payload";
+    {
+      std::ofstream changed(cache);
+      changed << "wrong";
+    }
     bool corruption_rejected = false;
-    try { naim::hostd::MaterializeTrainingArtifactFiles(repeated, "compute", [&](const auto &, const auto &source, const auto &target, const auto &) {
-      std::filesystem::copy_file(source, target, std::filesystem::copy_options::overwrite_existing);
-    }); } catch (const std::exception &) { corruption_rejected = true; }
+    try {
+      naim::hostd::MaterializeTrainingArtifactFiles(
+          repeated, "compute",
+          [&](const auto &, const auto &source, const auto &target,
+              const auto &) {
+            std::filesystem::copy_file(
+                source, target,
+                std::filesystem::copy_options::overwrite_existing);
+          });
+    } catch (const std::exception &) {
+      corruption_rejected = true;
+    }
     check(corruption_rejected, "a changed pinned cache input was accepted");
-    { std::ofstream restored(cache); restored << "model"; }
+    {
+      std::ofstream restored(cache);
+      restored << "model";
+    }
     {
       const auto source = root / "storage/parallel-source";
-      { std::ofstream saved(source); saved << "parallel"; }
+      {
+        std::ofstream saved(source);
+        saved << "parallel";
+      }
       std::atomic<int> transferred{0};
       std::exception_ptr errors[2];
       const auto sha = naim::ComputeSha256Hex("parallel");
       const auto prepare = [&](int index) {
         try {
           auto parallel_job = job;
-          const auto directory = root / "storage" / ("parallel-" + std::to_string(index));
+          const auto directory =
+              root / "storage" / ("parallel-" + std::to_string(index));
           parallel_job["output_root"] = directory.string();
           parallel_job["training_config"] = Json::object();
-          const std::vector<naim::storage::BatchFile> files{{directory / "inputs/payload", source.string(), sha, 8}};
-          naim::hostd::AcquireTrainingCachedFiles(parallel_job, "store01", files,
-            [&](const auto &, const auto &origin, const auto &target, const auto &) {
-              ++transferred;
-              std::this_thread::sleep_for(std::chrono::milliseconds(25));
-              std::filesystem::copy_file(origin, target, std::filesystem::copy_options::overwrite_existing);
-            }, {});
-        } catch (...) { errors[index] = std::current_exception(); }
+          const std::vector<naim::storage::BatchFile> files{
+              {directory / "inputs/payload", source.string(), sha, 8}};
+          naim::hostd::AcquireTrainingCachedFiles(
+              parallel_job, "store01", files,
+              [&](const auto &, const auto &origin, const auto &target,
+                  const auto &) {
+                ++transferred;
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+                std::filesystem::copy_file(
+                    origin, target,
+                    std::filesystem::copy_options::overwrite_existing);
+              },
+              {});
+        } catch (...) {
+          errors[index] = std::current_exception();
+        }
       };
       std::thread first(prepare, 0), second(prepare, 1);
-      first.join(); second.join();
-      for (const auto &error : errors) if (error) std::rethrow_exception(error);
-      check(transferred == 1 && std::filesystem::equivalent(root / "storage/parallel-0/inputs/payload", root / "storage/parallel-1/inputs/payload"),
+      first.join();
+      second.join();
+      for (const auto &error : errors)
+        if (error)
+          std::rethrow_exception(error);
+      check(transferred == 1 && std::filesystem::equivalent(
+                                    root / "storage/parallel-0/inputs/payload",
+                                    root / "storage/parallel-1/inputs/payload"),
             "concurrent consumers did not share one verified input download");
     }
     auto outside_consumer = consumer;

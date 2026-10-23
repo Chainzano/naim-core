@@ -338,17 +338,25 @@ void MaterializeTrainingArtifactFiles(Json &job, const std::string &node,
     }
     // A compact verified-version index lets admission count an already cached
     // input once. Telemetry validates that every member is still present.
-    const auto versions = std::filesystem::path(job.at("_training_path_context").at("storage_root").get<std::string>()) / "training/cache/versions";
+    const auto versions = std::filesystem::path(job.at("_training_path_context")
+                                                    .at("storage_root")
+                                                    .get<std::string>()) /
+                          "training/cache/versions";
     paths.ValidateOutput(versions);
     std::filesystem::create_directories(versions);
     const auto index = versions / (id + ".json");
     paths.ValidateOutput(index);
     {
-      std::ofstream saved(index.string() + "." + naim::ComputeSha256Hex(output.string()) + ".tmp");
+      std::ofstream saved(index.string() + "." +
+                          naim::ComputeSha256Hex(output.string()) + ".tmp");
       saved << Json{{"sha256", id}, {"files", files}}.dump();
       saved.close();
-      if (!saved) throw std::runtime_error("Cannot record the checked cache version.");
-      std::filesystem::rename(index.string() + "." + naim::ComputeSha256Hex(output.string()) + ".tmp", index);
+      if (!saved)
+        throw std::runtime_error("Cannot record the checked cache version.");
+      std::filesystem::rename(index.string() + "." +
+                                  naim::ComputeSha256Hex(output.string()) +
+                                  ".tmp",
+                              index);
     }
     prepared.emplace(
         id,

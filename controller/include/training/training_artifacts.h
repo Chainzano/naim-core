@@ -81,7 +81,8 @@ public:
 private:
   friend class TrainingControllerChecks;
   nlohmann::json BuildWorkspaceRelease(const std::string &job_id,
-      const std::string &execution_lease, bool preview);
+                                       const std::string &execution_lease,
+                                       bool preview);
   void RegisterControllerInputs(int assignment_id);
   nlohmann::json CanonicalReplica(const std::string &sha256,
                                   const nlohmann::json &copy);
