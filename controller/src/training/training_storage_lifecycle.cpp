@@ -185,7 +185,8 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
           latest &&
           (latest->status == HostAssignmentStatus::Failed ||
            latest->status == HostAssignmentStatus::Superseded) &&
-          latest->desired_generation < plan.value("attempt", 0) + 1;
+          latest->desired_generation <
+              item.value("dispatch_generation", plan.value("attempt", 0) + 1);
       if (latest && !retry) {
         if (Json::parse(latest->desired_state_json).at("plan") != release)
           throw std::runtime_error(
@@ -208,7 +209,8 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
         assignment.node_name = release.at("node_name");
         assignment.plane_name = plane;
         assignment.assignment_type = "model-training-workspace-release";
-        assignment.desired_generation = plan.value("attempt", 0) + 1;
+        assignment.desired_generation =
+            item.value("dispatch_generation", plan.value("attempt", 0) + 1);
         assignment.desired_state_json =
             Json{{"plan", release}, {"owner_run_id", plan.at("run_id")}}.dump();
         store.EnsureHostAssignment(assignment);
@@ -433,6 +435,20 @@ Json TrainingStorageLifecycle::Execute(const std::string &run,
       plan["attempt"] = plan.value("attempt", 0) + 1;
     for (auto &item : plan["items"])
       if (item.value("state", std::string{}) != "released") {
+        const auto job = store_.LoadModelTrainingJob(item.at("job_id"));
+        int generation = 1;
+        if (job)
+          for (const auto &assignment : store_.LoadHostAssignments(
+                   job->node_name, std::nullopt,
+                   "training-storage-release:" + job->id))
+            if (assignment.assignment_type ==
+                "model-training-workspace-release")
+              generation = std::max(
+                  generation,
+                  assignment.desired_generation +
+                      (assignment.status == HostAssignmentStatus::Failed ||
+                       assignment.status == HostAssignmentStatus::Superseded));
+        item["dispatch_generation"] = generation;
         item["state"] = "pending";
         item.erase("reason");
         item.erase("retryable");
