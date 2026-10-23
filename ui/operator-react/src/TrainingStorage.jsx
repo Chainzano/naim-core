@@ -73,12 +73,14 @@ export default function TrainingStorage({ runId, fetchJson, path, canManage, can
   const working = busy || ["queued", "running"].includes(plan?.state);
   if (!nodes.length && !error) return null;
   return <section className="wf-storage-summary" aria-label="Training storage">
+    <details open={nodes.some(node => node.pressure) || undefined}><summary>Disk use and local cleanup</summary>
     <div className="wf-storage-heading"><div><h4>Training storage</h4><p className="list-detail">Working copies stay on compute nodes. Checked results and recovery data stay on storage.</p></div>
       <div className="toolbar"><button type="button" className="ghost-button" disabled={busy} onClick={() => setReload(value => value + 1)}>Refresh storage</button>{canManage && <button ref={previewButton} type="button" className="ghost-button" disabled={working} onClick={() => action("plan")}>Preview local cleanup</button>}</div></div>
     {error && <p role="alert">{error}</p>}
     <div className="wf-storage-nodes">{nodes.filter(node => !nodeNames.length || nodeNames.includes(node.node_name)).map(node => <article key={node.node_name} className="wf-storage-node">
       <div className="wf-storage-heading"><h5>{node.node_name}</h5><span className="list-detail">{node.measurement_status === "current" ? node.pressure ? "Low free space" : "Space available" : "Waiting for current measurement"}</span></div>
-      <dl className="training-run-stats"><div><dt>Free</dt><dd>{gib(node.free_bytes)}</dd></div><div><dt>Reserved for writes</dt><dd>{gib(node.reserved_bytes)}</dd></div><div><dt>Safety reserve</dt><dd>{gib(node.reserve_bytes)}</dd></div><div><dt>Local input cache</dt><dd>{gib(node.cache?.allocated_bytes)}</dd></div><div><dt>Unpinned cache</dt><dd>{gib(node.cache?.reclaimable_bytes)}</dd></div></dl>
+      <dl className="training-run-stats"><div><dt>Free</dt><dd>{gib(node.free_bytes)}</dd></div><div><dt>Reserved for writes</dt><dd>{gib(node.reserved_bytes)}</dd></div><div><dt>Safety reserve</dt><dd>{gib(node.reserve_bytes)}</dd></div><div><dt>Local input cache</dt><dd>{gib(node.cache?.allocated_bytes)}</dd></div><div><dt>Unpinned cache</dt><dd>{gib(node.cache?.reclaimable_bytes)}</dd></div><div><dt>Working files · allocated</dt><dd>{gib(node.cache?.workspace_complete ? node.cache.workspace_allocated_bytes : undefined)}</dd></div></dl>
+      {node.cache?.measured_at_ms && <p className="list-detail">File inventory: {new Date(node.cache.measured_at_ms).toLocaleTimeString(undefined, {hourCycle:"h23"})}. Shared input files are counted in the cache once.</p>}
       {node.pressure && <p role="status">New work waits for space. NAIM can release verified local copies when their consumers finish.</p>}
       {canConfigure && <StoragePolicy node={node} fetchJson={fetchJson} path={path} onSaved={() => setReload(value => value + 1)} />}
     </article>)}</div>
@@ -89,5 +91,6 @@ export default function TrainingStorage({ runId, fetchJson, path, canManage, can
       {plan.state === "preview" && <><p>Remove only these checked local working copies. Keep permanent files, logs and recovery data on storage.</p><button type="button" className="ghost-button" disabled={working || !plan.items?.length} onClick={() => action("execute")}>Release previewed local copies</button></>}
       <details><summary>Workspaces and retention reasons</summary><ul>{[...(plan.items || []), ...(plan.retained || [])].map(item => <li key={item.job_id}><span className="wf-path">{item.job_id}</span> — {item.reason || item.state}</li>)}</ul></details>
     </div>}
+    </details>
   </section>;
 }

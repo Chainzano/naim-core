@@ -189,6 +189,7 @@ Json TrainingFileCacheUsage(const std::string &storage) {
   const auto now = std::chrono::steady_clock::now();
   if (!entry.second.is_null() && now - entry.first < std::chrono::minutes(1))
     return entry.second;
+  std::set<std::pair<std::uintmax_t, std::uintmax_t>> measured_inodes;
   Json result = {{"logical_bytes", 0ULL},
                  {"allocated_bytes", 0ULL},
                  {"reclaimable_bytes", 0ULL},
@@ -207,6 +208,7 @@ Json TrainingFileCacheUsage(const std::string &storage) {
       result["logical_bytes"] =
           result["logical_bytes"].get<std::uintmax_t>() + state.st_size;
       const auto allocated = static_cast<std::uintmax_t>(state.st_blocks) * 512;
+      measured_inodes.emplace(state.st_dev, state.st_ino);
       result["allocated_bytes"] =
           result["allocated_bytes"].get<std::uintmax_t>() + allocated;
       if (state.st_nlink == 1)
@@ -214,6 +216,44 @@ Json TrainingFileCacheUsage(const std::string &storage) {
             result["reclaimable_bytes"].get<std::uintmax_t>() + allocated;
       result["files"] = result["files"].get<int>() + 1;
     }
+  result["workspace_allocated_bytes"] = 0ULL;
+  result["workspace_logical_bytes"] = 0ULL;
+  result["workspace_complete"] = true;
+  const auto workspaces = fs::path(storage) / "training/workflows";
+  std::error_code scan_error;
+  if (fs::is_directory(workspaces, scan_error) && !fs::is_symlink(workspaces)) {
+    std::size_t visited = 0;
+    for (fs::recursive_directory_iterator
+             it(workspaces, fs::directory_options::skip_permission_denied,
+                scan_error),
+         end;
+         !scan_error && it != end; it.increment(scan_error)) {
+      if (++visited > 1000000) {
+        result["workspace_complete"] = false;
+        break;
+      }
+      struct stat state{};
+      if (::lstat(it->path().c_str(), &state)) {
+        result["workspace_complete"] = false;
+        continue;
+      }
+      if (!S_ISREG(state.st_mode))
+        continue;
+      result["workspace_logical_bytes"] =
+          result["workspace_logical_bytes"].get<std::uintmax_t>() +
+          state.st_size;
+      if (measured_inodes.emplace(state.st_dev, state.st_ino).second)
+        result["workspace_allocated_bytes"] =
+            result["workspace_allocated_bytes"].get<std::uintmax_t>() +
+            static_cast<std::uintmax_t>(state.st_blocks) * 512;
+    }
+    if (scan_error)
+      result["workspace_complete"] = false;
+  }
+  result["measured_at_ms"] =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::system_clock::now().time_since_epoch())
+          .count();
   result["available_versions"] = Json::array();
   const auto versions = fs::path(storage) / "training/cache/versions";
   if (fs::is_directory(versions, error) && !fs::is_symlink(versions))

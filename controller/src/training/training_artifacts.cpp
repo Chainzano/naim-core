@@ -710,19 +710,28 @@ Json TrainingArtifacts::BuildWorkspaceRelease(const std::string &job_id,
             "Another Training action uses this workspace. Wait for it to "
             "finish before release.");
     }
-    // Pending legacy graph settings and recovery selections can retain literal
-    // paths. Checked version edges can be resolved again after retirement.
+    // Unstarted native operations can select a producer by job id instead of
+    // an artifact hash. Retain these pins until their own consumer completes.
+    const auto pins_job = [&](const auto &self, const Json &value) -> bool {
+      if (value.is_string() && value == job_id) return true;
+      if (value.is_structured())
+        for (const auto &child : value) if (self(self, child)) return true;
+      return false;
+    };
     for (const auto &record : store_.LoadModelTrainingRuns(true)) {
       const auto run = Json::parse(record.payload_json);
       if (run.value("control", std::string{}) != "running") continue;
-      if (PathReferences(run.value("graph", Json::object()), root))
-        throw std::invalid_argument("An unfinished graph pins this workspace path.");
-      for (const auto &stage : run.at("stages"))
+      for (const auto &stage : run.at("stages")) {
+        const auto status = stage.value("manual_status", std::string{});
+        if (status == "completed" || status == "skipped" || stage.value("branch_skipped", false)) continue;
         if (stage.contains("recovery_input") &&
-            stage.value("manual_status", std::string{}) != "completed" &&
-            stage.value("manual_status", std::string{}) != "skipped" &&
-            PathReferences(stage.at("recovery_input"), root))
-          throw std::invalid_argument("An unfinished recovery pins this workspace path.");
+            (PathReferences(stage.at("recovery_input"), root) || pins_job(pins_job, stage.at("recovery_input"))))
+          throw std::invalid_argument("An unfinished recovery pins this workspace.");
+        for (const auto &node : run.value("graph", Json::object()).value("nodes", Json::array()))
+          if (node.at("id") == stage.at("key") &&
+              (PathReferences(node, root) || pins_job(pins_job, node)))
+            throw std::invalid_argument("An unfinished graph pins this workspace.");
+      }
     }
     Json copies = Json::array();
     Statement selected(db_.get(),

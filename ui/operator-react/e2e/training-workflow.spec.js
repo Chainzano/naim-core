@@ -1816,7 +1816,7 @@ test("training storage previews local cleanup and keeps retention reasons visibl
   const operation = { type:"runtime.storage-fixture.check", label:"Storage check", inputs:[], output:"report", fields:[] };
   const state = await fixture(page, "admin", [operation]);
   const graph = { nodes:[{id:"check",type:operation.type,settings:{node_name:"buildhost"},position:{x:0,y:0}}], edges:[] };
-  state.runs.push({id:"storage-run",kind:"run",output_name:"Storage lifecycle · interface fixture",status:"running",phase:"Waiting for storage",operator:{username:"operator"},storage_node:"store01",graph,
+  state.runs.push({id:"storage-run",kind:"run",output_name:"Storage lifecycle · interface fixture",status:"running",completed_stages:0,total_stages:1,phase:"Waiting for storage",operator:{username:"operator"},storage_node:"store01",graph,
     budget:{limit_hours:24,used_hours:3.2,reserved_hours:0,remaining_hours:20.8},stages:[{key:"check",label:"Storage check",status:"queued",manual_status:"pending",job_ids:[]}]});
   const gib = value => value * 1024 ** 3;
   const nodes = [{node_name:"buildhost",measurement_status:"current",pressure:true,free_bytes:gib(24),reserved_bytes:gib(8),reserve_bytes:gib(128),cache:{allocated_bytes:gib(80),reclaimable_bytes:gib(40)},policy:{automatic_cleanup:true,reserve_gib:32,reserve_percent:10}}];
