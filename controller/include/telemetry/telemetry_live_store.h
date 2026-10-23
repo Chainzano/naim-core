@@ -11,6 +11,7 @@
 
 #include "naim/runtime/runtime_status.h"
 #include "telemetry/telemetry_live_store_types.h"
+#include "telemetry/telemetry_state_types.h"
 
 namespace naim::controller {
 
@@ -41,6 +42,9 @@ class TelemetryLiveStore final {
   nlohmann::json BuildSnapshot(
       const std::optional<std::string>& plane_name,
       int history_seconds) const;
+
+  naim::HostTotalTelemetryFrame
+  BuildTotalWorkload() const;
   nlohmann::json BuildHealth(
       const std::optional<std::string>& plane_name) const;
   std::string BuildOpenMetrics(

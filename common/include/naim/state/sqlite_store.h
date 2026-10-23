@@ -175,6 +175,8 @@ struct PlaneRecord {
   int rebalance_iteration = 0;
   std::string state;
   std::string created_at;
+  std::string delegated_on;
+  std::string delegated_from;
 };
 
 struct RegisteredHostRecord {
@@ -527,6 +529,36 @@ struct InteractionArchiveRecord {
   std::string updated_at;
 };
 
+struct PlaneDelegatedOwnerSurface {
+  int id = 0;
+  std::string username;
+  std::string role;
+};
+
+struct PlaneKnowledgeRef {
+  std::string service_id;
+  std::string schema_version;
+  std::string index_epoch;
+  std::string lineage_id;
+  std::string head_event_hash;
+  long long latest_event_sequence = 0;
+};
+
+struct PlaneMigrationBundle {
+  PlaneRecord plane;
+  std::vector<SkillsFactorySkillRecord> skills;
+  std::optional<UserRecord> owner_user;
+  // --- Delegation-only additive fields (send-side export, do not change v1/v2 codecs). ---
+  // Sanitized full v2 desired state payload (string produced by SerializeDesiredStateV2Json).
+  std::string desired_state_v2_json;
+  int desired_generation = 0;
+  std::vector<PlaneSkillBindingRecord> skill_bindings;
+  std::vector<PlaneKnowledgeRef> knowledge_refs;
+  // Surface owner identity without secrets (no password_hash / tokens).
+  std::optional<PlaneDelegatedOwnerSurface> owner_surface;
+
+};
+
 class ControllerStore {
 public:
   explicit ControllerStore(std::string db_path);
@@ -796,6 +828,10 @@ public:
   bool UpdatePlaneArtifactsRoot(const std::string &plane_name,
                                 const std::string &artifacts_root);
   int EnsureHostAssignment(const HostAssignment& assignment);
+  bool UpdatePlaneDelegatedOn(const std::string &plane_name,
+                                const std::string &delegated_on);
+  bool UpdatePlaneDelegatedFrom(const std::string &plane_name,
+                                const std::string &delegated_from);
   int SupersedeHostAssignmentsForPlane(const std::string &plane_name,
                                        const std::string &status_message);
   void UpsertNodeAvailabilityOverride(
@@ -873,6 +909,15 @@ public:
   void UpdateHostAssignmentStatus(int assignment_id,
                                   HostAssignmentStatus status,
                                   const std::string &status_message = "");
+
+  std::vector<SkillsFactorySkillRecord> LoadPlaneSkills(
+    const std::string &plane_name) const;
+  std::optional<UserRecord> LoadPlaneOwnerUser(
+    const std::string &plane_name) const;
+  std::vector<ServiceAccountRecord> LoadServiceAccountsForPlane(
+    const std::string &plane_name) const;
+  PlaneMigrationBundle ExportPlaneMigrationData(
+    const std::string &plane_name) const;
 
   const std::string &db_path() const;
 

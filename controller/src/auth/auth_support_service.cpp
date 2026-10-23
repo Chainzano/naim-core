@@ -286,6 +286,22 @@ std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticateControllerUserSession(
     naim::ControllerStore &store, const HttpRequest &request,
     const std::optional<std::string> &session_kind) const {
+  if (request.remote_address == "pair-node") {
+    auto pair_marker = FindHeaderString(request, "x-naim-pair-proxy");
+    if (pair_marker.has_value() && *pair_marker == "1") {
+      // Pair-proxy trust: the customer node already authorized the user.
+      // Sessions/conversation ownership still live here (executor node).
+      naim::UserRecord pair_user;
+      pair_user.id = 0;
+      pair_user.username = "pair-proxy";
+      pair_user.role = "service";
+      naim::AuthSessionRecord pair_session;
+      pair_session.token = "pair-proxy";
+      pair_session.user_id = 0;
+      pair_session.session_kind = "service";
+      return std::make_pair(pair_user, pair_session);
+    }
+  }
   if (request.mcp_identity) {
     const auto user = store.LoadUserById(request.mcp_identity->owner_user_id);
     if (!user) return std::nullopt;
@@ -669,6 +685,21 @@ std::optional<std::pair<naim::UserRecord, naim::AuthSessionRecord>>
 AuthSupportService::AuthenticateProtectedPlaneRequest(
     naim::ControllerStore &store, const HttpRequest &request,
     const std::string &plane_name) const {
+  if (request.remote_address == "pair-node") {
+    auto pair_marker = FindHeaderString(request, "x-naim-pair-proxy");
+    if (pair_marker.has_value() && *pair_marker == "1") {
+      naim::UserRecord pair_user;
+      pair_user.id = 0;
+      pair_user.username = "pair-proxy";
+      pair_user.role = "service";
+      naim::AuthSessionRecord pair_session;
+      pair_session.token = "pair-proxy";
+      pair_session.user_id = 0;
+      pair_session.session_kind = "service";
+      pair_session.plane_name = plane_name;
+      return std::make_pair(pair_user, pair_session);
+    }
+  }
   if (const auto web_session = AuthenticateControllerUserSession(
           store, request, std::optional<std::string>("web"));
       web_session.has_value()) {

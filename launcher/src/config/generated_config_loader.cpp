@@ -3,7 +3,6 @@
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
-#include <sstream>
 #include <stdexcept>
 
 namespace naim::launcher {
@@ -99,6 +98,9 @@ GeneratedConfig GeneratedConfigLoader::Load(const fs::path& path) const {
         config.controller.web_ui_enabled = ParseTomlBool(raw_value);
       } else if (key == "local_hostd_enabled") {
         config.controller.local_hostd_enabled = ParseTomlBool(raw_value);
+      } else if (key == "connector_enabled") {
+        config.controller.connector_enabled = ParseTomlBool(raw_value);
+
       } else if (key == "controller_private_key") {
         config.controller.controller_private_key = fs::path(UnquoteTomlValue(raw_value));
       } else if (key == "controller_public_key") {
@@ -138,6 +140,16 @@ GeneratedConfig GeneratedConfigLoader::Load(const fs::path& path) const {
         config.hostd.inventory_scan_interval_sec = std::stoi(raw_value);
       } else if (key == "managed_disk_trim_interval_sec") {
         config.hostd.managed_disk_trim_interval_sec = std::stoi(raw_value);
+      }
+    } else if (current_section == "connector") {
+      if (key == "node_name") {
+        config.connector.node_name = UnquoteTomlValue(raw_value);
+      } else if (key == "listen_host") {
+        config.connector.listen_host = UnquoteTomlValue(raw_value);
+      } else if (key == "listen_port") {
+        config.connector.listen_port = std::stoi(raw_value);
+      } else if (key == "state_root") {
+        config.connector.state_root = fs::path(UnquoteTomlValue(raw_value));
       }
     }
   }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/controller_component_factory.h"
 #include "app/controller_main_includes.h"
 
 namespace naim::controller::component_factory_support {
@@ -29,5 +30,11 @@ ReadModelHttpService CreateReadModelHttpService(
     const ReadModelService& read_model_service);
 SchedulerHttpService CreateSchedulerHttpService(
     const ReadModelService& read_model_service);
-
-}  // namespace naim::controller::component_factory_support
+#ifdef NAIM_FEATURE_DELEGATION
+ControllerConnectorService CreateConnectorService(
+  const std::string &db_path, const std::string &connector_host, const std::string & node_name,
+  int port, int port_proxy);
+CommunicationHttpService CreateCommunicationService(
+  ControllerConnectorService& conenctor);
+#endif  // NAIM_FEATURE_DELEGATION  // namespace naim::controller::component_factory_support
+}

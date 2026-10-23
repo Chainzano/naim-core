@@ -50,7 +50,7 @@ std::vector<PlaneRecord> PlaneRepository::LoadPlanes() const {
   Statement statement(
       db_,
       "SELECT name, shared_disk_name, control_root, artifacts_root, plane_mode, generation, applied_generation, "
-      "rebalance_iteration, state, created_at FROM planes ORDER BY name ASC;");
+      "rebalance_iteration, state, created_at, delegated_on, delegated_from FROM planes ORDER BY name ASC;");
   while (statement.StepRow()) {
     planes.push_back(ReadPlane(statement.raw()));
   }
@@ -61,7 +61,7 @@ std::optional<PlaneRecord> PlaneRepository::LoadPlane(const std::string& plane_n
   Statement statement(
       db_,
       "SELECT name, shared_disk_name, control_root, artifacts_root, plane_mode, generation, applied_generation, "
-      "rebalance_iteration, state, created_at FROM planes WHERE name = ?1;");
+      "rebalance_iteration, state, created_at, delegated_on, delegated_from FROM planes WHERE name = ?1;");
   statement.BindText(1, plane_name);
   if (!statement.StepRow()) {
     return std::nullopt;
@@ -101,6 +101,30 @@ bool PlaneRepository::UpdatePlaneArtifactsRoot(
       "UPDATE planes SET artifacts_root = ?2 WHERE name = ?1;");
   statement.BindText(1, plane_name);
   statement.BindText(2, artifacts_root);
+  statement.StepDone();
+  return sqlite3_changes(db_) > 0;
+}
+
+bool PlaneRepository::UpdatePlaneDelegatedOn(
+    const std::string& plane_name,
+    const std::string& delegated_on) {
+  Statement statement(
+      db_,
+      "UPDATE planes SET delegated_on = ?2 WHERE name = ?1;");
+  statement.BindText(1, plane_name);
+  statement.BindText(2, delegated_on);
+  statement.StepDone();
+  return sqlite3_changes(db_) > 0;
+}
+
+bool PlaneRepository::UpdatePlaneDelegatedFrom(
+    const std::string& plane_name,
+    const std::string& delegated_from) {
+  Statement statement(
+      db_,
+      "UPDATE planes SET delegated_from = ?2 WHERE name = ?1;");
+  statement.BindText(1, plane_name);
+  statement.BindText(2, delegated_from);
   statement.StepDone();
   return sqlite3_changes(db_) > 0;
 }
@@ -148,6 +172,8 @@ PlaneRecord PlaneRepository::ReadPlane(sqlite3_stmt* statement) {
   plane.rebalance_iteration = sqlite3_column_int(statement, 7);
   plane.state = ToColumnText(statement, 8);
   plane.created_at = ToColumnText(statement, 9);
+  plane.delegated_on = ToColumnText(statement, 10);
+  plane.delegated_from = ToColumnText(statement, 11);
   return plane;
 }
 

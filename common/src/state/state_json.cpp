@@ -250,6 +250,114 @@ json ToJson(const SecuredConnectionFeatureSpec& secured_connection) {
   };
 }
 
+PlaneRecord PlaneRecordFromJson(const json& value) {
+  PlaneRecord plane_record;
+
+  if (!value.is_object()) {
+    return plane_record;
+  }
+
+  plane_record.name = value.value("name", plane_record.name);
+  plane_record.shared_disk_name = value.value("shared_disk_name", plane_record.shared_disk_name);
+  plane_record.control_root = value.value("control_root", plane_record.control_root);
+  plane_record.artifacts_root = value.value("artifacts_root", plane_record.artifacts_root);
+  plane_record.plane_mode = value.value("plane_mode", plane_record.plane_mode);
+  plane_record.generation = value.value("generation", plane_record.generation);
+  plane_record.applied_generation = value.value("applied_generation", plane_record.applied_generation);
+  plane_record.rebalance_iteration = value.value("rebalance_iteration", plane_record.rebalance_iteration);
+  plane_record.state = value.value("state", plane_record.state);
+  plane_record.created_at = value.value("created_at", plane_record.created_at);
+  plane_record.delegated_on = value.value("delegated_on", plane_record.delegated_on);
+  plane_record.delegated_from = value.value("delegated_from", plane_record.delegated_from);
+
+  return plane_record;
+}
+
+json ToJson(const PlaneRecord& plane_record) {
+  return json{
+              {"name", plane_record.name},
+              {"shared_disk_name", plane_record.shared_disk_name},
+              {"control_root", plane_record.control_root},
+              {"artifacts_root", plane_record.artifacts_root},
+              {"plane_mode", plane_record.plane_mode},
+              {"generation", plane_record.generation},
+              {"applied_generation", plane_record.applied_generation},
+              {"rebalance_iteration", plane_record.rebalance_iteration},
+              {"state", plane_record.state},
+              {"created_at", plane_record.created_at},
+              {"delegated_on", plane_record.delegated_on},
+              {"delegated_from", plane_record.delegated_from},
+              };
+}
+
+json ToJson(const UserRecord& user_record) {
+  return json{
+              {"id", user_record.id},
+              {"username", user_record.username},
+              {"role", user_record.role},
+              {"password_hash", user_record.password_hash},
+              {"created_at", user_record.created_at},
+              {"updated_at", user_record.updated_at},
+              {"last_login_at", user_record.last_login_at},
+              };
+}
+
+UserRecord UserRecordFromJson(const json& value) {
+  UserRecord user_record;
+
+  if (!value.is_object()) {
+    return user_record;
+  }
+
+  user_record.id = value.value("id", user_record.id);
+  user_record.username = value.value("username", user_record.username);
+  user_record.role = value.value("role", user_record.role);
+  user_record.password_hash = value.value("password_hash", user_record.password_hash);
+  user_record.created_at = value.value("created_at", user_record.created_at);
+  user_record.updated_at = value.value("updated_at", user_record.updated_at);
+  user_record.last_login_at = value.value("last_login_at", user_record.last_login_at);
+
+  return user_record;
+}
+
+json ToJson(const SkillsFactorySkillRecord& skill_record) {
+  return json{
+              {"id", skill_record.id},
+              {"name", skill_record.name},
+              {"group_path", skill_record.group_path},
+              {"description", skill_record.description},
+              {"content", skill_record.content},
+              {"match_terms", skill_record.match_terms},
+              {"internal", skill_record.internal},
+              {"created_at", skill_record.created_at},
+              {"updated_at", skill_record.updated_at},
+              };
+}
+
+SkillsFactorySkillRecord SkillsFactorySkillRecordFromJson(const json& value) {
+  SkillsFactorySkillRecord skill_record;
+
+  if (!value.is_object()) {
+    return skill_record;
+  }
+
+  skill_record.id = value.value("id", skill_record.id);
+  skill_record.name = value.value("name", skill_record.name);
+  skill_record.group_path = value.value("group_path", skill_record.group_path);
+  skill_record.description = value.value("description", skill_record.description);
+  skill_record.content = value.value("content", skill_record.content);
+
+  if (value.contains("match_terms") && value.at("match_terms").is_array()) {
+    skill_record.match_terms = value.at("match_terms").get<std::vector<std::string>>();
+  }
+
+  skill_record.internal = value.value("internal", skill_record.internal);
+  skill_record.created_at = value.value("created_at", skill_record.created_at);
+  skill_record.updated_at = value.value("updated_at", skill_record.updated_at);
+
+  return skill_record;
+}
+
 json DesiredStateToJson(const DesiredState& state) {
   json result = {
       {"plane_name", state.plane_name},
@@ -1034,6 +1142,195 @@ void SaveDesiredStateJson(const DesiredState& state, const std::string& path) {
   if (!output.good()) {
     throw std::runtime_error("failed to write desired state file: " + path);
   }
+
+}
+
+
+namespace {
+json ToJsonDelegatedOwner(const PlaneDelegatedOwnerSurface &owner) {
+  return json{
+      {"id", owner.id},
+      {"username", owner.username},
+      {"role", owner.role},
+  };
+}
+
+PlaneDelegatedOwnerSurface DelegatedOwnerFromJson(const json &value) {
+  PlaneDelegatedOwnerSurface owner;
+  if (!value.is_object()) {
+    return owner;
+  }
+  owner.id = value.value("id", owner.id);
+  owner.username = value.value("username", owner.username);
+  owner.role = value.value("role", owner.role);
+  return owner;
+}
+
+json ToJsonKnowledgeRef(const PlaneKnowledgeRef &ref) {
+  return json{
+      {"service_id", ref.service_id},
+      {"schema_version", ref.schema_version},
+      {"index_epoch", ref.index_epoch},
+      {"lineage_id", ref.lineage_id},
+      {"head_event_hash", ref.head_event_hash},
+      {"latest_event_sequence", ref.latest_event_sequence},
+  };
+}
+
+PlaneKnowledgeRef KnowledgeRefFromJson(const json &value) {
+  PlaneKnowledgeRef ref;
+  if (!value.is_object()) {
+    return ref;
+  }
+  ref.service_id = value.value("service_id", ref.service_id);
+  ref.schema_version = value.value("schema_version", ref.schema_version);
+  ref.index_epoch = value.value("index_epoch", ref.index_epoch);
+  ref.lineage_id = value.value("lineage_id", ref.lineage_id);
+  ref.head_event_hash = value.value("head_event_hash", ref.head_event_hash);
+  ref.latest_event_sequence =
+      value.value("latest_event_sequence", ref.latest_event_sequence);
+  return ref;
+}
+
+json ToJsonSkillBinding(const PlaneSkillBindingRecord &binding) {
+  return json{
+      {"plane_name", binding.plane_name},
+      {"skill_id", binding.skill_id},
+      {"enabled", binding.enabled},
+      {"session_ids", binding.session_ids},
+      {"naim_links", binding.naim_links},
+  };
+}
+
+PlaneSkillBindingRecord SkillBindingFromJson(const json &value) {
+  PlaneSkillBindingRecord binding;
+  if (!value.is_object()) {
+    return binding;
+  }
+  binding.plane_name = value.value("plane_name", binding.plane_name);
+  binding.skill_id = value.value("skill_id", binding.skill_id);
+  binding.enabled = value.value("enabled", binding.enabled);
+  if (value.contains("session_ids") && value.at("session_ids").is_array()) {
+    binding.session_ids =
+        value.at("session_ids").get<std::vector<std::string>>();
+  }
+  if (value.contains("naim_links") && value.at("naim_links").is_array()) {
+    binding.naim_links =
+        value.at("naim_links").get<std::vector<std::string>>();
+  }
+  return binding;
+}
+}  // namespace
+
+std::string SerializePlaneMigrationBundleJson(const PlaneMigrationBundle &state) {
+  json value = json::object();
+
+  value["plane"] = ToJson(state.plane);
+  // Legacy full owner record kept for backward-compatible readers only;
+  // delegation send-side must not populate password_hash (see owner_surface).
+  if (state.owner_user.has_value()) {
+    json legacy_owner = ToJson(state.owner_user.value());
+    legacy_owner.erase("password_hash");
+    value["owner_user"] = std::move(legacy_owner);
+  }
+  if (state.owner_surface.has_value()) {
+    value["owner_surface"] = ToJsonDelegatedOwner(*state.owner_surface);
+  }
+
+  auto jarr = json::array();
+  for (const auto & skill : state.skills) {
+    jarr.push_back(ToJson(skill));
+
+  }
+
+  value["skills"] = jarr;
+
+  auto bindings = json::array();
+  for (const auto &binding : state.skill_bindings) {
+    bindings.push_back(ToJsonSkillBinding(binding));
+  }
+  value["skill_bindings"] = std::move(bindings);
+
+  auto refs = json::array();
+  for (const auto &ref : state.knowledge_refs) {
+    refs.push_back(ToJsonKnowledgeRef(ref));
+  }
+  value["knowledge_refs"] = std::move(refs);
+
+  // Sanitized full v2 desired state produced by SerializeDesiredStateV2Json
+  // on the sender side (existing codec is only called, never modified).
+  if (!state.desired_state_v2_json.empty()) {
+    const json desired = json::parse(
+        state.desired_state_v2_json, nullptr, /*allow_exceptions=*/false);
+    value["desired_state_v2"] =
+        desired.is_discarded() ? json(state.desired_state_v2_json) : desired;
+  }
+  value["desired_generation"] = state.desired_generation;
+
+  return value.dump();
+}
+
+PlaneMigrationBundle DserializePlaneMigrationBundleJson(const std::string &json_text) {
+  PlaneMigrationBundle bundle;
+
+  if (json_text.empty()) {
+    return bundle;
+  }
+
+  // Parse raw JSON string safely without throwing exceptions
+  const json value = json::parse(json_text, nullptr, /*allow_exceptions=*/false);
+  if (value.is_discarded() || !value.is_object()) {
+    return bundle;
+  }
+
+  // Parse plane record
+  if (value.contains("plane") && value.at("plane").is_object()) {
+    bundle.plane = PlaneRecordFromJson(value.at("plane"));
+  }
+
+  // Parse optional owner user record
+  if (value.contains("owner_user") && value.at("owner_user").is_object()) {
+    bundle.owner_user = UserRecordFromJson(value.at("owner_user"));
+  }
+
+  // Parse list of skills
+  if (value.contains("skills") && value.at("skills").is_array()) {
+    bundle.skills.reserve(value.at("skills").size());
+    for (const auto &skill_json : value.at("skills")) {
+      if (skill_json.is_object()) {
+        bundle.skills.push_back(SkillsFactorySkillRecordFromJson(skill_json));
+      }
+    }
+  }
+
+  // Delegation-only additive fields (absent in legacy bundles -> defaults).
+  if (value.contains("owner_surface") && value.at("owner_surface").is_object()) {
+    bundle.owner_surface = DelegatedOwnerFromJson(value.at("owner_surface"));
+  }
+  if (value.contains("skill_bindings") && value.at("skill_bindings").is_array()) {
+    bundle.skill_bindings.reserve(value.at("skill_bindings").size());
+    for (const auto &binding_json : value.at("skill_bindings")) {
+      if (binding_json.is_object()) {
+        bundle.skill_bindings.push_back(SkillBindingFromJson(binding_json));
+      }
+    }
+  }
+  if (value.contains("knowledge_refs") && value.at("knowledge_refs").is_array()) {
+    bundle.knowledge_refs.reserve(value.at("knowledge_refs").size());
+    for (const auto &ref_json : value.at("knowledge_refs")) {
+      if (ref_json.is_object()) {
+        bundle.knowledge_refs.push_back(KnowledgeRefFromJson(ref_json));
+      }
+    }
+  }
+  if (value.contains("desired_state_v2")) {
+    const auto &desired = value.at("desired_state_v2");
+    bundle.desired_state_v2_json =
+        desired.is_string() ? desired.get<std::string>() : desired.dump();
+  }
+  bundle.desired_generation = value.value("desired_generation", bundle.desired_generation);
+
+  return bundle;
 }
 
 }  // namespace naim

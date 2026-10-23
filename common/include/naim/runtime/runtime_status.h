@@ -176,6 +176,14 @@ struct HostTelemetryFrame {
   DiskTelemetrySnapshot disk;
 };
 
+struct HostTotalTelemetryFrame {
+  float cpu = 0;
+  float gpu = 0;
+  float disk = 0;
+  float min = 0;
+  float max = 0;
+};
+
 struct RuntimeStatus {
   std::string plane_name;
   std::string control_root;
@@ -277,6 +285,8 @@ class RuntimeStatusFileStore {
   void Save(const RuntimeStatus& status, const std::string& path) const;
 };
 
+std::string SerializeHostTotalStatusJson(const HostTotalTelemetryFrame& status);
+HostTotalTelemetryFrame DeserializeHostTotalStatusJson(const std::string& json_text);
 std::string SerializeRuntimeStatusJson(const RuntimeStatus& status);
 RuntimeStatus DeserializeRuntimeStatusJson(const std::string& json_text);
 std::string SerializeRuntimeStatusListJson(const std::vector<RuntimeProcessStatus>& statuses);

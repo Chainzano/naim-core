@@ -421,18 +421,36 @@ std::vector<std::string> RocksDbJsonRepository::ScanRetrievalKeys(
     return keys;
   }
   keys.reserve(std::min<std::size_t>(limit, 1024));
+  // The retrieval column family is opened with a fixed-prefix extractor
+  // (kRetrievalPrefixLength). RocksDB applies the extractor to the seek
+  // key while prefix_same_as_start is set, and FixedPrefixTransform
+  // asserts on seek keys shorter than the prefix domain. Prefixes that
+  // are shorter than kRetrievalPrefixLength (for example the bare "s:"
+  // used to purge legacy scoped index keys) therefore fall back to a
+  // full scan with user-level prefix filtering.
+  const bool seekable = prefix.size() >= kRetrievalPrefixLength;
   rocksdb::ReadOptions options;
   options.fill_cache = false;
-  options.prefix_same_as_start = true;
+  if (seekable) {
+    options.prefix_same_as_start = true;
+  }
   std::unique_ptr<rocksdb::Iterator> iterator(
       db_->NewIterator(options, retrieval_column_family_));
-  for (iterator->Seek(prefix);
-       iterator->Valid() && keys.size() < limit;
-       iterator->Next()) {
+  if (seekable) {
+    iterator->Seek(prefix);
+  } else {
+    iterator->SeekToFirst();
+  }
+  bool in_range = false;
+  for (; iterator->Valid() && keys.size() < limit; iterator->Next()) {
     const std::string key = iterator->key().ToString();
     if (!HasPrefix(key, prefix)) {
-      break;
+      if (in_range) {
+        break;
+      }
+      continue;
     }
+    in_range = true;
     keys.push_back(key);
   }
   CheckStatus(iterator->status(), "rocksdb retrieval key scan " + prefix);

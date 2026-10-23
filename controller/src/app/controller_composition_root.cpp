@@ -27,6 +27,9 @@ ControllerCompositionRoot::~ControllerCompositionRoot() = default;
 
 int ControllerCompositionRoot::Serve(
     const std::string &listen_host, int listen_port,
+  const std::string& connector_host,
+  int connector_port,
+  int connector_port_proxy,
     const std::optional<std::string> &requested_ui_root,
     const std::optional<std::string> &skills_factory_upstream,
     const std::optional<std::string> &internal_listen_host) {
@@ -40,6 +43,21 @@ int ControllerCompositionRoot::Serve(
       ui_root = default_ui_root;
     }
   }
+
+#ifdef NAIM_FEATURE_DELEGATION
+  auto connector_service =
+    factory_->CreateConnectorService(db_path_, connector_host, "",
+                                     connector_port, connector_port_proxy);
+
+  connector_service.run();
+
+  auto communication_service =
+    factory_->CreateCommunicationService(connector_service);
+#else
+  (void)connector_host;
+  (void)connector_port;
+  (void)connector_port_proxy;
+#endif  // NAIM_FEATURE_DELEGATION
 
   auto interaction_http_service = factory_->CreateInteractionHttpService();
   auto auth_http_service = factory_->CreateAuthHttpService(*auth_support_);
@@ -62,7 +80,18 @@ int ControllerCompositionRoot::Serve(
 
   return serve_support::ServeControllerHttp(
       db_path_, artifacts_root_, listen_host, listen_port, internal_listen_host,
-      ui_root, *auth_support_, auth_http_service, interaction_http_service,
+      ui_root,
+#ifdef NAIM_FEATURE_DELEGATION
+      &communication_service,
+#else
+      nullptr,
+#endif  // NAIM_FEATURE_DELEGATION
+      *auth_support_, auth_http_service, interaction_http_service,
+#ifdef NAIM_FEATURE_DELEGATION
+      &connector_service,
+#else
+      nullptr,
+#endif  // NAIM_FEATURE_DELEGATION
       hostd_http_service, bundle_http_service, model_library_http_service,
       training_service, knowledge_vault_http_service, plane_http_service,
       skills_factory_http_service, read_model_service, read_model_http_service,

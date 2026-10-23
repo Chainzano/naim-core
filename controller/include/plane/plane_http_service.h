@@ -5,14 +5,10 @@
 
 #include <nlohmann/json.hpp>
 
-#include "infra/controller_action.h"
 #include "http/controller_http_transport.h"
 #include "http/controller_http_types.h"
-#include "plane/controller_state_service.h"
-#include "plane/dashboard_service.h"
 #include "plane/plane_desired_state_request_parser.h"
 #include "plane/plane_http_support.h"
-#include "plane/plane_registry_service.h"
 #include "skills/plane_skill_catalog_service.h"
 
 class PlaneHttpService {

@@ -17,7 +17,7 @@ if [[ -z "${build_jobs}" ]]; then
   fi
 fi
 
-"${script_dir}/configure-build.sh" "${TARGET_OS}" "${TARGET_ARCH}" "${BUILD_TYPE}" >/dev/null
+"${script_dir}/configure-build.sh" "${TARGET_OS}" "${TARGET_ARCH}" "${BUILD_TYPE}"
 if [[ -n "${build_jobs}" ]]; then
   if [[ ! "${build_jobs}" =~ ^[1-9][0-9]*$ ]]; then
     echo "error: NAIM_BUILD_JOBS must be a positive integer, got '${build_jobs}'" >&2

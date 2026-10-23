@@ -84,14 +84,20 @@ function(configure_file_in name file)
     get_filename_component(_configured_output_dir "${_configured_output_file}" DIRECTORY)
 
     if (TARGET ${name}Templates)
-        target_sources(${name}Templates PRIVATE "${file}.in")
+        target_sources(${name}Templates PRIVATE "${file}.in" "${_configured_output_file}")
     else()
         add_custom_target(${name}Templates ALL
-            SOURCES "${file}.in"
+            SOURCES "${file}.in"  "${_configured_output_file}"
         )
     endif()
 
     file(MAKE_DIRECTORY "${_configured_output_dir}")
     configure_file("${file}.in" "${_configured_output_file}" @ONLY)
 
+endfunction()
+
+function(cleanConfiguredFiles)
+    message(STATUS "reset ${CMAKE_BINARY_DIR}/generated")
+
+    file(REMOVE_RECURSE "${CMAKE_BINARY_DIR}/generated")
 endfunction()

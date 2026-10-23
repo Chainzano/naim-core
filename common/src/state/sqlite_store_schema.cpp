@@ -247,6 +247,8 @@ void InitializeSchema(
       "model_training_jobs",
       "adapter_artifact_path",
       "adapter_artifact_path TEXT NOT NULL DEFAULT ''");
+  EnsureColumn(db, "planes", "delegated_on", "delegated_on TEXT NOT NULL DEFAULT ''");
+  EnsureColumn(db, "planes", "delegated_from", "delegated_from TEXT NOT NULL DEFAULT ''");
   EnsureColumn(db, "planes", "control_root", "control_root TEXT NOT NULL DEFAULT ''");
   EnsureColumn(db, "planes", "artifacts_root", "artifacts_root TEXT NOT NULL DEFAULT ''");
   EnsureColumn(db, "planes", "plane_mode", "plane_mode TEXT NOT NULL DEFAULT 'compute'");

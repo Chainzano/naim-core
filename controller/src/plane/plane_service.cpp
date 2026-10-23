@@ -79,12 +79,12 @@ std::vector<naim::HostAssignment> BuildRemovedNodeCleanupAssignments(
 }
 
 PlaneService::PlaneService(
-    std::string db_path,
-    std::shared_ptr<const PlaneStatePresentationSupport> state_presentation_support,
-    std::shared_ptr<const PlaneLifecycleSupport> lifecycle_support)
+  std::string db_path,
+  std::shared_ptr<const PlaneStatePresentationSupport> state_presentation_support,
+  std::shared_ptr<const PlaneLifecycleSupport> lifecycle_support)
     : db_path_(std::move(db_path)),
       state_presentation_support_(std::move(state_presentation_support)),
-      lifecycle_support_(std::move(lifecycle_support)) {}
+      lifecycle_support_(std::move(lifecycle_support)){}
 
 bool PlaneService::FinalizeDeletedPlaneIfReady(
     naim::ControllerStore& store,
@@ -164,6 +164,7 @@ int PlaneService::ShowPlane(const std::string& plane_name) const {
 int PlaneService::StartPlane(const std::string& plane_name) const {
   naim::ControllerStore store(db_path_);
   store.Initialize();
+
   const HostAssignmentReconciliationService reconciliation_service;
   const auto plane = store.LoadPlane(plane_name);
   auto desired_state = store.LoadDesiredState(plane_name);

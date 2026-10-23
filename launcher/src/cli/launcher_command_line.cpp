@@ -38,6 +38,9 @@ void LauncherCommandLine::PrintUsage(std::ostream& out) const {
       << "usage:\n"
       << "  quick start (controller + local hostd + web ui):\n"
       << "    naim-node install controller --with-hostd --with-web-ui\n"
+#ifdef NAIM_FEATURE_DELEGATION
+      << "    naim-node install controller --with-hostd --with-web-ui --with-connector\n"
+#endif
       << "    naim-node run controller\n"
       << "  quick start (remote hostd):\n"
       << "    naim-node install hostd --controller http://controller:18080\n"
@@ -47,8 +50,15 @@ void LauncherCommandLine::PrintUsage(std::ostream& out) const {
       << "  naim-node doctor [controller|hostd]\n"
       << "  naim-node run controller [--db <path>] [--artifacts-root <path>] [--listen-host <host>] [--listen-port <port>] [--internal-listen-host <host>] [--skills-factory-listen-port <port>] [--with-hostd] [--with-web-ui] [--hostd-compose-mode exec|skip]\n"
       << "  naim-node run hostd [--node <name>] [--db <path>] [--controller <url>] [--controller-fingerprint <sha256>] [--storage-root <path>] [--runtime-root <path>] [--state-root <path>] [--compose-mode exec|skip] [--inventory-scan-interval-sec <seconds>] [--managed-disk-trim-interval-sec <seconds>]\n"
-      << "  naim-node install controller [--with-hostd] [--with-web-ui] [--listen-host <host>] [--listen-port <port>] [--internal-listen-host <host>] [--storage-root <path>] [--config <path>] [--state-root <path>] [--log-root <path>] [--systemd-dir <path>] [--skip-systemctl]\n"
+      << "  naim-node install controller"
+#ifdef NAIM_FEATURE_DELEGATION
+      << " [--with-connector]"
+#endif
+      << " [--with-hostd] [--with-web-ui] [--listen-host <host>] [--listen-port <port>] [--internal-listen-host <host>] [--storage-root <path>] [--config <path>] [--state-root <path>] [--log-root <path>] [--systemd-dir <path>] [--skip-systemctl]\n"
       << "  naim-node install hostd [--node <name>] [--controller <url>] [--controller-internal-host <ip>] [--controller-fingerprint <sha256>] [--onboarding-key-file <path>] [--transport out|in|hybrid] [--listen <addr>] [--storage-root <path>] [--inventory-scan-interval-sec <seconds>] [--managed-disk-trim-interval-sec <seconds>] [--config <path>] [--state-root <path>] [--log-root <path>] [--systemd-dir <path>] [--skip-systemctl]\n"
+#ifdef NAIM_FEATURE_DELEGATION
+      << "  naim-node install connector [--node <name>] [--config <path>] [--state-root <path>] [--log-root <path>] [--systemd-dir <path>] [--skip-systemctl]\n"
+#endif
       << "  naim-node service status|start|stop|restart|uninstall|verify <controller|hostd|controller-hostd> [--systemd-dir <path>] [--skip-systemctl]\n"
       << "  naim-node connect-hostd --db <path> --node <name> --public-key <base64-or-file> [--address <hostd-url>] [--transport out|in|hybrid] [--controller-fingerprint <sha256>]\n";
 }
