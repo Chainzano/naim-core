@@ -37,6 +37,21 @@ int mcp_access_tests() {
     if (!condition)
       throw std::runtime_error(message);
   };
+  {
+    auto restricted = keys.Read(issued.at("key").at("id"));
+    restricted["permissions"]["training"] = {{"read", true}, {"manage", true}};
+    restricted["owner_role"] = "admin";
+    restricted["model_delete"] = "none";
+    for (const auto &operation : McpOperationCatalog()) {
+      const auto name = operation.at("id").get<std::string>();
+      if (name == "training.storage.plan" || name == "training.storage.execute")
+        check(!McpOperationAllowed(restricted, operation),
+              "local cleanup bypassed the key deletion policy");
+      if (name == "training.storage.nodes")
+        check(McpOperationAllowed(restricted, operation),
+              "read-only storage status required deletion permission");
+    }
+  }
   int dispatches = 0;
   auto callback = [&](const HttpRequest &request) {
     ++dispatches;

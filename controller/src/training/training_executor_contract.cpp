@@ -466,6 +466,11 @@ void PrepareTrainingExecutorInputs(ControllerStore &store,
     owned = std::make_unique<TrainingArtifacts>(store);
     versions = owned.get();
   }
+  const auto destination_host = store.LoadRegisteredHost(node);
+  const bool input_cache =
+      destination_host && Json::parse(destination_host->capabilities_json)
+                                  .value("runtime_capabilities", Json::object())
+                                  .value("training_input_cache", 0) >= 1;
   std::set<std::string> archives;
   std::set<std::string> file_versions;
   std::function<void(Json &)> prepare = [&](Json &input) {
@@ -476,9 +481,27 @@ void PrepareTrainingExecutorInputs(ControllerStore &store,
     if (!input.is_object() || !input.contains("path") ||
         !input.contains("node_name"))
       return;
-    if (input.at("node_name") == node)
+    if (input.at("node_name") == node) {
+      if (!input_cache)
+        return;
+      const auto sha = input.at("sha256").get<std::string>();
+      const auto destination = root + "/inputs/" + sha;
+      if (file_versions.insert(sha).second)
+        configuration["executor_files"].push_back(
+            {{"storage_node_name", node},
+             {"payload_source_path", input.at("path")},
+             {"payload_kind",
+              input.value("path_kind", std::string("directory"))},
+             {"manifest_source_path", input.at("manifest_path")},
+             {"manifest_sha256", input.at("manifest_sha256")},
+             {"sha256", sha},
+             {"target_root", destination}});
+      input["transfer"] = {{"type", "files-v2"},
+                           {"target_root", destination},
+                           {"local_source", true}};
       return;
-    if (gpu)
+    }
+    if (gpu && !input_cache)
       throw std::invalid_argument(
           "Prepare this input on the execution node before GPU work.");
     const auto &publication = input.at("storage_publication");
@@ -569,7 +592,8 @@ void PrepareTrainingExecutorInputs(ControllerStore &store,
     if (input.value("artifact_contract_version", Json(0)) != 2)
       throw std::invalid_argument(
           "Import this saved resource into artifact contract v2 before use.");
-    auto selected = versions->Resolve(input.at("sha256"), node, gpu);
+    auto selected =
+        versions->Resolve(input.at("sha256"), node, gpu && !input_cache);
     if (selected.at("kind") != input.at("kind") ||
         selected.at("format") != input.at("format"))
       throw std::invalid_argument(

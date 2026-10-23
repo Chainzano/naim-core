@@ -601,7 +601,7 @@ bool TrainingArtifacts::CanRetireWorkspace(const std::string &job_id) {
     return false;
   if (job->status == "completed")
     return true;
-  if (job->status != "stopped")
+  if (job->status != "stopped" && job->status != "failed")
     return false;
   std::optional<HostAssignment> latest;
   for (const auto &assignment : store_.LoadHostAssignments(
@@ -609,13 +609,24 @@ bool TrainingArtifacts::CanRetireWorkspace(const std::string &job_id) {
     if (assignment.assignment_type == "model-training-run" &&
         (!latest || latest->id < assignment.id))
       latest = assignment;
-  if (!latest || latest->status != HostAssignmentStatus::Applied)
+  if (!latest || latest->status != (job->status == "failed"
+                                        ? HostAssignmentStatus::Failed
+                                        : HostAssignmentStatus::Applied))
     return false;
   const auto progress = Json::parse(latest->progress_json, nullptr, false);
   if (!progress.is_object() ||
       !progress.value("report", Json::object()).is_object())
     return false;
   const auto report = progress.value("report", Json::object());
+  if (job->status == "failed") {
+    const auto recovery = report.value("checkpoint_recovery", Json::object());
+    return report.value("job_id", std::string{}) == job_id &&
+           report.value("assignment_id", 0) == latest->id &&
+           recovery.value("status", std::string{}) == "verified" &&
+           recovery.value("mode", std::string{}) == "full_state" &&
+           report.value("storage_publication", Json::object())
+                   .value("status", std::string{}) == "verified";
+  }
   return report.value("job_id", std::string{}) == job_id &&
          report.value("assignment_id", 0) == latest->id &&
          ReceiptStatus(report) == "stopped" &&
@@ -624,8 +635,24 @@ bool TrainingArtifacts::CanRetireWorkspace(const std::string &job_id) {
                  .value("status", std::string{}) == "verified";
 }
 
+std::string
+TrainingArtifacts::WorkspaceReleaseState(const std::string &job_id) {
+  Statement query(
+      db_.get(),
+      "SELECT state FROM training_workspace_releases WHERE job_id=?1");
+  query.BindText(1, job_id);
+  return query.StepRow() ? ToColumnText(query.raw(), 0) : std::string{};
+}
+Json TrainingArtifacts::PreviewWorkspaceRelease(const std::string &job_id) {
+  return BuildWorkspaceRelease(job_id, {}, true);
+}
 Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
                                         const std::string &execution_lease) {
+  return BuildWorkspaceRelease(job_id, execution_lease, false);
+}
+Json TrainingArtifacts::BuildWorkspaceRelease(
+    const std::string &job_id, const std::string &execution_lease,
+    bool preview) {
   const auto job = store_.LoadModelTrainingJob(job_id);
   if (!job || !CanRetireWorkspace(job_id))
     throw std::invalid_argument(
@@ -652,10 +679,13 @@ Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
       std::filesystem::path(job_id).has_parent_path())
     throw std::invalid_argument(
         "Release only an exact contained workflow action directory.");
-  RegisterJob(job_id, job->output_name);
-  Exec(db_.get(), "BEGIN IMMEDIATE");
+  if (!preview)
+    RegisterJob(job_id, job->output_name);
+  Exec(db_.get(), preview ? "BEGIN" : "BEGIN IMMEDIATE");
   try {
     const auto check_lease = [&] {
+      if (preview)
+        return;
       Statement lease(db_.get(), "SELECT 1 FROM training_execution_lease "
                                  "WHERE id=1 AND owner=?1 AND expires>=?2");
       lease.BindText(1, execution_lease);
@@ -674,20 +704,57 @@ Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
       Exec(db_.get(), "COMMIT");
       return plan;
     }
-    for (const auto &consumer : store_.LoadModelTrainingJobs()) {
-      if (consumer.id == job_id || consumer.node_name != job->node_name ||
-          consumer.status == "completed" || consumer.status == "failed" ||
-          consumer.status == "stopped")
-        continue;
+    Statement consumers(
+        db_.get(),
+        "SELECT "
+        "training_config_json,base_model_path,dataset_source,output_root "
+        "FROM model_training_jobs WHERE node_name=?1 AND id!=?2 "
+        "AND status NOT IN ('completed','failed','stopped')");
+    consumers.BindText(1, job->node_name);
+    consumers.BindText(2, job_id);
+    while (consumers.StepRow()) {
       const Json paths = {
-          {"configuration", Json::parse(consumer.training_config_json)},
-          {"model", consumer.base_model_path},
-          {"dataset", consumer.dataset_source},
-          {"output", consumer.output_root}};
+          {"configuration", Json::parse(ToColumnText(consumers.raw(), 0))},
+          {"model", ToColumnText(consumers.raw(), 1)},
+          {"dataset", ToColumnText(consumers.raw(), 2)},
+          {"output", ToColumnText(consumers.raw(), 3)}};
       if (PathReferences(paths, root))
         throw std::invalid_argument(
             "Another Training action uses this workspace. Wait for it to "
             "finish before release.");
+    }
+    // Unstarted native operations can select a producer by job id instead of
+    // an artifact hash. Retain these pins until their own consumer completes.
+    const auto pins_job = [&](const auto &self, const Json &value) -> bool {
+      if (value.is_string() && value == job_id)
+        return true;
+      if (value.is_structured())
+        for (const auto &child : value)
+          if (self(self, child))
+            return true;
+      return false;
+    };
+    for (const auto &record : store_.LoadModelTrainingRuns(true)) {
+      const auto run = Json::parse(record.payload_json);
+      if (run.value("control", std::string{}) != "running")
+        continue;
+      for (const auto &stage : run.at("stages")) {
+        const auto status = stage.value("manual_status", std::string{});
+        if (status == "completed" || status == "skipped" ||
+            stage.value("branch_skipped", false))
+          continue;
+        if (stage.contains("recovery_input") &&
+            (PathReferences(stage.at("recovery_input"), root) ||
+             pins_job(pins_job, stage.at("recovery_input"))))
+          throw std::invalid_argument(
+              "An unfinished recovery pins this workspace.");
+        for (const auto &node :
+             run.value("graph", Json::object()).value("nodes", Json::array()))
+          if (node.at("id") == stage.at("key") &&
+              (PathReferences(node, root) || pins_job(pins_job, node)))
+            throw std::invalid_argument(
+                "An unfinished graph pins this workspace.");
+      }
     }
     Json copies = Json::array();
     Statement selected(db_.get(),
@@ -713,16 +780,18 @@ Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
             const auto canonical = CanonicalReplica(sha, copy);
             if (canonical.is_null())
               continue;
-            Statement retain(db_.get(),
-                             "INSERT OR IGNORE INTO training_artifact_replicas "
+            if (!preview) {
+              Statement retain(
+                  db_.get(), "INSERT OR IGNORE INTO training_artifact_replicas "
                              "VALUES(?1,?2,?3,?4,?5,'ready')");
-            retain.BindText(
-                1, naim::ComputeSha256Hex(sha + "\n" + canonical.dump()));
-            retain.BindText(2, sha);
-            retain.BindText(3, canonical.at("node_name"));
-            retain.BindText(4, canonical.dump());
-            retain.BindInt64(5, Now());
-            retain.StepDone();
+              retain.BindText(
+                  1, naim::ComputeSha256Hex(sha + "\n" + canonical.dump()));
+              retain.BindText(2, sha);
+              retain.BindText(3, canonical.at("node_name"));
+              retain.BindText(4, canonical.dump());
+              retain.BindInt64(5, Now());
+              retain.StepDone();
+            }
             available = true;
             break;
           }
@@ -751,7 +820,9 @@ Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
       if (assignment.assignment_type == "model-training-run" &&
           (!original || original->id < assignment.id))
         original = assignment;
-    if (!original || original->status != HostAssignmentStatus::Applied)
+    if (!original || original->status != (job->status == "failed"
+                                              ? HostAssignmentStatus::Failed
+                                              : HostAssignmentStatus::Applied))
       throw std::invalid_argument(
           "Keep the completed original worker receipt.");
     const auto report = Json::parse(original->progress_json).at("report");
@@ -799,6 +870,10 @@ Json TrainingArtifacts::RetireWorkspace(const std::string &job_id,
         {"copies", copies},
         {"source_report_sha256", naim::ComputeSha256Hex(report.dump())}};
     plan["release_key"] = naim::ComputeSha256Hex(plan.dump());
+    if (preview) {
+      Exec(db_.get(), "COMMIT");
+      return plan;
+    }
     Statement save(db_.get(), "INSERT INTO training_workspace_releases "
                               "VALUES(?1,?2,NULL,'retiring',?3)");
     save.BindText(1, job_id);

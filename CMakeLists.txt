@@ -771,6 +771,7 @@ add_executable(
   controller/src/model/model_library_support.cpp
   controller/src/training/training_progress_store.cpp
   controller/src/training/training_service.cpp
+  controller/src/training/training_storage_lifecycle.cpp
   controller/src/training/training_storage_service.cpp
   controller/src/training/training_upload_service.cpp
   controller/src/training/training_uploads.cpp
@@ -894,6 +895,7 @@ add_executable(
   hostd/src/app/hostd_training_runtime_command_support.cpp
   hostd/src/app/hostd_training_gpu_lease.cpp
   hostd/src/app/hostd_training_gpu_receipts.cpp
+  hostd/src/app/hostd_training_file_cache.cpp
   hostd/src/app/hostd_training_artifact_publication.cpp
   hostd/src/app/hostd_training_workspace_release.cpp
   hostd/src/app/hostd_self_update_support.cpp
@@ -946,6 +948,7 @@ add_executable(
   hostd/src/app/hostd_local_state_path_support.cpp
   hostd/src/app/hostd_local_state_repository.cpp
   hostd/src/app/hostd_observed_state_snapshot_builder.cpp
+  hostd/src/app/hostd_training_file_cache.cpp
   hostd/src/app/hostd_reporting_support.cpp
   hostd/src/app/hostd_runtime_telemetry_support.cpp
   hostd/src/app/hostd_system_telemetry_collector.cpp

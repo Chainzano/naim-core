@@ -74,3 +74,23 @@ General `models.delete` needs Model Library management and general deletion.
 For a saved model it returns a checked deletion plan and source run id. Read
 `models.deletion.status` until all workers confirm removal. A protected or
 unreleased copy prevents deletion. Reports and immutable history remain.
+
+
+## Local disk lifecycle
+
+Use `training.storage.nodes` with a run id for current node capacity, safety
+reserves and measured cache usage. `training.storage.plan` previews local
+workspace release. Inspect every retained reason, then use
+`training.storage.execute` with the returned `plan_id`. Read
+`training.storage.status` until worker receipts confirm release.
+`training.storage.cancel` stops an unfinished cleanup. Execute the same plan
+to resume it after its reported cause is resolved.
+
+Local cleanup retains checked permanent results, logs and recovery data on
+storage nodes. It requires the key's existing deletion permission. With
+Training-only deletion, release only runs from this key. Do not replace a
+denied cleanup with shell deletion or another API.
+
+Administrators can read and update node reserves with `storage.policy.read`
+and `storage.policy.update`. These settings do not increase GPU allowances.
+A partial disk estimate is not a verified peak-space requirement.

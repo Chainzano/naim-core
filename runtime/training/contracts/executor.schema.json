@@ -165,6 +165,35 @@
               },
               "distributed": {
                 "type": "boolean"
+              },
+              "disk_usage": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "temporary_bytes": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1125899906842624
+                  },
+                  "input_multiplier": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1024
+                  },
+                  "model_multiplier": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1024
+                  },
+                  "checkpoint_copies": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1024
+                  },
+                  "complete": {
+                    "type": "boolean"
+                  }
+                }
               }
             }
           },

@@ -1,4 +1,5 @@
 #include "app/hostd_training_artifact_publication.h"
+#include "app/hostd_training_file_cache.h"
 #include "naim/security/crypto_utils.h"
 #include "state_apply/hostd_training_paths.h"
 
@@ -312,15 +313,12 @@ void MaterializeTrainingArtifactFiles(Json &job, const std::string &node,
         if (!std::filesystem::exists(destination)) {
           std::ofstream empty(destination);
         }
-      } else if (batch) {
+      } else {
         batch_files.push_back(
             {destination,
              (kind == "file" ? source : source / relative).string(),
              file.at("sha256"), file.at("size_bytes")});
         continue;
-      } else {
-        acquire(source_node, kind == "file" ? source : source / relative,
-                destination, file.at("sha256"));
       }
       if (std::filesystem::is_symlink(destination) ||
           !std::filesystem::is_regular_file(destination) ||
@@ -330,13 +328,35 @@ void MaterializeTrainingArtifactFiles(Json &job, const std::string &node,
             "An acquired input file has an invalid size or type.");
     }
     if (!batch_files.empty()) {
-      batch(source_node, batch_files);
+      AcquireTrainingCachedFiles(job, source_node, batch_files, acquire, batch);
       for (const auto &file : batch_files)
         if (std::filesystem::is_symlink(file.source) ||
             !std::filesystem::is_regular_file(file.source) ||
             std::filesystem::file_size(file.source) != file.size_bytes)
           throw std::runtime_error(
               "An acquired input batch has an invalid file size or type.");
+    }
+    // A compact verified-version index lets admission count an already cached
+    // input once. Telemetry validates that every member is still present.
+    const auto versions = std::filesystem::path(job.at("_training_path_context")
+                                                    .at("storage_root")
+                                                    .get<std::string>()) /
+                          "training/cache/versions";
+    paths.ValidateOutput(versions);
+    std::filesystem::create_directories(versions);
+    const auto index = versions / (id + ".json");
+    paths.ValidateOutput(index);
+    {
+      std::ofstream saved(index.string() + "." +
+                          naim::ComputeSha256Hex(output.string()) + ".tmp");
+      saved << Json{{"sha256", id}, {"files", files}}.dump();
+      saved.close();
+      if (!saved)
+        throw std::runtime_error("Cannot record the checked cache version.");
+      std::filesystem::rename(index.string() + "." +
+                                  naim::ComputeSha256Hex(output.string()) +
+                                  ".tmp",
+                              index);
     }
     prepared.emplace(
         id,

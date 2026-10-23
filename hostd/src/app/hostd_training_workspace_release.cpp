@@ -306,7 +306,8 @@ Json ReleaseTrainingWorkspace(const Json &payload,
   const auto manifest_sha = naim::ComputeFileSha256Hex(manifest_path.string());
   io.publish(manifest_path, relative_root + "/workspace-records.json",
              manifest_sha, fs::file_size(manifest_path));
-  const Json receipt = {
+  Json receipt = {
+      {"free_bytes_before", fs::space(storage).available},
       {"job_id", job_id},
       {"release_key", key},
       {"released", true},
@@ -324,6 +325,7 @@ Json ReleaseTrainingWorkspace(const Json &payload,
     io.remove_container(id);
   journal.Save({{"plan", plan}, {"state", "deleting"}, {"receipt", receipt}});
   fs::remove_all(root);
+  receipt["free_bytes_after"] = fs::space(storage).available;
   journal.Save({{"plan", plan}, {"state", "released"}, {"receipt", receipt}});
   return receipt;
 }

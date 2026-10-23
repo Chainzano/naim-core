@@ -1,4 +1,5 @@
 #include "app/hostd_observed_state_snapshot_builder.h"
+#include "app/hostd_training_file_cache.h"
 
 #include <algorithm>
 #include <chrono>
@@ -130,7 +131,10 @@ naim::HostObservation HostdObservedStateSnapshotBuilder::BuildObservedStateSnaps
         managed_snapshot.items.begin(),
         managed_snapshot.items.end());
   }
-  observation.disk_telemetry_json = naim::SerializeDiskTelemetryJson(disk_snapshot);
+  auto disk_json =
+      nlohmann::json::parse(naim::SerializeDiskTelemetryJson(disk_snapshot));
+  disk_json["training_cache"] = TrainingFileCacheUsage(storage_root);
+  observation.disk_telemetry_json = disk_json.dump();
   observation.network_telemetry_json = naim::SerializeNetworkTelemetryJson(
       system_telemetry_collector_.CollectNetworkTelemetry(state_root));
   observation.cpu_telemetry_json = naim::SerializeCpuTelemetryJson(

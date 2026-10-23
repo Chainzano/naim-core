@@ -10,6 +10,7 @@ import { workflowDatasetSplits } from "./trainingDatasetResources.js";
 import { TrainingValues } from "./TrainingValues.jsx";
 import { ModelAcceptance } from "./ModelAcceptance.jsx";
 import { TrainingBudgetSelector, TrainingBudgetSummary } from "./TrainingBudget.jsx";
+import TrainingStorage from "./TrainingStorage.jsx";
 import TrainingEstimate from "./TrainingEstimate.jsx";
 import TrainingArtifactResults, { workflowOutputsWithResults } from "./TrainingArtifactResults.jsx";
 import TrainingModelReport from "./TrainingModelReport.jsx";
@@ -490,6 +491,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
         {!readOnly && <div className="wf-field"><label htmlFor={fieldId("wf-draft")}>Saved drafts</label><select id={fieldId("wf-draft")} className="text-input" value={draft.id} onChange={(event) => act(async () => { await flush(); accept((await fetchJson(path(`drafts/${event.target.value}`))).draft); })}>{drafts.map((d) => <option key={d.id} value={d.id}>{d.output_name || d.id}</option>)}</select></div>}
         {!readOnly && <TrainingBudgetSelector fetchJson={fetchJson} path={path} value={draft.experiment_budget_id || ""} onChange={value => update({ experiment_budget_id: value })} disabled={busy} Help={FieldHelp} owner={draft.operator_username || ""} onBusy={setBudgetBusy} />}
       </div>
+      {runId && <TrainingStorage runId={runId} fetchJson={fetchJson} path={path} canManage={canManage} canConfigure={canRegister} nodeNames={[...new Set([run?.storage_node, ...(run?.graph?.nodes || []).map(node => node.settings?.node_name)].filter(Boolean))]} />}
       <TrainingBudgetSummary budget={run?.experiment_budget} fetchJson={fetchJson} path={path} canManage={canManage} Help={FieldHelp} onChanged={budget => setRun(current => ({ ...current, experiment_budget: budget }))} />
       {run && <div className="wf-run-summary" role="status"><span className="tag">{statusText(run.status)}</span><span>{run.completed_stages} / {run.total_stages} stages</span><span>Run GPU-hours: {number(run.budget?.used_hours)} used · {number(run.budget?.reserved_hours)} reserved · {number(Math.max(0, (run.budget?.limit_hours ?? 0) - (run.budget?.used_hours ?? 0)))} unspent · {number(run.budget?.remaining_hours)} available to reserve</span></div>}
       {run?.status === "completed" && <WorkflowResults run={run} />}
