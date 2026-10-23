@@ -45,6 +45,49 @@ HttpRequest Request(const std::string &method, const std::string &path,
   r.body = body.dump();
   return r;
 }
+void CheckMeasuredProgress(const std::filesystem::path &root) {
+  const auto directory = root / "measured-progress";
+  std::filesystem::create_directories(directory);
+  const auto path = (directory / "controller.sqlite").string();
+  naim::ControllerStore store(path);
+  store.Initialize();
+  naim::ModelTrainingJobRecord job;
+  job.id = "running-check";
+  job.status = job.phase = "running";
+  job.node_name = "compute";
+  job.output_root = directory.string();
+  job.progress_store_path = (directory / "progress.sqlite").string();
+  store.UpsertModelTrainingJob(job);
+  const json run = {{"id", "progress-run"}, {"control", "running"},
+      {"budget", {{"limit_hours", 24}}},
+      {"graph", {{"nodes", json::array({{{"id", "check"}, {"type", "evaluate"}}})},
+                 {"edges", json::array()}}},
+      {"stages", json::array({{{"key", "check"}, {"label", "Complete check"},
+          {"manual", true}, {"manual_status", "pending"},
+          {"job_ids", json::array({job.id})}}})}};
+  store.UpsertModelTrainingRun({"progress-run", run.dump()});
+  const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+      std::chrono::system_clock::now().time_since_epoch()).count();
+  naim::controller::TrainingProgressStore progress(job.progress_store_path);
+  progress.Open();
+  progress.Append("metric", {{"rows_done", 1}, {"ts", now - 60}});
+  naim::controller::ControllerRequestSupport support;
+  naim::controller::TrainingService service(support);
+  const auto observed = [&] {
+    service.PumpWorkflows(path, directory.string());
+    return json::parse(store.LoadModelTrainingRun("progress-run")->payload_json)
+        .at("stages")[0].at("work_progress");
+  };
+  Check(observed().at("ts") == now - 60, "measured check progress was not saved");
+  progress.Append("event", {{"phase", "executor-running"}, {"ts", now}});
+  progress.Append("metric", {{"rows_done", 1}, {"ts", now},
+      {"elapsed_seconds", 60}, {"gpu_budget_used_hours", .1}, {"source_offset", 100}});
+  Check(observed().at("ts") == now - 60,
+        "heartbeats and accounting updates hid missing work progress");
+  progress.Append("metric", {{"rows_done", 2}, {"ts", now}});
+  Check(observed().at("ts") == now,
+        "a completed recording did not advance measured work progress");
+}
 void CheckStorageCapacityAdmission(const std::filesystem::path &root,
                                    json executor) {
   const auto directory = root / "storage-admission";
@@ -1404,6 +1447,21 @@ void CheckArtifactProvenance(const std::filesystem::path &root) {
 }
 } // namespace
 int training_workflow_tests() {
+  const auto catalog = naim::controller::TrainingWorkflowCatalog();
+  for (const auto &block : catalog.at("blocks")) {
+    const bool timer = std::any_of(block.at("fields").begin(), block.at("fields").end(),
+        [](const json &field) { return field.at("key") == "max_minutes"; });
+    Check(timer == (block.at("type") == "train"),
+          "a completion action has a time limit, or training lost its limit");
+  }
+  const auto completion_estimate = naim::controller::TrainingWorkflowEstimate(
+      {{"nodes", json::array({{{"id", "check"}, {"type", "evaluate"},
+          {"settings", {{"node_name", "compute"}, {"gpu_ids", json::array({"0"})},
+                         {"max_minutes", 15}}}}})}}, json::array(), 24);
+  Check(completion_estimate.at("actions")[0].at("duration_cap_minutes").is_null() &&
+        completion_estimate.at("actions")[0].at("gpu_hour_cap").is_null() &&
+        completion_estimate.at("actions")[0].at("completion_policy") == "until_result",
+        "checks must run to completion within the shared GPU budget");
   const auto estimate = naim::controller::TrainingWorkflowEstimate(
       {{"nodes", json::array({{{"id", "train"},
                                {"type", "train"},
@@ -1558,6 +1616,7 @@ int training_workflow_tests() {
       }})}};
   Check(naim::controller::ValidateTrainingExecutor(executor) == executor,
         "valid executor manifest rejected");
+  CheckMeasuredProgress(root);
   CheckStorageCapacityAdmission(root, executor);
   CheckSkippedBranchInputs(root, executor);
   CheckStoppedFileReconciliation(root, executor);
@@ -2067,7 +2126,7 @@ int training_workflow_tests() {
        {"type", "release_workspaces"},
        {"settings",
         {{"enabled", true},
-         {"options", {{"source_run", ""}, {"max_minutes", 5}}}}}});
+         {"options", {{"source_run", ""}}}}}});
   release_graph["edges"].push_back({{"source", "evaluation"},
                                     {"target", "release"},
                                     {"sourceHandle", "report"},
@@ -2111,7 +2170,7 @@ int training_workflow_tests() {
              {"settings",
               {{"enabled", true},
                {"options",
-                {{"source_run", "completed-source"}, {"max_minutes", 5}}}}}}})},
+                {{"source_run", "completed-source"}}}}}}})},
       {"edges", json::array()}};
   Check(naim::controller::ValidateTrainingWorkflow(maintenance_graph)
             .at("ok")

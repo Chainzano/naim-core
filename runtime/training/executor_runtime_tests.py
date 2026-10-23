@@ -27,6 +27,22 @@ def manifest(command):
 
 
 class ExecutorRuntimeTests(unittest.TestCase):
+    def test_completion_work_has_no_clock_limit_but_obeys_stop_and_gpu_budget(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            progress = Progress({"job_id": "check", "assignment_id": 1,
+                "output_root": str(root), "training_config": {"completion_policy": "until_result"}})
+            progress.started -= 48 * 3600
+            self.assertFalse(progress.should_stop())
+            (root / "control.json").write_text(json.dumps({"assignment_id": 1, "action": "stop", "reason": "gpu_budget"}))
+            self.assertTrue(progress.should_stop())
+            self.assertEqual(progress.stop_reason, "gpu_budget")
+            (root / "control.json").unlink()
+            progress.config.update(max_runtime_seconds=60, workflow_limit_reason="time_limit")
+            progress.stop_reason = ""
+            self.assertTrue(progress.should_stop())
+            self.assertEqual(progress.stop_reason, "time_limit")
+
     def test_finalization_uses_the_earliest_limit_and_declared_checkpoint_output(self):
         operation = manifest(["prepare"])["operations"][0]
         job = {"training_config": {"max_runtime_seconds": 120},

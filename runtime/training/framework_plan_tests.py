@@ -56,7 +56,7 @@ class FrameworkPlanTests(unittest.TestCase):
         manifest = speech("example.invalid/runtime@sha256:" + "a" * 64, catalogue)
         for plan in manifest["plans"]:
             frozen = plan["id"].startswith("frozen_reader")
-            self.assertEqual("feature_minutes" in plan["parameters"]["properties"], frozen)
+            self.assertNotIn("feature_minutes", plan["parameters"]["properties"])
             self.assertEqual(any(node["id"] == "features" for node in plan["graph"]["nodes"]), frozen)
 
     def test_independent_speech_checks_do_not_require_training_rows(self):
@@ -150,6 +150,11 @@ class FrameworkPlanTests(unittest.TestCase):
             for plan in manifest["plans"]:
                 with self.subTest(executor=manifest["id"], plan=plan["id"]):
                     graph = plan["graph"]
+                    for node in graph["nodes"]:
+                        if node["type"] != "runtime.self.train":
+                            self.assertNotIn("max_minutes", node["settings"])
+                    self.assertNotIn("test_minutes", plan["parameters"]["properties"])
+                    self.assertNotIn("calibration_minutes", plan["parameters"]["properties"])
                     fields = plan["parameters"]["properties"]
                     ordered = [name for name in plan["parameters"].get("x-naim-order", []) if name != "*"]
                     self.assertEqual(len(ordered), len(set(ordered)))

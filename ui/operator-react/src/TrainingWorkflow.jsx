@@ -491,7 +491,7 @@ export default function TrainingWorkflow({ canManage = true, canRegister = false
         {!readOnly && <TrainingBudgetSelector fetchJson={fetchJson} path={path} value={draft.experiment_budget_id || ""} onChange={value => update({ experiment_budget_id: value })} disabled={busy} Help={FieldHelp} owner={draft.operator_username || ""} onBusy={setBudgetBusy} />}
       </div>
       <TrainingBudgetSummary budget={run?.experiment_budget} fetchJson={fetchJson} path={path} canManage={canManage} Help={FieldHelp} onChanged={budget => setRun(current => ({ ...current, experiment_budget: budget }))} />
-      {run && <div className="wf-run-summary" role="status"><span className="tag">{statusText(run.status)}</span><span>{run.completed_stages} / {run.total_stages} stages</span><span>Run GPU-hours: {number(run.budget?.used_hours)} used · {number(run.budget?.reserved_hours)} reserved · {number(run.budget?.remaining_hours)} available</span></div>}
+      {run && <div className="wf-run-summary" role="status"><span className="tag">{statusText(run.status)}</span><span>{run.completed_stages} / {run.total_stages} stages</span><span>Run GPU-hours: {number(run.budget?.used_hours)} used · {number(run.budget?.reserved_hours)} reserved · {number(Math.max(0, (run.budget?.limit_hours ?? 0) - (run.budget?.used_hours ?? 0)))} unspent · {number(run.budget?.remaining_hours)} available to reserve</span></div>}
       {run?.status === "completed" && <WorkflowResults run={run} />}
       {!readOnly && <div className="toolbar"><button type="button" className="ghost-button" disabled={busy || !graph.nodes.length} onClick={() => act(async () => {
         const saved = await flush();

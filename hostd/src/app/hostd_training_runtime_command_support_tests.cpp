@@ -302,7 +302,7 @@ int hostd_training_runtime_command_support_tests() {
   Expect(Contains(harvest_command, "--runtime=runc --network none") &&
              Contains(harvest_command, "NVIDIA_VISIBLE_DEVICES=void") &&
              Contains(harvest_command, "checkpoint_harvest.py --job-file") &&
-             Contains(harvest_command, "1800s") &&
+             !Contains(harvest_command, "timeout ") &&
              !Contains(harvest_command, "--gpus") &&
              !Contains(harvest_command, "--detach") &&
              !Contains(harvest_command, "lease_watchdog.py") &&

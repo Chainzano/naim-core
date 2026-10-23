@@ -1,7 +1,9 @@
 #include "app/controller_time_support.h"
 #include "auth/auth_support_service.h"
+#include "mcp/mcp_keys.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/state/sqlite_statement.h"
+#include "training/training_artifact_cleanup.h"
 #include "training/training_artifacts.h"
 #include "training/training_budget.h"
 #include "training/training_controller_checks.h"
@@ -12,8 +14,6 @@
 #include "training/training_native_artifacts.h"
 #include "training/training_recovery.h"
 #include "training/training_service.h"
-#include "training/training_artifact_cleanup.h"
-#include "mcp/mcp_keys.h"
 #include "training/training_workflow_catalog.h"
 #include <algorithm>
 #include <cctype>
@@ -116,7 +116,8 @@ Json StorageCapacityWait(ControllerStore &store, const Json &job,
                  std::to_string(available / (1024 * 1024)) +
                  " MiB available; " + std::to_string(required / (1024 * 1024)) +
                  " MiB required; " + std::to_string(reserved / (1024 * 1024)) +
-                 " MiB reserved for active Training work. This action will continue automatically."}};
+                 " MiB reserved for active Training work. This action will "
+                 "continue automatically."}};
   }
   return unknown();
 }
@@ -279,7 +280,18 @@ Json Settings(const Json &block, const Json &executors = Json::array()) {
   for (const auto &f : definition.at("fields"))
     s[f.at("key").get<std::string>()] = f.at("default");
   s.update(block.value("settings", Json::object()));
+  if (definition.value("category", std::string{}) != "train")
+    s.erase("max_minutes");
   return s;
+}
+void ApplyCompletionPolicy(const Json &definition, const Json &settings,
+                           Json &config) {
+  const bool training = definition.value("category", std::string{}) == "train";
+  config.erase("max_runtime_seconds");
+  if (training)
+    config["max_runtime_seconds"] =
+        settings.at("max_minutes").get<double>() * 60;
+  config["completion_policy"] = training ? "training_limit" : "until_result";
 }
 Json PointerValue(const Json &doc, std::string key) {
   try {
@@ -582,7 +594,6 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
   }
   for (const auto *k : {"node_name", "max_minutes", "method"})
     config.erase(k);
-  config["max_runtime_seconds"] = s.at("max_minutes").get<double>() * 60;
   if (run.contains("training_image"))
     config["training_image"] = run.at("training_image");
   Json job{
@@ -628,7 +639,7 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     const bool gpu = operation.at("resources").at("gpu");
     config = {{"executor_manifest", executor}, {"executor_operation", operation.at("id")},
               {"executor_parameters", TrainingExecutorParameters(operation, parameters)},
-              {"executor_inputs", runtime_inputs}, {"max_runtime_seconds", s.at("max_minutes").get<double>() * 60},
+              {"executor_inputs", runtime_inputs},
               {"gpu_ids", gpu ? s.value("gpu_ids", Json::array()) : Json::array()},
               {"training_image", executor.at("image")},
               {"min_free_disk_bytes", operation.at("resources").at("min_disk_mb").get<std::uint64_t>() * 1024 * 1024},
@@ -672,6 +683,7 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     job["dataset_format"] = "artifact";
     job["base_model_path"] = root;
     job["dataset_source"] = root;
+    ApplyCompletionPolicy(definition, s, config);
     job["training_config"] = config;
     return job;
   }
@@ -1047,7 +1059,7 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
       config["min_free_disk_bytes"] =
           static_cast<std::uint64_t>(std::ceil(gib * 1024 * 1024 * 1024));
   }
-  config["max_runtime_seconds"] = s.at("max_minutes").get<double>() * 60;
+  ApplyCompletionPolicy(definition, s, config);
   job["training_config"] = config;
   return job;
 }
@@ -1059,6 +1071,16 @@ Json TrainingWorkflowCatalog(const Json &executors) {
   );
   auto result = catalog;
   for (auto &block : result["blocks"]) {
+    const bool train = block.at("type") == "train";
+    block["category"] = train ? "train" : "process";
+    block["completion_policy"] = train ? "training_limit" : "until_result";
+    if (!train)
+      block["fields"].erase(
+          std::remove_if(block["fields"].begin(), block["fields"].end(),
+                         [](const Json &field) {
+                           return field.at("key") == "max_minutes";
+                         }),
+          block["fields"].end());
     for (auto &port : block["inputs"])
       if (port.at("type") == "dataset")
         port["formats"] =
@@ -1090,7 +1112,8 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
     const auto settings = Settings(block, executors);
     const bool reuse = type == "cache" &&
                        !settings.value("reuse_job_id", std::string{}).empty();
-    const auto minutes = reuse ? 0.0 : settings.value("max_minutes", 0.0);
+    const bool timed = definition.value("category", std::string{}) == "train";
+    const auto minutes = reuse || !timed ? 0.0 : settings.value("max_minutes", 0.0);
     const auto gpus = settings.value("gpu_ids", Json::array());
     const double hours = minutes * (reuse ? 0 : gpus.size()) / 60;
     Json resources = Json::object();
@@ -1107,8 +1130,9 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
          {"label", block.value("label", definition.at("label"))},
          {"node_name", settings.value("node_name", std::string{})},
          {"gpu_ids", gpus},
-         {"duration_cap_minutes", minutes},
-         {"gpu_hour_cap", hours},
+         {"duration_cap_minutes", timed ? Json(minutes) : Json(nullptr)},
+         {"gpu_hour_cap", timed || gpus.empty() ? Json(hours) : Json(nullptr)},
+         {"completion_policy", timed ? "training_limit" : "until_result"},
          {"max_steps", steps},
          {"resource_minimums", resources},
          {"measurement_status", "not_profiled"}});
@@ -1125,9 +1149,10 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
       {"measurement_status", "not_profiled"},
       {"storage_estimate_complete", false},
       {"explanation",
-       "These are configured upper limits, not measured training times. Model "
-       "and dataset download sizes, memory peaks and processing rates need "
-       "profiling. Steps can finish an action before its time limit."}};
+       "These are training limits, not the total run duration. Other actions "
+       "continue until their result is complete. GPU checks use the same "
+       "experiment budget; leave capacity for them. Memory and transfer "
+       "estimates need profiling."}};
 }
 
 Json TrainingWorkflowBudget(ControllerStore &store, const Json &run) {
@@ -1232,7 +1257,8 @@ Json ValidateTrainingWorkflow(const Json &graph, const Json &executors,
         error(id, "Select a model location before starting.");
       if (b.at("type") == "model" && settings.value("model_id", std::string{}).starts_with("reader:") &&
           settings.value("source_job_id", std::string{}) != settings.at("model_id").get<std::string>().substr(7))
-        error(id, "Select the saved reader again to attach its exact trained weights.");
+        error(id, "Select the saved reader again to attach its exact trained "
+                  "weights.");
       if (b.at("type") == "prepare" || b.at("type") == "prepare_text")
         for (const auto *key : {"repository", "revision", "version"})
           if (!settings.at(key).is_string() ||
@@ -1824,7 +1850,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           const auto storage = store.LoadRegisteredHost(d.value("storage_node", std::string{}));
           if (!storage || storage->registration_state != "registered" || (!storage->storage_role_enabled && storage->derived_role != "storage")) {
             check["ok"] = false;
-            check["errors"].push_back({{"message", "Select a registered storage node for the experiment outputs."}});
+            check["errors"].push_back({{"message", "Select a registered storage node for the "
+                             "experiment outputs."}});
           }
         }
         // Check release support before any costly action can start.
@@ -1884,16 +1911,20 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           }
         }
         double planned_gpu_hours = 0;
+        bool has_gpu_actions = false;
         for (const auto &block : d.at("graph").at("nodes")) {
           if (!block.at("type").get<std::string>().starts_with("runtime.")) {
             const auto settings = Settings(block, executors);
+            has_gpu_actions |=
+                !settings.value("gpu_ids", Json::array()).empty();
             if (settings.contains("gpu_ids") && settings.contains("max_minutes"))
               planned_gpu_hours += settings.at("max_minutes").get<double>() * settings.at("gpu_ids").size() / 60;
             if (block.at("type") == "calibrate" && settings.value("checkpoint_mode", std::string{}) == "all_saved") {
               const auto host = store.LoadRegisteredHost(settings.value("node_name", std::string{}));
               if (!host || Json::parse(host->capabilities_json).value("runtime_capabilities", Json::object()).value("reader_checkpoint_comparison", 0) != 1) {
                 check["ok"] = false;
-                check["errors"].push_back({{"block_id", block.at("id")}, {"message", "Update this node's worker before comparing all saved reader checkpoints."}});
+                check["errors"].push_back({{"block_id", block.at("id")}, {"message", "Update this node's worker before comparing "
+                                 "all saved reader checkpoints."}});
               }
             }
             continue;
@@ -1905,20 +1936,24 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
               const auto target = remote_binding.at("executor").at("controller_check");
               const auto &operation = remote_binding.at("operation");
               const auto count = settings.at("gpu_ids").size();
+              has_gpu_actions |= count > 0;
               Json spec = {{"controller_fingerprint", target.at("fingerprint")},
                   {"executor", target.at("executor")}, {"operation", operation.at("id")},
                   {"platform", target.at("platform")}, {"image", remote_binding.at("executor").at("image")},
                   {"check_action", operation.at("check_action")}, {"node_name", settings.at("node_name")},
                   {"gpu_ids", settings.at("gpu_ids")},
-                  {"maximum_gpu_ms", static_cast<std::int64_t>(std::ceil(settings.at("max_minutes").get<double>() * 60000 * count))}};
+                  {"maximum_gpu_ms", static_cast<std::int64_t>(std::floor(std::min(
+                                d.value("gpu_budget_hours", 0.0) * 3600000,
+                                target.at("max_gpu_ms").get<double>())))}};
               ValidateTrainingControllerCheckTarget(store, spec);
               (void)TrainingExecutorParameters(operation, settings.at("parameters"));
               if (!count || count > target.at("max_gpus").get<std::size_t>() ||
                   spec.at("maximum_gpu_ms") > target.at("max_gpu_ms") ||
                   std::none_of(target.at("nodes").begin(), target.at("nodes").end(),
                       [&](const Json &node) { return node.at("node_name") == settings.at("node_name") && node.at("session_state") == "connected"; }))
-                throw std::invalid_argument("Refresh the controller link and select a connected approved target within its GPU limit.");
-              planned_gpu_hours += settings.at("max_minutes").get<double>() * count / 60;
+                throw std::invalid_argument(
+                    "Refresh the controller link and select a connected "
+                    "approved target within its GPU limit.");
               continue;
             }
             const auto host = store.LoadRegisteredHost(settings.at("node_name"));
@@ -1926,9 +1961,12 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
               throw std::invalid_argument("Select a connected registered execution node.");
             const auto capabilities = Json::parse(host->capabilities_json);
             if (capabilities.value("runtime_capabilities", Json::object()).value("training_executor", 0) != 1)
-              throw std::invalid_argument("Update the execution node to support registered Training executors.");
+              throw std::invalid_argument(
+                  "Update the execution node to support registered Training "
+                  "executors.");
             if (capabilities.value("runtime_capabilities", Json::object()).value("training_artifact_files", 0) != 1)
-              throw std::invalid_argument("Update the execution node to transfer checked artifact files.");
+              throw std::invalid_argument("Update the execution node to "
+                                          "transfer checked artifact files.");
             const auto binding = TrainingExecutorOperation(executors, block.at("type"));
             const auto &operation = binding.at("operation");
             const auto parameters = TrainingExecutorParameters(operation, settings.at("parameters"));
@@ -1947,7 +1985,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                         .value("training_budget", 0) != 1)
               throw std::invalid_argument(
                   "Update this worker to enforce shared GPU leases.");
-            if (operation.at("resources").at("gpu").get<bool>())
+            has_gpu_actions |= operation.at("resources").at("gpu").get<bool>();
+            if (operation.value("category", std::string{}) == "train")
               planned_gpu_hours += settings.at("max_minutes").get<double>() * settings.at("gpu_ids").size() / 60;
           } catch (const std::exception &error) {
             check["ok"] = false;
@@ -1957,10 +1996,12 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         const double budget = d.value("gpu_budget_hours", 0.0);
         if ((universal || d.contains("generated_from")) && std::isfinite(budget) && planned_gpu_hours > budget + 0.000001) {
           check["ok"] = false;
-          check["errors"].push_back({{"message", "The declared GPU durations exceed the total budget. Reserve time for every training and final verification action."}, {"planned_gpu_hours", planned_gpu_hours}});
+          check["errors"].push_back({{"message",
+                "The training limits exceed the experiment budget. Reduce "
+                "training limits and leave capacity for GPU checks."}, {"planned_gpu_hours", planned_gpu_hours}});
         }
         if (!std::isfinite(budget) || budget < 0 ||
-            (planned_gpu_hours > 0 && budget == 0)) {
+            (has_gpu_actions && budget == 0)) {
           check["ok"] = false;
           check["errors"].push_back(
               {{"message", "Use zero for file-only work. Set a positive "
@@ -2050,7 +2091,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         if (request.mcp_identity) {
           EnsureMcpSchema(db.db.get());
           run["mcp_key_id"] = request.mcp_identity->key_id;
-          Statement origin(db.db.get(), "INSERT OR IGNORE INTO mcp_run_origins(run_id,key_id,owner_user_id) VALUES(?1,?2,?3)");
+          Statement origin(db.db.get(),
+              "INSERT OR IGNORE INTO "
+              "mcp_run_origins(run_id,key_id,owner_user_id) VALUES(?1,?2,?3)");
           origin.BindText(1, run_id);
           origin.BindText(2, request.mcp_identity->key_id);
           origin.BindInt(3, request.mcp_identity->owner_user_id);
@@ -2207,17 +2250,21 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       if (requested == "new_attempt" && raw.value("control", std::string{}) == "running" &&
           it->value("recovery_pending", false)) {
         if (it->value("recovery_request_hash", std::string{}) != naim::ComputeSha256Hex(recovery.dump()))
-          throw Conflict("The next attempt is queued. Wait for dispatch before changing it.");
+          throw Conflict("The next attempt is queued. Wait for dispatch before "
+                         "changing it.");
         return BuildJson(200, {{"run", run}});
       }
       if (recovery_image) {
         const auto block = std::find_if(raw.at("graph").at("nodes").begin(), raw.at("graph").at("nodes").end(),
                                         [&](const Json &node) { return node.at("id") == key; });
         if (block != raw.at("graph").at("nodes").end() && block->at("type").get<std::string>().starts_with("runtime."))
-          throw std::invalid_argument("Registered operations keep their pinned runtime. Create a new plan to change executor versions.");
+          throw std::invalid_argument(
+              "Registered operations keep their pinned runtime. Create a new "
+              "plan to change executor versions.");
       }
       if (it->value("manual_status", std::string{}) == "completed")
-        throw Conflict("Completed work cannot be restarted by recovery. Create a new draft.");
+        throw Conflict("Completed work cannot be restarted by recovery. Create "
+                       "a new draft.");
       if (recovery.contains("executor_update") && it->at("job_ids").empty())
         throw std::invalid_argument(
             "This action has no recorded executor attempt to update.");
@@ -2404,7 +2451,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           (*it)["manual_status"] = "pending";
           (*it)["error_message"] = "";
         } else if (requested == "resume_checkpoint") {
-          throw Conflict("Select a verified native state and start a new attempt. A finished assignment cannot run again.");
+          throw Conflict("Select a verified native state and start a new "
+                         "attempt. A finished assignment cannot run again.");
         } else if (requested == "new_attempt") {
           const auto probe = detail.value("reconciliation", Json::object())
                                  .value("result", Json::object());
@@ -2424,7 +2472,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           const auto original = TrainingControllerChecks(db_path, "").Inspect(it->at("controller_check_spec"));
           const auto state = original.at("state").get<std::string>();
           if (state != "failed" && state != "stopped")
-            throw Conflict("Stop the original target check before starting a new attempt.");
+            throw Conflict("Stop the original target check before starting a "
+                           "new attempt.");
           raw["controller_check_history"].push_back({{"spec", it->at("controller_check_spec")}, {"result", original}});
           it->erase("controller_check_spec"); it->erase("controller_check");
         }
@@ -2464,7 +2513,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         const double spent = run.at("budget").value("used_hours", 0.0)
                            + run.at("budget").value("reserved_hours", 0.0);
         if (!std::isfinite(next_budget) || next_budget < old_budget || next_budget < spent)
-          throw std::invalid_argument("Use a run budget at least as large as its current limit and recorded GPU time.");
+          throw std::invalid_argument(
+              "Use a run budget at least as large as its current limit and "
+              "recorded GPU time.");
         raw["recovery_revisions"].push_back(
             {{"block_id", key},
              {"attempt", it->value("attempt", 0)},
@@ -2569,7 +2620,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           stage["result"]["kind"] = "report";
         } else if (progress.at("state") == "failed") {
           stage["manual_status"] = "failed";
-          stage["error_message"] = "Artifact cleanup failed. Inspect its worker receipt before retrying.";
+          stage["error_message"] = "Artifact cleanup failed. Inspect its "
+                                   "worker receipt before retrying.";
         }
       }
       if (stage.contains("controller_check_spec") && raw.value("control", std::string{}) != "running" &&
@@ -2860,11 +2912,14 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                 {"operation", operation.at("id")}, {"check_action", operation.at("check_action")},
                 {"image", binding.at("executor").at("image")}, {"platform", target.at("platform")},
                 {"node_name", settings.at("node_name")}, {"gpu_ids", settings.at("gpu_ids")},
-                {"maximum_gpu_ms", static_cast<std::int64_t>(std::ceil(settings.at("max_minutes").get<double>() * 60000 * settings.at("gpu_ids").size()))},
+                {"maximum_gpu_ms", static_cast<std::int64_t>(std::floor(std::min(
+                     raw.at("budget").at("limit_hours").get<double>() * 3600000,
+                     target.at("max_gpu_ms").get<double>())))},
                 {"name", stage.at("label")}, {"parameters", TrainingExecutorParameters(operation, settings.at("parameters"))},
                 {"inputs", ControllerCheckInputReferences(input)}};
             if (stage.contains("controller_check_spec") && stage.at("controller_check_spec") != spec)
-              throw std::invalid_argument("Start a new check attempt to change its recorded inputs or limits.");
+              throw std::invalid_argument("Start a new check attempt to change "
+                                          "its recorded inputs or limits.");
             stage["controller_check_spec"] = spec;
             auto saved = store.LoadModelTrainingRun(raw.at("id"));
             if (!saved || saved->payload_json != expected_payload || !db.SaveRun(*saved, raw)) break;
@@ -3124,9 +3179,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
               // journal makes the same plan safe to resume after a lost claim.
               assignment.desired_state_json =
                   Json{{"plan", plan},
-                       {"owner_run_id", raw.at("id")},
-                       {"max_runtime_seconds",
-                        options.at("max_minutes").get<double>() * 60}}
+                       {"owner_run_id", raw.at("id")}}
                       .dump();
               store.EnsureHostAssignment(assignment);
             }
@@ -3226,7 +3279,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                               {"target", target}, {"actual", actual}};
             if (actual < target)
               db.Event(raw, "goal:" + stage.at("key").get<std::string>(), "goal_not_met", "warning",
-                       "The selected reader did not meet the desired development WER reduction.");
+                       "The selected reader did not meet the desired "
+                       "development WER reduction.");
           }
         } else if (type == "model_report") {
           result = TrainingModelReport(input.at("model"), input.at("checks"));
@@ -3364,8 +3418,11 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           if (stage.contains("training_image"))
             config["training_image"] = stage.at("training_image");
           const auto count = config.value("gpu_ids", Json::array()).size();
+          const bool timed = config.at("completion_policy") == "training_limit";
           double allowance =
-              count * config.at("max_runtime_seconds").get<double>() / 3600;
+              timed
+                  ? count * config.at("max_runtime_seconds").get<double>() / 3600
+                  : (count ? budget.at("remaining_hours").get<double>() : 0.0);
           const double requested_allowance = allowance;
           const auto reservation_key =
               raw.at("id").get<std::string>() + "/" + jid;
@@ -3386,18 +3443,29 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             const double left = previous_reservation
                                     ? allowance
                                     : budget["remaining_hours"].get<double>();
+            if (left <= .0001 && budget.value("reserved_hours", 0.0) > 0) {
+              stage["resource_wait"] = {
+                  {"type", "gpu_reservation"},
+                  {"message",
+                   "Waiting for active GPU work to return its unused budget."}};
+              continue;
+            }
             if (left <= .0001)
-              throw std::invalid_argument("The run GPU budget is exhausted.");
+              throw TrainingBudgetConflict(
+                  "No unreserved GPU budget is available. "
+                  "Wait for active work to release its reservation, "
+                  "or review the experiment limit.");
             allowance = std::min(allowance, left);
             const double deadline = allowance * 3600 / count;
             if (deadline <= 10)
               throw std::invalid_argument("At least ten seconds of GPU time "
                                           "must remain to start this action.");
             config["workflow_deadline_seconds"] = deadline;
-            config["max_runtime_seconds"] = std::max(1.0, deadline - 30);
+            if (timed)
+              config["max_runtime_seconds"] = std::max(1.0, deadline - 30);
             config["workflow_reserved_hours"] = allowance;
             config["workflow_limit_reason"] =
-                allowance + 1e-12 < requested_allowance ? "gpu_budget" : "time_limit";
+                !timed || allowance + 1e-12 < requested_allowance ? "gpu_budget" : "time_limit";
           }
           if (raw.value("execution_contract_version", 0) == 2 && count &&
               !config.value("dry_run", false)) {
@@ -3504,26 +3572,20 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
         stage["error_message"] = e.what();
       }
     }
-    auto latest = store.LoadModelTrainingRun(raw.at("id"));
-    if (latest && latest->payload_json == expected_payload &&
-        Json::parse(latest->payload_json).value("control", std::string{}) ==
+    const auto latest = store.LoadModelTrainingRun(raw.at("id"));
+    if (!latest || latest->payload_json != expected_payload ||
+        Json::parse(latest->payload_json).value("control", std::string{}) !=
             "running")
-      db.SaveRun(*latest, raw);
-    const auto final_record = store.LoadModelTrainingRun(raw.at("id"));
-    if (!final_record)
       continue;
-    auto final = BuildRunPayload(store, *final_record);
+    auto pending_record = *latest;
+    pending_record.payload_json = raw.dump();
+    const auto final = BuildRunPayload(store, pending_record);
     const auto status = final.value("status", std::string{});
     if (status == "completed") {
       db.Event(raw, "completed", "completed", "info",
                "All training stages completed. Open the run to review quality "
                "goals and results.");
-      auto saved = store.LoadModelTrainingRun(raw.at("id"));
-      if (saved) {
-        auto document = Json::parse(saved->payload_json);
-        document["workflow_finished"] = true;
-        db.SaveRun(*saved, document);
-      }
+      raw["workflow_finished"] = true;
     }
     if (status == "failed")
       db.Event(raw,
@@ -3531,20 +3593,37 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                    std::to_string(raw.value("recovery_generation", 0)),
                "failed", "error",
                "Training needs recovery. Open the failed block for details.");
-    if (status == "running")
+    if (status == "running") {
       for (const auto &s : final["stages"])
         if (s.contains("job") &&
             s["job"].value("status", std::string{}) == "running") {
           const auto job = *store.LoadModelTrainingJob(s["job"].at("id"));
           TrainingProgressStore p(job.progress_store_path);
           p.Open();
+          auto state = std::find_if(
+              raw["stages"].begin(), raw["stages"].end(),
+              [&](const Json &item) { return item.at("key") == s.at("key"); });
+          auto &work = (*state)["work_progress"];
+          if (!work.is_object() ||
+              work.value("job_id", std::string{}) != job.id)
+            work = {{"job_id", job.id}, {"ts", Now()}};
           const auto metrics = p.Tail("metric", 1);
-          const auto events = p.Tail("event", 1);
-          const auto logs = p.Tail("log", 1);
-          double last = 0;
-          for (const auto *rows : {&metrics, &events, &logs})
-            if (!rows->empty())
-              last = std::max(last, rows->back().payload.value("ts", 0.0));
+          if (!metrics.empty()) {
+            auto value = metrics.back().payload;
+            const auto ts = value.value("ts", 0.0);
+            for (const auto *key :
+                 {"ts", "elapsed_seconds", "gpu_budget_used_hours", "sequence",
+                  "source_offset"})
+              value.erase(key);
+            if (!value.empty() &&
+                value != work.value("metric", Json(nullptr))) {
+              work["metric"] = value;
+              work["ts"] = ts > 0 ? ts : Now();
+            }
+          }
+          // A process heartbeat proves liveness, not completed work. It must
+          // not hide a stuck transfer or a check that reports no records.
+          const double last = work.at("ts");
           const auto minutes = raw.value("notifications", Json::object())
                                    .value("stall_minutes", 15);
           if (last > 0 && Now() - last > minutes * 60)
@@ -3552,9 +3631,13 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                      "stalled:" + job.id + ":" +
                          std::to_string(static_cast<long long>(last)),
                      "stalled", "warning",
-                     "No work progress has been reported. Check the current "
-                     "worker and logs.");
+                     "No measured work progress has been reported. Check the "
+                     "worker, transfer speed and logs. The action has not been "
+                     "stopped.");
         }
+    }
+    // Persist stage state and measured-progress metadata in one update.
+    db.SaveRun(*latest, raw);
   }
 }
 } // namespace naim::controller

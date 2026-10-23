@@ -108,10 +108,72 @@ Json ValidateTrainingExecutor(const Json &manifest) {
   return manifest;
 }
 
+namespace {
+void PlanInputs(const Json &value, std::set<std::string> &inputs) {
+  if (value.is_object() && value.value("$input", Json(nullptr)).is_string())
+    inputs.insert(value.at("$input"));
+  if (value.is_structured())
+    for (const auto &item : value)
+      PlanInputs(item, inputs);
+}
+void RemoveActionTimers(Json &value, std::set<std::string> &removed) {
+  if (value.is_object() && value.contains("max_minutes")) {
+    PlanInputs(value.at("max_minutes"), removed);
+    value.erase("max_minutes");
+  }
+  // Only graph settings own this timer. Executor parameters can use the same
+  // field name for a different purpose and must remain unchanged.
+  if (value.is_object() && value.contains("$merge"))
+    for (auto &item : value["$merge"])
+      RemoveActionTimers(item, removed);
+}
+Json CompletionPlan(Json plan, const Json &executor, const Json &executors) {
+  std::set<std::string> removed, retained;
+  for (auto &node : plan.at("graph").at("nodes")) {
+    if (!node.value("type", Json(nullptr)).is_string())
+      continue;
+    auto type = node.at("type").get<std::string>();
+    if (type.starts_with("runtime.self."))
+      type = "runtime." + executor.at("id").get<std::string>() + "." +
+             type.substr(13);
+    bool training = type == "train";
+    if (type.starts_with("runtime.")) {
+      try {
+        training = TrainingExecutorOperation(executors, type)
+                       .at("operation")
+                       .value("category", std::string{}) == "train";
+      } catch (const std::invalid_argument &) {
+        continue; // Keep unavailable plans visible with their missing
+                  // operations.
+      }
+    }
+    if (!training && node.contains("settings")) {
+      RemoveActionTimers(node["settings"], removed);
+      if (type == "release_workspaces" && node["settings"].contains("options"))
+        RemoveActionTimers(node["settings"]["options"], removed);
+    }
+  }
+  PlanInputs(plan.at("graph"), retained);
+  auto &schema = plan["parameters"];
+  for (const auto &key : removed)
+    if (!retained.contains(key)) {
+      schema["properties"].erase(key);
+      for (const auto *list : {"required", "x-naim-order"})
+        if (schema.contains(list)) {
+          auto &items = schema[list];
+          items.erase(std::remove(items.begin(), items.end(), Json(key)),
+                      items.end());
+        }
+    }
+  return plan;
+}
+} // namespace
+
 Json TrainingPlans(const Json &executors) {
   Json result = Json::array();
   for (const auto &executor : executors)
     for (auto plan : executor.value("plans", Json::array())) {
+      plan = CompletionPlan(std::move(plan), executor, executors);
       plan["id"] = executor.at("id").get<std::string>() + "." +
                    plan.at("id").get<std::string>();
       plan["executor_version"] = executor.at("version");
@@ -253,9 +315,10 @@ Json BindPlan(Json value, const Json &parameters, const std::string &executor,
 Json GenerateTrainingPlan(const Json &executors, const std::string &id,
                           const Json &parameters, const Json &resources) {
   for (const auto &executor : executors)
-    for (const auto &plan : executor.value("plans", Json::array()))
+    for (auto plan : executor.value("plans", Json::array()))
       if (id == executor.at("id").get<std::string>() + "." +
                     plan.at("id").get<std::string>()) {
+        plan = CompletionPlan(std::move(plan), executor, executors);
         const auto values = TrainingExecutorParameters(plan, parameters);
         const auto properties = plan.at("parameters").at("properties");
         for (auto field = properties.begin(); field != properties.end();
@@ -559,74 +622,50 @@ Json TrainingControlBlocks() {
                        {"help", "The name shown in Model Library."}}})}}});
   blocks.push_back({
     {"type", "cleanup_artifacts"}, {"version", 1}, {"label", "Clean extra model versions"},
-    {"description", "Retain the selected model and its dependencies. Preview or remove unused canonical model and checkpoint files from this run. Release local workspace copies separately."},
+    {"description",
+        "Retain the selected model and its dependencies. Preview or remove "
+        "unused canonical model and checkpoint files from this run. Release "
+        "local workspace copies separately."},
     {"inputs", Json::array({
       {{"key", "keep"}, {"type", "model"}, {"required", true}, {"description", "The checked model selected for retention."}},
-      {{"key", "after"}, {"type", "artifact"}, {"required", false}, {"multiple", true}, {"description", "Wait for candidate evaluation, model saving and workspace release."}}})},
+      {{"key", "after"}, {"type", "artifact"}, {"required", false}, {"multiple", true}, {"description", "Wait for candidate evaluation, model saving and "
+                              "workspace release."}}})},
     {"output", "report"},
     {"fields", Json::array({
       {{"key", "enabled"}, {"type", "boolean"}, {"label", "Enable cleanup"}, {"default", true}, {"help", "Disabled cleanup does not remove files."}},
-      {{"key", "execute"}, {"type", "boolean"}, {"label", "Remove previewed files"}, {"default", false}, {"help", "Off produces a preview. On verifies each checked file, stops if another consumer uses it, then removes unused canonical files. Keep models, datasets, shared dependencies, reports and manifests."}}
+      {{"key", "execute"}, {"type", "boolean"}, {"label", "Remove previewed files"}, {"default", false}, {"help", "Off produces a preview. On verifies each checked file, "
+                       "stops if another consumer uses it, then removes unused "
+                       "canonical files. Keep models, datasets, shared "
+                       "dependencies, reports and manifests."}}
     })}
   });
-  blocks.push_back(
-      {{"type", "release_workspaces"},
-       {"version", 1},
-       {"label", "Release completed workspace copies"},
-       {"description",
-        "Keep verified models, training states and logs on storage. Remove "
-        "completed local working copies after their consumers finish."},
-       {"inputs",
-        Json::array(
-            {{{"key", "after"},
-              {"type", "artifact"},
-              {"required", false},
-              {"multiple", true},
-              {"description",
-               "Wait for the final saved result and all other actions."}}})},
-       {"output", "report"},
-       {"fields",
-        Json::array(
-            {{{"key", "enabled"},
-              {"type", "boolean"},
-              {"label", "Release local working copies"},
-              {"default", true},
-              {"help", "Failed and stopped attempts remain available for "
-                       "recovery. Canonical storage files, reports and GPU "
-                       "receipts are retained."}},
-             {{"key", "options"},
-              {"type", "schema"},
-              {"label", "Release scope"},
-              {"default", {{"source_run", ""}, {"max_minutes", 60}}},
-              {"help", "Release only completed Training workspaces. File "
-                       "verification uses no GPU."},
-              {"schema",
-               {{"type", "object"},
-                {"additionalProperties", false},
-                {"properties",
-                 {{"source_run",
-                   {{"type", "string"},
-                    {"title", "Finished run"},
-                    {"default", ""},
-                    {"description",
-                     "Leave empty for this workflow. Select a completed, "
-                     "failed "
-                     "or stopped run with no active actions. Only finished "
-                     "workspaces with checked storage copies can be released. "
-                     "Unfinished attempts are kept."},
-                    {"x-naim-resource",
-                     {{"collection", "completed_runs"},
-                      {"allow_empty", true},
-                      {"empty_label", "This workflow"}}}}},
-                  {"max_minutes",
-                   {{"type", "number"},
-                    {"title", "Time limit per workspace"},
-                    {"default", 60},
-                    {"minimum", .1},
-                    {"maximum", 10080},
-                    {"description", "Maximum time to verify saved files and "
-                                    "retain logs for each completed workspace. "
-                                    "No GPU is allocated."}}}}}}}}})}});
+  const Json release_scope = {
+      {"type", "object"}, {"additionalProperties", false},
+      {"properties", {{"source_run", {
+          {"type", "string"}, {"title", "Finished run"}, {"default", ""},
+          {"description", "Leave empty for this workflow. Select a completed, failed "
+                          "or stopped run with no active actions. Release only finished "
+                          "workspaces with checked storage copies. Keep unfinished attempts."},
+          {"x-naim-resource", {{"collection", "completed_runs"}, {"allow_empty", true},
+                               {"empty_label", "This workflow"}}}}}}}};
+  blocks.push_back({
+      {"type", "release_workspaces"}, {"version", 1},
+      {"label", "Release completed workspace copies"},
+      {"description", "Keep verified models, training states and logs on storage. "
+                      "Remove completed local working copies after their consumers finish."},
+      {"inputs", Json::array({{{"key", "after"}, {"type", "artifact"},
+          {"required", false}, {"multiple", true},
+          {"description", "Wait for the final saved result and all other actions."}}})},
+      {"output", "report"},
+      {"fields", Json::array({
+          {{"key", "enabled"}, {"type", "boolean"},
+           {"label", "Release local working copies"}, {"default", true},
+           {"help", "Keep failed and stopped attempts for recovery. Retain "
+                    "canonical storage files, reports and GPU receipts."}},
+          {{"key", "options"}, {"type", "schema"}, {"label", "Release scope"},
+           {"default", {{"source_run", ""}}}, {"schema", release_scope},
+           {"help", "Release only completed Training workspaces. "
+                    "File verification uses no GPU and has no time limit."}}})}});
   blocks.push_back(
       {{"type", "select_result"},
        {"version", 1},
@@ -716,15 +755,18 @@ Json TrainingExecutorBlocks(const Json &executors) {
             {"type", "node"},
             {"label", "Execution node"},
             {"default", ""},
-            {"help", "The registered node that runs this operation."}},
-           {{"key", "max_minutes"},
+            {"help", "The registered node that runs this operation."}}});
+      if (operation.value("category", std::string{}) == "train")
+        fields.push_back(
+            {{"key", "max_minutes"},
             {"type", "number"},
             {"label", "Time limit · minutes"},
             {"default", 30},
             {"min", 0.01},
             {"max", 10080},
-            {"help", "Wall time for this operation, including loading, checks "
-                     "and export. GPU allocation is charged while held."}}});
+            {"help", "Maximum time for this training action. Steps can finish "
+                      "it earlier. GPU checks also use the experiment budget, "
+                      "but have no separate time limit."}});
       if (operation.at("resources").at("gpu"))
         fields.push_back({{"key", "gpu_ids"},
                           {"type", "gpus"},
@@ -735,7 +777,9 @@ Json TrainingExecutorBlocks(const Json &executors) {
       fields.push_back({{"key", "workspace_disk_gib"}, {"type", "number"},
                         {"label", "Peak workspace space · GiB"}, {"default", 0},
                         {"min", 0}, {"max", 1048576},
-                        {"help", "Reserve enough free space for inputs, caches, checkpoints and export copies. Zero uses the executor minimum. Active Training reservations also count."}});
+                        {"help", "Reserve enough free space for inputs, caches, checkpoints "
+                    "and export copies. Zero uses the executor minimum. Active "
+                    "Training reservations also count."}});
       fields.push_back({{"key", "parameters"},
                         {"type", "schema"},
                         {"label", "Operation settings"},
@@ -746,10 +790,9 @@ Json TrainingExecutorBlocks(const Json &executors) {
       if (executor.contains("controller_check")) {
         const auto target = executor.at("controller_check");
         fields[0]["label"] = "Target node · " + target.at("name").get<std::string>();
-        fields[0]["help"] = "Copy selected checked inputs to this controller's node, then run its approved CUDA check. GPU use stays in this experiment's shared budget.";
-        fields[1]["min"] = 1.0 / 6;
-        fields[1]["max"] = target.at("max_gpu_ms").get<double>() / 60000;
-        fields[1]["default"] = std::min(5.0, fields[1]["max"].get<double>());
+        fields[0]["help"] = "Copy selected checked inputs to this controller's "
+                            "node, then run its approved CUDA check. GPU use "
+                            "stays in this experiment's shared budget.";
       }
       auto inputs = operation.at("inputs");
       for (auto &port : inputs)
@@ -771,7 +814,11 @@ Json TrainingExecutorBlocks(const Json &executors) {
            {"controller_check", executor.value("controller_check", Json(nullptr))},
            {"fields", fields},
            {"executor_id", executor.at("id")},
-           {"category", operation.value("category", "train")},
+           {"category", operation.value("category", "process")},
+           {"completion_policy",
+            operation.value("category", std::string{}) == "train"
+                ? "training_limit"
+                : "until_result"},
            {"metrics", operation.value("metrics", Json::array())}});
     }
   return blocks;

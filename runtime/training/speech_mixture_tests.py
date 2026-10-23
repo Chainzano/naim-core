@@ -199,7 +199,11 @@ class SamplingTests(unittest.TestCase):
             def transcribe(audio, language):
                 calls.append(len(audio))
                 return {"text": "hello" if np.any(audio) else ""}
-            result = measure(loaded, transcribe)
+            progress = Mock()
+            progress.should_stop.return_value = False
+            result = measure(loaded, transcribe, progress)
+            progress.emit.assert_called_with("metrics", phase="evaluating", rows_done=2,
+                                             total_rows=2, audio_seconds=.1)
             self.assertTrue(result["complete"])
             self.assertEqual(result["invalid_source_audio"], 1)
             self.assertEqual(result["languages"]["en"]["clips"], 2)

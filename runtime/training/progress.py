@@ -75,10 +75,17 @@ class Progress:
                 pass
 
             def _report(self):
-                self._last_progress = time.monotonic()
+                now = time.monotonic()
+                previous = self._reported_bytes
+                elapsed = now - self._last_progress
+                if previous is not None and self.n == previous:
+                    return
+                self._last_progress = now
                 self._reported_bytes = self.n
                 progress.emit("metrics", **context, download_bytes=int(self.n),
-                              download_total_bytes=int(self.total) if self.total is not None else None)
+                              download_total_bytes=int(self.total) if self.total is not None else None,
+                              download_bytes_per_second=max(0, self.n - previous) / elapsed
+                              if previous is not None and elapsed > 0 else None)
 
             def update(self, n=1):
                 result = super().update(n)
@@ -97,7 +104,7 @@ class Progress:
         # All ranks check the same control file at a training step boundary.
         limit = float(self.config.get("max_runtime_seconds", 0))
         if limit > 0 and time.monotonic() - self.started >= limit:
-            self.stop_reason = "time_limit"
+            self.stop_reason = self.config.get("workflow_limit_reason", "time_limit")
         budget_path = self.config.get("gpu_budget_path")
         if budget_path and self.config.get("gpu_budget_hours"):
             import fcntl

@@ -436,8 +436,8 @@ Json TrainingControllerChecks::Prepare(const Json &peer, const Json &message) {
       {"min_free_host_mib",
        binding.at("operation").at("resources").at("min_host_memory_mb")},
       {"training_image", spec.at("image")},
-      {"max_runtime_seconds", spec.at("maximum_gpu_ms").get<double>() /
-                                  spec.at("gpu_ids").size() / 1000},
+      {"completion_policy", "until_result"},
+      {"workflow_limit_reason", "gpu_budget"},
       {"gpu_lease_id", ""},
       {"controller_check_spec_sha256", naim::ComputeSha256Hex(spec.dump())},
       {"controller_budget_source", origin},
@@ -614,9 +614,7 @@ Json TrainingControllerChecks::Commit(const Json &peer, const Json &message) {
   config["workflow_deadline_seconds"] =
       lease.at("maximum_gpu_ms").get<double>() /
       lease.at("gpu_count").get<int>() / 1000;
-  config["max_runtime_seconds"] = std::min(
-      config.at("max_runtime_seconds").get<double>(),
-      std::max(1.0, config.at("workflow_deadline_seconds").get<double>() - 30));
+
   job->training_config_json = config.dump();
   store.UpsertModelTrainingJob(
       *job); // A crash here leaves the assignment held.

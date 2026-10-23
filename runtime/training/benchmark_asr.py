@@ -16,6 +16,8 @@ from progress import atomic_json
 
 def measure(rows, transcribe, progress=None):
     records = []
+    last_progress = time.monotonic()
+    audio_seconds = 0.0
     for row in rows:
         if progress and progress.should_stop():
             break
@@ -27,6 +29,12 @@ def measure(rows, transcribe, progress=None):
                         "reference": row["text"], "hypothesis": normalize(result.get("text", result.get("transcript", ""))),
                         "subset": row.get("subset", "unspecified"), "source_audio_valid": bool(len(audio)),
                         "audio_seconds": len(audio) / 16000, "elapsed_seconds": time.perf_counter() - started})
+        audio_seconds += records[-1]["audio_seconds"]
+        now = time.monotonic()
+        if progress and (now - last_progress >= 2 or len(records) == len(rows)):
+            progress.emit("metrics", phase="evaluating", rows_done=len(records),
+                          total_rows=len(rows), audio_seconds=audio_seconds)
+            last_progress = now
     groups = defaultdict(list)
     for row in records:
         groups[row["language"]].append(row)
