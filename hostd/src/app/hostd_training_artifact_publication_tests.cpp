@@ -1,12 +1,14 @@
 #include "app/hostd_training_artifact_publication.h"
 #include "app/hostd_training_file_cache.h"
 #include "naim/security/crypto_utils.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <exception>
 #include <fstream>
 #include <map>
 #include <stdexcept>
+#include <sys/resource.h>
 #include <thread>
 #include <vector>
 
@@ -328,6 +330,75 @@ int hostd_training_artifact_publication_tests() {
             "concurrent consumers did not share one verified input download");
     }
     {
+      // Run a file set larger than the worker's free descriptor budget. The
+      // limit is restored before other suites run, including when this test
+      // throws.
+      struct DescriptorLimit {
+        struct rlimit saved{};
+        DescriptorLimit() {
+          if (::getrlimit(RLIMIT_NOFILE, &saved) != 0)
+            throw std::runtime_error("Cannot read the test descriptor limit.");
+          const auto directory = std::filesystem::is_directory("/proc/self/fd")
+                                     ? "/proc/self/fd"
+                                     : "/dev/fd";
+          const auto used = static_cast<rlim_t>(
+              std::distance(std::filesystem::directory_iterator(directory),
+                            std::filesystem::directory_iterator{}));
+          const struct rlimit limited{
+              std::min<rlim_t>(saved.rlim_cur, used + 64), saved.rlim_max};
+          if (::setrlimit(RLIMIT_NOFILE, &limited) != 0)
+            throw std::runtime_error("Cannot set the test descriptor limit.");
+        }
+        ~DescriptorLimit() { ::setrlimit(RLIMIT_NOFILE, &saved); }
+      } limit;
+      auto many_job = job;
+      const auto directory = root / "storage/many-file-consumer";
+      many_job["output_root"] = directory.string();
+      many_job["training_config"] = Json::object();
+      const auto sources = root / "storage/many-file-sources";
+      std::filesystem::create_directories(sources);
+      std::vector<naim::storage::BatchFile> files;
+      for (int i = 0; i < 256; ++i) {
+        const auto text = "file-descriptor-regression-" + std::to_string(i);
+        const auto source = sources / std::to_string(i);
+        std::ofstream(source) << text;
+        files.push_back({directory / "inputs" / std::to_string(i),
+                         source.string(), naim::ComputeSha256Hex(text),
+                         text.size()});
+      }
+      // The same checked file can have more than one assignment view.
+      files.push_back({directory / "inputs/alias", files.front().relative_path,
+                       files.front().sha256, files.front().size_bytes});
+      std::size_t batches = 0, acquired = 0;
+      const auto batch = [&](const auto &, const auto &pending) {
+        ++batches;
+        check(pending.size() < 64,
+              "cache locks exceeded the descriptor budget");
+        for (const auto &file : pending) {
+          ++acquired;
+          std::filesystem::copy_file(file.relative_path, file.source);
+        }
+      };
+      const auto acquire = [](const auto &, const auto &, const auto &,
+                              const auto &) {
+        throw std::runtime_error("Expected checked batch input acquisition.");
+      };
+      naim::hostd::AcquireTrainingCachedFiles(many_job, "store01", files,
+                                              acquire, batch);
+      check(acquired == 256 && batches > 1,
+            "large input preparation did not use bounded descriptor batches");
+      for (const auto &file : files) {
+        const auto cached =
+            root / "storage/training/cache/files" / file.sha256 / "payload";
+        check(std::filesystem::equivalent(cached, file.source),
+              "completed batches did not pin every assignment view");
+      }
+      naim::hostd::AcquireTrainingCachedFiles(many_job, "store01", files,
+                                              acquire, batch);
+      check(acquired == 256,
+            "repeated batches downloaded checked inputs again");
+    }
+    {
       const auto cache_root = root / "storage/training/cache";
       const auto kept_sha = naim::ComputeSha256Hex("parallel");
       const auto kept_version = naim::ComputeSha256Hex("planned-version");
@@ -355,12 +426,12 @@ int hostd_training_artifact_publication_tests() {
           },
           {});
       std::filesystem::remove(unused_view);
-      auto trim = Json{{"cache_trim", true},
-                       {"node_name", "compute"},
-                       {"target_free_bytes",
-                        static_cast<std::uint64_t>(
-                            std::filesystem::space(root).available + 1)},
-                       {"keep_versions", Json::array({kept_version})}};
+      auto trim = Json{
+          {"cache_trim", true},
+          {"node_name", "compute"},
+          {"target_free_bytes",
+           static_cast<std::uint64_t>(std::filesystem::space(root).capacity)},
+          {"keep_versions", Json::array({kept_version})}};
       trim["trim_key"] = naim::ComputeSha256Hex(trim.dump());
       const auto receipt = naim::hostd::TrimTrainingFileCache(
           {{"plan", trim},

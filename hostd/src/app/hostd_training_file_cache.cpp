@@ -13,7 +13,9 @@
 #include <set>
 #include <stdexcept>
 #include <sys/file.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
+#include <system_error>
 #include <thread>
 #include <unistd.h>
 
@@ -25,9 +27,11 @@ class FileLock {
 public:
   explicit FileLock(const fs::path &path, bool wait = true,
                     const std::function<bool()> &may_continue = {}) {
-    fd_ = ::open(path.c_str(), O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
+    fd_ = ::open(path.c_str(), O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (fd_ < 0)
-      throw std::runtime_error("Cannot open the Training cache lock.");
+      throw std::system_error(errno, std::generic_category(),
+                              "Cannot open the Training cache lock " +
+                                  path.string());
     while (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
       const auto error = errno;
       if (!wait) {
@@ -125,23 +129,24 @@ void AcquireTrainingCachedFiles(
   if (fs::weakly_canonical(root) != fs::absolute(root).lexically_normal())
     throw std::runtime_error("The Training cache must not use symbolic links.");
   fs::create_directories(root);
-  std::map<std::string, naim::storage::BatchFile> unique;
+  std::map<std::string, std::vector<const naim::storage::BatchFile *>> unique;
   std::set<std::string> selected;
   for (const auto &file : files) {
     if (!Digest(file.sha256))
       throw std::runtime_error("The cache needs a file SHA-256.");
     paths.ValidateOutput(file.source);
-    const auto [it, inserted] = unique.emplace(file.sha256, file);
-    if (!inserted && it->second.size_bytes != file.size_bytes)
+    auto &views = unique[file.sha256];
+    if (!views.empty() && views.front()->size_bytes != file.size_bytes)
       throw std::runtime_error("The same cache file has conflicting sizes.");
+    views.push_back(&file);
     selected.insert(file.sha256);
   }
   const auto required = [&] {
     std::uintmax_t missing = 0;
     if (node != job.value("node_name", std::string{}))
-      for (const auto &[sha, file] : unique)
+      for (const auto &[sha, views] : unique)
         if (!fs::is_regular_file(root / sha / "payload"))
-          missing += file.size_bytes;
+          missing += views.front()->size_bytes;
     return missing + job.at("training_config")
                          .value("storage_reserve_bytes", std::uintmax_t{0});
   };
@@ -159,58 +164,90 @@ void AcquireTrainingCachedFiles(
       },
       may_continue ? may_continue : std::function<bool()>([] { return true; }),
       [](std::uintmax_t, std::uintmax_t) {});
-  // Acquire locks in digest order so concurrent batches cannot deadlock.
-  std::vector<std::unique_ptr<FileLock>> locks;
-  std::vector<naim::storage::BatchFile> pending;
-  for (const auto &[sha, file] : unique) {
-    locks.push_back(
-        std::make_unique<FileLock>(root / (sha + ".lock"), true, may_continue));
-    const auto directory = root / sha;
-    paths.ValidateOutput(directory);
-    if (fs::weakly_canonical(directory) !=
-        fs::absolute(directory).lexically_normal())
+  // Bound locks by both the transfer batch and the worker's descriptor limit.
+  // Leave half the unused descriptors for streams, sockets and runtime work.
+  auto lock_limit = naim::storage::BatchLimits::FromEnvironment().files;
+  struct rlimit descriptors{};
+  if (::getrlimit(RLIMIT_NOFILE, &descriptors) != 0)
+    throw std::system_error(errno, std::generic_category(),
+                            "Cannot read the Training file descriptor limit");
+  if (descriptors.rlim_cur != RLIM_INFINITY) {
+    const auto directory =
+        fs::is_directory("/proc/self/fd") ? "/proc/self/fd" : "/dev/fd";
+    const auto used = static_cast<rlim_t>(std::distance(
+        fs::directory_iterator(directory), fs::directory_iterator{}));
+    if (used >= descriptors.rlim_cur)
       throw std::runtime_error(
-          "A Training cache directory is a symbolic link.");
-    fs::create_directories(directory);
-    if (fs::is_symlink(directory / "payload.partial"))
-      throw std::runtime_error("A Training cache download is a symbolic link.");
-    const auto payload = directory / "payload";
-    if (!Checked(payload, sha, file.size_bytes)) {
-      if (fs::exists(payload) && fs::hard_link_count(payload) > 1)
-        throw std::runtime_error("A pinned Training cache file changed. Keep "
-                                 "its consumers for inspection.");
-      fs::remove(payload);
-      pending.push_back({directory / "payload.partial", file.relative_path, sha,
-                         file.size_bytes});
+          "The Training cache needs free file descriptors.");
+    lock_limit = std::min<rlim_t>(
+        lock_limit, std::max<rlim_t>(1, (descriptors.rlim_cur - used) / 2));
+  }
+  auto next = unique.begin();
+  while (next != unique.end()) {
+    if (may_continue && !may_continue())
+      throw std::runtime_error("Training input preparation was stopped.");
+    const auto begin = next;
+    std::vector<std::unique_ptr<FileLock>> locks;
+    std::vector<naim::storage::BatchFile> pending;
+    // Every batch keeps digest order. No locks survive into the next batch.
+    for (; next != unique.end() && locks.size() < lock_limit; ++next) {
+      const auto &[sha, views] = *next;
+      const auto &file = *views.front();
+      locks.push_back(std::make_unique<FileLock>(root / (sha + ".lock"), true,
+                                                 may_continue));
+      const auto directory = root / sha;
+      paths.ValidateOutput(directory);
+      if (fs::weakly_canonical(directory) !=
+          fs::absolute(directory).lexically_normal())
+        throw std::runtime_error(
+            "A Training cache directory is a symbolic link.");
+      fs::create_directories(directory);
+      if (fs::is_symlink(directory / "payload.partial"))
+        throw std::runtime_error(
+            "A Training cache download is a symbolic link.");
+      const auto payload = directory / "payload";
+      if (!Checked(payload, sha, file.size_bytes)) {
+        if (fs::exists(payload) && fs::hard_link_count(payload) > 1)
+          throw std::runtime_error("A pinned Training cache file changed. Keep "
+                                   "its consumers for inspection.");
+        fs::remove(payload);
+        pending.push_back({directory / "payload.partial", file.relative_path,
+                           sha, file.size_bytes});
+      }
     }
-  }
-  if (batch && !pending.empty())
-    batch(node, pending);
-  else
-    for (const auto &file : pending)
-      acquire(node, file.relative_path, file.source, file.sha256);
-  for (const auto &file : pending) {
-    if (!Checked(file.source, file.sha256, file.size_bytes))
-      throw std::runtime_error(
-          "The Training cache download is incomplete or changed.");
-    fs::rename(file.source, root / file.sha256 / "payload");
-  }
-  for (const auto &file : files) {
-    const auto cached = root / file.sha256 / "payload";
-    fs::create_directories(file.source.parent_path());
-    if (fs::exists(file.source)) {
+    if (batch && !pending.empty())
+      batch(node, pending);
+    else
+      for (const auto &file : pending)
+        acquire(node, file.relative_path, file.source, file.sha256);
+    for (const auto &file : pending) {
       if (!Checked(file.source, file.sha256, file.size_bytes))
         throw std::runtime_error(
-            "The Training input view differs from its checked cache.");
-    } else {
-      std::error_code error;
-      fs::create_hard_link(cached, file.source, error);
-      if (error)
-        throw std::runtime_error(
-            "The Training cache and workspace need the same filesystem: " +
-            error.message());
+            "The Training cache download is incomplete or changed.");
+      fs::rename(file.source, root / file.sha256 / "payload");
     }
-    fs::last_write_time(cached.parent_path(), fs::file_time_type::clock::now());
+    // Pin all assignment views before releasing this batch's digest locks.
+    for (auto entry = begin; entry != next; ++entry) {
+      const auto cached = root / entry->first / "payload";
+      for (const auto *view : entry->second) {
+        const auto &file = *view;
+        fs::create_directories(file.source.parent_path());
+        if (fs::exists(file.source)) {
+          if (!Checked(file.source, file.sha256, file.size_bytes))
+            throw std::runtime_error(
+                "The Training input view differs from its checked cache.");
+        } else {
+          std::error_code error;
+          fs::create_hard_link(cached, file.source, error);
+          if (error)
+            throw std::runtime_error(
+                "The Training cache and workspace need the same filesystem: " +
+                error.message());
+        }
+      }
+      fs::last_write_time(cached.parent_path(),
+                          fs::file_time_type::clock::now());
+    }
   }
 }
 
