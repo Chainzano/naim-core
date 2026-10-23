@@ -56,6 +56,8 @@ int training_workspace_lifecycle_tests() {
     store.UpsertModelTrainingRun({"pins-fixture", pins_fixture.dump()});
     check(store.LoadPendingTrainingStoragePins().empty(),
           "Finished workflows must not pin local working copies.");
+    pins_fixture["hidden"] = true;
+    store.UpsertModelTrainingRun({"pins-fixture", pins_fixture.dump()});
     naim::RegisteredHostRecord storage;
     storage.node_name = "store01";
     storage.registration_state = "registered";
