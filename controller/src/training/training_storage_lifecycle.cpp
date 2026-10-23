@@ -118,7 +118,7 @@ Json StopPlan(ControllerStore &store, Json plan, const std::string &message) {
 }
 Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
               const std::function<void()> &renew) {
-  if (plan.at("state") != "queued" && plan.at("state") != "running")
+  if (plan.at("state") == "completed" || plan.at("state") == "preview")
     return plan;
   const auto key = plan.at("mcp_key_id").get<std::string>();
   if (!key.empty() &&
@@ -138,6 +138,8 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
       run.value("control", std::string{}) != "running")
     return StopPlan(store, plan,
                     "The source run was stopped. Retain its cleanup plan.");
+  if (plan.at("state") != "queued" && plan.at("state") != "running")
+    return plan;
   TrainingArtifacts artifacts(store);
   bool waiting = false;
   for (auto &item : plan["items"]) {
@@ -192,6 +194,7 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
                    latest->status == HostAssignmentStatus::Superseded) {
           item["state"] = "retained";
           item["reason"] = latest->status_message;
+          item["retryable"] = true;
         } else
           waiting = true;
       } else {
@@ -210,7 +213,12 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
       item["reason"] = error.what();
     }
   }
-  plan["state"] = waiting ? "running" : "completed";
+  const bool failed = std::any_of(
+      plan.at("items").begin(), plan.at("items").end(), [](const Json &item) {
+        return item.value("state", std::string{}) == "retained" &&
+               item.value("retryable", false);
+      });
+  plan["state"] = waiting ? "running" : failed ? "failed" : "completed";
   Save(store, plan);
   return plan;
 }
@@ -372,6 +380,7 @@ Json TrainingStorageLifecycle::Execute(const std::string &run,
       if (item.value("state", std::string{}) != "released") {
         item["state"] = "pending";
         item.erase("reason");
+        item.erase("retryable");
       }
     plan["state"] = "queued";
     plan.erase("message");

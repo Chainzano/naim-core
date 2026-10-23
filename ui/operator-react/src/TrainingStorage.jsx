@@ -60,15 +60,18 @@ export default function TrainingStorage({ runId, fetchJson, path, canManage, can
     }, 5000);
     return () => { active = false; window.clearInterval(timer); };
   }, [plan?.id, plan?.state, runId, fetchJson, path]);
+  useEffect(() => {
+    if (!busy && ["completed", "failed", "stopped"].includes(plan?.state)) previewButton.current?.focus();
+  }, [plan?.state, busy]);
   async function action(kind) {
     setBusy(true); setError("");
     try {
       const response = await fetchJson(path(`runs/${encodeURIComponent(runId)}/storage/${kind}`), send(kind === "execute" || kind === "cancel" ? { plan_id: plan.id } : {}));
       if (activeRun.current !== runId) return;
       setPlan(response.plan); setReload(value => value + 1);
-      if (kind === "execute") previewButton.current?.focus();
-    } catch (error) { setError(error.message); }
-    finally { setBusy(false); }
+
+    } catch (error) { if (activeRun.current === runId) setError(error.message); }
+    finally { if (activeRun.current === runId) setBusy(false); }
   }
   const working = busy || ["queued", "running"].includes(plan?.state);
   if (!nodes.length && !error) return null;
