@@ -157,6 +157,16 @@ class Progress:
             atomic_json(self.root / "reports" / f"assignment-{self.attempt}.json", report)
 
 
+class FinalizationProgress(Progress):
+    def should_stop(self):
+        # The compute deadline is finished. A new operator stop still applies.
+        path = self.root / "control.json"
+        if not path.exists(): return False
+        control = json.loads(path.read_text())
+        return (control.get("assignment_id") == self.attempt and control.get("action") == "stop"
+                and control.get("reason", "operator_stop") == "operator_stop")
+
+
 def frozen_parameter_hash(module):
     import torch
     digest = hashlib.sha256()

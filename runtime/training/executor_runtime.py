@@ -7,7 +7,7 @@ import signal
 import subprocess
 import time
 
-from progress import atomic_json
+from progress import FinalizationProgress, atomic_json
 
 
 SCHEMA = Path(__file__).parent / "contracts/executor.schema.json"
@@ -122,7 +122,7 @@ def validate_result(value, operation, output_root, inputs, *, checkpoint_only=Fa
             if path == root or not path.is_relative_to(root):
                 raise ValueError("executor output must be inside its assignment directory")
             measured = artifact(output["kind"], path, format=output.get("format", ""),
-                                dependencies=output.get("dependencies", []))
+                                dependencies=output.get("dependencies", []), progress=progress)
             if "sha256" in output and output["sha256"] != measured["sha256"]:
                 raise ValueError("executor output file checksums changed")
             output.update(measured)
@@ -187,7 +187,8 @@ def validate_result(value, operation, output_root, inputs, *, checkpoint_only=Fa
         if copied:
             if path == root or not path.is_relative_to(root):
                 raise ValueError("dependency copies must stay inside their assignment directory")
-            measured = artifact(reference["kind"], path, format=reference["format"], dependencies=expected.get("dependencies", []))
+            measured = artifact(reference["kind"], path, format=reference["format"],
+                                dependencies=expected.get("dependencies", []), progress=progress)
             if measured["sha256"] != reference["sha256"]:
                 raise ValueError("dependency copy differs from the checked input identity")
             bound = {**candidate, **measured}
@@ -358,7 +359,13 @@ def run(job, progress):
                         executor_version=manifest["version"], executor_image=manifest["image"],
                         executor_exit_code=process.returncode)
         return
-    value = validate_result(json.loads(result_file.read_text()), operation, root, inputs)
+    verification = FinalizationProgress({**job, "training_config": {}})
+    verification.started = progress.started
+    verification.emit("events", phase="finalizing", operation=operation["id"], gpu_count=0)
+    # A cooperative stop can export a complete result. Its existing stop must
+    # not cancel the integrity checks required to retain that saved result.
+    value = validate_result(json.loads(result_file.read_text()), operation, root, inputs,
+                            progress=None if progress.stop_reason else verification)
     progress.report("stopped" if progress.stop_reason else "completed",
                     **{key: item for key, item in value.items() if key not in {"status", "elapsed_seconds", "gpu_count", "job_id", "assignment_id", "stop_reason", "executor_id", "executor_version", "executor_image", "world_size", "gpu_budget_used_hours", "dry_run", "compute_status", "storage_publication"}},
                     executor_id=manifest["id"], executor_version=manifest["version"],

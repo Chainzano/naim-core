@@ -53,7 +53,7 @@ def checksum(path, on_progress=None):
     return digest.hexdigest()
 
 
-def artifact(kind, path, *, allow_stop=False, **metadata):
+def artifact(kind, path, *, allow_stop=False, progress=None, **metadata):
     root = Path(path).resolve(strict=True)
     files = [root] if root.is_file() else sorted(p for p in root.rglob("*") if p.is_file())
     if not files:
@@ -61,14 +61,15 @@ def artifact(kind, path, *, allow_stop=False, **metadata):
     entries = []
     import time
     last_update, checked_bytes = 0, 0
-    can_emit = all(key in os.environ for key in ["NAIM_EXECUTOR_OUTPUT", "NAIM_TRAINING_JOB_ID", "NAIM_EXECUTOR_ASSIGNMENT"])
+    can_emit = progress is not None or all(key in os.environ for key in ["NAIM_EXECUTOR_OUTPUT", "NAIM_TRAINING_JOB_ID", "NAIM_EXECUTOR_ASSIGNMENT"])
+    report = progress.emit if progress is not None else emit
     def measured_block(count):
         nonlocal last_update, checked_bytes
         if allow_stop and stopped(): raise InterruptedError("artifact measurement stopped")
         checked_bytes += count
         now = time.monotonic()
         if can_emit and now - last_update >= 1:
-            emit("metrics", phase="hashing-artifact", checked_bytes=checked_bytes,
+            report("metrics", phase="hashing-artifact", checked_bytes=checked_bytes,
                  checked_files=len(entries), total_files=len(files))
             last_update = now
     for file in files:

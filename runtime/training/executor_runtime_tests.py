@@ -141,6 +141,25 @@ while True: time.sleep(.01)
                 other = FrameworkProgress(value)
                 self.assertFalse(other.should_stop())
 
+    def test_supervisor_artifact_measurement_reports_without_child_environment(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / "payload"; target.mkdir()
+            (target / "data").write_bytes(b"checked content")
+            progress = Progress({"job_id": "parent", "assignment_id": 3, "output_root": str(root)})
+            with patch.dict(os.environ, {}, clear=True):
+                measured = artifact("dataset", target, progress=progress)
+            rows = [json.loads(line) for line in (root / "metrics.jsonl").read_text().splitlines()]
+            self.assertEqual(rows[0]["phase"], "hashing-artifact")
+            self.assertEqual(rows[0]["checked_bytes"], len(b"checked content"))
+            self.assertEqual(rows[0]["total_files"], 1)
+            self.assertEqual(rows[0]["job_id"], "parent")
+            self.assertEqual(rows[0]["attempt"], 3)
+            (target / "data").write_bytes(b"changed content")
+            with self.assertRaisesRegex(ValueError, "checksums changed"):
+                validate_result({"schema_version": 1, "outputs": {"data": measured}},
+                                manifest(["prepare"])["operations"][0], root, {}, progress=progress)
+
     def test_artifact_lists_validate_each_type_and_keep_scalar_ports_strict(self):
         from artifact_contract import validate_port
         port = {"key": "sources", "type": "dataset", "multiple": True}
@@ -285,6 +304,10 @@ result({"data": artifact("dataset", root)})
             self.assertEqual(report["status"], "completed")
             self.assertEqual(report["gpu_count"], 0)
             self.assertEqual(report["outputs"]["data"]["kind"], "dataset")
+            metrics = [json.loads(line) for line in (progress.root / "metrics.jsonl").read_text().splitlines()]
+            self.assertTrue(any(row.get("verification_file_bytes") for row in metrics))
+            events = [json.loads(line) for line in (progress.root / "events.jsonl").read_text().splitlines()]
+            self.assertTrue(any(row.get("phase") == "finalizing" for row in events))
             self.assertEqual(report["executor_image"], executor["image"])
             request = json.loads((progress.root / "executor-request.json").read_text())
             self.assertEqual(request["recovery_input"], job["training_config"]["recovery_input"])

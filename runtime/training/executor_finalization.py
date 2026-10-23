@@ -6,17 +6,7 @@ import time
 from pathlib import Path
 
 from executor_runtime import checked_request, validate_result
-from progress import Progress, atomic_json
-
-
-class FinalizationProgress(Progress):
-    def should_stop(self):
-        # The compute deadline is finished. A new operator stop still applies.
-        path = self.root / "control.json"
-        if not path.exists(): return False
-        control = json.loads(path.read_text())
-        return (control.get("assignment_id") == self.attempt and control.get("action") == "stop"
-                and control.get("reason", "operator_stop") == "operator_stop")
+from progress import FinalizationProgress, atomic_json
 
 
 def finalize(job):
