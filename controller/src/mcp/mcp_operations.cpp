@@ -70,9 +70,14 @@ Json Op(const char *id, const char *module, const char *method,
           {"tags", {{"type", "array"}, {"items", {{"type", "string"}}}}}};
       fields["metadata"]["additionalProperties"] = false;
     }
+    if (name == "storage.policy.update") {
+      field("automatic_cleanup", "boolean", "Release unused verified local copies automatically.", false);
+      field("reserve_gib", "number", "Minimum free space in GiB.", false);
+      field("reserve_percent", "number", "Minimum free space as a percentage; the larger reserve applies.", false);
+    }
     if (name == "training.cleanup.plan")
       field("keep_artifact_id", "string", "Checked winning model artifact id.");
-    if (name == "training.storage.execute" || name == "training.storage.status" ||
+    if (name == "training.storage.execute" || name == "training.storage.status" || name == "training.storage.cancel" ||
         name == "training.cleanup.execute" ||
         name == "training.cleanup.status" || name == "models.deletion.status")
       field("plan_id", "string",
@@ -305,6 +310,9 @@ Json McpOperationCatalog() {
           "Preview checked local workspace cleanup. Canonical storage files are retained.", true, true),
        Op("training.storage.execute", "training", "POST", "/api/v1/training/runs/{id}/storage/execute",
           "Execute the previewed local workspace cleanup plan_id.", true, true),
+       Op("storage.policy.read", "training", "GET", "/api/v1/training/storage/policy/{id}", "Read the node storage reserve and automatic cleanup policy."),
+       Op("storage.policy.update", "training", "PUT", "/api/v1/training/storage/policy/{id}", "Set node storage reserves and automatic local cleanup. Requires administrator access.", true, true),
+       Op("training.storage.cancel", "training", "POST", "/api/v1/training/runs/{id}/storage/cancel", "Stop local cleanup and retain its checked plan for recovery.", true, true),
        Op("training.storage.status", "training", "POST", "/api/v1/training/runs/{id}/storage/status",
           "Read the local cleanup plan and worker receipts.", false, true),
        Op("training.metrics", "training", "GET",

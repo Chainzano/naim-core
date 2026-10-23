@@ -1810,3 +1810,41 @@ test("opening a run reveals its details below a long History list", async ({ pag
   await page.getByRole("button",{name:"Steps",exact:true}).waitFor();
   expect(state.errors).toEqual([]);
 });
+
+
+test("training storage previews local cleanup and keeps retention reasons visible", async ({page}, testInfo) => {
+  const operation = { type:"runtime.storage-fixture.check", label:"Storage check", inputs:[], output:"report", fields:[] };
+  const state = await fixture(page, "admin", [operation]);
+  const graph = { nodes:[{id:"check",type:operation.type,settings:{node_name:"buildhost"},position:{x:0,y:0}}], edges:[] };
+  state.runs.push({id:"storage-run",kind:"run",output_name:"Storage lifecycle · interface fixture",status:"running",phase:"Waiting for storage",operator:{username:"operator"},storage_node:"store01",graph,
+    budget:{limit_hours:24,used_hours:3.2,reserved_hours:0,remaining_hours:20.8},stages:[{key:"check",label:"Storage check",status:"queued",manual_status:"pending",job_ids:[]}]});
+  const gib = value => value * 1024 ** 3;
+  const nodes = [{node_name:"buildhost",measurement_status:"current",pressure:true,free_bytes:gib(24),reserved_bytes:gib(8),reserve_bytes:gib(128),cache:{allocated_bytes:gib(80),reclaimable_bytes:gib(40)},policy:{automatic_cleanup:true,reserve_gib:32,reserve_percent:10}}];
+  let plan = {id:"local-plan",state:"preview",items:[{job_id:"checked-old-working-copy",state:"pending"}],retained:[{job_id:"active-workspace",reason:"Another Training action uses this workspace."}]};
+  let executions = 0; let saves = 0;
+  await page.route("**/training/runs/storage-run/storage/*", route => {
+    const kind = new URL(route.request().url()).pathname.split("/").pop();
+    if (kind === "execute") { executions++; plan = {...plan,state:"completed",items:[{...plan.items[0],state:"released"}]}; }
+    return route.fulfill({contentType:"application/json",body:JSON.stringify(kind === "status" && route.request().method() === "GET" ? {nodes} : {plan})});
+  });
+  await page.route("**/training/storage/policy/buildhost", route => { saves++; nodes[0].policy=route.request().postDataJSON(); return route.fulfill({contentType:"application/json",body:JSON.stringify({policy:nodes[0].policy})}); });
+  await page.goto("/?page=models&tab=training&run=storage-run");
+  const panel = page.getByRole("region",{name:"Training storage",exact:true});
+  await expect(panel).toContainText("Low free space");
+  await expect(panel).toContainText("24 GiB");
+  await panel.getByRole("button",{name:"Preview local cleanup",exact:true}).click();
+  await expect(panel).toContainText("Workspaces selected: 1. Retained: 1");
+  await panel.getByText("Workspaces and retention reasons",{exact:true}).click();
+  await expect(panel).toContainText("Another Training action uses this workspace.");
+  await screenshot(page,testInfo,"training-storage-cleanup-preview");
+  await panel.getByRole("button",{name:"Release previewed local copies",exact:true}).click();
+  await expect(panel).toContainText("Local cleanup: completed");
+  expect(executions).toBe(1);
+  await panel.getByText("Storage settings · buildhost",{exact:true}).click();
+  await panel.getByLabel("Minimum free reserve · GiB",{exact:true}).fill("48");
+  await panel.getByRole("button",{name:"Save storage settings",exact:true}).click();
+  await expect.poll(()=>saves).toBe(1);
+  expect(nodes[0].policy.reserve_gib).toBe(48);
+  await screenshot(page,testInfo,"training-storage-policy");
+  expect(state.errors).toEqual([]);
+});

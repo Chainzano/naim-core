@@ -23,6 +23,7 @@ void Check(bool value, const std::string &message) {
     throw std::runtime_error(message);
 }
 void RegisterObservedHost(naim::ControllerStore &store, naim::RegisteredHostRecord host) {
+  store.UpsertControllerSetting("training.storage.policy." + host.node_name, R"({"reserve_gib":0,"reserve_percent":0})");
   if (host.last_heartbeat_at.empty())
     host.last_heartbeat_at = naim::controller::ControllerTimeSupport::UtcNowSqlTimestamp();
   store.UpsertRegisteredHost(host);

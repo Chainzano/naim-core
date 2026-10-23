@@ -1811,6 +1811,8 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         return BuildJson(200, {{"plan", lifecycle.Preview(run, principal->first.id, key)}});
       if (action == "execute" && request.method == "POST")
         return BuildJson(202, {{"plan", lifecycle.Execute(run_id, body().at("plan_id"), principal->first.id, key)}});
+      if (action == "cancel" && request.method == "POST")
+        return BuildJson(200, {{"plan", lifecycle.Cancel(run_id, body().at("plan_id"), principal->first.id, key)}});
       if (action == "status" && request.method == "POST")
         return BuildJson(200, {{"plan", lifecycle.Status(run_id, body().at("plan_id"), principal->first.id, key)}});
       return BuildJson(405, {{"message", "Use storage status, plan or execute."}});

@@ -14,6 +14,8 @@ public:
                          const std::string &key);
   nlohmann::json Execute(const std::string &run, const std::string &plan,
                          int owner, const std::string &key);
+  nlohmann::json Cancel(const std::string &run, const std::string &plan,
+                        int owner, const std::string &key);
   nlohmann::json Status(const std::string &run, const std::string &plan,
                         int owner, const std::string &key);
   void Pump(const std::string &lease);

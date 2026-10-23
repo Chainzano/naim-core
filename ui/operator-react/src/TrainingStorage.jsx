@@ -28,7 +28,7 @@ function StoragePolicy({ node, fetchJson, path, onSaved }) {
   </details>;
 }
 
-export default function TrainingStorage({ runId, fetchJson, path, canManage, canConfigure }) {
+export default function TrainingStorage({ runId, fetchJson, path, canManage, canConfigure, nodeNames = [] }) {
   const [nodes, setNodes] = useState([]);
   const [plan, setPlan] = useState(null);
   const [error, setError] = useState("");
@@ -71,7 +71,7 @@ export default function TrainingStorage({ runId, fetchJson, path, canManage, can
     <div className="wf-storage-heading"><div><h4>Training storage</h4><p className="list-detail">Working copies stay on compute nodes. Checked results and recovery data stay on storage.</p></div>
       <div className="toolbar"><button type="button" className="ghost-button" disabled={busy} onClick={() => setReload(value => value + 1)}>Refresh storage</button>{canManage && <button type="button" className="ghost-button" disabled={working} onClick={() => action("plan")}>Preview local cleanup</button>}</div></div>
     {error && <p role="alert">{error}</p>}
-    <div className="wf-storage-nodes">{nodes.map(node => <article key={node.node_name} className="wf-storage-node">
+    <div className="wf-storage-nodes">{nodes.filter(node => !nodeNames.length || nodeNames.includes(node.node_name)).map(node => <article key={node.node_name} className="wf-storage-node">
       <div className="wf-storage-heading"><h5>{node.node_name}</h5><span className="list-detail">{node.measurement_status === "current" ? node.pressure ? "Low free space" : "Space available" : "Waiting for current measurement"}</span></div>
       <dl className="training-run-stats"><div><dt>Free</dt><dd>{gib(node.free_bytes)}</dd></div><div><dt>Reserved for writes</dt><dd>{gib(node.reserved_bytes)}</dd></div><div><dt>Safety reserve</dt><dd>{gib(node.reserve_bytes)}</dd></div><div><dt>Local input cache</dt><dd>{gib(node.cache?.allocated_bytes)}</dd></div><div><dt>Unpinned cache</dt><dd>{gib(node.cache?.reclaimable_bytes)}</dd></div></dl>
       {node.pressure && <p role="status">New work waits for space. NAIM can release verified local copies when their consumers finish.</p>}

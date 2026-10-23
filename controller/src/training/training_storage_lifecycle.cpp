@@ -75,7 +75,7 @@ std::string RetentionReason(ControllerStore &store, const Json &source,
   // Legacy graph settings can contain literal paths. Keep these pins; checked
   // artifact edges are resolved again from canonical storage at dispatch.
   for (const auto &record : store.LoadModelTrainingRuns(true)) {
-    if (record.id == source.at("id"))
+    if (record.id == source.at("id").get<std::string>())
       continue;
     const auto run = Json::parse(record.payload_json);
     if (run.value("control", std::string{}) != "running")
@@ -87,21 +87,44 @@ std::string RetentionReason(ControllerStore &store, const Json &source,
   }
   return {};
 }
+Json StopPlan(ControllerStore &store, Json plan, const std::string &message) {
+  for (const auto &item : plan.at("items")) {
+    if (!item.contains("release") ||
+        item.value("state", std::string{}) == "released")
+      continue;
+    for (const auto &assignment : store.LoadHostAssignments(
+             item.at("release").at("node_name").get<std::string>(),
+             std::nullopt,
+             "training-storage-release:" +
+                 item.at("job_id").get<std::string>()))
+      if (assignment.status != HostAssignmentStatus::Applied &&
+          assignment.status != HostAssignmentStatus::Failed)
+        store.UpdateHostAssignmentStatus(assignment.id,
+                                         HostAssignmentStatus::Failed, message);
+  }
+  plan["state"] = "stopped";
+  plan["message"] = message;
+  Save(store, plan);
+  return plan;
+}
 Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease) {
   if (plan.at("state") != "queued" && plan.at("state") != "running")
     return plan;
   const auto key = plan.at("mcp_key_id").get<std::string>();
   if (!key.empty() &&
       !McpKeys(store.db_path()).CanTrainRun(plan.at("run_id"))) {
-    plan["state"] = "stopped";
-    plan["message"] = "Training management access is no longer available.";
-    Save(store, plan);
-    return plan;
+    return StopPlan(store, plan,
+                    "Training management access is no longer available.");
   }
   const auto source = store.LoadModelTrainingRun(plan.at("run_id"));
   if (!source)
     throw std::runtime_error("The cleanup source run is unavailable.");
   const auto run = Json::parse(source->payload_json);
+  if (plan.value("automatic", false) &&
+      plan.value("source_was_running", false) &&
+      run.value("control", std::string{}) != "running")
+    return StopPlan(store, plan,
+                    "The source run was stopped. Retain its cleanup plan.");
   TrainingArtifacts artifacts(store);
   bool waiting = false;
   for (auto &item : plan["items"]) {
@@ -131,11 +154,16 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease) {
       const auto plane = "training-storage-release:" + job;
       std::optional<HostAssignment> latest;
       for (const auto &assignment : store.LoadHostAssignments(
-               release.at("node_name"), std::nullopt, plane))
+               release.at("node_name").get<std::string>(), std::nullopt, plane))
         if (assignment.assignment_type == "model-training-workspace-release" &&
             (!latest || latest->id < assignment.id))
           latest = assignment;
-      if (latest) {
+      const bool retry =
+          latest &&
+          (latest->status == HostAssignmentStatus::Failed ||
+           latest->status == HostAssignmentStatus::Superseded) &&
+          latest->desired_generation < plan.value("attempt", 0) + 1;
+      if (latest && !retry) {
         if (Json::parse(latest->desired_state_json).at("plan") != release)
           throw std::runtime_error(
               "The existing storage release belongs to a different plan.");
@@ -156,7 +184,7 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease) {
         assignment.node_name = release.at("node_name");
         assignment.plane_name = plane;
         assignment.assignment_type = "model-training-workspace-release";
-        assignment.desired_generation = 1;
+        assignment.desired_generation = plan.value("attempt", 0) + 1;
         assignment.desired_state_json =
             Json{{"plan", release}, {"owner_run_id", plan.at("run_id")}}.dump();
         store.EnsureHostAssignment(assignment);
@@ -294,12 +322,26 @@ Json TrainingStorageLifecycle::Execute(const std::string &run,
       throw std::invalid_argument(
           "Reconcile the existing local cleanup before starting another plan.");
   }
-  if (plan.at("state") == "preview") {
+  if (plan.at("state") != "queued" && plan.at("state") != "running") {
+    if (plan.at("state") != "preview")
+      plan["attempt"] = plan.value("attempt", 0) + 1;
+    for (auto &item : plan["items"])
+      if (item.value("state", std::string{}) != "released") {
+        item["state"] = "pending";
+        item.erase("reason");
+      }
     plan["state"] = "queued";
+    plan.erase("message");
     Save(store_, plan);
   }
   store_.UpsertControllerSetting("training.storage.active." + run, id);
   return plan;
+}
+Json TrainingStorageLifecycle::Cancel(const std::string &run,
+                                      const std::string &id, int owner,
+                                      const std::string &key) {
+  return StopPlan(store_, Status(run, id, owner, key),
+                  "Local cleanup was stopped. Retain its plan for recovery.");
 }
 Json TrainingStorageLifecycle::Status(const std::string &run,
                                       const std::string &id, int owner,
@@ -372,6 +414,10 @@ void TrainingStorageLifecycle::Pump(const std::string &lease) {
     auto plan = Preview(run, run.at("operator").at("user_id"), key);
     if (plan.at("items").empty() || plan.at("state") != "preview")
       continue;
+    plan["automatic"] = true;
+    plan["source_was_running"] =
+        run.value("control", std::string{}) == "running";
+    Save(store_, plan);
     Execute(record.id, plan.at("id"), plan.at("owner_user_id"), key);
     store_.UpsertControllerSetting("training.storage.active." + record.id,
                                    plan.at("id"));
