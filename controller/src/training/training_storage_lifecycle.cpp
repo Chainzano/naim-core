@@ -142,6 +142,7 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
     return plan;
   TrainingArtifacts artifacts(store);
   bool waiting = false;
+  std::size_t dispatched = 0;
   for (auto &item : plan["items"]) {
     if (renew)
       renew();
@@ -151,6 +152,11 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
     const auto job = item.at("job_id").get<std::string>();
     try {
       if (!item.contains("release")) {
+        if (dispatched >= 2) {
+          waiting = true;
+          continue;
+        }
+        ++dispatched;
         const auto reason = RetentionReason(store, run, job);
         if (!reason.empty()) {
           item["state"] = "retained";
