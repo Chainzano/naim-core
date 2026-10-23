@@ -362,7 +362,8 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
         report.value("job_id", "") != job.at("job_id").get<std::string>() ||
         (report.value("status", "") != "completed" && report.value("status", "") != "stopped" &&
          !(report.value("status", "") == "failed" && HasRecoveredTrainingCheckpoint(report)))) {
-      throw std::runtime_error("finished compute attempt cannot run again; resume with a new assignment");
+      throw std::runtime_error("finished compute attempt cannot run again; "
+                               "resume with a new assignment");
     }
     const auto container =
         HostdTrainingRuntimeCommandSupport::ContainerName(job);
@@ -582,7 +583,8 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     if (!config.value("dry_run", false)) {
       const auto free_text = command_support_.Trim(command_support_.RunCommandCapture(
           "nvidia-smi -i " + command_support_.ShellQuote(id.get<std::string>()) +
-          " --query-gpu=uuid,memory.free,name --format=csv,noheader,nounits 2>/dev/null"));
+              " --query-gpu=uuid,memory.free,name "
+              "--format=csv,noheader,nounits 2>/dev/null"));
       const auto separator = free_text.find(',');
       if (separator == std::string::npos)
         throw std::runtime_error("selected training GPU memory could not be read");
@@ -592,7 +594,8 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
       const auto minimum_gpu = config.value("min_free_gpu_mib", std::uint64_t{4096});
       if (shared_memory) {
         if (!available_host_mib || *available_host_mib < minimum_gpu + minimum_host)
-          throw std::runtime_error("selected shared-memory GPU has insufficient available system RAM");
+          throw std::runtime_error("selected shared-memory GPU has "
+                                   "insufficient available system RAM");
       } else if (free_value.empty() || !std::isdigit(static_cast<unsigned char>(free_value.front())) || std::stoull(free_value) < minimum_gpu)
         throw std::runtime_error("selected training GPU has insufficient free memory");
       canonical_devices.push_back(command_support_.Trim(free_text.substr(0, separator)));
@@ -824,18 +827,12 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingFiles(
     HostdBackend *backend, int assignment_id) const {
   using Json = nlohmann::json;
   const auto plan = payload.at("plan");
-  const double seconds = payload.at("max_runtime_seconds").get<double>();
-  if (!backend || assignment_id <= 0 || plan.at("node_name") != node_name ||
-      !std::isfinite(seconds) || seconds <= 0 || seconds > 604800)
+  if (!backend || assignment_id <= 0 || plan.at("node_name") != node_name)
     throw std::runtime_error(
-        "Use a bounded release assignment for this worker.");
-  const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+        "Use an authorized release assignment for this worker.");
   auto next_check = std::chrono::steady_clock::time_point::min();
   const auto may_continue = [&] {
     const auto now = std::chrono::steady_clock::now();
-    if (now >= deadline)
-      return false;
     if (now < next_check)
       return true;
     next_check = now + std::chrono::seconds(5);
@@ -844,8 +841,7 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingFiles(
   };
   const auto check = [&] {
     if (!may_continue())
-      throw std::runtime_error("The release was stopped or its time limit "
-                               "expired. Files were retained.");
+      throw std::runtime_error("The release was stopped. Files were retained.");
   };
   const auto docker = command_support_.ResolvedDockerCommand();
   TrainingFileReleaseIO io;
@@ -1144,7 +1140,9 @@ void HostdAppAssignmentSupport::ReconcileModelTrainingJobsImpl(
       report={{"job_id",job.at("job_id")},{"assignment_id",assignment_id},{"status","failed"},
         {"elapsed_seconds",std::max<std::int64_t>(0,now-job.value("hostd_started_unix",now))},
         {"gpu_count",job.value("training_config",nlohmann::json::object()).value("gpu_ids",nlohmann::json::array()).size()},
-        {"error_message",exit_code==124||exit_code==137?"Training reached its hard time limit. Check the saved checkpoint before recovery.":"Training exited without a valid report."}};
+        {"error_message",exit_code==124||exit_code==137? "Training reached its hard time limit. Check "
+                                  "the saved checkpoint before recovery."
+                                :"Training exited without a valid report."}};
     }
     if (report.value("status", std::string{}) == "failed") {
       report["checkpoints"] = nlohmann::json::array();

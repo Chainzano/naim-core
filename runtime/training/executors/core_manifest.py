@@ -107,7 +107,7 @@ def build(image):
                              "vocabulary_size": field("Maximum training vocabulary", "Maximum number of distinct training words, plus the unknown token. Final test transcripts do not enter the vocabulary.", "integer", minimum=1, maximum=1000000, default=100000)}))
     binding = lambda key: {"$input": key}
     node = lambda key, method, parameters, x: {"id": key, "type": "runtime.self." + method,
-        "settings": {"node_name": binding("storage"), "max_minutes": 120, "parameters": parameters}, "position": {"x": x, "y": 0}}
+        "settings": {"node_name": binding("storage"), "parameters": parameters}, "position": {"x": x, "y": 0}}
     source_values = {key: binding(key) for key in sources}
     prepare_values = {key: binding(key) for key in prepare}
     plan = {"id": "prepare_dataset", "label": "Prepare a versioned dataset", "budget_hint_hours": 0,
@@ -141,7 +141,7 @@ def build(image):
         "description": "Choose a published model or prepared dataset by name. Verify its retained archive on storage and make it available as a reusable graph input. No model computation is started.",
         "parameters": {"type": "object", "properties": {"package": field("Saved package", "Select a complete model or a self-contained prepared dataset from an earlier run.", **{"x-naim-resource": {"collection": "packages"}})}, "required": ["package"], "additionalProperties": False},
         "graph": {"nodes": [{"id": "restore", "type": "runtime.self.restore_package", "position": {"x": 0, "y": 0},
-            "settings": {"node_name": resource("/node_name"), "max_minutes": 240, "parameters": resource("/parameters")}}], "edges": []}}
+            "settings": {"node_name": resource("/node_name"), "parameters": resource("/parameters")}}], "edges": []}}
     return {"schema_version": 1, "id": "naim-files", "version": "9", "label": "NAIM data and artifacts",
             "description": "Versioned data acquisition, preparation and transfer without model computation.",
             "image": image, "families": ["any"], "operations": ops, "plans": [plan, archive_plan, restore_plan]}

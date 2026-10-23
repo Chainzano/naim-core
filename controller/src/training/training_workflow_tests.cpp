@@ -1404,6 +1404,21 @@ void CheckArtifactProvenance(const std::filesystem::path &root) {
 }
 } // namespace
 int training_workflow_tests() {
+  const auto catalog = naim::controller::TrainingWorkflowCatalog();
+  for (const auto &block : catalog.at("blocks")) {
+    const bool timer = std::any_of(block.at("fields").begin(), block.at("fields").end(),
+        [](const json &field) { return field.at("key") == "max_minutes"; });
+    Check(timer == (block.at("type") == "train"),
+          "a completion action has a time limit, or training lost its limit");
+  }
+  const auto completion_estimate = naim::controller::TrainingWorkflowEstimate(
+      {{"nodes", json::array({{{"id", "check"}, {"type", "evaluate"},
+          {"settings", {{"node_name", "compute"}, {"gpu_ids", json::array({"0"})},
+                         {"max_minutes", 15}}}}})}}, json::array(), 24);
+  Check(completion_estimate.at("actions")[0].at("duration_cap_minutes").is_null() &&
+        completion_estimate.at("actions")[0].at("gpu_hour_cap").is_null() &&
+        completion_estimate.at("actions")[0].at("completion_policy") == "until_result",
+        "checks must run to completion within the shared GPU budget");
   const auto estimate = naim::controller::TrainingWorkflowEstimate(
       {{"nodes", json::array({{{"id", "train"},
                                {"type", "train"},
@@ -2067,7 +2082,7 @@ int training_workflow_tests() {
        {"type", "release_workspaces"},
        {"settings",
         {{"enabled", true},
-         {"options", {{"source_run", ""}, {"max_minutes", 5}}}}}});
+         {"options", {{"source_run", ""}}}}}});
   release_graph["edges"].push_back({{"source", "evaluation"},
                                     {"target", "release"},
                                     {"sourceHandle", "report"},
@@ -2111,7 +2126,7 @@ int training_workflow_tests() {
              {"settings",
               {{"enabled", true},
                {"options",
-                {{"source_run", "completed-source"}, {"max_minutes", 5}}}}}}})},
+                {{"source_run", "completed-source"}}}}}}})},
       {"edges", json::array()}};
   Check(naim::controller::ValidateTrainingWorkflow(maintenance_graph)
             .at("ok")

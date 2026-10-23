@@ -76,7 +76,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "17", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "18", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -91,18 +91,17 @@ def build(image, catalogue):
     for block in graph["nodes"]:
         if block["id"] == "features": block["settings"]["parameters"] = {"$input": "training", "pick": shared}
     graph["nodes"].append({"id": "speech-data", "type": "runtime.naim-files.speech_dataset", "position": {"x": 0, "y": 0},
-                           "settings": {"node_name": {"$input": "storage"}, "max_minutes": 120, "parameters": {"$input": "speech_data"}}})
+                           "settings": {"node_name": {"$input": "storage"}, "parameters": {"$input": "speech_data"}}})
     for edge in graph["edges"]:
         if edge["source"] == "prepare" and edge["target"] == "data-ready": edge.update(source="speech-data", sourceHandle="dataset")
     graph["edges"].append({"source": "prepare", "sourceHandle": "dataset", "target": "speech-data", "targetHandle": "dataset"})
     generated["parameters"]["properties"]["calibration"] = {**calibration["parameters"], "title": "Calibration and retention limits", "description": calibration["description"], "default": {}}
     generated["parameters"]["properties"]["calibration"]["x-naim-primary"] = [key for key in ["checkpoint_mode", "max_candidates"] if key in calibration["parameters"]["properties"]]
-    generated["parameters"]["properties"]["calibration_minutes"] = field("Calibration time limit", "Allow enough time for all saved readers and the complete development dataset.", "number", minimum=.1, maximum=10080, default=60)
     order = generated["parameters"]["x-naim-order"]
     order.insert(order.index("training"), "speech_data")
-    order[order.index("quality_metric"):order.index("quality_metric")] = ["calibration", "calibration_minutes"]
+    order[order.index("quality_metric"):order.index("quality_metric")] = ["calibration"]
     graph["nodes"].append({"id": "calibration", "type": "runtime.self.calibrate", "position": {"x": 0, "y": 0}, "settings": {
-        "node_name": {"$input": "node"}, "gpu_ids": {"$input": "gpus"}, "max_minutes": {"$input": "calibration_minutes"}, "parameters": {"$input": "calibration"}}})
+        "node_name": {"$input": "node"}, "gpu_ids": {"$input": "gpus"}, "parameters": {"$input": "calibration"}}})
     for edge in graph["edges"]:
         if edge["source"] == "train" and edge["sourceHandle"] == "model": edge["source"] = "calibration"
     graph["edges"].extend([{"source": "train", "sourceHandle": "model", "target": "calibration", "targetHandle": "model"},
@@ -121,8 +120,6 @@ def build(image, catalogue):
         "$merge": [{"$input": "training"}, {"method": "ctc_lora"}]}
     lora["graph"]["nodes"] = [block for block in lora["graph"]["nodes"] if block["id"] != "features"]
     lora["graph"]["edges"] = [edge for edge in lora["graph"]["edges"] if edge["source"] != "features" and edge["target"] != "features"]
-    lora["parameters"]["properties"].pop("feature_minutes")
-    lora["parameters"]["x-naim-order"] = [name for name in lora["parameters"]["x-naim-order"] if name != "feature_minutes"]
     from executors.framework_plans import saved_dataset
     formats = ["naim-speech-dataset-v1", "naim-speech-mixture-v1"]
     manifest["plans"] = [generated, saved_dataset(generated, formats), lora, saved_dataset(lora, formats)]

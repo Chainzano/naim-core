@@ -13,7 +13,7 @@ def prepared_training_inputs(manifest, operation, node_id, parameters):
             edge.update(source=node_id, sourceHandle="dataset")
     graph["nodes"].append({"id": node_id, "type": "runtime.self." + operation,
         "position": {"x": 0, "y": 0}, "settings": {"node_name": {"$input": "node"},
-        "max_minutes": 120, "parameters": {"$input": "training", "pick": parameters}}})
+        "parameters": {"$input": "training", "pick": parameters}}})
     graph["edges"].append({"source": "data-ready", "sourceHandle": "output", "target": node_id, "targetHandle": "dataset"})
     return [generated, saved_dataset(generated)]
 
@@ -125,7 +125,6 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
         "training": {**copy.deepcopy(training), "title": "Training settings", "description": "Framework method, update limits and checkpoint settings."},
         "training_minutes": field("Training time limit · minutes", "The maximum training action time. The step limit can finish training earlier.", "number", minimum=.1, maximum=10080, default=30),
         "release_workspaces": field("Release completed local workspaces", "After checks and model saving, verify canonical storage files again, retain logs and remove completed working copies. Failed attempts remain available for recovery.", "boolean", default=False),
-        "test_minutes": field("Final test time limit", "Allow enough time for the complete independent test. Partial tests cannot accept a model.", "number", minimum=.1, maximum=10080, default=10),
         "quality_metric": field("Quality metric path", "The numeric field to check, such as evaluation.eval_loss or evaluation.accuracy. Use the framework report's exact path.", minLength=1),
         "quality_operator": field("Quality limit direction", "Use at most for error and loss, or at least for accuracy and reward.", oneOf=[{"const": "lte", "title": "At most"}, {"const": "gte", "title": "At least"}], default="lte"),
         "quality_target": field("Quality limit", "The required measured quality. An unmet limit saves an experimental model with its reasons.", "number"),
@@ -150,12 +149,12 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
                            "preparation": {**prepare, "title": "Dataset preparation", "description": "Map source columns and preserve or create independent data splits."}})
         parameters["dataset_credential_profile"] = field("Dataset access", "Leave empty for public data. A private profile must match the source storage node and allowed repository or S3 path.", default="",
             **{"x-naim-resource": {"collection": "credential_profiles", "allow_empty": True, "empty_label": "Public source · no credential", "match_parameter": {"node_name": "storage", "kind": "dataset_source_type"}}})
-        nodes.extend([node("data-source", "runtime.naim-files.fetch_dataset", {"node_name": binding("storage"), "max_minutes": 120,
+        nodes.extend([node("data-source", "runtime.naim-files.fetch_dataset", {"node_name": binding("storage"),
                           "parameters": {key: binding(parameter) for key, parameter in {
                               "source_type": "dataset_source_type", "source": "dataset_source", "revision": "dataset_revision", "credential_profile": "dataset_credential_profile",
                               "configuration": "dataset_configuration", "include_patterns": "dataset_include_patterns", "endpoint_url": "dataset_endpoint_url"}.items()}}),
-                      node("prepare", "runtime.naim-files.prepare", {"node_name": binding("storage"), "max_minutes": 120, "parameters": binding("preparation")}),
-                      node("data-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}}, "Prepare dataset on compute node")])
+                      node("prepare", "runtime.naim-files.prepare", {"node_name": binding("storage"), "parameters": binding("preparation")}),
+                      node("data-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "parameters": {}}, "Prepare dataset on compute node")])
         edges.extend([edge("data-source", "output", "prepare", "dataset"), edge("prepare", "dataset", "data-ready", "artifact"), edge("data-ready", "output", "train", "dataset")])
     if base_model:
         parameters.update({"model_source": field("Base model repository", "Hugging Face model repository. Its resolved commit is saved with the artifact.", minLength=1),
@@ -163,12 +162,12 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
                            "model_include_patterns": {**source_fields["include_patterns"], "title": "Base model file patterns", "description": "Download only the model files you need. Leave empty for the full repository. Include configuration, tokenizer and all weight shards for the selected model format."}})
         parameters["model_credential_profile"] = field("Base model access", "Leave empty for a public model. Select a node-sealed Hugging Face profile for a private or gated model.", default="",
             **{"x-naim-resource": {"collection": "credential_profiles", "allow_empty": True, "empty_label": "Public source · no credential", "match": {"kind": "huggingface"}, "match_parameter": {"node_name": "storage"}}})
-        nodes.extend([node("model-source", "runtime.naim-files.fetch_model", {"node_name": binding("storage"), "max_minutes": 120,
+        nodes.extend([node("model-source", "runtime.naim-files.fetch_model", {"node_name": binding("storage"),
                           "parameters": {"source_type": "huggingface", "source": binding("model_source"), "revision": binding("model_revision"), "credential_profile": binding("model_credential_profile"), "include_patterns": binding("model_include_patterns")}}),
-                      node("model-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}}, "Prepare model on compute node")])
+                      node("model-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "parameters": {}}, "Prepare model on compute node")])
         edges.extend([edge("model-source", "output", "model-ready", "artifact"), edge("model-ready", "output", "train", "model")])
-    nodes.extend([node("test", "runtime.self.evaluate", {**compute, "max_minutes": binding("test_minutes"), "parameters": {"split": "test"}}),
-                  node("acceptance", "runtime.naim-checks.acceptance", {"node_name": binding("node"), "max_minutes": 5,
+    nodes.extend([node("test", "runtime.self.evaluate", {**compute, "parameters": {"split": "test"}}),
+                  node("acceptance", "runtime.naim-checks.acceptance", {"node_name": binding("node"),
                       "parameters": {"limits": [{"input": "quality", "metric": binding("quality_metric"), "operator": binding("quality_operator"), "target": binding("quality_target")}]}}),
                   node("save", "register_model", {"name": {"$context": "/experiment/output_name"}})])
     edges.extend([edge("train", "model", "test", "model"), edge("train", "model", "acceptance", "model"),
@@ -176,16 +175,15 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
                   edge("train", "model", "save", "model"), edge("acceptance", "checks", "save", "checks")])
     if dataset: edges.append(edge("data-ready", "output", "test", "dataset"))
     if feature_stage:
-        parameters["feature_minutes"] = field("Feature extraction time limit", "Maximum CUDA time for reusable input features before training.", "number", minimum=.1, maximum=10080, default=30)
-        nodes.append(node("features", "runtime.self." + feature_stage, {**compute, "max_minutes": binding("feature_minutes"), "parameters": {}}))
+        nodes.append(node("features", "runtime.self." + feature_stage, {**compute, "parameters": {}}))
         edges.extend([edge("data-ready", "output", "features", "dataset"), edge("features", "features", "train", "features"), edge("features", "features", "test", "features")])
     for dependency in extra_models or []:
         key = dependency["id"]
         parameters[key + "_source"] = field(dependency["label"], dependency["description"], default=dependency["repository"], minLength=1)
         parameters[key + "_revision"] = field(dependency["label"] + " revision", "Resolve this component to a fixed source commit on storage.", default="main")
-        nodes.extend([node(key + "-source", "runtime.naim-files.fetch_model", {"node_name": binding("storage"), "max_minutes": 120,
+        nodes.extend([node(key + "-source", "runtime.naim-files.fetch_model", {"node_name": binding("storage"),
                           "parameters": {"source_type": "huggingface", "source": binding(key + "_source"), "revision": binding(key + "_revision")}}),
-                      node(key + "-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "max_minutes": 120, "parameters": {}}, "Prepare " + dependency["label"])])
+                      node(key + "-ready", "runtime.naim-files.materialize", {"node_name": binding("node"), "parameters": {}}, "Prepare " + dependency["label"])])
         edges.append(edge(key + "-source", "output", key + "-ready", "artifact"))
         for target, port in dependency["targets"]: edges.append(edge(key + "-ready", "output", target, port))
     for index, block in enumerate(nodes): block["position"] = {"x": index * 330, "y": 0}
@@ -198,7 +196,7 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
     schema = {"type": "object", "properties": parameters, "required": required, "additionalProperties": False}
     order = ["storage", "dataset_source_type", "dataset_source", "dataset_credential_profile", "dataset_configuration", "dataset_revision", "dataset_include_patterns", "dataset_endpoint_url", "preparation", "model_source", "model_credential_profile", "model_revision", "model_include_patterns"]
     order.extend(name for dependency in extra_models or [] for name in [dependency["id"] + "_source", dependency["id"] + "_revision"])
-    order.extend(["node", "gpus", "feature_minutes", "training", "training_minutes", "quality_metric", "quality_operator", "quality_target", "test_minutes", "release_workspaces"])
+    order.extend(["node", "gpus", "training", "training_minutes", "quality_metric", "quality_operator", "quality_target", "release_workspaces"])
     schema["x-naim-order"] = [name for name in order if name in parameters] + ["*"]
     if quality_metrics:
         schema["allOf"] = [{"if": {"properties": {"quality_metric": {"const": "evaluation." + item["key"]}}, "required": ["quality_metric"]},
@@ -214,7 +212,7 @@ def build(manifest, dataset=True, base_model=True, feature_stage=None, extra_mod
                   edge("test", "report", "model-report", "checks"),
                   edge("save", "output", "model-report", "after")])
     nodes.append(node("release-workspaces", "release_workspaces", {
-        "enabled": binding("release_workspaces"), "options": {"source_run": "", "max_minutes": 60}}))
+        "enabled": binding("release_workspaces"), "options": {"source_run": ""}}))
     edges.append(edge("save", "output", "release-workspaces", "after"))
     return {"id": "source_to_model", "label": manifest["label"] + " · source to saved model",
             "description": "Acquire data on storage, prepare verified inputs, train on CUDA, run complete checks and save the result with its acceptance state.",

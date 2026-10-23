@@ -382,7 +382,7 @@ std::string HostdTrainingRuntimeCommandSupport::BuildDockerRunCommand(
                                                  output_path.string() + ":rw");
   command += " " + command_support.ShellQuote(image);
   if (cpu_only) {
-    command += " timeout --signal=TERM --kill-after=5s 1800s python3 " +
+    command += " python3 " +
                std::string(result_finalization
                                ? "/runtime/training/executor_finalization.py"
                                : "/runtime/training/checkpoint_harvest.py") +

@@ -60,6 +60,11 @@ def test_download_progress_contract() -> None:
             bar.close()
         rows = [json.loads(line) for line in (Path(temp) / "metrics.jsonl").read_text().splitlines()]
         assert [row["download_bytes"] for row in rows] == [20, 60]
+        assert abs(rows[-1]["download_bytes_per_second"] - 40 / 3) < 1e-9
+        with patch("progress.time.monotonic", return_value=progress.started + 86400):
+            bar._report()
+            assert not progress.should_stop()
+        assert len((Path(temp) / "metrics.jsonl").read_text().splitlines()) == 2, "idle heartbeats must not count as downloaded bytes"
         assert all(row["download_total_bytes"] == 100 for row in rows)
         assert all(row["phase"] == "downloading" and row["file"] == "source.parquet" for row in rows)
         # Closing a partial transfer must report its actual count, never the total.

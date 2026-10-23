@@ -1874,6 +1874,10 @@ HttpResponse TrainingService::CreateJob(
       const auto binding = TrainingExecutorOperation(allowed, "runtime." + manifest.at("id").get<std::string>() + "." + configuration.at("executor_operation").get<std::string>());
       configuration["executor_parameters"] = TrainingExecutorParameters(
           binding.at("operation"), configuration.at("executor_parameters"));
+      const bool training = binding.at("operation").value("category", std::string{}) == "train";
+      configuration["completion_policy"] = training ? "training_limit" : "until_result";
+      if (!training)
+        configuration.erase("max_runtime_seconds");
       configuration.erase("executor_credential_envelope");
       if (const auto sealed = ResolveTrainingCredential(
               registry, job.node_name, binding.at("operation"),
@@ -2140,7 +2144,9 @@ HttpResponse TrainingService::UpdateJobStatus(
           const double allowance=std::min(config.value("workflow_reserved_hours",0.0),budget.at("remaining_hours").get<double>());
           const double seconds=allowance*3600/count;
           if(seconds<=10)return BuildJson(409,{{"message","The remaining run budget is too small to resume."}});
-          config["workflow_reserved_hours"]=allowance;config["workflow_deadline_seconds"]=seconds;config["max_runtime_seconds"]=std::max(1.0,seconds-30);
+          config["workflow_reserved_hours"]=allowance;config["workflow_deadline_seconds"]=seconds;
+          if (config.value("completion_policy", std::string{}) == "training_limit")
+            config["max_runtime_seconds"]=std::max(1.0,seconds-30);
         }
       }
     }

@@ -78,15 +78,14 @@ test("workspace release selects a completed run without a native image", async (
   const release={type:"release_workspaces",label:"Release completed workspace copies",category:"storage",
     description:"Keep checked models and logs on storage.",inputs:[{key:"after",type:"artifact",multiple:true}],output:"report",
     fields:[{key:"enabled",type:"boolean",label:"Release local working copies",default:true,help:"Keep failed attempts for recovery."},
-      {key:"options",type:"schema",label:"Release scope",default:{source_run:"",max_minutes:60},
+      {key:"options",type:"schema",label:"Release scope",default:{source_run:""},
         schema:{type:"object",additionalProperties:false,properties:{
           source_run:{type:"string",title:"Completed run",description:"Select a completed run, or use this workflow.",default:"",
-            "x-naim-resource":{collection:"completed_runs",allow_empty:true,empty_label:"This workflow"}},
-          max_minutes:{type:"number",title:"Time limit per workspace",description:"Maximum file verification time. No GPU is used.",minimum:.1,maximum:10080,default:60}}}}]};
+            "x-naim-resource":{collection:"completed_runs",allow_empty:true,empty_label:"This workflow"}}}}}]};
   const state=await fixture(page,"training_operator",[release]);
   await page.route("**/api/v1/training/resources",route=>route.fulfill({contentType:"application/json",body:JSON.stringify({completed_runs:[{id:"completed-source",name:"Checked speech sample"}]})}));
   state.drafts.push({id:"workspace-maintenance",revision:1,output_name:"Release checked working copies · interface fixture",gpu_budget_hours:0,
-    graph:{nodes:[{id:"release",type:release.type,settings:{enabled:true,options:{source_run:"",max_minutes:60}},position:{x:0,y:0}}],edges:[]}});
+    graph:{nodes:[{id:"release",type:release.type,settings:{enabled:true,options:{source_run:""}},position:{x:0,y:0}}],edges:[]}});
   await page.goto("/?page=models&tab=training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByLabel("Open a saved draft",{exact:true}).selectOption("workspace-maintenance");
@@ -102,9 +101,7 @@ test("workspace release selects a completed run without a native image", async (
   await page.getByRole("button",{name:"Save draft",exact:true}).click();
   await expect.poll(()=>state.drafts[0].graph.nodes[0].settings.options.source_run).toBe("completed-source");
   await expect(page.getByText("Native runtime image",{exact:true})).toHaveCount(0);
-  await page.getByRole("button",{name:"Explain Time limit per workspace",exact:true}).click();
-  await expect(page.getByRole("dialog",{name:"Time limit per workspace explanation"})).toContainText("No GPU");
-  await page.keyboard.press("Escape");
+  await expect(page.getByText("Time limit per workspace",{exact:true})).toHaveCount(0);
   expect(state.errors).toEqual([]);
   await screenshot(page,testInfo,"workspace-maintenance-scope");
 });
@@ -1435,17 +1432,19 @@ test("operator can review resource caps before starting a draft", async ({ page 
     graph: { nodes: [{ id: "model", type: "model", settings: { model_path: "/models/base" }, position: { x: 0, y: 0 } }], edges: [] } });
   await page.route("**/api/v1/training/drafts/resource-draft/estimate", route => route.fulfill({ contentType: "application/json", body: JSON.stringify({ revision: 1, estimate: {
     gpu_hour_cap: 3, budget_hours: 2, serial_duration_cap_minutes: 180, budget_covers_all_caps: false,
-    explanation: "Configured upper limits. Memory peaks and processing rates need profiling.",
-    actions: [{ block_id: "train", label: "Train reader", node_name: "buildhost", gpu_ids: ["0"], duration_cap_minutes: 60, max_steps: 1000, gpu_hour_cap: 1, resource_minimums: {} }],
+    explanation: "Training has action limits. Other operations run until complete. GPU checks use the same experiment budget.",
+    actions: [{ block_id: "train", label: "Train reader", node_name: "buildhost", gpu_ids: ["0"], duration_cap_minutes: 60, max_steps: 1000, gpu_hour_cap: 1, resource_minimums: {} }, { block_id: "check", label: "Complete speech check", node_name: "buildhost", gpu_ids: ["0"], duration_cap_minutes: null, max_steps: null, gpu_hour_cap: null, resource_minimums: {} }],
   } }) }));
   await page.goto("/?page=models&tab=training");
   await page.getByRole("button", { name: "New run", exact: true }).click();
   await page.getByLabel("Open a saved draft", { exact: true }).selectOption("resource-draft");
   await page.getByRole("button", { name: "Estimate resources", exact: true }).click();
   const estimate = page.getByRole("region", { name: "Training resource estimate", exact: true });
-  await expect(estimate).toContainText("The experiment budget is below the sum of action limits.");
+  await expect(estimate).toContainText("The experiment budget is below the sum of training limits.");
   await estimate.getByText("Limits for each action", { exact: true }).click();
   await expect(estimate.getByRole("table")).toContainText("Train reader");
+  await expect(estimate.getByRole("table")).toContainText("Until complete");
+  await expect(estimate.getByRole("table")).toContainText("Shared experiment budget");
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(() => document.documentElement.clientWidth));
   await screenshot(page, testInfo, "resource-estimate");
   await page.getByLabel("Run name", { exact: true }).fill("Updated resource review");

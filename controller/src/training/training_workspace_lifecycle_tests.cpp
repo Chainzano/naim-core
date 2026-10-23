@@ -294,7 +294,7 @@ int training_workspace_lifecycle_tests() {
         {"type", "release_workspaces"},
         {"settings",
          {{"enabled", true},
-          {"options", {{"source_run", ""}, {"max_minutes", 5}}}}}};
+          {"options", {{"source_run", ""}}}}}};
     maintenance.payload_json =
         Json{{"id", maintenance.id},
              {"control", "running"},

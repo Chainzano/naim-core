@@ -482,7 +482,7 @@ Json TrainingArtifactCleanup::Enqueue(const std::string &id, int actor,
     Json work{{"cleanup_id", id}, {"node_name", node}, {"targets", targets}};
     work["cleanup_key"] = naim::ComputeSha256Hex(work.dump());
     assignment.desired_state_json =
-        Json{{"plan", work}, {"max_runtime_seconds", 600}}.dump();
+        Json{{"plan", work}}.dump();
     assignments.push_back(store_.EnsureHostAssignment(assignment));
   }
   int cutoff = 0;
