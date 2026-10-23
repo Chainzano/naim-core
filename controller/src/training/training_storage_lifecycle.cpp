@@ -520,9 +520,19 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
   const auto mode = std::getenv("NAIM_TRAINING_STORAGE_AUTOMATION");
   if (mode && std::string(mode) == "preview")
     return;
-  // Release completed stages after their consumers finish, even before
-  // pressure.
-  for (const auto &record : store_.LoadModelTrainingRunSummaries()) {
+  // Inspect one source per maintenance pass. Rotate through eligible sources
+  // so historical cleanup cannot hold the workflow control lock indefinitely.
+  auto sources = store_.LoadModelTrainingRunSummaries();
+  if (const auto cursor =
+          store_.LoadControllerSetting("training.storage.scan-after")) {
+    const auto previous =
+        std::find_if(sources.begin(), sources.end(),
+                     [&](const auto &r) { return r.id == *cursor; });
+    if (previous != sources.end())
+      std::rotate(sources.begin(), std::next(previous), sources.end());
+  }
+  TrainingArtifacts artifacts(store_);
+  for (const auto &record : sources) {
     if (renew)
       renew();
     const auto summary = Json::parse(record.payload_json);
@@ -539,6 +549,10 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
         for (const auto &job_id : stage.at("job_ids")) {
           const auto job = store_.LoadModelTrainingJob(job_id);
           if (job &&
+              job->output_root.find("/training/workflows/") !=
+                  std::string::npos &&
+              artifacts.WorkspaceReleaseState(job->id) != "released" &&
+              artifacts.CanRetireWorkspace(job->id) &&
               TrainingStoragePolicy(store_, job->node_name)
                       .at("automatic_cleanup") == true &&
               (!summary.value("workflow_finished", false) ||
@@ -555,9 +569,10 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
     if ((!key.empty() && !McpKeys(store_.db_path()).CanTrainRun(record.id)) ||
         !MayClean(store_, run, key))
       continue;
+    store_.UpsertControllerSetting("training.storage.scan-after", record.id);
     auto plan = Preview(run, run.at("operator").at("user_id"), key);
     if (plan.at("items").empty() || plan.at("state") != "preview")
-      continue;
+      break;
     plan["automatic"] = true;
     plan["source_was_running"] =
         run.value("control", std::string{}) == "running";
@@ -565,6 +580,7 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
     Execute(record.id, plan.at("id"), plan.at("owner_user_id"), key);
     store_.UpsertControllerSetting("training.storage.active." + record.id,
                                    plan.at("id"));
+    break;
   }
 }
 } // namespace naim::controller
