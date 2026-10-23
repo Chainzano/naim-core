@@ -47,10 +47,12 @@ void PublishTrainingFileLocally(
     const std::function<void(std::uintmax_t)> &progress = {});
 
 // Acquire pinned manifests first; keep file lists out of controller messages.
-void MaterializeTrainingArtifactFiles(nlohmann::json &job,
-                                      const std::string &node_name,
-                                      const TrainingFileAcquirer &acquire,
-                                      const TrainingBatchAcquirer &batch = {});
+void MaterializeTrainingArtifactFiles(
+    nlohmann::json &job, const std::string &node_name,
+    const TrainingFileAcquirer &acquire,
+    const TrainingBatchAcquirer &batch = {},
+    const std::function<bool()> &may_continue = {},
+    const std::function<void(std::uintmax_t, std::uintmax_t)> &on_wait = {});
 void PrepareNativeTrainingArtifactView(
     nlohmann::json &job, const std::function<bool()> &may_continue);
 

@@ -327,6 +327,66 @@ int hostd_training_artifact_publication_tests() {
                                     root / "storage/parallel-1/inputs/payload"),
             "concurrent consumers did not share one verified input download");
     }
+    {
+      const auto cache_root = root / "storage/training/cache";
+      const auto kept_sha = naim::ComputeSha256Hex("parallel");
+      const auto kept_version = naim::ComputeSha256Hex("planned-version");
+      std::filesystem::remove(root / "storage/parallel-0/inputs/payload");
+      std::filesystem::remove(root / "storage/parallel-1/inputs/payload");
+      std::filesystem::create_directories(cache_root / "versions");
+      {
+        std::ofstream index(cache_root / "versions" / (kept_version + ".json"));
+        index << Json{{"sha256", kept_version},
+                      {"files", Json::array({{{"path", "payload"},
+                                              {"sha256", kept_sha},
+                                              {"size_bytes", 8}}})}}
+                     .dump();
+      }
+      const auto unused_sha = naim::ComputeSha256Hex("unused");
+      const auto unused_view = root / "storage/unused-view/payload";
+      auto cached_job = job;
+      cached_job["training_config"] = Json::object();
+      naim::hostd::AcquireTrainingCachedFiles(
+          cached_job, "store01",
+          {{unused_view, "fixture-unused", unused_sha, 6}},
+          [](const auto &, const auto &, const auto &target, const auto &) {
+            std::ofstream data(target);
+            data << "unused";
+          },
+          {});
+      std::filesystem::remove(unused_view);
+      auto trim = Json{{"cache_trim", true},
+                       {"node_name", "compute"},
+                       {"target_free_bytes",
+                        static_cast<std::uint64_t>(
+                            std::filesystem::space(root).available + 1)},
+                       {"keep_versions", Json::array({kept_version})}};
+      trim["trim_key"] = naim::ComputeSha256Hex(trim.dump());
+      const auto receipt = naim::hostd::TrimTrainingFileCache(
+          {{"plan", trim},
+           {"_training_path_context", job.at("_training_path_context")}},
+          [] { return true; });
+      check(receipt.at("complete") == true &&
+                !std::filesystem::exists(cache_root / "files" / unused_sha /
+                                         "payload") &&
+                std::filesystem::exists(cache_root / "files" / kept_sha /
+                                        "payload") &&
+                std::filesystem::exists(cache),
+            "cache pressure did not evict unused data or lost a pending or "
+            "pinned input");
+      trim["target_free_bytes"] = std::uint64_t{1};
+      bool changed_plan_rejected = false;
+      try {
+        naim::hostd::TrimTrainingFileCache(
+            {{"plan", trim},
+             {"_training_path_context", job.at("_training_path_context")}},
+            [] { return true; });
+      } catch (const std::exception &) {
+        changed_plan_rejected = true;
+      }
+      check(changed_plan_rejected,
+            "a changed cache trim target bypassed its Controller identity");
+    }
     auto outside_consumer = consumer;
     outside_consumer["training_config"]["executor_files"][0]["target_root"] =
         (root / "private" / "input").string();

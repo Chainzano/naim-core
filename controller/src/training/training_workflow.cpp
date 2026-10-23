@@ -123,19 +123,22 @@ Json StorageCapacityWait(ControllerStore &store, const Json &job,
         TrainingStorageReservation(job.at("training_config"), present) + safety;
     if (available >= reserved && available - reserved >= needed)
       return Json::object();
-    return {{"node_name", node},
-            {"available_bytes", available},
-            {"required_bytes", needed},
-            {"safety_reserve_bytes", safety},
-            {"reserved_bytes", reserved},
-            {"message",
-             "Waiting for storage on " + node + ": " +
-                 std::to_string(available / (1024 * 1024)) +
-                 " MiB available; " + std::to_string(needed / (1024 * 1024)) +
-                 " MiB required including safety reserve; " +
-                 std::to_string(reserved / (1024 * 1024)) +
-                 " MiB reserved for active Training work. This action will "
-                 "continue automatically."}};
+    return {
+        {"node_name", node},
+        {"available_bytes", available},
+        {"required_bytes", needed},
+        {"safety_reserve_bytes", safety},
+        {"keep_versions", job.at("training_config")
+                              .value("storage_input_versions", Json::array())},
+        {"reserved_bytes", reserved},
+        {"message",
+         "Waiting for storage on " + node + ": " +
+             std::to_string(available / (1024 * 1024)) + " MiB available; " +
+             std::to_string(needed / (1024 * 1024)) +
+             " MiB required including safety reserve; " +
+             std::to_string(reserved / (1024 * 1024)) +
+             " MiB reserved for active Training work. This action will "
+             "continue automatically."}};
   }
   return unknown();
 }
@@ -741,12 +744,18 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
                                     disk.value("checkpoint_copies", 0) * 4.0));
     config["min_free_disk_bytes"] =
         std::max(config.at("min_free_disk_bytes").get<std::uint64_t>(), writes);
+    config["storage_input_versions"] = Json(input_versions);
     config["storage_input_bytes"] = missing_bytes;
     config["storage_missing_inputs"] = missing_inputs;
     config["storage_estimate_complete"] = disk.value("complete", false);
     const auto storage_policy = TrainingStoragePolicy(store, node);
     config["storage_reserve_bytes"] = static_cast<std::uint64_t>(
         storage_policy.at("reserve_gib").get<double>() * 1024 * 1024 * 1024);
+    for (const auto &storage_node : TrainingStorageNodes(store))
+      if (storage_node.at("node_name") == node)
+        config["storage_reserve_bytes"] = storage_node.value(
+            "reserve_bytes",
+            config.at("storage_reserve_bytes").get<std::uint64_t>());
     if (recovery_stage != run.at("stages").end() && recovery_stage->contains("recovery_input"))
       config["recovery_input"] = recovery_stage->at("recovery_input");
     const auto storage = s.value("storage_node", run.value("storage_node", std::string{}));

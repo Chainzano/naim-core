@@ -234,6 +234,47 @@ std::uint64_t TrainingStorageReservation(const Json &config,
       bytes += size.get<std::uint64_t>();
   return bytes;
 }
+void QueueTrainingCacheTrim(ControllerStore &store, const std::string &node,
+                            std::uint64_t target, const Json &keep_versions) {
+  const auto host = store.LoadRegisteredHost(node);
+  if (!host ||
+      Json::parse(host->capabilities_json)
+              .value("runtime_capabilities", Json::object())
+              .value("training_input_cache", 0) < 2 ||
+      TrainingStoragePolicy(store, node).at("automatic_cleanup") != true)
+    return;
+  const auto mode = std::getenv("NAIM_TRAINING_STORAGE_AUTOMATION");
+  if (mode && std::string(mode) == "preview")
+    return;
+  std::optional<HostAssignment> latest;
+  const auto plane = "training-cache-trim:" + node;
+  for (const auto &assignment :
+       store.LoadHostAssignments(node, std::nullopt, plane))
+    if (!latest || assignment.id > latest->id)
+      latest = assignment;
+  if (latest) {
+    if (latest->status == HostAssignmentStatus::Pending ||
+        latest->status == HostAssignmentStatus::Claimed ||
+        latest->status == HostAssignmentStatus::Held)
+      return;
+    const auto age =
+        ControllerTimeSupport::HeartbeatAgeSeconds(latest->updated_at);
+    if (age && *age < 30)
+      return;
+  }
+  Json plan = {{"cache_trim", true},
+               {"node_name", node},
+               {"target_free_bytes", target},
+               {"keep_versions", keep_versions}};
+  plan["trim_key"] = naim::ComputeSha256Hex(plan.dump());
+  HostAssignment assignment;
+  assignment.node_name = node;
+  assignment.plane_name = plane;
+  assignment.assignment_type = "model-training-cache-trim";
+  assignment.desired_generation = latest ? latest->desired_generation + 1 : 1;
+  assignment.desired_state_json = Json{{"plan", plan}}.dump();
+  store.EnsureHostAssignment(assignment);
+}
 void ValidateTrainingStoragePolicy(const Json &policy) {
   if (!policy.is_object() || policy.size() > 3)
     throw std::invalid_argument("Use a Training storage policy object.");
@@ -429,12 +470,45 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
   if (now - last[store_.db_path()] < std::chrono::minutes(1))
     return;
   last[store_.db_path()] = now;
+  std::map<std::string, std::uint64_t> trim_targets;
+  std::map<std::string, std::set<std::string>> trim_keep;
+  for (const auto &record : store_.LoadModelTrainingRuns(true)) {
+    const auto run = Json::parse(record.payload_json);
+    if (run.value("control", std::string{}) != "running")
+      continue;
+    for (const auto &stage : run.at("stages")) {
+      const auto wait = stage.value("resource_wait", Json::object());
+      if (!wait.contains("node_name") || !wait.contains("required_bytes"))
+        continue;
+      const auto name = wait.at("node_name").get<std::string>();
+      trim_targets[name] =
+          std::max(trim_targets[name],
+                   wait.at("required_bytes").get<std::uint64_t>() +
+                       wait.value("reserved_bytes", std::uint64_t{0}));
+      for (const auto &sha : wait.value("keep_versions", Json::array()))
+        if (sha.is_string())
+          trim_keep[name].insert(sha);
+    }
+  }
   std::set<std::string> pressure;
   for (const auto &node : TrainingStorageNodes(store_))
     if (node.value("pressure", false) &&
         node.at("measurement_status") == "current" &&
         node.at("policy").at("automatic_cleanup") == true)
       pressure.insert(node.at("node_name"));
+  for (const auto &node : TrainingStorageNodes(store_)) {
+    const auto name = node.at("node_name").get<std::string>();
+    if (node.at("measurement_status") != "current" ||
+        node.at("policy").at("automatic_cleanup") != true)
+      continue;
+    auto target = trim_targets[name];
+    if (pressure.contains(name))
+      target =
+          std::max(target, node.value("reserve_bytes", std::uint64_t{0}) * 2);
+    if (target && target <= node.value("total_bytes", std::uint64_t{0}) &&
+        target > node.value("free_bytes", std::uint64_t{0}))
+      QueueTrainingCacheTrim(store_, name, target, Json(trim_keep[name]));
+  }
   // Release completed stages after their consumers finish, even before
   // pressure.
   for (const auto &record : store_.LoadModelTrainingRunSummaries()) {
