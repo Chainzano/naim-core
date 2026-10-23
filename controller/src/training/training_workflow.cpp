@@ -2913,7 +2913,7 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                 {"image", binding.at("executor").at("image")}, {"platform", target.at("platform")},
                 {"node_name", settings.at("node_name")}, {"gpu_ids", settings.at("gpu_ids")},
                 {"maximum_gpu_ms", static_cast<std::int64_t>(std::floor(std::min(
-                     budget.at("remaining_hours").get<double>() * 3600000,
+                     raw.at("budget").at("limit_hours").get<double>() * 3600000,
                      target.at("max_gpu_ms").get<double>())))},
                 {"name", stage.at("label")}, {"parameters", TrainingExecutorParameters(operation, settings.at("parameters"))},
                 {"inputs", ControllerCheckInputReferences(input)}};
