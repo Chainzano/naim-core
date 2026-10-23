@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -11,11 +12,13 @@
 
 #include <nlohmann/json.hpp>
 
-#include "naim/state/sqlite_store.h"
-#include "naim/security/crypto_utils.h"
 #include "app/controller_time_support.h"
 #include "infra/controller_request_support.h"
 #include "model/model_library_service.h"
+#include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_statement.h"
+#include "naim/state/sqlite_store.h"
+#include "training/training_artifacts.h"
 
 namespace fs = std::filesystem;
 
@@ -107,27 +110,104 @@ void UpsertHost(
 
 }  // namespace
 
+namespace {
+void CheckRetainedTrainingModel() {
+  const auto root =
+      fs::temp_directory_path() /
+      ("naim-retained-model-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::create_directories(root);
+  struct Scope {
+    fs::path path;
+    ~Scope() {
+      std::error_code error;
+      fs::remove_all(path, error);
+    }
+  } scope{root};
+  const auto db_path = (root / "controller.sqlite").string();
+  naim::ControllerStore store(db_path);
+  store.Initialize();
+  naim::controller::TrainingArtifacts artifacts(store);
+  const std::string sha(64, 'a');
+  const nlohmann::json metadata{
+      {"artifact_contract_version", 2},          {"kind", "model"},
+      {"format", "gemma-audio-reader-v1"},       {"sha256", sha},
+      {"dependencies", nlohmann::json::array()}, {"size_bytes", 1234}};
+  const nlohmann::json replica{
+      {"node_name", "store01"},
+      {"path", "/retained/reader"},
+      {"path_kind", "directory"},
+      {"manifest_path", "/retained/manifest.json"},
+      {"manifest_sha256", std::string(64, 'b')},
+      {"storage_publication",
+       {{"node_name", "store01"}, {"status", "verified"}}}};
+  sqlite3 *raw = nullptr;
+  Expect(sqlite3_open(db_path.c_str(), &raw) == SQLITE_OK,
+         "retained model fixture database should open");
+  std::unique_ptr<sqlite3, decltype(&sqlite3_close)> db(raw, sqlite3_close);
+  naim::SqliteStatement version(
+      raw, "INSERT INTO training_artifact_versions VALUES(?1,'English',?2,1)");
+  version.BindText(1, sha);
+  version.BindText(2, metadata.dump());
+  version.StepDone();
+  naim::SqliteStatement copy(raw, "INSERT INTO training_artifact_replicas "
+                                  "VALUES('copy',?1,'store01',?2,1,'ready')");
+  copy.BindText(1, sha);
+  copy.BindText(2, replica.dump());
+  copy.StepDone();
+  auto retained = metadata;
+  retained.update(replica);
+  retained["model_path"] = replica.at("path");
+  retained["artifact_type"] = "asr";
+  retained["library_name"] = "Checked English model";
+  retained["quantization"] = "none";
+  retained["acceptance"] = {{"status", "experimental"},
+                            {"automatic_selection_eligible", false}};
+  store.UpsertControllerSetting("model_library.retained_models",
+                                nlohmann::json::array({retained}).dump());
+  naim::controller::ControllerRequestSupport support;
+  ModelLibraryService service{ModelLibrarySupport(support)};
+  const auto payload = service.BuildPayload(db_path);
+  const auto &items = payload.at("items");
+  const auto found =
+      std::find_if(items.begin(), items.end(), [&](const auto &item) {
+        return item.value("sha256", std::string{}) == sha;
+      });
+  Expect(found != items.end() && found->at("copy_available") &&
+             found->at("node_name") == "store01" &&
+             found->at("size_bytes") == 1234 &&
+             found->at("model_status") == "experimental" &&
+             !found->contains("source_run_id"),
+         "a retained model must remain available without a deleted run link");
+  Expect(store.LoadModelTrainingRuns().empty(),
+         "retaining a model must not restore old Training history");
+}
+} // namespace
+
 int model_library_service_tests() {
-    const fs::path temp_root =
-        fs::temp_directory_path() /
-        ("naim-model-library-tests-" +
-         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    const fs::path db_path = temp_root / "controller.sqlite";
-    const fs::path src_root = temp_root / "src";
-    const fs::path dst_root = temp_root / "dst";
-    const fs::path storage_root = temp_root / "storage-dst";
-    const fs::path source_path = src_root / "smoke.gguf";
-    const fs::path target_path = dst_root / "smoke.gguf";
-    std::error_code error;
-    fs::remove_all(temp_root, error);
-    fs::create_directories(src_root);
-    fs::create_directories(dst_root);
-    fs::create_directories(storage_root);
-	    {
-	      std::ofstream out(source_path);
-	      out << "persistent-model-library-job";
-	    }
-	    const auto source_payload_size = fs::file_size(source_path);
+  CheckRetainedTrainingModel();
+  const fs::path temp_root =
+      fs::temp_directory_path() /
+      ("naim-model-library-tests-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  const fs::path db_path = temp_root / "controller.sqlite";
+  const fs::path src_root = temp_root / "src";
+  const fs::path dst_root = temp_root / "dst";
+  const fs::path storage_root = temp_root / "storage-dst";
+  const fs::path source_path = src_root / "smoke.gguf";
+  const fs::path target_path = dst_root / "smoke.gguf";
+  std::error_code error;
+  fs::remove_all(temp_root, error);
+  fs::create_directories(src_root);
+  fs::create_directories(dst_root);
+  fs::create_directories(storage_root);
+  {
+    std::ofstream out(source_path);
+    out << "persistent-model-library-job";
+  }
+            const auto source_payload_size = fs::file_size(source_path);
 	    const fs::path tools_root = temp_root / "tools";
     fs::create_directories(tools_root);
     const fs::path fake_convert = tools_root / "fake-convert.sh";

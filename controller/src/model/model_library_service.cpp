@@ -485,6 +485,11 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
   // Training owns these artifacts and their retention. Library exposes the
   // selected model location and the verified storage archive without scanning
   // logs, checkpoints or dataset files as models.
+  json saved_models = json::array();
+  if (const auto retained =
+          store.LoadControllerSetting("model_library.retained_models"))
+    for (const auto &result : json::parse(*retained))
+      saved_models.push_back({{"result", result}, {"source_run_id", ""}});
   for (const auto& record : store.LoadModelTrainingRuns()) {
     const auto run = json::parse(record.payload_json);
     if (!run.contains("graph") || run.value("hidden", false)) continue;
@@ -492,74 +497,83 @@ json ModelLibraryService::BuildPayload(const std::string& db_path) const {
       auto result = stage.value("result", json::object());
       if (deleted_artifacts.contains(result.value("sha256", std::string{}))) continue;
       if (!result.contains("library_run_id") || !result.contains("model_path")) continue;
-      bool copy_available = true;
-      if (result.value("artifact_contract_version", 0) == 2 &&
-          result.contains("sha256")) {
-        try {
-          const auto copy = naim::controller::TrainingArtifacts(store).Resolve(
-              result.at("sha256"), result.value("node_name", std::string{}),
-              false);
-          result["model_path"] = copy.at("path");
-          result["node_name"] = copy.at("node_name");
-          result["storage_publication"] = copy.at("storage_publication");
-        } catch (const std::exception &) {
-          copy_available = false;
-        }
-      }
-      const auto model_path = result.at("model_path").get<std::string>();
-      auto existing =
-          std::find_if(items.begin(), items.end(), [&](const json &item) {
-            return item.at("path") == model_path;
-          });
-      if (existing != items.end()) {
-        (*existing)["source_run_id"] = run.at("id");
-        (*existing)["sha256"] = result.value("sha256", std::string{});
-        (*existing)["acceptance"] = result.value("acceptance", json::object());
-        (*existing)["model_status"] = (*existing)["acceptance"].value(
-            "status", std::string("experimental"));
-        (*existing)["automatic_selection_eligible"] =
-            copy_available && (*existing)["acceptance"].value(
-                                  "automatic_selection_eligible", false);
-        (*existing)["copy_available"] = copy_available;
-        continue;
-      }
-      items.push_back(json{
-          {"path", model_path},
-          {"sha256", result.value("sha256", std::string{})},
-          {"name", result.value("library_name",
-                                run.value("output_name", std::string{}))},
-          {"kind", result.value("artifact_type", std::string{}) == "asr"
-                       ? "speech-model"
-                   : result.value("artifact_type", std::string{}) == "model"
-                       ? "directory"
-                       : "adapter"},
-          {"format",
-           result.value("artifact_type", std::string{}) == "asr" ? "asr"
-           : result.value("artifact_type", std::string{}) == "model"
-               ? result.value("model_format", std::string("model-directory"))
-               : "training-adapter"},
-          {"root", std::filesystem::path(model_path).parent_path().string()},
-          {"paths", json::array({model_path})},
-          {"size_bytes",
-           result.value("size_bytes",
-                        result.value("model_size_bytes", std::uint64_t{0}))},
-          {"quantization", result.value("quantization", std::string{})},
-          {"part_count", 1},
-          {"referenced_by", json::array()},
-          {"deletable", false},
-          {"copy_available", copy_available},
-          {"node_name", result.value("node_name", std::string{})},
-          {"source_run_id", run.at("id")},
-          {"storage_publication",
-           result.value("storage_publication", json::object())},
-          {"acceptance", result.value("acceptance", json::object())},
-          {"model_status", result.value("acceptance", json::object())
-                               .value("status", std::string("experimental"))},
-          {"automatic_selection_eligible",
-           copy_available &&
-               result.value("acceptance", json::object())
-                   .value("automatic_selection_eligible", false)}});
+      result["library_name"] =
+          result.value("library_name", run.value("output_name", std::string{}));
+      saved_models.push_back(
+          {{"result", result}, {"source_run_id", run.at("id")}});
     }
+  }
+  for (const auto &saved : saved_models) {
+    auto result = saved.at("result");
+    if (deleted_artifacts.contains(result.value("sha256", std::string{})))
+      continue;
+    bool copy_available = true;
+    if (result.value("artifact_contract_version", 0) == 2 &&
+        result.contains("sha256")) {
+      try {
+        const auto copy = naim::controller::TrainingArtifacts(store).Resolve(
+            result.at("sha256"), result.value("node_name", std::string{}),
+            false);
+        result["model_path"] = copy.at("path");
+        result["node_name"] = copy.at("node_name");
+        result["storage_publication"] = copy.at("storage_publication");
+      } catch (const std::exception &) {
+        copy_available = false;
+      }
+    }
+    const auto model_path = result.at("model_path").get<std::string>();
+    auto existing =
+        std::find_if(items.begin(), items.end(), [&](const json &item) {
+          return item.at("path") == model_path;
+        });
+    if (existing != items.end()) {
+      if (saved.at("source_run_id") != "")
+        (*existing)["source_run_id"] = saved.at("source_run_id");
+      (*existing)["sha256"] = result.value("sha256", std::string{});
+      (*existing)["acceptance"] = result.value("acceptance", json::object());
+      (*existing)["model_status"] = (*existing)["acceptance"].value(
+          "status", std::string("experimental"));
+      (*existing)["automatic_selection_eligible"] =
+          copy_available && (*existing)["acceptance"].value(
+                                "automatic_selection_eligible", false);
+      (*existing)["copy_available"] = copy_available;
+      continue;
+    }
+    items.push_back(json{
+        {"path", model_path},
+        {"sha256", result.value("sha256", std::string{})},
+        {"name", result.value("library_name", std::string{})},
+        {"kind",
+         result.value("artifact_type", std::string{}) == "asr" ? "speech-model"
+         : result.value("artifact_type", std::string{}) == "model" ? "directory"
+                                                                   : "adapter"},
+        {"format",
+         result.value("artifact_type", std::string{}) == "asr" ? "asr"
+         : result.value("artifact_type", std::string{}) == "model"
+             ? result.value("model_format", std::string("model-directory"))
+             : "training-adapter"},
+        {"root", std::filesystem::path(model_path).parent_path().string()},
+        {"paths", json::array({model_path})},
+        {"size_bytes",
+         result.value("size_bytes",
+                      result.value("model_size_bytes", std::uint64_t{0}))},
+        {"quantization", result.value("quantization", std::string{})},
+        {"part_count", 1},
+        {"referenced_by", json::array()},
+        {"deletable", false},
+        {"copy_available", copy_available},
+        {"node_name", result.value("node_name", std::string{})},
+        {"source_run_id", saved.at("source_run_id")},
+        {"storage_publication",
+         result.value("storage_publication", json::object())},
+        {"acceptance", result.value("acceptance", json::object())},
+        {"model_status", result.value("acceptance", json::object())
+                             .value("status", std::string("experimental"))},
+        {"automatic_selection_eligible",
+         copy_available && result.value("acceptance", json::object())
+                               .value("automatic_selection_eligible", false)}});
+    if (saved.at("source_run_id") == "")
+      items.back().erase("source_run_id");
   }
   json jobs = json::array();
   for (const auto& job : store.LoadModelLibraryDownloadJobs()) {

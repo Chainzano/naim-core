@@ -26,7 +26,7 @@ def mono_audio(pcm, rate, identity):
     return pcm[:, :1]
 
 
-def prepare_hub(job, progress):
+def prepare_hub(job, progress, *, publish_package=True):
     def check_stop():
         if progress.should_stop():
             raise InterruptedError("speech source preparation stopped")
@@ -213,7 +213,8 @@ def prepare_hub(job, progress):
              in {"audio", "licenses", "quality.json", "sources.json", *(split + ".jsonl" for split in splits)}]
     atomic_json(root / "dataset-version.json", {"format": "naim-speech-dataset-v1", "storage_node_name": job["node_name"],
                 "version": recipe["version"], "files": files, "quality": quality})
-    publish_archive(job, progress)
+    if publish_package:
+        publish_archive(job, progress)
 
 
 def bounded_training_ids(candidates, hours, seed):

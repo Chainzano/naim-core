@@ -112,6 +112,8 @@ class QualityTests(unittest.TestCase):
         candidate["evaluation"]["languages"]["en"]["wer"] = .102
         candidate["evaluation"]["languages"]["ru"]["wer"] = .24
         report = compare(base, candidate)
+        self.assertAlmostEqual(report["evaluation"]["balanced_candidate_wer"], .171)
+        self.assertAlmostEqual(report["evaluation"]["balanced_baseline_wer"], .2)
         self.assertAlmostEqual(report["evaluation"]["languages"]["en"]["wer_delta"], .002)
         self.assertAlmostEqual(report["evaluation"]["languages"]["ru"]["relative_wer_reduction"], .2)
         for key, value in [("rows", 1), ("scoring_identity", "other")]:

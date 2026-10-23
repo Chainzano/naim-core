@@ -16,7 +16,7 @@ def compare(baseline, candidate):
         raise ValueError("speech checks have different or empty coverage")
     if before.get("scoring_identity") != after.get("scoring_identity") or not before.get("scoring_identity"):
         raise ValueError("speech checks use different recordings or scoring rules")
-    if set(before["languages"]) != set(after["languages"]):
+    if not before["languages"] or set(before["languages"]) != set(after["languages"]):
         raise ValueError("speech checks cover different languages")
     languages = {}
     for language, current in after["languages"].items():
@@ -35,7 +35,9 @@ def compare(baseline, candidate):
             "dataset_manifest_sha256": candidate["dataset_manifest_sha256"], "split": candidate["split"],
             "load_verified": candidate.get("load_verified") is True,
             "acceptance_eligible": candidate.get("acceptance_eligible", True) and baseline.get("acceptance_eligible", True),
-            "evaluation": {"languages": languages, "rows": after["rows"], "scoring_identity": after["scoring_identity"]}}
+            "evaluation": {"languages": languages, "rows": after["rows"], "scoring_identity": after["scoring_identity"],
+                           "balanced_candidate_wer": sum(row["candidate_wer"] for row in languages.values()) / len(languages),
+                           "balanced_baseline_wer": sum(row["baseline_wer"] for row in languages.values()) / len(languages)}}
 
 
 def error_summary(records, vocabulary=None):

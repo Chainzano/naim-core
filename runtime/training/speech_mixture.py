@@ -44,7 +44,7 @@ def protect_training(train, held_out):
     return kept, dict(rejected)
 
 
-def prepare_mixture(job, progress):
+def prepare_mixture(job, progress, *, publish_package=True, initial_words=None):
     root = Path(job["output_root"])
     recipe = job["training_config"]["dataset_recipe"]
     sources = recipe["sources"]
@@ -71,7 +71,7 @@ def prepare_mixture(job, progress):
                             "storage_dataset_root": str(source_root)})
     held = [row for split, rows in splits.items() if split != "train" for row in rows]
     splits["train"], exclusions = protect_training(splits["train"], held)
-    words = json.loads((Path(vocabulary_source["dataset_root"]) / "words.json").read_text())
+    words = list(initial_words) if initial_words is not None else json.loads((Path(vocabulary_source["dataset_root"]) / "words.json").read_text())
     vocabulary = set(words)
     policy = recipe.get("vocabulary_policy", "preserve")
     if policy not in {"preserve", "extend"}:
@@ -114,7 +114,8 @@ def prepare_mixture(job, progress):
              {"words.json", "sources.json", "quality.json", *(split + ".jsonl" for split in splits)})]
     atomic_json(root / "dataset-version.json", {"format": "naim-speech-mixture-v1", "storage_node_name": job["node_name"],
                 "version": recipe["version"], "sources": source_info, "files": files, "quality": quality})
-    publish_archive(job, progress)
+    if publish_package:
+        publish_archive(job, progress)
 
 
 def validate_mixture_sources(job, progress=None):
