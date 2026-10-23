@@ -96,6 +96,7 @@ void CheckStorageCapacityAdmission(const std::filesystem::path &root,
   naim::ControllerStore store(path);
   store.Initialize();
   store.CreateBootstrapAdmin("operator", "unused-test-password-hash");
+  store.UpsertControllerSetting("training.storage.policy.compute", R"({"reserve_gib":0,"reserve_percent":0})");
   naim::RegisteredHostRecord host;
   host.node_name = "compute";
   host.registration_state = "registered";

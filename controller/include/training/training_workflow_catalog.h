@@ -8,7 +8,8 @@ nlohmann::json TrainingWorkflowBudget(ControllerStore &store,
                                       const nlohmann::json &run);
 nlohmann::json TrainingWorkflowEstimate(const nlohmann::json &graph,
                                         const nlohmann::json &executors,
-                                        double budget_hours);
+                                        double budget_hours,
+                                        ControllerStore *store = nullptr);
 nlohmann::json ValidateTrainingWorkflow(
     const nlohmann::json &graph,
     const nlohmann::json &executors = nlohmann::json::array(),

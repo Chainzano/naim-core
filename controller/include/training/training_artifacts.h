@@ -66,6 +66,8 @@ public:
   void CommitJob(naim::ModelTrainingJobRecord &job);
 
   bool CanRetireWorkspace(const std::string &job_id);
+  std::string WorkspaceReleaseState(const std::string &job_id);
+  nlohmann::json PreviewWorkspaceRelease(const std::string &job_id);
 
   // Retire completed work or verified time-limited work. Call under the
   // workflow execution lease, before issuing the worker's contained deletion
@@ -78,6 +80,8 @@ public:
 
 private:
   friend class TrainingControllerChecks;
+  nlohmann::json BuildWorkspaceRelease(const std::string &job_id,
+      const std::string &execution_lease, bool preview);
   void RegisterControllerInputs(int assignment_id);
   nlohmann::json CanonicalReplica(const std::string &sha256,
                                   const nlohmann::json &copy);

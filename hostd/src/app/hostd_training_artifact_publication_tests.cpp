@@ -225,6 +225,30 @@ int hostd_training_artifact_publication_tests() {
                   0,
           "manifest-first acquisition did not restore a compact checked local "
           "copy");
+    auto repeated = consumer;
+    const auto repeated_root = root / "storage/repeated-consumer";
+    repeated["output_root"] = repeated_root.string();
+    repeated["training_config"]["executor_files"][0]["target_root"] = (repeated_root / "inputs" / id).string();
+    repeated["training_config"]["executor_inputs"]["model"] = incoming;
+    repeated["training_config"]["executor_inputs"]["model"]["transfer"]["target_root"] = (repeated_root / "inputs" / id).string();
+    int repeated_payload_downloads = 0;
+    naim::hostd::MaterializeTrainingArtifactFiles(repeated, "compute", [&](const auto &, const auto &source, const auto &target, const auto &sha) {
+      if (source.filename() != std::filesystem::path(manifest_target).filename()) ++repeated_payload_downloads;
+      std::filesystem::copy_file(source, target, std::filesystem::copy_options::overwrite_existing);
+      check(naim::ComputeFileSha256Hex(target.string()) == sha, "cache manifest checksum changed");
+    });
+    check(repeated_payload_downloads == 0 && std::filesystem::equivalent(target_root / "payload/weights.bin", repeated_root / "inputs" / id / "payload/weights.bin"),
+          "two assignments downloaded or stored the same immutable input twice");
+    // A writable runtime output must be a separate copy; only its checked input
+    // view shares the cache inode and is mounted read-only.
+    const auto cache = root / "storage/training/cache/files" / naim::ComputeSha256Hex("model") / "payload";
+    { std::ofstream changed(cache); changed << "wrong"; }
+    bool corruption_rejected = false;
+    try { naim::hostd::MaterializeTrainingArtifactFiles(repeated, "compute", [&](const auto &, const auto &source, const auto &target, const auto &) {
+      std::filesystem::copy_file(source, target, std::filesystem::copy_options::overwrite_existing);
+    }); } catch (const std::exception &) { corruption_rejected = true; }
+    check(corruption_rejected, "a changed pinned cache input was accepted");
+    { std::ofstream restored(cache); restored << "model"; }
     auto outside_consumer = consumer;
     outside_consumer["training_config"]["executor_files"][0]["target_root"] =
         (root / "private" / "input").string();

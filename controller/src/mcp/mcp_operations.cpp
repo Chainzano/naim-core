@@ -72,7 +72,8 @@ Json Op(const char *id, const char *module, const char *method,
     }
     if (name == "training.cleanup.plan")
       field("keep_artifact_id", "string", "Checked winning model artifact id.");
-    if (name == "training.cleanup.execute" ||
+    if (name == "training.storage.execute" || name == "training.storage.status" ||
+        name == "training.cleanup.execute" ||
         name == "training.cleanup.status" || name == "models.deletion.status")
       field("plan_id", "string",
             "Cleanup plan id returned by preview or deletion.");
@@ -298,6 +299,14 @@ Json McpOperationCatalog() {
        Op("training.cleanup.status", "training", "POST",
           "/api/v1/training/runs/{id}/cleanup/status",
           "Read the checked cleanup receipt for plan_id.", false, true),
+       Op("training.storage.nodes", "training", "GET", "/api/v1/training/runs/{id}/storage/status",
+          "Disk capacity, safety reserves and measured node cache usage."),
+       Op("training.storage.plan", "training", "POST", "/api/v1/training/runs/{id}/storage/plan",
+          "Preview checked local workspace cleanup. Canonical storage files are retained.", true, true),
+       Op("training.storage.execute", "training", "POST", "/api/v1/training/runs/{id}/storage/execute",
+          "Execute the previewed local workspace cleanup plan_id.", true, true),
+       Op("training.storage.status", "training", "POST", "/api/v1/training/runs/{id}/storage/status",
+          "Read the local cleanup plan and worker receipts.", false, true),
        Op("training.metrics", "training", "GET",
           "/api/v1/training/jobs/{id}/metrics", "Measured training progress."),
        Op("training.logs", "training", "GET", "/api/v1/training/jobs/{id}/logs",

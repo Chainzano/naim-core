@@ -11,11 +11,14 @@ def port(key, kind, label, description, **values):
 
 
 def operation(name, label, description, inputs, outputs, properties=None, required=None, category="prepare", gpu=False, entrypoint=None):
+    disk = {"temporary_bytes": 1024 ** 3, "input_multiplier": 1 if category == "prepare" else 0,
+            "model_multiplier": 1 if category in {"train", "calibrate", "export"} else 0,
+            "checkpoint_copies": 2 if category == "train" else 0, "complete": False}
     return {"id": name, "label": label, "description": description,
             "entrypoint": entrypoint or ["python3", "-m", "executors.core"],
             "inputs": inputs, "outputs": outputs,
             "parameters": {"type": "object", "properties": properties or {}, "required": required or [], "additionalProperties": False},
-            "resources": {"gpu": gpu, "min_gpu_memory_mb": 1024 if gpu else 0, "min_host_memory_mb": 1024, "min_disk_mb": 1024},
+            "resources": {"gpu": gpu, "min_gpu_memory_mb": 1024 if gpu else 0, "min_host_memory_mb": 1024, "min_disk_mb": 1024, "disk_usage": disk},
             "category": category}
 
 
@@ -142,6 +145,6 @@ def build(image):
         "parameters": {"type": "object", "properties": {"package": field("Saved package", "Select a complete model or a self-contained prepared dataset from an earlier run.", **{"x-naim-resource": {"collection": "packages"}})}, "required": ["package"], "additionalProperties": False},
         "graph": {"nodes": [{"id": "restore", "type": "runtime.self.restore_package", "position": {"x": 0, "y": 0},
             "settings": {"node_name": resource("/node_name"), "parameters": resource("/parameters")}}], "edges": []}}
-    return {"schema_version": 1, "id": "naim-files", "version": "10", "label": "NAIM data and artifacts",
+    return {"schema_version": 1, "id": "naim-files", "version": "11", "label": "NAIM data and artifacts",
             "description": "Versioned data acquisition, preparation and transfer without model computation.",
             "image": image, "families": ["any"], "operations": ops, "plans": [plan, archive_plan, restore_plan]}

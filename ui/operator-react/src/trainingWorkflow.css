@@ -214,3 +214,14 @@
 .training-model-measurement { margin-block-start: 1.5rem; }
 .training-model-report .training-run-stats { grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); }
 .training-model-report .training-run-stats > div { min-width: 0; }
+
+.wf-storage-summary { padding: var(--space-4, 16px); border: 1px solid var(--border-color, #344154); background: var(--surface-2, #142030); min-width: 0; }
+.wf-storage-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+.wf-storage-heading h4, .wf-storage-heading h5 { margin: 0 0 8px; }
+.wf-storage-nodes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; margin-top: 16px; }
+.wf-storage-node { min-width: 0; padding: 16px; border: 1px solid var(--border-color, #344154); }
+.wf-storage-node .training-run-stats { grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
+.wf-storage-node dd { font-variant-numeric: tabular-nums; }
+.wf-storage-settings { display: grid; gap: 12px; margin-top: 16px; }
+.wf-storage-plan { margin-top: 24px; }
+.wf-storage-plan li { margin-block: 8px; overflow-wrap: anywhere; }

@@ -1,5 +1,6 @@
 #include "naim/security/crypto_utils.h"
 #include "training/training_artifacts.h"
+#include "training/training_storage_lifecycle.h"
 #include "training/training_executor_contract.h"
 #include "training/training_service.h"
 #include <algorithm>
@@ -451,6 +452,29 @@ int training_workspace_lifecycle_tests() {
               "finished-run cleanup lost an unfinished attempt or retained "
               "checked work");
       }
+    }
+    // Local cleanup is owner-bound and idempotent. Unresolved graph consumers
+    // pin their producer even when that producer has already completed.
+    {
+      naim::controller::TrainingStorageLifecycle lifecycle(store);
+      auto pending_source = source_run;
+      pending_source["control"] = "running";
+      pending_source["workflow_finished"] = false;
+      pending_source["stages"][1]["manual_status"] = "pending";
+      pending_source["stages"][1]["job_ids"] = Json::array();
+      pending_source["stages"][0]["job_ids"] = Json::array({unfinished.id});
+      unfinished.status = "completed";
+      store.UpsertModelTrainingJob(unfinished);
+      const auto preview = lifecycle.Preview(pending_source, 3, "fixture-key");
+      check(preview.at("items").empty() && std::any_of(preview.at("retained").begin(), preview.at("retained").end(), [&](const Json &item) {
+        return item.at("job_id") == unfinished.id && item.at("reason") == "A graph consumer has not finished.";
+      }), "an unresolved graph consumer did not pin its producer");
+      check(lifecycle.Preview(pending_source, 3, "fixture-key").at("id") == preview.at("id"), "unchanged local cleanup preview was not idempotent");
+      rejects([&] { lifecycle.Status("source-run", preview.at("id"), 4, "fixture-key"); }, "another owner read the local cleanup plan");
+      rejects([&] { lifecycle.Execute("source-run", preview.at("id"), 3, "other-key"); }, "another key executed the local cleanup plan");
+      naim::controller::ValidateTrainingStoragePolicy({{"reserve_gib", 32}, {"reserve_percent", 10}, {"automatic_cleanup", true}});
+      rejects([&] { naim::controller::ValidateTrainingStoragePolicy({{"reserve_percent", -1}}); }, "a negative storage reserve was accepted");
+      rejects([&] { naim::controller::ValidateTrainingStoragePolicy({{"delete_canonical", true}}); }, "a local storage policy accepted canonical deletion");
     }
     // An unchanged prepared input retains its original canonical publication.
     // Its own worker receipt has no new aggregate publication or report file.

@@ -1,4 +1,6 @@
 #include "training/training_service.h"
+#include "training/training_storage_lifecycle.h"
+#include "auth/auth_support_service.h"
 
 #include <algorithm>
 #include <cctype>
@@ -12,6 +14,21 @@ TrainingService::HandleStorage(const std::string &db_path,
                                const HttpRequest &request) const {
   using Json = nlohmann::json;
   const std::string prefix = "/api/v1/training/storage/browse";
+  if (request.path.starts_with("/api/v1/training/storage/policy/")) {
+    ControllerStore store(db_path);
+    const auto principal = AuthSupportService().AuthenticateControllerUserSession(store, request);
+    if (!principal || principal->first.role != "admin") return BuildJson(403, {{"message", "Administrator access is required."}});
+    const auto node = request.path.substr(std::string("/api/v1/training/storage/policy/").size());
+    if (!store.LoadRegisteredHost(node)) return BuildJson(404, {{"message", "Node not found."}});
+    if (request.method == "GET") return BuildJson(200, {{"policy", TrainingStoragePolicy(store, node)}});
+    if (request.method != "PUT") return BuildJson(405, {{"message", "Use GET or PUT for storage policy."}});
+    try {
+      const auto policy = request_support_.ParseJsonRequestBody(request);
+      ValidateTrainingStoragePolicy(policy);
+      store.UpsertControllerSetting("training.storage.policy." + node, policy.dump());
+      return BuildJson(200, {{"policy", TrainingStoragePolicy(store, node)}});
+    } catch (const std::exception &error) { return BuildJson(422, {{"message", error.what()}}); }
+  }
   if (request.path != prefix && !request.path.starts_with(prefix + "/"))
     return std::nullopt;
   try {

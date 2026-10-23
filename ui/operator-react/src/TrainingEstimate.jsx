@@ -13,6 +13,7 @@ export default function TrainingEstimate({ estimate }) {
       <div><dt>Training duration limits</dt><dd>{number(estimate.serial_duration_cap_minutes)} min</dd></div>
       <div><dt>Memory and transfer size</dt><dd>Need profiling</dd></div>
     </dl>
+    {estimate.storage && <div className="training-table-wrap"><table><caption>Conservative disk estimate · known inputs counted once per node</caption><thead><tr><th>Node</th><th>Known inputs</th><th>Additional writes</th><th>Coverage</th></tr></thead><tbody>{Object.entries(estimate.storage).filter(([node]) => node).map(([node, value]) => <tr key={node}><th scope="row">{node}</th><td>{number((value.known_input_bytes || 0) / 1024 ** 3)} GiB</td><td>{number((value.write_upper_bound_bytes || 0) / 1024 ** 3)} GiB</td><td>{value.complete ? "Declared upper bound" : "Partial · produced sizes need measurement"}</td></tr>)}</tbody></table></div>}
     {!estimate.budget_covers_all_caps && <p role="status">The experiment budget is below the sum of training limits. It can stop work before the last action. Reduce training limits and leave capacity for GPU checks.</p>}
     <details><summary>Limits for each action</summary><div className="training-table-wrap"><table>
       <caption>Configured limits and executor resource minimums</caption>

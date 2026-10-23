@@ -1,0 +1,86 @@
+import React, { useEffect, useId, useState } from "react";
+
+const gib = value => Number.isFinite(value) ? `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(value / 1024 ** 3)} GiB` : "Not measured";
+const send = body => ({ method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+function StoragePolicy({ node, fetchJson, path, onSaved }) {
+  const id = useId();
+  const [policy, setPolicy] = useState(node.policy);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function save(event) {
+    event.preventDefault(); setBusy(true); setError("");
+    try {
+      await fetchJson(path(`storage/policy/${encodeURIComponent(node.node_name)}`), { ...send(policy), method: "PUT" });
+      onSaved();
+    } catch (error) { setError(error.message); }
+    finally { setBusy(false); }
+  }
+  return <details className="wf-storage-policy"><summary>Storage settings · {node.node_name}</summary>
+    <form onSubmit={save} className="wf-storage-settings">
+      <label><input type="checkbox" checked={policy.automatic_cleanup} disabled={busy} onChange={event => setPolicy(value => ({ ...value, automatic_cleanup: event.target.checked }))} /> Release unused local copies automatically</label>
+      <div className="wf-field"><label htmlFor={`${id}-gib`}>Minimum free reserve · GiB</label><input id={`${id}-gib`} className="text-input" type="number" min="0" max="1048576" step="any" required disabled={busy} value={policy.reserve_gib} onChange={event => setPolicy(value => ({ ...value, reserve_gib: Number(event.target.value) }))} /></div>
+      <div className="wf-field"><label htmlFor={`${id}-percent`}>Minimum free reserve · %</label><input id={`${id}-percent`} className="text-input" type="number" min="0" max="50" step="any" required disabled={busy} value={policy.reserve_percent} onChange={event => setPolicy(value => ({ ...value, reserve_percent: Number(event.target.value) }))} /></div>
+      <p className="list-detail">NAIM keeps the larger reserve. Permanent storage copies and active inputs are protected.</p>
+      <button type="submit" className="ghost-button" disabled={busy}>{busy ? "Saving storage settings…" : "Save storage settings"}</button>
+      {error && <p role="alert">{error}</p>}
+    </form>
+  </details>;
+}
+
+export default function TrainingStorage({ runId, fetchJson, path, canManage, canConfigure }) {
+  const [nodes, setNodes] = useState([]);
+  const [plan, setPlan] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    let active = true;
+    async function read() {
+      try {
+        const response = await fetchJson(path(`runs/${encodeURIComponent(runId)}/storage/status`));
+        if (active) { setNodes(response.nodes || []); setError(""); }
+      } catch (error) { if (active) setError(error.message); }
+    }
+    read(); const timer = window.setInterval(read, 30000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [runId, fetchJson, path, reload]);
+  useEffect(() => { setPlan(null); setError(""); }, [runId]);
+  useEffect(() => {
+    if (!plan || !["queued", "running"].includes(plan.state)) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const response = await fetchJson(path(`runs/${encodeURIComponent(runId)}/storage/status`), send({ plan_id: plan.id }));
+        if (active) setPlan(response.plan);
+      } catch (error) { if (active) setError(error.message); }
+    }, 5000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [plan?.id, plan?.state, runId, fetchJson, path]);
+  async function action(kind) {
+    setBusy(true); setError("");
+    try {
+      const response = await fetchJson(path(`runs/${encodeURIComponent(runId)}/storage/${kind}`), send(kind === "execute" ? { plan_id: plan.id } : {}));
+      setPlan(response.plan); setReload(value => value + 1);
+    } catch (error) { setError(error.message); }
+    finally { setBusy(false); }
+  }
+  const working = busy || ["queued", "running"].includes(plan?.state);
+  if (!nodes.length && !error) return null;
+  return <section className="wf-storage-summary" aria-label="Training storage">
+    <div className="wf-storage-heading"><div><h4>Training storage</h4><p className="list-detail">Working copies stay on compute nodes. Checked results and recovery data stay on storage.</p></div>
+      <div className="toolbar"><button type="button" className="ghost-button" disabled={busy} onClick={() => setReload(value => value + 1)}>Refresh storage</button>{canManage && <button type="button" className="ghost-button" disabled={working} onClick={() => action("plan")}>Preview local cleanup</button>}</div></div>
+    {error && <p role="alert">{error}</p>}
+    <div className="wf-storage-nodes">{nodes.map(node => <article key={node.node_name} className="wf-storage-node">
+      <div className="wf-storage-heading"><h5>{node.node_name}</h5><span className="list-detail">{node.measurement_status === "current" ? node.pressure ? "Low free space" : "Space available" : "Waiting for current measurement"}</span></div>
+      <dl className="training-run-stats"><div><dt>Free</dt><dd>{gib(node.free_bytes)}</dd></div><div><dt>Reserved for writes</dt><dd>{gib(node.reserved_bytes)}</dd></div><div><dt>Safety reserve</dt><dd>{gib(node.reserve_bytes)}</dd></div><div><dt>Local input cache</dt><dd>{gib(node.cache?.allocated_bytes)}</dd></div><div><dt>Unpinned cache</dt><dd>{gib(node.cache?.reclaimable_bytes)}</dd></div></dl>
+      {node.pressure && <p role="status">New work waits for space. NAIM can release verified local copies when their consumers finish.</p>}
+      {canConfigure && <StoragePolicy node={node} fetchJson={fetchJson} path={path} onSaved={() => setReload(value => value + 1)} />}
+    </article>)}</div>
+    {plan && <div className="wf-storage-plan"><p role="status">Local cleanup: {plan.state}. Workspaces selected: {plan.items?.length || 0}. Retained: {(plan.retained?.length || 0) + (plan.items || []).filter(item => item.state === "retained").length}.</p>
+      {plan.message && <p role="alert">{plan.message}</p>}
+      {plan.state === "preview" && <><p>Remove only these checked local working copies. Keep permanent files, logs and recovery data on storage.</p><button type="button" className="ghost-button" disabled={working || !plan.items?.length} onClick={() => action("execute")}>Release previewed local copies</button></>}
+      <details><summary>Workspaces and retention reasons</summary><ul>{[...(plan.items || []), ...(plan.retained || [])].map(item => <li key={item.job_id}><span className="wf-path">{item.job_id}</span> — {item.reason || item.state}</li>)}</ul></details>
+    </div>}
+  </section>;
+}
