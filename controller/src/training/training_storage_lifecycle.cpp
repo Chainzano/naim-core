@@ -75,7 +75,7 @@ std::string RetentionReason(ControllerStore &store, const Json &source,
     return "The recorded Training job is unavailable.";
   // Legacy graph settings can contain literal paths. Keep these pins; checked
   // artifact edges are resolved again from canonical storage at dispatch.
-  for (const auto &record : store.LoadModelTrainingRuns(true)) {
+  for (const auto &record : store.LoadPendingTrainingStoragePins()) {
     if (record.id == source.at("id").get<std::string>())
       continue;
     const auto run = Json::parse(record.payload_json);
@@ -257,10 +257,12 @@ void QueueTrainingCacheTrim(ControllerStore &store, const std::string &node,
         latest->status == HostAssignmentStatus::Claimed ||
         latest->status == HostAssignmentStatus::Held)
       return;
-    const auto age =
-        ControllerTimeSupport::HeartbeatAgeSeconds(latest->updated_at);
-    if (age && *age < 30)
-      return;
+    if (const auto stamp =
+            store.LoadControllerSetting("training.storage.trim-last." + node)) {
+      const auto age = ControllerTimeSupport::HeartbeatAgeSeconds(*stamp);
+      if (age && *age >= 0 && *age < 30)
+        return;
+    }
   }
   Json plan = {{"cache_trim", true},
                {"node_name", node},
@@ -274,6 +276,8 @@ void QueueTrainingCacheTrim(ControllerStore &store, const std::string &node,
   assignment.desired_generation = latest ? latest->desired_generation + 1 : 1;
   assignment.desired_state_json = Json{{"plan", plan}}.dump();
   store.EnsureHostAssignment(assignment);
+  store.UpsertControllerSetting("training.storage.trim-last." + node,
+                                ControllerTimeSupport::UtcNowSqlTimestamp());
 }
 void ValidateTrainingStoragePolicy(const Json &policy) {
   if (!policy.is_object() || policy.size() > 3)
@@ -509,6 +513,9 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
         target > node.value("free_bytes", std::uint64_t{0}))
       QueueTrainingCacheTrim(store_, name, target, Json(trim_keep[name]));
   }
+  const auto mode = std::getenv("NAIM_TRAINING_STORAGE_AUTOMATION");
+  if (mode && std::string(mode) == "preview")
+    return;
   // Release completed stages after their consumers finish, even before
   // pressure.
   for (const auto &record : store_.LoadModelTrainingRunSummaries()) {
@@ -546,9 +553,6 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
       continue;
     auto plan = Preview(run, run.at("operator").at("user_id"), key);
     if (plan.at("items").empty() || plan.at("state") != "preview")
-      continue;
-    const auto mode = std::getenv("NAIM_TRAINING_STORAGE_AUTOMATION");
-    if (mode && std::string(mode) == "preview")
       continue;
     plan["automatic"] = true;
     plan["source_was_running"] =

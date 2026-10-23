@@ -734,7 +734,7 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
             return true;
       return false;
     };
-    for (const auto &record : store_.LoadModelTrainingRuns(true)) {
+    for (const auto &record : store_.LoadPendingTrainingStoragePins()) {
       const auto run = Json::parse(record.payload_json);
       if (run.value("control", std::string{}) != "running")
         continue;

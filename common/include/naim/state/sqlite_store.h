@@ -732,6 +732,7 @@ public:
   std::vector<ModelTrainingRunRecord>
   LoadModelTrainingRuns(bool pending_workflows_only = false) const;
   std::vector<ModelTrainingRunRecord> LoadModelTrainingRunSummaries() const;
+  std::vector<ModelTrainingRunRecord> LoadPendingTrainingStoragePins() const;
   void UpsertModelTrainingJob(const ModelTrainingJobRecord &job);
   std::optional<ModelTrainingJobRecord>
   LoadModelTrainingJob(const std::string &job_id) const;

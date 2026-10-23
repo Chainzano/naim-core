@@ -34,6 +34,28 @@ int training_workspace_lifecycle_tests() {
   try {
     naim::ControllerStore store((directory / "controller.sqlite").string());
     store.Initialize();
+    Json pins_fixture = {
+        {"control", "running"},
+        {"graph",
+         {{"nodes", {{{"id", "recover"}, {"path", "/checked/input"}}}}}},
+        {"stages",
+         {{{"key", "recover"},
+           {"manual_status", "pending"},
+           {"recovery_input", {{"job_id", "pinned-job"}}},
+           {"result", std::string(100000, 'x')}}}}};
+    store.UpsertModelTrainingRun({"pins-fixture", pins_fixture.dump()});
+    const auto pin_records = store.LoadPendingTrainingStoragePins();
+    check(pin_records.size() == 1, "Pending storage pins were lost.");
+    const auto projected_pins = Json::parse(pin_records.front().payload_json);
+    check(projected_pins.at("graph") == pins_fixture.at("graph") &&
+              projected_pins.at("stages")[0].at("recovery_input") ==
+                  pins_fixture.at("stages")[0].at("recovery_input") &&
+              !projected_pins.at("stages")[0].contains("result"),
+          "Storage projection must preserve typed pins and omit results.");
+    pins_fixture["workflow_finished"] = true;
+    store.UpsertModelTrainingRun({"pins-fixture", pins_fixture.dump()});
+    check(store.LoadPendingTrainingStoragePins().empty(),
+          "Finished workflows must not pin local working copies.");
     naim::RegisteredHostRecord storage;
     storage.node_name = "store01";
     storage.registration_state = "registered";
