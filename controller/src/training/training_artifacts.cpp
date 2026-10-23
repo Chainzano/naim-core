@@ -704,16 +704,20 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
       Exec(db_.get(), "COMMIT");
       return plan;
     }
-    for (const auto &consumer : store_.LoadModelTrainingJobs()) {
-      if (consumer.id == job_id || consumer.node_name != job->node_name ||
-          consumer.status == "completed" || consumer.status == "failed" ||
-          consumer.status == "stopped")
-        continue;
+    Statement consumers(
+        db_.get(),
+        "SELECT "
+        "training_config_json,base_model_path,dataset_source,output_root "
+        "FROM model_training_jobs WHERE node_name=?1 AND id!=?2 "
+        "AND status NOT IN ('completed','failed','stopped')");
+    consumers.BindText(1, job->node_name);
+    consumers.BindText(2, job_id);
+    while (consumers.StepRow()) {
       const Json paths = {
-          {"configuration", Json::parse(consumer.training_config_json)},
-          {"model", consumer.base_model_path},
-          {"dataset", consumer.dataset_source},
-          {"output", consumer.output_root}};
+          {"configuration", Json::parse(ToColumnText(consumers.raw(), 0))},
+          {"model", ToColumnText(consumers.raw(), 1)},
+          {"dataset", ToColumnText(consumers.raw(), 2)},
+          {"output", ToColumnText(consumers.raw(), 3)}};
       if (PathReferences(paths, root))
         throw std::invalid_argument(
             "Another Training action uses this workspace. Wait for it to "
