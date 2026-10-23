@@ -12,11 +12,10 @@ test("remote check selects its own node and GPU without a local worker registrat
   const operation = {type:"runtime.remote-fixture.evaluate",label:"Check reader on target",description:"Copy checked input files before CUDA evaluation.",controller_check:remote,
     inputs:[],output:"report",fields:[
       {key:"node_name",type:"node",label:"Target node · GX checks",default:"",help:"Use this controller's target worker."},
-      {key:"gpu_ids",type:"gpus",label:"GPUs",default:[],help:"GPU use belongs to the source experiment."},
-      {key:"max_minutes",type:"number",label:"Maximum duration",default:2,min:1/6,max:5,help:"Maximum GPU time for this check."}]};
+      {key:"gpu_ids",type:"gpus",label:"GPUs",default:[],help:"GPU use belongs to the source experiment."}]};
   const state = await fixture(page,"training_operator",[operation]);
   state.drafts.push({id:"remote-check",revision:1,output_name:"Remote check · interface fixture",gpu_budget_hours:.1,
-    graph:{nodes:[{id:"target",type:operation.type,position:{x:0,y:0},settings:{node_name:"",gpu_ids:[],max_minutes:2}}],edges:[]}});
+    graph:{nodes:[{id:"target",type:operation.type,position:{x:0,y:0},settings:{node_name:"",gpu_ids:[]}}],edges:[]}});
   await page.goto("/?page=models&tab=training");
   await page.getByRole("button",{name:"New run",exact:true}).click();
   await page.getByLabel("Open a saved draft",{exact:true}).selectOption("remote-check");
@@ -29,6 +28,7 @@ test("remote check selects its own node and GPU without a local worker registrat
   await page.getByRole("button",{name:"Save draft",exact:true}).click();
   await expect.poll(()=>state.drafts[0].graph.nodes[0].settings.gpu_ids).toEqual(["0"]);
   await expect(node.locator("option")).toHaveText(["Select a CUDA node","GX checks · gx-private"]);
+  await expect(page.getByLabel("Maximum duration",{exact:true})).toHaveCount(0);
   expect(state.errors).toEqual([]);
   await screenshot(page,testInfo,"remote-check-target-selection");
 });
@@ -1543,6 +1543,7 @@ test("shared budgets can be created, attached and raised without changing the ru
   const summary = page.getByRole("region", { name:"Shared experiment budget", exact:true });
   await expect(summary).toContainText("Complete model acceptance");
   await expect(summary.locator("dl")).toContainText("Reserved · GPU-h2");
+  await expect(summary.locator("dl")).toContainText("Unspent · GPU-h2");
   await expect(summary).toContainText("await worker confirmation of release");
   await summary.getByText("Allocations and limit changes", { exact:true }).click();
   await expect(summary.getByRole("table", { name:"GPU allocations across related runs", exact:true })).toContainText("Release unconfirmed");
@@ -1561,7 +1562,7 @@ test("shared budgets can be created, attached and raised without changing the ru
   await screenshot(page, testInfo, "shared-budget-wait");
   await summary.getByRole("button", { name:"Save shared limit", exact:true }).click();
   await expect.poll(() => state.budgets[0].limit_hours).toBe(9);
-  await expect(summary.locator("dl")).toContainText("Available · GPU-h1");
+  await expect(summary.locator("dl")).toContainText("Available to reserve · GPU-h1");
   await expect(summary.getByRole("table", { name:"Budget limit changes", exact:true })).toContainText("operator");
   await expect(page.getByLabel("Run budget · GPU-hours", { exact:true })).toHaveValue("2");
   expect(state.recoveries).toEqual([]);
