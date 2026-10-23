@@ -1204,7 +1204,7 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
   // remain explicit; this is a conservative upper bound, not a guarantee.
   for (std::size_t pass = 0; pass < graph.at("nodes").size(); ++pass) {
     bool changed = false;
-    for (const auto &edge : graph.at("edges")) {
+    for (const auto &edge : graph.value("edges", Json::array())) {
       if (edge.value("targetHandle", std::string{}) == "after")
         continue;
       auto &target = inputs[edge.at("target")];
@@ -1235,6 +1235,8 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
                       .at("operation")
                       .at("resources");
     const auto node_name = settings.value("node_name", std::string{});
+    if (!storage.contains(node_name))
+      storage[node_name] = Json::object();
     const auto disk = resources.value("disk_usage", Json::object());
     std::uint64_t known_inputs = 0, known_models = 0;
     for (const auto &sha : inputs[block.at("id")]) {
