@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <iostream>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -79,9 +81,18 @@ std::string ProcessRunner::CaptureShellOutput(const std::string& command) const 
   return output;
 }
 
-int ProcessRunner::RunCommand(const std::vector<std::string>& args) const {
+int ProcessRunner::RunCommand(const std::vector<std::string>& args, bool debug) const {
   if (args.empty()) {
     return 1;
+  }
+
+  if (debug) {
+    std::cout  << "Execut process: " << std::endl;
+    for (const auto & str : args) {
+      std::cout  << " " << str;
+    }
+    std::cout << std::endl;
+
   }
 
   std::vector<const char*> raw_args;
@@ -224,10 +235,13 @@ int ProcessRunner::RunCommand(
 #endif
 }
 
-int ProcessRunner::SpawnCommand(const std::vector<std::string>& args) const {
+int ProcessRunner::SpawnCommand(const std::vector<std::string>& args, bool debug) const {
   if (args.empty()) {
     throw std::runtime_error("cannot spawn empty command");
   }
+
+  if (debug)
+    std::cout << "SpawnCommand : " << (args | std::views::join_with(' ') | std::ranges::to<std::string>());
 
   std::vector<const char*> raw_args;
   raw_args.reserve(args.size() + 1);

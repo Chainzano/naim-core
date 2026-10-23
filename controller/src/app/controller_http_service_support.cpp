@@ -4,7 +4,6 @@
 #include "auth/auth_http_support.h"
 #include "interaction/interaction_http_support.h"
 #include "interaction/interaction_payload_builder.h"
-#include "skills/plane_skills_service.h"
 
 namespace naim::controller::http_service_support {
 
@@ -70,5 +69,22 @@ ModelLibraryHttpService CreateModelLibraryHttpService(
     const ModelLibraryService& model_library_service) {
   return ModelLibraryHttpService(ModelLibraryHttpSupport(model_library_service));
 }
+
+#ifdef NAIM_FEATURE_DELEGATION
+ControllerConnectorService CreateConnectorService(const std::string &db_path,
+                                                  const std::string &connector_host,
+                                                  const std::string &node_name,
+                                                  int port,
+                                                  int port_proxy) {
+  return ControllerConnectorService(db_path, connector_host, node_name, port, port_proxy );
+
+}
+
+CommunicationHttpService CreateCommunicationService(ControllerConnectorService& conenctor) {
+  return CommunicationHttpService(CommunicationHttpSupport(),
+                                  conenctor);
+
+}
+#endif  // NAIM_FEATURE_DELEGATION
 
 }  // namespace naim::controller::http_service_support

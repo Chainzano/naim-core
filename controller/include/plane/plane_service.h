@@ -1,15 +1,9 @@
 #pragma once
 
 #include <memory>
-#include <optional>
 #include <string>
-#include <vector>
-
 #include <nlohmann/json.hpp>
-
 #include "app/controller_service_interfaces.h"
-#include "naim/state/models.h"
-#include "naim/planning/scheduling_policy.h"
 #include "naim/state/sqlite_store.h"
 #include "plane/plane_lifecycle_support.h"
 #include "plane/plane_state_presentation_support.h"
@@ -21,7 +15,8 @@ class PlaneService : public IPlaneService {
   PlaneService(
       std::string db_path,
       std::shared_ptr<const PlaneStatePresentationSupport> state_presentation_support,
-      std::shared_ptr<const PlaneLifecycleSupport> lifecycle_support);
+      std::shared_ptr<const PlaneLifecycleSupport> lifecycle_support
+     );
 
   int ListPlanes() const override;
   int ShowPlane(const std::string& plane_name) const override;
@@ -41,6 +36,7 @@ class PlaneService : public IPlaneService {
   std::string db_path_;
   std::shared_ptr<const PlaneStatePresentationSupport> state_presentation_support_;
   std::shared_ptr<const PlaneLifecycleSupport> lifecycle_support_;
+
 };
 
 }  // namespace naim::controller

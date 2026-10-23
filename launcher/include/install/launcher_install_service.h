@@ -21,6 +21,8 @@ class LauncherInstallService {
   InstallLayout ParseLayout(const LauncherCommandLine& command_line) const;
   void InstallController(const std::filesystem::path& self_path, const LauncherCommandLine& command_line) const;
   void InstallHostd(const std::filesystem::path& self_path, const LauncherCommandLine& command_line) const;
+  void InstallConnector(const std::filesystem::path& self_path, const LauncherCommandLine& command_line) const;
+
   void ServiceCommand(
       const std::string& action,
       const std::string& role,
@@ -28,19 +30,23 @@ class LauncherInstallService {
 
  private:
   std::string RenderConfigToml(
-      const ControllerInstallOptions* controller,
-      const HostdInstallOptions* hostd,
-      const std::filesystem::path& controller_private_key,
-      const std::filesystem::path& controller_public_key,
-      const std::filesystem::path& hostd_private_key,
-      const std::filesystem::path& hostd_public_key,
-      const std::string& controller_fingerprint) const;
+    const ControllerInstallOptions* controller,
+    const HostdInstallOptions* hostd,
+    const ConnectorInstallOptions *connector,
+    const std::filesystem::path& controller_private_key,
+    const std::filesystem::path& controller_public_key,
+    const std::filesystem::path& hostd_private_key,
+    const std::filesystem::path& hostd_public_key,
+    const std::string& controller_fingerprint) const;
   std::string RenderControllerUnit(
       const ControllerInstallOptions& options,
       const std::filesystem::path& config_path) const;
   std::string RenderHostdUnit(
       const HostdInstallOptions& options,
       const std::filesystem::path& config_path) const;
+  std::string RenderConnectorUnit(
+    const ConnectorInstallOptions& options,
+    const std::filesystem::path& config_path) const;
   std::vector<std::string> ParseRoleTargets(const std::string& role) const;
   void MaybeRunSystemctl(
       const std::vector<std::string>& units,

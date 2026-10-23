@@ -25,6 +25,13 @@ class LauncherRunService {
       const std::filesystem::path& self_path,
       const std::filesystem::path& controller_binary,
       const LauncherCommandLine& command_line) const;
+
+  int RunConnectorServer(
+    SignalManager& signal_manager,
+    const std::filesystem::path& hostd_binary,
+    const std::filesystem::path& self_path,
+    const LauncherCommandLine& command_line) const;
+
   int RunHostd(
       SignalManager& signal_manager,
       const std::filesystem::path& hostd_binary,
@@ -36,6 +43,12 @@ class LauncherRunService {
       SignalManager& signal_manager,
       const std::filesystem::path& hostd_binary,
       const HostdRunOptions& options) const;
+
+   int RunConnectorLoop(
+     SignalManager& signal_manager,
+     const std::filesystem::path& connector_binary,
+     const ConnectorRunOptions& options) const;
+
   void PrepareControllerRuntime(
       const std::filesystem::path& owner_probe_path,
       const ControllerRunOptions& options) const;

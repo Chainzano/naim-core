@@ -64,7 +64,10 @@ CREATE TABLE IF NOT EXISTS planes (
     applied_generation INTEGER NOT NULL DEFAULT 0,
     rebalance_iteration INTEGER NOT NULL DEFAULT 0,
     state TEXT NOT NULL,
-    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    delegated_on TEXT NOT NULL DEFAULT '',
+    delegated_from TEXT NOT NULL DEFAULT ''
+
 );
 
 CREATE TABLE IF NOT EXISTS nodes (
@@ -1872,6 +1875,18 @@ bool ControllerStore::UpdatePlaneArtifactsRoot(
       .UpdatePlaneArtifactsRoot(plane_name, artifacts_root);
 }
 
+bool ControllerStore::UpdatePlaneDelegatedOn(
+    const std::string &plane_name, const std::string &delegated_on) {
+  return PlaneRepository(AsSqlite(db_))
+      .UpdatePlaneDelegatedOn(plane_name, delegated_on);
+}
+
+bool ControllerStore::UpdatePlaneDelegatedFrom(
+    const std::string &plane_name, const std::string &delegated_from) {
+  return PlaneRepository(AsSqlite(db_))
+      .UpdatePlaneDelegatedFrom(plane_name, delegated_from);
+}
+
 void ControllerStore::DeletePlane(const std::string &plane_name) {
   PlaneRepository(AsSqlite(db_)).DeletePlane(plane_name);
   DeleteControllerSetting(InteractionDirectProxyTokenSettingKey(plane_name));
@@ -2105,6 +2120,43 @@ void ControllerStore::UpdateHostAssignmentStatus(
     const std::string &status_message) {
   AssignmentRepository(AsSqlite(db_))
       .UpdateHostAssignmentStatus(assignment_id, status, status_message);
+}
+
+std::vector<SkillsFactorySkillRecord> ControllerStore::LoadPlaneSkills(
+  const std::string &plane_name) const {
+  // Fetch all skill bindings associated with the given plane
+  const auto bindings = LoadPlaneSkillBindings(plane_name, std::nullopt);
+  std::vector<SkillsFactorySkillRecord> skills;
+  skills.reserve(bindings.size());
+
+  for (const auto &binding : bindings) {
+    auto skill = LoadSkillsFactorySkill(binding.skill_id);
+    if (skill.has_value()) {
+      skills.push_back(std::move(*skill));
+    }
+  }
+  return skills;
+}
+
+std::optional<UserRecord> ControllerStore::LoadPlaneOwnerUser(
+  const std::string &plane_name) const {
+  // Find owner_user_id linked to the plane via interaction sessions or service accounts
+  SqliteStatement statement(
+    AsSqlite(db_),
+    "SELECT owner_user_id FROM interaction_sessions "
+    "WHERE plane_name = ?1 AND owner_user_id IS NOT NULL "
+    "UNION "
+    "SELECT owner_user_id FROM service_accounts "
+    "WHERE plane_name = ?1 AND owner_user_id IS NOT NULL "
+    "LIMIT 1;");
+  statement.BindText(1, plane_name);
+
+  if (!statement.StepRow()) {
+    return std::nullopt;
+  }
+
+  const int user_id = sqlite3_column_int(statement.raw(), 0);
+  return LoadUserById(user_id);
 }
 
 const std::string &ControllerStore::db_path() const { return db_path_; }

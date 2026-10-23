@@ -1,11 +1,9 @@
 #include "install/launcher_install_service.h"
 
-#include <algorithm>
 #include <cctype>
 #include <fstream>
 #include <iostream>
 #include <optional>
-#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -113,12 +111,22 @@ void LauncherInstallService::InstallController(
       command_line.FindFlagValue("--listen-host").value_or(options.listen_host);
   options.listen_port = LauncherCommandLine::ParseIntValue(
       command_line.FindFlagValue("--listen-port"), options.listen_port);
+
+  options.connector_host =
+    command_line.FindFlagValue("--connector-host").value_or(options.connector_host);
+  options.connector_port = LauncherCommandLine::ParseIntValue(
+    command_line.FindFlagValue("--connector-port"), options.connector_port);
+
   options.internal_listen_host =
       command_line.FindFlagValue("--internal-listen-host").value_or(DefaultInternalListenHost());
   options.compose_mode =
       command_line.FindFlagValue("--compose-mode").value_or(options.compose_mode);
   options.node_name = command_line.FindFlagValue("--node").value_or(options.node_name);
   options.with_hostd = command_line.HasFlag("--with-hostd");
+#ifdef NAIM_FEATURE_DELEGATION
+  options.with_connector = command_line.HasFlag("--with-connector");
+#endif
+
   options.with_web_ui = command_line.HasFlag("--with-web-ui");
   const std::string storage_root =
       command_line.FindFlagValue("--storage-root").value_or(HostdInstallOptions{}.storage_root);
@@ -159,6 +167,17 @@ void LauncherInstallService::InstallController(
     };
   }
 
+  std::optional<ConnectorInstallOptions> connector_options;
+  if (options.with_connector) {
+    connector_options = ConnectorInstallOptions{
+      options.layout,
+      self_path,
+      options.node_name,
+      options.connector_host,
+      options.connector_port
+    };
+  }
+
   {
     naim::ControllerStore store(
         (options.layout.state_root / "controller.sqlite").string());
@@ -185,6 +204,8 @@ void LauncherInstallService::InstallController(
       RenderConfigToml(
           &options,
           local_hostd_options.has_value() ? &*local_hostd_options : nullptr,
+          connector_options.has_value() ? &*connector_options : nullptr,
+
           controller_private_key,
           controller_public_key,
           hostd_private_key,
@@ -218,12 +239,23 @@ void LauncherInstallService::InstallController(
             options.layout.config_path));
   }
 
+  if (options.with_connector && connector_options.has_value()) {
+    WriteTextFile(
+      options.layout.systemd_dir / "naim-server-connector.service",
+      RenderConnectorUnit(connector_options.value(), options.layout.config_path));
+  }
+
   MaybeRunSystemctl({}, {"daemon-reload"}, skip_systemctl);
   MaybeRunSystemctl(
       {"naim-node-controller.service"}, {"enable", "restart"}, skip_systemctl);
   if (options.with_hostd) {
     MaybeRunSystemctl(
         {"naim-node-hostd.service"}, {"enable", "restart"}, skip_systemctl);
+  }
+
+  if (options.with_connector) {
+    MaybeRunSystemctl(
+      {"naim-server-connector.service"}, {"enable", "restart"}, skip_systemctl);
   }
 
   std::cout << "installed controller\n";
@@ -314,6 +346,7 @@ void LauncherInstallService::InstallHostd(
       RenderConfigToml(
           nullptr,
           &options,
+          nullptr,
           controller_private_key,
           controller_public_key,
           hostd_private_key,
@@ -337,6 +370,54 @@ void LauncherInstallService::InstallHostd(
                     ? "systemctl --user"
                     : "systemctl")
             << " status naim-node-hostd.service\n";
+}
+
+void LauncherInstallService::InstallConnector(const std::filesystem::path &self_path,
+                                              const LauncherCommandLine &command_line) const {
+#ifndef NAIM_FEATURE_DELEGATION
+  (void)self_path;
+  (void)command_line;
+  std::cout << "connector support is disabled in this build (NAIM_FEATURE_DELEGATION=OFF); skipping\n";
+  return;
+#endif
+  ConnectorInstallOptions options;
+  options.binary_path = self_path;
+  options.listen_host = command_line.FindFlagValue("--listen-host").
+                        value_or(options.listen_host);
+
+  options.listen_port = LauncherCommandLine::ParseIntValue(
+    command_line.FindFlagValue("--listen-host"),options.listen_port);
+
+  options.binary_path = self_path;
+
+  options.layout = ParseLayout(command_line);
+  options.binary_path = self_path;
+  const bool skip_systemctl = command_line.HasFlag("--skip-systemctl");
+
+  const auto keys_root = options.layout.state_root / "keys";
+  std::filesystem::create_directories(options.layout.state_root);
+  std::filesystem::create_directories(options.layout.log_root);
+  std::filesystem::create_directories(options.layout.systemd_dir);
+  WriteTextFile(
+    options.layout.config_path,
+    RenderConfigToml(
+      nullptr,
+      nullptr,
+      &options,
+      {}, {}, {}, {}, ""));
+
+  WriteTextFile(
+    options.layout.systemd_dir / "naim-server-connector.service",
+    RenderConnectorUnit(options, options.layout.config_path));
+  MaybeRunSystemctl({}, {"daemon-reload"}, skip_systemctl);
+  MaybeRunSystemctl({"naim-server-connector.service"}, {"enable", "restart"}, skip_systemctl);
+  std::cout << "installed server connector \n";
+  std::cout << "node=" << options.node_name << "\n";
+  std::cout << "next_step="
+            << (install_layout_resolver_.IsUserServiceLayout(options.layout)
+                  ? "systemctl --user"
+                  : "systemctl")
+            << " status naim-server-connector.service\n";
 }
 
 void LauncherInstallService::ServiceCommand(
@@ -414,6 +495,8 @@ void LauncherInstallService::ServiceCommand(
 std::string LauncherInstallService::RenderConfigToml(
     const ControllerInstallOptions* controller,
     const HostdInstallOptions* hostd,
+    const ConnectorInstallOptions* connector,
+
     const std::filesystem::path& controller_private_key,
     const std::filesystem::path& controller_public_key,
     const std::filesystem::path& hostd_private_key,
@@ -421,10 +504,12 @@ std::string LauncherInstallService::RenderConfigToml(
     const std::string& controller_fingerprint) const {
   std::ostringstream out;
   out << "# generated by naim-node\n";
-  if (controller != nullptr) {
+  if (controller) {
     out << "[controller]\n";
     out << "listen_host = \"" << controller->listen_host << "\"\n";
     out << "listen_port = " << controller->listen_port << "\n";
+    out << "connector_host = \"" << controller->connector_host << "\"\n";
+    out << "connector_port = " << controller->connector_port << "\n";
     out << "internal_listen_host = \"" << controller->internal_listen_host << "\"\n";
     out << "db_path = \"" << (controller->layout.state_root / "controller.sqlite").string()
         << "\"\n";
@@ -438,7 +523,7 @@ std::string LauncherInstallService::RenderConfigToml(
     out << "worker_image = \"naim/worker-runtime:dev\"\n";
     out << "infer_image = \"naim/infer-runtime:dev\"\n\n";
   }
-  if (hostd != nullptr) {
+  if (hostd) {
     out << "[hostd]\n";
     out << "node_name = \"" << hostd->node_name << "\"\n";
     out << "controller_url = \"" << hostd->controller_url << "\"\n";
@@ -460,8 +545,16 @@ std::string LauncherInstallService::RenderConfigToml(
     out << "managed_disk_trim_interval_sec = "
         << hostd->managed_disk_trim_interval_sec << "\n\n";
   }
+  if (connector) {
+    out << "[connector]\n";
+    out << "node_name = \"" << connector->node_name << "\"\n";
+    out << "listen_host = \"" << connector->listen_host << "\"\n";
+    out << "listen_port = " << std::to_string(connector->listen_port) << "\n";
+    out << "state_root = \"" << (connector->layout.state_root / "connector-state").string() << "\"\n";
+  }
   return out.str();
 }
+
 
 std::string LauncherInstallService::RenderControllerUnit(
     const ControllerInstallOptions& options,
@@ -485,6 +578,8 @@ std::string LauncherInstallService::RenderControllerUnit(
       << " --artifacts-root " << (options.layout.state_root / "artifacts").string()
       << " --listen-host " << options.listen_host
       << " --listen-port " << options.listen_port
+      << " --connector-host " << options.connector_host
+      << " --connector-port " << options.connector_port
       << " --internal-listen-host " << options.internal_listen_host
       << " --web-ui-root " << (options.layout.state_root / "web-ui").string()
       << " --runtime-root " << (options.layout.state_root / "runtime").string()
@@ -494,6 +589,7 @@ std::string LauncherInstallService::RenderControllerUnit(
   if (options.with_web_ui) {
     out << " --with-web-ui";
   }
+
   out << "\n";
   out << "Restart=always\n";
   out << "RestartSec=2\n";
@@ -548,6 +644,37 @@ std::string LauncherInstallService::RenderHostdUnit(
         << options.controller_internal_host << "\n";
   }
   out << "\n";
+  out << "[Install]\n";
+  out << "WantedBy=" << (user_service ? "default.target" : "multi-user.target") << "\n";
+  return out.str();
+}
+
+std::string LauncherInstallService::RenderConnectorUnit(const ConnectorInstallOptions &options,
+                                                        const std::filesystem::path &config_path) const {
+  const bool user_service = install_layout_resolver_.IsUserServiceLayout(options.layout);
+  std::ostringstream out;
+  out << "[Unit]\n";
+  out << "Description=Naim Server Connector\n";
+  out << "After=network-online.target";
+  if (!user_service) {
+    out << " docker.service";
+  }
+  out << "\n";
+  out << "Wants=network-online.target\n\n";
+  out << "[Service]\n";
+  out << "Type=simple\n";
+  out << "WorkingDirectory=" << options.layout.state_root.string() << "\n";
+  out << "ExecStart=" << options.binary_path.string()
+      << " run connector"
+      << " --listen-host " << options.listen_host
+      << " --listen-port " << options.listen_port
+      << " --node " << (options.node_name.size() ? options.node_name: "naim-connector")
+      << " --state-root " << (options.layout.state_root / "connector-state").string();
+  out << "\n";
+  out << "Restart=always\n";
+  out << "RestartSec=2\n";
+  out << "Environment=NAIM_CONFIG=" << config_path.string() << "\n";
+  out << "Environment=NAIM_SERVICE_MODE=1\n\n";
   out << "[Install]\n";
   out << "WantedBy=" << (user_service ? "default.target" : "multi-user.target") << "\n";
   return out.str();

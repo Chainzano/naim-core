@@ -69,6 +69,10 @@ int LauncherCompositionRoot::Run(
         install_service_->InstallHostd(self_path, install_command_line);
         return 0;
       }
+      if (args[1] == "connector") {
+        install_service_->InstallConnector(self_path, install_command_line);
+        return 0;
+      }
       throw std::runtime_error("unknown install role '" + args[1] + "'");
     }
 
@@ -104,6 +108,20 @@ int LauncherCompositionRoot::Run(
             hostd_binary,
             self_path,
             command_line);
+      }
+      if (args[1] == "connector") {
+#ifdef NAIM_FEATURE_DELEGATION
+        const std::filesystem::path server_connector_binary =
+          path_resolver_->ResolveSiblingBinary(self_path, "naim-server-connector");
+        return run_service_->RunConnectorServer(
+          *signal_manager_,
+          server_connector_binary,
+          self_path,
+          command_line);
+#else
+        std::cout << "connector support is disabled in this build (NAIM_FEATURE_DELEGATION=OFF); skipping\n";
+        return 0;
+#endif
       }
       throw std::runtime_error("unknown run role '" + args[1] + "'");
     }

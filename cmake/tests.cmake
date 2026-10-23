@@ -61,6 +61,28 @@ if (NAIM_ENABLE_TESTS)
     set_tests_properties(infer-http-proxy-thinking-authority PROPERTIES TIMEOUT 30)
   endif()
 
+  # Delegation (experimental) test/implementation sources: only compiled when
+  # the NAIM_FEATURE_DELEGATION option is enabled.
+  if(NAIM_FEATURE_DELEGATION)
+    set(NAIM_DELEGATION_TEST_SOURCES
+      controller/src/app/controller_connector_session_tests.cpp
+      controller/src/app/controller_connector_service.cpp
+      controller/src/app/controller_connector_session.cpp
+      controller/src/communication/communication_http_service.cpp
+      controller/src/communication/communication_http_support.cpp
+      server-connector/src/connector_server_tests.cpp
+      server-connector/src/connector_reconnect_tests.cpp
+      server-connector/src/connector.cpp
+      server-connector/src/connector_runtime_config_loader.cpp
+      server-connector/src/connector_server.cpp
+      server-connector/src/connector_proxy_server.cpp
+      server-connector/src/connector_session.cpp
+      server-connector/src/signal_handler.cpp
+    )
+  else()
+    set(NAIM_DELEGATION_TEST_SOURCES "")
+  endif()
+
   # Add a single executable for all tests
   add_executable(
     naim-tests
@@ -84,11 +106,11 @@ if (NAIM_ENABLE_TESTS)
     runtime/infer/src/runtime/vllm_launch_argument_builder.cpp
 
     # runtime/knowledge
+    runtime/knowledge/src/knowledge_store_tests.cpp
     runtime/knowledge/src/knowledge_store_keys.cpp
     runtime/knowledge/src/knowledge_text_processor.cpp
     runtime/knowledge/src/rocksdb_json_repository.cpp
     runtime/knowledge/src/knowledge_store.cpp
-    runtime/knowledge/src/knowledge_store_tests.cpp
 
     # controller
     controller/src/notifications/email_http.cpp
@@ -239,13 +261,93 @@ if (NAIM_ENABLE_TESTS)
     controller/src/app/controller_time_support.cpp
     controller/src/interaction/interaction_conversation_archive_service.cpp
     controller/src/interaction/interaction_conversation_archive_service_tests.cpp
+    controller/src/interaction/interaction_stream_http_error_response_builder_tests.cpp
+    controller/src/interaction/interaction_sse_frame_builder_tests.cpp
+    controller/src/interaction/interaction_stream_http_request_preparation_service_tests.cpp
+    controller/src/interaction/interaction_continuation_payload_builder_tests.cpp
+    controller/src/interaction/interaction_plane_resolver_tests.cpp
+    controller/src/interaction/interaction_http_support_tests.cpp
+    controller/src/interaction/interaction_replica_group_summary_builder_tests.cpp
+    controller/src/interaction/interaction_utf8_payload_sanitizer_tests.cpp
+    controller/src/maglev/maglev_device_http_service_tests.cpp
+	controller/src/app/controller_listener_policy_tests.cpp
+
+    controller/src/auth/auth_http_service.cpp
+    controller/src/auth/auth_http_support.cpp
+    controller/src/auth/auth_payload_service.cpp
+    controller/src/auth/auth_support_service.cpp
+    controller/src/auth/webauthn_service.cpp
+    controller/src/host/host_assignment_reconciliation_service.cpp
+    controller/src/observation/plane_observation_matcher.cpp
+    controller/src/scheduler/assignment_orchestration_service.cpp
+    controller/src/bundle/bundle_cli_service.cpp
+    controller/src/bundle/bundle_http_service.cpp
+    controller/src/app/controller_cli.cpp
+    controller/src/infra/controller_action.cpp
+    controller/src/app/controller_command_line.cpp
+    controller/src/app/controller_component_factory.cpp
+    controller/src/app/controller_component_defaults.cpp
+    controller/src/app/controller_http_component_factory.cpp
+    controller/src/app/controller_plane_component_factory.cpp
+    controller/src/app/controller_read_model_component_factory.cpp
+    controller/src/app/controller_scheduler_component_factory.cpp
+    controller/src/app/controller_component_factory_support.cpp
     controller/src/app/controller_composition_support.cpp
+    controller/src/app/controller_http_service_support.cpp
+    controller/src/app/controller_listener_policy.cpp
+    controller/src/app/controller_plane_support.cpp
+    controller/src/app/controller_read_model_support.cpp
+    controller/src/app/controller_route_summary_builder.cpp
+    controller/src/app/controller_serve_support.cpp
+    controller/src/app/controller_language_support.cpp
     controller/src/app/controller_request_context.cpp
+    controller/src/app/controller_scheduler_service_factory.cpp
+    controller/src/app/controller_time_support.cpp
+    controller/src/infra/controller_event_service.cpp
+    controller/src/infra/controller_health_service.cpp
+    controller/src/infra/controller_print_service.cpp
+    controller/src/infra/controller_request_support.cpp
+    controller/src/infra/controller_runtime_support_service.cpp
+    controller/src/plane/controller_state_service.cpp
+    controller/src/plane/plane_deletion_support.cpp
+    controller/src/http/controller_http_server.cpp
+    controller/src/http/controller_http_route_handlers.cpp
+    controller/src/http/controller_http_router.cpp
+    controller/src/maglev/maglev_device_http_service.cpp
     controller/src/infra/controller_network_manager.cpp
+    controller/src/http/controller_http_server_support.cpp
+    controller/src/http/controller_http_transport.cpp
+    controller/src/infra/controller_remote_client.cpp
+    controller/src/plane/desired_state_policy_service.cpp
+    controller/src/browsing/interaction_browsing_service.cpp
+    controller/src/browsing/plane_browsing_service.cpp
+    controller/src/voice/plane_voice_service.cpp
+    controller/src/plane/dashboard_service.cpp
+    controller/src/plane/plane_placement_payload_builder.cpp
+    controller/src/plane/plane_desired_state_request_parser.cpp
+    controller/src/infra/controller_ui_service.cpp
+    controller/src/host/host_registry_service.cpp
+    controller/src/host/hostd_http_service.cpp
+    controller/src/host/hostd_http_support.cpp
+    controller/src/interaction/interaction_conversation_archive_service.cpp
+    controller/src/interaction/interaction_continuation_payload_builder.cpp
+    controller/src/interaction/interaction_conversation_payload_builder.cpp
+    controller/src/interaction/interaction_conversation_record_builder.cpp
     controller/src/interaction/interaction_completion_policy_support.cpp
+    controller/src/interaction/interaction_context_compression_service.cpp
     controller/src/interaction/interaction_contract_responder.cpp
+    controller/src/interaction/interaction_conversation_service.cpp
+    controller/src/interaction/interaction_http_service.cpp
+    controller/src/interaction/interaction_http_executor_factory.cpp
+    controller/src/interaction/interaction_http_support.cpp
+    controller/src/interaction/interaction_model_identity_builder.cpp
+    controller/src/interaction/interaction_payload_builder.cpp
+    controller/src/interaction/interaction_request_contract_support.cpp
     controller/src/interaction/interaction_request_identity_support.cpp
     controller/src/interaction/interaction_request_payload_support.cpp
+    controller/src/interaction/interaction_replica_group_summary_builder.cpp
+    controller/src/interaction/interaction_runtime_text_support.cpp
+    controller/src/interaction/interaction_sse_frame_builder.cpp
     controller/src/interaction/interaction_stream_http_error_response_builder.cpp
     controller/src/interaction/interaction_stream_http_error_response_builder_tests.cpp
     controller/src/interaction/interaction_request_contract_support.cpp
@@ -285,18 +387,78 @@ if (NAIM_ENABLE_TESTS)
     controller/src/knowledge/knowledge_vault_http_service.cpp
     controller/src/knowledge/knowledge_vault_service.cpp
     controller/src/knowledge/knowledge_vault_service_repository.cpp
-    controller/src/maglev/maglev_device_http_service.cpp
-    controller/src/maglev/maglev_device_http_service_tests.cpp
-    controller/src/model/model_library_node_placement.cpp
     controller/src/knowledge/knowledge_vault_service_tests.cpp
+    controller/src/model/model_library_http_service.cpp
+    controller/src/model/model_library_http_support.cpp
+    controller/src/model/model_conversion_service.cpp
+    controller/src/model/model_library_node_placement.cpp
+    controller/src/model/model_library_service.cpp
+    controller/src/model/model_library_support.cpp
+	controller/src/training/training_progress_store.cpp
+	controller/src/training/training_service.cpp
+	controller/src/training/training_service_tests.cpp
+    controller/src/plane/plane_http_service.cpp
+    controller/src/plane/plane_http_support.cpp
+    controller/src/plane/plane_dashboard_skills_summary_service.cpp
+    controller/src/plane/plane_lifecycle_support.cpp
+    controller/src/plane/plane_mutation_service.cpp
+    controller/src/plane/plane_realization_service.cpp
+    controller/src/plane/plane_registry_query_support.cpp
+    controller/src/plane/plane_registry_service.cpp
+    controller/src/plane/plane_state_presentation_support.cpp
+    controller/src/protocol/protocol_registry_service.cpp
+    controller/src/read_model/read_model_cli_service.cpp
+    controller/src/read_model/read_model_http_service.cpp
+    controller/src/read_model/read_model_http_support.cpp
+    controller/src/read_model/read_model_service.cpp
+    controller/src/app/remote_controller_cli_service.cpp
+    controller/src/scheduler/scheduler_cli_service.cpp
+    controller/src/scheduler/scheduler_domain_service.cpp
+    controller/src/scheduler/scheduler_domain_support.cpp
+    controller/src/scheduler/scheduler_execution_dependencies.cpp
+    controller/src/scheduler/scheduler_execution_support.cpp
+    controller/src/scheduler/scheduler_http_service.cpp
+    controller/src/scheduler/scheduler_view_service.cpp
+    controller/src/plane/plane_service.cpp
+    controller/src/skills/plane_skill_contextual_resolver_service.cpp
+    controller/src/skills/plane_skill_catalog_service.cpp
+    controller/src/skills/plane_skills_target_resolver.cpp
+    controller/src/skills/plane_skills_service.cpp
+    controller/src/skills/skills_factory_http_service.cpp
+    controller/src/skills/skills_factory_service.cpp
+    controller/src/scheduler/scheduler_service.cpp
+    controller/src/read_model/state_aggregate_loader.cpp
+    ${NAIM_CONTROLLER_TELEMETRY_SOURCES}
+    controller/src/web/web_ui_service.cpp
+    controller/src/app/controller_app.cpp
+    controller/src/app/controller_composition_root.cpp
+
+    # connector testing
+    controller/src/app/controller_composition_root.cpp
+    controller/src/app/controller_component_factory.cpp
+    controller/src/app/controller_component_factory_support.cpp
+    controller/src/infra/controller_ui_service.cpp
+    controller/src/app/controller_cli.cpp
+    controller/src/scheduler/scheduler_service.cpp
+    controller/src/app/controller_command_line.cpp
+    controller/src/scheduler/assignment_orchestration_service.cpp
+    controller/src/read_model/read_model_cli_service.cpp
+    controller/src/infra/controller_event_service.cpp
+    controller/src/scheduler/scheduler_execution_support.cpp
+    controller/src/app/controller_http_component_factory.cpp
+    controller/src/app/controller_read_model_component_factory.cpp
+    controller/src/app/controller_plane_component_factory.cpp
 
     # runtime
     runtime/browsing/src/browsing_server_tests.cpp
+    runtime/interaction/src/interaction_runtime_server_tests.cpp
+
     runtime/interaction/src/interaction_runtime_server.cpp
     runtime/interaction/src/tool_disclosure_service.cpp
     runtime/interaction/src/interaction_runtime_server_tests.cpp
 
     # launcher
+    launcher/src/config/generated_config_loader_tests.cpp
     launcher/src/config/generated_config_loader.cpp
     launcher/src/config/install_layout.cpp
     launcher/src/config/generated_config_loader_tests.cpp
@@ -309,6 +471,31 @@ if (NAIM_ENABLE_TESTS)
     launcher/src/run/launcher_runtime_lock_tests.cpp
 
     # hostd
+    hostd/src/app/hostd_local_state_support_tests.cpp
+    hostd/src/app/hostd_command_support_tests.cpp
+    hostd/src/app/hostd_self_update_support_tests.cpp
+    hostd/src/app/hostd_install_layout_support_tests.cpp
+    hostd/src/app/hostd_runtime_http_proxy_tests.cpp
+    hostd/src/app/hostd_training_runtime_command_support_tests.cpp
+    hostd/src/app/hostd_post_deploy_support_tests.cpp
+    hostd/src/app/hostd_file_support_tests.cpp
+    hostd/src/app/hostd_disk_runtime_support_tests.cpp
+    hostd/src/app/hostd_desired_state_path_support_tests.cpp
+    hostd/src/app/hostd_desired_state_display_support_tests.cpp
+    hostd/src/app/hostd_desired_state_apply_plan_support_tests.cpp
+    hostd/src/app/hostd_bootstrap_model_artifact_support_tests.cpp
+    hostd/src/app/hostd_bootstrap_active_model_support_tests.cpp
+    hostd/src/app/hostd_bootstrap_transfer_support_tests.cpp
+    hostd/src/app/hostd_bootstrap_model_support_factory_tests.cpp
+    hostd/src/app/hostd_reporting_support_tests.cpp
+    hostd/src/app/hostd_desired_state_apply_support_tests.cpp
+    hostd/src/backend/http_hostd_backend_tests.cpp
+    hostd/src/app/hostd_repo_root_support_tests.cpp
+    hostd/src/state_apply/hostd_assignment_lock_tests.cpp
+    hostd/src/cli/hostd_cli_request_resolution_support_tests.cpp
+	hostd/src/app/hostd_system_telemetry_collector_tests.cpp
+
+    hostd/src/app/hostd_training_runtime_command_support.cpp
     hostd/src/app/hostd_command_support.cpp
     hostd/src/app/hostd_desired_state_path_support.cpp
     hostd/src/app/hostd_local_runtime_state_support.cpp
@@ -379,7 +566,10 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/backend/local_db_hostd_backend.cpp
     hostd/src/cli/hostd_command_line.cpp
     hostd/src/cli/hostd_cli_request_resolution_support.cpp
-    hostd/src/cli/hostd_cli_request_resolution_support_tests.cpp
+
+    # delegation (experimental): NAIM_FEATURE_DELEGATION only
+    ${NAIM_DELEGATION_TEST_SOURCES}
+
   )
 
 # Combined unique include directories
@@ -397,6 +587,7 @@ target_include_directories(
   runtime/infer/include
   hostd/include
   launcher/include
+  server-connector/include
 )
 
 # Combined unique library dependencies
@@ -437,5 +628,9 @@ target_compile_definitions(
   NAIM_HOSTD_PEER_SERVICE_TESTING
   NAIM_HOSTD_RUNTIME_HTTP_PROXY_TESTING
 )
+
+if(NAIM_FEATURE_DELEGATION)
+  target_compile_definitions(naim-tests PRIVATE NAIM_FEATURE_DELEGATION=1)
+endif()
 
 endif()

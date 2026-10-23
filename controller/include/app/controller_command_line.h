@@ -1,20 +1,17 @@
 #pragma once
 
+#include "naim/runtime/command_line.h"
 #include <optional>
 #include <ostream>
 #include <string>
-#include <vector>
 
 namespace naim::controller {
 
-class ControllerCommandLine {
-public:
-  ControllerCommandLine(int argc, char **argv);
+class ControllerCommandLine : public CommandLine {
+ public:
+  ControllerCommandLine(int argc, char** argv);
 
-  bool HasCommand() const;
-  const std::string &command() const;
-
-  void PrintUsage(std::ostream &output) const;
+  void PrintUsage(std::ostream& output) const override;
 
   std::optional<std::string> node() const;
   std::optional<std::string> db() const;
@@ -24,6 +21,9 @@ public:
   std::optional<std::string> listen_host() const;
   std::optional<std::string> internal_listen_host() const;
   std::optional<int> listen_port() const;
+  std::optional<std::string> connector_host() const;
+  std::optional<int> connector_port() const;
+  std::optional<int> connector_proxy_port() const;
   std::optional<std::string> ui_root() const;
   std::optional<std::string> web_ui_root() const;
   std::optional<std::string> controller_upstream() const;
@@ -54,16 +54,6 @@ public:
   bool ensure() const;
   bool managed_rollout() const;
 
-private:
-  std::optional<std::string> FindOptionValue(const char *name) const;
-  std::optional<int> FindIntOption(const char *name) const;
-  bool HasFlag(const char *name) const;
-
-  static std::string ReadTextFile(const std::string &path);
-  static std::string Trim(std::string value);
-
-  std::vector<std::string> args_;
-  std::string command_;
 };
 
-} // namespace naim::controller
+}  // namespace naim::controller

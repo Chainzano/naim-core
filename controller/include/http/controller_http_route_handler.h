@@ -16,6 +16,8 @@ class IControllerHttpRouteHandler {
       const std::string& db_path,
       const std::string& default_artifacts_root,
       const HttpRequest& request) const = 0;
+
+
 };
 
 }  // namespace naim::controller

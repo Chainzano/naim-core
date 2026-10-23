@@ -3,8 +3,11 @@
 #include <optional>
 #include <string>
 
+#include <app/controller_connector_service.h>
+
 #include "auth/auth_http_service.h"
 #include "bundle/bundle_http_service.h"
+#include "communication/communication_http_service.h"
 #include "http/controller_http_route_handler.h"
 #include "host/hostd_http_service.h"
 #include "knowledge/knowledge_vault_http_service.h"
@@ -29,6 +32,7 @@ class AuthHttpRouteHandler final : public IControllerHttpRouteHandler {
 
  private:
   AuthHttpService& service_;
+
 };
 
 class HostdHttpRouteHandler final : public IControllerHttpRouteHandler {
@@ -161,6 +165,32 @@ class MaglevDeviceHttpRouteHandler final : public IControllerHttpRouteHandler {
 
  private:
   MaglevDeviceHttpService& service_;
+};
+
+class CommunicationServiceHandler final : public IControllerHttpRouteHandler {
+public:
+  explicit CommunicationServiceHandler(CommunicationHttpService& service);
+  std::optional<HttpResponse> TryHandle(
+    const std::string& db_path,
+    const std::string& default_artifacts_root,
+    const HttpRequest& request) const override;
+
+
+private:
+  CommunicationHttpService& service_;
+};
+
+class CommunicationServiceHandlerPreAuth final : public IControllerHttpRouteHandler {
+public:
+  explicit CommunicationServiceHandlerPreAuth(CommunicationHttpService& service);
+  std::optional<HttpResponse> TryHandle(
+    const std::string& db_path,
+    const std::string& default_artifacts_root,
+    const HttpRequest& request) const override;
+
+
+private:
+  CommunicationHttpService& service_;
 };
 
 }  // namespace naim::controller

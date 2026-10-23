@@ -27,6 +27,9 @@ class StateJsonRuntimeCodecs {
 
   static DiskKind ParseDiskKind(const std::string& value);
   static InstanceRole ParseInstanceRole(const std::string& value);
+
+  static nlohmann::json ToJson(const AppModelMountSpec &mount);
+  static AppModelMountSpec AppModelMountSpecFromJson(const nlohmann::json &value);
 };
 
 }  // namespace naim

@@ -398,6 +398,19 @@ int LauncherRunService::RunController(
       loaded_config && loaded_config->controller.listen_port.has_value()
           ? *loaded_config->controller.listen_port
           : options.listen_port);
+
+  options.connector_host =
+    command_line.FindFlagValue("--connector-host")
+      .value_or(loaded_config && loaded_config->connector.listen_host.has_value()
+                  ? loaded_config->connector.listen_host.value()
+                  : options.connector_host);
+
+  options.connector_port = LauncherCommandLine::ParseIntValue(
+    command_line.FindFlagValue("--connector-port"),
+    loaded_config && loaded_config->connector.listen_port.has_value()
+      ? *loaded_config->connector.listen_port
+      : options.connector_port);
+
   options.internal_listen_host =
       command_line.FindFlagValue("--internal-listen-host")
           .value_or(
@@ -462,6 +475,13 @@ int LauncherRunService::RunController(
       command_line.HasFlag("--with-web-ui") ||
       (!command_line.HasFlag("--without-web-ui") && loaded_config &&
        loaded_config->controller.web_ui_enabled.value_or(false));
+#ifdef NAIM_FEATURE_DELEGATION
+  options.with_connector =
+    command_line.HasFlag("--with-connector") ||
+    (!command_line.HasFlag("--without-connector") &&
+     loaded_config && loaded_config->controller.connector_enabled.value_or(false));
+#endif
+
   options.hostd_poll_interval_sec = LauncherCommandLine::ParseIntValue(
       command_line.FindFlagValue("--poll-interval-sec"),
       options.hostd_poll_interval_sec);
@@ -518,19 +538,92 @@ int LauncherRunService::RunController(
       if (options.with_web_ui) {
         install_args.push_back("--with-web-ui");
       }
-      install_service_.InstallController(
-          self_path, LauncherCommandLine(std::move(install_args)));
+
+      install_args.insert(install_args.end(), {"--connector-host", options.connector_host});
+      install_args.insert(install_args.end(), {"--connector-port", std::to_string(options.connector_port)});
+
+      install_service_.InstallController(self_path, LauncherCommandLine(std::move(install_args)));
       std::cout << "service_mode=systemd\n";
       std::cout << "controller_service=naim-node-controller.service\n";
       if (options.with_hostd) {
         std::cout << "hostd_service=naim-node-hostd.service\n";
       }
+
+      if (options.with_connector) {
+        std::cout << "connector_service=naim-server-connector.service\n";
+      }
+
       return 0;
     }
   }
 
   return RunControllerSupervisor(signal_manager, self_path, controller_binary,
                                  options);
+}
+
+int LauncherRunService::RunConnectorServer(SignalManager &signal_manager,
+                                           const std::filesystem::path &hostd_binary,
+                                           const std::filesystem::path &self_path,
+                                           const LauncherCommandLine &command_line) const {
+
+#ifndef NAIM_FEATURE_DELEGATION
+  (void)signal_manager;
+  (void)hostd_binary;
+  (void)self_path;
+  (void)command_line;
+  std::cout << "connector support is disabled in this build (NAIM_FEATURE_DELEGATION=OFF); skipping\n";
+  return 0;
+#endif
+
+  ConnectorRunOptions options;
+
+  std::optional<GeneratedConfig> loaded_config;
+  if (const auto config_path = config_loader_.ResolveConfigPathFromEnvOrDefault();
+      config_path.has_value()) {
+    loaded_config = config_loader_.Load(*config_path);
+  }
+
+  options.listen_host =
+    command_line.FindFlagValue("--listen-host")
+      .value_or(loaded_config && loaded_config->connector.listen_host.has_value()
+                  ? *loaded_config->connector.listen_host
+                  : options.listen_host);
+  options.listen_port = LauncherCommandLine::ParseIntValue(
+    command_line.FindFlagValue("--listen-port"),
+    loaded_config && loaded_config->connector.listen_port.has_value()
+      ? *loaded_config->connector.listen_port
+      : options.listen_port);
+
+  if (!(std::getenv("NAIM_SERVICE_MODE") != nullptr &&
+        std::string(std::getenv("NAIM_SERVICE_MODE")) == "1") &&
+      !command_line.HasFlag("--foreground") &&
+      !command_line.HasFlag("--skip-systemctl") &&
+      process_runner_.CommandExists("systemctl")) {
+
+    const auto layout = install_service_.ParseLayout(command_line);
+    const auto default_layout = install_layout_resolver_.DefaultInstallLayout();
+    std::vector<std::string> install_args;
+    if (layout.config_path != default_layout.config_path) {
+      install_args.insert(install_args.end(), {"--config", layout.config_path.string()});
+    }
+    if (layout.state_root != default_layout.state_root) {
+      install_args.insert(install_args.end(), {"--state-root", layout.state_root.string()});
+    }
+    if (layout.log_root != default_layout.log_root) {
+      install_args.insert(install_args.end(), {"--log-root", layout.log_root.string()});
+    }
+    if (layout.systemd_dir != default_layout.systemd_dir) {
+      install_args.insert(install_args.end(), {"--systemd-dir", layout.systemd_dir.string()});
+    }
+
+    install_service_.InstallConnector(self_path, LauncherCommandLine(std::move(install_args)));
+    std::cout << "service_mode=systemd\n";
+    std::cout << "hostd_service=naim-server-connector.service\n";
+    return 0;
+  }
+
+  return RunConnectorLoop(signal_manager, hostd_binary, options);
+
 }
 
 int LauncherRunService::RunHostd(
@@ -1271,6 +1364,68 @@ int LauncherRunService::RunHostdLoop(SignalManager &signal_manager,
   return 0;
 }
 
+int LauncherRunService::RunConnectorLoop(SignalManager &signal_manager,
+                                         const std::filesystem::path &connector_binary,
+                                         const ConnectorRunOptions &options) const {
+  std::cout << "connector-node=" << options.node_name << "\n";
+  std::cout << "connector-listen=" << options.listen_host <<
+    ":" << options.listen_port << "\n";
+
+  // Build CLI arguments for the connector process
+  const auto build_connector_args = [&]() {
+    std::vector<std::string> args = {
+      connector_binary.string(),
+      "--node",
+      options.node_name,
+      "--listen-host",
+      options.listen_host,
+      "--listen-port",
+      std::to_string(options.listen_port),
+
+    };
+
+    return args;
+  };
+
+  // Main supervisor loop: run, track and restart connector on crash
+  while (!signal_manager.stop_requested()) {
+    const pid_t connector_pid =
+      static_cast<pid_t>(process_runner_.SpawnCommand(build_connector_args()));
+
+    if (connector_pid <= 0) {
+      std::cerr << "naim-node: failed to spawn connector process\n";
+      std::this_thread::sleep_for(std::chrono::seconds(2));
+      continue;
+    }
+
+    signal_manager.TrackChild(static_cast<int>(connector_pid));
+
+    while (!signal_manager.stop_requested()) {
+      int status = 0;
+      const auto exited = signal_manager.WaitForAnyChildProcess(&status);
+      if (!exited.has_value()) {
+        break;
+      }
+
+      signal_manager.RemoveChild(*exited);
+      if (*exited == static_cast<int>(connector_pid)) {
+        std::cerr << "naim-node: connector process exited with status=" << status << "\n";
+        break;
+      }
+    }
+
+    if (signal_manager.stop_requested()) {
+      signal_manager.TerminateChildProcess(static_cast<int>(connector_pid));
+      break;
+    }
+
+    // Backoff delay before restarting the process
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+  }
+
+  return 0;
+}
+
 void LauncherRunService::PrepareControllerRuntime(
     const std::filesystem::path &owner_probe_path,
     const ControllerRunOptions &options) const {
@@ -1389,19 +1544,17 @@ int LauncherRunService::RunControllerSupervisor(
   const pid_t controller_pid = static_cast<pid_t>(process_runner_.SpawnCommand({
       controller_binary.string(),
       "serve",
-      "--db",
-      options.db_path.string(),
-      "--artifacts-root",
-      options.artifacts_root.string(),
-      "--listen-host",
-      options.listen_host,
-      "--internal-listen-host",
-      options.internal_listen_host,
-      "--listen-port",
-      std::to_string(options.listen_port),
-      "--skills-factory-upstream",
-      local_skills_factory_url,
+      "--db",                       options.db_path.string(),
+      "--artifacts-root",           options.artifacts_root.string(),
+      "--listen-host",              options.listen_host,
+      "--internal-listen-host",     options.internal_listen_host,
+      "--listen-port",              std::to_string(options.listen_port),
+      "--connector-host",           options.connector_host,
+      "--connector-port",           std::to_string(options.connector_port),
+      "--skills-factory-upstream",  local_skills_factory_url,
   }));
+
+
   signal_manager.TrackChild(static_cast<int>(controller_pid));
 
   pid_t hostd_pid = -1;
@@ -1455,6 +1608,19 @@ int LauncherRunService::RunControllerSupervisor(
     signal_manager.TrackChild(static_cast<int>(hostd_pid));
   }
 
+  pid_t connector_pid = -1;
+  if (options.with_connector) {
+
+    connector_pid = static_cast<pid_t>(process_runner_.SpawnCommand({
+      self_path.string(), "run", "connector",
+      "--node", options.node_name,
+      "--state-root", options.state_root.string(),
+      "--listen-host", options.connector_host,
+      "--listen-port", std::to_string(options.connector_port),
+    }, true));
+    signal_manager.TrackChild(static_cast<int>(connector_pid));
+  }
+
   std::cout << "controller_api_url=" << local_controller_url << "\n";
   std::cout << "controller_internal_url=" << internal_controller_url << "\n";
   std::cout << "skills_factory_url=" << local_skills_factory_url << "\n";
@@ -1463,6 +1629,10 @@ int LauncherRunService::RunControllerSupervisor(
     std::cout << "next_step=open the Web UI and load a plane\n";
   } else {
     std::cout << "next_step=use controller API or CLI to load a plane\n";
+  }
+
+  if (options.with_connector) {
+    std::cout << "connector=" << options.connector_host << ":" << options.connector_port << std::endl;
   }
 
   while (!signal_manager.stop_requested()) {
@@ -1474,10 +1644,15 @@ int LauncherRunService::RunControllerSupervisor(
     signal_manager.RemoveChild(*exited);
     if (*exited == static_cast<int>(controller_pid) ||
         *exited == static_cast<int>(skills_factory_pid) ||
+        *exited == static_cast<int>(connector_pid) ||
         *exited == static_cast<int>(hostd_pid)) {
       signal_manager.RequestStop();
       break;
     }
+  }
+
+  if (connector_pid > 0) {
+    signal_manager.TerminateChildProcess(static_cast<int>(connector_pid));
   }
 
   if (controller_pid > 0) {

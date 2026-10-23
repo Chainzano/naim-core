@@ -12,6 +12,9 @@ option(NAIM_ENABLE_LLAMA_RUNTIME
        "Configure llama.cpp and inference runtime targets"
        ON)
 option(NAIM_ENABLE_TESTS "Build tests" ON)
+option(NAIM_FEATURE_DELEGATION
+       "Experimental: enable delegation support (plane delegation via naim-server-connector)"
+       OFF)
 
 option(NAIM_BACKEND_AUTO_DETECT
        "Auto-detect a GPU backend when no backend was explicitly selected"
@@ -49,6 +52,7 @@ endif()
 
 include(cmake/GIT.cmake)
 updateGitVars()
+cleanConfiguredFiles()
 
 if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
   list(PREPEND CMAKE_PREFIX_PATH "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}")
@@ -380,7 +384,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     message(STATUS "Naim runtime: VULKAN")
     add_definitions(-DNAIM_RUNTIME_VULKAN)
 
-    set(BACK_END_DEPENDS_LIST libvulkan1)
+    set(BACK_END_DEPENDS_LIST libvulkan1\ mesa-vulkan-drivers\ vulkan-tools)
     set(NAIM_EXTRA_DEPENDS_LIB Vulkan::Vulkan)
     set(NAIM_RUNTIME_BACKEND "vulkan")
     set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "vulkan")
@@ -436,6 +440,9 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/worker/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/training-deps/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/maglev-service/Dockerfile")
+  if(NAIM_FEATURE_DELEGATION)
+    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/connector-server/Dockerfile")
+  endif()
 
   if(NAIM_LLAMA_CPP_SOURCE_DIR AND EXISTS "${NAIM_LLAMA_CPP_SOURCE_DIR}/CMakeLists.txt")
     FetchContent_Declare(
@@ -452,6 +459,11 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     )
   endif()
   FetchContent_MakeAvailable(llama_cpp)
+
+  #hip can be build only on release mode
+  if (TARGET ggml-hip)
+      target_compile_options(ggml-hip PRIVATE -O3 -g0)
+  endif()
 
   # llama.cpp is an external dependency and should not inherit NAIM's C++23
   # requirement. Current pinned llama.cpp T5 graph specializations are accepted
@@ -489,9 +501,9 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   endif()
 endif()
 
+find_package(Boost REQUIRED COMPONENTS asio json regex)
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
 find_package(nlohmann_json CONFIG REQUIRED)
-find_package(Boost REQUIRED COMPONENTS json regex)
 find_package(nlohmann_json_schema_validator CONFIG REQUIRED)
 find_package(OpenSSL REQUIRED)
 find_package(CURL REQUIRED)
@@ -563,6 +575,9 @@ add_library(
   common/src/state/state_json_settings_codecs.cpp
   common/src/state/state_json.cpp
   common/src/state/sqlite_store.cpp
+  common/src/runtime/command_line.cpp
+  common/src/runtime/connector_session.cpp
+
 )
 
 target_include_directories(naim-common PUBLIC common/include)
@@ -573,6 +588,7 @@ target_link_libraries(
     OpenSSL::Crypto
     unofficial-sodium::sodium
     unofficial::sqlite3::sqlite3
+    Boost::asio
     RocksDB::rocksdb
     Boost::headers
     ICU::uc
@@ -808,6 +824,17 @@ add_executable(
   controller/src/app/controller_composition_root.cpp
   controller/src/main.cpp
 )
+if(NAIM_FEATURE_DELEGATION)
+  target_sources(
+    naim-controller
+    PRIVATE
+      controller/src/communication/communication_http_service.cpp
+      controller/src/communication/communication_http_support.cpp
+      controller/src/app/controller_connector_service.cpp
+      controller/src/app/controller_connector_session.cpp
+  )
+  target_compile_definitions(naim-controller PRIVATE NAIM_FEATURE_DELEGATION=1)
+endif()
 target_include_directories(naim-controller PRIVATE controller/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_link_libraries(naim-controller PRIVATE naim-common CURL::libcurl OpenSSL::Crypto RocksDB::rocksdb Boost::json nlohmann_json_schema_validator::validator)
 if(TARGET zstd::libzstd_shared)
@@ -930,6 +957,9 @@ add_executable(
 )
 target_include_directories(naim-node PRIVATE launcher/include hostd/include)
 target_link_libraries(naim-node PRIVATE naim-common)
+if(NAIM_FEATURE_DELEGATION)
+  target_compile_definitions(naim-node PRIVATE NAIM_FEATURE_DELEGATION=1)
+endif()
 if(UNIX AND NOT APPLE)
   target_link_libraries(naim-node PRIVATE Threads::Threads)
 endif()
@@ -1216,6 +1246,11 @@ if(NOT WIN32)
     )
     unset(_naim_voice_module_cmake_args)
   endif()
+
+  if(NAIM_FEATURE_DELEGATION)
+    include(cmake/connector-server.cmake)
+  endif()
+
 endif()
 
 include(cmake/tests.cmake)

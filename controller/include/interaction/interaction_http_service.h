@@ -61,6 +61,8 @@ class InteractionHttpService {
       const naim::controller::PlaneInteractionResolution& resolution,
       naim::controller::InteractionRequestContext* request_context) const;
 
+  const InteractionHttpSupport& support_for_proxy() const { return support_; }
+
   HttpResponse BuildSessionResponse(
       const naim::controller::PlaneInteractionResolution& resolution,
       const naim::controller::InteractionRequestContext& request_context,
@@ -72,6 +74,7 @@ class InteractionHttpService {
       const std::string& method,
       const std::string& path,
       const std::string& body = "") const;
+
 
  void StreamPlaneInteractionSse(
       naim::platform::SocketHandle client_fd,

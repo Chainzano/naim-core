@@ -3,7 +3,6 @@
 #include <atomic>
 #include <filesystem>
 #include <functional>
-#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -33,11 +32,17 @@ class ControllerHttpServer {
   using BuildEventPayloadItemFn = std::function<nlohmann::json(
       const naim::EventRecord&)>;
 
+  using GetBestNodeTargetFn = std::function<naim::controller::ControllerEndpointTarget()>;
+  using PullConnectorSocket = std::function<void()>;
+
   struct Deps {
     RequestHandlerFn handle_request;
     StreamInteractionSseFn stream_plane_interaction_sse;
     ParseInteractionStreamPlaneNameFn parse_interaction_stream_plane_name;
     BuildEventPayloadItemFn build_event_payload_item;
+    PullConnectorSocket pull_connector_socket;
+
+
   };
 
   struct Config {
@@ -45,6 +50,7 @@ class ControllerHttpServer {
     std::string artifacts_root;
     std::string listen_host;
     int listen_port = 0;
+
     std::optional<std::filesystem::path> ui_root;
     std::string routes_summary;
     bool restore_telemetry = false;

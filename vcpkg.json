@@ -17,6 +17,8 @@
     "zstd",
     "boost-json",
     "boost-regex",
+    "boost-asio",
+    "boost-beast",
     "boost-interprocess",
     "json-schema-validator",
     "curl"

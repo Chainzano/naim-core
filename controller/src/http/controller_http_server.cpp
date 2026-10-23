@@ -14,6 +14,7 @@
 #include "http/controller_http_server_support.h"
 #include "infra/controller_network_manager.h"
 #include "telemetry/telemetry_live_store.h"
+#include <naim/state/state_json_runtime_codecs.h>
 
 using nlohmann::json;
 
@@ -604,6 +605,10 @@ int ControllerHttpServer::Serve(const Config& config) {
   if (config.on_ready) config.on_ready();
 
   while (!state->stop_requested.load()) {
+
+    if (deps_.pull_connector_socket) {
+      deps_.pull_connector_socket();
+    }
 
     const int poll_result =
         naim::platform::Poll(listeners.data(), listeners.size(), 250);

@@ -161,7 +161,7 @@ turboquant_build_dir="${NAIM_TURBOQUANT_BUILD_DIR:-${repo_root}/${turboquant_art
 image_work_root="${NAIM_RUNTIME_IMAGE_CONTEXT_ROOT:-${build_dir}/image-contexts}"
 cmake_exe="$("${script_dir}/find-cmake.sh")"
 
-"${cmake_exe}" --build "${build_dir}" --target naim-voice-module-runtime-all
+"${cmake_exe}" --build "${build_dir}" --target all
 
 mkdir -p "${image_work_root}"
 image_context="$(mktemp -d "${image_work_root}/runtime-image-context.XXXXXX")"

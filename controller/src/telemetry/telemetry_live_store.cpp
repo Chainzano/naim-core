@@ -88,6 +88,41 @@ nlohmann::json TelemetryLiveStore::BuildSnapshot(
       services_->clock.CurrentUnixMillis());
 }
 
+naim::HostTotalTelemetryFrame TelemetryLiveStore::BuildTotalWorkload() const {
+  naim::HostTotalTelemetryFrame total;
+
+  int gpu_c = 0;
+  int disk_c = 0;
+
+  std::lock_guard<std::mutex> lock(mutex_);
+
+  for (const auto& node: state_->nodes) {
+    total.cpu += 1 - node.latest.cpu.available_memory_bytes /
+                       static_cast<float>(node.latest.cpu.total_memory_bytes) ;
+
+    for (const auto& GPU :node.latest.gpu.devices ) {
+      total.gpu += GPU.used_vram_mb / static_cast<float>(GPU.total_vram_mb);
+      gpu_c++;
+    }
+
+    for (const auto& disk :node.latest.disk.items ) {
+      total.disk += disk.used_bytes / static_cast<float>(disk.total_bytes);
+      disk_c++;
+    }
+
+  }
+
+  total.cpu /= std::max<float>(state_->nodes.size(), 1);
+  total.gpu /= std::max<float>(gpu_c, 1);
+  total.disk /= std::max<float>(disk_c, 1);
+
+  total.max = std::max({total.cpu, total.gpu, total.disk});
+  total.min = std::min({total.cpu, total.gpu, total.disk});
+
+  return total;
+
+}
+
 nlohmann::json TelemetryLiveStore::BuildHealth(
     const std::optional<std::string>& plane_name) const {
   std::lock_guard<std::mutex> lock(mutex_);

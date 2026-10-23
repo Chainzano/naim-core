@@ -14,8 +14,12 @@ struct ControllerInstallOptions {
   fs::path binary_path;
   std::string listen_host = "127.0.0.1";
   int listen_port = 18080;
+  std::string connector_host = "127.0.0.1";
+  int connector_port = 18300;
   std::string internal_listen_host;
   bool with_hostd = false;
+  bool with_connector = false;
+
   bool with_web_ui = false;
   std::string compose_mode = "exec";
   std::string node_name = "local-hostd";
@@ -39,17 +43,29 @@ struct HostdInstallOptions {
   fs::path onboarding_key_file;
 };
 
+struct ConnectorInstallOptions {
+  InstallLayout layout;
+  fs::path binary_path;
+  std::string node_name;
+  std::string listen_host = "127.0.0.1";
+  int listen_port = 18300;
+};
+
 struct ControllerRunOptions {
   fs::path db_path;
   fs::path artifacts_root;
   fs::path web_ui_root;
   std::string listen_host = "127.0.0.1";
   int listen_port = 18080;
+  std::string connector_host = "127.0.0.1";
+  int connector_port = 18300;
   std::string internal_listen_host;
   std::string skills_factory_listen_host = "127.0.0.1";
   int skills_factory_listen_port = 18082;
   bool with_hostd = false;
   bool with_web_ui = false;
+  bool with_connector = false;
+
   std::string controller_upstream;
   std::string compose_mode = "exec";
   std::string hostd_compose_mode = "exec";
@@ -75,6 +91,13 @@ struct HostdRunOptions {
   int inventory_scan_interval_sec = 3600;
   int managed_disk_trim_interval_sec = 3600;
   fs::path onboarding_key_file;
+};
+
+struct ConnectorRunOptions {
+  std::string node_name;
+  std::string listen_host;
+  int listen_port = 18300;
+
 };
 
 }  // namespace naim::launcher

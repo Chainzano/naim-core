@@ -259,6 +259,7 @@ PlaneHttpService::HandleRequest(const std::string &db_path,
   if (request.path == "/api/v1/state") {
     return HandleControllerState(db_path, request);
   }
+
   if (request.path == "/api/v1/dashboard") {
     return HandleDashboard(db_path, request);
   }

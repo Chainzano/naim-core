@@ -588,6 +588,30 @@ json ToJson(const RuntimeStatus& status) {
   };
 }
 
+json ToJson(const HostTotalTelemetryFrame& frame) {
+  return json{
+      {"cpu", frame.cpu},
+      {"gpu", frame.gpu},
+      {"disk", frame.disk},
+      {"min", frame.min},
+      {"max", frame.max},
+  };
+}
+
+HostTotalTelemetryFrame HostTotalTelemetryFrameFromJson(const json& value) {
+  HostTotalTelemetryFrame frame;
+
+  frame.cpu = value.value("cpu", 0.0f);
+  frame.gpu = value.value("gpu", 0.0f);
+  frame.disk = value.value("disk", 0.0f);
+  frame.min = value.value("min", 0.0f);
+  frame.max = value.value("max", 0.0f);
+
+  return frame;
+}
+
+}
+
 RuntimeStatus RuntimeStatusFromJson(const json& value) {
   RuntimeStatus status;
   status.plane_name = value.value("plane_name", std::string{});
@@ -669,7 +693,13 @@ RuntimeStatus RuntimeStatusFromJson(const json& value) {
   return status;
 }
 
-}  // namespace
+std::string SerializeHostTotalStatusJson(const HostTotalTelemetryFrame& status) {
+  return ToJson(status).dump();
+}
+
+HostTotalTelemetryFrame DeserializeHostTotalStatusJson(const std::string& json_text) {
+  return HostTotalTelemetryFrameFromJson(json::parse(json_text));
+}
 
 std::string SerializeRuntimeStatusJson(const RuntimeStatus& status) {
   return RuntimeStatusJsonCodec().Serialize(status);
