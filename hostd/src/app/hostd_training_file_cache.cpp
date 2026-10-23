@@ -222,7 +222,8 @@ Json TrimTrainingFileCache(const Json &payload,
   auto unsigned_plan = plan;
   unsigned_plan.erase("trim_key");
   if (!Digest(plan.at("trim_key")) ||
-      naim::ComputeSha256Hex(unsigned_plan.dump()) != plan.at("trim_key") ||
+      naim::ComputeSha256Hex(unsigned_plan.dump()) !=
+          plan.at("trim_key").get<std::string>() ||
       !plan.at("target_free_bytes").is_number_unsigned() ||
       !plan.at("keep_versions").is_array() ||
       plan.at("keep_versions").size() > 4096)
