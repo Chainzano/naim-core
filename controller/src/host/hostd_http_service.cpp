@@ -2538,15 +2538,20 @@ HttpResponse HostdHttpService::HandleObservations(
     if (!runtime.is_object())
       throw std::invalid_argument("runtime capabilities must be an object");
     json protocols = json::object();
-    for (const auto *key : {"training_executor", "reader_checkpoint_comparison",
-                            "training_credentials", "training_storage_browser",
-                            "training_upload", "training_budget", "training_artifact_files",
-                            "training_workspace_release", "training_artifact_cleanup"}) {
+    for (const auto *key :
+         {"training_executor", "reader_checkpoint_comparison",
+          "training_credentials", "training_storage_browser", "training_upload",
+          "training_budget", "training_artifact_files",
+          "training_workspace_release", "training_artifact_cleanup",
+          "training_input_cache"}) {
       const auto version = runtime.value(key, json(0));
+      const int maximum =
+          std::string_view(key) == "training_input_cache" ? 2 : 1;
       if ((!version.is_number_unsigned() && !version.is_number_integer()) ||
-          version < 0 || version > 1)
+          version < 0 || version > maximum)
         throw std::invalid_argument(std::string(key) +
-                                    " protocol must be 0 or 1");
+                                    " protocol must be between 0 and " +
+                                    std::to_string(maximum));
       protocols[key] = version;
     }
     context.store().UpsertHostObservation(observation);

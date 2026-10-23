@@ -1,5 +1,6 @@
 #include "app/hostd_app_assignment_support.h"
 #include "app/hostd_training_artifact_publication.h"
+#include "app/hostd_training_file_cache.h"
 #include "app/hostd_training_gpu_lease.h"
 #include "app/hostd_training_progress_support.h"
 #include "app/hostd_training_work_support.h"
@@ -419,6 +420,19 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
     next_preparation_control = now + std::chrono::seconds(1);
     return allowed;
   };
+  const auto report_storage_wait = [&](std::uintmax_t available,
+                                       std::uintmax_t required) {
+    auto progress = BuildAssignmentProgressPayload(
+        "waiting_for_storage", "Waiting for storage",
+        "Waiting for storage: " + std::to_string(available / (1024 * 1024)) +
+            " MiB available; " + std::to_string(required / (1024 * 1024)) +
+            " MiB required. This action will continue automatically.",
+        5, "training:" + job.at("job_id").get<std::string>(), node_name);
+    progress["available_bytes"] = available;
+    progress["required_bytes"] = required;
+    progress["job_id"] = job.at("job_id");
+    PublishAssignmentProgress(backend, assignment_id, progress);
+  };
   MaterializeTrainingArtifactFiles(
       job, node_name,
       [&](const std::string &source_node, const std::filesystem::path &source,
@@ -468,7 +482,8 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
                 naim::ComputeFileSha256Hex(file.source.string()) != file.sha256)
               throw std::runtime_error("The canonical input checksum changed.");
           }
-      });
+      },
+      preparation_may_continue, report_storage_wait);
   PrepareNativeTrainingArtifactView(job, preparation_may_continue);
   const auto config = job.value("training_config", nlohmann::json::object());
   if (config.contains("gpu_budget_path")) {
@@ -541,20 +556,7 @@ void HostdAppAssignmentSupport::RunModelTrainingJob(
       config.value("min_free_disk_bytes",
                    std::uintmax_t{5ULL * 1024 * 1024 * 1024}),
       [&] { return std::filesystem::space(output_path).available; },
-      preparation_may_continue,
-      [&](std::uintmax_t available, std::uintmax_t required) {
-        auto progress = BuildAssignmentProgressPayload(
-            "waiting_for_storage", "Waiting for storage",
-            "Waiting for storage: " +
-                std::to_string(available / (1024 * 1024)) + " MiB available; " +
-                std::to_string(required / (1024 * 1024)) +
-                " MiB required. This action will continue automatically.",
-            5, "training:" + job.at("job_id").get<std::string>(), node_name);
-        progress["available_bytes"] = available;
-        progress["required_bytes"] = required;
-        progress["job_id"] = job.at("job_id");
-        PublishAssignmentProgress(backend, assignment_id, progress);
-      });
+      preparation_may_continue, report_storage_wait);
   const std::filesystem::path job_file =
       output_path /
       ("training-job-" + std::to_string(*assignment_id) + ".json");
@@ -843,6 +845,8 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingFiles(
     if (!may_continue())
       throw std::runtime_error("The release was stopped. Files were retained.");
   };
+  if (plan.value("cache_trim", false))
+    return TrimTrainingFileCache(payload, may_continue);
   const auto docker = command_support_.ResolvedDockerCommand();
   TrainingFileReleaseIO io;
   std::ifstream mountinfo("/proc/self/mountinfo");

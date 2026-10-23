@@ -1,7 +1,9 @@
 #include "app/hostd_training_file_cache.h"
 #include "naim/security/crypto_utils.h"
 #include "state_apply/hostd_training_paths.h"
+#include "state_apply/hostd_training_storage.h"
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <fcntl.h>
 #include <fstream>
@@ -12,6 +14,7 @@
 #include <stdexcept>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 
 namespace naim::hostd {
@@ -20,15 +23,26 @@ namespace fs = std::filesystem;
 using Json = nlohmann::json;
 class FileLock {
 public:
-  explicit FileLock(const fs::path &path, bool wait = true) {
+  explicit FileLock(const fs::path &path, bool wait = true,
+                    const std::function<bool()> &may_continue = {}) {
     fd_ = ::open(path.c_str(), O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
     if (fd_ < 0)
       throw std::runtime_error("Cannot open the Training cache lock.");
-    if (::flock(fd_, LOCK_EX | (wait ? 0 : LOCK_NB)) != 0) {
-      ::close(fd_);
-      fd_ = -1;
-      if (wait)
-        throw std::runtime_error("Cannot lock the Training cache.");
+    while (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+      const auto error = errno;
+      if (!wait) {
+        ::close(fd_);
+        fd_ = -1;
+        return;
+      }
+      if ((error != EWOULDBLOCK && error != EAGAIN && error != EINTR) ||
+          (may_continue && !may_continue())) {
+        ::close(fd_);
+        fd_ = -1;
+        throw std::runtime_error("The Training cache lock is unavailable or "
+                                 "preparation was stopped.");
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
   }
   ~FileLock() {
@@ -60,7 +74,8 @@ bool Checked(const fs::path &path, const std::string &sha,
          naim::ComputeFileSha256Hex(path.string()) == sha;
 }
 void Evict(const fs::path &root, std::uintmax_t required,
-           const std::set<std::string> &selected) {
+           const std::set<std::string> &selected,
+           const std::function<bool()> &may_continue = {}) {
   FileLock maintenance(root / "maintenance.lock", false);
   if (!maintenance.held())
     return;
@@ -75,6 +90,8 @@ void Evict(const fs::path &root, std::uintmax_t required,
         return fs::last_write_time(a.path()) < fs::last_write_time(b.path());
       });
   for (const auto &entry : candidates) {
+    if (may_continue && !may_continue())
+      throw std::runtime_error("Training cache maintenance was stopped.");
     if (fs::space(root).available >= required)
       break;
     FileLock lock(root / (entry.path().filename().string() + ".lock"), false);
@@ -98,7 +115,9 @@ void Evict(const fs::path &root, std::uintmax_t required,
 void AcquireTrainingCachedFiles(
     const Json &job, const std::string &node,
     const std::vector<naim::storage::BatchFile> &files,
-    const TrainingFileAcquirer &acquire, const TrainingBatchAcquirer &batch) {
+    const TrainingFileAcquirer &acquire, const TrainingBatchAcquirer &batch,
+    const std::function<bool()> &may_continue,
+    const std::function<void(std::uintmax_t, std::uintmax_t)> &on_wait) {
   const auto &context = job.at("_training_path_context");
   const TrainingPaths paths(context);
   const auto root = Root(context.at("storage_root").get<std::string>());
@@ -117,18 +136,35 @@ void AcquireTrainingCachedFiles(
       throw std::runtime_error("The same cache file has conflicting sizes.");
     selected.insert(file.sha256);
   }
-  std::uintmax_t missing = 0;
-  for (const auto &[sha, file] : unique)
-    if (!fs::exists(root / sha / "payload"))
-      missing += file.size_bytes;
-  const auto reserve = job.at("training_config")
-                           .value("storage_reserve_bytes", std::uintmax_t{0});
-  Evict(root, missing + reserve, selected);
+  const auto required = [&] {
+    std::uintmax_t missing = 0;
+    if (node != job.value("node_name", std::string{}))
+      for (const auto &[sha, file] : unique)
+        if (!fs::is_regular_file(root / sha / "payload"))
+          missing += file.size_bytes;
+    return missing + job.at("training_config")
+                         .value("storage_reserve_bytes", std::uintmax_t{0});
+  };
+  Evict(root, required(), selected, may_continue);
+  // Check actual cache misses before writing, not only after preparation.
+  // Another consumer can finish the same transfer while this one waits.
+  WaitForTrainingStorageSpace(
+      1,
+      [&] {
+        const auto free = fs::space(root).available;
+        const auto needed = required();
+        if (free < needed && on_wait)
+          on_wait(free, needed);
+        return free >= needed ? std::uintmax_t{1} : std::uintmax_t{0};
+      },
+      may_continue ? may_continue : std::function<bool()>([] { return true; }),
+      [](std::uintmax_t, std::uintmax_t) {});
   // Acquire locks in digest order so concurrent batches cannot deadlock.
   std::vector<std::unique_ptr<FileLock>> locks;
   std::vector<naim::storage::BatchFile> pending;
   for (const auto &[sha, file] : unique) {
-    locks.push_back(std::make_unique<FileLock>(root / (sha + ".lock")));
+    locks.push_back(
+        std::make_unique<FileLock>(root / (sha + ".lock"), true, may_continue));
     const auto directory = root / sha;
     paths.ValidateOutput(directory);
     if (fs::weakly_canonical(directory) !=
@@ -178,6 +214,63 @@ void AcquireTrainingCachedFiles(
   }
 }
 
+Json TrimTrainingFileCache(const Json &payload,
+                           const std::function<bool()> &may_continue) {
+  if (may_continue && !may_continue())
+    throw std::runtime_error("Training cache maintenance was stopped.");
+  const auto &plan = payload.at("plan");
+  auto unsigned_plan = plan;
+  unsigned_plan.erase("trim_key");
+  if (!Digest(plan.at("trim_key")) ||
+      naim::ComputeSha256Hex(unsigned_plan.dump()) !=
+          plan.at("trim_key").get<std::string>() ||
+      !plan.at("target_free_bytes").is_number_unsigned() ||
+      !plan.at("keep_versions").is_array() ||
+      plan.at("keep_versions").size() > 4096)
+    throw std::runtime_error("Use a bounded Controller cache trim plan.");
+  const auto &context = payload.at("_training_path_context");
+  const TrainingPaths paths(context);
+  const auto storage = context.at("storage_root").get<std::string>();
+  const auto root = Root(storage);
+  paths.ValidateOutput(root);
+  if (fs::weakly_canonical(root) != fs::absolute(root).lexically_normal())
+    throw std::runtime_error("The Training cache must not use symbolic links.");
+  const auto before = fs::space(storage).available;
+  const auto target = plan.at("target_free_bytes").get<std::uintmax_t>();
+  if (target > fs::space(storage).capacity)
+    throw std::runtime_error(
+        "The cache trim target exceeds filesystem capacity.");
+  std::set<std::string> selected;
+  for (const auto &sha : plan.at("keep_versions")) {
+    if (!sha.is_string() || !Digest(sha))
+      throw std::runtime_error(
+          "The cache trim needs checked version identities.");
+    const auto manifest = fs::path(storage) / "training/cache/versions" /
+                          (sha.get<std::string>() + ".json");
+    paths.ValidateOutput(manifest);
+    if (!fs::exists(manifest))
+      continue;
+    if (fs::is_symlink(manifest) || !fs::is_regular_file(manifest) ||
+        fs::file_size(manifest) > 512ULL * 1024 * 1024)
+      throw std::runtime_error("The cache version index is invalid.");
+    std::ifstream input(manifest);
+    Json version;
+    input >> version;
+    if (version.at("sha256") != sha)
+      throw std::runtime_error("The cache version index changed.");
+    for (const auto &file : version.at("files")) {
+      if (!Digest(file.at("sha256")))
+        throw std::runtime_error("The cache member needs a file checksum.");
+      selected.insert(file.at("sha256"));
+    }
+  }
+  if (fs::is_directory(root))
+    Evict(root, target, selected, may_continue);
+  const auto after = fs::space(storage).available;
+  return {{"trim_key", plan.at("trim_key")}, {"complete", true},
+          {"target_met", after >= target},   {"free_bytes_before", before},
+          {"free_bytes_after", after},       {"target_free_bytes", target}};
+}
 Json TrainingFileCacheUsage(const std::string &storage) {
   // Observation can run frequently. Scan at most once per minute per root.
   static std::mutex mutex;

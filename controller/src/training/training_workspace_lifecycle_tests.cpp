@@ -34,6 +34,30 @@ int training_workspace_lifecycle_tests() {
   try {
     naim::ControllerStore store((directory / "controller.sqlite").string());
     store.Initialize();
+    Json pins_fixture = {
+        {"control", "running"},
+        {"graph",
+         {{"nodes", {{{"id", "recover"}, {"path", "/checked/input"}}}}}},
+        {"stages",
+         {{{"key", "recover"},
+           {"manual_status", "pending"},
+           {"recovery_input", {{"job_id", "pinned-job"}}},
+           {"result", std::string(100000, 'x')}}}}};
+    store.UpsertModelTrainingRun({"pins-fixture", pins_fixture.dump()});
+    const auto pin_records = store.LoadPendingTrainingStoragePins();
+    check(pin_records.size() == 1, "Pending storage pins were lost.");
+    const auto projected_pins = Json::parse(pin_records.front().payload_json);
+    check(projected_pins.at("graph") == pins_fixture.at("graph") &&
+              projected_pins.at("stages")[0].at("recovery_input") ==
+                  pins_fixture.at("stages")[0].at("recovery_input") &&
+              !projected_pins.at("stages")[0].contains("result"),
+          "Storage projection must preserve typed pins and omit results.");
+    pins_fixture["workflow_finished"] = true;
+    store.UpsertModelTrainingRun({"pins-fixture", pins_fixture.dump()});
+    check(store.LoadPendingTrainingStoragePins().empty(),
+          "Finished workflows must not pin local working copies.");
+    pins_fixture["hidden"] = true;
+    store.UpsertModelTrainingRun({"pins-fixture", pins_fixture.dump()});
     naim::RegisteredHostRecord storage;
     storage.node_name = "store01";
     storage.registration_state = "registered";
@@ -629,6 +653,45 @@ int training_workspace_lifecycle_tests() {
     check(artifacts.Resolve(sha, "store01", true).at("copy_role") ==
               "canonical",
           "prepared-copy retirement lost the canonical version");
+    {
+      Json cleanup_source = {
+          {"id", "prepared-run"},
+          {"control", "stopped"},
+          {"operator", {{"user_id", 3}}},
+          {"graph", {{"nodes", Json::array()}, {"edges", Json::array()}}},
+          {"stages",
+           {{{"key", "prepared"},
+             {"manual_status", "completed"},
+             {"job_ids", Json::array({prepared_job.id})}}}}};
+      store.UpsertModelTrainingRun({"prepared-run", cleanup_source.dump()});
+      naim::controller::TrainingStorageLifecycle lifecycle(store);
+      const auto preview = lifecycle.Preview(cleanup_source, 3, "");
+      check(preview.at("items").size() == 1,
+            "prepared source was unavailable for checked cleanup retry");
+      naim::HostAssignment failed_release;
+      failed_release.node_name = "compute";
+      failed_release.plane_name = "training-storage-release:" + prepared_job.id;
+      failed_release.assignment_type = "model-training-workspace-release";
+      failed_release.desired_generation = 7;
+      failed_release.desired_state_json = Json{{"plan", prepared_plan}}.dump();
+      const auto failed_id = store.EnsureHostAssignment(failed_release);
+      store.UpdateHostAssignmentStatus(failed_id,
+                                       naim::HostAssignmentStatus::Failed);
+      const auto queued =
+          lifecycle.Execute("prepared-run", preview.at("id"), 3, "");
+      check(queued.at("items")[0].at("dispatch_generation") == 8,
+            "fresh cleanup plan reused a failed generation from another plan");
+      lifecycle.Pump("prepared-copy-lease");
+      bool next_generation = false;
+      for (const auto &assignment : store.LoadHostAssignments(
+               "compute", std::nullopt, failed_release.plane_name))
+        next_generation |=
+            assignment.desired_generation == 8 &&
+            assignment.status == naim::HostAssignmentStatus::Pending;
+      check(next_generation, "cleanup retry did not dispatch after a prior "
+                             "plan exhausted its attempts");
+    }
+
   } catch (...) {
     std::filesystem::remove_all(directory);
     throw;

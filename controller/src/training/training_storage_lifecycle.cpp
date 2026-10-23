@@ -75,7 +75,7 @@ std::string RetentionReason(ControllerStore &store, const Json &source,
     return "The recorded Training job is unavailable.";
   // Legacy graph settings can contain literal paths. Keep these pins; checked
   // artifact edges are resolved again from canonical storage at dispatch.
-  for (const auto &record : store.LoadModelTrainingRuns(true)) {
+  for (const auto &record : store.LoadPendingTrainingStoragePins()) {
     if (record.id == source.at("id").get<std::string>())
       continue;
     const auto run = Json::parse(record.payload_json);
@@ -142,6 +142,7 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
     return plan;
   TrainingArtifacts artifacts(store);
   bool waiting = false;
+  std::size_t dispatched = 0;
   for (auto &item : plan["items"]) {
     if (renew)
       renew();
@@ -151,6 +152,11 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
     const auto job = item.at("job_id").get<std::string>();
     try {
       if (!item.contains("release")) {
+        if (dispatched >= 2) {
+          waiting = true;
+          continue;
+        }
+        ++dispatched;
         const auto reason = RetentionReason(store, run, job);
         if (!reason.empty()) {
           item["state"] = "retained";
@@ -179,7 +185,8 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
           latest &&
           (latest->status == HostAssignmentStatus::Failed ||
            latest->status == HostAssignmentStatus::Superseded) &&
-          latest->desired_generation < plan.value("attempt", 0) + 1;
+          latest->desired_generation <
+              item.value("dispatch_generation", plan.value("attempt", 0) + 1);
       if (latest && !retry) {
         if (Json::parse(latest->desired_state_json).at("plan") != release)
           throw std::runtime_error(
@@ -202,7 +209,8 @@ Json PumpPlan(ControllerStore &store, Json plan, const std::string &lease,
         assignment.node_name = release.at("node_name");
         assignment.plane_name = plane;
         assignment.assignment_type = "model-training-workspace-release";
-        assignment.desired_generation = plan.value("attempt", 0) + 1;
+        assignment.desired_generation =
+            item.value("dispatch_generation", plan.value("attempt", 0) + 1);
         assignment.desired_state_json =
             Json{{"plan", release}, {"owner_run_id", plan.at("run_id")}}.dump();
         store.EnsureHostAssignment(assignment);
@@ -233,6 +241,51 @@ std::uint64_t TrainingStorageReservation(const Json &config,
     if (present.insert(sha).second)
       bytes += size.get<std::uint64_t>();
   return bytes;
+}
+void QueueTrainingCacheTrim(ControllerStore &store, const std::string &node,
+                            std::uint64_t target, const Json &keep_versions) {
+  const auto host = store.LoadRegisteredHost(node);
+  if (!host ||
+      Json::parse(host->capabilities_json)
+              .value("runtime_capabilities", Json::object())
+              .value("training_input_cache", 0) < 2 ||
+      TrainingStoragePolicy(store, node).at("automatic_cleanup") != true)
+    return;
+  const auto mode = std::getenv("NAIM_TRAINING_STORAGE_AUTOMATION");
+  if (mode && std::string(mode) == "preview")
+    return;
+  std::optional<HostAssignment> latest;
+  const auto plane = "training-cache-trim:" + node;
+  for (const auto &assignment :
+       store.LoadHostAssignments(node, std::nullopt, plane))
+    if (!latest || assignment.id > latest->id)
+      latest = assignment;
+  if (latest) {
+    if (latest->status == HostAssignmentStatus::Pending ||
+        latest->status == HostAssignmentStatus::Claimed ||
+        latest->status == HostAssignmentStatus::Held)
+      return;
+    if (const auto stamp =
+            store.LoadControllerSetting("training.storage.trim-last." + node)) {
+      const auto age = ControllerTimeSupport::HeartbeatAgeSeconds(*stamp);
+      if (age && *age >= 0 && *age < 30)
+        return;
+    }
+  }
+  Json plan = {{"cache_trim", true},
+               {"node_name", node},
+               {"target_free_bytes", target},
+               {"keep_versions", keep_versions}};
+  plan["trim_key"] = naim::ComputeSha256Hex(plan.dump());
+  HostAssignment assignment;
+  assignment.node_name = node;
+  assignment.plane_name = plane;
+  assignment.assignment_type = "model-training-cache-trim";
+  assignment.desired_generation = latest ? latest->desired_generation + 1 : 1;
+  assignment.desired_state_json = Json{{"plan", plan}}.dump();
+  store.EnsureHostAssignment(assignment);
+  store.UpsertControllerSetting("training.storage.trim-last." + node,
+                                ControllerTimeSupport::UtcNowSqlTimestamp());
 }
 void ValidateTrainingStoragePolicy(const Json &policy) {
   if (!policy.is_object() || policy.size() > 3)
@@ -336,7 +389,11 @@ Json TrainingStorageLifecycle::Preview(const Json &run, int owner,
       renew_();
     if (artifacts.WorkspaceReleaseState(job) == "released")
       continue;
-    auto reason = RetentionReason(store_, run, job);
+    std::string reason;
+    if (!artifacts.CanRetireWorkspace(job))
+      reason = "Keep unfinished work or work without checked recovery state.";
+    if (reason.empty())
+      reason = RetentionReason(store_, run, job);
     if (reason.empty()) {
       try {
         const auto release = artifacts.PreviewWorkspaceRelease(job);
@@ -378,6 +435,20 @@ Json TrainingStorageLifecycle::Execute(const std::string &run,
       plan["attempt"] = plan.value("attempt", 0) + 1;
     for (auto &item : plan["items"])
       if (item.value("state", std::string{}) != "released") {
+        const auto job = store_.LoadModelTrainingJob(item.at("job_id"));
+        int generation = 1;
+        if (job)
+          for (const auto &assignment : store_.LoadHostAssignments(
+                   job->node_name, std::nullopt,
+                   "training-storage-release:" + job->id))
+            if (assignment.assignment_type ==
+                "model-training-workspace-release")
+              generation = std::max(
+                  generation,
+                  assignment.desired_generation +
+                      (assignment.status == HostAssignmentStatus::Failed ||
+                       assignment.status == HostAssignmentStatus::Superseded));
+        item["dispatch_generation"] = generation;
         item["state"] = "pending";
         item.erase("reason");
         item.erase("retryable");
@@ -429,15 +500,61 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
   if (now - last[store_.db_path()] < std::chrono::minutes(1))
     return;
   last[store_.db_path()] = now;
+  std::map<std::string, std::uint64_t> trim_targets;
+  std::map<std::string, std::set<std::string>> trim_keep;
+  for (const auto &record : store_.LoadModelTrainingRuns(true)) {
+    const auto run = Json::parse(record.payload_json);
+    if (run.value("control", std::string{}) != "running")
+      continue;
+    for (const auto &stage : run.at("stages")) {
+      const auto wait = stage.value("resource_wait", Json::object());
+      if (!wait.contains("node_name") || !wait.contains("required_bytes"))
+        continue;
+      const auto name = wait.at("node_name").get<std::string>();
+      trim_targets[name] =
+          std::max(trim_targets[name],
+                   wait.at("required_bytes").get<std::uint64_t>() +
+                       wait.value("reserved_bytes", std::uint64_t{0}));
+      for (const auto &sha : wait.value("keep_versions", Json::array()))
+        if (sha.is_string())
+          trim_keep[name].insert(sha);
+    }
+  }
   std::set<std::string> pressure;
   for (const auto &node : TrainingStorageNodes(store_))
     if (node.value("pressure", false) &&
         node.at("measurement_status") == "current" &&
         node.at("policy").at("automatic_cleanup") == true)
       pressure.insert(node.at("node_name"));
-  // Release completed stages after their consumers finish, even before
-  // pressure.
-  for (const auto &record : store_.LoadModelTrainingRunSummaries()) {
+  for (const auto &node : TrainingStorageNodes(store_)) {
+    const auto name = node.at("node_name").get<std::string>();
+    if (node.at("measurement_status") != "current" ||
+        node.at("policy").at("automatic_cleanup") != true)
+      continue;
+    auto target = trim_targets[name];
+    if (pressure.contains(name))
+      target =
+          std::max(target, node.value("reserve_bytes", std::uint64_t{0}) * 2);
+    if (target && target <= node.value("total_bytes", std::uint64_t{0}) &&
+        target > node.value("free_bytes", std::uint64_t{0}))
+      QueueTrainingCacheTrim(store_, name, target, Json(trim_keep[name]));
+  }
+  const auto mode = std::getenv("NAIM_TRAINING_STORAGE_AUTOMATION");
+  if (mode && std::string(mode) == "preview")
+    return;
+  // Inspect one source per maintenance pass. Rotate through eligible sources
+  // so historical cleanup cannot hold the workflow control lock indefinitely.
+  auto sources = store_.LoadModelTrainingRunSummaries();
+  if (const auto cursor =
+          store_.LoadControllerSetting("training.storage.scan-after")) {
+    const auto previous =
+        std::find_if(sources.begin(), sources.end(),
+                     [&](const auto &r) { return r.id == *cursor; });
+    if (previous != sources.end())
+      std::rotate(sources.begin(), std::next(previous), sources.end());
+  }
+  TrainingArtifacts artifacts(store_);
+  for (const auto &record : sources) {
     if (renew)
       renew();
     const auto summary = Json::parse(record.payload_json);
@@ -454,6 +571,10 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
         for (const auto &job_id : stage.at("job_ids")) {
           const auto job = store_.LoadModelTrainingJob(job_id);
           if (job &&
+              job->output_root.find("/training/workflows/") !=
+                  std::string::npos &&
+              artifacts.WorkspaceReleaseState(job->id) != "released" &&
+              artifacts.CanRetireWorkspace(job->id) &&
               TrainingStoragePolicy(store_, job->node_name)
                       .at("automatic_cleanup") == true &&
               (!summary.value("workflow_finished", false) ||
@@ -470,12 +591,10 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
     if ((!key.empty() && !McpKeys(store_.db_path()).CanTrainRun(record.id)) ||
         !MayClean(store_, run, key))
       continue;
+    store_.UpsertControllerSetting("training.storage.scan-after", record.id);
     auto plan = Preview(run, run.at("operator").at("user_id"), key);
     if (plan.at("items").empty() || plan.at("state") != "preview")
-      continue;
-    const auto mode = std::getenv("NAIM_TRAINING_STORAGE_AUTOMATION");
-    if (mode && std::string(mode) == "preview")
-      continue;
+      break;
     plan["automatic"] = true;
     plan["source_was_running"] =
         run.value("control", std::string{}) == "running";
@@ -483,6 +602,7 @@ void TrainingStorageLifecycle::Pump(const std::string &lease,
     Execute(record.id, plan.at("id"), plan.at("owner_user_id"), key);
     store_.UpsertControllerSetting("training.storage.active." + record.id,
                                    plan.at("id"));
+    break;
   }
 }
 } // namespace naim::controller

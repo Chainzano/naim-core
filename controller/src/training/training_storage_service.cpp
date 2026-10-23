@@ -34,6 +34,15 @@ TrainingService::HandleStorage(const std::string &db_path,
       ValidateTrainingStoragePolicy(policy);
       store.UpsertControllerSetting("training.storage.policy." + node,
                                     policy.dump());
+      if (policy.value("automatic_cleanup", true) == false)
+        for (const auto &assignment : store.LoadHostAssignments(
+                 node, std::nullopt, "training-cache-trim:" + node))
+          if (assignment.status == HostAssignmentStatus::Pending ||
+              assignment.status == HostAssignmentStatus::Claimed ||
+              assignment.status == HostAssignmentStatus::Held)
+            store.UpdateHostAssignmentStatus(
+                assignment.id, HostAssignmentStatus::Failed,
+                "Automatic cache cleanup was disabled.");
       return BuildJson(200, {{"policy", TrainingStoragePolicy(store, node)}});
     } catch (const std::exception &error) {
       return BuildJson(422, {{"message", error.what()}});

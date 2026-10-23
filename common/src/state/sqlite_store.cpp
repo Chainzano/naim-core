@@ -1592,6 +1592,12 @@ ControllerStore::LoadModelTrainingRunSummaries() const {
   return ModelTrainingRepository(AsSqlite(db_)).LoadModelTrainingRunSummaries();
 }
 
+std::vector<ModelTrainingRunRecord>
+ControllerStore::LoadPendingTrainingStoragePins() const {
+  return ModelTrainingRepository(AsSqlite(db_))
+      .LoadPendingTrainingStoragePins();
+}
+
 void ControllerStore::UpsertModelTrainingJob(
     const ModelTrainingJobRecord &job) {
   ModelTrainingRepository(AsSqlite(db_)).UpsertModelTrainingJob(job);

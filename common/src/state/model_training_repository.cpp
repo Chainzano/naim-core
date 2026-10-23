@@ -56,6 +56,32 @@ ModelTrainingRepository::LoadModelTrainingRuns(
 }
 
 std::vector<ModelTrainingRunRecord>
+ModelTrainingRepository::LoadPendingTrainingStoragePins() const {
+  // Read graph inputs and recovery pins without saved executor results or logs.
+  Statement query(db_, R"SQL(
+    SELECT id,json_object(
+      'control','running',
+      'graph',json_extract(payload_json,'$.graph'),
+      'stages',json((SELECT json_group_array(json_patch('{}',json_object(
+        'key',json_extract(value,'$.key'),
+        'manual_status',json_extract(value,'$.manual_status'),
+        'branch_skipped',json_extract(value,'$.branch_skipped'),
+        'recovery_input',json_extract(value,'$.recovery_input')
+      ))) FROM json_each(payload_json,'$.stages')))
+    ) FROM model_training_runs
+    WHERE json_type(payload_json,'$.graph')='object'
+      AND json_extract(payload_json,'$.control')='running'
+      AND COALESCE(json_extract(payload_json,'$.workflow_finished'),0)=0
+      AND COALESCE(json_extract(payload_json,'$.hidden'),0)=0
+  )SQL");
+  std::vector<ModelTrainingRunRecord> runs;
+  while (query.StepRow())
+    runs.push_back(
+        {ToColumnText(query.raw(), 0), ToColumnText(query.raw(), 1)});
+  return runs;
+}
+
+std::vector<ModelTrainingRunRecord>
 ModelTrainingRepository::LoadModelTrainingRunSummaries() const {
   // Project before transport and JSON decoding. Saved executor manifests and
   // action results can be large and are not needed to derive History status.
@@ -74,10 +100,11 @@ ModelTrainingRepository::LoadModelTrainingRunSummaries() const {
       object("value", {"key", "label", "job_ids", "manual_status", "confirmed",
                        "confirmation_required", "budget_wait",
                        "recovery_pending", "resource_wait", "release_progress",
-                       "controller_check", "reused"});
+                       "controller_check", "reused", "branch_skipped"});
   auto run =
-      object("payload_json", {"id", "output_name", "created_at", "updated_at",
-                              "control", "error_message", "hidden", "operator"});
+      object("payload_json",
+             {"id", "output_name", "created_at", "updated_at", "control",
+              "error_message", "hidden", "operator", "workflow_finished"});
   Statement statement(
       db_, "SELECT id,json_set(" + run +
                ",'$.stages',json((SELECT json_group_array(json(" + stage +

@@ -354,9 +354,11 @@ void HostdAssignmentService::ApplyNextAssignment(
     if (assignment->assignment_type == "model-training-run" ||
         assignment->assignment_type == "controller-check-inputs" ||
         assignment->assignment_type == "model-training-workspace-release" ||
-        assignment->assignment_type == "model-training-artifact-cleanup") {
+        assignment->assignment_type == "model-training-artifact-cleanup" ||
+        assignment->assignment_type == "model-training-cache-trim") {
       if (assignment->assignment_type == "model-training-workspace-release" ||
-          assignment->assignment_type == "model-training-artifact-cleanup")
+          assignment->assignment_type == "model-training-artifact-cleanup" ||
+          assignment->assignment_type == "model-training-cache-trim")
         slot = release_slot;
       if (slot == task_count)
         throw std::runtime_error(
@@ -568,7 +570,8 @@ void HostdAssignmentService::ApplyClaimedAssignment(
       return;
     }
     if (assignment->assignment_type == "model-training-workspace-release" ||
-        assignment->assignment_type == "model-training-artifact-cleanup") {
+        assignment->assignment_type == "model-training-artifact-cleanup" ||
+        assignment->assignment_type == "model-training-cache-trim") {
       auto payload = nlohmann::json::parse(assignment->desired_state_json);
       payload["_training_path_context"] = {
           {"storage_root", storage_root},
@@ -577,10 +580,19 @@ void HostdAssignmentService::ApplyClaimedAssignment(
       const auto receipt = support_.ReleaseModelTrainingFiles(
           payload, node_name, backend.get(), assignment->id);
       if (!backend->UpdateHostAssignmentProgress(
-              assignment->id, {{assignment->assignment_type == "model-training-artifact-cleanup" ? "artifact_cleanup" : "workspace_release", receipt}}) ||
+              assignment->id,
+              {{assignment->assignment_type == "model-training-artifact-cleanup"
+                    ? "artifact_cleanup"
+                : assignment->assignment_type == "model-training-cache-trim"
+                    ? "cache_trim"
+                    : "workspace_release",
+                receipt}}) ||
           !backend->TransitionClaimedHostAssignment(
               assignment->id, naim::HostAssignmentStatus::Applied,
-              "Completed workspace released; records retained on storage"))
+              assignment->assignment_type == "model-training-cache-trim"
+                  ? "Unused Training input cache released"
+                  : "Completed workspace released; records retained on "
+                    "storage"))
         throw std::runtime_error(
             "The workspace release receipt was not accepted.");
       return;

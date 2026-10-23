@@ -225,9 +225,11 @@ void PublishTrainingArtifactFiles(const Json &job, const std::string &target,
       {"type", "files-v2"}, {"status", "verified"}, {"node_name", target}};
 }
 
-void MaterializeTrainingArtifactFiles(Json &job, const std::string &node,
-                                      const TrainingFileAcquirer &acquire,
-                                      const TrainingBatchAcquirer &batch) {
+void MaterializeTrainingArtifactFiles(
+    Json &job, const std::string &node, const TrainingFileAcquirer &acquire,
+    const TrainingBatchAcquirer &batch,
+    const std::function<bool()> &may_continue,
+    const std::function<void(std::uintmax_t, std::uintmax_t)> &on_wait) {
   auto &config = job.at("training_config");
   const auto references = config.value("executor_files", Json::array());
   if (!references.is_array() || references.size() > 4096)
@@ -328,7 +330,8 @@ void MaterializeTrainingArtifactFiles(Json &job, const std::string &node,
             "An acquired input file has an invalid size or type.");
     }
     if (!batch_files.empty()) {
-      AcquireTrainingCachedFiles(job, source_node, batch_files, acquire, batch);
+      AcquireTrainingCachedFiles(job, source_node, batch_files, acquire, batch,
+                                 may_continue, on_wait);
       for (const auto &file : batch_files)
         if (std::filesystem::is_symlink(file.source) ||
             !std::filesystem::is_regular_file(file.source) ||
