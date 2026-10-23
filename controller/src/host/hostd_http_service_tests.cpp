@@ -476,7 +476,8 @@ void TestObservationPersistsTrainingProtocols() {
                                           {"status", "idle"},
                                           {"runtime_capabilities", runtime}}));
   };
-  const json supported = {{"training_executor", 1},
+  const json supported = {{"training_input_cache", 2},
+                          {"training_executor", 1},
                           {"training_budget", 1},
                           {"training_artifact_files", 1},
                           {"training_workspace_release", 1},
@@ -494,11 +495,16 @@ void TestObservationPersistsTrainingProtocols() {
   };
   Expect(stored() == supported, "all supported Training protocols must reach "
                                 "scheduling and source browsing");
-  for (const auto *key : {"training_executor", "reader_checkpoint_comparison",
-                          "training_credentials", "training_storage_browser",
-                          "training_upload", "training_budget", "training_artifact_files",
-                          "training_workspace_release", "training_artifact_cleanup"}) {
-    for (const auto &invalid : json::array({-1, 2, 0.5, true, "1", nullptr})) {
+  for (const auto *key :
+       {"training_executor", "reader_checkpoint_comparison",
+        "training_credentials", "training_storage_browser", "training_upload",
+        "training_budget", "training_artifact_files",
+        "training_workspace_release", "training_artifact_cleanup",
+        "training_input_cache"}) {
+    const int unsupported =
+        std::string_view(key) == "training_input_cache" ? 3 : 2;
+    for (const auto &invalid :
+         json::array({-1, unsupported, 0.5, true, "1", nullptr})) {
       auto malformed = supported;
       malformed[key] = invalid;
       Expect(send(malformed).status_code != 200,
