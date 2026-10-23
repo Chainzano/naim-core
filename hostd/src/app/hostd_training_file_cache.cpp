@@ -3,6 +3,7 @@
 #include "state_apply/hostd_training_paths.h"
 #include "state_apply/hostd_training_storage.h"
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <fcntl.h>
 #include <fstream>
@@ -13,6 +14,7 @@
 #include <stdexcept>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 
 namespace naim::hostd {
@@ -21,15 +23,26 @@ namespace fs = std::filesystem;
 using Json = nlohmann::json;
 class FileLock {
 public:
-  explicit FileLock(const fs::path &path, bool wait = true) {
+  explicit FileLock(const fs::path &path, bool wait = true,
+                    const std::function<bool()> &may_continue = {}) {
     fd_ = ::open(path.c_str(), O_CREAT | O_RDWR | O_NOFOLLOW, 0600);
     if (fd_ < 0)
       throw std::runtime_error("Cannot open the Training cache lock.");
-    if (::flock(fd_, LOCK_EX | (wait ? 0 : LOCK_NB)) != 0) {
-      ::close(fd_);
-      fd_ = -1;
-      if (wait)
-        throw std::runtime_error("Cannot lock the Training cache.");
+    while (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
+      const auto error = errno;
+      if (!wait) {
+        ::close(fd_);
+        fd_ = -1;
+        return;
+      }
+      if ((error != EWOULDBLOCK && error != EAGAIN && error != EINTR) ||
+          (may_continue && !may_continue())) {
+        ::close(fd_);
+        fd_ = -1;
+        throw std::runtime_error("The Training cache lock is unavailable or "
+                                 "preparation was stopped.");
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
   }
   ~FileLock() {
@@ -150,7 +163,8 @@ void AcquireTrainingCachedFiles(
   std::vector<std::unique_ptr<FileLock>> locks;
   std::vector<naim::storage::BatchFile> pending;
   for (const auto &[sha, file] : unique) {
-    locks.push_back(std::make_unique<FileLock>(root / (sha + ".lock")));
+    locks.push_back(
+        std::make_unique<FileLock>(root / (sha + ".lock"), true, may_continue));
     const auto directory = root / sha;
     paths.ValidateOutput(directory);
     if (fs::weakly_canonical(directory) !=
