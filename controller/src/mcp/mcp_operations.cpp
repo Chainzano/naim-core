@@ -273,7 +273,9 @@ Json McpOperationCatalog() {
           "Create a graph from a registered plan generator.", true, true),
        Op("training.draft.update", "training", "PATCH",
           "/api/v1/training/drafts/{id}",
-          "Save a graph draft at its current revision.", true, true, true),
+          "Update supplied draft fields at its current revision. Omitted "
+          "fields are retained.",
+          true, true, true),
        Op("training.validate", "training", "POST",
           "/api/v1/training/drafts/{id}/validate",
           "Check ports, parameters, storage and execution limits.", true, true,
