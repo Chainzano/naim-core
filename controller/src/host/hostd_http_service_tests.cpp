@@ -16,6 +16,7 @@
 #include "host/hostd_http_support.h"
 #include "host/hostd_session_store.h"
 #include "naim/runtime/runtime_status.h"
+#include "naim/runtime/training_publication_control.h"
 #include "naim/security/crypto_utils.h"
 #include "naim/security/host_session_protocol.h"
 #include "naim/state/sqlite_store.h"
@@ -862,6 +863,34 @@ void TestEmptyFileUploadTicket() {
   Expect(poll() == true, "running work could not publish checked files");
   Expect(store.LoadHostAssignment(claimed->id)->progress_json == before,
          "a publication control poll overwrote progress or the compute report");
+  job.status = "stopping";
+  store.UpsertModelTrainingJob(job);
+  Expect(poll(true) == false,
+         "a stop authorized saving without a finished compute receipt");
+  const json exported = {{"job_id", job.id},
+                         {"assignment_id", claimed->id},
+                         {"status", "finalizing"},
+                         {"stop_reason", "operator_stop"},
+                         {"outputs", {{"unchecked", "not ready"}}}};
+  for (const auto &field : {"job_id", "assignment_id", "status"}) {
+    auto wrong = exported;
+    wrong.erase(field);
+    Expect(naim::TrainingExportReceipt(wrong, job.id, claimed->id, 0).is_null(),
+           "an unbound export authorized result verification");
+  }
+  Expect(
+      naim::TrainingExportReceipt(exported, job.id, claimed->id, 1).is_null(),
+      "a failed process authorized result verification");
+  const auto receipt =
+      naim::TrainingExportReceipt(exported, job.id, claimed->id, 0);
+  Expect(!receipt.contains("outputs"),
+         "unchecked exports appeared in the compute receipt");
+  store.UpdateHostAssignmentProgress(
+      claimed->id, json{{"phase", "finalizing"}, {"report", receipt}}.dump());
+  Expect(poll(true) == true && poll() == false,
+         "a clean stopped export could not enter CPU verification");
+  job.status = "running";
+  store.UpsertModelTrainingJob(job);
   const json retained = {{"job_id", job.id},
                          {"assignment_id", claimed->id},
                          {"status", "publishing"},

@@ -72,14 +72,16 @@ std::string TrainingRecoveryPort(const Json &config, const Json &artifact,
   const auto operation = Operation(config);
   std::vector<Json> ports;
   for (const auto &port : operation.at("inputs")) {
-    if (port.at("type") == kind && !port.value("multiple", false) &&
-        (mode != "weights_only" || port.value("required", true)))
+    if (port.at("type") == kind && !port.value("multiple", false))
       ports.push_back(port);
     if (mode == "weights_only" && port.at("type") == "checkpoint" &&
         port.value("required", true))
       throw std::invalid_argument("This operation needs complete state and "
                                   "cannot start new optimization.");
   }
+  if (mode == "weights_only" && ports.size() > 1)
+    std::erase_if(
+        ports, [](const Json &port) { return !port.value("required", true); });
   if (ports.size() != 1)
     throw std::invalid_argument(
         "This operation does not declare one recovery input of this type.");

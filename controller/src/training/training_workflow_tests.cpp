@@ -68,6 +68,11 @@ void CheckOptionalRecoveryModelPort() {
     refused = true;
   }
   Check(refused, "ambiguous required recovery model inputs were accepted");
+  config["executor_manifest"]["operations"][0]["inputs"] =
+      json::array({{{"key", "model"}, {"type", "model"}, {"required", false}}});
+  Check(naim::controller::TrainingRecoveryPort(config, artifact,
+                                               "weights_only") == "model",
+        "the only optional model input could not receive saved weights");
 }
 void CheckPartialDraftUpdates(const std::filesystem::path &root) {
   const auto directory = root / "partial-draft";
