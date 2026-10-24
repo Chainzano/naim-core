@@ -25,6 +25,8 @@ def request():
 def emit(kind, **values):
     if kind not in {"metrics", "logs", "events"}:
         raise ValueError("unsupported progress stream")
+    if int(os.environ.get("RANK", "0")) != 0:
+        return
     root = Path(os.environ["NAIM_EXECUTOR_OUTPUT"])
     event = {"job_id": os.environ["NAIM_TRAINING_JOB_ID"],
              "attempt": int(os.environ["NAIM_EXECUTOR_ASSIGNMENT"]),

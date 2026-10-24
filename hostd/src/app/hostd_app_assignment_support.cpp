@@ -5,6 +5,7 @@
 #include "app/hostd_training_progress_support.h"
 #include "app/hostd_training_work_support.h"
 #include "app/hostd_training_workspace_release.h"
+#include "naim/runtime/training_publication_control.h"
 
 #include "naim/planning/compose_renderer.h"
 
@@ -1331,6 +1332,14 @@ void HostdAppAssignmentSupport::FinalizeModelTrainingJob(
   }
   const std::lock_guard publication_lock(*workspace_mutex);
   TrainingAssignmentActivity activity(assignment_id);
+  const auto compute_receipt = naim::TrainingExportReceipt(
+      report, job.at("job_id"), assignment_id, exit_code);
+  if (!compute_receipt.is_null() &&
+      !backend->UpdateHostAssignmentProgress(
+          assignment_id, nlohmann::json{{"phase", "finalizing"},
+                                        {"job_id", job.at("job_id")},
+                                        {"report", compute_receipt}}))
+    return;
   if (!backend->MayContinueTrainingPublication(assignment_id, true))
     return;
   const std::filesystem::path output(job.at("output_root").get<std::string>());

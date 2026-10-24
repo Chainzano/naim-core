@@ -1,5 +1,6 @@
 """File, CUDA and progress support shared by framework executors."""
 import json
+import os
 from pathlib import Path
 import time
 
@@ -12,9 +13,10 @@ def cuda(value):
     import torch
     if not value.get("resources", {}).get("gpu_ids") or not torch.cuda.is_available():
         raise ValueError("model computation requires explicitly allocated CUDA devices")
-    torch.cuda.set_device(0)
+    device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", "0")))
+    torch.cuda.set_device(device)
     torch.cuda.reset_peak_memory_stats()
-    return torch.device("cuda:0")
+    return device
 
 
 def checked_input(value, key):
@@ -82,7 +84,8 @@ class FrameworkProgress(Progress):
         return bool(self.stop_reason)
 
     def emit(self, kind, **values):
-        emit(kind, **{"elapsed_seconds": round(time.monotonic() - self.started, 3), **values})
+        if self.rank == 0:
+            emit(kind, **{"elapsed_seconds": round(time.monotonic() - self.started, 3), **values})
 
     def report(self, status, **values):
         self.reported = {"status": status, **values}

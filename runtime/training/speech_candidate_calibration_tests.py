@@ -50,7 +50,8 @@ class CandidateCalibrationTests(unittest.TestCase):
     def test_stopped_registered_calibration_does_not_export_an_incomplete_model(self):
         from executors.speech import main
         with tempfile.TemporaryDirectory() as temp:
-            value = {"operation": "calibrate", "inputs": {}, "output_root": temp}
+            value = {"operation": "calibrate", "inputs": {"model": {}, "dataset": {}},
+                     "resources": {"gpu_ids": ["test-device"]}, "output_root": temp}
             job = {"output_root": str(Path(temp) / "native"), "training_config": {}}
             with (patch("executors.speech.request", return_value=value),
                   patch("executors.speech.cuda"), patch("executors.speech.checked_input", return_value={}),

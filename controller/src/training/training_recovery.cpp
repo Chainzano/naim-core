@@ -79,6 +79,9 @@ std::string TrainingRecoveryPort(const Json &config, const Json &artifact,
       throw std::invalid_argument("This operation needs complete state and "
                                   "cannot start new optimization.");
   }
+  if (mode == "weights_only" && ports.size() > 1)
+    std::erase_if(
+        ports, [](const Json &port) { return !port.value("required", true); });
   if (ports.size() != 1)
     throw std::invalid_argument(
         "This operation does not declare one recovery input of this type.");

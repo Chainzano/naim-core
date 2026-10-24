@@ -284,8 +284,10 @@ def run(job, progress):
     # Never accept a stale result from an interrupted invocation.
     if result_file.exists():
         raise ValueError("executor result already exists; recover the saved attempt")
+    finish_at = finalization_deadline(job, operation, progress.started)
     atomic_json(request_file, {"schema_version": 1, "operation": operation["id"],
                               "started_monotonic": progress.started,
+                              "execution_deadline_monotonic": finish_at,
                               "parameters": parameters, "inputs": inputs,
                               "native_source": config.get("native_source"),
                               "recovery_input": config.get("recovery_input"),
@@ -300,7 +302,6 @@ def run(job, progress):
                    "NAIM_TRAINING_JOB_ID": job["job_id"], "NAIM_EXECUTOR_NODE": job.get("node_name", "")}
     progress.emit("events", phase="executor-starting", executor_id=manifest["id"],
                   executor_version=manifest["version"], operation=operation["id"])
-    finish_at = finalization_deadline(job, operation, progress.started)
     with (root / "executor-console.log").open("ab", buffering=0) as console:
         output = ConsoleProgress(root / "executor-console.log", progress, console.tell())
         process = subprocess.Popen(operation["entrypoint"], env=environment, stdout=console,

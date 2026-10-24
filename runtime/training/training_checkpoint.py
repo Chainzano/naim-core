@@ -18,6 +18,10 @@ def save_before_rotation(trainer, native_save, complete):
     try:
         trainer.args.save_total_limit = None
         native_save()
+        if trainer.args.world_size > 1:
+            # Rank zero must not mark or rotate the checkpoint before every
+            # worker has written its native random-state file.
+            trainer.accelerator.wait_for_everyone()
     finally:
         trainer.args.save_total_limit = limit
     if trainer.args.should_save:
