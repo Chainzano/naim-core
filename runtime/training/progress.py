@@ -158,10 +158,29 @@ class Progress:
 
 
 class FinalizationProgress(Progress):
+    def __init__(self, job, *, completed_stop_reason=None):
+        super().__init__(job)
+        self.completed_stop = None
+        path = self.root / "control.json"
+        if completed_stop_reason and path.is_file():
+            revision = self._control_revision(path)
+            control = json.loads(path.read_text())
+            if (revision == self._control_revision(path)
+                    and control.get("assignment_id") == self.attempt and control.get("action") == "stop"
+                    and control.get("reason", "operator_stop") == completed_stop_reason):
+                self.completed_stop = revision
+
+    @staticmethod
+    def _control_revision(path):
+        state = path.stat()
+        return state.st_dev, state.st_ino, state.st_size, state.st_mtime_ns, state.st_ctime_ns
+
     def should_stop(self):
         # The compute deadline is finished. A new operator stop still applies.
         path = self.root / "control.json"
         if not path.exists(): return False
+        if self.completed_stop is not None and self._control_revision(path) == self.completed_stop:
+            return False
         control = json.loads(path.read_text())
         return (control.get("assignment_id") == self.attempt and control.get("action") == "stop"
                 and control.get("reason", "operator_stop") == "operator_stop")

@@ -12,10 +12,33 @@ from executor_finalization import finalize
 from executor_runtime import run
 from executor_runtime_tests import manifest
 from executor_sdk import artifact
-from progress import Progress, atomic_json
+from progress import FinalizationProgress, Progress, atomic_json
 
 
 class FinalizationTests(unittest.TestCase):
+    def test_exported_operator_stop_is_verified_without_repeating_compute(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); job = self.saved_job(root)
+            path = root / "reports/assignment-23.json"
+            receipt = json.loads(path.read_text()); receipt["stop_reason"] = "operator_stop"
+            atomic_json(path, receipt)
+            atomic_json(root / "control.json", {"action": "stop", "assignment_id": 23, "reason": "operator_stop"})
+            checked = finalize(job)
+            self.assertEqual(checked["status"], "stopped")
+            self.assertEqual(checked["elapsed_seconds"], receipt["elapsed_seconds"])
+            self.assertEqual(checked["result_finalization"]["status"], "verified")
+
+    def test_new_stop_still_cancels_verification_of_a_stopped_export(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); job = self.saved_job(root)
+            control = {"action": "stop", "assignment_id": 23, "reason": "operator_stop"}
+            atomic_json(root / "control.json", control)
+            progress = FinalizationProgress(job, completed_stop_reason="operator_stop")
+            self.assertFalse(progress.should_stop())
+            atomic_json(root / "control.json", control)
+            self.assertTrue(progress.should_stop())
+            self.assertTrue(FinalizationProgress(job).should_stop())
+
     def saved_job(self, root):
         model = root / "model"
         model.mkdir()

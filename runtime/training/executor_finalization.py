@@ -33,7 +33,7 @@ def finalize(job):
             raise ValueError("a failed computation cannot be accepted as a timed export")
     elif not checked_retry and receipt.get("executor_exit_code") and not reason:
         raise ValueError("the executor did not finish its computation")
-    progress = FinalizationProgress({**job, "training_config": {}})
+    progress = FinalizationProgress({**job, "training_config": {}}, completed_stop_reason=reason)
     progress.emit("events", phase="finalizing", operation=operation["id"], gpu_count=0)
     value = validate_result(json.loads((root / "executor-result.json").read_text()),
                             operation, root, request["inputs"], progress=progress)
