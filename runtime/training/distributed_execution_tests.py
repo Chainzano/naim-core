@@ -113,6 +113,19 @@ def worker():
 
 
 class DistributedExecutionTests(unittest.TestCase):
+    def test_workers_can_enter_the_same_prepared_output(self):
+        from executors.speech import execute
+        with tempfile.TemporaryDirectory() as directory:
+            value = {"operation": "train", "inputs": {"dataset": {}, "model": {}}}
+            job = {"output_root": str(Path(directory) / "native"),
+                   "method": "ctc_head", "training_config": {}}
+            with patch("executors.speech.FrameworkProgress", return_value=SimpleNamespace(rank=1)), \
+                    patch("speech_training_checkpoint.SpeechTrainingCheckpoint", return_value=SimpleNamespace(resume_path=None)), \
+                    patch("audio_ctc.train") as train:
+                execute(value, job)
+                execute(value, job)
+            self.assertEqual(train.call_count, 2)
+
     def test_shared_gradients_cooperative_stop_and_complete_native_resume(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

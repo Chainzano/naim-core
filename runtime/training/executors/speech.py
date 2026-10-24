@@ -136,7 +136,7 @@ def prepare(value):
 
 def execute(value, job):
     data, source = value["inputs"]["dataset"], value["inputs"]["model"]
-    Path(job["output_root"]).mkdir(parents=True)
+    Path(job["output_root"]).mkdir(parents=True, exist_ok=True)
     progress = FrameworkProgress(value)
     operation = value["operation"]
     if operation == "train":
