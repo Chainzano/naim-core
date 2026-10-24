@@ -2033,8 +2033,11 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
         auto v = body();
         if (!v.contains("revision") || v.at("revision") != d.at("revision"))
           throw Conflict("Draft changed. Reload it before saving.");
+        d.update(v);
+        d.erase("id");
+        d.erase("updated_at");
         return BuildJson(200,
-                         {{"draft", db.SaveDraft(id, v, v.at("revision"))}});
+                         {{"draft", db.SaveDraft(id, d, v.at("revision"))}});
       }
       if ((action == "validate" || action == "start") &&
           request.method == "POST") {

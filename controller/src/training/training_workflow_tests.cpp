@@ -47,6 +47,67 @@ HttpRequest Request(const std::string &method, const std::string &path,
   r.body = body.dump();
   return r;
 }
+void CheckPartialDraftUpdates(const std::filesystem::path &root) {
+  const auto directory = root / "partial-draft";
+  std::filesystem::create_directories(directory);
+  const auto path = (directory / "controller.sqlite").string();
+  naim::ControllerStore store(path);
+  store.Initialize();
+  naim::controller::ControllerRequestSupport support;
+  naim::controller::TrainingService service(support);
+  const auto call = [&](const HttpRequest &request) {
+    const auto response =
+        service.HandleRequest(path, directory.string(), request);
+    Check(response.has_value(), "partial draft request was not routed");
+    return *response;
+  };
+  const json original = {
+      {"output_name", "Two GPU readers"},
+      {"storage_node", "store01"},
+      {"gpu_budget_hours", 24},
+      {"operator_username", "operator"},
+      {"experiment_budget_id", "shared-budget"},
+      {"graph", {{"nodes", json::array()}, {"edges", json::array()}}}};
+  const auto created = call(Request("POST", "drafts", original));
+  Check(created.status_code == 201, "partial update draft was not created");
+  const auto first = json::parse(created.body).at("draft");
+  const auto route = "drafts/" + first.at("id").get<std::string>();
+  auto graph = original.at("graph");
+  graph["nodes"].push_back({{"id", "reader"},
+                            {"type", "train"},
+                            {"settings", {{"gpu_ids", json::array({"3"})}}}});
+  const json patch = {{"revision", first.at("revision")}, {"graph", graph}};
+  const auto changed = call(Request("PATCH", route, patch));
+  Check(changed.status_code == 200, "partial graph update failed");
+  const auto next = json::parse(changed.body).at("draft");
+  for (const auto &[key, value] : original.items())
+    Check(next.at(key) == (key == "graph" ? graph : value),
+          "partial graph update changed omitted field " + key);
+  Check(call(Request("PATCH", route, patch)).status_code == 409,
+        "a stale partial update overwrote the newer graph");
+  const auto renamed = call(Request(
+      "PATCH", route,
+      {{"revision", next.at("revision")}, {"output_name", "Renamed readers"}}));
+  Check(renamed.status_code == 200, "partial name update failed");
+  const auto named = json::parse(renamed.body).at("draft");
+  Check(named.at("output_name") == "Renamed readers" &&
+            named.at("graph") == graph && named.at("gpu_budget_hours") == 24 &&
+            named.at("storage_node") == "store01" &&
+            named.at("experiment_budget_id") == "shared-budget" &&
+            named.at("operator_username") == "operator",
+        "partial name update lost graph, ownership or budget settings");
+  const auto cleared = call(Request("PATCH", route,
+                                    {{"revision", named.at("revision")},
+                                     {"gpu_budget_hours", 0},
+                                     {"storage_node", ""}}));
+  Check(cleared.status_code == 200,
+        "explicit empty draft settings were refused");
+  const auto final = json::parse(cleared.body).at("draft");
+  Check(final.at("gpu_budget_hours") == 0 && final.at("storage_node") == "" &&
+            final.at("output_name") == "Renamed readers" &&
+            final.at("graph") == graph,
+        "explicit empty settings did not replace their previous values");
+}
 void CheckMeasuredProgress(const std::filesystem::path &root) {
   const auto directory = root / "measured-progress";
   std::filesystem::create_directories(directory);
@@ -1620,6 +1681,7 @@ int training_workflow_tests() {
       }})}};
   Check(naim::controller::ValidateTrainingExecutor(executor) == executor,
         "valid executor manifest rejected");
+  CheckPartialDraftUpdates(root);
   CheckMeasuredProgress(root);
   CheckStorageCapacityAdmission(root, executor);
   CheckSkippedBranchInputs(root, executor);
