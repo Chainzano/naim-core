@@ -47,6 +47,28 @@ HttpRequest Request(const std::string &method, const std::string &path,
   r.body = body.dump();
   return r;
 }
+void CheckOptionalRecoveryModelPort() {
+  json inputs = json::array(
+      {{{"key", "model"}, {"type", "model"}},
+       {{"key", "vocabulary_model"}, {"type", "model"}, {"required", false}}});
+  json config = {
+      {"executor_operation", "train"},
+      {"executor_manifest",
+       {{"operations", json::array({{{"id", "train"}, {"inputs", inputs}}})}}}};
+  const json artifact = {{"kind", "model"}, {"artifact_contract_version", 2}};
+  Check(naim::controller::TrainingRecoveryPort(config, artifact,
+                                               "weights_only") == "model",
+        "an optional vocabulary model hid the required recovery model input");
+  config["executor_manifest"]["operations"][0]["inputs"][1]["required"] = true;
+  bool refused = false;
+  try {
+    (void)naim::controller::TrainingRecoveryPort(config, artifact,
+                                                 "weights_only");
+  } catch (const std::invalid_argument &) {
+    refused = true;
+  }
+  Check(refused, "ambiguous required recovery model inputs were accepted");
+}
 void CheckPartialDraftUpdates(const std::filesystem::path &root) {
   const auto directory = root / "partial-draft";
   std::filesystem::create_directories(directory);
@@ -1681,6 +1703,7 @@ int training_workflow_tests() {
       }})}};
   Check(naim::controller::ValidateTrainingExecutor(executor) == executor,
         "valid executor manifest rejected");
+  CheckOptionalRecoveryModelPort();
   CheckPartialDraftUpdates(root);
   CheckMeasuredProgress(root);
   CheckStorageCapacityAdmission(root, executor);

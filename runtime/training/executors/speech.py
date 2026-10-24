@@ -1,6 +1,7 @@
 """Expose the tested Gemma audio reader through the shared executor protocol."""
 from collections import Counter
 import json
+import os
 from pathlib import Path
 
 from executor_sdk import artifact, checksum, request, result
@@ -66,6 +67,7 @@ def native_job(value, data, model):
                 if split == "validation": subsets.add(row.get("subset", "validation"))
                 writer.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
     config = dict(value["parameters"])
+    config["retain_initial_reader"] = (value.get("recovery_input") or {}).get("mode") == "weights_only"
     if value.get("previous_output_root") and value["operation"] == "calibrate":
         config["calibration_resume_root"] = str(Path(value["previous_output_root"]) / "native")
     config.update({"dataset_root": str(source_root), "dataset_version": data["sha256"],
@@ -122,14 +124,18 @@ def native_job(value, data, model):
             "runner_profile": "hf-audio-ctc", "training_config": config}
 
 
-def main():
-    value = request(); cuda(value)
+def prepare(value):
     data = checked_input(value, "dataset"); source = checked_input(value, "model")
     job = native_job(value, data, source)
     if value["operation"] == "train" and value["parameters"].get("vocabulary_policy") == "extend":
         if "vocabulary_model" not in value["inputs"]:
             raise ValueError("connect the full base text encoder to extend the saved word dictionary")
         job["training_config"]["prototype_model_path"] = checked_input(value, "vocabulary_model")["path"]
+    return job
+
+
+def execute(value, job):
+    data, source = value["inputs"]["dataset"], value["inputs"]["model"]
     Path(job["output_root"]).mkdir(parents=True)
     progress = FrameworkProgress(value)
     operation = value["operation"]
@@ -171,6 +177,8 @@ def main():
         run_job(job, progress)
     else:
         raise ValueError("unsupported speech operation")
+    if progress.rank != 0:
+        return
     report = progress.reported
     if not report or report["status"] not in {"completed", "stopped"}: raise InterruptedError("speech operation did not complete")
     if operation == "calibrate" and not report.get("complete"):
@@ -199,6 +207,11 @@ def main():
         import torch
         metadata = {key: report[key] for key in ["calibration", "evaluation", "original_evaluation", "checkpoint_comparison", "quantization"] if key in report}
         metadata["device_memory_bytes"] = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory
+        if operation == "train":
+            world = int(os.environ.get("WORLD_SIZE", "1"))
+            metadata["training_parallelism"] = {"backend": "torch_ddp" if world > 1 else "single_gpu",
+                                                "world_size": world,
+                                                "gpu_count": len(value["resources"]["gpu_ids"])}
         output = model_output(value, report["artifact_path"], "stt", "gemma-audio-reader-v1", complete=True,
                               requires_calibration=report.get("requires_calibration", False),
                               dataset_manifest_sha256=data["sha256"], split="validation", **metadata)
@@ -209,6 +222,35 @@ def main():
             result(outputs)
         else:
             result({"model": output})
+
+
+def main():
+    from distributed_execution import launch, process_group
+    value = request()
+    count = len(value["resources"]["gpu_ids"])
+    world = int(os.environ.get("WORLD_SIZE", "1"))
+    if world > 1 and world != count:
+        raise ValueError("distributed workers do not match the allocated GPUs")
+    prepared = Path(value["output_root"]) / "prepared-speech-job.json"
+    if count > 1:
+        if value["operation"] != "train":
+            raise ValueError("this speech operation requires one selected GPU")
+        if world == 1:
+            # Check and prepare shared files once, before any collective waits.
+            # All workers then read the same complete, private assignment view.
+            atomic_json(prepared, {"job_id": value["job_id"], "assignment_id": value["assignment_id"],
+                                   "job": prepare(value)})
+            launch("executors.speech", count)
+            return
+        saved = json.loads(prepared.read_text())
+        if (saved["job_id"], saved["assignment_id"]) != (value["job_id"], value["assignment_id"]):
+            raise ValueError("prepared speech inputs belong to another assignment")
+        job = saved["job"]
+    else:
+        job = prepare(value)
+    device = cuda(value)
+    with process_group(device, value.get("execution_deadline_monotonic")):
+        execute(value, job)
 
 
 if __name__ == "__main__":

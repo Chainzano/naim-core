@@ -72,7 +72,8 @@ std::string TrainingRecoveryPort(const Json &config, const Json &artifact,
   const auto operation = Operation(config);
   std::vector<Json> ports;
   for (const auto &port : operation.at("inputs")) {
-    if (port.at("type") == kind && !port.value("multiple", false))
+    if (port.at("type") == kind && !port.value("multiple", false) &&
+        (mode != "weights_only" || port.value("required", true)))
       ports.push_back(port);
     if (mode == "weights_only" && port.at("type") == "checkpoint" &&
         port.value("required", true))

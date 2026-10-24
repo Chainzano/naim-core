@@ -21,7 +21,7 @@ def native_files(root, step=3):
 class TrainingCheckpointTests(unittest.TestCase):
     def test_rotation_waits_for_durable_state_and_retains_previous_on_failure(self):
         calls = []
-        trainer = SimpleNamespace(args=SimpleNamespace(save_total_limit=2, should_save=True, output_dir="native"),
+        trainer = SimpleNamespace(args=SimpleNamespace(save_total_limit=2, should_save=True, output_dir="native", world_size=1),
                                   state=SimpleNamespace(best_model_checkpoint="native/checkpoint-1"))
         def native_save():
             self.assertIsNone(trainer.args.save_total_limit)

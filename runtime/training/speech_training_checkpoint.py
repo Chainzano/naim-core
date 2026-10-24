@@ -19,8 +19,17 @@ class SpeechTrainingCheckpoint(TrainerCheckpoint):
         self.native = Path(value["output_root"]) / "native"
         super().__init__(value, "transformers-gemma-audio", FORMAT)
         if self.resume_path:
+            import torch.distributed as distributed
+            if distributed.is_initialized() and distributed.get_rank() != 0:
+                source = Path(self.resume_path)
+                distributed.barrier()
+                step = json.loads((source / "trainer_state.json").read_text())["global_step"]
+                self.resume_path = str(self.native / ("checkpoint-" + str(step)))
+                return
             self.resume_path = self.restore(Path(self.resume_path))
             self.mark(self.resume_path)
+            if distributed.is_initialized():
+                distributed.barrier()
 
     def mark(self, path, scaler_required=False):
         root = Path(path).resolve(strict=True)

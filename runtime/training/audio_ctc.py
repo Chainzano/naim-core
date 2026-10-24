@@ -423,7 +423,8 @@ def train(job, progress=None, recovery=None):
     dtype = torch.bfloat16
     if device.type == "cuda":
         torch.cuda.set_device(device)
-    if int(os.environ.get("WORLD_SIZE", "1")) > 1 and not torch.distributed.is_initialized():
+    owns_group = int(os.environ.get("WORLD_SIZE", "1")) > 1 and not torch.distributed.is_initialized()
+    if owns_group:
         torch.distributed.init_process_group("nccl" if device.type == "cuda" else "gloo")
     rows = load_manifest(job["dataset_source"], config.get("dataset_root"), config.get("dataset_sources"))
     validation_source = config.get("validation_source")
@@ -549,6 +550,10 @@ def train(job, progress=None, recovery=None):
                                   bool(getattr(self.args, "fp16", False)))
             native_save = super()._save_checkpoint
             save_before_rotation(self, lambda: native_save(model, trial), complete)
+            if torch.distributed.is_initialized():
+                stop = torch.tensor(int(self.control.should_training_stop), device=self.args.device)
+                torch.distributed.all_reduce(stop, op=torch.distributed.ReduceOp.MAX)
+                self.control.should_training_stop = bool(stop.item())
 
         def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
             inputs["augmentation_step"] = self.state.global_step
@@ -587,6 +592,15 @@ def train(job, progress=None, recovery=None):
         entry = save_candidate(model, root, step)
         progress.emit("events", phase="reader-candidate-saved", **entry)
         return len(saved_candidates(root)) >= int(config.get("max_reader_candidates", 31))
+
+    if config.get("retain_initial_reader") and not resume and progress.rank == 0:
+        # A new optimizer must still compare against the connected trained
+        # weights when choosing its calibrated result.
+        if not deferred_selection or job["method"] != "ctc_head":
+            raise ValueError("retaining initial reader weights requires frozen-reader calibrated selection")
+        if int(config.get("max_reader_candidates", 31)) < 2:
+            raise ValueError("retain capacity for the initial reader and a trained candidate")
+        retain_candidate(0)
 
     trainer = SpeechTrainer(model=model, args=arguments, train_dataset=train_dataset,
                       eval_dataset=periodic_validation, data_collator=data_collator,
@@ -654,6 +668,7 @@ def train(job, progress=None, recovery=None):
             atomic_json(provenance / "model-selection.json", {**selection,
                 "checkpoint": checkpoint})
         atomic_json(provenance / "training.json", {"job_id": job["job_id"], "assignment_id": job.get("assignment_id"),
+            "world_size": int(os.environ.get("WORLD_SIZE", "1")), "gpu_ids": config.get("gpu_ids", []),
             "encoder_sha256": frozen_after, "base_model_revision": config.get("base_model_revision"),
             "initial_reader_path": config.get("initial_reader_path"),
             "reader_initialization": config.get("reader_initialization", "full"),
@@ -684,5 +699,5 @@ def train(job, progress=None, recovery=None):
                         model_selection={**selection, "checkpoint": checkpoint},
                         dataset_sources=config.get("dataset_sources", []),
                         reader_candidates=saved_candidates(root), training_checkpoint=training_checkpoint)
-    if torch.distributed.is_initialized():
+    if owns_group:
         torch.distributed.destroy_process_group()
