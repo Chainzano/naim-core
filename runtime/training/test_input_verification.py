@@ -1,8 +1,9 @@
 import hashlib
 import json
+import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 from input_verification import verify_files, verification_receipt
@@ -91,6 +92,92 @@ class InputVerificationTests(unittest.TestCase):
                 if process.is_alive(): process.terminate(); process.join()
                 self.assertEqual(process.exitcode, 0)
             self.assertEqual(json.loads(verification_receipt(root, "version").read_text())["files"][0]["sha256"], files[0]["sha256"])
+
+    def test_releasing_a_shared_link_requires_a_second_complete_hash(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "version"
+            root.mkdir()
+            data, alias = root / "data", root.parent / "other-copy"
+            data.write_bytes(b"audio")
+            os.link(data, alias)
+            progress = Mock()
+            progress.should_stop.return_value = False
+            progress.verification_progress.side_effect = lambda *args: alias.unlink(missing_ok=True)
+            files = [{"path": "data", "sha256": hashlib.sha256(b"audio").hexdigest()}]
+            verify_files(root, files, "version", progress)
+            self.assertEqual(progress.verification_progress.call_count, 2)
+            saved = json.loads(verification_receipt(root, "version").read_text())
+            self.assertEqual(saved["files"][0]["ctime"], data.stat().st_ctime_ns)
+            progress.verification_progress.reset_mock()
+            verify_files(root, files, "version", progress)
+            progress.verification_progress.assert_not_called()
+
+    def test_link_change_does_not_hide_a_payload_change_with_restored_mtime(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "version"
+            root.mkdir()
+            data, alias = root / "data", root.parent / "other-copy"
+            data.write_bytes(b"audio")
+            os.link(data, alias)
+            progress = Mock()
+            progress.should_stop.return_value = False
+
+            def change(*args):
+                if alias.exists():
+                    before = data.stat()
+                    alias.unlink()
+                    data.write_bytes(b"other")
+                    os.utime(data, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+            progress.verification_progress.side_effect = change
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                verify_files(root, [{"path": "data", "sha256": hashlib.sha256(b"audio").hexdigest()}], "version", progress)
+            self.assertFalse(verification_receipt(root, "version").exists())
+
+    def test_continuous_link_changes_do_not_produce_a_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "version"
+            root.mkdir()
+            data, alias = root / "data", root.parent / "other-copy"
+            data.write_bytes(b"audio")
+            progress = Mock()
+            progress.should_stop.return_value = False
+
+            def change(*args):
+                if alias.exists():
+                    alias.unlink()
+                else:
+                    os.link(data, alias)
+
+            progress.verification_progress.side_effect = change
+            with self.assertRaisesRegex(ValueError, "changed during verification"):
+                verify_files(root, [{"path": "data", "sha256": hashlib.sha256(b"audio").hexdigest()}], "version", progress)
+            self.assertEqual(progress.verification_progress.call_count, 3)
+            self.assertFalse(verification_receipt(root, "version").exists())
+
+    def test_in_place_write_and_replacement_still_fail_during_hashing(self):
+        for replace in [False, True]:
+            with self.subTest(replace=replace), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                data = root / "data"
+                data.write_bytes(b"audio")
+                progress = Mock()
+                progress.should_stop.return_value = False
+
+                def change(*args):
+                    if replace:
+                        other = root / "replacement"
+                        other.write_bytes(b"audio")
+                        other.replace(data)
+                    else:
+                        before = data.stat()
+                        data.write_bytes(b"audio")
+                        os.utime(data, ns=(before.st_atime_ns, before.st_mtime_ns + 1))
+
+                progress.verification_progress.side_effect = change
+                with self.assertRaisesRegex(ValueError, "changed during verification"):
+                    verify_files(root, [{"path": "data", "sha256": hashlib.sha256(b"audio").hexdigest()}], "version", progress)
+                self.assertFalse(verification_receipt(root, "version").exists())
 
 
 class ModelPlacementTests(unittest.TestCase):

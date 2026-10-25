@@ -29,6 +29,51 @@ def verify_files(root, files, version, progress=None):
         return _verify_files(root, files, version, progress, receipt)
 
 
+def _payload_stamp(stat):
+    return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns,
+            stat.st_mode, stat.st_uid, stat.st_gid)
+
+
+def _verify_file(root, entry, progress):
+    # Shared cache copies are hard links. Releasing another copy changes ctime
+    # and nlink without writing this payload. Require another complete hash
+    # after that change; all other in-flight changes still fail closed.
+    for attempt in range(3):
+        if progress and progress.should_stop():
+            raise InterruptedError("input verification stopped")
+        path = (root / entry["path"]).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise ValueError("input file leaves its version root or is missing")
+        before = path.stat()
+        if before.st_size != entry["size"]:
+            raise ValueError("input file size changed: " + entry["path"])
+        if progress:
+            progress.emit("events", phase="verifying-inputs",
+                          file=entry["path"], retry=attempt)
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            while True:
+                block = handle.read(8 * 1024 ** 2)
+                if not block:
+                    break
+                if progress and progress.should_stop():
+                    raise InterruptedError("input verification stopped")
+                digest.update(block)
+                if progress:
+                    progress.verification_progress(path, handle.tell(), entry["size"])
+        if digest.hexdigest() != entry["sha256"]:
+            raise ValueError("input checksum mismatch: " + entry["path"])
+        after = path.stat()
+        if progress and progress.should_stop():
+            raise InterruptedError("input verification stopped")
+        if _payload_stamp(before) != _payload_stamp(after):
+            raise ValueError("input changed during verification: " + entry["path"])
+        if before.st_ctime_ns == after.st_ctime_ns and before.st_nlink == after.st_nlink:
+            return after
+        if before.st_nlink == after.st_nlink or attempt == 2:
+            raise ValueError("input changed during verification: " + entry["path"])
+
+
 def _verify_files(root, files, version, progress, receipt):
     if progress and progress.should_stop():
         raise InterruptedError("input verification stopped")
@@ -53,26 +98,8 @@ def _verify_files(root, files, version, progress, receipt):
         except (OSError, json.JSONDecodeError):
             pass
     for entry in checked:
-        if progress:
-            if progress.should_stop():
-                raise InterruptedError("input verification stopped")
-            progress.emit("events", phase="verifying-inputs", file=entry["path"])
-        digest = hashlib.sha256()
-        with (root / entry["path"]).open("rb") as handle:
-            while True:
-                block = handle.read(8 * 1024 ** 2)
-                if not block:
-                    break
-                if progress and progress.should_stop():
-                    raise InterruptedError("input verification stopped")
-                digest.update(block)
-                if progress:
-                    progress.verification_progress(root / entry["path"], handle.tell(), entry["size"])
-        if digest.hexdigest() != entry["sha256"]:
-            raise ValueError("input checksum mismatch: " + entry["path"])
-        stat = (root / entry["path"]).stat()
-        if (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino) != (entry["size"], entry["mtime"], entry["ctime"], entry["inode"]):
-            raise ValueError("input changed during verification")
+        stat = _verify_file(root, entry, progress)
+        entry.update(mtime=stat.st_mtime_ns, ctime=stat.st_ctime_ns, inode=stat.st_ino)
     if receipt:
         atomic_json(receipt, state)
 
