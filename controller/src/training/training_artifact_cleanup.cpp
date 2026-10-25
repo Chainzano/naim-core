@@ -144,6 +144,7 @@ Json TrainingArtifactCleanup::Plan(const Json &run,
   if (!purge)
     protected_hashes.insert(keep);
   Json retained = Json::array();
+  Json retained_attempts = Json::array();
   for (const auto &stage : run.at("stages")) {
     if (stage.value("reused", false))
       continue;
@@ -160,8 +161,19 @@ Json TrainingArtifactCleanup::Plan(const Json &run,
           db_.get(),
           "SELECT 1 FROM training_artifact_outputs WHERE job_id=?1 LIMIT 1");
       known.BindText(1, job->id);
-      if (!known.StepRow())
+      if (!known.StepRow()) {
+        // Failed attempts without checked checkpoints have no output versions
+        // to collect. Keep their workspace and continue with verified outputs.
+        if (job->status == "failed" && !artifacts.CanRetireWorkspace(job->id)) {
+          retained_attempts.push_back(
+              {{"job_id", job->id},
+               {"reason_code", "unverified_attempt"},
+               {"reason", "Keep failed work without checked checkpoint "
+                          "publication."}});
+          continue;
+        }
         artifacts.RegisterJob(job->id, job->output_name);
+      }
       Statement outputs(
           db_.get(),
           "SELECT sha256 FROM training_artifact_outputs WHERE job_id=?1");
@@ -338,9 +350,13 @@ Json TrainingArtifactCleanup::Plan(const Json &run,
            {"reason",
             "No checked canonical copy on a worker with cleanup support."}});
   }
-  Json plan{{"run_id", run.at("id")}, {"keep_sha256", keep},
-            {"actor_user_id", actor}, {"key_id", key},
-            {"targets", targets},     {"retained", retained}};
+  Json plan{{"run_id", run.at("id")},
+            {"keep_sha256", keep},
+            {"actor_user_id", actor},
+            {"key_id", key},
+            {"targets", targets},
+            {"retained", retained},
+            {"retained_attempts", retained_attempts}};
   plan["purge_sha256"] = purge_sha;
   plan["references_sha256"] = naim::ComputeSha256Hex(plan.dump());
   const auto id = naim::ComputeSha256Hex(naim::RandomTokenBase64());
@@ -481,8 +497,7 @@ Json TrainingArtifactCleanup::Enqueue(const std::string &id, int actor,
     assignment.desired_generation = 1;
     Json work{{"cleanup_id", id}, {"node_name", node}, {"targets", targets}};
     work["cleanup_key"] = naim::ComputeSha256Hex(work.dump());
-    assignment.desired_state_json =
-        Json{{"plan", work}}.dump();
+    assignment.desired_state_json = Json{{"plan", work}}.dump();
     assignments.push_back(store_.EnsureHostAssignment(assignment));
   }
   int cutoff = 0;
@@ -657,6 +672,7 @@ Json TrainingArtifactCleanup::Inspect(const std::string &id) {
           {"complete", complete},
           {"receipts", receipts},
           {"retained", plan.at("retained")},
+          {"retained_attempts", plan.value("retained_attempts", Json::array())},
           {"targets", plan.at("targets")}};
 }
 } // namespace naim::controller
