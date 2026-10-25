@@ -39,6 +39,13 @@ Budget applies to training and all GPU checks. Leave time for evaluation and
 reporting. A short test validates the mechanism; it is not evidence of a useful
 quality gain. Only the user can raise the key allowance.
 
+The run limit and shared experiment limit are separate. Read the latter with
+`training.budget.read`, using the run's `experiment_budget_id`. With explicit
+user approval, `training.budget.increase` can raise the owned experiment limit;
+`training.recover` with `gpu_budget_hours` raises the run limit for a new attempt.
+Both limits and the unchanged key allowance must cover the work. Raising a
+limit does not extend a lease already issued to an active attempt.
+
 ## Follow execution
 
 Use run summaries and metrics. Fetch new events or a bounded log page if work

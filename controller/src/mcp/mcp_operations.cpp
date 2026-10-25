@@ -114,6 +114,11 @@ Json Op(const char *id, const char *module, const char *method,
       field("settings", "object",
             "Changed fields from the affected block schema for new_attempt.",
             false);
+      field("gpu_budget_hours", "number",
+            "Run limit for new_attempt. This does not raise the shared "
+            "experiment limit or the key allowance. Use "
+            "training.budget.increase for an authorized experiment increase.",
+            false);
       field(
           "executor_update", "string",
           "Checked executor version SHA from this action's executor_versions. "
@@ -129,6 +134,10 @@ Json Op(const char *id, const char *module, const char *method,
             "action's recovery options.",
             false);
     }
+    if (name == "training.budget.increase")
+      field("limit_hours", "number",
+            "New total experiment limit in GPU-hours. Increase only with "
+            "explicit user approval. The key allowance remains unchanged.");
     if (name == "storage.browse") {
       field("node_name", "string",
             "Registered storage node from storage.resources.");
@@ -287,6 +296,15 @@ Json McpOperationCatalog() {
           "Your training runs and current status."),
        Op("training.run.read", "training", "GET", "/api/v1/training/runs/{id}",
           "Run status, graph and stage summaries."),
+       Op("training.budget.read", "training", "GET",
+          "/api/v1/training/budgets/{id}",
+          "Read an owned shared experiment budget. Use the run's "
+          "experiment_budget_id, not its run id."),
+       Op("training.budget.increase", "training", "PUT",
+          "/api/v1/training/budgets/{id}",
+          "Increase an owned experiment budget after explicit user approval. "
+          "Does not change a run limit or the key allowance.",
+          true, true),
        Op("training.results", "training", "GET",
           "/api/v1/training/runs/{id}/results",
           "Result summaries with detail_fields. Use detail=true and select for "

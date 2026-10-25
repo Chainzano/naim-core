@@ -6,6 +6,7 @@
 #include "naim/state/sqlite_statement.h"
 #include "naim/state/sqlite_store_support.h"
 #include "training/training_artifact_cleanup.h"
+#include "training/training_budget.h"
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -62,6 +63,13 @@ void CheckObjectOwner(ControllerStore &store, McpKeys &keys, const Json &key,
     return;
   const std::string id = args.at("id");
   const int owner = key.at("owner_user_id");
+  if (operation.starts_with("training.budget.")) {
+    const auto budget = TrainingBudgetLedger(store.db_path()).Read(id);
+    if (budget.at("owner_user_id") != owner &&
+        budget.at("creator_user_id") != owner)
+      throw std::out_of_range("Training budget not found for this owner.");
+    return;
+  }
   if (operation.starts_with("training.draft.") ||
       operation == "training.validate" || operation == "training.start") {
     if (!keys.OwnsDraft(id, owner))
