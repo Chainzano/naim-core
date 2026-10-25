@@ -1,8 +1,9 @@
 #include "mcp/mcp_http.h"
 #include "mcp/mcp_keys.h"
 #include "mcp/mcp_operations.h"
-#include "training/training_service.h"
 #include "naim/security/crypto_utils.h"
+#include "training/training_budget.h"
+#include "training/training_service.h"
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -346,12 +347,13 @@ int mcp_access_tests() {
   // Exercise the real Training route, including revision and receipt handling.
   ControllerRequestSupport training_support;
   TrainingService training(training_support);
-  const auto real_call = [&](const Json &body) {
+  const auto real_call = [&](const Json &body, const std::string &bearer = "") {
     HttpRequest request;
     request.method = "POST";
     request.path = "/api/v1/mcp/invoke";
     request.headers["authorization"] =
-        "Bearer " + write_key.at("secret").get<std::string>();
+        "Bearer " +
+        (bearer.empty() ? write_key.at("secret").get<std::string>() : bearer);
     request.body = body.dump();
     return *HandleMcpRequest(database, auth, request,
         [&](const HttpRequest &domain) {
@@ -387,5 +389,47 @@ int mcp_access_tests() {
   stale["request_id"] = "real-draft-stale-revision";
   check(Json::parse(real_call(stale).body).at("status_code") == 409,
         "MCP draft edit ignored a stale saved revision");
+
+  TrainingBudgetLedger ledger(database);
+  const auto budget = ledger.Create("Owned experiment", 24, owner.id, owner.id);
+  const auto foreign =
+      ledger.Create("Other experiment", 24, owner.id + 1, owner.id + 1);
+  const Json read_budget{{"tool", "naim_read"},
+                         {"operation", "training.budget.read"},
+                         {"arguments", {{"id", budget.at("id")}}}};
+  const auto read_receipt =
+      Json::parse(real_call(read_budget, training_key.at("secret")).body);
+  check(read_receipt.at("status_code") == 200 &&
+            read_receipt.at("data").at("budget").at("limit_hours") == 24,
+        "a read-only Training key could not read its experiment budget");
+  const auto key_limit =
+      keys.Read(write_key.at("key").at("id")).at("gpu_limit_hours");
+  const Json increase{
+      {"tool", "naim_apply"},
+      {"operation", "training.budget.increase"},
+      {"request_id", "owned-budget-increase"},
+      {"arguments",
+       {{"id", budget.at("id")}, {"body", {{"limit_hours", 24.5}}}}}};
+  check(real_call(increase, training_key.at("secret")).status_code == 403,
+        "a read-only Training key increased an experiment budget");
+  const auto increased = real_call(increase);
+  check(Json::parse(increased.body).at("status_code") == 200 &&
+            ledger.Read(budget.at("id")).at("limit_hours") == 24.5 &&
+            real_call(increase).body == increased.body &&
+            ledger.History(budget.at("id")).size() == 2,
+        "experiment increase failed or a repeated request changed its history");
+  check(keys.Read(write_key.at("key").at("id")).at("gpu_limit_hours") ==
+            key_limit,
+        "an experiment increase changed the permanent key allowance");
+  auto other_read = read_budget;
+  other_read["arguments"]["id"] = foreign.at("id");
+  check(real_call(other_read).status_code == 404,
+        "a key read another owner's experiment budget");
+  auto other_increase = increase;
+  other_increase["request_id"] = "foreign-budget-increase";
+  other_increase["arguments"]["id"] = foreign.at("id");
+  check(real_call(other_increase).status_code == 404 &&
+            ledger.Read(foreign.at("id")).at("limit_hours") == 24,
+        "an admin-owned key changed another owner's experiment budget");
   return 0;
 }
