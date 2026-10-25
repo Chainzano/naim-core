@@ -4,6 +4,7 @@
 #include "naim/state/sqlite_store_support.h"
 #include "training/training_artifact_cleanup.h"
 #include "training/training_artifacts.h"
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
@@ -128,6 +129,24 @@ int training_artifact_cleanup_tests() {
              {"job_ids", Json::array()},
              {"result",
               {{"sha256", winner}, {"library_run_id", "cleanup-run"}}}}})}};
+  auto failed = job;
+  failed.id = "failed-without-publication";
+  failed.status = "failed";
+  store.UpsertModelTrainingJob(failed);
+  run["stages"].push_back(
+      {{"key", "failed-train"}, {"job_ids", Json::array({failed.id})}});
+  auto registered_failed = failed;
+  registered_failed.id = "failed-with-registered-checkpoint";
+  store.UpsertModelTrainingJob(registered_failed);
+  {
+    naim::SqliteStatement producer(
+        raw, "INSERT INTO training_artifact_outputs VALUES(?1,?2)");
+    producer.BindText(1, registered_failed.id);
+    producer.BindText(2, checkpoint);
+    producer.StepDone();
+  }
+  run["stages"].push_back({{"key", "recovered-train"},
+                           {"job_ids", Json::array({registered_failed.id})}});
   store.UpsertModelTrainingRun({"cleanup-run", run.dump()});
   reject([&] { cleanup.Plan(run, "", owner.id, key, true, "", winner); },
          "training-only deletion unpinned a saved model");
@@ -144,6 +163,22 @@ int training_artifact_cleanup_tests() {
   check(plan.at("targets").size() == 1 &&
             plan.at("targets")[0].at("sha256") == loser,
         "cleanup did not preserve winner and dependencies");
+  check(std::count_if(plan.at("retained_attempts").begin(),
+                      plan.at("retained_attempts").end(),
+                      [&](const Json &entry) {
+                        return entry.value("job_id", std::string{}) ==
+                                   failed.id &&
+                               entry.value("reason_code", std::string{}) ==
+                                   "unverified_attempt";
+                      }) == 1,
+        "failed work without checked publication was not retained");
+  check(std::none_of(plan.at("retained_attempts").begin(),
+                     plan.at("retained_attempts").end(),
+                     [&](const Json &entry) {
+                       return entry.value("job_id", std::string{}) ==
+                              registered_failed.id;
+                     }),
+        "registered failed-attempt output was ignored");
   const auto pin = cleanup.Plan(run, base, owner.id, key).at("plan");
   check(pin.at("targets").size() == 1,
         "a different keep value unpinned the recorded winner");
@@ -209,6 +244,9 @@ int training_artifact_cleanup_tests() {
                                    naim::HostAssignmentStatus::Applied);
   check(cleanup.Inspect(plan.at("id")).at("complete"),
         "checked receipt did not finish cleanup");
+  check(cleanup.Inspect(plan.at("id")).at("retained_attempts") ==
+            plan.at("retained_attempts"),
+        "cleanup result lost the retained failed-attempt report");
   // Completed status is a read: another connection can retain a write lease.
   naim::sqlite_store_support::Exec(raw, "BEGIN IMMEDIATE");
   try {
