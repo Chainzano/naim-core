@@ -18,6 +18,12 @@ ConnectorProxyServer::ConnectorProxyServer(ConnectorRuntimeConfig config)
   if (config_.listen_port == config_.listen_proxy_port) {
     throw std::runtime_error("The listen proxy port must not be same as listen port");
   }
+
+  // Persistence is optional: an empty db_path yields a disabled store whose
+  // operations are no-ops, preserving the original in-memory-only behaviour.
+  store_ = std::make_unique<ConnectorStore>(config_.db_path,
+                                            config_.status_history_limit);
+  store_->Initialize();
 }
 
 int ConnectorProxyServer::Run() {
@@ -113,7 +119,9 @@ void ConnectorProxyServer::HandleStatusUpdate(const std::string &node_name,
   }
 
   connector_.UpdateNode(NodeLocation(node_name, "", ping_ms, load_status));
-  connector_.RecalculatePairs();
+  const auto new_pairs = connector_.RecalculatePairs();
+  PersistNewPairs(new_pairs);
+  PersistNodeStatus(node_name, ping_ms, load_status, payload);
 }
 
 bool ConnectorProxyServer::HasMetrics(const std::string &node_name) {
@@ -166,6 +174,58 @@ void ConnectorProxyServer::SendStatus(const std::string& node_name) const {
   if (auto session = it->second.lock()) {
     session->PlanToWrite(payload);
   }
+}
+
+void ConnectorProxyServer::PersistNewPairs(
+    const std::vector<std::pair<std::string, std::string>>& pairs) {
+  if (!store_ || !store_->enabled()) {
+    return;
+  }
+  for (const auto& [overload_node, free_node] : pairs) {
+    store_->InsertPair(overload_node, free_node);
+    // Both sides of a fresh pair are now paired; reflect that on both records
+    // (the overloaded node's own report may have pre-dated the pairing).
+    store_->SetNodeState(overload_node, "paired");
+    store_->SetNodeState(free_node, "paired");
+  }
+}
+
+void ConnectorProxyServer::PersistNodeStatus(const std::string& node_name, int ping_ms,
+                                             float load_status,
+                                             const nlohmann::json& payload) {
+  if (!store_ || !store_->enabled()) {
+    return;
+  }
+
+  // The node reports its telemetry under "status" as a serialized JSON string
+  // (SerializeHostTotalStatusJson). Accept an object too, for robustness.
+  std::string status_json = "{}";
+  if (payload.contains("status")) {
+    const auto& s = payload.at("status");
+    if (s.is_string()) {
+      status_json = s.get<std::string>();
+    } else if (s.is_object()) {
+      status_json = s.dump();
+    }
+  }
+
+  ConnectorNodeRecord record;
+  record.node_name = node_name;
+  record.ping = ping_ms;
+  record.total_load = load_status;
+  record.status_json = status_json;
+  if (connector_.HasPair(node_name)) {
+    record.state = "paired";
+  } else if (ping_ms <= 0) {
+    record.state = "unknown";
+  } else if (load_status > 0.5f) {
+    record.state = "overload";
+  } else {
+    record.state = "free";
+  }
+  store_->UpsertNode(record);
+  store_->AppendNodeStatus(node_name, ping_ms, static_cast<double>(load_status),
+                           status_json);
 }
 
 void ConnectorProxyServer::HandleMessage(const nlohmann::json &payload,
@@ -239,16 +299,37 @@ void ConnectorProxyServer::HandleError(const boost::system::error_code &ec,
   // partner can be told the pair is gone. Without this the partner's
   // controller would stay in the Ready state even though the proxy dropped
   // the pair (it only learns pairing from proxystatus pushes).
-  const std::string partner_node = connector_.GetPair(senderRef->NodeMame());
+  const std::string node_name = senderRef->NodeMame();
+  const std::string partner_node = connector_.GetPair(node_name);
 
   // Drop the session on both clean close and error. The strong refs in
   // sessions_/active_sessions must go or the session (and its socket)
   // leaks; the node must also leave the pairing state so pairs are
   // recomputed without a ghost "overloaded" node.
-  sessions_.erase(senderRef->NodeMame());
+  sessions_.erase(node_name);
   active_sessions.erase(senderRef);
-  if (connector_.RemoveNode(NodeLocation{senderRef->NodeMame(), "", 0, 0.0f})) {
-    connector_.RecalculatePairs();
+  if (connector_.RemoveNode(NodeLocation{node_name, "", 0, 0.0f})) {
+    const auto new_pairs = connector_.RecalculatePairs();
+    PersistNewPairs(new_pairs);
+  }
+
+  // Persist the pair breakage (either orientation) and mark the node offline so
+  // the record survives the disconnect.
+  if (!node_name.empty()) {
+    if (!partner_node.empty()) {
+      store_->MarkPairBroken(node_name, partner_node);
+      // The surviving partner is unpaired again; restore its availability state
+      // from its last-known load so the record doesn't linger as "paired".
+      if (auto partner = store_->LoadNode(partner_node)) {
+        store_->SetNodeState(partner_node,
+                             partner->total_load > 0.5 ? "overload" : "free");
+      }
+    }
+    ConnectorNodeRecord offline;
+    offline.node_name = node_name;
+    offline.ping = 0;
+    offline.state = "offline";
+    store_->UpsertNode(offline);
   }
 
   // Re-notify the former partner so its status reflects the new (possibly

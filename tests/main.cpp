@@ -122,6 +122,8 @@ int controller_language_support_tests();
 int knowledge_store_tests();
 #ifdef NAIM_FEATURE_DELEGATION
 int connector_server_tests();
+int connector_store_tests();
+int connector_store_integration_tests();
 int connector_delegation_integration_tests();
 int connector_load_override_tests();
 int connector_pairing_state_tests();
@@ -202,6 +204,8 @@ int main(int argc, char** argv) {
         {"auth_http_service_tests", auth_http_service_tests},
 #ifdef NAIM_FEATURE_DELEGATION
         {"connector_server_tests", connector_server_tests},
+        {"connector_store", connector_store_tests},
+        {"connector_store_integration", connector_store_integration_tests},
   {"connector_delegation_integration", connector_delegation_integration_tests},
   {"connector_load_override", connector_load_override_tests},
   {"connector_pairing_state", connector_pairing_state_tests},
@@ -267,6 +271,8 @@ int main(int argc, char** argv) {
 
 #ifdef NAIM_FEATURE_DELEGATION
     connector_server_tests();
+    connector_store_tests();
+    connector_store_integration_tests();
     connector_delegation_integration_tests();
     connector_load_override_tests();
     connector_pairing_state_tests();

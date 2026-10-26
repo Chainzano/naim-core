@@ -2,8 +2,12 @@
 
 #include "connector.h"
 #include <connector_session.h>
+#include "connector_store.h"
 #include <nlohmann/json_fwd.hpp>
+#include <memory>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 using boost::asio::ip::tcp;
 
@@ -15,7 +19,8 @@ struct ConnectorRuntimeConfig {
   std::string listen_host = "127.0.0.1";
   int listen_port = 18300;
   int listen_proxy_port = 18301;
-
+  std::string db_path;              // empty => persistence disabled
+  int status_history_limit = 5000;  // cap for connector_node_status per node
 };
 
 
@@ -47,8 +52,14 @@ private:
 
   void SendStatus(const std::string &node_name) const;
 
+  // Persistence hooks (no-ops when the store is disabled).
+  void PersistNewPairs(const std::vector<std::pair<std::string, std::string>>& pairs);
+  void PersistNodeStatus(const std::string& node_name, int ping_ms,
+                         float load_status, const nlohmann::json& payload);
+
   naim::connector_server::Connector connector_;
   ConnectorRuntimeConfig config_;
+  std::unique_ptr<ConnectorStore> store_;
 
   // Boost Asio core objects
   boost::asio::io_context io_context_;

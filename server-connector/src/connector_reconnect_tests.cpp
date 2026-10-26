@@ -18,6 +18,7 @@
 #include <app/controller_connector_service.h>
 
 #include <connector_proxy_server.h>
+#include <connector_store.h>
 #include <connector.h>
 #include <telemetry/telemetry_live_store.h>
 
@@ -341,5 +342,116 @@ int connector_proxy_reconnect_tests() {
   pump.reset();
 
   std::printf("connector proxy reconnect (kill + restart, both sides re-paired): OK\n");
+  return 0;
+}
+
+// In-process integration test for the connector's SQLite persistence, driven
+// over the real websocket transport: the proxy is configured with a db path,
+// two nodes (one overloaded, one free) connect and form a pair, and we verify
+// the nodes, the pair, and the status history all land in the database. We then
+// hard-kill the overloaded node and verify the pair is marked broken and the
+// node is recorded offline.
+int connector_store_integration_tests() {
+  TempDir temp;
+  const std::string connector_db = (temp.path / "connector.sqlite").string();
+  const std::string node_a_db = (temp.path / "node-a.sqlite").string();
+  const std::string node_b_db = (temp.path / "node-b.sqlite").string();
+
+  const int proxy_port = FindFreePort();
+  ConnectorRuntimeConfig config;
+  config.service_id = "connector_store_integration";
+  config.listen_host = "127.0.0.1";
+  config.listen_port = FindFreePort();
+  config.listen_proxy_port = proxy_port;
+  config.db_path = connector_db;  // enable SQLite persistence
+  config.status_history_limit = 50;
+
+  auto pump = std::make_unique<Pump>();
+  auto proxy = std::make_unique<ConnectorProxyServer>(config);
+  Expect(proxy->Run() == 0, "proxy started with a db path");
+
+  auto node_a = std::make_unique<ReconnectNode>(node_a_db, "int-node-a", proxy_port);
+  auto node_b = std::make_unique<ReconnectNode>(node_b_db, "int-node-b", proxy_port);
+  node_a->set_overloaded(true);   // A delegates (the overloaded node)
+  node_b->set_overloaded(false);  // B receives (the free neighbour)
+  node_a->run();
+  node_b->run();
+  const asio::io_context* ctx_a = node_a->ioContext().get();
+  pump->add_context(node_a->ioContext());
+  pump->add_context(node_b->ioContext());
+  pump->set_proxy(proxy.get());
+
+  Expect(WaitUntil([&] {
+             return node_a->status() == ControllerConnectorService::Ready &&
+                    node_b->status() == ControllerConnectorService::Ready;
+           }, std::chrono::seconds(15)),
+         "both nodes reached Ready (a pair formed)");
+
+  // The proxy persists synchronously on its io thread; poll the DB until both
+  // nodes are recorded as "paired" (a couple of heartbeats after the pair forms).
+  Expect(WaitUntil([&] {
+           naim::connector_server::ConnectorStore s(connector_db);
+           s.Initialize();
+           bool a_paired = false;
+           bool b_paired = false;
+           for (const auto& n : s.LoadNodes()) {
+             if (n.node_name == "int-node-a") a_paired = (n.state == "paired");
+             if (n.node_name == "int-node-b") b_paired = (n.state == "paired");
+           }
+           return a_paired && b_paired;
+         }, std::chrono::seconds(15)),
+         "both nodes recorded as 'paired' in sqlite");
+
+  {
+    naim::connector_server::ConnectorStore store(connector_db);
+    store.Initialize();
+    Expect(store.LoadNodes().size() == 2, "both nodes persisted");
+
+    auto active = store.LoadPairs(std::string("active"));
+    Expect(active.size() == 1, "exactly one active pair persisted");
+    Expect(!active.empty() && active.front().overload_node == "int-node-a" &&
+               active.front().free_node == "int-node-b",
+           "pair stored as (overload=int-node-a, free=int-node-b)");
+
+    Expect(!store.LoadNodeStatus("int-node-a").empty(), "node-a has status history");
+    Expect(!store.LoadNodeStatus("int-node-b").empty(), "node-b has status history");
+  }
+
+  // Hard-kill node A: its socket closes, the proxy marks the pair broken and
+  // records A as offline, and tells B the pair is gone.
+  node_a.reset();
+  pump->drop_context(ctx_a);
+  Expect(WaitUntil(
+             [&] { return node_b->status() == ControllerConnectorService::Available; },
+             std::chrono::seconds(10)),
+         "surviving partner B was told the pair is gone");
+
+  {
+    naim::connector_server::ConnectorStore store(connector_db);
+    store.Initialize();
+    Expect(store.LoadPairs(std::string("active")).empty(),
+           "no active pairs after node A left");
+    Expect(store.LoadPairs(std::string("broken")).size() == 1,
+           "pair marked broken after node A left");
+    auto node_a_rec = store.LoadNode("int-node-a");
+    Expect(node_a_rec.has_value() && node_a_rec->state == "offline",
+           "node A recorded offline after disconnect");
+    auto node_b_rec = store.LoadNode("int-node-b");
+    Expect(node_b_rec.has_value() && node_b_rec->state == "free",
+           "surviving node B back to 'free' after its pair broke");
+  }
+
+  // Teardown: freeze the proxy and stop the pump FIRST (this joins its thread,
+  // so no io_context is polled while we destroy the node). If the node's
+  // context were still being polled while the node object is gone, the proxy
+  // closing the socket would run the session error handler on freed memory.
+  // With the pump stopped the node's context is abandoned cleanly, then the
+  // proxy is destroyed.
+  pump->set_proxy(nullptr);
+  pump.reset();
+  node_b.reset();
+  proxy.reset();
+
+  std::printf("connector store integration (proxy -> sqlite): OK\n");
   return 0;
 }

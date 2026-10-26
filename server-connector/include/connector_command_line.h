@@ -15,6 +15,8 @@ public:
   std::optional<std::string> listen_host() const;
 
   std::optional<int> listen_port() const;
+
+  std::optional<std::string> db() const;
 };
 
 }  // namespace naim::controller

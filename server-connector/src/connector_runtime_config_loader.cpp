@@ -15,6 +15,9 @@ ConnectorRuntimeConfig ConnectorRuntimeConfigLoader::LoadFromEnvironment() const
   // never reach the proxy, the pair never became "Ready" on the controller,
   // and delegation silently fell back to a local create.
   config.listen_proxy_port = GetEnvIntOr("NAIM_CONNECTOR_PROXY_PORT", 18301);
+  config.db_path = GetEnvOr("NAIM_CONNECTOR_DB_PATH", "");
+  config.status_history_limit =
+      GetEnvIntOr("NAIM_CONNECTOR_STATUS_HISTORY_LIMIT", 5000);
     return config;
 }
 

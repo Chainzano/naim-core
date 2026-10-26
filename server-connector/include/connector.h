@@ -3,6 +3,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace naim::connector_server {
@@ -29,7 +30,9 @@ public:
   bool AddNode(const NodeLocation& node);
   void UpdateNode(const NodeLocation& node);
   bool RemoveNode(const NodeLocation& node);
-  void RecalculatePairs();
+  // Returns the pairs newly established by this pass so the caller (the proxy)
+  // can persist them; the in-memory notification push still happens internally.
+  std::vector<std::pair<std::string, std::string>> RecalculatePairs();
   std::string GetPair(const std::string& node_name);
   bool HasPair(const std::string& node_name) const;
 

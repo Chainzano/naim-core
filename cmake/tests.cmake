@@ -76,6 +76,8 @@ if (NAIM_ENABLE_TESTS)
       server-connector/src/connector_runtime_config_loader.cpp
       server-connector/src/connector_server.cpp
       server-connector/src/connector_proxy_server.cpp
+      server-connector/src/connector_store.cpp
+      server-connector/src/connector_store_tests.cpp
       server-connector/src/connector_session.cpp
       server-connector/src/signal_handler.cpp
     )

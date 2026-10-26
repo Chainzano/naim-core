@@ -9,6 +9,7 @@ add_executable(
   server-connector/src/signal_handler.cpp
   server-connector/src/connector_server.cpp
   server-connector/src/connector_proxy_server.cpp
+  server-connector/src/connector_store.cpp
   server-connector/src/connector_runtime_config_loader.cpp
   server-connector/src/connector_command_line.cpp
   server-connector/src/connector_session.cpp

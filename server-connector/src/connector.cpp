@@ -132,7 +132,7 @@ bool Connector::RemoveNode(const NodeLocation &node) {
   return false;
 }
 
-void Connector::RecalculatePairs() {
+std::vector<std::pair<std::string, std::string>> Connector::RecalculatePairs() {
   std::vector<std::pair<std::string, std::string>> established_pairs;
 
   {
@@ -179,6 +179,7 @@ void Connector::RecalculatePairs() {
       server_->PairEstablished(overload_node, free_node);
     }
   }
+  return established_pairs;
 }
 
 std::string Connector::GetPair(const std::string &node_name) {
