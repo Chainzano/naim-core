@@ -21,4 +21,14 @@ describe("artifact publication progress", () => {
     expect(renderToStaticMarkup(<RunProgress job={empty} metrics={[]} />)).toContain("50.0% of output files saved and checked");
     expect(renderToStaticMarkup(<RunProgress job={{ ...empty, assignment_progress: { phase: "publishing" } }} metrics={[]} />)).toContain("Work total not reported");
   });
+  it("shows preparation without counting it against the training time limit", () => {
+    const preparing = { status: "running", phase: "starting", created_at: "2026-10-27 06:00:00",
+      training_config: { max_runtime_seconds: 36000 } };
+    const html = renderToStaticMarkup(<RunProgress job={preparing} metrics={[]} />);
+    expect(html).toContain("Preparing checked inputs");
+    expect(html).toContain("Action wall time");
+    expect(html).toContain("Executor time");
+    expect(html).not.toContain("of the time limit");
+    expect(html).not.toContain('value="0"');
+  });
 });

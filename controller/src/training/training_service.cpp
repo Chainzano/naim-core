@@ -1088,7 +1088,7 @@ json TrainingService::BuildRunPayload(
   auto finished_at = run.value("updated_at", std::string{});
   for (auto &stage : run["stages"]) {
     std::string status = stage.value("manual_status", "pending");
-    if (!stage.at("job_ids").empty()) {
+    if (!stage.value("reused", false) && !stage.at("job_ids").empty()) {
       const auto id = stage.at("job_ids").back().get<std::string>();
       stage["job_id"] = id;
       auto job = store.LoadModelTrainingJob(id);

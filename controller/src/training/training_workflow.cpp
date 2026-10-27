@@ -13,6 +13,7 @@
 #include "training/training_model_report.h"
 #include "training/training_native_artifacts.h"
 #include "training/training_recovery.h"
+#include "training/training_report_reuse.h"
 #include "training/training_service.h"
 #include "training/training_storage_lifecycle.h"
 #include "training/training_workflow_catalog.h"
@@ -2846,6 +2847,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             stage["manual_status"] = "stopped";
         } catch (const std::exception &error) { stage["error_message"] = error.what(); }
       }
+      if (stage.value("reused", false))
+        continue;
       for (const auto &jid : stage["job_ids"]) {
         const auto response = GetJob(db_path, jid, false);
         if (response.status_code != 200)
@@ -3595,6 +3598,19 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             stage["manual_status"] = "completed";
             continue;
           }
+          auto job = MakeJob(store, raw, block, input, jid);
+          if (settings.value("reuse_checked_results", true)) {
+            if (const auto reused = FindReusableTrainingReport(store, raw, job)) {
+              stage["result"] = reused->at("report");
+              stage["reused"] = true;
+              stage["report_reuse"] = {{"source_run_id", reused->at("run_id")},
+                                         {"source_job_id", reused->at("job_id")},
+                                         {"gpu_hours", 0}};
+              stage["job_ids"] = Json::array({reused->at("job_id")});
+              stage["manual_status"] = "completed";
+              continue;
+            }
+          }
           // A node cannot run two Training jobs on the same GPU. Keep the
           // dependent block pending instead of failing it inside hostd.
           const auto selected_gpus = settings.value("gpu_ids", Json::array());
@@ -3613,7 +3629,6 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
           }
           if (busy)
             continue;
-          auto job = MakeJob(store, raw, block, input, jid);
           const auto capacity_wait = StorageCapacityWait(store, job, active_jobs);
           if (!capacity_wait.empty()) {
             stage["resource_wait"] = capacity_wait;
