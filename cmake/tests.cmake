@@ -158,6 +158,8 @@ if (NAIM_ENABLE_TESTS)
     controller/src/training/training_recovery.cpp
     controller/src/training/training_native_artifacts.cpp
     controller/src/training/training_artifact_cleanup_tests.cpp
+    controller/src/training/training_report_reuse.cpp
+    controller/src/training/training_report_reuse_tests.cpp
     controller/src/training/training_artifacts_tests.cpp
     controller/src/training/training_workspace_lifecycle_tests.cpp
     controller/src/training/training_budget_service.cpp

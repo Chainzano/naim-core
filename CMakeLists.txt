@@ -788,6 +788,7 @@ add_executable(
   controller/src/training/training_credentials.cpp
   controller/src/training/training_workflow.cpp
   controller/src/training/training_executor_contract.cpp
+  controller/src/training/training_report_reuse.cpp
   controller/src/plane/plane_http_service.cpp
   controller/src/plane/plane_http_support.cpp
   controller/src/plane/plane_dashboard_skills_summary_service.cpp

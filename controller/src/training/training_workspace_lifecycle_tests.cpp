@@ -173,6 +173,25 @@ int training_workspace_lifecycle_tests() {
         prepared_inputs, prepared_configuration, false, &artifacts);
     check(!prepared_inputs.at("artifact").contains("copy_role"),
           "the internal copy role entered an executor content manifest");
+    {
+      const auto original = compute.capabilities_json;
+      auto capabilities = Json::parse(original);
+      capabilities["runtime_capabilities"]["training_input_cache"] = 2;
+      compute.capabilities_json = capabilities.dump();
+      store.UpsertRegisteredHost(compute);
+      Json shared = {{"model", artifacts.Resolve(sha, "compute", true)}};
+      const auto existing_path = shared.at("model").at("path");
+      Json configuration;
+      naim::controller::PrepareTrainingExecutorInputs(
+          store, "compute", "/compute/next-action", shared, configuration, true,
+          &artifacts);
+      check(shared.at("model").at("path") == existing_path &&
+                !shared.at("model").contains("transfer") &&
+                configuration.at("executor_files").empty(),
+            "a checked local copy was rebuilt for the next action");
+      compute.capabilities_json = original;
+      store.UpsertRegisteredHost(compute);
+    }
     sqlite3 *raw = nullptr;
     check(sqlite3_open(store.db_path().c_str(), &raw) == SQLITE_OK,
           "lease fixture database unavailable");

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { trainingPreparation } from "./trainingPreparation.js";
 const TrainingWorkflow = React.lazy(() => import("./TrainingWorkflow.jsx"));
 
 const runTimeFormat = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
@@ -22,14 +23,15 @@ export function Chart({ data, title, metric }) {
   </section>;
 }
 
-export function RunProgress({ job, metrics, stage = false }) {
+export function RunProgress({ job, metrics, events = [], stage = false }) {
   const label = stage ? "Stage progress" : "Run progress";
   const latest = metrics.at(-1);
+  const preparation = trainingPreparation(job, metrics, events);
   const result = activeStates.has(job.status) ? null : job.result;
   const elapsed = result?.elapsed_seconds ?? latest?.elapsed_seconds;
   const step = result?.step ?? latest?.step;
   const limit = job.training_config?.max_runtime_seconds;
-  const timePercent = Number.isFinite(elapsed) && limit > 0 ? 100 * elapsed / limit : 0;
+  const timePercent = !preparation && Number.isFinite(elapsed) && limit > 0 ? 100 * elapsed / limit : 0;
   const stepPercent = Number.isFinite(latest?.progress_percent) ? latest.progress_percent : 0;
   const recordingPercent = Number.isFinite(latest?.cached_recordings) && latest?.total_recordings > 0 ?
     100 * latest.cached_recordings / latest.total_recordings : null;
@@ -39,9 +41,10 @@ export function RunProgress({ job, metrics, stage = false }) {
   const publication = activeStates.has(job.status) && job.assignment_progress?.phase === "publishing" ? job.assignment_progress : null;
   const publicationPercent = publication?.bytes_total > 0 ? 100 * publication.bytes_done / publication.bytes_total :
     publication?.files_total > 0 ? 100 * publication.files_done / publication.files_total : null;
-  const hasProgress = completed || publicationPercent !== null || archivePercent !== null || recordingPercent !== null || Number.isFinite(latest?.progress_percent) || (Number.isFinite(elapsed) && limit > 0);
-  const percent = Math.min(100, Math.max(0, completed ? 100 : publicationPercent ?? archivePercent ?? recordingPercent ?? Math.max(timePercent, stepPercent)));
-  const basis = completed ? (stage ? "Stage completed" : "Run completed") : publicationPercent !== null ? "of output files saved and checked" : archivePercent !== null ? "of input archive checked" : recordingPercent !== null ? "of reported recordings" : timePercent >= stepPercent && limit > 0 ? "of the time limit" : "of planned steps";
+  const inputPercent = preparation?.bytesTotal > 0 && Number.isFinite(preparation.bytesDone) ? 100 * preparation.bytesDone / preparation.bytesTotal : preparation?.filesTotal > 0 && Number.isFinite(preparation.filesDone) ? 100 * preparation.filesDone / preparation.filesTotal : null;
+  const hasProgress = completed || publicationPercent !== null || archivePercent !== null || inputPercent !== null || recordingPercent !== null || (!preparation && (Number.isFinite(latest?.progress_percent) || (Number.isFinite(elapsed) && limit > 0)));
+  const percent = Math.min(100, Math.max(0, completed ? 100 : publicationPercent ?? archivePercent ?? inputPercent ?? recordingPercent ?? Math.max(timePercent, stepPercent)));
+  const basis = completed ? (stage ? "Stage completed" : "Run completed") : publicationPercent !== null ? "of output files saved and checked" : archivePercent !== null ? "of input archive checked" : inputPercent !== null ? "of the current input checked" : recordingPercent !== null ? "of reported recordings" : timePercent >= stepPercent && limit > 0 ? "of the time limit" : "of planned steps";
   const duration = (seconds) => {
     if (!Number.isFinite(seconds)) return "—";
     const value = Math.max(0, Math.floor(seconds));
@@ -49,12 +52,17 @@ export function RunProgress({ job, metrics, stage = false }) {
       .map((part) => String(part).padStart(2, "0")).join(":");
   };
   return <section className="training-dataset-summary training-run-progress" aria-label={label}>
+    {preparation && <p role="status">{preparation.title}{preparation.file ? ` · ${preparation.file}` : ""}</p>}
     <div className="card-row"><h4>{label}</h4><span className="list-detail">{!hasProgress ? "Work total not reported" : completed ? basis : `${percent.toFixed(1)}% ${basis}`}</span></div>
     {hasProgress ? <progress className="model-job-progress-bar" max="100" value={percent}
       aria-label={stage ? "Training stage progress" : "Training run progress"} aria-valuetext={completed ? basis : `${percent.toFixed(1)}% ${basis}`} />
       : <progress className="model-job-progress-bar" aria-label={stage ? "Training stage activity" : "Training run activity"} />}
     <dl className="training-run-stats">
-      {publication ? <>
+      {preparation ? <>
+        <div><dt>Action wall time</dt><dd>{duration(preparation.elapsed)}</dd></div>
+        <div><dt>Executor time</dt><dd>{duration(elapsed)}</dd></div>
+        {preparation.filesTotal > 0 && <div><dt>Files prepared</dt><dd>{Number(preparation.filesDone || 0).toLocaleString()} / {preparation.filesTotal.toLocaleString()}</dd></div>}
+      </> : publication ? <>
         <div><dt>Publication time</dt><dd>{duration(publication.publication_elapsed_seconds)}</dd></div>
         <div><dt>Compute time</dt><dd>{duration(job.result?.elapsed_seconds ?? elapsed)}</dd></div>
       </> : <>
@@ -68,7 +76,7 @@ export function RunProgress({ job, metrics, stage = false }) {
 
 export function RunActivity({ job, metrics, events, logs }) {
   const latest = activeStates.has(job.status) ? events.at(-1) : null;
-  const preparation = activeStates.has(job.status) && job.assignment_progress?.phase === "verifying-input-archive" ? job.assignment_progress : null;
+  const preparation = trainingPreparation(job, metrics, events);
   const publication = activeStates.has(job.status) && job.assignment_progress?.phase === "publishing" ? job.assignment_progress : null;
   const measured = Object.assign({}, ...metrics);
   const timeline = [...logs.map((item) => ({ ...item, stream: "log" })),
@@ -77,7 +85,7 @@ export function RunActivity({ job, metrics, events, logs }) {
     .sort((a, b) => (a.sequence || 0) - (b.sequence || 0)).slice(-2000);
   return <section className="training-live-activity" aria-label="Run activity">
     <h4>Current activity</h4>
-    <p className="list-detail">{preparation ? `${preparation.title} · ${preparation.detail}` : publication ? "Saving checked results to storage" : <>{latest?.phase || job.phase}{latest?.file ? ` · ${latest.file}` : ""}</>}</p>
+    <p className="list-detail">{preparation ? `${preparation.title}${preparation.detail ? ` · ${preparation.detail}` : ""}` : publication ? "Saving checked results to storage" : <>{latest?.phase || job.phase}{latest?.file ? ` · ${latest.file}` : ""}</>}</p>
     <dl className="training-run-stats">
       {publication && <>
         <div><dt>Files saved and checked</dt><dd>{Number(publication.files_done || 0).toLocaleString()} / {Number.isFinite(publication.files_total) ? publication.files_total.toLocaleString() : "—"}</dd></div>
@@ -86,7 +94,7 @@ export function RunActivity({ job, metrics, events, logs }) {
         <div><dt>Transfer speed</dt><dd>{Number.isFinite(publication.transfer_bytes_per_second) ? `${(publication.transfer_bytes_per_second / 1024 ** 2).toFixed(1)} MiB/s` : "Measuring"}</dd></div>
         <div><dt>Active batches</dt><dd>{Number(publication.active_batches || 0)}</dd></div>
       </>}
-      {preparation && Number.isFinite(preparation.bytes_done) && <div><dt>Archive verification</dt><dd>{(preparation.bytes_done / 1024 ** 3).toFixed(2)} / {(preparation.bytes_total / 1024 ** 3).toFixed(2)} GiB</dd></div>}
+      {preparation && Number.isFinite(preparation.bytesDone) && preparation.bytesTotal > 0 && <div><dt>Current input checked</dt><dd>{(preparation.bytesDone / 1024 ** 3).toFixed(2)} / {(preparation.bytesTotal / 1024 ** 3).toFixed(2)} GiB</dd></div>}
       {[["Prepared recordings", "prepared_recordings"], ["Cached recordings", "cached_recordings"],
         ["Cached audio hours", "cached_audio_hours"], ["Processed rows", "processed_rows"]]
         .filter(([, key]) => Number.isFinite(measured[key])).map(([label, key]) =>

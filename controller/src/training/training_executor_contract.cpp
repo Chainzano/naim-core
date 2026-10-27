@@ -481,26 +481,11 @@ void PrepareTrainingExecutorInputs(ControllerStore &store,
     if (!input.is_object() || !input.contains("path") ||
         !input.contains("node_name"))
       return;
-    if (input.at("node_name") == node) {
-      if (!input_cache)
-        return;
-      const auto sha = input.at("sha256").get<std::string>();
-      const auto destination = root + "/inputs/" + sha;
-      if (file_versions.insert(sha).second)
-        configuration["executor_files"].push_back(
-            {{"storage_node_name", node},
-             {"payload_source_path", input.at("path")},
-             {"payload_kind",
-              input.value("path_kind", std::string("directory"))},
-             {"manifest_source_path", input.at("manifest_path")},
-             {"manifest_sha256", input.at("manifest_sha256")},
-             {"sha256", sha},
-             {"target_root", destination}});
-      input["transfer"] = {{"type", "files-v2"},
-                           {"target_root", destination},
-                           {"local_source", true}};
+    // Resolve() selects a ready checked local replica. CommitJob pins its
+    // paths under the same transaction as workspace retirement. The runtime
+    // mounts it read-only and checks its immutable manifest before use.
+    if (input.at("node_name") == node)
       return;
-    }
     if (gpu && !input_cache)
       throw std::invalid_argument(
           "Prepare this input on the execution node before GPU work.");
@@ -798,6 +783,14 @@ Json TrainingExecutorBlocks(const Json &executors) {
                           {"default", Json::array()},
                           {"help", "Only these GPUs are exposed. Model "
                                    "computation requires CUDA."}});
+      if (operation.value("check_action", std::string{}) == "evaluate")
+        fields.push_back({{"key", "reuse_checked_results"},
+                          {"type", "boolean"},
+                          {"label", "Reuse matching checked results"},
+                          {"default", true},
+                          {"help", "Reuse your completed report when the model, "
+                                   "data, settings, runtime and devices match. "
+                                   "Turn off to run a fresh check."}});
       fields.push_back({{"key", "workspace_disk_gib"}, {"type", "number"},
                         {"label", "Peak workspace space · GiB"}, {"default", 0},
                         {"min", 0}, {"max", 1048576},
