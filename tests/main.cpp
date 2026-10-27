@@ -129,6 +129,10 @@ int connector_load_override_tests();
 int connector_pairing_state_tests();
 int connector_proxy_reconnect_tests();
 int controller_connector_session_tests();
+int controller_connector_overload_hysteresis_tests();
+int controller_connector_proxy_status_wait_tests();
+int controller_delegation_create_interceptor_tests();
+int controller_delegation_stage_meta_tests();
 #endif  // NAIM_FEATURE_DELEGATION
 int bounded_http_socket_tests();
 
@@ -211,6 +215,13 @@ int main(int argc, char** argv) {
   {"connector_pairing_state", connector_pairing_state_tests},
   {"connector_proxy_reconnect", connector_proxy_reconnect_tests},
   {"controller_connector_session", controller_connector_session_tests},
+  {"controller_connector_overload_hysteresis",
+   controller_connector_overload_hysteresis_tests},
+  {"controller_connector_proxy_status_wait",
+   controller_connector_proxy_status_wait_tests},
+  {"controller_delegation_create_interceptor",
+   controller_delegation_create_interceptor_tests},
+  {"controller_delegation_stage_meta", controller_delegation_stage_meta_tests},
 #endif  // NAIM_FEATURE_DELEGATION
         {"webauthn_service_tests", webauthn_service_tests},
         {"controller_listener_policy_tests", controller_listener_policy_tests},
@@ -278,6 +289,10 @@ int main(int argc, char** argv) {
     connector_pairing_state_tests();
     connector_proxy_reconnect_tests();
     controller_connector_session_tests();
+    controller_connector_overload_hysteresis_tests();
+    controller_connector_proxy_status_wait_tests();
+    controller_delegation_create_interceptor_tests();
+    controller_delegation_stage_meta_tests();
 #endif  // NAIM_FEATURE_DELEGATION
     knowledge_store_tests();
     bounded_http_socket_tests();

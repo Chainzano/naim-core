@@ -231,6 +231,7 @@ int PlaneService::StartPlane(const std::string& plane_name) const {
   std::cout << (stale_running_plane ? "plane rollout queued: " : "plane started: ")
             << plane_name
             << " desired_generation=" << plane->generation << "\n";
+  std::cout.flush();
   return 0;
 }
 

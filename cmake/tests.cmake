@@ -66,6 +66,10 @@ if (NAIM_ENABLE_TESTS)
   if(NAIM_FEATURE_DELEGATION)
     set(NAIM_DELEGATION_TEST_SOURCES
       controller/src/app/controller_connector_session_tests.cpp
+      controller/src/app/controller_connector_overload_hysteresis_tests.cpp
+      controller/src/app/controller_connector_proxy_status_tests.cpp
+      controller/src/app/controller_delegation_interceptor_tests.cpp
+      controller/src/app/controller_delegation_stage_meta_tests.cpp
       controller/src/app/controller_connector_service.cpp
       controller/src/app/controller_connector_session.cpp
       controller/src/communication/communication_http_service.cpp
