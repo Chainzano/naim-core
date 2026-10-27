@@ -158,6 +158,8 @@ std::optional<Json> FindReusableTrainingReport(ControllerStore &store,
     if (!progress.is_object())
       continue;
     auto report = progress.value("report", Json::object());
+    if (!report.is_object())
+      continue;
     const auto outputs = report.value("outputs", Json::object());
     if (report.value("status", std::string{}) != "completed" ||
         report.value("compute_status", std::string("completed")) !=
@@ -171,7 +173,8 @@ std::optional<Json> FindReusableTrainingReport(ControllerStore &store,
         report.value("dry_run", false) || !outputs.is_object() ||
         outputs.empty() ||
         !std::all_of(outputs.begin(), outputs.end(), [](const Json &output) {
-          return output.value("kind", std::string{}) == "report" &&
+          return output.is_object() &&
+                 output.value("kind", std::string{}) == "report" &&
                  output.value("complete", false) && !output.contains("path") &&
                  output.value("load_verified", true);
         }))

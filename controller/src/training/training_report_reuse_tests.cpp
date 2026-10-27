@@ -91,7 +91,9 @@ int training_report_reuse_tests() {
            {{"source_stage_id", "old-model"}, {"source_result_id", model}}}}}}},
       {"materialized_replicas", Json::array({{{"path", "/old/model"}}})}};
   auto save_report = [&] {
-    store.UpdateHostAssignmentProgress(id, Json{{"report", report}}.dump());
+    store.UpdateHostAssignmentStatus(id, naim::HostAssignmentStatus::Claimed);
+    check(store.UpdateHostAssignmentProgress(id, Json{{"report", report}}.dump()),
+          "checked report fixture was not saved");
     store.UpdateHostAssignmentStatus(id, naim::HostAssignmentStatus::Applied);
   };
   save_report();
@@ -146,6 +148,14 @@ int training_report_reuse_tests() {
   save_report();
   check(!FindReusableTrainingReport(store, run, current),
         "incomplete report was reused");
+  report = nullptr;
+  save_report();
+  check(!FindReusableTrainingReport(store, run, current),
+        "missing historical report was reused");
+  report = {{"status", "completed"}, {"outputs", {{"report", nullptr}}}};
+  save_report();
+  check(!FindReusableTrainingReport(store, run, current),
+        "invalid historical output was reused");
   auto benchmark = current;
   benchmark["training_config"]["executor_manifest"]["operations"][0].erase(
       "check_action");
