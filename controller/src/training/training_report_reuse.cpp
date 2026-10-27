@@ -163,9 +163,9 @@ std::optional<Json> FindReusableTrainingReport(ControllerStore &store,
         report.value("compute_status", std::string("completed")) !=
             "completed" ||
         report.value("executor_id", std::string{}) !=
-            identity->at("executor_id") ||
+            identity->at("executor_id").get<std::string>() ||
         report.value("executor_image", std::string{}) !=
-            identity->at("image") ||
+            identity->at("image").get<std::string>() ||
         report.value("job_id", std::string{}) != id ||
         report.value("assignment_id", 0) != latest->id ||
         report.value("dry_run", false) || !outputs.is_object() ||
