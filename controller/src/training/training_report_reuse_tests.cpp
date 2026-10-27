@@ -160,6 +160,11 @@ int training_report_reuse_tests() {
   save_report();
   check(!FindReusableTrainingReport(store, run, current),
         "invalid historical output was reused");
+  report = complete_report;
+  report["status"] = nullptr;
+  save_report();
+  check(!FindReusableTrainingReport(store, run, current),
+        "invalid historical status was reused");
   check(!TrainingReportReuseIdentity(Json::object()),
         "invalid historical configuration enabled reuse");
   auto benchmark = current;

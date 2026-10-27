@@ -135,67 +135,74 @@ std::optional<Json> FindReusableTrainingReport(ControllerStore &store,
   jobs.BindText(2, identity->at("image"));
   jobs.BindText(3, job.at("training_config").at("executor_operation"));
   while (jobs.StepRow()) {
-    const auto id = ToColumnText(jobs.raw(), 0);
-    const auto configuration = Json::parse(ToColumnText(jobs.raw(), 1));
-    const Json previous{{"node_name", job.at("node_name")},
-                        {"training_config", configuration}};
-    if (TrainingReportReuseIdentity(previous) != identity)
+    try {
+      const auto id = ToColumnText(jobs.raw(), 0);
+      const auto configuration = Json::parse(ToColumnText(jobs.raw(), 1));
+      const Json previous{{"node_name", job.at("node_name")},
+                          {"training_config", configuration}};
+      if (TrainingReportReuseIdentity(previous) != identity)
+        continue;
+      Statement source(
+          raw, "SELECT id,payload_json FROM model_training_runs "
+               "WHERE ?1 LIKE id || '-%' ORDER BY length(id) DESC LIMIT 1");
+      source.BindText(1, id);
+      if (!source.StepRow())
+        continue;
+      const auto source_run = Json::parse(ToColumnText(source.raw(), 1));
+      if (!OwnsJob(source_run, id, owner))
+        continue;
+      const auto source_job = store.LoadModelTrainingJob(id);
+      if (!source_job)
+        continue;
+      auto assignments = store.LoadHostAssignments(
+          source_job->node_name, std::nullopt, "training:" + id);
+      const auto latest = std::max_element(
+          assignments.begin(), assignments.end(),
+          [](const auto &a, const auto &b) { return a.id < b.id; });
+      if (latest == assignments.end() ||
+          latest->assignment_type != "model-training-run" ||
+          latest->status != HostAssignmentStatus::Applied)
+        continue;
+      const auto progress = Json::parse(latest->progress_json, nullptr, false);
+      if (!progress.is_object())
+        continue;
+      auto report = progress.value("report", Json::object());
+      if (!report.is_object())
+        continue;
+      const auto outputs = report.value("outputs", Json::object());
+      if (report.value("status", std::string{}) != "completed" ||
+          report.value("compute_status", std::string("completed")) !=
+              "completed" ||
+          report.value("executor_id", std::string{}) !=
+              identity->at("executor_id").get<std::string>() ||
+          report.value("executor_image", std::string{}) !=
+              identity->at("image").get<std::string>() ||
+          report.value("job_id", std::string{}) != id ||
+          report.value("assignment_id", 0) != latest->id ||
+          report.value("dry_run", false) || !outputs.is_object() ||
+          outputs.empty() ||
+          !std::all_of(outputs.begin(), outputs.end(), [](const Json &output) {
+            return output.is_object() &&
+                   output.value("kind", std::string{}) == "report" &&
+                   output.value("complete", false) &&
+                   !output.contains("path") &&
+                   output.value("load_verified", true);
+          }))
+        continue;
+      BindReportOrigins(report["outputs"],
+                        job.at("training_config").at("executor_inputs"));
+      // Only inline measured reports are reused. Physical source copies stay
+      // owned by their original job and must not enter this run's cleanup.
+      report.erase("materialized_replicas");
+      report.erase("storage_publication");
+      return Json{{"job_id", id},
+                  {"run_id", ToColumnText(source.raw(), 0)},
+                  {"report", report}};
+    } catch (const Json::exception &) {
+      // An invalid historical candidate is a cache miss. It must not fail
+      // a new graph or reduce the checks required from a fresh executor.
       continue;
-    Statement source(
-        raw, "SELECT id,payload_json FROM model_training_runs "
-             "WHERE ?1 LIKE id || '-%' ORDER BY length(id) DESC LIMIT 1");
-    source.BindText(1, id);
-    if (!source.StepRow())
-      continue;
-    const auto source_run = Json::parse(ToColumnText(source.raw(), 1));
-    if (!OwnsJob(source_run, id, owner))
-      continue;
-    const auto source_job = store.LoadModelTrainingJob(id);
-    if (!source_job)
-      continue;
-    auto assignments = store.LoadHostAssignments(
-        source_job->node_name, std::nullopt, "training:" + id);
-    const auto latest = std::max_element(
-        assignments.begin(), assignments.end(),
-        [](const auto &a, const auto &b) { return a.id < b.id; });
-    if (latest == assignments.end() ||
-        latest->assignment_type != "model-training-run" ||
-        latest->status != HostAssignmentStatus::Applied)
-      continue;
-    const auto progress = Json::parse(latest->progress_json, nullptr, false);
-    if (!progress.is_object())
-      continue;
-    auto report = progress.value("report", Json::object());
-    if (!report.is_object())
-      continue;
-    const auto outputs = report.value("outputs", Json::object());
-    if (report.value("status", std::string{}) != "completed" ||
-        report.value("compute_status", std::string("completed")) !=
-            "completed" ||
-        report.value("executor_id", std::string{}) !=
-            identity->at("executor_id").get<std::string>() ||
-        report.value("executor_image", std::string{}) !=
-            identity->at("image").get<std::string>() ||
-        report.value("job_id", std::string{}) != id ||
-        report.value("assignment_id", 0) != latest->id ||
-        report.value("dry_run", false) || !outputs.is_object() ||
-        outputs.empty() ||
-        !std::all_of(outputs.begin(), outputs.end(), [](const Json &output) {
-          return output.is_object() &&
-                 output.value("kind", std::string{}) == "report" &&
-                 output.value("complete", false) && !output.contains("path") &&
-                 output.value("load_verified", true);
-        }))
-      continue;
-    BindReportOrigins(report["outputs"],
-                      job.at("training_config").at("executor_inputs"));
-    // Only inline measured reports are reused. Physical source copies stay
-    // owned by their original job and must not enter this run's cleanup.
-    report.erase("materialized_replicas");
-    report.erase("storage_publication");
-    return Json{{"job_id", id},
-                {"run_id", ToColumnText(source.raw(), 0)},
-                {"report", report}};
+    }
   }
   return std::nullopt;
 }

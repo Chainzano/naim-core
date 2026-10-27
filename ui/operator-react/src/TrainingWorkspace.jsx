@@ -44,7 +44,7 @@ export function RunProgress({ job, metrics, events = [], stage = false }) {
   const inputPercent = preparation?.bytesTotal > 0 && Number.isFinite(preparation.bytesDone) ? 100 * preparation.bytesDone / preparation.bytesTotal : preparation?.filesTotal > 0 && Number.isFinite(preparation.filesDone) ? 100 * preparation.filesDone / preparation.filesTotal : null;
   const hasProgress = completed || publicationPercent !== null || archivePercent !== null || inputPercent !== null || recordingPercent !== null || (!preparation && (Number.isFinite(latest?.progress_percent) || (Number.isFinite(elapsed) && limit > 0)));
   const percent = Math.min(100, Math.max(0, completed ? 100 : publicationPercent ?? archivePercent ?? inputPercent ?? recordingPercent ?? Math.max(timePercent, stepPercent)));
-  const basis = completed ? (stage ? "Stage completed" : "Run completed") : publicationPercent !== null ? "of output files saved and checked" : archivePercent !== null ? "of input archive checked" : inputPercent !== null ? "of the current input checked" : recordingPercent !== null ? "of reported recordings" : timePercent >= stepPercent && limit > 0 ? "of the time limit" : "of planned steps";
+  const basis = completed ? (stage ? "Stage completed" : "Run completed") : publicationPercent !== null ? "of output files saved and checked" : archivePercent !== null ? "of input archive checked" : inputPercent !== null ? (preparation.file ? "of the current file checked" : "of reported inputs checked") : recordingPercent !== null ? "of reported recordings" : timePercent >= stepPercent && limit > 0 ? "of the time limit" : "of planned steps";
   const duration = (seconds) => {
     if (!Number.isFinite(seconds)) return "—";
     const value = Math.max(0, Math.floor(seconds));
@@ -94,12 +94,12 @@ export function RunActivity({ job, metrics, events, logs }) {
         <div><dt>Transfer speed</dt><dd>{Number.isFinite(publication.transfer_bytes_per_second) ? `${(publication.transfer_bytes_per_second / 1024 ** 2).toFixed(1)} MiB/s` : "Measuring"}</dd></div>
         <div><dt>Active batches</dt><dd>{Number(publication.active_batches || 0)}</dd></div>
       </>}
-      {preparation && Number.isFinite(preparation.bytesDone) && preparation.bytesTotal > 0 && <div><dt>Current input checked</dt><dd>{(preparation.bytesDone / 1024 ** 3).toFixed(2)} / {(preparation.bytesTotal / 1024 ** 3).toFixed(2)} GiB</dd></div>}
+      {preparation && Number.isFinite(preparation.bytesDone) && preparation.bytesTotal > 0 && <div><dt>{preparation.file ? "Current file checked" : "Inputs checked"}</dt><dd>{(preparation.bytesDone / 1024 ** 2).toFixed(1)} / {(preparation.bytesTotal / 1024 ** 2).toFixed(1)} MiB</dd></div>}
       {[["Prepared recordings", "prepared_recordings"], ["Cached recordings", "cached_recordings"],
         ["Cached audio hours", "cached_audio_hours"], ["Processed rows", "processed_rows"]]
         .filter(([, key]) => Number.isFinite(measured[key])).map(([label, key]) =>
           <div key={key}><dt>{label}</dt><dd>{measured[key].toLocaleString()}</dd></div>)}
-      {(latest?.phase || job.phase || "").startsWith("verifying") && Number.isFinite(measured.verification_file_bytes) && <div><dt>File verification</dt><dd>{(measured.verification_file_bytes / 1024 ** 2).toFixed(1)} / {(measured.verification_file_total_bytes / 1024 ** 2).toFixed(1)} MiB<span className="list-detail"> · {measured.verification_file}</span></dd></div>}
+      {!preparation && (latest?.phase || job.phase || "").startsWith("verifying") && Number.isFinite(measured.verification_file_bytes) && <div><dt>File verification</dt><dd>{(measured.verification_file_bytes / 1024 ** 2).toFixed(1)} / {(measured.verification_file_total_bytes / 1024 ** 2).toFixed(1)} MiB<span className="list-detail"> · {measured.verification_file}</span></dd></div>}
       {latest?.phase === "downloading" && Number.isFinite(measured.download_bytes) && <div><dt>File download</dt><dd>{(measured.download_bytes / 1024 ** 2).toFixed(1)}
         {measured.download_total_bytes > 0 ? ` / ${(measured.download_total_bytes / 1024 ** 2).toFixed(1)}` : ""} MiB</dd></div>}
       {Number.isFinite(measured.source_file_index) && <div><dt>Source file</dt><dd>{measured.source_file_index} / {measured.source_file_count}</dd></div>}
