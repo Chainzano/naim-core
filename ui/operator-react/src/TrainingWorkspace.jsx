@@ -77,6 +77,8 @@ export function RunProgress({ job, metrics, events = [], stage = false }) {
 export function RunActivity({ job, metrics, events, logs }) {
   const latest = activeStates.has(job.status) ? events.at(-1) : null;
   const preparation = trainingPreparation(job, metrics, events);
+  const inputScale = preparation?.phase === "verifying-input-archive" ? 3 : 2;
+  const inputDigits = inputScale === 3 ? 2 : 1;
   const publication = activeStates.has(job.status) && job.assignment_progress?.phase === "publishing" ? job.assignment_progress : null;
   const measured = Object.assign({}, ...metrics);
   const timeline = [...logs.map((item) => ({ ...item, stream: "log" })),
@@ -94,7 +96,7 @@ export function RunActivity({ job, metrics, events, logs }) {
         <div><dt>Transfer speed</dt><dd>{Number.isFinite(publication.transfer_bytes_per_second) ? `${(publication.transfer_bytes_per_second / 1024 ** 2).toFixed(1)} MiB/s` : "Measuring"}</dd></div>
         <div><dt>Active batches</dt><dd>{Number(publication.active_batches || 0)}</dd></div>
       </>}
-      {preparation && Number.isFinite(preparation.bytesDone) && preparation.bytesTotal > 0 && <div><dt>{preparation.file ? "Current file checked" : "Inputs checked"}</dt><dd>{(preparation.bytesDone / 1024 ** 2).toFixed(1)} / {(preparation.bytesTotal / 1024 ** 2).toFixed(1)} MiB</dd></div>}
+      {preparation && Number.isFinite(preparation.bytesDone) && preparation.bytesTotal > 0 && <div><dt>{inputScale === 3 ? "Input archive checked" : preparation.file ? "Current file checked" : "Inputs checked"}</dt><dd>{(preparation.bytesDone / 1024 ** inputScale).toFixed(inputDigits)} / {(preparation.bytesTotal / 1024 ** inputScale).toFixed(inputDigits)} {inputScale === 3 ? "GiB" : "MiB"}</dd></div>}
       {[["Prepared recordings", "prepared_recordings"], ["Cached recordings", "cached_recordings"],
         ["Cached audio hours", "cached_audio_hours"], ["Processed rows", "processed_rows"]]
         .filter(([, key]) => Number.isFinite(measured[key])).map(([label, key]) =>

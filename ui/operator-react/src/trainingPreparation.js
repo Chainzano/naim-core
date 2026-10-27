@@ -8,7 +8,7 @@ const phases = {
   "verifying-feature-cache": "Checking cached features",
   "verifying-source": "Checking a dataset source",
   "verifying-dataset": "Checking the dataset",
-  "verifying-input-archive": "Checking the input archive",
+  "verifying-input-archive": "Checking input archive",
   waiting_for_storage: "Waiting for storage space",
   "loading-model": "Loading the model",
 };
