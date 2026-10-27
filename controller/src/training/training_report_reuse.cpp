@@ -27,7 +27,8 @@ Json InputIdentity(const Json &input) {
   if (input.is_object()) {
     auto identity = Json::object();
     for (auto it = input.begin(); it != input.end(); ++it)
-      if (it.key() != "workflow_stage_id" && it.key() != "workflow_result_id" &&
+      if (it.key() != "workflow_run_id" && it.key() != "workflow_stage_id" &&
+          it.key() != "workflow_result_id" &&
           it.key() != "workflow_output_key" && it.key() != "model_source")
         identity[it.key()] = InputIdentity(it.value());
     return identity;
@@ -191,6 +192,8 @@ std::optional<Json> FindReusableTrainingReport(ControllerStore &store,
         continue;
       BindReportOrigins(report["outputs"],
                         job.at("training_config").at("executor_inputs"));
+      for (auto &output : report["outputs"])
+        output["node_name"] = job.at("node_name");
       // Only inline measured reports are reused. Physical source copies stay
       // owned by their original job and must not enter this run's cleanup.
       report.erase("materialized_replicas");
