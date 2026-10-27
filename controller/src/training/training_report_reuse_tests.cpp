@@ -53,6 +53,11 @@ int training_report_reuse_tests() {
                   {"format", "fixture"},
                   {"sha256", data},
                   {"path", "/old/data"}}}}}};
+  config["executor_inputs"]["baseline"] = {{"kind", "report"},
+                                           {"complete", true},
+                                           {"node_name", "buildhost"},
+                                           {"workflow_run_id", "source-run"},
+                                           {"evaluation", {{"wer", .25}}}};
   naim::ModelTrainingJobRecord source;
   source.id = "source-run-check-0";
   source.node_name = "buildhost";
@@ -104,6 +109,7 @@ int training_report_reuse_tests() {
   inputs["model"]["path"] = "/new/model";
   inputs["model"]["workflow_stage_id"] = "new-model";
   inputs["dataset"]["path"] = "/new/data";
+  inputs["baseline"]["workflow_run_id"] = "new-run";
   const Json run{{"id", "new-run"}, {"operator", {{"user_id", 7}}}};
   check(TrainingReportReuseIdentity(current) ==
             TrainingReportReuseIdentity(
@@ -120,12 +126,17 @@ int training_report_reuse_tests() {
         "reused measurement kept a different graph's model origin");
   check(!reused->at("report").contains("materialized_replicas"),
         "reused report introduced obsolete physical copies");
-  for (const auto &pointer : {"/training_config/executor_parameters/split",
-                              "/training_config/executor_parameters/seed",
-                              "/training_config/executor_inputs/model/sha256",
-                              "/training_config/executor_inputs/dataset/sha256",
-                              "/training_config/executor_manifest/image",
-                              "/node_name", "/training_config/gpu_ids/0"}) {
+  check(reused->at("report").at("outputs").at("report").at("node_name") ==
+            "buildhost",
+        "reused report lost the normal inline output node context");
+  for (const auto &pointer :
+       {"/training_config/executor_parameters/split",
+        "/training_config/executor_parameters/seed",
+        "/training_config/executor_inputs/model/sha256",
+        "/training_config/executor_inputs/dataset/sha256",
+        "/training_config/executor_inputs/baseline/evaluation/wer",
+        "/training_config/executor_manifest/image", "/node_name",
+        "/training_config/gpu_ids/0"}) {
     auto changed = current;
     changed[Json::json_pointer(pointer)] = "different";
     check(!FindReusableTrainingReport(store, run, changed),
