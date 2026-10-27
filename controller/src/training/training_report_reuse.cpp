@@ -27,7 +27,8 @@ Json InputIdentity(const Json &input) {
   if (input.is_object()) {
     auto identity = Json::object();
     for (auto it = input.begin(); it != input.end(); ++it)
-      if (!it.key().starts_with("workflow_") && it.key() != "model_source")
+      if (it.key() != "workflow_stage_id" && it.key() != "workflow_result_id" &&
+          it.key() != "workflow_output_key" && it.key() != "model_source")
         identity[it.key()] = InputIdentity(it.value());
     return identity;
   }
@@ -68,35 +69,41 @@ void BindReportOrigins(Json &outputs, const Json &inputs) {
 } // namespace
 
 std::optional<Json> TrainingReportReuseIdentity(const Json &job) {
-  const auto &config = job.at("training_config");
-  if (!config.contains("executor_manifest") ||
-      config.contains("executor_credential_envelope") ||
-      !config.value("executor_mounts", Json::array()).empty())
+  try {
+    const auto &config = job.at("training_config");
+    if (!config.contains("executor_manifest") ||
+        config.contains("executor_credential_envelope") ||
+        !config.value("executor_mounts", Json::array()).empty())
+      return std::nullopt;
+    const auto &executor = config.at("executor_manifest");
+    const auto found =
+        std::find_if(executor.at("operations").begin(),
+                     executor.at("operations").end(), [&](const Json &op) {
+                       return op.at("id") == config.at("executor_operation");
+                     });
+    if (found == executor.at("operations").end() ||
+        found->value("check_action", std::string{}) != "evaluate" ||
+        found->value("category", std::string{}) != "evaluate" ||
+        found->at("outputs").empty() ||
+        !std::all_of(
+            found->at("outputs").begin(), found->at("outputs").end(),
+            [](const Json &port) { return port.at("type") == "report"; }))
+      return std::nullopt;
+    auto operation = *found;
+    operation.erase(
+        "check_action"); // Admission policy does not change computation.
+    return Json{{"executor_id", executor.at("id")},
+                {"image", executor.at("image")},
+                {"operation", operation},
+                {"node_name", job.at("node_name")},
+                {"gpu_ids", config.value("gpu_ids", Json::array())},
+                {"parameters", config.at("executor_parameters")},
+                {"inputs", InputIdentity(config.at("executor_inputs"))}};
+  } catch (const Json::exception &) {
     return std::nullopt;
-  const auto &executor = config.at("executor_manifest");
-  const auto found =
-      std::find_if(executor.at("operations").begin(),
-                   executor.at("operations").end(), [&](const Json &op) {
-                     return op.at("id") == config.at("executor_operation");
-                   });
-  if (found == executor.at("operations").end() ||
-      found->value("check_action", std::string{}) != "evaluate" ||
-      found->value("category", std::string{}) != "evaluate" ||
-      found->at("outputs").empty() ||
-      !std::all_of(
-          found->at("outputs").begin(), found->at("outputs").end(),
-          [](const Json &port) { return port.at("type") == "report"; }))
+  } catch (const std::invalid_argument &) {
     return std::nullopt;
-  auto operation = *found;
-  operation.erase(
-      "check_action"); // Admission policy does not change computation.
-  return Json{{"executor_id", executor.at("id")},
-              {"image", executor.at("image")},
-              {"operation", operation},
-              {"node_name", job.at("node_name")},
-              {"gpu_ids", config.value("gpu_ids", Json::array())},
-              {"parameters", config.at("executor_parameters")},
-              {"inputs", InputIdentity(config.at("executor_inputs"))}};
+  }
 }
 
 std::optional<Json> FindReusableTrainingReport(ControllerStore &store,
@@ -120,6 +127,7 @@ std::optional<Json> FindReusableTrainingReport(ControllerStore &store,
       "SELECT id,training_config_json FROM model_training_jobs WHERE "
       "status='completed' "
       "AND runner_profile='naim-executor' AND node_name=?1 "
+      "AND json_valid(training_config_json) "
       "AND json_extract(training_config_json,'$.executor_manifest.image')=?2 "
       "AND json_extract(training_config_json,'$.executor_operation')=?3 "
       "ORDER BY updated_at DESC,id DESC");

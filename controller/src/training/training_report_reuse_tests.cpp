@@ -1,4 +1,5 @@
 #include "training/training_report_reuse.h"
+#include "training/training_service.h"
 #include <chrono>
 #include <filesystem>
 #include <stdexcept>
@@ -92,8 +93,9 @@ int training_report_reuse_tests() {
       {"materialized_replicas", Json::array({{{"path", "/old/model"}}})}};
   auto save_report = [&] {
     store.UpdateHostAssignmentStatus(id, naim::HostAssignmentStatus::Claimed);
-    check(store.UpdateHostAssignmentProgress(id, Json{{"report", report}}.dump()),
-          "checked report fixture was not saved");
+    check(
+        store.UpdateHostAssignmentProgress(id, Json{{"report", report}}.dump()),
+        "checked report fixture was not saved");
     store.UpdateHostAssignmentStatus(id, naim::HostAssignmentStatus::Applied);
   };
   save_report();
@@ -144,6 +146,7 @@ int training_report_reuse_tests() {
   check(!FindReusableTrainingReport(store, run, current),
         "different worker image receipt was accepted");
   report["executor_image"] = image;
+  const auto complete_report = report;
   report["outputs"]["report"]["complete"] = false;
   save_report();
   check(!FindReusableTrainingReport(store, run, current),
@@ -152,10 +155,13 @@ int training_report_reuse_tests() {
   save_report();
   check(!FindReusableTrainingReport(store, run, current),
         "missing historical report was reused");
-  report = {{"status", "completed"}, {"outputs", {{"report", nullptr}}}};
+  report = complete_report;
+  report["outputs"]["report"] = nullptr;
   save_report();
   check(!FindReusableTrainingReport(store, run, current),
         "invalid historical output was reused");
+  check(!TrainingReportReuseIdentity(Json::object()),
+        "invalid historical configuration enabled reuse");
   auto benchmark = current;
   benchmark["training_config"]["executor_manifest"]["operations"][0].erase(
       "check_action");
@@ -166,5 +172,30 @@ int training_report_reuse_tests() {
              ["outputs"][0]["type"] = "model";
   check(!TrainingReportReuseIdentity(file_output),
         "model-producing operation enabled report reuse");
+  // The copied report is a completed result. Its source job is provenance,
+  // not a live dependency that may change or disappear in later maintenance.
+  Json cached_run = {
+      {"id", "cached-run"},
+      {"control", "running"},
+      {"budget", {{"limit_hours", 0}}},
+      {"stages", Json::array({{{"key", "check"},
+                               {"label", "Check"},
+                               {"manual_status", "completed"},
+                               {"reused", true},
+                               {"job_ids", Json::array({source.id})},
+                               {"result", reused->at("report")}}})}};
+  store.UpsertModelTrainingRun({"cached-run", cached_run.dump()});
+  source.status = "failed";
+  store.UpsertModelTrainingJob(source);
+  ControllerRequestSupport support;
+  TrainingService service(support);
+  HttpRequest request;
+  request.method = "GET";
+  request.path = "/api/v1/training/runs/cached-run";
+  const auto response =
+      service.HandleRequest(store.db_path(), root.string(), request);
+  check(response && response->status_code == 200 &&
+            Json::parse(response->body).at("run").at("status") == "completed",
+        "report reuse still depended on the source job's live status");
   return 0;
 }

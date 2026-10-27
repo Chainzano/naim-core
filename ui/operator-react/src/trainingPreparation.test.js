@@ -20,9 +20,16 @@ describe("training preparation state", () => {
   });
   it("does not keep stale preparation after compute or publication starts", () => {
     const events = [{ ts: 10, phase: "verifying-inputs" }];
-    for (const metrics of [[{ ts: 20, step: 1 }], [{ ts: 20, processed_rows: 100 }]])
+    for (const metrics of [[{ ts: 20, step: 1 }], [{ ts: 20, processed_rows: 100 }],
+      [{ ts: 20, rows_done: 100 }, { ts: 21, elapsed_seconds: 10 }]])
       expect(trainingPreparation(job, metrics, events)).toBeNull();
+    expect(trainingPreparation(job, [], [...events, { ts: 20, phase: "training" }])).toBeNull();
     expect(trainingPreparation({ ...job, phase: "publishing", assignment_progress: { phase: "publishing" } }, [], events)).toBeNull();
     expect(trainingPreparation({ ...job, status: "completed" }, [], events)).toBeNull();
+  });
+  it("does not show a previous file while loading the model", () => {
+    const value = trainingPreparation(job, [{ ts: 10, verification_file: "old.bin" }],
+      [{ ts: 20, phase: "loading-model" }]);
+    expect(value.file).toBeUndefined();
   });
 });

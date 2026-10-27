@@ -2847,6 +2847,8 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
             stage["manual_status"] = "stopped";
         } catch (const std::exception &error) { stage["error_message"] = error.what(); }
       }
+      if (stage.value("reused", false))
+        continue;
       for (const auto &jid : stage["job_ids"]) {
         const auto response = GetJob(db_path, jid, false);
         if (response.status_code != 200)
