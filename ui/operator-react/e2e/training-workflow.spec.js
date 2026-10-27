@@ -354,8 +354,12 @@ test("slow run snapshots do not overlap and polling continues after a response",
   expect(requests).toBe(1);
   release();
   await expect(page.getByLabel("Run name", { exact: true })).toHaveValue(run.output_name);
-  await page.clock.runFor(5000);
-  await expect.poll(() => requests).toBe(2);
+  // Rendering the response can precede the mounted view's polling effect.
+  // Advance until its next request, rather than assuming a timer origin.
+  await expect.poll(async () => {
+    await page.clock.runFor(1000);
+    return requests;
+  }).toBe(2);
   expect(state.errors).toEqual([]);
 });
 
