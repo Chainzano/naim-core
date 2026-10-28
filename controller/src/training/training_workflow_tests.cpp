@@ -183,7 +183,7 @@ void CheckMeasuredProgress(const std::filesystem::path &root) {
 void CheckExecutorWriteEstimates(const json &executor) {
   constexpr std::uint64_t gib = 1024ULL * 1024 * 1024;
   const json disk = {{"temporary_bytes", gib}, {"input_multiplier", 0},
-                     {"model_multiplier", 2}, {"checkpoint_multiplier", 2},
+                     {"model_multiplier", 2},  {"checkpoint_multiplier", 2},
                      {"checkpoint_copies", 0}, {"complete", false}};
   using naim::controller::TrainingExecutorWriteEstimate;
   Check(TrainingExecutorWriteEstimate(disk, 1000 * gib, 4 * gib, 40 * gib) ==

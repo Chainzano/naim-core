@@ -774,7 +774,8 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     }
     std::set<std::string> input_versions;
     Json missing_inputs = Json::object();
-    std::uint64_t input_bytes = 0, model_bytes = 0, checkpoint_bytes = 0, missing_bytes = 0;
+    std::uint64_t input_bytes = 0, model_bytes = 0, checkpoint_bytes = 0,
+                  missing_bytes = 0;
     std::function<void(const Json &)> measure = [&](const Json &value) {
       if (!value.is_structured())
         return;
@@ -1331,9 +1332,8 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
         static_cast<std::uint64_t>(settings.value("workspace_disk_gib", 0.0) *
                                    1024 * 1024 * 1024));
     const auto writes = std::max(
-        minimum,
-        TrainingExecutorWriteEstimate(disk, known_inputs, known_models,
-                                      known_checkpoints));
+        minimum, TrainingExecutorWriteEstimate(disk, known_inputs, known_models,
+                                               known_checkpoints));
     if (!node_name.empty()) {
       storage[node_name]["write_upper_bound_bytes"] =
           storage[node_name].value("write_upper_bound_bytes",
