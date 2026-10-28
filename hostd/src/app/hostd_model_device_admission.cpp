@@ -17,7 +17,8 @@ void HostdModelDeviceAdmission::AdmitDevice(
     std::vector<unsigned int>& groups) const {
 #if defined(__linux__)
   // Every containing directory is root controlled. A model cannot exchange a
-  // pathname between this check and open. The final descriptor pins the node.
+  // pathname between inspection and Compose use. The descriptor pins the node
+  // only during inspection; continued path stability trusts the host operator.
   std::filesystem::path directory = "/";
   for (const auto& component : path.parent_path().relative_path()) {
     directory /= component;
@@ -79,8 +80,11 @@ NodeComposePlan HostdModelDeviceAdmission::Admit(const NodeComposePlan& plan) co
           state.st_uid != 0 || (state.st_mode & 0022) != 0)
         throw std::runtime_error("GPU device directory is not operator controlled");
 #endif
-      for (const auto& entry : std::filesystem::directory_iterator(directory))
-        AdmitDevice(entry.path(), uid, service.device_group_ids);
+      const std::regex device_node("(card|renderD)[0-9]+");
+      for (const auto& entry : std::filesystem::directory_iterator(directory)) {
+        if (std::regex_match(entry.path().filename().string(), device_node))
+          AdmitDevice(entry.path(), uid, service.device_group_ids);
+      }
     }
     std::sort(service.device_group_ids.begin(), service.device_group_ids.end());
   }

@@ -13,6 +13,7 @@
 #include "naim/planning/planner.h"
 #include "naim/planning/compose_renderer.h"
 #include "naim/state/demo_state.h"
+#include "naim/state/state_json.h"
 
 namespace {
 
@@ -497,6 +498,19 @@ int compose_renderer_tests() {
   voice_instance.environment["NAIM_VOICE_MAKER_SERVICE_TOKEN_FILE"] = "/foreign/key";
   voice_instance.published_ports.push_back({"127.0.0.1", 55123, 18150});
   split_state.instances.push_back(voice_instance);
+  auto caller_state = nlohmann::json::parse(naim::SerializeDesiredStateJson(split_state));
+  for (auto& instance : caller_state["instances"]) {
+    instance["device_group_ids"] = {0, 10002, 4444};
+    instance["environment"]["NAIM_DEVICE_GROUP_IDS"] = "0,10002,4444";
+  }
+  const auto caller_plans = naim::BuildNodeComposePlans(
+      naim::DeserializeDesiredStateJson(caller_state.dump()));
+  for (const auto& caller_plan : caller_plans) {
+    for (const auto& service : caller_plan.services) {
+      Expect(service.device_group_ids.empty(),
+             "serialized instance fields and environment must not admit hardware groups");
+    }
+  }
   const auto split_plans = naim::BuildNodeComposePlans(split_state);
   const auto& split_plan = *std::find_if(split_plans.begin(), split_plans.end(), [&](const auto& value) {
     return value.node_name == voice_instance.node_name;

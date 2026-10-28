@@ -6,7 +6,7 @@
 #include "naim/planning/compose_renderer.h"
 
 int main(int argc, char** argv) {
-  if (argc != 3) return 2;
+  if (argc != 3 && argc != 4) return 2;
   try {
     naim::NodeComposePlan plan;
     plan.plane_name = "synthetic-device-admission";
@@ -14,7 +14,8 @@ int main(int argc, char** argv) {
     naim::ComposeService model;
     model.name = "synthetic-model";
     model.image = "synthetic/no-model:fixture";
-    model.inference_component = naim::InferenceComponent::Model;
+    model.inference_component = argc == 4 ? naim::InferenceComponent::None
+                                          : naim::InferenceComponent::Model;
     model.gpu_backend = argv[1];
     model.gpu_devices = {argv[2]};
     // Caller data must not survive the local host admission.

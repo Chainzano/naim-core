@@ -20,6 +20,7 @@ with tempfile.TemporaryDirectory(prefix="model-devices-", dir="/run") as root:
     devices.mkdir()
     dri = devices / "dri"
     dri.mkdir()
+    (dri / "by-path").mkdir()
     render = dri / "renderD128"
     kfd = devices / "kfd"
     for node in (render, kfd, devices / "null"):
@@ -28,13 +29,16 @@ with tempfile.TemporaryDirectory(prefix="model-devices-", dir="/run") as root:
     (devices / "null").chmod(0o666)
     subprocess.run(["/usr/bin/mount", "--bind", str(devices), "/dev"], check=True)
     try:
-        def invoke(backend="vulkan", allowed=True, group=True):
+        def invoke(backend="vulkan", allowed=True, group=True, ordinary=False):
             global controls
-            result = subprocess.run([probe, backend, "/dev/dri/renderD128"],
+            argv = [probe, backend, "/dev/dri/renderD129" if ordinary else "/dev/dri/renderD128"]
+            if ordinary:
+                argv.append("ordinary")
+            result = subprocess.run(argv,
                                     capture_output=True, text=True, timeout=5)
             assert (result.returncode == 0) == allowed, result.stderr
             if allowed:
-                assert 'user: "10004:10004"' in result.stdout
+                assert ('user: "10004:10004"' in result.stdout) != ordinary
                 assert ('      - "4444"' in result.stdout) == group
                 assert '      - "0"' not in result.stdout
                 assert '      - "10002"' not in result.stdout
@@ -42,8 +46,11 @@ with tempfile.TemporaryDirectory(prefix="model-devices-", dir="/run") as root:
 
         invoke()
         invoke("rocm")
+        invoke(group=False, ordinary=True)
+        os.chown(render, 0, 0)
         render.chmod(0o666)
         invoke(group=False)
+        os.chown(render, 0, 4444)
         render.chmod(0o660)
         for group in (0, 10002, 10003, 10004):
             os.chown(render, 0, group)
@@ -58,6 +65,7 @@ with tempfile.TemporaryDirectory(prefix="model-devices-", dir="/run") as root:
         render.write_text("not a device")
         invoke(allowed=False)
         render.unlink()
+        (dri / "by-path").rmdir()
         dri.rmdir()
         dri.symlink_to(devices)
         invoke(allowed=False)
