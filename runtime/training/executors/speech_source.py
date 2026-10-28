@@ -12,7 +12,13 @@ def prepare(value):
     from speech_hub import prepare_hub
     parameters = value["parameters"]
     partitions = parameters["partitions"]
-    if not {"train", "validation", "test"}.issubset({p["split"] for p in partitions}):
+    purpose = parameters.get("purpose", "training")
+    if purpose not in {"training", "confirmation"}:
+        raise ValueError("Unknown speech source purpose.")
+    splits = {p["split"] for p in partitions}
+    if purpose == "confirmation" and splits != {"test"}:
+        raise ValueError("Confirmation sources must contain test partitions only.")
+    if purpose == "training" and not {"train", "validation", "test"}.issubset(splits):
         raise ValueError("Keep nonempty official Training, development and test partitions.")
     prefixes = [p["prefix"] for p in partitions]
     if any(a == b or a.startswith(b) or b.startswith(a) for i, a in enumerate(prefixes) for b in prefixes[i + 1:]):
@@ -26,8 +32,10 @@ def prepare(value):
            "training_config": {"dataset_recipe": recipe}}
     prepare_hub(job, FrameworkProgress(value), publish_package=False)
     import json
-    with (target / "train.jsonl").open(encoding="utf-8") as reader:
-        words = Counter(word for line in reader if line.strip() for word in json.loads(line)["text"].split())
+    words = Counter()
+    if purpose == "training":
+        with (target / "train.jsonl").open(encoding="utf-8") as reader:
+            words.update(word for line in reader if line.strip() for word in json.loads(line)["text"].split())
     atomic_json(target / "words.json", ["<unk>"] + [word for word, _ in words.most_common(parameters["vocabulary_size"]) if word != "<unk>"])
     version_path = target / "dataset-version.json"
     version = json.loads(version_path.read_text())

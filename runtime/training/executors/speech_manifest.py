@@ -82,7 +82,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "29", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "30", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -138,7 +138,8 @@ def build(image, catalogue):
             "name": field("Source name", "Stable name used by sampling and per-source measurements.", pattern="^[a-zA-Z0-9][a-zA-Z0-9_-]*$"),
             "version": field("Dataset version", "Name for this new prepared source version.", minLength=1),
             "language": field("Language", "Language code for every recording in this source.", minLength=2),
-            "partitions": field("Official partitions", "Map repository file prefixes to Training, development, test and optional additional held-out subsets. Test records never build the vocabulary.", "array", minItems=3, maxItems=32, items={"type": "object", "properties": {
+            "purpose": field("Source purpose", "Training requires official train, development and test partitions. Confirmation permits only test data and does not build a vocabulary from it.", enum=["training", "confirmation"], default="training"),
+            "partitions": field("Official partitions", "Map repository file prefixes to Training, development, test and optional additional held-out subsets. Test records never build the vocabulary.", "array", minItems=1, maxItems=32, items={"type": "object", "properties": {
                 "prefix": {"type": "string", "minLength": 1}, "split": {"type": "string", "pattern": "^[a-z][a-z0-9_-]*$"}, "subset": {"type": "string", "minLength": 1}}, "required": ["prefix", "split", "subset"], "additionalProperties": False}),
             "columns": field("Source columns", "Map audio, text and optional source ID, speaker, original text and time offsets to Parquet columns. Empty optional columns remain unverified.", "object", properties={key: {"type": "string"} for key in ["audio", "text", "id", "speaker", "original_text", "duration_start", "duration_end"]}, required=["audio", "text"], additionalProperties=False),
             "max_train_hours": field("Maximum Training audio hours", "Select a stable duration sample of Training audio. Zero keeps all eligible Training recordings; held-out sets stay complete.", "number", minimum=0, default=0),
@@ -200,6 +201,19 @@ def build(image, catalogue):
         category="evaluate", gpu=True, entrypoint=["python3", "-m", "speech_performance"]))
     manifest["operations"][-1]["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192, min_gpu_memory_mb=8192)
     manifest["operations"].extend([
+        operation("confirmation", "Build independent speech check",
+            "Create a final test from new recordings. Exclude all prior training and evaluation data. Use this output only after model selection.",
+            [port("candidates", "dataset", "New test sources", "Prepared speech sources with test recordings.", multiple=True, formats=["naim-speech-dataset-v1"]),
+             port("exclude", "dataset", "Prior data", "Include every prior training, development, test and regression recording.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])],
+            [port("dataset", "dataset", "Independent final test", "Test records only. The report shows exclusions and missing speaker identities.", formats=["naim-speech-mixture-v1"])], {
+                "version": field("Dataset version", "Name for this independent final test.", minLength=1),
+                "languages": field("Languages", "Require enough new recordings for each listed language.", "array", minItems=1, maxItems=16, uniqueItems=True, items={"type": "string", "minLength": 2, "maxLength": 16}),
+                "min_recordings_per_language": field("Minimum recordings per language", "Stop preparation when overlap removal leaves fewer recordings than this. Connect more new data to continue.", "integer", minimum=1, maximum=1000000, default=1000),
+                "max_recordings_per_language": field("Maximum recordings per language", "Keep at most this many recordings for each language. The sample seed makes the selection repeatable.", "integer", minimum=1, maximum=1000000, default=2000),
+                "max_recordings_per_speaker": field("Recordings per known speaker", "Limit recordings for each known speaker. Missing speaker identities remain unverified.", "integer", minimum=1, maximum=1000000, default=20),
+                "sample_seed": field("Sample seed", "Repeat the same selection from the same source versions.", "integer", minimum=0, default=42)},
+            ["version", "languages", "min_recordings_per_language", "max_recordings_per_language", "max_recordings_per_speaker", "sample_seed"],
+            category="source", entrypoint=["python3", "-m", "executors.speech_inputs"]),
         operation("augment", "Add speech training data",
             "Add checked training-only sources with explicit sampling weights. Keep all existing development, test and regression partitions and the vocabulary. Exclude overlap and duplicate training audio.",
             [port("training", "dataset", "Protected base dataset", "Existing training and protected evaluation data.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"]),
@@ -231,4 +245,5 @@ def build(image, catalogue):
                 "array", items={"type": "string", "maxLength": 65536}, maxItems=32, default=[])},
             entrypoint=["python3", "-m", "executors.speech_inputs"])
     ])
+    next(item for item in manifest["operations"] if item["id"] == "confirmation")["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192)
     return manifest

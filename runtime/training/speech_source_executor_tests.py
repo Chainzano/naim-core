@@ -117,6 +117,53 @@ class SpeechSourceExecutorTests(unittest.TestCase):
                 prepare(value)
             self.assertFalse((Path(temp) / "speech").exists())
 
+    def test_confirmation_source_uses_only_test_and_keeps_its_words_out_of_vocabulary(self):
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import numpy as np
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        import soundfile as sf
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source, output = root / "source", root / "output"
+            source.mkdir()
+            output.mkdir()
+            (source / "README.md").write_text("CC BY fixture")
+            audio = io.BytesIO()
+            sf.write(audio, np.full(1600, .125, dtype=np.float32), 16000, format="WAV", subtype="FLOAT")
+            pq.write_table(pa.Table.from_pylist([{"audio": {"bytes": audio.getvalue(), "path": "clip.wav"},
+                                                "text": "unseen confirmation words"}]), source / "test.parquet")
+            value = self.value(output)
+            value["parameters"].update(purpose="confirmation", license="fixture",
+                partitions=[{"prefix": "test", "split": "test", "subset": "independent-test"}])
+            api = Mock()
+            api.dataset_info.return_value = SimpleNamespace(sha="a" * 40, siblings=[SimpleNamespace(rfilename="test.parquet")])
+            fs = Mock()
+            fs.open.side_effect = lambda path, *args, **kwargs: (source / Path(path).name).open("rb")
+            env = {"NAIM_EXECUTOR_OUTPUT": str(output), "NAIM_TRAINING_JOB_ID": "source", "NAIM_EXECUTOR_ASSIGNMENT": "1"}
+            with patch.dict(os.environ, env), patch("speech_hub.HfApi", return_value=api), \
+                    patch("speech_hub.HfFileSystem", return_value=fs), \
+                    patch("speech_hub.hf_hub_download", side_effect=lambda repo, filename, **kwargs: str(source / filename)):
+                result = prepare(value)
+            prepared = Path(result["path"])
+            self.assertEqual(result["splits"], {"test": 1})
+            self.assertFalse((prepared / "train.jsonl").exists())
+            self.assertEqual(json.loads((prepared / "words.json").read_text()), ["<unk>"])
+            self.assertEqual(json.loads((prepared / "quality.json").read_text())["purpose"], "confirmation")
+            self.assertIsNone(json.loads((prepared / "test.jsonl").read_text())["speaker_id"])
+
+    def test_confirmation_rejects_training_or_development_partitions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            value = self.value(Path(temp))
+            value["parameters"]["purpose"] = "confirmation"
+            with self.assertRaisesRegex(ValueError, "test partitions only"), \
+                    patch("speech_hub.prepare_hub") as run:
+                prepare(value)
+            run.assert_not_called()
+            self.assertFalse((Path(temp) / "speech").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
