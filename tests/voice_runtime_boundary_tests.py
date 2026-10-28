@@ -3,6 +3,7 @@
 Run only after source review. No model, GPU or production operation is needed.
 Network lifecycle uses controlled command results; real bind tests are explicit.
 """
+import ast
 import importlib.util
 import json
 import os
@@ -29,6 +30,28 @@ def network(identifier="a" * 64):
     return {"Name": "naim-synthetic-voice-model-private-mesh-v1", "Id": identifier,
             "Driver": "bridge", "Internal": True, "EnableIPv6": False,
             "Containers": {}, "Labels": {"io.naim.model-boundary-purpose": "voice-model"}}
+
+
+class RuntimeImageDependencyTests(unittest.TestCase):
+    def test_alignment_runtime_packages_are_declared(self):
+        root = Path(__file__).resolve().parents[1]
+        worker = ast.parse((root / "runtime/voice-maker/alignment.py").read_text())
+        imports = set()
+        for node in ast.walk(worker):
+            if isinstance(node, ast.Import):
+                imports.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imports.add(node.module.split(".")[0])
+        recipe = (root / "runtime/voice-maker/Dockerfile.in").read_text()
+        for module, requirement in {
+                "ctc_segmentation": "ctc-segmentation==1.7.5",
+                "phonemizer": "phonemizer==3.3.0",
+                "silero_vad": "silero-vad==6.2.3"}.items():
+            with self.subTest(module=module):
+                self.assertIn(module, imports)
+                self.assertIn(requirement, recipe)
+        self.assertIn("onnxruntime==1.30.0", recipe)
+        self.assertIn("runtime/voice-maker/alignment.py", recipe)
 
 
 class LifecycleTests(unittest.TestCase):
