@@ -194,6 +194,11 @@ R"SCHEMA({
                     "minimum": 0,
                     "maximum": 1024
                   },
+                  "checkpoint_multiplier": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1024
+                  },
                   "complete": {
                     "type": "boolean"
                   }

@@ -57,6 +57,20 @@ void ValidateTrainingRuntimeImage(const Json &image) {
   Validate(ExecutorSchema().at("properties").at("image"), image);
 }
 
+std::uint64_t TrainingExecutorWriteEstimate(const Json &disk,
+                                            std::uint64_t input_bytes,
+                                            std::uint64_t model_bytes,
+                                            std::uint64_t checkpoint_bytes) {
+  return disk.value("temporary_bytes", std::uint64_t{0}) +
+         static_cast<std::uint64_t>(input_bytes *
+                                    disk.value("input_multiplier", 0.0)) +
+         static_cast<std::uint64_t>(
+             model_bytes * (disk.value("model_multiplier", 0.0) +
+                            4.0 * disk.value("checkpoint_copies", 0))) +
+         static_cast<std::uint64_t>(checkpoint_bytes *
+                                    disk.value("checkpoint_multiplier", 0.0));
+}
+
 Json ValidateTrainingExecutor(const Json &manifest) {
   Validate(ExecutorSchema(), manifest);
   std::set<std::string> operations;

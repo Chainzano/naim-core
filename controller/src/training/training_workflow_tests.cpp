@@ -180,6 +180,38 @@ void CheckMeasuredProgress(const std::filesystem::path &root) {
   Check(observed().at("ts") == now,
         "a completed recording did not advance measured work progress");
 }
+void CheckExecutorWriteEstimates(const json &executor) {
+  constexpr std::uint64_t gib = 1024ULL * 1024 * 1024;
+  const json disk = {{"temporary_bytes", gib}, {"input_multiplier", 0},
+                     {"model_multiplier", 2},  {"checkpoint_multiplier", 2},
+                     {"checkpoint_copies", 0}, {"complete", false}};
+  using naim::controller::TrainingExecutorWriteEstimate;
+  Check(TrainingExecutorWriteEstimate(disk, 1000 * gib, 4 * gib, 40 * gib) ==
+            89 * gib,
+        "checkpoint workspace did not use the connected checkpoint bytes");
+  Check(TrainingExecutorWriteEstimate(disk, 10000 * gib, 4 * gib, 0) == 9 * gib,
+        "read-only dataset size changed model calibration writes");
+  auto legacy = disk;
+  legacy.erase("checkpoint_multiplier");
+  legacy["checkpoint_copies"] = 2;
+  Check(TrainingExecutorWriteEstimate(legacy, 1000 * gib, 4 * gib, 40 * gib) ==
+            41 * gib,
+        "native optimizer checkpoint reservation changed");
+  auto manifest = executor;
+  manifest["operations"][0]["resources"]["disk_usage"] = disk;
+  Check(naim::controller::ValidateTrainingExecutor(manifest) == manifest,
+        "typed checkpoint workspace profile was refused");
+  manifest["operations"][0]["resources"]["disk_usage"]
+          ["checkpoint_multiplier"] = -1;
+  bool refused = false;
+  try {
+    naim::controller::ValidateTrainingExecutor(manifest);
+  } catch (const std::exception &) {
+    refused = true;
+  }
+  Check(refused, "negative checkpoint workspace multiplier was accepted");
+}
+
 void CheckStorageCapacityAdmission(const std::filesystem::path &root,
                                    json executor) {
   const auto directory = root / "storage-admission";
@@ -1937,6 +1969,7 @@ int training_workflow_tests() {
   CheckOptionalRecoveryModelPort();
   CheckPartialDraftUpdates(root);
   CheckMeasuredProgress(root);
+  CheckExecutorWriteEstimates(executor);
   CheckStorageCapacityAdmission(root, executor);
   CheckSkippedBranchInputs(root, executor);
   CheckStoppedFileReconciliation(root, executor);

@@ -75,6 +75,13 @@ def build(image, catalogue):
          port("comparison", "report", "Quality comparison", "Per-language WER change against the connected reference. Produced only when a reference is connected.", required=False)], parameters(catalogue, "evaluate"),
         category="evaluate", gpu=True, entrypoint=["python3", "-m", "executors.speech"])
     for item in [train, cache, calibration, check]: item["resources"].update(min_gpu_memory_mb=8192, min_host_memory_mb=8192, min_disk_mb=32768)
+    # Checks read the prepared payloads and write record views and reports.
+    # Calibration also retains reader candidates and exports one full model.
+    # Missing input downloads and node safety reserves are checked separately.
+    check["resources"]["min_disk_mb"] = 4096
+    calibration["resources"]["min_disk_mb"] = 8192
+    calibration["resources"]["disk_usage"].update(
+        model_multiplier=2, checkpoint_multiplier=2, checkpoint_copies=0)
     check["check_action"] = "evaluate"
     check["metrics"] = [{"key": "wer", "label": "Word error rate · fraction", "direction": "minimize", "unit": ""}]
     comparison = operation("compare", "Compare speech quality", "Compare complete language WER on the same recordings and normalizer. Final tests must not select weights.",
@@ -82,7 +89,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "32", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "33", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -199,7 +206,7 @@ def build(image, catalogue):
             "sample_count": field("Maximum recordings", "A deterministic balanced sample across available languages.", "integer", minimum=2, maximum=1000, default=200),
             "repeats": field("Paired repetitions", "Alternate execution order to reduce warmup and order effects.", "integer", minimum=3, maximum=9, default=5)},
         category="evaluate", gpu=True, entrypoint=["python3", "-m", "speech_performance"]))
-    manifest["operations"][-1]["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192, min_gpu_memory_mb=8192)
+    manifest["operations"][-1]["resources"].update(min_disk_mb=4096, min_host_memory_mb=8192, min_gpu_memory_mb=8192)
     manifest["operations"].extend([
         operation("confirmation", "Build independent speech check",
             "Create a final test from new recordings. Exclude all prior training and evaluation data. Use this output only after model selection.",
