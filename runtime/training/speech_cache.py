@@ -95,10 +95,24 @@ def cached_collator(rows):
             "augmentation_ids": torch.tensor([row["sample_id"] for row in rows], dtype=torch.long)}
 
 
+def load_feature_partitions(job):
+    from audio_ctc import load_manifest
+    config = job["training_config"]
+    sources = set(config.get("feature_sources", []))
+    validation_only = config.get("feature_split") == "validation"
+    rows = ([] if validation_only else load_manifest(
+        job["dataset_source"], config.get("dataset_root"), config.get("dataset_sources"), source_names=sources))
+    validation = load_manifest(config["validation_source"], config.get("dataset_root"),
+                               config.get("dataset_sources"), source_names=sources, allow_empty=bool(rows))
+    if sources and {row.get("dataset_source_name") for row in (validation if validation_only else rows)} != sources:
+        raise ValueError("feature source selection is incomplete")
+    return rows, validation
+
+
 def build(job, progress):
     from acoustic_identity import configuration_path, encoder_configuration
     from transformers import AutoFeatureExtractor
-    from audio_ctc import audio_features, build_vocabulary, encoder_source_config_sha256, load_encoder, load_manifest, read_audio
+    from audio_ctc import audio_features, build_vocabulary, encoder_source_config_sha256, load_encoder, read_audio
     from speech_frontend import GpuAudioFrontend
     if not torch.cuda.is_available():
         raise ValueError("speech feature extraction requires CUDA; CPU fallback is disabled")
@@ -110,12 +124,7 @@ def build(job, progress):
         torch.distributed.init_process_group("nccl")
     root = Path(job["output_root"])
     selected_sources = set(config.get("feature_sources", []))
-    rows = ([] if config.get("feature_split") == "validation" else
-            load_manifest(job["dataset_source"], config.get("dataset_root"), config.get("dataset_sources"), source_names=selected_sources))
-    validation = load_manifest(config["validation_source"], config.get("dataset_root"), config.get("dataset_sources"), source_names=selected_sources)
-    if selected_sources:
-        if not rows or not validation or {row.get("dataset_source_name") for row in rows} != selected_sources:
-            raise ValueError("feature source selection is incomplete")
+    rows, validation = load_feature_partitions(job)
     vocabulary_file = "words.json" if config.get("decoder") == "word_embeddings" else "tokens.model"
     vocabulary_ready = (root / "vocabulary" / vocabulary_file).exists()
     if config.get("decoder") == "word_embeddings":

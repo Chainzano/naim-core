@@ -17,7 +17,7 @@ from progress import Progress, ValidationStopped, atomic_json, trainer_callback,
 from speech_text import normalize
 
 
-def load_manifest(path, dataset_root=None, dataset_sources=None, allow_empty_audio=False, *, source_names=None):
+def load_manifest(path, dataset_root=None, dataset_sources=None, allow_empty_audio=False, *, source_names=None, allow_empty=False):
     import soundfile as sf
     path = Path(path).resolve()
     root = Path(dataset_root or path.parent).resolve()
@@ -51,7 +51,7 @@ def load_manifest(path, dataset_root=None, dataset_sources=None, allow_empty_aud
             seen.add(identity)
             rows.append({**row, "audio_path": str(audio), "text": text,
                          "duration_seconds": info.duration, "sample_rate": info.samplerate})
-    if not rows:
+    if not rows and not allow_empty:
         raise ValueError("speech dataset is empty")
     return rows
 
