@@ -3645,7 +3645,10 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                 store.LoadModelTrainingJob(stage["job_ids"].back());
             if (prior && prior->id != jid &&
                 prior->node_name == job.at("node_name").get<std::string>() &&
-                !Active(prior->status)) {
+                !Active(prior->status) &&
+                TrainingArtifacts(store)
+                    .WorkspaceReleaseState(prior->id)
+                    .empty()) {
               config["previous_output_root"] = prior->output_root;
               if (type == "calibrate")
                 config["calibration_resume_root"] = prior->output_root;
