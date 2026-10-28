@@ -13,6 +13,42 @@ from executors.framework_plans import with_saved_model_plans
 
 
 class FrameworkPlanTests(unittest.TestCase):
+    def test_reference_retention_requires_a_connected_saved_reference(self):
+        from executors.speech import prepare
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            data = root / "data"; data.mkdir()
+            model = root / "model"; model.mkdir()
+            (model / "asr-config.json").write_text('{"decoder":"word_embeddings"}')
+            value = {"parameters": {"decoder": "saved", "reference_retention_weight": .1,
+                                    "reference_retention_languages": ["en"]},
+                     "operation": "train", "output_root": str(root / "output"),
+                     "job_id": "retention", "assignment_id": 1,
+                     "resources": {"gpu_ids": ["0"], "image": "pinned"},
+                     "inputs": {"dataset": {"path": str(data), "sha256": "data"},
+                                "model": {"path": str(model)},
+                                "retention_reference": {"path": "checked-reference", "sha256": "reference-id"}}}
+            with patch("executors.speech.checked_input", side_effect=lambda request, key: request["inputs"][key]) as checked:
+                job = prepare(value)
+                self.assertEqual(job["training_config"]["reference_retention_path"], "checked-reference")
+                self.assertEqual(job["training_config"]["reference_retention_sha256"], "reference-id")
+                self.assertIn("retention_reference", [call.args[1] for call in checked.call_args_list])
+                del value["inputs"]["retention_reference"]
+                with self.assertRaisesRegex(ValueError, "connect the saved reference"):
+                    prepare(value)
+
+    def test_reference_retention_is_declared_in_the_registered_training_contract(self):
+        text = Path(__file__).resolve().parents[2].joinpath("controller/src/training/training_workflow_catalog.inc").read_text()
+        catalogue = json.loads(text[text.index("(") + 1:text.rindex(")CATALOG")])
+        manifest = speech("example.invalid/runtime@sha256:" + "a" * 64, catalogue)
+        validate_manifest(manifest)
+        train = next(item for item in manifest["operations"] if item["id"] == "train")
+        reference = next(item for item in train["inputs"] if item["key"] == "retention_reference")
+        self.assertFalse(reference["required"])
+        self.assertEqual(reference["formats"], ["gemma-audio-reader-v1"])
+        for key in ("reference_retention_weight", "reference_retention_languages", "reference_retention_temperature"):
+            self.assertTrue(train["parameters"]["properties"][key]["description"])
+
     def test_continuation_uses_the_selected_reader_decoder(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

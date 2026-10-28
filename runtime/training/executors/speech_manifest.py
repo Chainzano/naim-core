@@ -32,6 +32,9 @@ def build(image, catalogue):
     props["method"] = field("Training method", "Train the reader with a frozen encoder, or train audio LoRA parameters.", oneOf=[{"const": "ctc_head", "title": "Frozen encoder and reader"}, {"const": "ctc_lora", "title": "Audio encoder LoRA"}], default="ctc_head")
     props["profile_only"] = field("Resource profile only", "A short resource check cannot accept the model for automatic use.", "boolean", default=False)
     props["reader_initialization"] = field("Reader initialization", "Keep the full saved reader, or retain only its audio-to-reader body and train a new subword head and training-only vocabulary.", enum=["full", "body"], default="full")
+    props["reference_retention_weight"] = field("Reference retention weight", "Add a frozen reference reader's probability targets to training loss. Zero disables retention. Requires full reader initialization and a connected reference.", "number", minimum=0, maximum=10, default=0)
+    props["reference_retention_temperature"] = field("Reference temperature", "Smooth reference and candidate probabilities before comparing them. Training scales this loss by temperature squared.", "number", minimum=.1, maximum=20, default=2)
+    props["reference_retention_languages"] = field("Retained languages", "Apply reference loss only to training rows with these language codes. Validation and final tests do not supply training targets.", "array", uniqueItems=True, maxItems=16, items={"type": "string", "pattern": "^[a-z]{2,3}$"}, default=[])
     props["max_steps"] = field("Optimizer step limit", "Maximum updates. The action time limit can stop training earlier.", "integer", default=100, minimum=1)
     props["checkpoint_selection"]["default"] = "post_calibration"
     props["decoder"]["default"] = "word_embeddings"
@@ -46,6 +49,8 @@ def build(image, catalogue):
     train["inputs"].append(port("vocabulary_model", "model", "Word-vector encoder",
         "The full base text encoder. Connect it when extending a saved reader dictionary. New vectors run on CUDA; existing vectors and word IDs stay fixed.", required=False))
     train["resources"]["distributed"] = True
+    train["inputs"].append(port("retention_reference", "model", "Frozen reference reader",
+        "Retain this reader's behavior on selected training languages. Word IDs and vectors must remain an unchanged prefix, or the subword tokenizer must match exactly. Cached features require the same frozen encoder.", formats=["gemma-audio-reader-v1"], required=False))
     from speech_training_checkpoint import FORMAT
     train["inputs"].append(port("checkpoint", "checkpoint", "Resume speech training",
         "Continue from the last saved step. Keep the same model, data and settings. The checkpoint retains the optimizer, vocabulary, selection rules and saved readers used for comparison.",
@@ -77,7 +82,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "25", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "26", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan

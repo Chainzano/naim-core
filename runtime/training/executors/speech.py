@@ -127,6 +127,16 @@ def native_job(value, data, model):
 def prepare(value):
     data = checked_input(value, "dataset"); source = checked_input(value, "model")
     job = native_job(value, data, source)
+    if value["operation"] == "train":
+        from speech_retention import options
+        weight, _, _ = options(value["parameters"])
+        if weight:
+            if not job["training_config"].get("initial_reader_path") or value["parameters"].get("reader_initialization", "full") != "full":
+                raise ValueError("reference retention requires full saved-reader initialization")
+            if "retention_reference" not in value["inputs"]:
+                raise ValueError("connect the saved reference reader for reference retention")
+            reference = checked_input(value, "retention_reference")
+            job["training_config"].update(reference_retention_path=reference["path"], reference_retention_sha256=reference["sha256"])
     if value["operation"] == "train" and value["parameters"].get("vocabulary_policy") == "extend":
         if "vocabulary_model" not in value["inputs"]:
             raise ValueError("connect the full base text encoder to extend the saved word dictionary")

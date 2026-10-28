@@ -530,6 +530,13 @@ def train(job, progress=None, recovery=None):
         periodic_validation = CachedSpeechDataset(caches, periodic_rows, vocabulary, progress, **cache_options) if periodic_rows else None
     else:
         periodic_validation = SpeechDataset(periodic_rows, vocabulary) if periodic_rows else None
+    from speech_retention import ReferenceRetention, RetentionDataset, options, retention_collator
+    retention = None
+    retention_weight, _, _ = options(config)
+    if retention_weight:
+        retention = ReferenceRetention(config.get("reference_retention_path"), model, vocabulary, config, device, cached=bool(caches))
+        train_dataset = RetentionDataset(train_dataset, rows, retention.languages)
+        data_collator = retention_collator(data_collator)
     from speech_sampling import EpochWeightedSampler, eligible, mixture_weights
     selection_path = root / "model-selection.json"
     selection = json.loads(selection_path.read_text()) if resume and selection_path.exists() else {}
@@ -556,8 +563,12 @@ def train(job, progress=None, recovery=None):
                 self.control.should_training_stop = bool(stop.item())
 
         def compute_loss(self, model, inputs, return_outputs=False, **kwargs):
+            selected = inputs.pop("reference_retention", None)
             inputs["augmentation_step"] = self.state.global_step
-            return super().compute_loss(model, inputs, return_outputs=return_outputs, **kwargs)
+            loss, outputs = super().compute_loss(model, inputs, return_outputs=True, **kwargs)
+            if retention and model.training and selected is not None and selected.any():
+                loss = loss + retention.loss(inputs, outputs, selected)
+            return (loss, outputs) if return_outputs else loss
 
         def _get_train_sampler(self, train_dataset=None):
             sources = config.get("sampling_sources", config.get("dataset_sources"))
@@ -676,6 +687,7 @@ def train(job, progress=None, recovery=None):
             "runtime_image": os.environ.get("NAIM_TRAINING_RUNTIME_IMAGE"),
             "dataset_version": config.get("dataset_version"),
             "source_sampling_weights": config.get("source_sampling_weights"),
+            "reference_retention": retention.summary if retention else None,
             "feature_augmentation": {key: value for key, value in config.items() if key.startswith("feature_time_mask_")},
             "selection_subsets": config.get("selection_subsets", []), "training_rows": len(rows),
             "training_hours": sum(row["duration_seconds"] for row in rows) / 3600})
