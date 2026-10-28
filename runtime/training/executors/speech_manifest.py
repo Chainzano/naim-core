@@ -80,7 +80,8 @@ def build(image, catalogue):
     # Missing input downloads and node safety reserves are checked separately.
     check["resources"]["min_disk_mb"] = 4096
     calibration["resources"]["min_disk_mb"] = 8192
-    calibration["resources"]["disk_usage"].update(model_multiplier=2, checkpoint_copies=1)
+    calibration["resources"]["disk_usage"].update(
+        model_multiplier=2, checkpoint_multiplier=2, checkpoint_copies=0)
     check["check_action"] = "evaluate"
     check["metrics"] = [{"key": "wer", "label": "Word error rate · fraction", "direction": "minimize", "unit": ""}]
     comparison = operation("compare", "Compare speech quality", "Compare complete language WER on the same recordings and normalizer. Final tests must not select weights.",

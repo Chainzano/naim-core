@@ -774,7 +774,7 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     }
     std::set<std::string> input_versions;
     Json missing_inputs = Json::object();
-    std::uint64_t input_bytes = 0, model_bytes = 0, missing_bytes = 0;
+    std::uint64_t input_bytes = 0, model_bytes = 0, checkpoint_bytes = 0, missing_bytes = 0;
     std::function<void(const Json &)> measure = [&](const Json &value) {
       if (!value.is_structured())
         return;
@@ -786,6 +786,8 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
         input_bytes += bytes;
         if (value.value("kind", std::string{}) == "model")
           model_bytes += bytes;
+        if (value.value("kind", std::string{}) == "checkpoint")
+          checkpoint_bytes += bytes;
         if (value.contains("transfer") &&
             !value.at("transfer").value("local_source", false) &&
             !cached_versions.contains(value.at("sha256"))) {
@@ -803,13 +805,8 @@ Json MakeJob(ControllerStore &store, const Json &run, const Json &block,
     measure(resolved_inputs);
     const auto disk =
         operation.at("resources").value("disk_usage", Json::object());
-    const auto writes =
-        disk.value("temporary_bytes", std::uint64_t{0}) +
-        static_cast<std::uint64_t>(input_bytes *
-                                   disk.value("input_multiplier", 0.0)) +
-        static_cast<std::uint64_t>(model_bytes *
-                                   (disk.value("model_multiplier", 0.0) +
-                                    disk.value("checkpoint_copies", 0) * 4.0));
+    const auto writes = TrainingExecutorWriteEstimate(
+        disk, input_bytes, model_bytes, checkpoint_bytes);
     config["min_free_disk_bytes"] =
         std::max(config.at("min_free_disk_bytes").get<std::uint64_t>(), writes);
     config["storage_input_versions"] = Json(input_versions);
@@ -1315,13 +1312,15 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
     if (!storage.contains(node_name))
       storage[node_name] = Json::object();
     const auto disk = resources.value("disk_usage", Json::object());
-    std::uint64_t known_inputs = 0, known_models = 0;
+    std::uint64_t known_inputs = 0, known_models = 0, known_checkpoints = 0;
     for (const auto &sha : inputs[block.at("id")]) {
       const auto &value = artifacts.at(sha);
       const auto bytes = value.at("size_bytes").get<std::uint64_t>();
       known_inputs += bytes;
       if (value.value("kind", std::string{}) == "model")
         known_models += bytes;
+      if (value.value("kind", std::string{}) == "checkpoint")
+        known_checkpoints += bytes;
       if (node_inputs[node_name].insert(sha).second)
         storage[node_name]["known_input_bytes"] =
             storage[node_name].value("known_input_bytes", std::uint64_t{0}) +
@@ -1333,11 +1332,8 @@ Json TrainingWorkflowEstimate(const Json &graph, const Json &executors,
                                    1024 * 1024 * 1024));
     const auto writes = std::max(
         minimum,
-        disk.value("temporary_bytes", std::uint64_t{0}) +
-            static_cast<std::uint64_t>(
-                known_inputs * disk.value("input_multiplier", 0.0) +
-                known_models * (disk.value("model_multiplier", 0.0) +
-                                4.0 * disk.value("checkpoint_copies", 0))));
+        TrainingExecutorWriteEstimate(disk, known_inputs, known_models,
+                                      known_checkpoints));
     if (!node_name.empty()) {
       storage[node_name]["write_upper_bound_bytes"] =
           storage[node_name].value("write_upper_bound_bytes",
