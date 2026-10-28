@@ -113,7 +113,8 @@ class CacheVerificationTests(unittest.TestCase):
                      "output_root": str(root / "output"), "parameters": {}, "inputs": {"features": selected},
                      "resources": {"gpu_ids": ["0", "3"], "image": "fixture"}}
             with patch.dict(os.environ, {"NAIM_TRAINING_VERIFICATION_ROOT": str(root / "receipts"),
-                                         "NAIM_EXECUTOR_OUTPUT": value["output_root"]}):
+                                         "NAIM_EXECUTOR_OUTPUT": value["output_root"],
+                                         "NAIM_TRAINING_JOB_ID": value["job_id"], "NAIM_EXECUTOR_ASSIGNMENT": "1"}):
                 original_open = Path.open
                 reads = []
                 def trace(path, *args, **kwargs):
