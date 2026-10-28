@@ -599,8 +599,14 @@ void CheckResourceSourceNames(const std::filesystem::path &root) {
 }
 void CheckStoppedFileReconciliation(const std::filesystem::path &root,
                                     const json &executor) {
-  for (const std::string state : {"absent", "exited", "running"}) {
-    const auto directory = root / ("stopped-file-" + state);
+  for (const auto &[state, gpu] :
+       std::vector<std::pair<std::string, bool>>{{"absent", false},
+                                                 {"exited", false},
+                                                 {"running", false},
+                                                 {"absent", true},
+                                                 {"exited", true}}) {
+    const auto directory =
+        root / ("stopped-file-" + state + (gpu ? "-gpu" : ""));
     std::filesystem::create_directories(directory);
     const auto path = (directory / "controller.sqlite").string();
     naim::ControllerStore store(path);
@@ -613,8 +619,10 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
     host.capabilities_json =
         R"({"storage_root":"/storage","runtime_capabilities":{"training_executor":1,"training_budget":1,"training_artifact_files":1}})";
     RegisterObservedHost(store, host);
+    auto selected_executor = executor;
+    selected_executor["operations"][0]["resources"]["gpu"] = gpu;
     store.UpsertControllerSetting("training.executors.v1",
-                                  json::array({executor}).dump());
+                                  json::array({selected_executor}).dump());
     naim::controller::ControllerRequestSupport support;
     naim::controller::TrainingService service(support);
     const auto call = [&](const HttpRequest &request) {
@@ -623,18 +631,20 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
       Check(response.has_value(), "file stop request was not routed");
       return *response;
     };
-    const json graph = {
+    json graph = {
         {"nodes", json::array({{{"id", "work"},
                                 {"type", "runtime.files.prepare"},
                                 {"settings",
                                  {{"node_name", "store01"},
                                   {"parameters", json::object()}}}}})},
         {"edges", json::array()}};
+    if (gpu)
+      graph["nodes"][0]["settings"]["gpu_ids"] = json::array({"0"});
     const auto draft =
         json::parse(call(Request("POST", "drafts",
                                  {{"output_name", "Stopped file check"},
                                   {"storage_node", "store01"},
-                                  {"gpu_budget_hours", 0},
+                                  {"gpu_budget_hours", gpu ? .1 : 0},
                                   {"graph", graph}}))
                         .body)
             .at("draft");
@@ -650,15 +660,25 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
         store
             .LoadHostAssignments("store01", std::nullopt, "training:" + job.id)
             .back();
-    store.UpdateHostAssignmentStatus(assignment.id,
-                                     naim::HostAssignmentStatus::Claimed);
-    job.status = "running";
-    job.phase = "preparing-inputs";
+    if (!gpu)
+      store.UpdateHostAssignmentStatus(assignment.id,
+                                       naim::HostAssignmentStatus::Claimed);
+    job.status = gpu ? "queued" : "running";
+    job.phase = gpu ? "queued" : "preparing-inputs";
     store.UpsertModelTrainingJob(job);
     Check(call(Request("POST", "runs/" + run_id + "/stop")).status_code == 200,
           "file stop fixture did not accept stop");
     Check(store.LoadModelTrainingJob(job.id)->status == "stopping",
           "file operation stopped without worker confirmation");
+    if (gpu) {
+      naim::controller::TrainingBudgetLedger expired(path, [] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::system_clock::now().time_since_epoch())
+                   .count() +
+               600001;
+      });
+      expired.ExpireQueued();
+    }
     const auto probe =
         call(Request("POST", "runs/" + run_id + "/blocks/work/recover",
                      {{"action", "reconcile"}}));
@@ -697,7 +717,15 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
               call(Request("POST", "runs/" + run_id + "/resume"))
                       .status_code == 409,
           "whole-workflow continuation bypassed interrupted action recovery");
-    if (state == "exited") {
+    if (gpu) {
+      Check(call(Request("POST", "runs/" + run_id + "/blocks/work/recover",
+                         {{"action", "new_attempt"}}))
+                    .status_code == 200,
+            "a confirmed unclaimed GPU action could not recover");
+      service.PumpWorkflows(path, directory.string());
+      Check(store.LoadModelTrainingJob(run_id + "-work-1").has_value(),
+            "unclaimed GPU recovery did not dispatch a fresh attempt");
+    } else if (state == "exited") {
       // The worker has confirmed termination. Model a checked workspace
       // release, then exercise the normal recovery and dispatch path.
       naim::controller::TrainingArtifacts artifacts(store);

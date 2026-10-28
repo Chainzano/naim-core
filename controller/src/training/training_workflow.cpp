@@ -112,6 +112,23 @@ void RenewPendingReservations(
     }
   }
 }
+bool ClosedUnstartedReservation(TrainingBudgetLedger &ledger, const Json &run,
+                                const Json &job,
+                                const HostAssignment &assignment) {
+  const auto config = job.at("training_config");
+  if (assignment.status != HostAssignmentStatus::Pending ||
+      assignment.attempt_count != 0 || !config.contains("gpu_lease_id") ||
+      config.contains("controller_budget_source"))
+    return false;
+  const auto lease = ledger.Lease(config.at("gpu_lease_id"));
+  return (lease.at("state") == "expired" || lease.at("state") == "cancelled") &&
+         lease.at("assignment_id") == 0 && lease.at("deadline_ms") == 0 &&
+         lease.at("observed_gpu_ms") == 0 && lease.at("charged_gpu_ms") == 0 &&
+         lease.at("run_id") == run.at("id") &&
+         lease.at("budget_id") == run.at("experiment_budget_id") &&
+         lease.at("job_id") == job.at("id") &&
+         lease.at("node_name") == job.at("node_name");
+}
 Json StorageCapacityWait(ControllerStore &store, const Json &job,
                          const std::vector<ModelTrainingJobRecord> &active_jobs) {
   const auto required =
@@ -2968,18 +2985,20 @@ void TrainingService::PumpWorkflows(const std::string &db_path,
                        saved.status == "stopping" &&
                        job.value("runner_profile", std::string{}) ==
                            "naim-executor" &&
-                       job.at("training_config")
-                           .value("gpu_ids", Json::array())
-                           .empty() &&
-                       !job.at("training_config").contains("gpu_lease_id") &&
+                       ((job.at("training_config")
+                             .value("gpu_ids", Json::array())
+                             .empty() &&
+                         !job.at("training_config").contains("gpu_lease_id")) ||
+                        ClosedUnstartedReservation(ledger, raw, job,
+                                                   *target)) &&
                        (probe.value("state", std::string{}) == "absent" ||
                         probe.value("state", std::string{}) == "exited")) {
-              // A file operation has no GPU receipt to settle. Do not declare
-              // exported output: only close its confirmed stopped execution.
+              // No compute started. Keep closed GPU reservations and all
+              // exported-output rules unchanged.
               store.UpdateHostAssignmentStatus(
                   target->id, HostAssignmentStatus::Failed,
-                  "The worker confirmed no execution container for the stopped "
-                  "file operation.");
+                  "The worker confirmed no execution container for the "
+                  "unstarted operation.");
               saved.status = "stopped";
               saved.phase = "stopped";
               saved.error_message.clear();
