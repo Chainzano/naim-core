@@ -108,6 +108,10 @@
             "type": "string",
             "pattern": "^[A-Za-z][A-Za-z0-9_]*$"
           },
+          "owned_input_views": {
+            "type": "boolean",
+            "description": "Prepare checked file inputs inside this assignment before starting its container."
+          },
           "inputs": {
             "type": "array",
             "maxItems": 32,

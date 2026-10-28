@@ -453,6 +453,25 @@ int training_artifacts_tests() {
     naim::controller::PrepareTrainingExecutorInputs(
         store, "other-compute", "/other/assignment", file_inputs,
         file_configuration, false);
+    auto shared_input = Json{{"artifact", direct}};
+    Json shared_configuration;
+    naim::controller::PrepareTrainingExecutorInputs(
+        store, "compute", "/compute/shared-consumer", shared_input,
+        shared_configuration, false);
+    check(shared_configuration.at("executor_files").empty(),
+          "a shared local input scheduled another file acquisition");
+    auto owned_input = Json{{"artifact", direct}};
+    Json owned_configuration = {{"executor_owned_inputs", true}};
+    naim::controller::PrepareTrainingExecutorInputs(
+        store, "compute", "/compute/owned-consumer", owned_input,
+        owned_configuration, false);
+    check(
+        owned_configuration.at("executor_files").size() == 1 &&
+            owned_input.at("artifact").at("transfer").at("type") ==
+                "files-v2" &&
+            owned_configuration.at("executor_files")[0].at("target_root") ==
+                "/compute/owned-consumer/inputs/" + std::string(64, 'd'),
+        "a materialization input did not schedule an owned checked cache view");
     check(file_configuration.at("executor_archives").empty() &&
               file_configuration.at("executor_files").size() == 1 &&
               file_inputs.at("first").at("transfer").at("type") == "files-v2" &&

@@ -17,6 +17,12 @@ struct TrainingFileReleaseIO {
 // Use kernel mount records, not a hostname or a caller-supplied Docker label.
 std::string TrainingSupervisorContainerId(std::istream &mountinfo);
 
+// Failed file materialization can have no outputs. Keep its original receipt
+// unchanged; only its publication view supplies an empty output object.
+nlohmann::json TrainingWorkspacePublicationReport(const nlohmann::json &job,
+                                                  const nlohmann::json &plan,
+                                                  const nlohmann::json &report);
+
 // The assignment service supplies the private path context. The controller
 // supplies a recorded retirement plan, never a browser-selected host path.
 nlohmann::json CleanupTrainingArtifactFiles(const nlohmann::json &payload,

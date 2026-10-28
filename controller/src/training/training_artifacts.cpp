@@ -151,6 +151,28 @@ std::string ReceiptStatus(const Json &report) {
     return compute;
   return status;
 }
+bool DisposableMaterialization(const ModelTrainingJobRecord &job,
+                               const Json &report) {
+  const auto config = Json::parse(job.training_config_json);
+  const auto manifest = config.value("executor_manifest", Json::object());
+  if ((job.status != "failed" && job.status != "stopped") ||
+      manifest.value("id", std::string{}) != "naim-files" ||
+      config.value("executor_operation", std::string{}) != "materialize" ||
+      !config.value("gpu_ids", Json::array()).empty() ||
+      report.value("gpu_count", -1) != 0 ||
+      !report.value("outputs", Json::object()).empty() ||
+      !report.value("checkpoints", Json::array()).empty() ||
+      !report.value("materialized_replicas", Json::array()).empty() ||
+      report.value("checkpoint_recovery", Json::object())
+              .value("status", std::string{}) == "verified")
+    return false;
+  for (const auto &operation : manifest.value("operations", Json::array()))
+    if (operation.value("id", std::string{}) == "materialize")
+      return operation.at("resources").at("gpu") == false &&
+             operation.at("outputs").size() == 1 &&
+             operation.at("outputs")[0].at("type") == "artifact";
+  return false;
+}
 bool PathReferences(const Json &value, const std::filesystem::path &root) {
   if (value.is_string()) {
     const std::filesystem::path path(value.get<std::string>());
@@ -618,6 +640,10 @@ bool TrainingArtifacts::CanRetireWorkspace(const std::string &job_id) {
       !progress.value("report", Json::object()).is_object())
     return false;
   const auto report = progress.value("report", Json::object());
+  if (DisposableMaterialization(*job, report))
+    return report.value("job_id", std::string{}) == job_id &&
+           report.value("assignment_id", 0) == latest->id &&
+           ReceiptStatus(report) == job->status;
   if (job->status == "failed") {
     const auto recovery = report.value("checkpoint_recovery", Json::object());
     return report.value("job_id", std::string{}) == job_id &&
@@ -679,7 +705,18 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
       std::filesystem::path(job_id).has_parent_path())
     throw std::invalid_argument(
         "Release only an exact contained workflow action directory.");
-  if (!preview)
+  std::optional<HostAssignment> receipt;
+  for (const auto &assignment : store_.LoadHostAssignments(
+           job->node_name, std::nullopt, "training:" + job_id))
+    if (assignment.assignment_type == "model-training-run" &&
+        (!receipt || receipt->id < assignment.id))
+      receipt = assignment;
+  const auto disposable =
+      receipt &&
+      DisposableMaterialization(
+          *job,
+          Json::parse(receipt->progress_json).value("report", Json::object()));
+  if (!preview && !disposable)
     RegisterJob(job_id, job->output_name);
   Exec(db_.get(), preview ? "BEGIN" : "BEGIN IMMEDIATE");
   try {
@@ -826,10 +863,36 @@ Json TrainingArtifacts::BuildWorkspaceRelease(
       throw std::invalid_argument(
           "Keep the completed original worker receipt.");
     const auto report = Json::parse(original->progress_json).at("report");
+    if (disposable && (original->id != receipt->id ||
+                       !DisposableMaterialization(*job, report)))
+      throw std::invalid_argument(
+          "Reload the changed materialization receipt before release.");
     const auto publication =
         report.value("storage_publication", Json::object());
     const auto storage_node = config.at("storage_publication").at("node_name");
-    if (publication.empty()) {
+    if (disposable) {
+      if (!copies.empty())
+        throw std::invalid_argument(
+            "Keep registered results from this preparation.");
+      // No learned weights were produced. Retain every checked source, and let
+      // the release worker publish the failed receipt and logs before deletion.
+      std::function<void(const Json &)> retain_inputs = [&](const Json &input) {
+        if (input.is_array()) {
+          for (const auto &item : input)
+            retain_inputs(item);
+        } else if (input.is_object() && input.contains("sha256")) {
+          canonical_tree(input.at("sha256"), 0);
+        }
+      };
+      const auto inputs = config.value("executor_inputs", Json::object());
+      if (inputs.empty())
+        throw std::invalid_argument("Keep the checked materialization inputs.");
+      for (const auto &input : inputs)
+        retain_inputs(input);
+      if (checked.empty())
+        throw std::invalid_argument(
+            "Keep a checked canonical materialization source.");
+    } else if (publication.empty()) {
       // RegisterJob checked these unchanged selected inputs against their
       // canonical publications. Keep the original receipt; the release worker
       // verifies canonical bytes and publishes the retained records before

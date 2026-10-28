@@ -969,7 +969,10 @@ nlohmann::json HostdAppAssignmentSupport::ReleaseModelTrainingFiles(
         bootstrap_model_support_.VerifyStorageArtifactFiles(
             files, target, node_name, backend, assignment_id, may_continue);
       };
-    PublishTrainingArtifactFiles(original, target, report, io.publish, verify);
+    auto publication =
+        TrainingWorkspacePublicationReport(original, plan, report);
+    PublishTrainingArtifactFiles(original, target, publication, io.publish,
+                                 verify);
   };
   return ReleaseTrainingWorkspace(payload, io);
 }

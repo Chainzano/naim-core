@@ -1,5 +1,6 @@
 """Check dependency identity, immutable metadata and checked location bindings."""
 import copy
+import errno
 import os
 from pathlib import Path
 import shutil
@@ -57,6 +58,29 @@ class ArtifactIdentityTests(unittest.TestCase):
         for key in ["workflow_run_id", "workflow_stage_id", "workflow_output_key", "workflow_result_id"]:
             self.assertNotIn(key, document)
         verify(checked)
+
+    def test_cross_mount_materialization_cannot_silently_copy_payloads(self):
+        source = self.make("shared-source")
+        with patch.dict(os.environ, {"NAIM_EXECUTOR_OUTPUT": str(self.root / "attempt")}), \
+                patch("artifact_transfer.os.link", side_effect=OSError(errno.EXDEV, "different mount")), \
+                patch("artifact_transfer.shutil.copyfile") as copy_file:
+            with self.assertRaisesRegex(ValueError, "checked input views"):
+                materialize(source, self.root / "attempt/materialized")
+            copy_file.assert_not_called()
+        self.assertEqual(list((self.root / "attempt/materialized").iterdir()), [])
+
+    def test_owned_checked_view_is_returned_without_a_second_payload(self):
+        target = self.root / "owned-attempt"
+        target.mkdir()
+        source = self.make("owned-attempt/input")
+        with patch.dict(os.environ, {"NAIM_EXECUTOR_OUTPUT": str(target)}), \
+                patch("artifact_transfer.os.link", side_effect=OSError(errno.EXDEV, "different mount")):
+            output = materialize(source, target / "materialized")
+            checked = validate_result({"schema_version": 1, "outputs": {"output": output}},
+                {"outputs": [{"key": "output", "type": "dataset"}]}, target, {"artifact": source})
+        self.assertEqual(checked["outputs"]["output"]["sha256"], source["sha256"])
+        self.assertEqual(Path(output["path"]), Path(source["path"]))
+        self.assertFalse((target / "materialized").exists())
 
     def test_dependency_order_is_canonical_and_duplicate_keys_are_rejected(self):
         a, b = self.make("a", b"a"), self.make("b", b"b")

@@ -1,11 +1,12 @@
+#include "app/controller_time_support.h"
 #include "naim/security/crypto_utils.h"
+#include "training/training_artifacts.h"
 #include "training/training_budget.h"
 #include "training/training_executor_contract.h"
 #include "training/training_model_acceptance.h"
 #include "training/training_model_report.h"
 #include "training/training_recovery.h"
 #include "training/training_service.h"
-#include "app/controller_time_support.h"
 #include "training/training_workflow_catalog.h"
 #include <algorithm>
 #include <chrono>
@@ -695,6 +696,87 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
               call(Request("POST", "runs/" + run_id + "/resume"))
                       .status_code == 409,
           "whole-workflow continuation bypassed interrupted action recovery");
+    if (state == "exited") {
+      // The worker has confirmed termination. Model a checked workspace
+      // release, then exercise the normal recovery and dispatch path.
+      naim::controller::TrainingArtifacts artifacts(store);
+      sqlite3 *database = nullptr;
+      Check(sqlite3_open(path.c_str(), &database) == SQLITE_OK,
+            "released recovery fixture could not open its database");
+      sqlite3_stmt *insert = nullptr;
+      const auto plan = json{
+          {"node_name", job.node_name},
+          {"output_root",
+           job.output_root}}.dump();
+      const auto prepared =
+          sqlite3_prepare_v2(database,
+                             "INSERT INTO training_workspace_releases VALUES"
+                             "(?1,?2,'{}','released',0)",
+                             -1, &insert, nullptr);
+      if (prepared == SQLITE_OK) {
+        sqlite3_bind_text(insert, 1, job.id.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(insert, 2, plan.c_str(), -1, SQLITE_TRANSIENT);
+      }
+      const auto inserted =
+          prepared == SQLITE_OK ? sqlite3_step(insert) : prepared;
+      sqlite3_finalize(insert);
+      sqlite3_close(database);
+      Check(inserted == SQLITE_DONE, "released recovery fixture was not saved");
+      Check(call(Request("POST", "runs/" + run_id + "/blocks/work/recover",
+                         {{"action", "new_attempt"}}))
+                    .status_code == 200,
+            "released file operation could not recover");
+      service.PumpWorkflows(path, directory.string());
+      const auto next = store.LoadModelTrainingJob(run_id + "-work-1");
+      Check(next && !json::parse(next->training_config_json)
+                         .contains("previous_output_root"),
+            "a new attempt retained a released previous workspace");
+      // A Controller validation failure can record an attempt ID before a
+      // job or worker assignment exists. Recovery must retain this history.
+      auto failed_dispatch =
+          json::parse(store.LoadModelTrainingRun(run_id)->payload_json);
+      auto &failed_stage = failed_dispatch["stages"][0];
+      failed_stage["attempt"] = 2;
+      failed_stage["manual_status"] = "failed";
+      failed_stage["recovery_pending"] = false;
+      failed_stage["job_ids"].push_back(run_id + "-work-2");
+      failed_stage["error_message"] = "Controller rejected dispatch";
+      store.UpsertModelTrainingRun({run_id, failed_dispatch.dump()});
+      Check(call(Request("POST", "runs/" + run_id + "/blocks/work/recover",
+                         {{"action", "new_attempt"}}))
+                    .status_code == 409,
+            "a missing dispatch record bypassed a live earlier attempt");
+      auto stopped_next = *next;
+      stopped_next.status = "failed";
+      store.UpsertModelTrainingJob(stopped_next);
+      const auto next_assignment =
+          store
+              .LoadHostAssignments("store01", std::nullopt,
+                                   "training:" + next->id)
+              .back();
+      store.UpdateHostAssignmentStatus(next_assignment.id,
+                                       naim::HostAssignmentStatus::Claimed);
+      store.UpdateHostAssignmentProgress(
+          next_assignment.id, json{{"report",
+                                    {{"job_id", next->id},
+                                     {"assignment_id", next_assignment.id},
+                                     {"status", "failed"},
+                                     {"gpu_count", 0}}}}
+                                  .dump());
+      store.UpdateHostAssignmentStatus(next_assignment.id,
+                                       naim::HostAssignmentStatus::Failed);
+      Check(call(Request("POST", "runs/" + run_id + "/blocks/work/recover",
+                         {{"action", "new_attempt"}}))
+                    .status_code == 200,
+            "an unsubmitted attempt could not recover after confirmed "
+            "termination");
+      service.PumpWorkflows(path, directory.string());
+      const auto recovered_dispatch =
+          json::parse(store.LoadModelTrainingRun(run_id)->payload_json);
+      Check(store.LoadModelTrainingJob(run_id + "-work-3").has_value() &&
+                recovered_dispatch.at("stages")[0].at("job_ids").size() == 4,
+            "recovery lost unsubmitted attempt history or did not dispatch");
+    }
   }
 }
 

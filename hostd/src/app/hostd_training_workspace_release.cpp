@@ -179,6 +179,30 @@ std::string TrainingSupervisorContainerId(std::istream &mountinfo) {
                                                          : std::string{};
 }
 
+Json TrainingWorkspacePublicationReport(const Json &job, const Json &plan,
+                                        const Json &report) {
+  if (report.contains("outputs"))
+    return report;
+  const auto config = job.at("training_config");
+  const auto manifest = config.value("executor_manifest", Json::object());
+  if (!plan.at("copies").empty() ||
+      (report.value("status", std::string{}) != "failed" &&
+       report.value("status", std::string{}) != "stopped") ||
+      report.value("gpu_count", -1) != 0 ||
+      !config.value("gpu_ids", Json::array()).empty() ||
+      manifest.value("id", std::string{}) != "naim-files" ||
+      config.value("executor_operation", std::string{}) != "materialize" ||
+      !report.value("checkpoints", Json::array()).empty() ||
+      !report.value("materialized_replicas", Json::array()).empty() ||
+      report.value("checkpoint_recovery", Json::object())
+              .value("status", std::string{}) == "verified")
+    throw std::runtime_error(
+        "Keep the original outputs before workspace release.");
+  auto publication = report;
+  publication["outputs"] = Json::object();
+  return publication;
+}
+
 Json ReleaseTrainingWorkspace(const Json &payload,
                               const TrainingFileReleaseIO &io) {
   if (!io.supervisor_container_id.empty() &&
