@@ -192,14 +192,38 @@ int mcp_access_tests() {
         "key management ignored Origin");
   const auto redacted = McpCompactResult(
       {{"max_tokens", 10},
+       {"parameters",
+        {{"ctc_beam_tokens", 64}, {"access_token", "private-fixture"}}},
+       {"schema",
+        {{"properties", {{"ctc_beam_tokens", {{"type", "integer"}}}}}}},
        {"capabilities_json",
         R"({"access_token":"private-fixture","gpu_count":2})"}},
       Json::object());
   check(redacted.at("data").at("max_tokens") == 10 &&
+            redacted.at("data").at("parameters").at("ctc_beam_tokens") == 64 &&
+            redacted.at("data")
+                    .at("schema")
+                    .at("properties")
+                    .at("ctc_beam_tokens")
+                    .at("type") == "integer" &&
             redacted.at("data").at("capabilities_json").at("gpu_count") == 2 &&
             redacted.dump().find("private-fixture") == std::string::npos,
         "serialized JSON leaked credentials or removed public token settings");
   const auto catalog = McpOperationCatalog();
+  for (const auto *operation :
+       {"training.draft.create", "training.draft.update",
+        "training.plan.create"}) {
+    const auto found =
+        std::find_if(catalog.begin(), catalog.end(), [&](const Json &item) {
+          return item.at("id") == operation;
+        });
+    check(found != catalog.end() && found->at("input_schema")
+                                        .at("properties")
+                                        .at("body")
+                                        .at("properties")
+                                        .contains("experiment_budget_id"),
+          "MCP draft schema omitted the shared experiment budget");
+  }
   const auto draft =
       *std::find_if(catalog.begin(), catalog.end(), [](const Json &item) {
         return item.at("id") == "training.draft.read";

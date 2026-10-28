@@ -102,6 +102,10 @@ Json Op(const char *id, const char *module, const char *method,
       field("gpu_budget_hours", "number",
             "Total GPU hours for the graph, including retries and checks.",
             false);
+      field("experiment_budget_id", "string",
+            "Optional owned shared experiment budget. All connected runs "
+            "consume its existing total limit.",
+            false);
     }
     if (name == "training.recover") {
       field("action", "string",
@@ -183,7 +187,7 @@ bool Sensitive(std::string name) {
       name == "max_new_tokens" || name == "input_tokens" ||
       name == "output_tokens" || name == "total_tokens" ||
       name == "tokens_per_second" || name == "token_count" ||
-      name == "num_tokens";
+      name == "num_tokens" || name == "ctc_beam_tokens";
   return (!public_token_field && name.find("token") != std::string::npos) ||
          name.find("secret") != std::string::npos ||
          name.find("password") != std::string::npos ||
