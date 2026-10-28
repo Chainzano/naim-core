@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from executor_sdk import artifact, checksum, request, result, stopped
+from executor_sdk import artifact, checksum, emit, request, result, stopped
 from executors.framework_support import checked_input
 from progress import atomic_json
 
@@ -69,6 +69,99 @@ def publish_mixture(value, base, bindings, weights, splits, quality, version):
                       native_manifest_sha256=checksum(target / "dataset-version.json"))
     output["dependency_bindings"] = bindings
     return output
+
+
+def confirmation(value):
+    """Keep new test records separate from every prior project partition."""
+    import hashlib
+    import numpy as np
+    import soundfile as sf
+    from speech_mixture import protect_training
+    from speech_text import normalize
+
+    candidates, previous = [checked_input(value, key) for key in ["candidates", "exclude"]]
+    params = value["parameters"]
+    minimum, maximum = params["min_recordings_per_language"], params["max_recordings_per_language"]
+    per_speaker, seed = params["max_recordings_per_speaker"], params["sample_seed"]
+    if any(isinstance(n, bool) or not isinstance(n, int) or n < 1 for n in [minimum, maximum, per_speaker]) or minimum > maximum:
+        raise ValueError("Set positive recording limits and keep the minimum at most the maximum.")
+    languages = params["languages"]
+    if not languages or len(set(languages)) != len(languages):
+        raise ValueError("Select each confirmation language once.")
+    bindings = {"candidate-" + source["sha256"]: source for source in candidates}
+    if not candidates or len(bindings) != len(candidates) or any(source["format"] != "naim-speech-dataset-v1" for source in candidates):
+        raise ValueError("Connect each prepared speech dataset once.")
+    prior = [row for split in dict.fromkeys(["train", "validation", "test", *previous.get("splits", {})])
+             for row in read_rows(previous, split)]
+    if not prior:
+        raise ValueError("Connect prior training and evaluation records to Prior data.")
+    prior_coverage = {"recordings": len(prior), "speaker_recordings": sum(bool(row.get("speaker_id")) for row in prior),
+                      "pcm_recordings": sum(bool(row.get("pcm_sha256")) for row in prior)}
+    prior_pcm = {row["pcm_sha256"] for row in prior if row.get("pcm_sha256")}
+    rows = [{**row, "dataset_source_name": name} for name, source in bindings.items()
+            for row in read_rows(source, "test") if row.get("language") in languages]
+    if any(any(not isinstance(row.get(key), str) or not row[key].strip()
+               for key in ["source", "source_id", "text", "language", "audio_path"]) for row in rows):
+        raise ValueError("Prepare complete speech records with nonempty text before this block.")
+    rows, rejected = protect_training(rows, prior)
+    del prior
+    source_roots = {name: Path(source["path"]).resolve() for name, source in bindings.items()}
+    exclusions, selected = Counter(rejected), []
+    counts, speakers = Counter(), Counter()
+    seen_pcm, seen_text = set(), set()
+    ordered = sorted(rows, key=lambda row: hashlib.sha256(
+        (str(seed) + ":" + row["dataset_source_name"] + ":" + (row.get("recording_id") or row["source_id"])).encode()).digest())
+    for row in ordered:
+        if stopped():
+            raise InterruptedError("speech confirmation preparation stopped")
+        language, speaker = row["language"], row.get("speaker_id")
+        if counts[language] >= maximum or (speaker and speakers[speaker] >= per_speaker):
+            continue
+        text = normalize(row["text"])
+        if not text or text in seen_text:
+            exclusions["empty_text" if not text else "duplicate_text"] += 1
+            continue
+        root = source_roots[row["dataset_source_name"]]
+        audio = (root / row["audio_path"]).resolve()
+        if not audio.is_relative_to(root):
+            raise ValueError("Confirmation audio leaves its source dataset.")
+        pcm, rate = sf.read(audio, dtype="float32", always_2d=True)
+        if rate != 16000 or pcm.shape[1] != 1 or not len(pcm) or not np.isfinite(pcm).all():
+            raise ValueError("Prepare nonempty mono 16 kHz audio before this block.")
+        # Older sources use either float32 or int16 PCM identities. Compare both
+        # without inventing a speaker identity where the source has none.
+        fingerprints = {hashlib.sha256(pcm.tobytes()).hexdigest(), hashlib.sha256(
+            (np.clip(pcm, -1, 32767 / 32768) * 32768).astype("<i2").tobytes()).hexdigest()}
+        if fingerprints & prior_pcm or fingerprints & seen_pcm:
+            exclusions["prior_or_duplicate_pcm"] += 1
+            continue
+        selected.append(row)
+        counts[language] += 1
+        if speaker:
+            speakers[speaker] += 1
+        seen_pcm.update(fingerprints)
+        seen_text.add(text)
+        if len(selected) % 100 == 0:
+            emit("metrics", phase="preparing-confirmation", recordings=dict(counts), exclusions=dict(exclusions))
+    measured_counts = {language: counts[language] for language in languages}
+    emit("metrics", phase="preparing-confirmation", recordings=measured_counts, exclusions=dict(exclusions))
+    if any(counts[language] < minimum for language in languages):
+        raise ValueError("Connect more unseen test recordings. Retained by language: " + json.dumps(measured_counts, sort_keys=True) + "; required per language: " + str(minimum))
+    splits = {"train": [], "validation": [], "test": selected}
+    coverage = {language: {"recordings": counts[language],
+                "known_speaker_recordings": sum(bool(row.get("speaker_id")) for row in selected if row["language"] == language),
+                "known_speakers": len({row["speaker_id"] for row in selected if row["language"] == language and row.get("speaker_id")})}
+                for language in languages}
+    quality = {"valid": True, "purpose": "confirmation", "splits": {key: len(rows) for key, rows in splits.items()},
+               "training_rows": 0, "selection_rows": 0, "excluded_dataset_id": previous["sha256"],
+               "exclusions": dict(exclusions), "language_coverage": coverage,
+               "prior_identity_coverage": prior_coverage, "known_speaker_id_overlap_excluded": True,
+               "speaker_separation_verified": prior_coverage["speaker_recordings"] == prior_coverage["recordings"]
+                   and all(info["known_speaker_recordings"] == info["recordings"] for info in coverage.values()),
+               "pcm_overlap_verified": prior_coverage["pcm_recordings"] == prior_coverage["recordings"],
+               "pcm_identity_formats": ["float32", "int16"], "sampling": params}
+    output = publish_mixture(value, previous, bindings, {name: 1 for name in bindings}, splits, quality, params["version"])
+    return {**output, "inspection": quality}
 
 
 def compose(value):
@@ -197,6 +290,8 @@ def main():
         result({"dataset": augment(value)})
     elif value["operation"] == "bind_features":
         result({"features": bind_features(value)})
+    elif value["operation"] == "confirmation":
+        result({"dataset": confirmation(value)})
     else:
         raise ValueError("unsupported speech input operation")
 

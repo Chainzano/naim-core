@@ -34,6 +34,11 @@ def prepare_hub(job, progress, *, publish_package=True):
     check_stop()
     root = Path(job["output_root"])
     recipe = job["training_config"]["dataset_recipe"]
+    purpose = recipe.get("purpose", "training")
+    if purpose not in {"training", "confirmation"}:
+        raise ValueError("unknown speech source purpose")
+    if purpose == "confirmation" and {part["split"] for part in recipe["partitions"]} != {"test"}:
+        raise ValueError("confirmation sources require test partitions only")
     repository = recipe["repo_id"]
     download_cache = str(root.parent / "source-download-cache")
     revision = HfApi().dataset_info(repository, revision=recipe["revision"]).sha
@@ -195,9 +200,11 @@ def prepare_hub(job, progress, *, publish_package=True):
         write_rows(root / (split + ".jsonl"), rows)
         summary[split] = {"rows": len(rows), "hours": sum(row["duration_seconds"] for row in rows) / 3600,
                           "speakers": len({row["speaker_id"] for row in rows if row["speaker_id"]})}
-    if not splits.get("train") or not splits.get("validation"):
-        raise ValueError("speech source needs nonempty train and development sets")
+    required = {"test"} if purpose == "confirmation" else {"train", "validation"}
+    if any(not splits.get(split) for split in required):
+        raise ValueError("speech source needs nonempty " + ", ".join(sorted(required)) + " sets")
     quality = {"valid": True, "splits": summary, "training_exclusions": dict(rejected),
+               "purpose": purpose,
                "duplicate_channel_recordings": collapsed_channels,
                "speaker_overlap_checked": bool(columns.get("speaker")),
                "recording_id_policy": "pinned_file_row",
