@@ -30,10 +30,14 @@ void HostdModelDeviceAdmission::AdmitDevice(
       throw std::runtime_error("GPU device directory is not operator controlled");
     }
   }
-  platform::PosixFileDescriptor fd(::open(path.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC));
-  if (fd.Get() < 0) throw std::runtime_error("Selected GPU device is unavailable: " + path.string());
   struct stat state{};
-  const bool inspected = ::fstat(fd.Get(), &state) == 0;
+  bool inspected = false;
+  {
+    platform::PosixFileDescriptor fd(::open(path.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC));
+    if (fd.Get() < 0)
+      throw std::runtime_error("Selected GPU device is unavailable: " + path.string());
+    inspected = ::fstat(fd.Get(), &state) == 0;
+  }
   if (!inspected || !S_ISCHR(state.st_mode) || state.st_uid != 0) {
     throw std::runtime_error("Selected GPU device is not a root-owned device node");
   }
