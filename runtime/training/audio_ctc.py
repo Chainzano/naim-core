@@ -438,9 +438,11 @@ def train(job, progress=None, recovery=None):
     if validation_source and not validation_path.is_file():
         raise ValueError("validation manifest was not found")
     validation = load_manifest(validation_path, config.get("dataset_root"), config.get("dataset_sources")) if validation_path.exists() else []
-    periodic_rows = validation
+    deferred_selection = config.get("checkpoint_selection", "strict") == "post_calibration"
+    needs_baseline = bool(config.get("selection_baseline_constraints"))
+    periodic_rows = validation if not deferred_selection or needs_baseline else []
     maximum = int(config.get("periodic_validation_max_rows", 0))
-    if maximum and len(validation) > maximum:
+    if maximum and len(periodic_rows) > maximum:
         groups = {}
         for row in validation:
             groups.setdefault((row["language"], row.get("subset", "")), []).append(row)
@@ -510,7 +512,7 @@ def train(job, progress=None, recovery=None):
             measured["hard_wer"] = score
         return measured
 
-    evaluations = {language: SpeechDataset([row for row in validation if row.get("language") == language], vocabulary)
+    evaluations = {} if deferred_selection else {language: SpeechDataset([row for row in validation if row.get("language") == language], vocabulary)
                    for language in sorted({row.get("language", "unknown") for row in validation})}
     arguments = build_training_arguments(config, root, device, bool(validation))
     train_dataset = SpeechDataset(rows, vocabulary)
@@ -547,7 +549,6 @@ def train(job, progress=None, recovery=None):
     selection_path = root / "model-selection.json"
     selection = json.loads(selection_path.read_text()) if resume and selection_path.exists() else {}
     constraints = dict(config.get("selection_constraints", {}))
-    deferred_selection = config.get("checkpoint_selection", "strict") == "post_calibration"
     selection["policy"] = "post_calibration" if deferred_selection else "strict"
 
     class SpeechTrainer(Trainer):
