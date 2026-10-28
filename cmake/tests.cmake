@@ -61,6 +61,26 @@ if (NAIM_ENABLE_TESTS)
     set_tests_properties(infer-http-proxy-thinking-authority PROPERTIES TIMEOUT 30)
   endif()
 
+  if(NAIM_ENABLE_LLAMA_RUNTIME AND NAIM_ENABLE_VULKAN)
+    add_executable(naim-vulkan-inference-tests
+      tests/vulkan_inference_tests.cpp
+      runtime/infer/src/runtime/llama_library_engine.cpp)
+    target_include_directories(naim-vulkan-inference-tests PRIVATE runtime/infer/include)
+    target_link_libraries(naim-vulkan-inference-tests PRIVATE llama nlohmann_json::nlohmann_json)
+    naim_enable_strict_warnings(naim-vulkan-inference-tests)
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+      add_test(NAME vulkan-image-build-scope
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/vulkan_image_build_tests.py)
+      set_tests_properties(vulkan-image-build-scope PROPERTIES TIMEOUT 30)
+    endif()
+    set(NAIM_VULKAN_TEST_MODEL "" CACHE FILEPATH "Local GGUF used for the optional Vulkan inference test")
+    if(NAIM_VULKAN_TEST_MODEL)
+      add_test(NAME vulkan-inference COMMAND naim-vulkan-inference-tests "${NAIM_VULKAN_TEST_MODEL}")
+      set_tests_properties(vulkan-inference PROPERTIES TIMEOUT 120)
+    endif()
+  endif()
+
   # Delegation (experimental) test/implementation sources: only compiled when
   # the NAIM_FEATURE_DELEGATION option is enabled.
   if(NAIM_FEATURE_DELEGATION)

@@ -3,13 +3,18 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <regex>
 #include <sstream>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
 namespace naim {
 
 namespace {
+
+const std::regex kDrmRenderNode("/dev/dri/renderD[0-9]+");
+const std::regex kNvidiaDevice("([0-9]+|GPU-[A-Fa-f0-9-]+)");
 
 std::string EscapeYamlDoubleQuoted(const std::string& value) {
   std::string escaped;
@@ -293,18 +298,23 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
       gpu_devices.push_back(*service.gpu_device);
     }
 
-    bool is_amd = false;
-    for (const auto& dev : gpu_devices) {
-      if (dev.find("AMD") != std::string::npos || dev.find("Radeon") != std::string::npos) {
-        is_amd = true;
-        break;
-      }
+    const bool is_amd = service.gpu_backend == "rocm";
+    const bool vulkan_drm =
+        service.gpu_backend == "vulkan" && !gpu_devices.empty() &&
+        std::all_of(gpu_devices.begin(), gpu_devices.end(),
+                    [](const auto& device) {
+                      return std::regex_match(device, kDrmRenderNode);
+                    });
+    if (service.gpu_backend == "vulkan" && !gpu_devices.empty() &&
+        !vulkan_drm) {
+      for (const auto& device : gpu_devices)
+        if (!std::regex_match(device, kNvidiaDevice))
+          throw std::invalid_argument(
+              "Use explicit DRM render nodes or NVIDIA device selectors for "
+              "Vulkan.");
     }
-
-    // Use NVIDIA runtime ONLY if it's not an AMD card
-    if (service.use_nvidia_runtime && !is_amd) {
+    if (service.use_nvidia_runtime && !is_amd && !vulkan_drm)
       out << "    runtime: nvidia\n";
-    }
 
     if (service.shm_size.has_value() && !service.shm_size->empty()) {
       out << "    shm_size: " << *service.shm_size << "\n";
@@ -342,14 +352,18 @@ std::string RenderComposeYaml(const NodeComposePlan& plan) {
 
     // Render GPU specific blocks
     if (!gpu_devices.empty()) {
-      if (is_amd) {
+      if (vulkan_drm) {
+        out << "    devices:\n";
+        for (const auto& device : gpu_devices)
+          out << "      - " << device << ":" << device << "\n";
+      } else if (is_amd) {
         // AMD ROCm path
         out << "    devices:\n";
         out << "      - /dev/kfd:/dev/kfd\n";
         out << "      - /dev/dri:/dev/dri\n";
         out << "    privileged: true\n";
-      } else {
-        // NVIDIA CUDA path
+      } else if (service.gpu_backend != "cpu") {
+        // NVIDIA CUDA or Vulkan with the NVIDIA container toolkit
         std::ostringstream device_ids;
         for (std::size_t index = 0; index < gpu_devices.size(); ++index) {
           if (index > 0) {

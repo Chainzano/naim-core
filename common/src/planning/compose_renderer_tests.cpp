@@ -61,6 +61,44 @@ int compose_renderer_tests() {
              empty_yaml.find("name: naim-plane-a-local-hostd\n") != std::string::npos,
          "empty stop plans must preserve the project identity and an empty services map");
 
+  {
+    naim::ComposeService vulkan;
+    vulkan.name = "vulkan-worker";
+    vulkan.image = "example/vulkan-worker:test";
+    vulkan.gpu_backend = "vulkan";
+    vulkan.gpu_devices = {"/dev/dri/renderD130", "/dev/dri/renderD132"};
+    naim::NodeComposePlan selected;
+    selected.plane_name = "vulkan-plane";
+    selected.node_name = "amd-host";
+    selected.services.push_back(vulkan);
+    const auto limited = naim::RenderComposeYaml(selected);
+    Expect(limited.find("/dev/dri/renderD130:/dev/dri/renderD130") !=
+                   std::string::npos &&
+               limited.find("/dev/dri/renderD132:/dev/dri/renderD132") !=
+                   std::string::npos,
+           "Vulkan did not expose its selected render devices");
+    Expect(limited.find("runtime: nvidia") == std::string::npos &&
+               limited.find("driver: nvidia") == std::string::npos &&
+               limited.find("/dev/kfd") == std::string::npos &&
+               limited.find("/dev/dri:/dev/dri") == std::string::npos &&
+               limited.find("privileged: true") == std::string::npos,
+           "Vulkan exposed an unrelated device or privileged runtime");
+    selected.services[0].gpu_devices = {"/dev/sda"};
+    bool refused = false;
+    try {
+      (void)naim::RenderComposeYaml(selected);
+    } catch (const std::invalid_argument&) {
+      refused = true;
+    }
+    Expect(refused, "Vulkan accepted an arbitrary host device");
+    selected.services[0].gpu_devices = {"0"};
+    selected.services[0].use_nvidia_runtime = true;
+    const auto nvidia_vulkan = naim::RenderComposeYaml(selected);
+    Expect(nvidia_vulkan.find("driver: nvidia") != std::string::npos &&
+               nvidia_vulkan.find("device_ids: [\"0\"]") != std::string::npos,
+           "Vulkan NVIDIA device requests lost their explicit selection");
+  }
+
   naim::ComposeService service;
   service.name = "worker-a";
   service.image = "example/worker:dev";

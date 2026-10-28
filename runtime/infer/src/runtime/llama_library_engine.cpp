@@ -32,6 +32,11 @@ LlamaLibraryEngine::LlamaLibraryEngine(
     const RuntimeConfig& config,
     const nlohmann::json& active_model)
     : config_(config), active_model_(active_model) {
+#ifdef NAIM_RUNTIME_VULKAN
+  if (config_.gpu_backend != "auto" && config_.gpu_backend != "vulkan") {
+    Throw("This inference binary requires gpu_backend=vulkan");
+  }
+#endif
   gguf_path_ = ResolveGgufPath(active_model_);
   if (!gguf_path_.has_value()) {
     Throw("active model does not resolve to a local GGUF file");
@@ -39,6 +44,26 @@ LlamaLibraryEngine::LlamaLibraryEngine(
   EnsureBackendsLoaded();
   llama_model_params model_params = llama_model_default_params();
   model_params.n_gpu_layers = config_.llama_gpu_layers;
+  std::vector<ggml_backend_dev_t> devices;
+  if (config_.gpu_backend == "vulkan"
+#ifdef NAIM_RUNTIME_VULKAN
+      || config_.gpu_backend == "auto"
+#endif
+  ) {
+    const auto backend = ggml_backend_reg_by_name("Vulkan");
+    if (!backend || ggml_backend_reg_dev_count(backend) == 0)
+      Throw(
+          "Vulkan inference requires an available Vulkan device; CPU fallback "
+          "is disabled");
+    if (config_.llama_gpu_layers <= 0)
+      Throw("Vulkan inference requires a positive GPU layer count");
+    for (std::size_t index = 0; index < ggml_backend_reg_dev_count(backend);
+         ++index)
+      devices.push_back(ggml_backend_reg_dev_get(backend, index));
+    devices.push_back(nullptr);
+    model_params.devices = devices.data();
+  }
+
   model_.reset(llama_model_load_from_file(gguf_path_->c_str(), model_params));
   if (!model_) {
     Throw("failed to load llama model from " + *gguf_path_);

@@ -119,6 +119,31 @@ describe("skillsFactory utils", () => {
 });
 
 describe("planeV2Form SkillsFactory mapping", () => {
+  it.each(["cpu", "cuda", "rocm", "vulkan"])("preserves the %s GPU backend when saving a plane", (backend) => {
+    const original = buildDesiredStateV2FromForm(buildNewPlaneFormState());
+    original.runtime.gpu_backend = backend;
+    const form = buildPlaneFormStateFromDesiredStateV2(original);
+    form.systemPrompt = "Updated prompt";
+    expect(buildDesiredStateV2FromForm(form).runtime.gpu_backend).toBe(backend);
+  });
+
+  it("uses CUDA for a plane without an explicit GPU backend", () => {
+    const original = buildDesiredStateV2FromForm(buildNewPlaneFormState());
+    delete original.runtime.gpu_backend;
+    expect(buildDesiredStateV2FromForm(buildPlaneFormStateFromDesiredStateV2(original)).runtime.gpu_backend).toBe("cuda");
+  });
+
+  it("preserves local Vulkan execution when saving an unrelated edit", () => {
+    const original = buildDesiredStateV2FromForm(buildNewPlaneFormState());
+    original.runtime.gpu_backend = "vulkan";
+    original.runtime.distributed_backend = "local";
+    const form = buildPlaneFormStateFromDesiredStateV2(original);
+    form.systemPrompt = "Updated prompt";
+    const saved = buildDesiredStateV2FromForm(form);
+    expect(saved.runtime.gpu_backend).toBe("vulkan");
+    expect(saved.runtime.distributed_backend).toBe("local");
+  });
+
   it("derives served model and server names from plane name by default", () => {
     const form = buildNewPlaneFormState();
     form.planeName = "Maglev Web";

@@ -284,6 +284,7 @@ RuntimeConfig LoadRuntimeConfig(const std::string& path_str) {
   config.controller_url = Require<std::string>(control, "controller_url", "control");
   config.primary_infer_node =
       Require<std::string>(inference, "primary_infer_node", "inference");
+  config.gpu_backend = inference.value("gpu_backend", config.gpu_backend);
   config.runtime_engine =
       inference.value("runtime_engine", config.runtime_engine);
   config.runtime_flavor =

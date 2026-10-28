@@ -578,6 +578,11 @@ void DesiredStateV2Validator::ValidateFeatures() const {
     }
     if (enabled) {
       const auto& runtime = value_.at("runtime");
+      if (runtime.value("gpu_backend", std::string("cuda")) == "vulkan") {
+        throw std::runtime_error(
+            "Vulkan inference images require the default llama.cpp runtime "
+            "flavor");
+      }
       const std::string engine = runtime.value("engine", std::string{});
       const std::string distributed_backend =
           runtime.value("distributed_backend", engine == "llama.cpp" ? std::string("llama_rpc")
@@ -857,6 +862,15 @@ void DesiredStateV2Validator::ValidateRuntime() const {
     throw std::runtime_error("desired-state v2 runtime.workers must be a positive integer");
   }
   const std::string engine = runtime.value("engine", std::string{});
+  const std::string gpu_backend =
+      runtime.value("gpu_backend", std::string("cuda"));
+  if (gpu_backend != "cpu" && gpu_backend != "cuda" && gpu_backend != "rocm" &&
+      gpu_backend != "vulkan")
+    throw std::runtime_error(
+        "runtime.gpu_backend must be cpu, cuda, rocm or vulkan");
+  if (gpu_backend == "vulkan" && engine != "llama.cpp")
+    throw std::runtime_error(
+        "Vulkan inference requires the llama.cpp GGUF runtime");
   const std::string data_parallel_mode = runtime.value("data_parallel_mode", std::string("off"));
   const std::string distributed_backend =
       runtime.value("distributed_backend", engine == "llama.cpp" ? std::string("llama_rpc")

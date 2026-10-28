@@ -290,6 +290,9 @@ ComposeService BuildComposeService(
     }
     AppendUniquePublishedPort(&service.published_ports, port);
   }
+  if (instance.role == InstanceRole::Infer ||
+      instance.role == InstanceRole::Worker)
+    service.gpu_backend = state.inference.gpu_backend;
   service.gpu_device = instance.gpu_device;
   if ((use_llama_rpc || use_vllm) && instance.role == InstanceRole::Infer) {
     service.gpu_devices = LocalWorkerGpuDevices(node_instances);
@@ -310,17 +313,43 @@ ComposeService BuildComposeService(
       service.gpu_device = local_gpu_worker->gpu_device;
     }
   }
+  const bool vulkan = service.gpu_backend == "vulkan";
+  const auto selected_devices =
+      service.gpu_devices.empty() && service.gpu_device
+          ? std::vector<std::string>{*service.gpu_device}
+          : service.gpu_devices;
+  const bool drm = vulkan && !selected_devices.empty() &&
+                   std::all_of(selected_devices.begin(), selected_devices.end(),
+                               [](const auto& device) {
+                                 return device.starts_with("/dev/dri/renderD");
+                               });
   if (service.gpu_device.has_value()) {
-    service.use_nvidia_runtime = true;
     service.environment["NAIM_GPU_DEVICE"] = *service.gpu_device;
-    service.environment["NVIDIA_DRIVER_CAPABILITIES"] = "compute,utility";
-    service.environment["NVIDIA_VISIBLE_DEVICES"] =
-        service.gpu_devices.empty() ? *service.gpu_device
-                                    : JoinStrings(service.gpu_devices, ",");
-  } else if ((use_llama_rpc || use_vllm) && instance.role == InstanceRole::Infer) {
-    service.use_nvidia_runtime = true;
-    service.environment["NVIDIA_VISIBLE_DEVICES"] = "none";
-    service.environment["NVIDIA_DRIVER_CAPABILITIES"] = "compute,utility";
+    if (vulkan) {
+      service.environment["NAIM_GPU_BACKEND"] = "vulkan";
+      if (instance.role == InstanceRole::Worker)
+        service.environment["NAIM_WORKER_RPC_DEVICE"] = "Vulkan0";
+    }
+    service.use_nvidia_runtime =
+        service.gpu_backend == "cuda" || (vulkan && !drm);
+    if (service.use_nvidia_runtime) {
+      service.environment["NVIDIA_DRIVER_CAPABILITIES"] =
+          vulkan ? "compute,utility,graphics" : "compute,utility";
+      service.environment["NVIDIA_VISIBLE_DEVICES"] =
+          service.gpu_devices.empty() ? *service.gpu_device
+                                      : JoinStrings(service.gpu_devices, ",");
+    } else if (service.gpu_backend == "rocm") {
+      service.environment["ROCR_VISIBLE_DEVICES"] =
+          service.gpu_devices.empty() ? *service.gpu_device
+                                      : JoinStrings(service.gpu_devices, ",");
+    }
+  } else if ((use_llama_rpc || use_vllm) &&
+             instance.role == InstanceRole::Infer && !vulkan) {
+    service.use_nvidia_runtime = service.gpu_backend == "cuda";
+    if (service.use_nvidia_runtime) {
+      service.environment["NVIDIA_VISIBLE_DEVICES"] = "none";
+      service.environment["NVIDIA_DRIVER_CAPABILITIES"] = "compute,utility";
+    }
   }
   service.security_opts.push_back(
       service.use_nvidia_runtime ? "apparmor=naim-gpu-runtime"

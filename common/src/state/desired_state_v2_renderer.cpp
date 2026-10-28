@@ -728,6 +728,8 @@ void DesiredStateV2Renderer::RenderInteraction() {
 void DesiredStateV2Renderer::RenderRuntime() {
   const auto& runtime_json = value_.at("runtime");
   state_.inference.runtime_engine = runtime_json.value("engine", std::string("llama.cpp"));
+  state_.inference.gpu_backend =
+      runtime_json.value("gpu_backend", state_.inference.gpu_backend);
   state_.inference.data_parallel_mode =
       runtime_json.value("data_parallel_mode", state_.inference.data_parallel_mode);
   state_.inference.data_parallel_lb_mode =

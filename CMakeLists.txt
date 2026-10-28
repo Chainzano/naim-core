@@ -134,7 +134,7 @@ set(NAIM_RUNTIME_BACKEND "cpu")
 set(NAIM_VOICE_MAKER_DEPS_BASE_IMAGE "${DOCKER_BASE_IMAGE}")
 set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "gpu")
 set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
-    "python3 -c \"print('NAIM Voice Maker GPU dependencies are not installed for this backend; real synthesis requires CUDA, ROCm, or explicit Vulkan packages.')\"")
+    "python3 -c \"print('NAIM Voice Maker GPU dependencies are not installed for this backend; real synthesis requires CUDA or ROCm.')\"")
 set(NAIM_VOICE_MAKER_SYSTEM_INSTALL_COMMAND "")
 set(NAIM_VLLM_JIT_SYSTEM_PACKAGES
     "g++ gcc python3-dev"
@@ -162,6 +162,18 @@ if(NAIM_VOICE_MAKER_VLLM_OMNI_VERSION STREQUAL "0.26.0rc1")
 endif()
 set(NAIM_VOICE_MAKER_RUNTIME_INSTALL_COMMAND
     "python3 -m pip install --break-system-packages --prefer-binary numpy soundfile pyyaml vllm==${NAIM_VOICE_MAKER_VLLM_VERSION} git+https://github.com/vllm-project/vllm-omni.git@${NAIM_VOICE_MAKER_VLLM_OMNI_REVISION} git+https://github.com/k2-fsa/OmniVoice.git")
+
+# Select one implementation. Conflicting flags must not silently choose CUDA.
+set(_naim_gpu_backends "")
+foreach(_naim_flag NAIM_ENABLE_CUDA NAIM_ENABLE_ROCM NAIM_ENABLE_VULKAN)
+  if(${_naim_flag})
+    list(APPEND _naim_gpu_backends "${_naim_flag}")
+  endif()
+endforeach()
+list(LENGTH _naim_gpu_backends _naim_gpu_backend_count)
+if(_naim_gpu_backend_count GREATER 1)
+  message(FATAL_ERROR "Select only one NAIM GPU backend: CUDA, ROCm or Vulkan.")
+endif()
 
 if(NAIM_ENABLE_LLAMA_RUNTIME)
   include(FetchContent)
@@ -227,7 +239,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
 
     # 3. Check for Vulkan (Universal fallback for Intel/AMD/NVIDIA)
       if(NOT NAIM_ENABLE_ROCM)
-          find_package(Vulkan QUIET)
+          find_package(Vulkan QUIET COMPONENTS glslc)
           if(Vulkan_FOUND)
               set(NAIM_ENABLE_VULKAN ON)
               message(STATUS "Result: Vulkan detected and enabled.")
@@ -376,7 +388,8 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     endif()
 
   elseif(NAIM_ENABLE_VULKAN)
-    find_package(Vulkan REQUIRED)
+    find_package(Vulkan REQUIRED COMPONENTS glslc)
+    find_package(SPIRV-Headers CONFIG REQUIRED)
     message(STATUS "Vulkan Found: ${Vulkan_FOUND}")
     message(STATUS "Vulkan Include: ${Vulkan_INCLUDE_DIRS}")
     message(STATUS "Vulkan Libraries: ${Vulkan_LIBRARIES}")
@@ -388,15 +401,7 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     set(BACK_END_DEPENDS_LIST libvulkan1\ mesa-vulkan-drivers\ vulkan-tools)
     set(NAIM_EXTRA_DEPENDS_LIB Vulkan::Vulkan)
     set(NAIM_RUNTIME_BACKEND "vulkan")
-    set(NAIM_VOICE_MAKER_REQUIRED_DEVICE "vulkan")
-    if(NAIM_VOICE_MAKER_VULKAN_TORCH_PACKAGES)
-      set(NAIM_VOICE_MAKER_TORCH_INSTALL_COMMAND
-          "python3 -m pip install --break-system-packages --prefer-binary ${NAIM_VOICE_MAKER_VULKAN_TORCH_PACKAGES} ${NAIM_VOICE_MAKER_VULKAN_TORCH_INDEX_ARGS}")
-    elseif(NAIM_ENABLE_VOICE_MODULE)
-      message(FATAL_ERROR
-        "Voice Maker Vulkan backend requires NAIM_VOICE_MAKER_VULKAN_TORCH_PACKAGES. "
-        "CPU fallback is disabled for real Voice Maker synthesis.")
-    endif()
+    message(STATUS "Vulkan supports native inference; PyTorch training, vLLM and Voice Maker images are excluded.")
 
   elseif(NAIM_ENABLE_ROCM)
 
@@ -439,10 +444,14 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/base/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/gpu-base/Dockerfile")
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/infer/Dockerfile")
-  configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/vllm-deps/Dockerfile")
-  configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/vllm/Dockerfile")
+  if(NOT NAIM_RUNTIME_BACKEND STREQUAL "vulkan")
+    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/vllm-deps/Dockerfile")
+    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/vllm/Dockerfile")
+  endif()
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/worker/Dockerfile")
-  configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/training-deps/Dockerfile")
+  if(NOT NAIM_RUNTIME_BACKEND STREQUAL "vulkan")
+    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/training-deps/Dockerfile")
+  endif()
   configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/maglev-service/Dockerfile")
   if(NAIM_FEATURE_DELEGATION)
     configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/connector-server/Dockerfile")
@@ -463,6 +472,10 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     )
   endif()
   FetchContent_MakeAvailable(llama_cpp)
+  if(TARGET ggml-vulkan)
+    # The pinned backend finds these headers but does not attach their include path.
+    target_link_libraries(ggml-vulkan PRIVATE SPIRV-Headers::SPIRV-Headers)
+  endif()
 
   #hip can be build only on release mode
   if (TARGET ggml-hip)
@@ -504,6 +517,8 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     unset(BUILD_SHARED_LIBS CACHE)
   endif()
 endif()
+
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/naim-runtime-backend.txt" "${NAIM_RUNTIME_BACKEND}\n")
 
 find_package(Boost REQUIRED COMPONENTS json regex)
 find_package(unofficial-sqlite3 CONFIG REQUIRED)
@@ -1170,8 +1185,10 @@ if(NOT WIN32)
   if(NAIM_ENABLE_VOICE_MODULE)
 
     configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice/Dockerfile")
-    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice-maker-deps/Dockerfile")
-    configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice-maker/Dockerfile")
+    if(NOT NAIM_RUNTIME_BACKEND STREQUAL "vulkan")
+      configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice-maker-deps/Dockerfile")
+      configure_file_in(${PROJECT_NAME} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/voice-maker/Dockerfile")
+    endif()
 
 
     set(NAIM_WHISPER_CPP_GIT_TAG "v1.8.1" CACHE STRING

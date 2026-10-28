@@ -190,7 +190,11 @@ void TaskDelegationHttp::SetLocalRequest(LocalRequest request) {
 Json TaskDelegationHttp::Profiles() const {
   ControllerStore store(database_);
   const auto profiles = store.LoadControllerSetting(ProfilesKey);
-  return profiles ? Json::parse(*profiles) : Json::array();
+  auto loaded = profiles ? Json::parse(*profiles) : Json::array();
+  if (!loaded.is_array() || loaded.size() > 32)
+    Fail("invalid_profile", "Use a bounded executor profile list.");
+  for (const auto &profile : loaded) CheckedProfile(profile);
+  return loaded;
 }
 
 Json TaskDelegationHttp::CheckedProfile(const Json &profile) {
@@ -230,6 +234,10 @@ Json TaskDelegationHttp::CheckedProfile(const Json &profile) {
     Fail("invalid_profile",
          "Select the actual CPU, CUDA, ROCm or Vulkan backend.");
   const auto driver = profile.value("driver", std::string("http"));
+  if (profile.at("backend") == "vulkan" &&
+      (driver == "training-workflow" || !operation.starts_with("llm.")))
+    Fail("invalid_profile",
+         "Vulkan executor profiles support LLM inference only.");
   if (driver != "http" && driver != "training-workflow")
     Fail("invalid_profile",
          "Use an existing runtime or Training workflow executor.");
