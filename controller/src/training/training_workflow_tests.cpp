@@ -713,6 +713,10 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
                                     "training:" + job.id)
                   .size() == 1,
           "file reconciliation dispatched another attempt");
+    if (state != "running")
+      Check(!store.RetryFailedHostAssignment(
+                assignment.id, "retry confirmed stopped work"),
+            "a confirmed stopped assignment could retry after reconciliation");
     Check(!run.at("can_continue").get<bool>() &&
               call(Request("POST", "runs/" + run_id + "/resume"))
                       .status_code == 409,
