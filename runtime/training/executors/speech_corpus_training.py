@@ -71,8 +71,15 @@ def prepare(value):
             (training if split == "train" else held).extend(records)
     if len({row["source_id"] for row in training}) != len(training):
         raise ValueError("duplicate Common Voice training recording identity")
-    eligible, rejected = protect_training(training, held)
-    exclusions = Counter(rejected)
+    exclusions = Counter()
+    valid_training = []
+    for row in training:
+        if not row["text"]:
+            exclusions[row["language"] + ":empty_transcript"] += 1
+        else:
+            valid_training.append(row)
+    eligible, rejected = protect_training(valid_training, held)
+    exclusions.update(rejected)
     held_pcm = {row["pcm_sha256"] for row in held if row.get("pcm_sha256")}
     seen = set(held_pcm)
     prepared, summary = [], {}
