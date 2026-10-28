@@ -55,7 +55,7 @@ class Progress:
         self._last_verification = now
         if self.should_stop():
             raise InterruptedError("input verification stopped: " + self.stop_reason)
-        self.emit("metrics", verification_file=Path(path).name,
+        self.emit("metrics", phase="verifying-inputs", verification_file=Path(path).name,
                   verification_file_bytes=done, verification_file_total_bytes=total)
 
     def download_progress(self, **context):

@@ -194,7 +194,8 @@ def main():
     if operation in {"fetch_dataset", "fetch_model"}:
         fetch(value, root, "model" if operation == "fetch_model" else "dataset")
     elif operation == "materialize":
-        result({"output": materialize(value["inputs"]["artifact"], root / "materialized")})
+        from executors.framework_support import FrameworkProgress
+        result({"output": materialize(value["inputs"]["artifact"], root / "materialized", FrameworkProgress(value))})
     elif operation == "inspect":
         inspect(value)
     elif operation == "prepare":
