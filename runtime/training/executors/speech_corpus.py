@@ -13,10 +13,33 @@ from executor_sdk import artifact, checksum, emit, request, result, stopped
 from progress import atomic_json
 
 
-def prepare(value):
+def metadata(root, language, split):
+    path = root / "transcript" / safe_relative(language) / (split + ".tsv")
+    with path.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream, delimiter="\t"))
+    if not rows or not {"client_id", "sentence", "path"}.issubset(rows[0]):
+        raise ValueError("speech corpus metadata needs speaker, transcript and recording fields")
+    if any(not all(row.get(key, "").strip() for key in ["client_id", "sentence", "path"]) for row in rows):
+        raise ValueError("speech corpus metadata has an empty speaker, transcript or recording identity")
+    return rows
+
+
+def recording_samples(stream, name):
     import numpy as np
     import soundfile as sf
     from scipy.signal import resample_poly
+    pcm, rate = sf.read(stream, dtype="float32", always_2d=True)
+    if not len(pcm) or not np.isfinite(pcm).all():
+        raise ValueError("speech corpus audio is empty or invalid: " + name)
+    pcm = pcm.mean(axis=1)
+    if rate != 16000:
+        ratio = Fraction(16000, rate)
+        pcm = resample_poly(pcm, ratio.numerator, ratio.denominator)
+    return (np.clip(pcm, -1, 32767 / 32768) * 32768).astype("<i2")
+
+
+def prepare(value):
+    import soundfile as sf
     from speech_text import normalize
     from speech_dataset import write_rows
 
@@ -29,17 +52,11 @@ def prepare(value):
     target = Path(value["output_root"]) / "speech"
     (target / "audio").mkdir(parents=True)
     languages = value["parameters"]["languages"]
-    metadata, test_speakers = {}, set()
+    records, test_speakers = {}, set()
     for language in languages:
         for split, source_split in [("test", "test"), ("validation", "dev")]:
-            path = root / "transcript" / safe_relative(language) / (source_split + ".tsv")
-            with path.open(encoding="utf-8", newline="") as stream:
-                rows = list(csv.DictReader(stream, delimiter="\t"))
-            if not rows or not {"client_id", "sentence", "path"}.issubset(rows[0]):
-                raise ValueError("speech corpus metadata needs speaker, transcript and recording fields")
-            if any(not all(row.get(key, "").strip() for key in ["client_id", "sentence", "path"]) for row in rows):
-                raise ValueError("speech corpus metadata has an empty speaker, transcript or recording identity")
-            metadata[(language, split)] = rows
+            rows = metadata(root, language, source_split)
+            records[(language, split)] = rows
             if split == "test":
                 test_speakers.update(row["client_id"] for row in rows if row["client_id"])
     splits = {"train": [], "validation": [], "test": []}
@@ -47,7 +64,7 @@ def prepare(value):
     for split in ["test", "validation"]:
         for language in languages:
             source_split = "test" if split == "test" else "dev"
-            rows = metadata[(language, split)]
+            rows = records[(language, split)]
             by_name = {}
             for row in rows:
                 name = safe_relative(row["path"]).name
@@ -82,14 +99,7 @@ def prepare(value):
                         if not text:
                             raise ValueError("speech corpus transcript is empty")
                         with archive.extractfile(member) as stream:
-                            pcm, rate = sf.read(stream, dtype="float32", always_2d=True)
-                        if not len(pcm) or not np.isfinite(pcm).all():
-                            raise ValueError("speech corpus audio is empty or invalid: " + name)
-                        pcm = pcm.mean(axis=1)
-                        if rate != 16000:
-                            ratio = Fraction(16000, rate)
-                            pcm = resample_poly(pcm, ratio.numerator, ratio.denominator)
-                        samples = (np.clip(pcm, -1, 32767 / 32768) * 32768).astype("<i2")
+                            samples = recording_samples(stream, name)
                         identity = hashlib.sha256(samples.tobytes()).hexdigest()
                         if identity in seen:
                             exclusions[language + ":duplicate_pcm"] += 1

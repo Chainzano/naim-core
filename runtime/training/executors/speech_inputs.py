@@ -27,12 +27,7 @@ def read_rows(source, split):
     return rows
 
 
-def compose(value):
-    from speech_dataset import write_rows
-    from speech_mixture import protect_training
-    base, checks = [checked_input(value, key) for key in ["training", "checks"]]
-    target = Path(value["output_root"]) / "speech"
-    target.mkdir()
+def source_bindings(base):
     if base["format"] == "naim-speech-mixture-v1":
         specs = json.loads((Path(base["path"]) / "sources.json").read_text())["sources"]
         bindings = {source["name"]: base["dependency_bindings"][source.get("dependency_key", source["name"])] for source in specs}
@@ -40,10 +35,10 @@ def compose(value):
     else:
         bindings = {"training": base}
         weights = {"training": 1}
-    check_name = "checks-" + checks["sha256"][:8]
-    if check_name in bindings:
-        raise ValueError("independent check source conflicts with a training source")
-    bindings[check_name] = checks
+    return bindings, weights
+
+
+def source_descriptors(bindings, weights):
     sources = []
     for name, source in bindings.items():
         marker = checksum(Path(source["path"]) / "dataset-version.json")
@@ -53,6 +48,37 @@ def compose(value):
         sources.append({"name": name, "dependency_key": name,
                         "dataset_artifact": {"manifest_sha256": marker, "version": version},
                         "sampling_weight": weights.get(name, 1)})
+    return sources
+
+
+def publish_mixture(value, base, bindings, weights, splits, quality, version):
+    from speech_dataset import write_rows
+    import shutil
+    target = Path(value["output_root"]) / "speech"
+    target.mkdir()
+    sources = source_descriptors(bindings, weights)
+    for split, rows in splits.items():
+        write_rows(target / (split + ".jsonl"), rows)
+    shutil.copyfile(Path(base["path"]) / "words.json", target / "words.json")
+    atomic_json(target / "sources.json", {"sources": sources})
+    atomic_json(target / "quality.json", quality)
+    atomic_json(target / "dataset-version.json", {"format": "naim-speech-mixture-v1", "version": version,
+        "storage_node_name": value["node_name"], "quality": quality, "sources": sources, "files": artifact("dataset", target)["files"]})
+    output = artifact("dataset", target, format="naim-speech-mixture-v1", splits=quality["splits"],
+                      dependencies=[dependency(name, source) for name, source in bindings.items()],
+                      native_manifest_sha256=checksum(target / "dataset-version.json"))
+    output["dependency_bindings"] = bindings
+    return output
+
+
+def compose(value):
+    from speech_mixture import protect_training
+    base, checks = [checked_input(value, key) for key in ["training", "checks"]]
+    bindings, weights = source_bindings(base)
+    check_name = "checks-" + checks["sha256"][:8]
+    if check_name in bindings:
+        raise ValueError("independent check source conflicts with a training source")
+    bindings[check_name] = checks
     def base_rows(split):
         return [{**row, "dataset_source_name": row.get("dataset_source_name", "training")} for row in read_rows(base, split)]
     fresh = {split: [{**row, "dataset_source_name": check_name} for row in read_rows(checks, split)]
@@ -70,23 +96,60 @@ def compose(value):
     splits["train"], exclusions = protect_training(base_rows("train"), [row for group in splits.values() for row in group])
     if not splits["train"] or not validation:
         raise ValueError("speech composition left an empty training or development partition")
-    for split, rows in splits.items():
-        write_rows(target / (split + ".jsonl"), rows)
-    import shutil
-    shutil.copyfile(Path(base["path"]) / "words.json", target / "words.json")
-    atomic_json(target / "sources.json", {"sources": sources})
     quality = {"valid": True, "splits": {key: len(rows) for key, rows in splits.items()},
                "training_exclusions": exclusions, "development_exclusions": dev_exclusions,
                "vocabulary_policy": "preserve", "final_test_source": checks["sha256"],
                "training_sources": dict(Counter(row["dataset_source_name"] for row in splits["train"]))}
-    atomic_json(target / "quality.json", quality)
-    atomic_json(target / "dataset-version.json", {"format": "naim-speech-mixture-v1", "version": "speech-" + checks["sha256"][:16],
-        "storage_node_name": value["node_name"], "quality": quality, "sources": sources, "files": artifact("dataset", target)["files"]})
-    output = artifact("dataset", target, format="naim-speech-mixture-v1", splits=quality["splits"],
-                      dependencies=[dependency(key, source) for key, source in bindings.items()],
-                      native_manifest_sha256=checksum(target / "dataset-version.json"))
-    output["dependency_bindings"] = bindings
-    return output
+    return publish_mixture(value, base, bindings, weights, splits, quality, "speech-" + checks["sha256"][:16])
+
+
+def augment(value):
+    """Add training-only sources; preserve every existing held-out partition."""
+    from speech_mixture import protect_training
+    base = checked_input(value, "training")
+    additions = checked_input(value, "additions")
+    bindings, weights = source_bindings(base)
+    supplied = value["parameters"]["sampling_weights"]
+    names = [source.get("source_name") for source in additions]
+    import math
+    if (not names or any(not isinstance(name, str) or not name for name in names)
+            or len(set(names)) != len(names) or set(names) != set(supplied)
+            or any(isinstance(weight, bool) or not isinstance(weight, (int, float))
+                   or not math.isfinite(weight) or weight <= 0 for weight in supplied.values())):
+        raise ValueError("connect distinct training sources with matching positive sampling weights")
+    splits = {split: [{**row, "dataset_source_name": row.get("dataset_source_name", "training")} for row in read_rows(base, split)]
+              for split in dict.fromkeys(["train", "validation", "test", *base.get("splits", {})])}
+    for name, source in zip(names, additions):
+        if name in bindings:
+            raise ValueError("additional training source name conflicts with an existing source")
+        if any(read_rows(source, split) for split in dict.fromkeys(["validation", "test", *source.get("splits", {})]) if split != "train"):
+            raise ValueError("additional speech data must contain training rows only")
+        rows = read_rows(source, "train")
+        if not rows:
+            raise ValueError("additional speech source has no training rows")
+        bindings[name], weights[name] = source, supplied[name]
+        splits["train"].extend({**row, "dataset_source_name": name} for row in rows)
+    held = [row for split, rows in splits.items() if split != "train" for row in rows]
+    if not held:
+        raise ValueError("preserve nonempty protected speech checks when adding training data")
+    splits["train"], exclusions = protect_training(splits["train"], held)
+    seen, unique = set(), []
+    duplicates = 0
+    for row in splits["train"]:
+        key = row.get("pcm_sha256") or row["sha256"]
+        if key in seen:
+            duplicates += 1
+        else:
+            unique.append(row)
+            seen.add(key)
+    if any(not any(row["dataset_source_name"] == name for row in unique) for name in names):
+        raise ValueError("an additional source has no distinct protected training rows")
+    splits["train"] = unique
+    quality = {"valid": True, "splits": {split: len(rows) for split, rows in splits.items()},
+               "base_dataset": base["sha256"], "training_exclusions": exclusions, "duplicate_training_pcm": duplicates,
+               "held_out_partitions_preserved": True, "vocabulary_policy": "preserve",
+               "training_sources": dict(Counter(row["dataset_source_name"] for row in unique))}
+    return publish_mixture(value, base, bindings, weights, splits, quality, value["parameters"]["version"])
 
 
 def bind_features(value):
@@ -130,6 +193,8 @@ def main():
     value["node_name"] = os.environ["NAIM_EXECUTOR_NODE"]
     if value["operation"] == "compose":
         result({"dataset": compose(value)})
+    elif value["operation"] == "augment":
+        result({"dataset": augment(value)})
     elif value["operation"] == "bind_features":
         result({"features": bind_features(value)})
     else:
