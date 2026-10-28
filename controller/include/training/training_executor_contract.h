@@ -1,12 +1,17 @@
 #pragma once
 
 #include "naim/state/sqlite_store.h"
+#include <cstdint>
 #include <nlohmann/json.hpp>
 
 namespace naim::controller {
 class TrainingArtifacts;
 
 nlohmann::json ValidateTrainingExecutor(const nlohmann::json &manifest);
+std::uint64_t TrainingExecutorWriteEstimate(const nlohmann::json &disk,
+                                            std::uint64_t input_bytes,
+                                            std::uint64_t model_bytes,
+                                            std::uint64_t checkpoint_bytes);
 void ValidateTrainingRuntimeImage(const nlohmann::json &image);
 nlohmann::json TrainingExecutors(ControllerStore &store);
 nlohmann::json TrainingControlBlocks();
