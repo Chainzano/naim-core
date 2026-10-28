@@ -320,6 +320,9 @@ def build_training_arguments(config, root, device, has_validation):
     from transformers import TrainingArguments
     if "warmup_ratio" in config:
         raise ValueError("use warmup_steps for a warmup fraction or step count")
+    # Post-calibration compares exported readers in its own graph action.
+    # Recovery save frequency must not schedule an inline development check.
+    has_validation = has_validation and config.get("checkpoint_selection") != "post_calibration"
     return TrainingArguments(output_dir=str(root), max_steps=int(config.get("max_steps", -1)),
         num_train_epochs=float(config.get("num_train_epochs", 10)),
         per_device_train_batch_size=int(config.get("per_device_train_batch_size", 2)),
@@ -633,7 +636,7 @@ def train(job, progress=None, recovery=None):
         from safetensors.torch import load_file
         model.load_state_dict(load_file(str(artifact / "reader.safetensors")), strict=False)
     evaluation = {}
-    if evaluations and not progress.stop_reason:
+    if evaluations and not progress.stop_reason and not deferred_selection:
         progress.emit("events", phase="evaluating")
         for language, dataset in evaluations.items():
             evaluation_references = [row["text"] for row in dataset.rows]
