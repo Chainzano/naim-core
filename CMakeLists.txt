@@ -398,7 +398,8 @@ if(NAIM_ENABLE_LLAMA_RUNTIME)
     message(STATUS "Naim runtime: VULKAN")
     add_definitions(-DNAIM_RUNTIME_VULKAN)
 
-    set(BACK_END_DEPENDS_LIST libvulkan1\ mesa-vulkan-drivers\ vulkan-tools)
+    # The NVIDIA Vulkan ICD links libXext even for headless compute.
+    set(BACK_END_DEPENDS_LIST libvulkan1\ mesa-vulkan-drivers\ vulkan-tools\ libxext6)
     set(NAIM_EXTRA_DEPENDS_LIB Vulkan::Vulkan)
     set(NAIM_RUNTIME_BACKEND "vulkan")
     message(STATUS "Vulkan supports native inference; PyTorch training, vLLM and Voice Maker images are excluded.")

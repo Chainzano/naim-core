@@ -3,7 +3,9 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -11,6 +13,40 @@ SCRIPT = Path(__file__).resolve().parents[1] / 'runtime/common/install-torch-bac
 
 
 class TorchInstaller(unittest.TestCase):
+    def test_training_wheelhouse_contains_the_runtime_package_set(self):
+        repo = SCRIPT.parents[2]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shim = root / 'python3'
+            shim.write_text('#!' + sys.executable + '\n'
+                            'import json,os,sys\n'
+                            'if sys.argv[1:3] == ["-m","pip"]:\n'
+                            '    with open(os.environ["PIP_RECORD"],"w") as f: json.dump(sys.argv[1:],f)\n'
+                            'else: os.execv(sys.executable,[sys.executable]+sys.argv[1:])\n')
+            shim.chmod(0o700)
+            env = {k: v for k, v in os.environ.items()
+                   if not k.startswith('NAIM_TRAINING_')}
+            env.update(PATH=str(root) + os.pathsep + os.environ['PATH'],
+                       PIP_RECORD=str(root / 'pip.json'),
+                       NAIM_PYTHON_WHEELHOUSE_ROOT=str(root / 'wheels'))
+            result = subprocess.run(['bash', '-c', '''
+source "$1"
+naim_ci_ensure_writable_dir() { :; }
+naim_ci_training_wheelhouse_python_tag() { echo cp312; }
+naim_ci_vllm_wheelhouse_target_args() { :; }
+naim_ci_prepare_training_python_wheelhouse "$2"
+''', 'bash', str(repo / 'scripts/ci/buildhost-build-common.sh'), str(root)],
+                                    env=env, capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            downloaded = json.loads((root / 'pip.json').read_text())
+            recipe = (repo / 'runtime/training-deps/Dockerfile.in').read_text()
+            declared = next(line for line in recipe.splitlines()
+                            if line.startswith('ARG TRAINING_PIP_PACKAGES='))
+            required = shlex.split(declared.split('=', 1)[1])[0].split()
+            self.assertIn('torchaudio', required)
+            for package in required:
+                self.assertIn(package, downloaded)
+
     def run_installer(self, backend, actual=None, offline=False, validate=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -24,7 +60,6 @@ else:
     os.execv(sys.executable, [sys.executable] + sys.argv[1:])
 ''')
             # The shim must invoke the real interpreter rather than itself.
-            import sys
             shim.write_text(shim.read_text().replace('#!/usr/bin/env python3', '#!' + sys.executable))
             shim.chmod(0o700)
             actual = actual or backend
