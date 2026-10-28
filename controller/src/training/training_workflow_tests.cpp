@@ -731,6 +731,51 @@ void CheckStoppedFileReconciliation(const std::filesystem::path &root,
       Check(next && !json::parse(next->training_config_json)
                          .contains("previous_output_root"),
             "a new attempt retained a released previous workspace");
+      // A Controller validation failure can record an attempt ID before a
+      // job or worker assignment exists. Recovery must retain this history.
+      auto failed_dispatch =
+          json::parse(store.LoadModelTrainingRun(run_id)->payload_json);
+      auto &failed_stage = failed_dispatch["stages"][0];
+      failed_stage["attempt"] = 2;
+      failed_stage["manual_status"] = "failed";
+      failed_stage["recovery_pending"] = false;
+      failed_stage["job_ids"].push_back(run_id + "-work-2");
+      failed_stage["error_message"] = "Controller rejected dispatch";
+      store.UpsertModelTrainingRun({run_id, failed_dispatch.dump()});
+      Check(call(Request("POST", "runs/" + run_id + "/blocks/work/recover",
+                         {{"action", "new_attempt"}}))
+                    .status_code == 409,
+            "a missing dispatch record bypassed a live earlier attempt");
+      auto stopped_next = *next;
+      stopped_next.status = "failed";
+      store.UpsertModelTrainingJob(stopped_next);
+      const auto next_assignment =
+          store
+              .LoadHostAssignments("store01", std::nullopt,
+                                   "training:" + next->id)
+              .back();
+      store.UpdateHostAssignmentStatus(next_assignment.id,
+                                       naim::HostAssignmentStatus::Claimed);
+      store.UpdateHostAssignmentProgress(
+          next_assignment.id, json{{"report",
+                                    {{"job_id", next->id},
+                                     {"assignment_id", next_assignment.id},
+                                     {"status", "failed"},
+                                     {"gpu_count", 0}}}}
+                                  .dump());
+      store.UpdateHostAssignmentStatus(next_assignment.id,
+                                       naim::HostAssignmentStatus::Failed);
+      Check(call(Request("POST", "runs/" + run_id + "/blocks/work/recover",
+                         {{"action", "new_attempt"}}))
+                    .status_code == 200,
+            "an unsubmitted attempt could not recover after confirmed "
+            "termination");
+      service.PumpWorkflows(path, directory.string());
+      const auto recovered_dispatch =
+          json::parse(store.LoadModelTrainingRun(run_id)->payload_json);
+      Check(store.LoadModelTrainingJob(run_id + "-work-3").has_value() &&
+                recovered_dispatch.at("stages")[0].at("job_ids").size() == 4,
+            "recovery lost unsubmitted attempt history or did not dispatch");
     }
   }
 }

@@ -2474,11 +2474,26 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
       if (it->value("manual_status", std::string{}) == "completed")
         throw Conflict("Completed work cannot be restarted by recovery. Create "
                        "a new draft.");
-      if (recovery.contains("executor_update") && it->at("job_ids").empty())
+      std::optional<std::string> recorded_job_id;
+      for (const auto &candidate : it->at("job_ids")) {
+        const auto candidate_id = candidate.get<std::string>();
+        if (store.LoadModelTrainingJob(candidate_id)) {
+          recorded_job_id = candidate_id;
+        } else {
+          for (const auto &host : store.LoadRegisteredHosts())
+            if (!store
+                     .LoadHostAssignments(host.node_name, std::nullopt,
+                                          "training:" + candidate_id)
+                     .empty())
+              throw Conflict("This attempt has a worker assignment without its "
+                             "job record. Reconcile it before recovery.");
+        }
+      }
+      if (recovery.contains("executor_update") && !recorded_job_id)
         throw std::invalid_argument(
             "This action has no recorded executor attempt to update.");
-      if (!it->at("job_ids").empty()) {
-        const auto job_id = it->at("job_ids").back().get<std::string>();
+      if (recorded_job_id) {
+        const auto job_id = *recorded_job_id;
         const auto detail = Json::parse(GetJob(db_path, job_id).body).at("job");
         if (requested == "reconcile") {
           const auto assignments = store.LoadHostAssignments(
