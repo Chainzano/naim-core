@@ -82,7 +82,7 @@ def build(image, catalogue):
          port("candidate", "report", "Candidate check", "Complete speech evaluation on the same data.")],
         [port("report", "report", "Measured quality change", "Per-language relative WER reduction and absolute WER change as fractions.")],
         category="evaluate", entrypoint=["python3", "-m", "speech_quality"])
-    manifest = {"schema_version": 1, "id": "naim-speech", "version": "26", "label": "Gemma audio readers",
+    manifest = {"schema_version": 1, "id": "naim-speech", "version": "27", "label": "Gemma audio readers",
                 "description": "Frozen-reader and audio LoRA methods with reusable features and complete calibrated comparisons.",
                 "image": image, "families": ["stt"], "operations": [train, check, cache, calibration, comparison]}
     from executors.framework_plans import build as plan
@@ -169,6 +169,17 @@ def build(image, catalogue):
                             uniqueItems=True, items={"type": "string", "pattern": "^[a-zA-Z][a-zA-Z_-]{1,15}$"})}, ["languages"],
         entrypoint=["python3", "-m", "executors.speech_corpus"]))
     manifest["operations"][-1]["resources"].update(min_disk_mb=32768, min_host_memory_mb=4096)
+    manifest["operations"].append(operation("common_voice_train", "Prepare Common Voice training",
+        "Prepare a bounded speaker-balanced sample of official train audio from connected pinned archives on storage. Exclude protected checks and all official dev/test speakers and text. Report the connected shard scope.",
+        [port("source", "dataset", "Pinned source files", "Repository files with transcript/<language>/{train,dev,test}.tsv and selected audio/<language>/train/*.tar."),
+         port("checks", "dataset", "Protected speech checks", "All existing development, test and regression partitions. Training rows in this input are not used.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"])],
+        [port("dataset", "dataset", "Additional training speech", "Self-contained training audio. Combine it with the protected base dataset through Add speech training data.", formats=["naim-speech-dataset-v1"])], {
+            "languages": field("Languages", "Language directories in the pinned source.", "array", minItems=1, maxItems=16, uniqueItems=True, items={"type": "string", "pattern": "^[a-zA-Z][a-zA-Z_-]{1,15}$"}),
+            "max_train_hours": field("Maximum audio hours per language", "Hard duration limit per language. Fewer hours can remain after overlap removal and speaker limits.", "number", exclusiveMinimum=0, default=20),
+            "max_recordings_per_speaker": field("Recordings per speaker", "Visit each speaker once per round and retain at most this many recordings per speaker.", "integer", minimum=1, default=100),
+            "sample_seed": field("Sample seed", "Stable ordering for speakers and their recordings.", "integer", minimum=0, default=42)}, ["languages", "max_train_hours", "max_recordings_per_speaker", "sample_seed"],
+        category="source", entrypoint=["python3", "-m", "executors.speech_corpus_training"]))
+    manifest["operations"][-1]["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192)
     manifest["operations"].append(operation("decoder", "Configure speech decoder",
         "Create a new immutable package for a bounded decoder comparison. Language blank offsets stay attached to the model. Configure after greedy calibration.",
         [{**model, "formats": ["gemma-audio-reader-v1"]}],
@@ -189,6 +200,14 @@ def build(image, catalogue):
         category="evaluate", gpu=True, entrypoint=["python3", "-m", "speech_performance"]))
     manifest["operations"][-1]["resources"].update(min_disk_mb=32768, min_host_memory_mb=8192, min_gpu_memory_mb=8192)
     manifest["operations"].extend([
+        operation("augment", "Add speech training data",
+            "Add checked training-only sources with explicit sampling weights. Keep all existing development, test and regression partitions and the vocabulary. Exclude overlap and duplicate training audio.",
+            [port("training", "dataset", "Protected base dataset", "Existing training and protected evaluation data.", formats=["naim-speech-dataset-v1", "naim-speech-mixture-v1"]),
+             port("additions", "dataset", "Additional training sources", "Distinct named training-only speech sources.", multiple=True, formats=["naim-speech-dataset-v1"])],
+            [port("dataset", "dataset", "Expanded protected speech mixture", "Existing checks and vocabulary with additional training rows.", formats=["naim-speech-mixture-v1"])], {
+                "version": field("Dataset version", "Name for this expanded dataset version.", minLength=1),
+                "sampling_weights": field("Additional source weights", "Positive sampling weights keyed by each additional source name. Existing source weights stay fixed.", "object", minProperties=1, maxProperties=32, additionalProperties={"type": "number", "exclusiveMinimum": 0})},
+            ["version", "sampling_weights"], entrypoint=["python3", "-m", "executors.speech_inputs"]),
         operation("diagnose", "Inspect speech vocabulary errors",
             "Measure unknown reference words and their share of word errors on development data. A graph condition can use the declared thresholds to enable a subword trial.",
             [port("report", "report", "Development speech check", "A complete word-reader evaluation with per-source error counts.")],
