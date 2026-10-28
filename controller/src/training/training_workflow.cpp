@@ -2473,6 +2473,22 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           if (job.contains("result"))
             stage["report"] = job.at("result");
         }
+        if ((!stage.contains("job_id") ||
+             stage.value("job", Json::object()).empty()) &&
+            stage.value("manual_status", std::string("pending")) != "completed") {
+          const auto &nodes = raw.at("graph").at("nodes");
+          const auto block = std::find_if(nodes.begin(), nodes.end(),
+              [&](const Json &node) { return node.at("id") == stage.at("key"); });
+          if (block != nodes.end() &&
+              block->at("type").get<std::string>().starts_with("runtime.")) {
+            const auto binding = TrainingExecutorOperation(
+                TrainingStageExecutors(raw, stage.at("key")), block->at("type"));
+            stage["executor_versions"] = TrainingExecutorRecoveryVersions(
+                registered_executors,
+                {{"executor_manifest", binding.at("executor")},
+                 {"executor_operation", binding.at("operation").at("id")}});
+          }
+        }
         if (stage.contains("result"))
           reports.push_back(
               {{"block_id", stage.at("key")}, {"result", stage.at("result")}});
@@ -2554,9 +2570,46 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
                              "job record. Reconcile it before recovery.");
         }
       }
-      if (recovery.contains("executor_update") && !recorded_job_id)
-        throw std::invalid_argument(
-            "This action has no recorded executor attempt to update.");
+      const auto apply_executor_update = [&](const Json &original) {
+        const auto selected = ResolveTrainingExecutorUpdate(
+            store, original, recovery.at("executor_update").get<std::string>());
+        if (requested == "new_attempt")
+          (*it)["executor_manifest"] = selected;
+        const auto actor =
+            AuthSupportService().AuthenticateControllerUserSession(store, request);
+        if (update_pending_executor)
+          UpdatePendingTrainingExecutors(
+              raw, key, original.at("executor_manifest"), selected,
+              actor ? actor->first.id : 0);
+        raw["executor_revisions"].push_back(
+            {{"block_id", key},
+             {"attempt", it->value("attempt", 0) +
+                             (requested == "new_attempt" ? 1 : 0)},
+             {"purpose", requested == "finalize_result"
+                             ? "cpu_result_verification"
+                             : "computation"},
+             {"actor_user_id", actor ? actor->first.id : 0},
+             {"before", original.at("executor_manifest")},
+             {"after", selected},
+             {"updated_at", ControllerTimeSupport::UtcNowSqlTimestamp()}});
+        return selected;
+      };
+      if (recovery.contains("executor_update") && !recorded_job_id) {
+        if (requested != "new_attempt")
+          throw std::invalid_argument(
+              "This action has no recorded result to verify.");
+        const auto &nodes = raw.at("graph").at("nodes");
+        const auto block = std::find_if(nodes.begin(), nodes.end(),
+            [&](const Json &node) { return node.at("id") == key; });
+        if (block == nodes.end() ||
+            !block->at("type").get<std::string>().starts_with("runtime."))
+          throw std::invalid_argument("Select a registered executor action.");
+        const auto binding = TrainingExecutorOperation(
+            TrainingStageExecutors(raw, key), block->at("type"));
+        apply_executor_update(
+            {{"executor_manifest", binding.at("executor")},
+             {"executor_operation", binding.at("operation").at("id")}});
+      }
       if (recorded_job_id) {
         const auto job_id = *recorded_job_id;
         const auto detail = Json::parse(GetJob(db_path, job_id).body).at("job");
@@ -2614,31 +2667,9 @@ TrainingService::HandleWorkflow(const std::string &db_path, const std::string &,
           if (!original.contains("executor_manifest"))
             throw std::invalid_argument(
                 "Select a registered executor action to change its version.");
-          const auto selected = ResolveTrainingExecutorUpdate(
-              store, original,
-              recovery.at("executor_update").get<std::string>());
+          const auto selected = apply_executor_update(original);
           if (requested == "finalize_result")
             finalization_executor = selected;
-          else
-            (*it)["executor_manifest"] = selected;
-          const auto actor =
-              AuthSupportService().AuthenticateControllerUserSession(store,
-                                                                     request);
-          if (update_pending_executor)
-            UpdatePendingTrainingExecutors(raw, key,
-                original.at("executor_manifest"), selected,
-                actor ? actor->first.id : 0);
-          raw["executor_revisions"].push_back(
-              {{"block_id", key},
-               {"attempt",
-                it->value("attempt", 0) + (requested == "new_attempt" ? 1 : 0)},
-               {"purpose", requested == "finalize_result"
-                               ? "cpu_result_verification"
-                               : "computation"},
-               {"actor_user_id", actor ? actor->first.id : 0},
-               {"before", original.at("executor_manifest")},
-               {"after", selected},
-               {"updated_at", ControllerTimeSupport::UtcNowSqlTimestamp()}});
         }
         if (requested == "new_attempt") {
           const auto previous = it->value("recovery_input", Json(nullptr));
