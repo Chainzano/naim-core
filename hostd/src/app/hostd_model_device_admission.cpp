@@ -4,6 +4,8 @@
 #include <regex>
 #include <stdexcept>
 
+#include "naim/platform/posix_file_descriptor.h"
+
 #if defined(__linux__)
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -28,11 +30,10 @@ void HostdModelDeviceAdmission::AdmitDevice(
       throw std::runtime_error("GPU device directory is not operator controlled");
     }
   }
-  const int fd = ::open(path.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC);
-  if (fd < 0) throw std::runtime_error("Selected GPU device is unavailable: " + path.string());
+  platform::PosixFileDescriptor fd(::open(path.c_str(), O_PATH | O_NOFOLLOW | O_CLOEXEC));
+  if (fd.Get() < 0) throw std::runtime_error("Selected GPU device is unavailable: " + path.string());
   struct stat state{};
-  const bool inspected = ::fstat(fd, &state) == 0;
-  ::close(fd);
+  const bool inspected = ::fstat(fd.Get(), &state) == 0;
   if (!inspected || !S_ISCHR(state.st_mode) || state.st_uid != 0) {
     throw std::runtime_error("Selected GPU device is not a root-owned device node");
   }

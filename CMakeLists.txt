@@ -571,7 +571,9 @@ naim_configure_cef_support()
 add_library(
   naim-common
   common/src/planning/compose_renderer.cpp
+  common/src/platform/posix_file_descriptor.cpp
   common/src/security/crypto_utils.cpp
+  common/src/security/operator_service_token_reader.cpp
   common/src/storage/file_batch.cpp
   common/src/runtime/hugging_face_auth.cpp
   common/src/state/demo_state.cpp
@@ -925,6 +927,7 @@ add_executable(
   hostd/src/app/hostd_file_support.cpp
   hostd/src/app/hostd_install_layout_support.cpp
   hostd/src/app/hostd_local_runtime_state_support.cpp
+  hostd/src/app/hostd_model_status_admission.cpp
   hostd/src/app/hostd_local_state_path_support.cpp
   hostd/src/app/hostd_local_state_repository.cpp
   hostd/src/app/hostd_model_artifact_request_support.cpp
@@ -986,6 +989,7 @@ add_executable(
   hostd/src/app/hostd_controller_transport_support.cpp
   hostd/src/app/hostd_desired_state_path_support.cpp
   hostd/src/app/hostd_local_runtime_state_support.cpp
+  hostd/src/app/hostd_model_status_admission.cpp
   hostd/src/app/hostd_local_state_path_support.cpp
   hostd/src/app/hostd_local_state_repository.cpp
   hostd/src/app/hostd_observed_state_snapshot_builder.cpp

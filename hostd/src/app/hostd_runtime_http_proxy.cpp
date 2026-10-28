@@ -16,7 +16,7 @@
 
 #include "naim/core/platform_compat.h"
 #include "naim/core/runtime_http_policy.h"
-#include "naim/security/operator_service_token.h"
+#include "naim/security/operator_service_token_reader.h"
 
 namespace naim::hostd {
 
@@ -111,9 +111,9 @@ HostdRuntimeHttpResponse HostdRuntimeHttpProxy::Send(
   }
 
   const std::string private_service_token = policy == HostdRuntimeProxyPolicy::KnowledgeVault
-      ? naim::security::KnowledgeServiceTokenFromEnvironment()
+      ? naim::security::OperatorServiceTokenReader{}.KnowledgeFromEnvironment()
       : policy == HostdRuntimeProxyPolicy::VoiceMaker
-          ? naim::security::VoiceMakerServiceTokenForPlane(authenticated_plane) : std::string{};
+          ? naim::security::OperatorServiceTokenReader{}.VoiceForPlane(authenticated_plane) : std::string{};
 
   naim::platform::EnsureSocketsInitialized();
   addrinfo hints{};

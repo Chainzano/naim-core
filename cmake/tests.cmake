@@ -607,6 +607,7 @@ if (NAIM_ENABLE_TESTS)
     hostd/src/app/hostd_command_support.cpp
     hostd/src/app/hostd_desired_state_path_support.cpp
     hostd/src/app/hostd_local_runtime_state_support.cpp
+    hostd/src/app/hostd_model_status_admission.cpp
     hostd/src/app/hostd_local_state_path_support.cpp
     hostd/src/app/hostd_local_state_repository.cpp
     hostd/src/app/hostd_runtime_telemetry_support.cpp

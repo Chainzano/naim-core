@@ -76,12 +76,12 @@ std::vector<naim::RuntimeProcessStatus> HostdRuntimeTelemetrySupport::LoadLocalI
         continue;
       }
       const bool model = instance.role == InstanceRole::Infer || instance.role == InstanceRole::Worker;
-      const auto status = model ? LoadModelRuntimeStatus(*selected_path) :
+      const auto status = model ? HostdModelStatusAdmission{}.Load(*selected_path) :
           naim::LoadRuntimeStatusJson(*selected_path);
       if (!status.has_value()) {
         continue;
       }
-      result.push_back(ToProcessStatus(AdmitModelRuntimeStatus(*status, local_state, instance), instance));
+      result.push_back(ToProcessStatus(HostdModelStatusAdmission{}.Admit(*status, local_state, instance), instance));
     }
   }
   return result;

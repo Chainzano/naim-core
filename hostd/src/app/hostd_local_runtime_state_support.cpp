@@ -45,9 +45,9 @@ std::optional<naim::RuntimeStatus> HostdLocalRuntimeStateSupport::LoadLocalRunti
     }
     const auto* infer = ModelInstanceForNode(*local_state, node_name);
     const auto status = infer == nullptr ? naim::LoadRuntimeStatusJson(*runtime_status_path) :
-        LoadModelRuntimeStatus(*runtime_status_path);
+        HostdModelStatusAdmission{}.Load(*runtime_status_path);
     if (status.has_value() && infer != nullptr) {
-      return AdmitModelRuntimeStatus(*status, *local_state, *infer);
+      return HostdModelStatusAdmission{}.Admit(*status, *local_state, *infer);
     }
     return status;
   }
@@ -61,10 +61,10 @@ std::optional<naim::RuntimeStatus> HostdLocalRuntimeStateSupport::LoadLocalRunti
     }
     const auto* infer = ModelInstanceForNode(local_state, node_name);
     const auto runtime_status = infer == nullptr ? naim::LoadRuntimeStatusJson(*runtime_status_path) :
-        LoadModelRuntimeStatus(*runtime_status_path);
+        HostdModelStatusAdmission{}.Load(*runtime_status_path);
     if (runtime_status.has_value()) {
       return infer == nullptr ? runtime_status :
-          std::optional<naim::RuntimeStatus>(AdmitModelRuntimeStatus(*runtime_status, local_state, *infer));
+          std::optional<naim::RuntimeStatus>(HostdModelStatusAdmission{}.Admit(*runtime_status, local_state, *infer));
     }
   }
   return std::nullopt;

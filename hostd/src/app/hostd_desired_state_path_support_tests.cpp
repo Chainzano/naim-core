@@ -10,6 +10,12 @@
 #include <string>
 #include <vector>
 
+#if defined(__linux__)
+#include <sys/stat.h>
+#endif
+
+#include <nlohmann/json.hpp>
+
 #include "app/hostd_desired_state_path_support.h"
 #include "app/hostd_local_state_path_support.h"
 #include "app/hostd_local_state_repository.h"
@@ -17,6 +23,8 @@
 #include "app/hostd_runtime_telemetry_support.h"
 
 namespace {
+
+constexpr std::size_t kExpectedModelStatusMaxBytes = 1024 * 1024;
 
 void Expect(bool condition, const std::string& message) {
   if (!condition) {
@@ -141,7 +149,7 @@ int hostd_desired_state_path_support_tests() {
     planted.engine_pid = 123457;
     planted.supervisor_pid = 123458;
     planted.ready = true;
-    const auto admitted = naim::hostd::AdmitModelRuntimeStatus(planted, state, state.instances.front());
+    const auto admitted = naim::hostd::HostdModelStatusAdmission{}.Admit(planted, state, state.instances.front());
     Expect(admitted.controller_url.empty() && admitted.rpc_endpoint.empty() &&
                admitted.upstream_models_url.starts_with("http://127.0.0.1:") &&
                admitted.gateway_listen.starts_with("http://127.0.0.1:") &&
@@ -165,24 +173,24 @@ int hostd_desired_state_path_support_tests() {
       body.instance_name = "infer-a";
       body.ready = true;
       std::ofstream(status) << naim::RuntimeStatusJsonCodec{}.Serialize(body);
-      Expect(naim::hostd::LoadModelRuntimeStatus(status).has_value(),
+      Expect(naim::hostd::HostdModelStatusAdmission{}.Load(status).has_value(),
              "a normal bounded model status must remain readable");
       fs::create_symlink(status, root / "leaf-link");
-      Expect(!naim::hostd::LoadModelRuntimeStatus(root / "leaf-link").has_value(),
+      Expect(!naim::hostd::HostdModelStatusAdmission{}.Load(root / "leaf-link").has_value(),
              "a model status leaf must not follow a symlink");
       fs::create_directory_symlink(root / "infer", root / "parent-link");
-      Expect(!naim::hostd::LoadModelRuntimeStatus(root / "parent-link/infer-a/runtime-status.json").has_value(),
+      Expect(!naim::hostd::HostdModelStatusAdmission{}.Load(root / "parent-link/infer-a/runtime-status.json").has_value(),
              "every model-writable status directory must reject symlinks");
       fs::create_hard_link(status, root / "inode-alias");
-      Expect(!naim::hostd::LoadModelRuntimeStatus(status).has_value(),
+      Expect(!naim::hostd::HostdModelStatusAdmission{}.Load(status).has_value(),
              "model status must reject a host inode alias");
       fs::remove(root / "inode-alias");
       const auto fifo = root / "fifo";
       Expect(::mkfifo(fifo.c_str(), 0600) == 0, "FIFO fixture must be created");
-      Expect(!naim::hostd::LoadModelRuntimeStatus(fifo).has_value(),
+      Expect(!naim::hostd::HostdModelStatusAdmission{}.Load(fifo).has_value(),
              "a FIFO status must be unavailable without waiting for a writer");
-      fs::resize_file(status, naim::hostd::kModelStatusMaxBytes + 1);
-      Expect(!naim::hostd::LoadModelRuntimeStatus(status).has_value(),
+      fs::resize_file(status, kExpectedModelStatusMaxBytes + 1);
+      Expect(!naim::hostd::HostdModelStatusAdmission{}.Load(status).has_value(),
              "oversized status must not consume an unbounded root read");
     } catch (...) {
       fs::remove_all(root);

@@ -9,7 +9,7 @@
 #include "http/controller_http_server_support.h"
 #include "infra/controller_network_manager.h"
 #include "knowledge/knowledge_server_signal_handler.h"
-#include "naim/security/operator_service_token.h"
+#include "naim/security/operator_service_token_reader.h"
 
 namespace naim::knowledge_runtime {
 
@@ -19,7 +19,7 @@ KnowledgeServer::ApiError::ApiError(int status, std::string code, std::string me
 KnowledgeServer::KnowledgeServer(KnowledgeRuntimeConfig config)
     : config_(std::move(config)),
       store_(config_.store_path, config_.protected_plane, config_.read_only),
-      service_token_(naim::security::ReadOperatorServiceToken(config_.service_token_file)) {}
+      service_token_(naim::security::OperatorServiceTokenReader{}.Read(config_.service_token_file)) {}
 
 KnowledgeServer::~KnowledgeServer() {
   RequestStop();
@@ -171,7 +171,7 @@ HttpResponse KnowledgeServer::HandleRequest(const HttpRequest& request) {
   if (!(request.method == "GET" && request.path == "/health")) {
     const auto token = request.headers.find("x-naim-knowledge-service-token");
     if (token == request.headers.end() ||
-        !naim::security::ServiceTokenMatches(token->second, service_token_)) {
+        !naim::security::OperatorServiceTokenReader{}.Matches(token->second, service_token_)) {
       throw ApiError(401, "runtime_service_auth_required", "Runtime service authentication is required");
     }
   }

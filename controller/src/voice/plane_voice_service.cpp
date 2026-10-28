@@ -6,7 +6,7 @@
 
 #include "infra/controller_local_node.h"
 #include "naim/security/crypto_utils.h"
-#include "naim/security/operator_service_token.h"
+#include "naim/security/operator_service_token_reader.h"
 #include "naim/state/sqlite_store.h"
 
 namespace naim::controller {
@@ -164,7 +164,7 @@ HttpResponse SendPlaneVoiceRequest(
     auto private_headers = headers;
     if (policy_name == "voice-maker") {
       private_headers.emplace_back("Authorization", "Bearer " +
-          naim::security::VoiceMakerServiceTokenForPlane(plane_name));
+          naim::security::OperatorServiceTokenReader{}.VoiceForPlane(plane_name));
     }
     return SendControllerHttpRequest(target, method, path, body, private_headers);
   }

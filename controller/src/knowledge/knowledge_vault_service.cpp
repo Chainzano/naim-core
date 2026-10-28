@@ -1,4 +1,4 @@
-#include "naim/security/operator_service_token.h"
+#include "naim/security/operator_service_token_reader.h"
 #include "knowledge/knowledge_vault_service.h"
 
 #include <algorithm>
@@ -1344,7 +1344,7 @@ HttpResponse KnowledgeVaultService::SendDirectRuntime(
     if (key != "x-naim-knowledge-service-token") header_pairs.emplace_back(key, value);
   }
   header_pairs.emplace_back("x-naim-knowledge-service-token",
-                           naim::security::KnowledgeServiceTokenFromEnvironment());
+                           naim::security::OperatorServiceTokenReader{}.KnowledgeFromEnvironment());
   return SendControllerHttpRequest(
       ParseControllerEndpointTarget(
           record.endpoint_host + ":" + std::to_string(record.endpoint_port)),
