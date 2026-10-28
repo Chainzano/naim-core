@@ -711,6 +711,70 @@ int training_workspace_lifecycle_tests() {
                              "plan exhausted its attempts");
     }
 
+    // Interrupted input copies contain no learned state. Keep their sources
+    // and worker records, then release their unregistered partial payloads.
+    auto preparation = job;
+    preparation.id = "failed-materialization";
+    preparation.status = "failed";
+    preparation.output_root =
+        "/compute/training/workflows/discard-run/failed-materialization";
+    auto preparation_manifest = manifest;
+    preparation_manifest["id"] = "naim-files";
+    preparation_manifest["operations"][0]["id"] = "materialize";
+    preparation_manifest["operations"][0]["outputs"][0]["type"] = "artifact";
+    auto preparation_config = Json{
+        {"executor_manifest", preparation_manifest},
+        {"executor_operation", "materialize"},
+        {"executor_inputs", {{"artifact", artifacts.Resolve(sha, "store01", true)}}},
+        {"gpu_ids", Json::array()},
+        {"storage_publication", {{"format", "files-v2"}, {"node_name", "store01"}}}};
+    preparation.training_config_json = preparation_config.dump();
+    store.UpsertModelTrainingJob(preparation);
+    auto preparation_assignment = original;
+    preparation_assignment.plane_name = "training:" + preparation.id;
+    preparation_assignment.desired_state_json = Json{{"job_id", preparation.id}}.dump();
+    const auto preparation_id = store.EnsureHostAssignment(preparation_assignment);
+    auto preparation_report = Json{{"job_id", preparation.id},
+                                   {"assignment_id", preparation_id},
+                                   {"status", "failed"}, {"gpu_count", 0}};
+    const auto save_preparation_report = [&] {
+      store.UpdateHostAssignmentProgress(preparation_id,
+                                        Json{{"report", preparation_report}}.dump());
+    };
+    save_preparation_report();
+    store.UpdateHostAssignmentStatus(preparation_id,
+                                     naim::HostAssignmentStatus::Claimed);
+    check(!artifacts.CanRetireWorkspace(preparation.id),
+          "an unconfirmed preparation was eligible for release");
+    store.UpdateHostAssignmentStatus(preparation_id,
+                                     naim::HostAssignmentStatus::Failed);
+    check(artifacts.CanRetireWorkspace(preparation.id),
+          "a confirmed failed input copy could not be released");
+    const auto preparation_plan = artifacts.PreviewWorkspaceRelease(preparation.id);
+    check(preparation_plan.at("copies").empty() &&
+              preparation_plan.at("source_report_sha256") ==
+                  naim::ComputeSha256Hex(preparation_report.dump()),
+          "partial input release lost its worker receipt or included results");
+    for (const auto &field : {"gpu_count", "outputs", "job_id"}) {
+      const auto previous = preparation_report;
+      if (std::string(field) == "gpu_count")
+        preparation_report[field] = 1;
+      else if (std::string(field) == "outputs")
+        preparation_report[field] = {{"model", model}};
+      else
+        preparation_report[field] = "another-job";
+      save_preparation_report();
+      check(!artifacts.CanRetireWorkspace(preparation.id),
+            "partial preparation release accepted work or a different receipt");
+      preparation_report = previous;
+    }
+    save_preparation_report();
+    preparation_config["executor_inputs"]["artifact"]["sha256"] = std::string(64, 'f');
+    preparation.training_config_json = preparation_config.dump();
+    store.UpsertModelTrainingJob(preparation);
+    rejects([&] { artifacts.PreviewWorkspaceRelease(preparation.id); },
+            "partial preparation release accepted an unavailable canonical source");
+
   } catch (...) {
     std::filesystem::remove_all(directory);
     throw;

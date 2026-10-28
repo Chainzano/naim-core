@@ -126,8 +126,9 @@ def _materialize_files(value, output_root):
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
                 os.link(origin, target)
-            except OSError:
-                shutil.copyfile(origin, target)
+            except OSError as error:
+                raise ValueError("prepare checked input views inside the assignment before materialization; "
+                                 "a failed hard link must not create a full payload copy") from error
     payload = root / value["files"][0]["path"] if value.get("path_kind") == "file" else root
     output = {**{key: item for key, item in value.items() if key != "transfer"},
               "path": str(payload.resolve()), "verified_node": os.environ.get("NAIM_EXECUTOR_NODE", "")}

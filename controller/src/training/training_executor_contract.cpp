@@ -482,9 +482,11 @@ void PrepareTrainingExecutorInputs(ControllerStore &store,
         !input.contains("node_name"))
       return;
     // Resolve() selects a ready checked local replica. CommitJob pins its
-    // paths under the same transaction as workspace retirement. The runtime
-    // mounts it read-only and checks its immutable manifest before use.
-    if (input.at("node_name") == node)
+    // paths under the same transaction as workspace retirement. A pass-through
+    // operation needs an owned cache view before Docker; separate bind mounts
+    // cannot create a hard link even on the same host filesystem.
+    if (input.at("node_name") == node &&
+        !configuration.value("executor_owned_inputs", false))
       return;
     if (gpu && !input_cache)
       throw std::invalid_argument(
