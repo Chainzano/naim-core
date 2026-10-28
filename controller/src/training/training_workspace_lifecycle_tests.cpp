@@ -748,8 +748,17 @@ int training_workspace_lifecycle_tests() {
           "an unconfirmed preparation was eligible for release");
     store.UpdateHostAssignmentStatus(preparation_id,
                                      naim::HostAssignmentStatus::Failed);
-    check(artifacts.CanRetireWorkspace(preparation.id),
-          "a confirmed failed input copy could not be released");
+    if (!artifacts.CanRetireWorkspace(preparation.id)) {
+      auto details = Json{{"job_status", store.LoadModelTrainingJob(preparation.id)->status},
+                          {"configuration", Json::parse(store.LoadModelTrainingJob(preparation.id)->training_config_json)},
+                          {"receipt", preparation_report}};
+      for (const auto &assignment : store.LoadHostAssignments(
+               "compute", std::nullopt, preparation_assignment.plane_name))
+        details["assignments"].push_back({{"id", assignment.id},
+                                          {"type", assignment.assignment_type},
+                                          {"progress", Json::parse(assignment.progress_json)}});
+      throw std::runtime_error("a confirmed failed input copy could not be released: " + details.dump());
+    }
     const auto preparation_plan = artifacts.PreviewWorkspaceRelease(preparation.id);
     check(preparation_plan.at("copies").empty() &&
               preparation_plan.at("source_report_sha256") ==
