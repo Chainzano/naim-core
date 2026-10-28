@@ -1,5 +1,6 @@
 #include "app/controller_time_support.h"
 #include "naim/security/crypto_utils.h"
+#include "naim/state/sqlite_statement.h"
 #include "training/training_artifacts.h"
 #include "training/training_budget.h"
 #include "training/training_executor_contract.h"
@@ -1155,8 +1156,55 @@ void CheckNativePackageResources(const std::filesystem::path &root,
         "an active native recovery could allocate a duplicate attempt");
   const auto continued_assignment = store.LoadHostAssignments("buildhost", std::nullopt,
       "training:" + next_native.id).back();
+  const auto set_start_before = [&](const std::string &lease_id,
+                                    std::int64_t before) {
+    sqlite3 *database = nullptr;
+    Check(sqlite3_open(path.c_str(), &database) == SQLITE_OK,
+          "pending reservation fixture could not open its database");
+    {
+      naim::SqliteStatement update(
+          database,
+          "UPDATE training_gpu_leases SET start_before_ms=?2 WHERE id=?1");
+      update.BindText(1, lease_id);
+      update.BindInt64(2, before);
+      update.StepDone();
+    }
+    sqlite3_close(database);
+  };
+  const auto soon = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::system_clock::now().time_since_epoch())
+                        .count() +
+                    30000;
+  set_start_before(continued_config.at("gpu_lease_id"), soon);
+  service.PumpWorkflows(path, directory.string());
+  const auto renewed = native_ledger.Lease(continued_config.at("gpu_lease_id"));
+  Check(renewed.at("state") == "queued" &&
+            renewed.at("start_before_ms").get<std::int64_t>() > soon &&
+            renewed.at("assignment_id") == continued_assignment.id &&
+            store.LoadHostAssignment(continued_assignment.id)->status ==
+                naim::HostAssignmentStatus::Pending &&
+            native_ledger.Read(original_config.at("experiment_budget_id"))
+                    .at("used_gpu_ms") == 1000,
+        "a pending worker launch lost its reservation or was charged GPU time");
+  auto paused_fixture =
+      json::parse(store.LoadModelTrainingRun(native_id)->payload_json);
+  const auto before_pause = paused_fixture;
+  paused_fixture["control"] = "stopped";
+  store.UpsertModelTrainingRun({native_id, paused_fixture.dump()});
+  set_start_before(continued_config.at("gpu_lease_id"), soon);
+  service.PumpWorkflows(path, directory.string());
+  Check(native_ledger.Lease(continued_config.at("gpu_lease_id"))
+                .at("start_before_ms") == soon,
+        "a stopped run renewed an unclaimed GPU reservation");
+  store.UpsertModelTrainingRun({native_id, before_pause.dump()});
+  service.PumpWorkflows(path, directory.string());
   store.UpdateHostAssignmentStatus(continued_assignment.id, naim::HostAssignmentStatus::Claimed);
-  native_ledger.Activate(continued_config.at("gpu_lease_id"), continued_assignment.id, "buildhost");
+  const auto activated = native_ledger.Activate(
+      continued_config.at("gpu_lease_id"), continued_assignment.id, "buildhost");
+  service.PumpWorkflows(path, directory.string());
+  Check(native_ledger.Lease(continued_config.at("gpu_lease_id"))
+                .at("deadline_ms") == activated.at("deadline_ms"),
+        "queue renewal extended an active GPU deadline");
   native_ledger.Settle(continued_config.at("gpu_lease_id"), continued_assignment.id, 2000, "continued-fixture-final");
   auto later_state = state_output;
   later_state["sha256"] = std::string(64, 'd');
